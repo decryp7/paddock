@@ -45,6 +45,10 @@ pub fn load_sources(root: &Path) -> Result<Sources, String> {
             s.root_contracts.insert(project.to_string(), read(&p)?);
         }
     }
+    let tools = root.join(".gitea/exit-tools.toml");
+    if tools.is_file() {
+        s.exit_tools = read(&tools)?;
+    }
     Ok(s)
 }
 
@@ -155,9 +159,113 @@ fn with_rust_checks(js: &str, rust: &serde_json::Value) -> String {
     serde_json::Value::Array(all).to_string()
 }
 
-/// The register at a revision, if the revision and the file exist.
-pub fn register_at(root: &Path, rev: &str) -> Option<String> {
-    Real.run("git", &["show", &format!("{rev}:docs/gates.toml")], root, None).ok()
+/// What the checks of the register's NEW `[[report_only]]` entries find on the real tree (rule 118): one run of the
+/// Rust host, `./dev conformance --app paddock --only <id> --json`, which is the one reader of a check's findings, and the JavaScript host
+/// for an id only it has. Only the new entries run (one or two), never the old ones.
+pub fn new_entry_findings(
+    root: &Path,
+    register_text: Option<&str>,
+    base_text: Option<&str>,
+) -> std::collections::BTreeMap<String, super::register::Count> {
+    let parse = |t: Option<&str>| t.map(|t| super::register::parse_base(t).0);
+    let (reg, base) = (parse(register_text), parse(base_text));
+    let Some(reg) = reg else { return Default::default() };
+    super::register::new_report_only_ids(&reg, base.as_ref())
+        .into_iter()
+        .map(|id| {
+            let count = count_findings(root, &id);
+            (id, count)
+        })
+        .collect()
+}
+
+/// The findings of check `id` over the whole tree, or why they could not be counted.
+fn count_findings(root: &Path, id: &str) -> super::register::Count {
+    let argv: Vec<String> = ["--app", "paddock", "--root", &root.to_string_lossy(), "--only", id, "--json"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let env = |n: &str| std::env::var(n).ok();
+    let code = crate::check::conformance::run(&argv, &mut out, &mut err, &env, false);
+    let (out, err) = (
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    );
+    // 0 clean, 1 findings: it looked. 2 is usage: an id the Rust host lacks goes to the JavaScript host, which says "unknown check" for
+    // an id that is no check at all (a register or port entry).
+    if code == 2 && err.contains("unknown check") {
+        return count_findings_js(root, id);
+    }
+    parse_count(code, &out, &err)
+}
+
+/// [`count_findings`] in the JavaScript host, run through the bounded runner so that its exit status (1: findings) and its report both
+/// reach us ([`Real::run`] turns a non-zero exit into an error and drops standard output).
+fn count_findings_js(root: &Path, id: &str) -> super::register::Count {
+    use super::register::Count;
+    let mut cmd = paddock_proc::command("node");
+    cmd.args([
+        "conformance/bin/paddock-conformance.mjs",
+        "--app",
+        "paddock",
+        "--only",
+        id,
+        "--json",
+    ])
+    .current_dir(root);
+    let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(300))) {
+        Ok(o) => o,
+        Err(e) => return Count::NotMeasured(first_line(&e.to_string())),
+    };
+    let paddock_proc::Outcome::Exited(status) = out.outcome else {
+        return Count::NotMeasured("it did not finish in 300 s".to_string());
+    };
+    let (err, code) = (out.stderr_text(), status.code().unwrap_or(-1));
+    if err.contains("unknown check") {
+        return Count::NotACheck;
+    }
+    parse_count(code, &out.stdout_text(), &err)
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_string()
+}
+
+/// The count in a host's `--json` report; `code` is its exit status (0 and 1 looked, anything else did not: ER-33).
+pub fn parse_count(code: i32, out: &str, err: &str) -> super::register::Count {
+    use super::register::Count;
+    if !matches!(code, 0 | 1) {
+        return Count::NotMeasured(format!("exit {code}: {}", first_line(err)));
+    }
+    match serde_json::from_str::<serde_json::Value>(out.trim())
+        .ok()
+        .and_then(|v| v["findings"].as_array().map(Vec::len))
+    {
+        Some(n) => Count::Findings(n),
+        None => Count::NotMeasured("its --json report has no findings list".to_string()),
+    }
+}
+
+/// The register at a revision: `Ok(None)` only when the revision's tree really has no `docs/gates.toml` (it was never made, or deleted).
+/// A register the tree lists but whose contents cannot be read (a `blob:none` clone whose remote cannot be reached, a pruned object)
+/// is an error naming the object and the next step: unreadable is never "absent" (ER-33).
+pub fn register_read(root: &Path, rev: &str) -> Result<Option<String>, String> {
+    let listing = Real
+        .run("git", &["ls-tree", rev, "--", "docs/gates.toml"], root, None)
+        .map_err(|e| format!("the register at {rev} cannot be listed: {}", first_line(&e.message)))?;
+    let Some(entry) = listing.lines().next() else { return Ok(None) };
+    // `<mode> blob <object>\t<path>`
+    let object = entry.split_whitespace().nth(2).unwrap_or("?");
+    Real.run("git", &["show", &format!("{rev}:docs/gates.toml")], root, None)
+        .map(Some)
+        .map_err(|e| {
+            format!(
+                "the register at {rev} is NOT MEASURED: its file object {object} is missing from this clone and could not be fetched ({}). \
+                 Next: fetch the old file versions (`./dev ci old-versions`) or use a clone with full history",
+                first_line(&e.message)
+            )
+        })
 }
 
 /// The merge base of what `base` means now ([`crate::base_ref::resolve`]: never a stale local ref, user decision 336) and HEAD, or
@@ -199,8 +307,8 @@ pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String>
         .map_err(|e| e.message)?;
     let mut out: Vec<Version> = Vec::new();
     for sha in list.lines() {
-        // A commit that deleted the register has no version.
-        let Some(text) = register_at(root, sha) else { continue };
+        // A commit that deleted the register has no version; one whose register cannot be read is an error, never a skip.
+        let Some(text) = register_read(root, sha)? else { continue };
         let mut trailers = Real
             .run("git", &["log", "-1", &trailers_format(), sha], root, None)
             .map_err(|e| format!("git log {sha}: {}", e.message))?;
@@ -235,7 +343,9 @@ pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String>
                 None,
             )
             .map_err(|e| e.message)?;
-        if let (false, Some(text)) = (messages.trim().is_empty(), register_at(root, "HEAD")) {
+        if !messages.trim().is_empty()
+            && let Some(text) = register_read(root, "HEAD")?
+        {
             out.push(Version {
                 sha: "HEAD".into(),
                 trailers: messages,
@@ -342,16 +452,36 @@ pub fn base_register(root: &Path, base: &str) -> Option<String> {
             return None;
         }
     };
-    register_at(root, &rev).or_else(|| {
+    match register_read(root, &rev) {
+        Ok(Some(text)) => Some(text),
         // A revision that exists but has no register: the branch creates it, so there is no list that could have grown.
-        Real.run("git", &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")], root, None)
+        Ok(None) => Real
+            .run("git", &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")], root, None)
             .ok()
-            .map(|_| "version = 1\n".to_string())
-    })
+            .map(|_| "version = 1\n".to_string()),
+        Err(why) => {
+            crate::log_text::eline(&format!("::warning::gates: {why}"));
+            None
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hosts_report_is_counted_only_when_it_looked() {
+        use crate::gates::register::Count;
+        assert_eq!(parse_count(0, r#"{"findings":[]}"#, ""), Count::Findings(0));
+        assert_eq!(parse_count(1, r#"{"findings":[{},{}]}"#, ""), Count::Findings(2));
+        for code in [2, 6, 7] {
+            assert!(
+                matches!(parse_count(code, r#"{"findings":[]}"#, "why"), Count::NotMeasured(_)),
+                "exit {code} did not look"
+            );
+        }
+        assert!(matches!(parse_count(0, "not json", ""), Count::NotMeasured(_)));
+    }
+
     #[test]
     fn the_rust_hosts_checks_join_the_list_and_the_javascript_one_wins_a_shared_id() {
         let js = r#"[{"id":"C06","file":"a.mjs"},{"id":"C139","file":"b.mjs"}]"#;
@@ -384,121 +514,11 @@ mod tests {
             .unwrap_or_else(|e| panic!("git {args:?}: {}", e.message));
     }
 
-    fn entry(review: &str) -> String {
+    /// A register with one ratchet whose target release is `target`: the one thing a commit may move only with the user's trailer.
+    fn entry(target: &str) -> String {
         format!(
-            "version = 1\n[[not_gated]]\nid = \"X\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = {review}\napproved = \"coordinator\"\n"
+            "version = 1\n[[ratchet]]\nid = \"C13\"\napp = \"debrief\"\nnot_yet = [\"a\"]\nowner = \"o\"\ntarget = \"{target}\"\napproved = \"user\"\n"
         )
-    }
-
-    /// The sunset extension (user decision 335, 2026-12-08), over real git history: a report-only entry made on 2026-11-25 with
-    /// `review_by` 2026-12-09 may go past since + 14 once, to since + 28 at most, in a move carrying `approved: user`.
-    mod sunset_extension {
-        use super::*;
-        use crate::gates::register::{Date, parse, sunset_limits};
-
-        const FIRST: &str = "2026-12-09";
-
-        fn entry(review: &str) -> String {
-            format!(
-                "version = 1\n[[report_only]]\nid = \"C900\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = {review}\napproved = \"user\"\n"
-            )
-        }
-
-        const IDENT: [&str; 6] = [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ];
-
-        /// The fixture repository (a register with the entry at [`FIRST`]), built once per machine and recipe, copied per test.
-        fn repo() -> tempfile::TempDir {
-            let t = paddock_testkit::git_fixture::template("gates-sunset", include_str!("edge.rs"), |build, _ready| {
-                git(build, &["init", "-q", "-b", "main"]);
-                paddock_testkit::git_fixture::lf_only(build);
-                std::fs::create_dir_all(build.join("docs")).unwrap();
-                std::fs::write(build.join("docs/gates.toml"), entry(FIRST)).unwrap();
-                git(build, &["add", "."]);
-                git(build, &[&IDENT[..], &["commit", "-q", "-m", "feat: register"]].concat());
-            });
-            let dir = tempfile::tempdir().unwrap();
-            paddock_testkit::git_fixture::copy_tree(&t, dir.path());
-            dir
-        }
-
-        /// Moves `review_by` in a commit whose trailer block is `trailer` (none: a bare message).
-        fn move_to(root: &Path, new: &str, trailer: Option<&str>) {
-            std::fs::write(root.join("docs/gates.toml"), entry(new)).unwrap();
-            let mut args = vec!["commit", "-q", "-am", "docs: move the date"];
-            if let Some(t) = trailer {
-                args.extend(["-m", t]);
-            }
-            git(root, &[&IDENT[..], &args].concat());
-        }
-
-        fn user(old: &str, new: &str) -> String {
-            format!("Gates-date: C900 {old} -> {new}; approved: user")
-        }
-
-        /// The problems the sunset limits give for the register at HEAD with the real history of the repository.
-        fn problems(root: &Path) -> Vec<String> {
-            let h = register_history(root, "main").unwrap();
-            let reg = parse(&h.last().unwrap().text).0;
-            sunset_limits(&reg, None, Date::parse("2026-12-01").unwrap(), &h)
-                .into_iter()
-                .map(|p| p.message)
-                .collect()
-        }
-
-        #[test]
-        fn plus_28_with_a_user_trailer_passes() {
-            let dir = repo();
-            move_to(dir.path(), "2026-12-23", Some(&user(FIRST, "2026-12-23")));
-            assert_eq!(problems(dir.path()), Vec::<String>::new());
-        }
-
-        #[test]
-        fn plus_28_with_a_coordinator_trailer_fails() {
-            let dir = repo();
-            move_to(
-                dir.path(),
-                "2026-12-23",
-                Some("Gates-date: C900 2026-12-09 -> 2026-12-23; approved: coordinator"),
-            );
-            let p = problems(dir.path());
-            assert!(p.len() == 1 && p[0].contains("approved: user"), "{p:?}");
-        }
-
-        #[test]
-        fn plus_29_with_a_user_trailer_fails() {
-            let dir = repo();
-            move_to(dir.path(), "2026-12-24", Some(&user(FIRST, "2026-12-24")));
-            let p = problems(dir.path());
-            assert!(p.len() == 1 && p[0].contains("more than 28 days"), "{p:?}");
-        }
-
-        #[test]
-        fn a_second_user_extension_fails() {
-            let dir = repo();
-            move_to(dir.path(), "2026-12-16", Some(&user(FIRST, "2026-12-16")));
-            assert_eq!(problems(dir.path()), Vec::<String>::new(), "one extension is allowed");
-            move_to(dir.path(), "2026-12-23", Some(&user("2026-12-16", "2026-12-23")));
-            let p = problems(dir.path());
-            assert!(p.len() == 1 && p[0].contains("second extension"), "{p:?}");
-        }
-
-        #[test]
-        fn plus_15_without_a_trailer_fails() {
-            let dir = repo();
-            move_to(dir.path(), "2026-12-10", None);
-            let p = problems(dir.path());
-            assert!(
-                p.len() == 1 && p[0].contains("more than 14 days") && p[0].contains("approved: user"),
-                "{p:?}"
-            );
-        }
     }
 
     #[test]
@@ -514,7 +534,7 @@ mod tests {
 
     #[test]
     fn main_judges_each_merge_as_one_version_and_a_direct_move_without_a_trailer_fails() {
-        use crate::gates::register::date_history;
+        use crate::gates::register::ratchet_history;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let init = [
@@ -531,43 +551,43 @@ mod tests {
             std::fs::write(root.join("docs/gates.toml"), entry(review)).unwrap();
         };
         git(root, &["init", "-q", "-b", "main"]);
-        write("2026-12-06");
+        write("debrief-v1.2.0");
         git(root, &["add", "."]);
         git_c(&["commit", "-q", "-m", "feat: register"]);
         // a branch moves the date twice (the first commit alone has no trailer; the net move has one)
         git(root, &["checkout", "-q", "-b", "topic"]);
-        write("2026-12-20");
+        write("debrief-v1.3.0");
         git_c(&["commit", "-q", "-am", "docs: re-plan"]);
-        write("2027-01-07");
+        write("debrief-v1.4.0");
         git_c(&[
             "commit",
             "-q",
             "-am",
             "docs: re-plan again",
             "-m",
-            "Gates-date: X 2026-12-06 -> 2027-01-07; approved: coordinator",
+            "Gates-date: C13 debrief debrief-v1.2.0 -> debrief-v1.4.0; approved: user",
         ]);
         git(root, &["checkout", "-q", "main"]);
         git_c(&["merge", "-q", "--no-ff", "-m", "Merge topic", "topic"]);
         // on main the merge is ONE version carrying the messages it brings in
         let h = register_history(root, "main").unwrap();
         assert_eq!(h.len(), 2, "{:?}", h.iter().map(|v| &v.trailers).collect::<Vec<_>>());
-        assert!(date_history(&h).is_empty(), "{:?}", date_history(&h));
+        assert!(ratchet_history(&h).is_empty(), "{:?}", ratchet_history(&h));
         // a later direct commit on main that moves the date without a trailer is caught
-        write("2027-01-06");
+        write("debrief-v1.3.5");
         git_c(&["commit", "-q", "-am", "docs: quiet move"]);
         let h = register_history(root, "main").unwrap();
         assert_eq!(h.len(), 3);
         assert!(
-            date_history(&h).iter().any(|p| p.message.contains("without a `Gates-date:")),
+            ratchet_history(&h).iter().any(|p| p.message.contains("without a `Gates-date:")),
             "{:?}",
-            date_history(&h)
+            ratchet_history(&h)
         );
     }
 
     #[test]
     fn git_reads_the_trailers_so_a_line_in_prose_or_in_a_subject_approves_nothing() {
-        use crate::gates::register::date_history_by_commit;
+        use crate::gates::register::ratchet_history_by_commit;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let init = [
@@ -584,24 +604,29 @@ mod tests {
             std::fs::write(root.join("docs/gates.toml"), text).unwrap();
         };
         git(root, &["init", "-q", "-b", "main"]);
-        write(entry("2026-12-06"));
+        write(entry("debrief-v1.2.0"));
         git(root, &["add", "."]);
         git_c(&["commit", "-q", "-m", "feat: register"]);
         // three moves, each with the approval line written another way: inside prose, as the subject, and as a real trailer
-        let t = |old: &str, new: &str| format!("Gates-date: X {old} -> {new}; approved: user");
+        let t = |old: &str, new: &str| format!("Gates-date: C13 debrief {old} -> {new}; approved: user");
         let moves = [
             (
-                "2026-12-06",
-                "2026-12-07",
+                "debrief-v1.2.0",
+                "debrief-v1.2.1",
                 "docs: one".to_string(),
-                format!("The line {} is how a move is approved.", t("2026-12-06", "2026-12-07")),
+                format!("The line {} is how a move is approved.", t("debrief-v1.2.0", "debrief-v1.2.1")),
             ),
-            ("2026-12-07", "2026-12-08", t("2026-12-07", "2026-12-08"), String::new()),
             (
-                "2026-12-08",
-                "2026-12-09",
+                "debrief-v1.2.1",
+                "debrief-v1.2.2",
+                t("debrief-v1.2.1", "debrief-v1.2.2"),
+                String::new(),
+            ),
+            (
+                "debrief-v1.2.2",
+                "debrief-v1.2.3",
                 "docs: three".to_string(),
-                format!("why\n\n{}", t("2026-12-08", "2026-12-09")),
+                format!("why\n\n{}", t("debrief-v1.2.2", "debrief-v1.2.3")),
             ),
         ];
         for (_, new, subject, body) in &moves {
@@ -609,7 +634,7 @@ mod tests {
             git_c(&["commit", "-q", "-am", subject, "-m", body]);
         }
         let h = register_history(root, "main").unwrap();
-        let problems = date_history_by_commit(&h);
+        let problems = ratchet_history_by_commit(&h);
         let flagged: Vec<&str> = h
             .iter()
             .map(|v| v.sha.as_str())
@@ -626,7 +651,7 @@ mod tests {
 
     #[test]
     fn a_branch_whose_commits_carry_no_trailer_still_has_its_version_so_its_date_move_is_found() {
-        use crate::gates::register::date_history;
+        use crate::gates::register::ratchet_history;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let init = [
@@ -643,24 +668,24 @@ mod tests {
             std::fs::write(root.join("docs/gates.toml"), text).unwrap();
         };
         git(root, &["init", "-q", "-b", "main"]);
-        write(entry("2026-12-06"));
+        write(entry("debrief-v1.2.0"));
         git(root, &["add", "."]);
         git_c(&["commit", "-q", "-m", "feat: register"]);
         git(root, &["checkout", "-q", "-b", "topic"]);
-        write(entry("2026-12-20"));
+        write(entry("debrief-v1.3.0"));
         git_c(&["commit", "-q", "-am", "docs: re-plan"]);
         let h = register_history(root, "main").unwrap();
         assert_eq!(h.last().map(|v| v.sha.as_str()), Some("HEAD"), "{h:?}");
         assert!(
-            date_history(&h).iter().any(|p| p.message.contains("without a `Gates-date:")),
+            ratchet_history(&h).iter().any(|p| p.message.contains("without a `Gates-date:")),
             "{:?}",
-            date_history(&h)
+            ratchet_history(&h)
         );
     }
 
     #[test]
     fn a_trailer_of_a_later_branch_commit_is_still_a_trailer_in_the_joined_messages() {
-        use crate::gates::register::date_history;
+        use crate::gates::register::ratchet_history;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let init = [
@@ -677,27 +702,27 @@ mod tests {
             std::fs::write(root.join("docs/gates.toml"), text).unwrap();
         };
         git(root, &["init", "-q", "-b", "main"]);
-        write(entry("2026-12-06"));
+        write(entry("debrief-v1.2.0"));
         git(root, &["add", "."]);
         git_c(&["commit", "-q", "-m", "feat: register"]);
         git(root, &["checkout", "-q", "-b", "topic"]);
         // an earlier commit of the branch touches the register without moving a date, the later one moves it with its trailer
-        write(format!("{}# note\n", entry("2026-12-06")));
+        write(format!("{}# note\n", entry("debrief-v1.2.0")));
         git_c(&["commit", "-q", "-am", "docs: a note"]);
-        write(format!("{}# note\n", entry("2026-12-20")));
+        write(format!("{}# note\n", entry("debrief-v1.3.0")));
         git_c(&[
             "commit",
             "-q",
             "-am",
             "docs: re-plan",
             "-m",
-            "Gates-date: X 2026-12-06 -> 2026-12-20; approved: coordinator",
+            "Gates-date: C13 debrief debrief-v1.2.0 -> debrief-v1.3.0; approved: user",
         ]);
         let h = register_history(root, "main").unwrap();
         assert!(
-            date_history(&h).is_empty(),
+            ratchet_history(&h).is_empty(),
             "{:?} in {:?}",
-            date_history(&h),
+            ratchet_history(&h),
             h.last().map(|v| &v.trailers)
         );
     }
@@ -729,7 +754,7 @@ mod tests {
         // good: the merge base is the commit the branch started from
         assert_eq!(base_register(root, "main").unwrap(), "version = 1\n# base\n");
         // bad (what the plain base would give): main's later text
-        assert_eq!(register_at(root, "main").unwrap(), "version = 1\n# main moved\n");
+        assert_eq!(register_read(root, "main").unwrap().unwrap(), "version = 1\n# main moved\n");
         // no such revision: nothing to compare with, the caller reports "not measured"
         assert!(base_register(root, "nope").is_none());
         // a revision without a register (the branch creates it): an empty register, nothing could have grown
@@ -771,6 +796,72 @@ mod tests {
         );
         // a branch that creates the register has no history to judge
         assert!(register_history(root, "nope").is_err() || register_history(root, "nope").unwrap().is_empty());
+    }
+
+    /// A `blob:none` clone has every commit and listing but only HEAD's file contents; its remote then goes away (the server is out of
+    /// reach). The register's old versions cannot be read, and `register_history` must say so, never return the versions it could read
+    /// (ER-33: the C100 ratchet check would pass without having looked).
+    #[test]
+    fn a_register_version_that_cannot_be_read_is_not_measured_never_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin");
+        let init = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        std::fs::create_dir_all(origin.join("docs")).unwrap();
+        let commit = |msg: &str| git(&origin, &[&init[..], &["commit", "-q", "-am", msg]].concat());
+        git(&origin, &["init", "-q", "-b", "main"]);
+        git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+        git(&origin, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        for n in 1..=3 {
+            std::fs::write(origin.join("docs/gates.toml"), entry(&format!("debrief-v1.{n}.0"))).unwrap();
+            git(&origin, &["add", "."]);
+            commit(&format!("docs: register {n}"));
+        }
+        let tip = Real.run("git", &["rev-parse", "HEAD"], &origin, None).unwrap().trim().to_string();
+        let url = format!("file://{}", origin.display());
+        // With the remote reachable the old versions are fetched on demand: all three read.
+        git(dir.path(), &["clone", "-q", "--filter=blob:none", &url, "reachable"]);
+        assert_eq!(register_history(&dir.path().join("reachable"), &tip).unwrap().len(), 3);
+        // A second clone, then the server goes away: only HEAD's contents are local.
+        let clone = dir.path().join("gone");
+        git(dir.path(), &["clone", "-q", "--filter=blob:none", &url, "gone"]);
+        git(&clone, &["remote", "set-url", "origin", "file:///no/such/server"]);
+        let why = register_history(&clone, &tip).expect_err("two of three versions are unreadable: not measured, not a shorter history");
+        assert!(why.contains("NOT MEASURED") && why.contains("ci old-versions"), "{why}");
+    }
+
+    /// A commit that really deleted the register has no version: that is not an error.
+    #[test]
+    fn a_commit_that_deleted_the_register_has_no_version_and_is_no_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let init = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/gates.toml"), entry("debrief-v1.1.0")).unwrap();
+        git(root, &["add", "."]);
+        git(root, &[&init[..], &["commit", "-q", "-m", "one"]].concat());
+        git(root, &["rm", "-q", "docs/gates.toml"]);
+        git(root, &[&init[..], &["commit", "-q", "-m", "delete"]].concat());
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/gates.toml"), entry("debrief-v1.2.0")).unwrap();
+        git(root, &["add", "."]);
+        git(root, &[&init[..], &["commit", "-q", "-m", "three"]].concat());
+        assert_eq!(register_history(root, "main").unwrap().len(), 2);
+        assert_eq!(register_read(root, "HEAD~1").unwrap(), None);
     }
 
     #[test]

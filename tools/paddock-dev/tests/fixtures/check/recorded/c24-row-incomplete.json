@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C24"
+ ],
+ "findings": [
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/REVIEWED.md",
+   "line": 5,
+   "message": "dark/a.png: the row needs a reviewer and an ISO date",
+   "fix": "Fill in the reviewer and the date (YYYY-MM-DD)."
+  },
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/REVIEWED.md",
+   "line": 6,
+   "message": "light/b.png: the row needs a reviewer and an ISO date",
+   "fix": "Fill in the reviewer and the date (YYYY-MM-DD)."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

@@ -1,0 +1,7 @@
+2026-12-12T10:27:10.4809322Z Job: app
+2026-12-12T10:29:56.6704456Z Success - Post Angular build cache
+2026-12-12T10:29:57.0397693Z Success - Post npm download cache
+2026-12-12T10:29:57.0917617Z Success - Post ./.gitea/actions/node-caches
+2026-12-12T10:29:57.4629910Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T10:29:57.4631593Z Cleaning up container for job app pitwall (ubuntu-latest, e2e-2)
+2026-12-12T10:29:58.3236360Z Job succeeded

@@ -24,13 +24,18 @@
 //! The flake history reads one app at a time, so the history covers the app of the run's workflow and of its `app <name>` jobs. Failures
 //! of shared jobs (`crate`, `paddock-dev`) have no flake history; the report says so.
 //!
-//! The classification ([`status_of`]) is pure; [`collect`] reads the server.
+//! The classification ([`status_of`]) is pure; [`collect`] reads the server. For each NEW failure, [`breaking::find`] names the last
+//! green and first red run on the run's ref and the commits between them (user decision 753).
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::flakes::{self, Kind};
 use super::infra::{self, Fault};
+use super::job_record;
 use super::logfind;
+use super::results;
 use crate::job_outcome::JobOutcome;
+
+pub mod breaking;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -119,7 +124,7 @@ pub enum Status {
     Unknown(String),
     /// The job failed because of the infrastructure, not the code ([`super::infra::classify`]: an upload timeout or the runner's
     /// teardown stall, user decision 289): rerun its failed jobs once. Its tests are not judged.
-    Infra(&'static str),
+    Infra(Fault),
 }
 
 /// Flake evidence by test name: runs listed, runs examined.
@@ -326,18 +331,18 @@ impl Report {
         for w in why {
             out.push_str(&format!("unknown: {w}\n"));
         }
-        let infra: BTreeSet<&str> = self
+        // One line per distinct fault, worded by the one place that knows what is rerun (`Fault::next_step`).
+        let infra: BTreeSet<String> = self
             .rows
             .iter()
             .filter_map(|r| match &r.status {
-                Status::Infra(w) => Some(*w),
+                Status::Infra(f) => f.next_step(),
                 _ => None,
             })
             .collect();
-        for w in infra {
-            out.push_str(&format!(
-                "infra: {w}; next step: rerun the run's failed jobs once (`./dev ci rule54` does this itself)\n"
-            ));
+        for line in infra {
+            out.push_str(&line);
+            out.push('\n');
         }
         for g in &self.gaps {
             out.push_str(&format!("note: {g}\n"));
@@ -389,7 +394,7 @@ impl Report {
                 }
                 match (&r.status, &r.test) {
                     (Status::Unknown(w), _) | (_, Test::Unread(w)) => v["why"] = json!(w),
-                    (Status::Infra(w), _) => v["why"] = json!(w),
+                    (Status::Infra(f), _) => v["why"] = json!(f.to_string()),
                     _ => {}
                 }
                 v
@@ -427,26 +432,51 @@ fn retried_ok(f: &logfind::Findings) -> BTreeSet<String> {
 }
 
 /// A failed job's tests: the names, `WholeJob` when the log has none, or why it cannot be said.
-fn read_job(client: &mut Client, job: &TimedJob) -> Result<BTreeSet<String>, String> {
-    read_job_ends(client, job).map(|(names, _, _)| names)
+fn read_job(client: &mut Client, run: &RunInfo, job: &TimedJob) -> Result<BTreeSet<String>, String> {
+    // A baseline job's fault is not used: a fresh classifier asks the runners only for the rare job cut short with no record.
+    read_job_ends(client, &mut infra::Classifier::default(), run, job).map(|(names, _, _)| names)
 }
 
 /// A failed job's tests, of them those that passed on a retry in this run (the runner marked them flaky), and whether the job failed
-/// because of the infrastructure ([`infra::classify`] over the same log).
-fn read_job_ends(client: &mut Client, job: &TimedJob) -> Result<(BTreeSet<String>, BTreeSet<String>, Fault), String> {
+/// because of the infrastructure ([`infra::Classifier`] over the same log).
+fn read_job_ends(
+    client: &mut Client,
+    classifier: &mut infra::Classifier,
+    run: &RunInfo,
+    job: &TimedJob,
+) -> Result<(BTreeSet<String>, BTreeSet<String>, Fault), String> {
     match client.log(job.id) {
         Ok(Some(t)) if !t.trim().is_empty() => {
-            let fault = infra::classify(job, Some(&t));
-            let f = logfind::read(&t);
+            let fault = classifier.classify(client, job, Some(&t));
+            // The job's results file first, its log for a tool with no lines ([`results::of_job`], user decision 398).
+            // per-item: one named artifact lookup per failed job; a run has a few failed jobs.
+            let f = results::of_job(client, run.id, run.run_attempt.max(1), &job.name, &t).findings;
             match f.broken {
                 Some(_) if fault != Fault::Real => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
                 Some(why) => Err(format!("job \"{}\": {why}", job.name)),
                 None => Ok((names_of(&f), retried_ok(&f), fault)),
             }
         }
-        Ok(_) => Err(format!("job \"{}\": the server has no log for it", job.name)),
+        // No log at all: the job's own records may still say it never ran (user decision 388, run 10144), which is infra.
+        Ok(None) => match classifier.classify(client, job, None) {
+            Fault::Real => Err(format!("job \"{}\": the server has no log for it", job.name)),
+            fault => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
+        },
+        Ok(Some(_)) => Err(format!("job \"{}\": the server has no log for it", job.name)),
         Err(e) => Err(format!("job \"{}\": its log could not be read ({e})", job.name)),
     }
+}
+
+/// The note for a job whose record counts an out-of-memory kill (`oom_kill` above 0 in its `metrics`), with its memory peak when it has one.
+fn oom_note(job: &str, metrics: Option<&Value>) -> Option<String> {
+    let n = metrics?.get("oom_kill")?.as_u64().filter(|n| *n > 0)?;
+    let peak = metrics?
+        .get("memory_peak_mb")
+        .and_then(Value::as_u64)
+        .map_or_else(String::new, |p| format!(", peak {p} MB"));
+    Some(format!(
+        "job {job:?}: {n} process(es) were killed for lack of memory (oom_kill in its result record{peak}); a failure with exit 137 or \"Killed\" is this, not a failed test"
+    ))
 }
 
 /// The finished runs of a workflow on main other than the triaged one, newest first, read a page of the run list at a time as they
@@ -520,7 +550,7 @@ fn job_in(client: &mut Client, run: &RunInfo, jobs: &[TimedJob], name: &str, log
         InRun::NotRun(format!("run {} ended it {} before it ran", run.id, j.outcome))
     } else {
         log(&format!("baseline run {} job {}: reading the log", run.id, j.id));
-        InRun::Result(JobState::Failed(read_job(client, j)))
+        InRun::Result(JobState::Failed(read_job(client, run, j)))
     }
 }
 
@@ -649,6 +679,9 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         .timed_jobs(run.id)?
         .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
     let mut skipped_jobs = 0;
+    // Jobs whose own result record counts an out-of-memory kill: a failure of exit 137 or "Killed" there is this, not a failed test.
+    let mut oom_notes: Vec<String> = Vec::new();
+    let mut classifier = infra::Classifier::default();
     let mut failed: Vec<FailedJob<'_>> = Vec::new();
     // The jobs to triage: failures, cancels, jobs that never finished or ended in an unknown word. A pass and a skip have
     // nothing to triage.
@@ -657,19 +690,34 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         JobOutcome::Passed | JobOutcome::Skipped => false,
     };
     for j in jobs.iter().filter(|j| to_triage(&j.outcome)) {
-        if j.is_caller() || j.never_ran() {
+        if j.is_caller() {
             skipped_jobs += 1;
             continue;
         }
+        if j.never_ran() {
+            // A job marked failed that never ran is Gitea's state disagreeing with the log when it has none (user decision 388, run
+            // 10144): one INFRA row. Any other job that never ran has nothing to triage.
+            match (j.outcome == JobOutcome::Failed).then(|| read_job_ends(client, &mut classifier, &run, j)) {
+                Some(Ok((n, r, f))) if f.is_infra() => failed.push((j, Ok(n), r, f)),
+                _ => skipped_jobs += 1,
+            }
+            continue;
+        }
         log(&format!("run {} job {} \"{}\": reading the log", run.id, j.id, j.name));
-        let (names, retried, fault) = match read_job_ends(client, j) {
+        let (names, retried, fault) = match read_job_ends(client, &mut classifier, &run, j) {
             Ok((n, r, f)) => (Ok(n), r, f),
             Err(why) => (Err(why), BTreeSet::new(), Fault::Real),
         };
+        // per-item: one named record lookup per failed job; a run has a few failed jobs.
+        if let job_record::Found::Record(rec) = job_record::fetch(client, run.id, run.run_attempt.max(1), &j.name)
+            && let Some(note) = oom_note(&j.name, rec.metrics.as_ref())
+        {
+            oom_notes.push(note);
+        }
         failed.push((j, names, retried, fault));
     }
     let failed_names: BTreeSet<String> = failed.iter().map(|(j, _, _, _)| j.name.clone()).collect();
-    let mut gaps = Vec::new();
+    let mut gaps = oom_notes;
     // The baseline.
     let mut main_runs = MainRuns::new(run.workflow(), run.id);
     let base_run = match req.against {
@@ -745,11 +793,11 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
     let mut rows = Vec::new();
     for (j, tests, retried, fault) in &failed {
         // An infra fault is one row for the job: its tests are not judged, the job is rerun.
-        if let Fault::Infra(what) = fault {
+        if fault.is_infra() {
             rows.push(Row {
                 job: j.name.clone(),
                 test: Test::WholeJob,
-                status: Status::Infra(what),
+                status: Status::Infra(fault.clone()),
             });
             continue;
         }
@@ -898,6 +946,41 @@ mod tests {
         );
         assert_eq!(s.word(true, Some(9)), "FAILED (flaky history: 3 of 154 runs)");
         assert_eq!(s.kind(), "failed");
+    }
+
+    /// User decision 398: a failed job's tests come from its results file; the log only for a tool with no lines in it.
+    #[test]
+    fn a_failed_jobs_results_file_names_its_tests_and_its_retries_whatever_its_log_shows() {
+        let lines = "{\"v\":1,\"kind\":\"test\",\"tool\":\"nextest\",\"id\":\"bin t::fails\",\"outcome\":\"failed\"}\n\
+                     {\"v\":1,\"kind\":\"test\",\"tool\":\"nextest\",\"id\":\"bin t::flaky\",\"outcome\":\"flaky\"}\n\
+                     {\"v\":1,\"kind\":\"end\",\"tool\":\"nextest\",\"tests\":2}\n";
+        let mut f = Fake::default();
+        f.log(5, "Job: x\nthe log of a job whose tests it no longer shows\n");
+        crate::ci_runs::testutil::serve_results(
+            &mut f,
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions",
+            3,
+            "job x",
+            991,
+            lines,
+        );
+        let job = TimedJob::from_json(&json!({"id": 5, "name": "job x", "conclusion": "failure", "runner_id": 1, "steps": []}));
+        let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
+        let (names, retried, _) = read_job_ends(
+            &mut c,
+            &mut infra::Classifier::default(),
+            &RunInfo {
+                id: 3,
+                ..Default::default()
+            },
+            &job,
+        )
+        .unwrap();
+        assert_eq!(
+            names.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["bin t::fails", "bin t::flaky"]
+        );
+        assert_eq!(retried.iter().map(String::as_str).collect::<Vec<_>>(), ["bin t::flaky"]);
     }
 
     #[test]
@@ -1132,6 +1215,33 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_job_whose_record_counts_an_oom_kill_gets_a_note_naming_it_and_one_without_gets_none() {
+        let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+        let record = |oom: u64| job_record::JobRecord {
+            job: MAC.into(),
+            run: 7961,
+            attempt: 1,
+            status: "failure".into(),
+            steps: vec![],
+            ended: "2026-11-29T10:00:00Z".into(),
+            metrics: Some(serde_json::json!({"oom_kill": oom, "memory_peak_mb": 900})),
+        };
+        for (oom, noted) in [(2, true), (0, false)] {
+            let mut f = fake();
+            crate::ci_runs::testutil::serve_record(&mut f, api, 9001, &record(oom));
+            let r = triage_with(f, 7961, None);
+            let note = r.gaps.iter().find(|g| g.contains("oom_kill"));
+            assert_eq!(note.is_some(), noted, "{oom}: {:?}", r.gaps);
+            if let Some(n) = note {
+                assert!(
+                    n.contains(MAC) && n.contains("2 process(es)") && n.contains("900 MB") && n.contains("exit 137"),
+                    "{n}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn run_7961_has_one_timed_out_test_and_it_is_new_against_main() {
         let r = triage(7961, None);
         assert_eq!(r.rows.len(), 1);
@@ -1267,12 +1377,65 @@ mod tests {
         );
         let r = triage_with(f, 9837, None);
         assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
-        assert_eq!(r.rows[0].status, Status::Infra(super::infra::TEARDOWN_STALL_WHAT), "{:?}", r.rows);
+        assert_eq!(
+            r.rows[0].status,
+            Status::Infra(Fault::Infra(super::infra::TEARDOWN_STALL_WHAT)),
+            "{:?}",
+            r.rows
+        );
         assert!(r.rows[0].job.starts_with("ui ("), "{:?}", r.rows);
         let text = r.text();
         assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
         assert!(text.contains("rerun the run's failed jobs once"), "{text}");
         assert_eq!(r.json()["counts"]["infra"], 1);
+    }
+
+    /// User decision 388: run 10144's `app dyno (ubuntu-latest, e2e-1)` (no log, no step that ran) is one INFRA row, never NEW, and the
+    /// report says to rerun that job alone. Recorded with `./dev ci record-fixture 10144 --name gitea-state-no-log`.
+    #[test]
+    fn a_gitea_state_mismatch_is_one_infra_row_never_new_and_says_to_rerun_that_job_alone() {
+        let f = Fake::from_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/gitea-state-no-log"),
+            "example/paddock",
+        );
+        let r = triage_with(f, 10144, None);
+        assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+        assert_eq!(
+            r.rows[0].status,
+            Status::Infra(Fault::Infra(super::infra::STATE_MISMATCH_WHAT)),
+            "{:?}",
+            r.rows
+        );
+        let text = r.text();
+        assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
+        assert!(
+            text.contains("infra: Gitea state disagrees with the log; next step: rerun that job alone once"),
+            "{text}"
+        );
+        assert!(!text.contains("infra: infra:"), "{text}");
+    }
+
+    /// User decision 393 (one mechanism with 388): run 10237's `app spotter (windows-latest)` lost its runner (no end line, no result
+    /// record, the runners API lists it offline). Triage reports it as one INFRA row, never NEW, like every other reader, and says to
+    /// rerun that job alone.
+    #[test]
+    fn a_job_that_lost_its_runner_is_one_infra_row_never_new() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+        let r = triage_with(Fake::from_dir(&dir, "example/paddock"), 10237, None);
+        assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+        assert_eq!(
+            r.rows[0].status,
+            Status::Infra(Fault::RunnerLost("runner-3".into())),
+            "{:?}",
+            r.rows
+        );
+        let text = r.text();
+        assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
+        assert!(
+            text.contains("infra: runner runner-3 lost; next step: rerun that job alone once"),
+            "{text}"
+        );
+        assert!(!text.contains("infra: infra:"), "{text}");
     }
 
     // Nightly 9021 against main (recorded: runs 9021, 8658, 8331, 8284 and 8226 of nightly.yml). The last finished main nightly,

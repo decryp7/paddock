@@ -50,7 +50,8 @@ impl Evidence {
             Evidence::CiRun { .. } => "ci_run",
         }
     }
-    fn id(&self) -> String {
+    /// The evidence's id: the record's id, or the CI run number.
+    pub fn id(&self) -> String {
         match self {
             Evidence::Record { id, .. } => id.clone(),
             Evidence::CiRun { run, .. } => run.to_string(),
@@ -67,6 +68,46 @@ impl Evidence {
         match self {
             Evidence::Record { outcome, .. } | Evidence::CiRun { outcome, .. } => outcome,
         }
+    }
+}
+
+/// Which rows a pass record covers. A `./dev land` push check (`--set land`) runs the fast rows and shows the slow ones as skipped, which is
+/// exactly what a developer's push hook runs, so that record stands for that push; it is no full-set pass for anything else (ER-33).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Every row of the plan ran or was skipped by the plan itself.
+    Full,
+    /// The landing push check: every row but the slow ones (the host tests), which the landing CI run runs.
+    Land,
+}
+
+impl Scope {
+    fn word(self) -> &'static str {
+        match self {
+            Scope::Full => "full",
+            Scope::Land => "land",
+        }
+    }
+    /// A record without a scope is a full one (the only kind written before the land scope existed).
+    fn of_record(v: &Value) -> Option<Scope> {
+        match v["scope"].as_str() {
+            None | Some("full") => Some(Scope::Full),
+            Some("land") => Some(Scope::Land),
+            Some(_) => None,
+        }
+    }
+    /// Whether a record of this scope stands for a push that needs `need`.
+    pub fn covers(self, need: Scope) -> bool {
+        self == Scope::Full || need == Scope::Land
+    }
+}
+
+/// The scope of the record a finished run of these arguments may leave: its row set (None for a partial one).
+pub fn scope_of(args: &PrePushArgs) -> Option<Scope> {
+    match args.set {
+        super::train_split::RowSet::All => Some(Scope::Full),
+        super::train_split::RowSet::Land => Some(Scope::Land),
+        _ => None,
     }
 }
 
@@ -112,7 +153,7 @@ pub const MAX_CHAIN: usize = 8;
 /// The record of this exact sha: its sha matches, its `evidence` (a serialized `paddock_cli::Evidence` of a pass of this tool) is
 /// about this commit and adopts against the tree the repository has now (`Evidence::adopt`, ADR 0089 amendment), and it was measured
 /// from `base` or an older commit ([`covers`]). `Err` says why not, for the trail.
-fn read_record(root: &Path, state: &Path, sha: &str, base: &str) -> Result<Evidence, String> {
+fn read_record(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) -> Result<Evidence, String> {
     if let Some(v) = std::fs::read_to_string(record_path(state, sha))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -120,18 +161,36 @@ fn read_record(root: &Path, state: &Path, sha: &str, base: &str) -> Result<Evide
     {
         return Err("the pass record was made with another set of push-gate rows than this tool has (a row was added since)".into());
     }
-    let (id, outcome, from) = read_one(root, state, sha).ok_or("no valid pass record")?;
-    covers(root, state, &from, base, MAX_CHAIN)?;
+    let (id, outcome, from, _) = read_one(root, state, sha, need)
+        .ok_or("no valid pass record that covers the rows this push runs (a record of the land set covers only a developer's push)")?;
+    covers(root, state, &from, base, MAX_CHAIN, need)?;
     Ok(Evidence::Record { id, outcome })
 }
 
-/// One record, adopted: its id, outcome and base commit.
-fn read_one(root: &Path, state: &Path, sha: &str) -> Option<(String, Outcome, String)> {
+/// Whether `sha` has a valid pass record (the push gate passed on it): evidence a later push may be measured from.
+pub fn has_record(root: &Path, state: &Path, sha: &str) -> bool {
+    read_one(root, state, sha, Scope::Full).is_some()
+}
+
+/// The rows a pass record of at least `need` passed on this exact commit, measured from `base` or older: the record's id and its
+/// passed rows. A push to main does not run them again (ER-8); `None` when there is no such record, and the push runs its rows.
+pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) -> Option<(String, Vec<String>)> {
+    let (id, _, from, gates) = read_one(root, state, sha, need)?;
+    covers(root, state, &from, base, MAX_CHAIN, need).ok()?;
+    Some((id, gates))
+}
+
+/// One record of at least `need`, adopted: its id, outcome, base commit and passed rows.
+fn read_one(root: &Path, state: &Path, sha: &str, need: Scope) -> Option<(String, Outcome, String, Vec<String>)> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(record_path(state, sha)).ok()?).ok()?;
     if v["sha"] != sha {
         return None;
     }
+    if !Scope::of_record(&v)?.covers(need) {
+        return None;
+    }
     let from = v["base_commit"].as_str()?.to_string();
+    let gates: Vec<String> = v["gates"].as_array()?.iter().filter_map(|g| g.as_str().map(String::from)).collect();
     // A record made with another set of rows says nothing about a row added since (ER-33).
     if v["gate_rows"].as_str() != Some(row_set().as_str()) {
         return None;
@@ -141,14 +200,14 @@ fn read_one(root: &Path, state: &Path, sha: &str) -> Option<(String, Outcome, St
         return None;
     }
     match Proof::adopt(proof, &GitRepo(root)) {
-        outcome @ Outcome::KnownCommit(_) => Some((v["id"].as_str().unwrap_or_default().to_string(), outcome, from)),
+        outcome @ Outcome::KnownCommit(_) => Some((v["id"].as_str().unwrap_or_default().to_string(), outcome, from, gates)),
         _ => None,
     }
 }
 
 /// Whether a record measured from `from` covers a push measured from `base`: `from` is `base` or one of its ancestors, or `from`
 /// has a valid record of its own that covers `base` (at most `depth` more records).
-fn covers(root: &Path, state: &Path, from: &str, base: &str, depth: usize) -> Result<(), String> {
+fn covers(root: &Path, state: &Path, from: &str, base: &str, depth: usize, need: Scope) -> Result<(), String> {
     let short = |s: &str| s[..s.len().min(12)].to_string();
     let Some(base_sha) = commit_of(root, base) else {
         return Err(format!("the push's base {base} is not a commit here"));
@@ -164,8 +223,10 @@ fn covers(root: &Path, state: &Path, from: &str, base: &str, depth: usize) -> Re
     if depth == 0 {
         return Err(format!("{refused} (and the chain of records is longer than {MAX_CHAIN})"));
     }
-    match read_one(root, state, from) {
-        Some((_, _, next)) => covers(root, state, &next, base, depth - 1).map_err(|e| format!("{refused}; through its own record: {e}")),
+    match read_one(root, state, from, need) {
+        Some((_, _, next, _)) => {
+            covers(root, state, &next, base, depth - 1, need).map_err(|e| format!("{refused}; through its own record: {e}"))
+        }
         None => Err(format!("{refused}, and {} has no valid pass record of its own", short(from))),
     }
 }
@@ -178,13 +239,28 @@ fn commit_of(root: &Path, rev: &str) -> Option<String> {
 /// is what the run was measured from, `base_commit` that commit (what [`covers`] compares) and `evidence` the pass's own
 /// `paddock_cli::Evidence` (taken from the run's `Clean` outcome, so only a real pass can leave one).
 pub fn write_record(root: &Path, state: &Path, sha: &str, base: &str, gates: &[String], now: u64, pass: &Outcome) -> Result<(), String> {
+    write_record_scoped(root, state, sha, base, gates, now, pass, Scope::Full)
+}
+
+/// [`write_record`] for the rows of `scope`.
+#[allow(clippy::too_many_arguments)]
+pub fn write_record_scoped(
+    root: &Path,
+    state: &Path,
+    sha: &str,
+    base: &str,
+    gates: &[String],
+    now: u64,
+    pass: &Outcome,
+    scope: Scope,
+) -> Result<(), String> {
     let Outcome::Clean(passed) = pass else {
         return Err("the run did not end in a pass, so there is nothing to record".into());
     };
     let tree = tree_of(root, sha).ok_or_else(|| format!("the tree of {sha} cannot be read"))?;
     let base_commit = commit_of(root, base).ok_or_else(|| format!("the base {base} is not a commit here"))?;
     let rec = json!({
-        "id": format!("{}@{now}", &sha[..sha.len().min(12)]), "sha": sha, "tree": tree, "base": base, "base_commit": base_commit, "gates": gates, "gate_rows": row_set(),
+        "id": format!("{}@{now}", &sha[..sha.len().min(12)]), "sha": sha, "tree": tree, "base": base, "base_commit": base_commit, "gates": gates, "gate_rows": row_set(), "scope": scope.word(),
         "tool_version": env!("CARGO_PKG_VERSION"), "time": now, "evidence": passed.evidence().to_json(),
     });
     let path = record_path(state, sha);
@@ -198,7 +274,7 @@ pub fn recordable(args: &PrePushArgs, accepted: usize, extra: usize, exit: Exit)
     args.files.is_empty()
         && args.base.is_none()
         && args.only.is_empty()
-        && args.set == super::train_split::RowSet::All
+        && scope_of(args).is_some()
         && !args.dry_run
         && accepted == 0
         && extra == 0
@@ -213,6 +289,19 @@ pub fn find(
     pushed: &[String],
     bases: &[&str],
     look: &dyn Lookups,
+) -> (Option<Vec<Evidence>>, Vec<String>) {
+    find_for(root, state, remote, pushed, bases, look, Scope::Full)
+}
+
+/// [`find`] for a push that runs the rows of `need` only (a developer's push runs the land set): a record of that scope stands for it.
+pub fn find_for(
+    root: &Path,
+    state: &Path,
+    remote: Option<&str>,
+    pushed: &[String],
+    bases: &[&str],
+    look: &dyn Lookups,
+    need: Scope,
 ) -> (Option<Vec<Evidence>>, Vec<String>) {
     let mut trail = Vec::new();
     let mut ls: Option<Option<String>> = None;
@@ -237,7 +326,7 @@ pub fn find(
         )
         .is_some_and(|t| !t.trim().is_empty());
         let found = if on_remote {
-            read_record(root, state, sha, base)
+            read_record(root, state, sha, base, need)
         } else {
             Err(format!(
                 "the push's base {} is on no remote-tracking ref of {tracking}, so no pass record counts against it",

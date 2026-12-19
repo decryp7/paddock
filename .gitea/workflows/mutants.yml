@@ -3,7 +3,7 @@
 # it claims to check (`./dev mutants gate`, tools/paddock-dev/src/mutants_gate.rs).
 #
 # It is NOT part of ci.yml: its eight shards took about 55 minutes each in trial 9349, held the Linux runner and made trains queue
-# 43 to 62 minutes. It runs after a landing (a push to main) and by dispatch, report-only (ER-41, review 2026-12-11): a MISSED mutant is a
+# 43 to 62 minutes. It runs once a night after the nightly's window (a schedule, decision 432: it ran after each landing before) and by dispatch, report-only (ER-41, review 2026-12-11): a MISSED mutant is a
 # `::warning::` annotation naming the function and the mutation, and the run stays green. A shard whose positive control fails, and a run
 # that measured nothing, end red (rule 113: exit 7 or 6 from `./dev mutants gate` and `./dev mutants record`).
 #
@@ -12,21 +12,20 @@
 #           mutants the diff has; at most MAX_PER_LANDING (60) of them are chosen, round-robin over the changed functions (user decision
 #           2026-11-28), the rest NOT MEASURED; the chosen are split in slices (one more for each SHARD_TARGET mutants up to MAX_SHARDS, then as
 #           many as keep each within MAX_PER_SHARD). Every shard makes the same choice from its own listing of the same diff.
-#   shards  one leg per started slice, TWO AT A TIME (`max-parallel: 2`, user decision 2026-11-28), each `./dev mutants gate --shard k/n`; each prints one
+#   shards  one leg per started slice, as the runners' capacity allows (no `max-parallel`, user decision 652), each `./dev mutants gate --shard k/n`; each prints one
 #           `mutants shard result:` line. A mutant's tests stop at the first failure and its build is incremental (mutants_gate.rs,
 #           NEXTEST_EXTRA and MUTANTS_ENV; docs/benchmarks.md, "Mutation testing: the per-mutant cost").
 #   record  per shard, measured, in part or NOT MEASURED (`./dev mutants record`: the result lines, read through the Actions API).
 #
-# How it yields to trains, and never holds capacity one needs (ER-43): the Linux runner has 3 slots (conformance/ci/runner-slots.json).
+# How it yields to trains, and never holds capacity one needs (ER-43): the Linux runner's capacity is its own configuration.
 #   1. The plan job and every shard first ask `./dev ci schedule-skip --any-event`: while a train's dispatch run on `train/*` is queued or
 #      running, the part ends at once, measures nothing and says so (`::notice::skipped: train ...`). Nothing WAITS, so no job of this
-#      workflow sits on a slot while a train needs it (a waiting job is a held slot: runner-wait's own note). The skipped diff is named in
+#      workflow sits on a slot while a train needs it. The skipped diff is named in
 #      the record line: dispatch this workflow again with `base` set to it.
-#   2. At most two shards run at once (Gitea Actions has no "parallel only when idle": each shard's own check above is what makes the
-#      second one yield, since it runs that check when it starts), so this workflow holds at most two of the three slots: a train queued
-#      meanwhile starts on the third at once, the shards still waiting end at their check, and a train job that needs a second slot waits
-#      for at most one shard (SHARD_TARGET mutants, about 35 minutes expected, `timeout-minutes` below). No job of this workflow waits on a
-#      slot (ER-43).
+#   2. The shards are not capped (user decision 652): every shard starts as soon as the runners have capacity, and each one asks the check
+#      above when it starts, so a shard that starts after a train was queued ends at once and measures nothing. A shard that is already
+#      running is not stopped: a train job that needs its slot waits for it, at most one shard (SHARD_TARGET mutants, about 35 minutes
+#      expected, `timeout-minutes` below). No job of this workflow waits on a slot (ER-43).
 #   3. A newer landing queues behind a running run (`concurrency`, no cancel: cancelling would lose the older diff).
 # A run that cannot read the Actions runs proceeds (fail open, with a warning), as the scheduled runs do.
 
@@ -34,8 +33,10 @@ name: mutants
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
-  push:
-    branches: [main]
+  # Foundation phase (user decision 432, 2026-12-16): once a night after the nightly's window (06:33 UTC+8; the quiet window ends 06:30)
+  # over the day's landings, no longer after each landing. A scheduled run diffs from the last commit older than 26 h.
+  schedule:
+    - cron: "33 22 * * *"
   workflow_dispatch:
     inputs:
       dispatch_id:
@@ -85,12 +86,22 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      # The scheduled run asks as every scheduled workflow does (the schedule-skip action: never skipped twice in a row, nor past 36 h since its
+      # last measured run); the step below asks for any event, a manual run too, as the shards do.
+      - id: train
+        if: github.event_name == 'schedule'
+        uses: ./.gitea/actions/schedule-skip
+        with:
+          workflow: mutants.yml
+          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
       - name: Yield to a train
         id: yield
         env:
           PLAN_TOKEN: ${{ github.token }}
+          ACTION_SKIP: ${{ steps.train.outputs.skip }}
         run: |
           out=$(mktemp)
+          if [ "$ACTION_SKIP" = true ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "::notice::skipped: a train is in CI (schedule-skip action)"; exit 0; fi
           if GITHUB_OUTPUT="$out" ./dev ci schedule-skip --any-event --workflow mutants.yml; then skip=$(sed -n 's/^skip=//p' "$out"); else echo "::warning::mutants: ./dev ci schedule-skip did not run; this run proceeds (fail open)"; skip=false; fi
           echo "skip=${skip:-false}" >> "$GITHUB_OUTPUT"
       - name: The base of the diff
@@ -99,9 +110,12 @@ jobs:
         env:
           INPUT_BASE: ${{ github.event.inputs.base }}
           BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
         run: |
           base="$INPUT_BASE"
           if [ -z "$base" ]; then base="$BEFORE"; fi
+          # The nightly run (decision 432): the day's landings, from the last commit of main older than 26 hours.
+          if [ -z "$base" ] && [ "$EVENT" = schedule ]; then base=$(git rev-list -1 --before='26 hours ago' HEAD) || base=""; fi
           # A push that creates a branch has an all-zero `before`; a dispatch without a base has none: the commit's first parent.
           if [ -z "$base" ] || [ -z "${base//0/}" ]; then base=$(git rev-parse HEAD^1) || { echo "::error::mutants: no base to diff from (no input, no push before, no parent). Next step: dispatch with a base"; exit 1; }; fi
           case "$base" in -*) echo "::error::mutants: base '$base' is not a commit"; exit 1 ;; esac
@@ -114,6 +128,7 @@ jobs:
         if: ${{ steps.yield.outputs.skip != 'true' }}
         run: |
           pin=$(./dev mutants pin)
+          # probe-quiet: a missing cargo-mutants answers empty, which differs from the pin: it is installed on the next line
           if [ "$(cargo mutants --version 2>/dev/null | cut -d' ' -f2)" != "$pin" ]; then
             cargo install cargo-mutants --version "$pin" --locked
           fi
@@ -133,12 +148,11 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    # Two shards at once (user decision 2026-11-28): at most two of the three Linux slots, so a train always finds one, and each shard
+    # Every shard starts when the runners have capacity (user decision 652: no number of shards at once); each shard
     # yields at its start while a train is queued or running. A shard is about SHARD_TARGET mutants, at most MAX_PER_SHARD.
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     env:
@@ -171,6 +185,7 @@ jobs:
         if: ${{ steps.yield.outputs.skip != 'true' }}
         run: |
           pin=$(./dev mutants pin)
+          # probe-quiet: a missing cargo-mutants answers empty, which differs from the pin: it is installed on the next line
           if [ "$(cargo mutants --version 2>/dev/null | cut -d' ' -f2)" != "$pin" ]; then
             cargo install cargo-mutants --version "$pin" --locked
           fi

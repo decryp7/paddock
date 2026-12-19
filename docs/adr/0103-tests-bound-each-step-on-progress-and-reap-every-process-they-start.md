@@ -7,6 +7,7 @@
   redesign (about 1-2 agent-days) for the class "tests time out on the loaded Mac" on the night of 2026-11-14 (relayed in the
   designer's brief), and the coordinator decided D1-D4 within that approval on 2026-11-15. Built on
   `feat/test-timing-redesign`, merged in train 12.
+- Amendment 2026-12-16 (user decisions 439 to 441): finish the process work fail-closed (17.5 to 19.5 agent-days), salvage the 0112 branch, `leak-timeout` measure then fail: [amendments/0119-0112-0100-0103-process-fail-closed-2026-12-16.md](amendments/0119-0112-0100-0103-process-fail-closed-2026-12-16.md).
 - Date: 2026-11-14 (revised 2026-11-15)
 - Related: ER-12 (no limit raised without a measured cause), ER-14 (no process outlives its test), ER-20, ER-21 / rule 40 (a
   recurring class gets a redesign), ER-22 (share first), ER-27, ER-28, ER-37 / rule 76, ER-41 (new checks start report-only);

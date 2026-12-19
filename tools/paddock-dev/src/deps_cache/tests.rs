@@ -1,12 +1,12 @@
 use super::*;
+use std::fs::File;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
-const WAIT: Duration = Duration::from_secs(60);
 const MARK: Markers<'static> = &["node_modules/.package-lock.json"];
 
 fn cache(dir: &Path) -> Cache {
-    Cache::with_cap_bytes(dir.join("cache"), u64::MAX, WAIT)
+    Cache::with_cap_bytes(dir.join("cache"), u64::MAX, paddock_testkit::HANG_GUARD)
 }
 
 /// A tree with what an install leaves: a marker, a package, a relative link as in `.bin` and a second workspace folder.
@@ -254,7 +254,7 @@ fn big_entry(c: &Cache, d: &Path, name: &str, kib: usize) {
 #[test]
 fn eviction_removes_the_least_recently_used_until_the_cap_holds() {
     let d = tempfile::tempdir().unwrap();
-    let c = Cache::with_cap_bytes(d.path().join("cache"), 250 * 1024, WAIT);
+    let c = Cache::with_cap_bytes(d.path().join("cache"), 250 * 1024, paddock_testkit::HANG_GUARD);
     big_entry(&c, d.path(), "node-modules-old", 100);
     big_entry(&c, d.path(), "node-modules-mid", 100);
     age(&d.path().join("cache/node-modules-old"), 3000);
@@ -269,7 +269,7 @@ fn eviction_removes_the_least_recently_used_until_the_cap_holds() {
 #[test]
 fn eviction_never_removes_the_entry_just_used_or_one_that_is_locked() {
     let d = tempfile::tempdir().unwrap();
-    let c = Cache::with_cap_bytes(d.path().join("cache"), 1, WAIT); // every entry is over the cap
+    let c = Cache::with_cap_bytes(d.path().join("cache"), 1, paddock_testkit::HANG_GUARD); // every entry is over the cap
     big_entry(&c, d.path(), "node-modules-held", 10);
     age(&d.path().join("cache/node-modules-held"), 5000);
     let holder = OpenOptions::new()
@@ -277,7 +277,7 @@ fn eviction_never_removes_the_entry_just_used_or_one_that_is_locked() {
         .write(true)
         .open(d.path().join("cache/node-modules-held.lock"))
         .unwrap();
-    holder.try_lock_shared().unwrap(); // another run is cloning it out
+    let holder = HeldLock::try_lock(holder, Mode::Shared).unwrap().expect("free"); // another run is cloning it out
     big_entry(&c, d.path(), "node-modules-fresh", 10);
     assert!(
         d.path().join("cache/node-modules-fresh").is_dir(),
@@ -305,7 +305,7 @@ fn try_hit_never_waits_and_never_builds() {
         .write(true)
         .open(d.path().join("cache/node-modules-k.lock"))
         .unwrap();
-    builder.try_lock().unwrap(); // someone holds it exclusively
+    let builder = HeldLock::try_lock(builder, Mode::Exclusive).unwrap().expect("free"); // someone holds it exclusively
     assert!(!c.try_hit("node-modules-k", MARK, &b).unwrap());
     assert!(!b.join("node_modules").exists());
     drop(builder);
@@ -326,7 +326,7 @@ fn a_waiter_gives_up_with_the_cause_and_the_next_step() {
         .write(true)
         .open(d.path().join("cache/node-modules-k.lock"))
         .unwrap();
-    builder.try_lock().unwrap();
+    let _builder = HeldLock::try_lock(builder, Mode::Exclusive).unwrap().expect("free");
     let e = c.fetch("node-modules-k", MARK, &b, never).unwrap_err();
     assert!(e.contains("did not finish") && e.contains("Next:"), "{e}");
 }
@@ -334,7 +334,7 @@ fn a_waiter_gives_up_with_the_cause_and_the_next_step() {
 #[test]
 fn the_cache_declares_its_owner_cap_and_eviction_rule() {
     let (d, a, _) = trees();
-    let c = Cache::new(d.path().join("cache"), 7, WAIT);
+    let c = Cache::new(d.path().join("cache"), 7, paddock_testkit::HANG_GUARD);
     c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap();
     let owner: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join("cache/owner.json")).unwrap()).unwrap();
     assert_eq!(owner["cap_bytes"], 7u64 << 30);

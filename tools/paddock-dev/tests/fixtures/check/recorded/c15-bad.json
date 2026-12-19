@@ -1,0 +1,65 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C15"
+ ],
+ "findings": [
+  {
+   "check": "C15",
+   "severity": "error",
+   "rule": 7,
+   "file": ".gitea/workflows/c.yml",
+   "line": 1,
+   "message": "references the installed Chrome: - run: chrome --channel=\"chrome\"",
+   "fix": "Use the pinned Chrome for Testing (install-test-browser) or an explicit env var, never the installed browser."
+  },
+  {
+   "check": "C15",
+   "severity": "error",
+   "rule": 7,
+   "file": ".gitea/workflows/c.yml",
+   "line": 2,
+   "message": "references the installed Chrome: with: { x: channel=\"chrome\" }",
+   "fix": "Use the pinned Chrome for Testing (install-test-browser) or an explicit env var, never the installed browser."
+  },
+  {
+   "check": "C15",
+   "severity": "error",
+   "rule": 7,
+   "file": "app/e2e/a.spec.ts",
+   "line": 1,
+   "message": "references the installed Chrome: launch({ channel: 'chrome' });",
+   "fix": "Use the pinned Chrome for Testing (install-test-browser) or an explicit env var, never the installed browser."
+  },
+  {
+   "check": "C15",
+   "severity": "error",
+   "rule": 7,
+   "file": "scripts/run.sh",
+   "line": 1,
+   "message": "references the installed Chrome: open \"/Applications/Google Chrome.app\"",
+   "fix": "Use the pinned Chrome for Testing (install-test-browser) or an explicit env var, never the installed browser."
+  },
+  {
+   "check": "C15",
+   "severity": "error",
+   "rule": 7,
+   "file": "scripts/run.sh",
+   "line": 3,
+   "message": "references the installed Chrome: /usr/bin/google-chrome-stable --x",
+   "fix": "Use the pinned Chrome for Testing (install-test-browser) or an explicit env var, never the installed browser."
+  },
+  {
+   "check": "C15",
+   "severity": "error",
+   "rule": 7,
+   "file": "tests/x.ps1",
+   "line": 1,
+   "message": "references the installed Chrome: const c = \"C:\\\\Program Files\\\\Google\\\\Chrome\\\\Application\\\\chrome.exe\"; // é😀é😀é😀é😀é😀é😀é😀é😀é",
+   "fix": "Use the pinned Chrome for Testing (install-test-browser) or an explicit env var, never the installed browser."
+  }
+ ],
+ "waived": [],
+ "errors": 6,
+ "warnings": 0
+}

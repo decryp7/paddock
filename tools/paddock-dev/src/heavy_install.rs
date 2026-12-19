@@ -9,8 +9,9 @@
 //! private config file and is never printed. Nothing here touches `~/.cargo` or `~/.rustup`: the download is not a `cargo install`.
 
 use crate::ci_setup_rust::sha256_file;
-use crate::ci_tool::{NETWORK_ENV, ToolCall, tail};
+use crate::ci_tool::{NETWORK_ENV, ToolCall};
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_DEV_TOKEN, PADDOCK_THROTTLE_RELEASES};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::collections::HashMap;
@@ -18,23 +19,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Where the releases are (a test points it at a fake server).
-pub const RELEASES_ENV: &str = "PADDOCK_THROTTLE_RELEASES";
+pub const RELEASES_ENV: &str = PADDOCK_THROTTLE_RELEASES.name;
 /// The user's own Gitea.
 pub const DEFAULT_RELEASES: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download";
 
 /// The releases URL: [`RELEASES_ENV`], else [`DEFAULT_RELEASES`]; the real default is refused under a test run (ER-14).
-///
-/// A small local guard: it should later move onto the shared `ci_server` seam of `fix/tests-never-reach-ci` (`under_test`, `check_with`),
-/// which refuses the real Gitea host the same way; until that lands this file keeps its own marker list.
+/// The test run is told by the one guard, [`crate::ci_server::under_test`].
 pub fn releases_base(env: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
     if let Some(v) = env(RELEASES_ENV).filter(|v| !v.is_empty()) {
         return Ok(v);
     }
-    let under_test = cfg!(test)
-        || ["PADDOCK_TEST_RUN", "NEXTEST_RUN_ID", "RUST_TEST_THREADS"]
-            .iter()
-            .any(|k| env(k).is_some());
-    if under_test {
+    if crate::ci_server::under_test(env) {
         return Err(format!(
             "a test reached the real releases server ({DEFAULT_RELEASES}): set {RELEASES_ENV} to a fake server; tests never reach a real service (ER-14)"
         ));
@@ -273,8 +268,7 @@ fn download(i: &Install, work: &Path, file: &str) -> Result<PathBuf, String> {
     let url = format!("{}/throttle-v{}/{file}", i.base.trim_end_matches('/'), i.version);
     let dest = work.join(file);
     let mut call = ToolCall::new("curl")
-        .args(["-fsS", "--retry", "2", "--connect-timeout", "10", "--max-time", "300", "-o"])
-        .args([dest.to_string_lossy().into_owned(), url.clone()])
+        .args(["-fsS", "--connect-timeout", "10", "--max-time", "300"])
         .pass(NETWORK_ENV.iter().copied())
         .timeout(Duration::from_secs(330));
     if let Some(t) = i.token {
@@ -291,17 +285,28 @@ fn download(i: &Install, work: &Path, file: &str) -> Result<PathBuf, String> {
     if i.base.starts_with("https://") {
         call = call.args(["--proto", "=https"]);
     }
-    let ran = call.run(i.env, &mut std::io::sink());
+    let ran = crate::download::fetch(
+        i.env,
+        &call,
+        &url,
+        &dest,
+        &mut crate::wait::SystemClock::new(),
+        &mut std::io::stderr(),
+    );
     // The config, and with it the token, is gone as soon as curl has ended, whatever the outcome.
     let _ = std::fs::remove_file(work.join("curl.cfg"));
-    let ran = ran.map_err(|e| error(&format!("cannot start curl ({e})."), "install curl."))?;
-    if !ran.success {
-        return Err(error(
-            &format!("cannot download {url} ({}): {}", ran.how, tail(&ran.stderr, 3).trim()),
+    match ran {
+        Ok(()) => Ok(dest),
+        Err(crate::download::Failed::Start(e)) => Err(error(&format!("cannot start curl ({e})."), "install curl.")),
+        Err(crate::download::Failed::Tries { how, stderr, tries }) => Err(error(
+            &format!(
+                "cannot download {url} ({how}, after {tries} {}): {}",
+                if tries == 1 { "try" } else { "tries" },
+                stderr.trim()
+            ),
             "check that the tag exists and has this asset (throttle-release.yml), that PADDOCK_DEV_TOKEN can read the repository, and run it again.",
-        ));
+        )),
     }
-    Ok(dest)
 }
 
 /// Installs, or finds the same version already installed. `Err` is the whole `::error::` line.
@@ -403,7 +408,7 @@ pub fn command(a: &InstallArgs) -> Result<Report, CliError> {
     }
     let base = releases_base(&|k| env.get(k).cloned()).map_err(CliError::failure)?;
     let token = env
-        .get("PADDOCK_DEV_TOKEN")
+        .get(PADDOCK_DEV_TOKEN.name)
         .or_else(|| env.get("GITHUB_TOKEN"))
         .filter(|t| !t.is_empty());
     let dir = targets.join("throttle");

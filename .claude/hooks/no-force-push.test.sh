@@ -5,7 +5,7 @@ H="$here/no-force-push.sh"
 fail=0
 expect() { # name want command
   out=$(jq -nc --arg c "$3" '{tool_name:"Bash",cwd:"/x",tool_input:{command:$c}}' | "$H" 2>/dev/null)
-  case "$out" in *'"deny"'*) got=deny ;; *) got=allow ;; esac
+  case "$out" in *'"deny"'*"BLOCKED: nothing in this command ran"*) got=deny ;; *) got=allow ;; esac
   if [ "$got" != "$2" ]; then echo "FAIL: $1 (want $2, got $got)"; fail=1; else echo "ok: $1"; fi
 }
 expect "git push -f" deny "git push -f origin x"

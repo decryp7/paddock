@@ -1,6 +1,6 @@
 //! `BodyPeer`: one body type for calls, answers and pushes, over the same frames as any peer.
 
-use crate::common::GUARD;
+use crate::common::HANG_GUARD;
 use paddock_ipc::endpoint;
 use paddock_ipc::{
     BodyOptions, BodyPeer, Connection, FrameLimit, IpcError, Peer, RemoteError, codes,
@@ -37,20 +37,20 @@ fn echo() -> impl Fn(Msg) -> Result<Msg, RemoteError> {
 fn calls_return_typed_answers_failures_and_contained_panics() {
     let (a, _b) = pair(BodyOptions::new("a"), BodyOptions::new("b").serve(echo()));
     assert_eq!(
-        a.call(Msg::Ask("hi".into()), GUARD).unwrap(),
+        a.call(Msg::Ask("hi".into()), HANG_GUARD).unwrap(),
         Msg::Answer("hi".into())
     );
     assert_eq!(
-        a.call(Msg::Ask("fail".into()), GUARD).unwrap_err(),
+        a.call(Msg::Ask("fail".into()), HANG_GUARD).unwrap_err(),
         IpcError::Remote(RemoteError::new("nope", "it failed"))
     );
     assert!(matches!(
-        a.call(Msg::Ask("panic".into()), GUARD),
+        a.call(Msg::Ask("panic".into()), HANG_GUARD),
         Err(IpcError::Remote(e)) if e.code == codes::PANIC
     ));
     // The connection survives the panic.
     assert_eq!(
-        a.call(Msg::Ask("again".into()), GUARD).unwrap(),
+        a.call(Msg::Ask("again".into()), HANG_GUARD).unwrap(),
         Msg::Answer("again".into())
     );
 }
@@ -59,11 +59,11 @@ fn calls_return_typed_answers_failures_and_contained_panics() {
 fn a_side_without_a_handler_refuses_calls() {
     let (a, b) = pair(BodyOptions::new("a"), BodyOptions::new("b"));
     assert!(matches!(
-        a.call(Msg::Ask("x".into()), GUARD),
+        a.call(Msg::Ask("x".into()), HANG_GUARD),
         Err(IpcError::Remote(e)) if e.code == codes::UNIMPLEMENTED
     ));
     assert!(matches!(
-        b.call(Msg::Ask("x".into()), GUARD),
+        b.call(Msg::Ask("x".into()), HANG_GUARD),
         Err(IpcError::Remote(e)) if e.code == codes::UNIMPLEMENTED
     ));
 }
@@ -81,14 +81,14 @@ fn pushes_arrive_in_order_and_close_is_seen_by_both_sides() {
         a.push(Msg::Event(i)).unwrap();
     }
     for i in 0..3 {
-        assert_eq!(rx.recv_timeout(GUARD).unwrap(), Msg::Event(i));
+        assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), Msg::Event(i));
     }
     assert!(!a.is_closed());
     assert_eq!(a.dropped_pushes(), 0);
     assert_eq!(b.undecodable_pushes(), 0);
     assert!(a.peer().label() == "a");
     a.clone().close();
-    assert!(b.wait_closed(Some(GUARD)));
+    assert!(b.wait_closed(Some(HANG_GUARD)));
     assert!(a.is_closed() && a.closed().is_some());
     assert!(a.push(Msg::Event(9)).is_err());
     assert!(format!("{a:?}").contains("BodyPeer"));
@@ -116,12 +116,12 @@ fn a_body_that_does_not_decode_fails_the_call_or_is_counted_not_fatal() {
     .unwrap();
     // A byte that is no `Msg` variant.
     let junk = vec![0xff, 0xff, 0xff];
-    let err = plain.call(junk.clone(), Some(GUARD)).unwrap_err();
+    let err = plain.call(junk.clone(), Some(HANG_GUARD)).unwrap_err();
     assert!(matches!(err, IpcError::Remote(e) if e.code == codes::INVALID));
     plain.push(junk).unwrap();
     // A good push after the bad one still arrives, and the bad one was counted.
     plain.push_value(&Msg::Event(1)).unwrap();
-    assert_eq!(rx.recv_timeout(GUARD).unwrap(), Msg::Event(1));
+    assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), Msg::Event(1));
     assert_eq!(typed.undecodable_pushes(), 1);
 }
 
@@ -144,12 +144,12 @@ fn peer_options_reach_the_underlying_peer() {
 fn a_launched_childs_peer_is_wrapped_and_a_handler_is_built_from_a_body_handler() {
     use crate::common::child_program;
     let mut spec = paddock_ipc::ChildSpec::new(child_program(), "the test child").arg("echo");
-    spec.start_timeout = GUARD;
+    spec.start_timeout = HANG_GUARD;
     let child = paddock_ipc::launch(&spec, paddock_ipc::body_handler(echo())).unwrap();
     // The test child echoes the bytes it gets, which are a postcard `Msg`, so it answers the same message.
     let view = BodyPeer::<Msg>::wrap(child.peer().clone());
     assert_eq!(
-        view.call(Msg::Ask("x".into()), GUARD).unwrap(),
+        view.call(Msg::Ask("x".into()), HANG_GUARD).unwrap(),
         Msg::Ask("x".into())
     );
     assert_eq!(view.undecodable_pushes(), 0);

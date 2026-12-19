@@ -85,7 +85,6 @@ pub const MODE: Mode = Mode::ReportOnly;
 pub const PINS_FILE: &str = "docs/shared-crate-features.toml";
 
 const LIMIT: Duration = Duration::from_secs(600);
-const PARALLEL: usize = 4;
 
 /// The watch list and the features pinned for each watched crate in each workspace.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -369,7 +368,7 @@ pub fn measure(runner: &dyn Runner, meta: &dyn Metadata, root: &Path, tracked: &
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<(usize, Result<Value, String>)>> = Mutex::new(Vec::new());
     std::thread::scope(|s| {
-        for _ in 0..PARALLEL.min(cargo.len().max(1)) {
+        for _ in 0..crate::fan_out::one_per_item(cargo.len()) {
             s.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
@@ -548,6 +547,26 @@ fn write_pins(meta: &dyn Metadata, root: &Path, files: &[String]) -> Result<Repo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fan_out::rendezvous::Rendezvous;
+
+    /// Cargo is asked about every workspace at once, with no thread limit of ours (user decision 652): each answer waits until all of
+    /// them are being asked together, which a limit of fewer threads than workspaces cannot give.
+    #[test]
+    fn every_workspace_is_resolved_at_once() {
+        struct AllAtOnce(Rendezvous);
+        impl Metadata for AllAtOnce {
+            fn metadata(&self, _dir: &Path) -> Result<Value, String> {
+                self.0.arrive();
+                Err("a stand-in: nothing resolves".into())
+            }
+        }
+        let tracked: Vec<String> = (0..9)
+            .flat_map(|i| [format!("ws{i}/Cargo.toml"), format!("ws{i}/Cargo.lock")])
+            .collect();
+        let meta = AllAtOnce(Rendezvous::new(9));
+        let _ = measure(&NoRunner, &meta, Path::new("repo"), &tracked, &Ok(Pins::default()));
+        assert!(meta.0.all_together(), "fewer threads than workspaces: cargo was not asked at once");
+    }
 
     /// Rule 113: whatever the mode, a broken check is red (7) and one that measured nothing is not measured (6);
     /// report-only findings and a part not measured stay a pass with warnings, and a gate fails on them.

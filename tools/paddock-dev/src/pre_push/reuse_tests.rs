@@ -107,6 +107,7 @@ fn gate(id: &str, cwd: &str) -> Gate {
         children_queue: false,
         reads_not_measured: false,
         flaky: None,
+        remote: None,
     }
 }
 
@@ -163,7 +164,6 @@ fn run(planned: &[Planned], ex: &Counting, reuse: Option<&Reuse>) -> Vec<(String
         planned,
         ex,
         &RunOpts {
-            workers: 2,
             queue_stall: Duration::from_secs(60),
             stop: &stop,
             subject: &subject,

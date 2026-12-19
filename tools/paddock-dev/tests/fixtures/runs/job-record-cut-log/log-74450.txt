@@ -1,0 +1,9 @@
+2026-12-17T05:34:34.6868271Z Job: app
+2026-12-17T05:36:51.6920726Z [32;1m    Starting[0m [1m10[0m tests across [1m3[0m binaries
+2026-12-17T05:36:51.7529491Z [32;1m     Summary[0m [   0.061s] [1m10[0m tests run: [1m10[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-17T05:36:56.8588661Z Success - Post Angular build cache
+2026-12-17T05:36:57.1098399Z Success - Post npm download cache
+2026-12-17T05:36:57.1445225Z Success - Post ./.gitea/actions/node-caches
+2026-12-17T05:36:57.3566954Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-17T05:37:03.2355630Z Cleaning up container for job app workbench-demo (ubuntu-latest)
+2026-12-17T05:37:05.3581679Z Job succeeded

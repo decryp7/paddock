@@ -12,7 +12,7 @@
 //! line past merges of main (or of the train it joins), the rule the trials use ([`chain`]), and the plan is read from the plan base
 //! ([`plan_base`]).
 
-use super::{AtRev, Target, active_apps, reached_apps, release_workflows};
+use super::{AtRev, Target, active_apps, reached_apps, release_workflows_in_phase};
 use crate::git::Git;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +38,9 @@ pub enum MemberState {
     Missing(BTreeSet<String>),
     /// The trial is red (the required apps).
     Red(Vec<String>),
-    /// Nothing is held: the trial is still running or was not measured, or the plan or the walk could not be read (why).
+    /// The trial of the head is started and still running (its run, when the reader named one): not a pass, and no second one is started.
+    Running(Option<u64>),
+    /// Nothing is held: the trial was not measured, or the plan or the walk could not be read (why).
     NotHeld(String),
 }
 
@@ -145,7 +147,7 @@ fn tree_facts(git: &Git, head: &str) -> Result<TreeFacts, String> {
         .map(|t| t.trim().to_string())
         .map_err(|e| format!("the member's head could not be read ({e})"))?;
     let src = AtRev { git, rev: full.clone() };
-    let release = release_workflows(&src).map_err(|e| format!("the release workflows could not be read ({e})"))?;
+    let release = release_workflows_in_phase(&src).map_err(|e| format!("the release workflows could not be read ({e})"))?;
     let active = active_apps(&src)?;
     Ok((full, release, active))
 }
@@ -174,18 +176,23 @@ pub fn required_for(
     Ok(required_apps(&plan, release, active))
 }
 
-/// The apps of `required` a `ci.yml` trial can show a leg of: the ones whose contract declares no CI workflow of its own. Debrief runs in
-/// `debrief.yml`, so no `app debrief (...)` job exists in `ci.yml` and requiring one would make the trial never measurable (run 9891).
-pub fn ci_leg_apps(root: &Path, head: &str, required: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+/// The apps of `required` whose CI is no leg of `ci.yml`, by the workflow that carries their whole CI (Debrief's `debrief.yml`): a trial
+/// of them is that workflow's, dispatched on the branch by `merge ready-check` (user decision 405).
+pub fn own_workflow_apps(root: &Path, head: &str, required: &BTreeSet<String>) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let release = release_at(root, head)?;
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (app, t) in release.iter().filter(|(a, t)| t.own_workflow && required.contains(*a)) {
+        out.entry(t.workflow.clone()).or_default().insert(app.clone());
+    }
+    Ok(out)
+}
+
+/// The release workflows of `head`'s tree.
+fn release_at(root: &Path, head: &str) -> Result<BTreeMap<String, Target>, String> {
     let git = Git::new(root);
     let full = git
         .text(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
         .map(|t| t.trim().to_string())
         .map_err(|e| format!("the member's head could not be read ({e})"))?;
-    let release = release_workflows(&AtRev { git: &git, rev: full })?;
-    Ok(required
-        .iter()
-        .filter(|a| !release.get(*a).is_some_and(|t| t.own_workflow))
-        .cloned()
-        .collect())
+    release_workflows_in_phase(&AtRev { git: &git, rev: full })
 }

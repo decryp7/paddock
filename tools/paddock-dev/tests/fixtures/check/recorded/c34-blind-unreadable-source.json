@@ -1,0 +1,20 @@
+{
+  "reason": "A Rust source that cannot be read: the JavaScript check took it for a source without the flag; the port says not measured.",
+  "js": {
+    "app": "fixture",
+    "checks": [
+      "C34"
+    ],
+    "findings": [
+      {
+        "check": "C34",
+        "severity": "error",
+        "file": "crates/svc/Cargo.toml",
+        "line": 1,
+        "message": "svc does not implement --self-test"
+      }
+    ],
+    "errors": 1,
+    "warnings": 0
+  }
+}

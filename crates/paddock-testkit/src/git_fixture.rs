@@ -6,10 +6,14 @@
 //! the kit's temp folder, and each test copies it with [`copy_tree`], which starts no process.
 //!
 //! - **Owner:** this module; the tests of the crate that names a template are its users, and none of them writes into one.
-//! - **Where:** `<temp>/paddock-git-fixture-templates/<name>-<hash of recipe>`, in the temp folder the kit captured
-//!   ([`crate::ambient::Ambient::temp_dir`]), never the user's folders.
+//! - **Where:** `<temp>/paddock-git-fixture-templates/<shard>/<name>-<hash of recipe>`, in the temp folder the kit captured
+//!   ([`crate::ambient::Ambient::temp_dir`]), never the user's folders. The shard is the build folder of the running test binary
+//!   ([`shard_of`], user decision 695): the tests of one build share their templates, and a checkout with another recipe or inputs
+//!   (another worktree, another CI job on the machine) never evicts a template this build's tests are copying.
 //! - **Size limit:** [`MAX_TEMPLATE_BYTES`] per template; a builder that makes more panics, so a fixture that grows into a data set
 //!   is noticed.
+//! - **Mark:** every working repository of a template carries `paddock_env::test_fixture::MARKER`, so `./dev worktree clean` frees the
+//!   worktree's test temp folder that holds it (no remote and commits of its own read as unpushed work otherwise).
 //! - **Removal:** plain `std::fs::remove_dir_all` of the kit's own temp templates, as `private_temp` does; the `safe_remove` of paddock-dev needs an owner record and is not reachable from a crate (accepted, user).
 //! - **Eviction:** building a template removes every template of the same name and another hash (the recipe changed), and every
 //!   half-built `building-*` folder an interrupted builder left behind that is older than [`STALE_BUILDING`]; the OS clears the temp
@@ -47,8 +51,62 @@ const BUILDING: &str = "building-";
 /// # Panics
 /// When the folder cannot be made or renamed, or the template is bigger than [`MAX_TEMPLATE_BYTES`] (the test cannot run).
 #[allow(clippy::expect_used)]
-pub fn template(name: &str, recipe: &str, build: impl FnOnce(&Path, &Path)) -> PathBuf {
-    template_in(&ambient().temp_dir.join(ROOT_NAME), name, recipe, build)
+pub fn template(name: &str, recipe: &str, build: fn(&Path, &Path)) -> PathBuf {
+    template_in(&shard_root(), name, recipe, build)
+}
+
+/// The template folder of this build's tests: `<temp>/paddock-git-fixture-templates/<shard>` (see the module).
+fn shard_root() -> PathBuf {
+    ambient()
+        .temp_dir
+        .join(ROOT_NAME)
+        .join(shard_of(std::env::current_exe().ok().as_deref()))
+}
+
+/// The shard of a test binary at `exe`: a hash of its build folder (`<target>/<profile>`, the parent of `deps`), so two checkouts,
+/// two worktrees or two CI jobs never share one; `unknown` when the binary's path cannot be read.
+pub fn shard_of(exe: Option<&Path>) -> String {
+    let Some(build) = exe.and_then(Path::parent).map(|d| {
+        if d.ends_with("deps") {
+            d.parent().unwrap_or(d)
+        } else {
+            d
+        }
+    }) else {
+        return "unknown".to_string();
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    build.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// [`template`] for a builder that puts text from outside `recipe` into the repository: a file read at run time (docs/rules.md), a
+/// constant of another file, a parameter. The key covers `recipe` and the content of every one of `inputs`, so a changed input is a new
+/// template, never the old copy (the stale `docs/rules.md` of `append_merge`'s template made a ready-check red in four trains). A builder
+/// that uses such text and passes it nowhere here is the mistake this exists for: pass it. `build` is a plain function pointer, so a
+/// closure that captures a value does not compile: outside content reaches the builder only as `inputs` (its third argument). Not
+/// covered: a builder that reads a file by itself at run time, or calls a function that does.
+///
+/// Doctests are off in this repository, so the refusal is shown as text; the compiler is the control (a capturing closure fails with
+/// "expected fn pointer, found closure"):
+///
+/// ```text
+/// let text = String::from("outside");
+/// paddock_testkit::git_fixture::template_with("x", "r", &[], |dir, _, _| {
+///     std::fs::write(dir.join("f"), &text).unwrap(); // captures `text`
+/// });
+/// ```
+///
+/// # Panics
+/// As [`template`].
+#[allow(clippy::expect_used)]
+pub fn template_with(
+    name: &str,
+    recipe: &str,
+    inputs: &[&str],
+    build: fn(&Path, &Path, &[&str]),
+) -> PathBuf {
+    template_in_with(&shard_root(), name, recipe, inputs, build)
 }
 
 /// [`template`] under `root` (the kit's own tests give it a folder of their own).
@@ -56,17 +114,48 @@ pub fn template(name: &str, recipe: &str, build: impl FnOnce(&Path, &Path)) -> P
 /// # Panics
 /// As [`template`].
 #[allow(clippy::expect_used)]
-pub fn template_in(
+pub fn template_in(root: &Path, name: &str, recipe: &str, build: fn(&Path, &Path)) -> PathBuf {
+    keyed(root, name, recipe, &[], |scratch, ready| {
+        build(scratch, ready)
+    })
+}
+
+/// [`template_with`] under `root`.
+///
+/// # Panics
+/// As [`template`].
+#[allow(clippy::expect_used)]
+pub fn template_in_with(
     root: &Path,
     name: &str,
     recipe: &str,
+    inputs: &[&str],
+    build: fn(&Path, &Path, &[&str]),
+) -> PathBuf {
+    keyed(root, name, recipe, inputs, |scratch, ready| {
+        build(scratch, ready, inputs)
+    })
+}
+
+fn keyed(
+    root: &Path,
+    name: &str,
+    recipe: &str,
+    inputs: &[&str],
     build: impl FnOnce(&Path, &Path),
 ) -> PathBuf {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     recipe.hash(&mut h);
+    // Each input's length first, so ["ab", "c"] and ["a", "bc"] are two keys.
+    for input in inputs {
+        input.len().hash(&mut h);
+        input.hash(&mut h);
+    }
     let dir_name = format!("{name}-{:016x}", h.finish());
     let ready = root.join(&dir_name);
     if ready.join(READY).is_file() {
+        // A template built before the mark existed gets it now (only a missing mark is written).
+        mark_fixtures(&ready);
         return ready;
     }
     std::fs::create_dir_all(root).expect("cannot make the template folder");
@@ -81,6 +170,7 @@ pub fn template_in(
     for repo in repositories(scratch.path()) {
         lf_only(&repo);
     }
+    mark_fixtures(scratch.path());
     let size = tree_bytes(scratch.path());
     assert!(
         size <= MAX_TEMPLATE_BYTES,
@@ -94,6 +184,22 @@ pub fn template_in(
         let _ = std::fs::remove_dir_all(&built);
     }
     ready
+}
+
+/// Marks every working repository under `dir` as the kit's fixture (`paddock_env::test_fixture`), where the mark is missing, so the
+/// worktree's test temp folder holding it is freed with the worktree. A bare repository has no `.git` folder and is not one that
+/// safe-remove looks at.
+///
+/// # Panics
+/// When a mark cannot be written (the template could not be freed later).
+#[allow(clippy::expect_used)]
+fn mark_fixtures(dir: &Path) {
+    // per-item: a file write, not a process start
+    for repo in repositories(dir) {
+        if repo.join(".git").is_dir() && !paddock_env::test_fixture::is_marked(&repo) {
+            paddock_env::test_fixture::mark(&repo).expect("cannot mark the fixture repository");
+        }
+    }
 }
 
 /// Makes the repository at `repo` (a working tree with `.git`, or a bare repository) check its files out with LF: appends
@@ -149,7 +255,6 @@ fn evict(root: &Path, name: &str, keep: &str) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
-    let prefix = format!("{name}-");
     for old in entries.flatten() {
         let n = old.file_name().to_string_lossy().into_owned();
         let stale_build = n.starts_with(BUILDING)
@@ -159,10 +264,18 @@ fn evict(root: &Path, name: &str, keep: &str) {
                 .ok()
                 .and_then(|t| t.elapsed().ok())
                 .is_some_and(|age| age > STALE_BUILDING);
-        if (n.starts_with(&prefix) && n != keep) || stale_build {
+        if (is_template_of(&n, name) && n != keep) || stale_build {
             let _ = std::fs::remove_dir_all(old.path());
         }
     }
+}
+
+/// Whether the folder `n` is a template of `name`: `<name>-<16 hex digits>` exactly. A bare prefix test took `top-control-<hash>`
+/// for a template of `top` and removed it while another test copied it (trials 10775 and 10815).
+fn is_template_of(n: &str, name: &str) -> bool {
+    n.strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// The bytes of the files below `dir`.
@@ -208,7 +321,6 @@ pub fn copy_tree(from: &Path, to: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
     /// ER-61: every repository of a template, a working tree and a bare one, checks out with LF; read back through git's own parser.
     #[test]
@@ -241,6 +353,80 @@ mod tests {
         }
     }
 
+    /// Every working repository of a template carries the fixture mark (`paddock_env::test_fixture`), so `./dev worktree clean`
+    /// frees the worktree's test temp folder that holds it, and so does each test's copy. Landings kept those folders with "N commits
+    /// that are on no remote" (ab77ced8, 39cf86be, 2026-12-18).
+    #[test]
+    fn every_working_repository_of_a_template_and_of_its_copy_is_marked_as_a_fixture() {
+        let root = crate::tempdir();
+        let t = template_in(root.path(), "mark", "recipe", |s, _| {
+            for dir in ["work", "nested/clone"] {
+                std::fs::create_dir_all(s.join(dir)).unwrap();
+                let mut c = crate::TestCommand::new("git");
+                assert!(
+                    c.args(["init", "-q"])
+                        .arg(s.join(dir))
+                        .status()
+                        .expect("git init")
+                        .success()
+                );
+            }
+        });
+        for dir in ["work", "nested/clone"] {
+            assert!(
+                paddock_env::test_fixture::is_marked(&t.join(dir)),
+                "{dir} is not marked"
+            );
+        }
+        // A template built before the mark existed is marked when it is next reused.
+        std::fs::remove_file(t.join("work/.git").join(paddock_env::test_fixture::MARKER)).unwrap();
+        let again = template_in(root.path(), "mark", "recipe", |_, _| {
+            unreachable!("reused, not built")
+        });
+        assert!(
+            paddock_env::test_fixture::is_marked(&again.join("work")),
+            "a reused template is marked"
+        );
+        let copy = crate::tempdir();
+        copy_tree(&t, copy.path());
+        assert!(
+            paddock_env::test_fixture::is_marked(&copy.path().join("work")),
+            "the copy keeps the mark"
+        );
+    }
+
+    /// An input the recipe does not show: the old copy is reused with `template` (the bug), a changed input is a new template with
+    /// `template_with`, and the same input reuses its template.
+    #[test]
+    fn a_changed_input_is_a_new_template_and_the_same_input_reuses_it() {
+        let root = crate::tempdir();
+        let read = |t: &Path| std::fs::read_to_string(t.join("f")).expect("read");
+        // The control: text that is outside the key (here a different builder, as a file read at run time would be) gives the
+        // first template back.
+        let old = template_in(root.path(), "stale", "recipe", |s, _| {
+            std::fs::write(s.join("f"), "old").expect("write")
+        });
+        let reused = template_in(root.path(), "stale", "recipe", |s, _| {
+            std::fs::write(s.join("f"), "new").expect("write")
+        });
+        assert_eq!((read(&reused), reused == old), ("old".to_string(), true));
+        // With the text as an input the key changes.
+        let write =
+            |s: &Path, _: &Path, i: &[&str]| std::fs::write(s.join("f"), i[0]).expect("write");
+        let a = template_in_with(root.path(), "keyed", "recipe", &["old"], write);
+        let b = template_in_with(root.path(), "keyed", "recipe", &["new"], write);
+        assert_ne!(a, b);
+        assert_eq!(read(&b), "new");
+        let again = template_in_with(root.path(), "keyed", "recipe", &["new"], |_, _, _| {
+            panic!("rebuilt")
+        });
+        assert_eq!(again, b);
+        // Splits of the same bytes are different inputs.
+        let ab = template_in_with(root.path(), "split", "r", &["ab", "c"], write);
+        let a_bc = template_in_with(root.path(), "split", "r", &["a", "bc"], write);
+        assert_ne!(ab, a_bc);
+    }
+
     #[test]
     fn lf_only_writes_the_settings_once() {
         let dir = crate::tempdir();
@@ -256,14 +442,11 @@ mod tests {
     #[test]
     fn a_template_is_built_once_and_a_second_call_reuses_it() {
         let root = crate::tempdir();
-        let built = Cell::new(0);
-        let make = |scratch: &Path, _: &Path| {
-            built.set(built.get() + 1);
+        let a = template_in(root.path(), "t", "recipe", |scratch, _| {
             std::fs::write(scratch.join("f.txt"), "x").unwrap();
-        };
-        let a = template_in(root.path(), "t", "recipe", make);
+        });
         let b = template_in(root.path(), "t", "recipe", |_, _| panic!("built twice"));
-        assert_eq!((built.get(), &a), (1, &b));
+        assert_eq!(a, b);
         assert!(a.join("f.txt").is_file() && a.join(READY).is_file());
     }
 
@@ -287,14 +470,47 @@ mod tests {
         );
     }
 
+    /// Regression (trials 10775 and 10815, `append_merge::control_without_the_driver_...`): building `append-merge-top` evicted
+    /// `append-merge-top-control-<hash>`, whose name starts with `append-merge-top-`, while another test process copied it ("cannot
+    /// read the template", "cannot copy a template file: NotFound"). A template of a name whose own name extends it is not of it.
+    #[test]
+    fn a_template_whose_name_extends_another_name_is_not_evicted_by_it() {
+        let root = crate::tempdir();
+        let control = template_in(root.path(), "t-control", "v1", |s, _| {
+            std::fs::write(s.join("a"), "1").unwrap()
+        });
+        let _t = template_in(root.path(), "t", "v1", |s, _| {
+            std::fs::write(s.join("a"), "1").unwrap()
+        });
+        assert!(
+            control.join(READY).is_file(),
+            "building t evicted t-control's template"
+        );
+    }
+
+    /// User decision 695: two builds (worktrees, CI jobs on one machine) keep their templates apart, so one's eviction never
+    /// removes a template the other's tests are copying; the test binaries of one build share theirs.
+    #[test]
+    fn each_build_folder_has_its_own_template_shard() {
+        let a = crate::path::abs(["w", "a", "target", "debug", "deps", "it-1"]);
+        let a2 = crate::path::abs(["w", "a", "target", "debug", "deps", "paddock_dev-2"]);
+        let b = crate::path::abs(["w", "b", "target", "debug", "deps", "it-1"]);
+        assert_eq!(shard_of(Some(&a)), shard_of(Some(&a2)));
+        assert_ne!(shard_of(Some(&a)), shard_of(Some(&b)));
+        assert_eq!(shard_of(None), "unknown");
+    }
+
     #[test]
     fn the_builder_is_given_the_final_folder_and_the_scratch_folder_is_gone_after() {
         let root = crate::tempdir();
-        let seen = Cell::new(false);
         let ready = template_in(root.path(), "t", "r", |scratch, ready| {
-            seen.set(ready.starts_with(root.path()) && scratch != ready);
+            assert_ne!(scratch, ready);
+            std::fs::write(scratch.join("final"), ready.to_string_lossy().as_bytes()).unwrap();
         });
-        assert!(seen.get());
+        assert_eq!(
+            std::fs::read_to_string(ready.join("final")).unwrap(),
+            ready.to_string_lossy()
+        );
         let left: Vec<_> = std::fs::read_dir(root.path())
             .unwrap()
             .flatten()

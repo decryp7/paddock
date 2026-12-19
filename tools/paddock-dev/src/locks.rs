@@ -17,8 +17,6 @@ use std::time::Duration;
 
 /// The longest any one command may run (a cold `cargo metadata` fetches the registry index).
 const LIMIT: Duration = Duration::from_secs(600);
-/// Checks that run at once: they read the network and the cargo package cache, not the CPU.
-const PARALLEL: usize = 4;
 
 /// What a lockfile is, and so which tool regenerates it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +226,7 @@ pub fn check_all(runner: &dyn Runner, root: &Path, targets: &[Target]) -> Vec<St
     let next = AtomicUsize::new(0);
     let found: Mutex<Vec<(usize, Stale)>> = Mutex::new(Vec::new());
     std::thread::scope(|s| {
-        for _ in 0..PARALLEL.min(targets.len().max(1)) {
+        for _ in 0..crate::fan_out::one_per_item(targets.len()) {
             s.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
@@ -330,6 +328,35 @@ pub fn run_sync(runner: &dyn Runner, root: &Path) -> Result<Report, CliError> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::fan_out::rendezvous::Rendezvous;
+
+    /// Every target is checked at once, with no thread limit of ours (user decision 652): the runner of each only returns once all of them
+    /// are in the call together, which a limit of fewer threads than targets cannot give.
+    #[test]
+    fn every_lockfile_check_runs_at_once() {
+        struct AllAtOnce(Rendezvous);
+        impl Runner for AllAtOnce {
+            fn run(&self, _dir: &Path, _argv: &[String]) -> Ran {
+                self.0.arrive();
+                Ran {
+                    ok: true,
+                    tail: String::new(),
+                }
+            }
+        }
+        let tracked: Vec<String> = (0..9)
+            .flat_map(|i| [format!("ws{i}/Cargo.toml"), format!("ws{i}/Cargo.lock")])
+            .collect();
+        let targets = plan(&tracked);
+        assert_eq!(targets.len(), 9, "{targets:?}");
+        let runner = AllAtOnce(Rendezvous::new(targets.len()));
+        assert!(check_all(&runner, Path::new("repo"), &targets).is_empty());
+        assert!(
+            runner.0.all_together(),
+            "fewer threads than targets: the checks did not run at once"
+        );
+    }
     use super::program_for;
 
     #[test]

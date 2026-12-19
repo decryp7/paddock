@@ -57,16 +57,17 @@ jobs:
       # User decision 293: 'true' when this container has a systemd user manager; `linux-units` runs only then.
       manager: ${{ steps.units.outputs.manager }}
     env:
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
-      # needs (./dev ci runner-wait); the queued run is what scheduled runs yield to. Other events: nothing.
-      - uses: ./.gitea/actions/runner-wait
-        with:
-          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
+      - uses: ./.gitea/actions/dev-tool-cache
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # ./dev plan for Dyno, and the skip of a main push whose commit carries a dyno-v* tag (the tag run is the gate).
       # The nightly builds installers even when main's CI nightly was green.
       - id: plan
@@ -76,7 +77,6 @@ jobs:
           tag-pattern: dyno-v*
           nightly-marker: "false"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          release: "true"
           workflow: dyno-release.yml
           # Full when the gates job runs (a tag, or a dispatch with gates on): the scope of the plan action's verdict line.
           full: ${{ startsWith(github.ref, 'refs/tags/dyno-v') || github.event.inputs.gates == 'true' }}
@@ -92,6 +92,12 @@ jobs:
         if: ${{ startsWith(github.ref, 'refs/tags/dyno-v') }}
         run: ./dev check ipc-endpoints --tag "${GITHUB_REF_NAME}"
 
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/dyno-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app dyno --root apps/dyno --only C07,C08 --paddock .
+
   # A tag is gated by exactly Dyno's legs of ci.yml (all of them, both halves, on the tagged commit).
   gates:
     name: gates
@@ -101,8 +107,8 @@ jobs:
     with:
       app: dyno
       release: true
-      # A manual run with gates is the "one CI build with bundles" before a tag: WebKit included.
-      webkit: ${{ github.event_name == 'workflow_dispatch' }}
+      # No `webkit` input (user decision 382, rule 54 (a4)): a manual run with gates builds the installers and runs the legs, WebKit only
+      # on a tag (the planner reads the ref); the train's ci.yml run and the nightly test the rest.
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
@@ -158,6 +164,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -223,6 +230,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -246,7 +254,7 @@ jobs:
     env:
       # A tag run builds ./dev from source (the tag rule for setup-rust and build-jobs).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

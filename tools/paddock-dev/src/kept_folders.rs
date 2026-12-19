@@ -18,9 +18,13 @@
 //! so that the register does not name, or names and no longer does (ER-42: a declared list read through its accessor, the code
 //! through the project's own lexer).
 
+pub mod gen_check;
+pub mod lanes;
+
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
 use crate::worktree::git::key;
+use paddock_ci_config::settings::PADDOCK_JOB_TEMP;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -67,6 +71,10 @@ pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), Stri
 /// and the .NET real-runtime test.
 pub const TEST_TMP_CONTAINER: &str = "tt";
 
+/// The owner recorded on a worktree's test temp folder. `safe_remove` reads it: inside such a folder a git repository the test kit
+/// marked as a fixture (`paddock_env::test_fixture`) is the kit's scratch, not anyone's work.
+pub const TEST_TMP_OWNER: &str = "dev:test-tmp";
+
 /// The longest test temp folder, in bytes, that leaves room for the longest socket name in `$TMPDIR` (about 40 bytes) under the
 /// 104-byte `sun_path` cap, a separator and the terminating NUL. A longer one is refused ([`test_tmp`] says so), never used.
 pub const TEST_TMP_MAX_LEN: usize = 60;
@@ -82,7 +90,7 @@ pub fn test_tmp_folder(dev_targets: &Path, worktree: &Path) -> PathBuf {
 /// Whether `env` is a CI job's: the runner's per-job `TMPDIR` is its own and stays (`job-tmpdir`, docs/lessons.md).
 fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
     let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
-    set("PADDOCK_JOB_TEMP") || set("GITEA_ACTIONS") || set("CI")
+    set(PADDOCK_JOB_TEMP.name) || set("GITEA_ACTIONS") || set("CI")
 }
 
 /// The folder a test run started by `./dev throttle` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI (it keeps
@@ -108,7 +116,7 @@ fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_le
             dir.as_os_str().len()
         ));
     }
-    record_owner(&dir, "dev:test-tmp", worktree)?;
+    record_owner(&dir, TEST_TMP_OWNER, worktree)?;
     Ok(Some(dir))
 }
 

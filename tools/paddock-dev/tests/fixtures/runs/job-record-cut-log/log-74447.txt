@@ -1,0 +1,6 @@
+2026-12-17T05:32:15.9601596Z Job: crate
+2026-12-17T05:33:32.8719934Z [32;1m    Starting[0m [1m2749[0m tests across [1m46[0m binaries
+2026-12-17T05:34:46.9761051Z [32;1m     Summary[0m [  74.103s] [1m2749[0m tests run: [1m2749[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-17T05:34:56.3448973Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-17T05:34:56.3450566Z Cleaning up container for job crate (ubuntu-latest, 2/3)
+2026-12-17T05:35:00.9334715Z Job succeeded

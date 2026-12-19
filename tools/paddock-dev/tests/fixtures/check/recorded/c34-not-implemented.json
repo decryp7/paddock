@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C34"
+ ],
+ "findings": [
+  {
+   "check": "C34",
+   "severity": "error",
+   "rule": 23,
+   "file": "crates/svc/Cargo.toml",
+   "line": 1,
+   "message": "svc does not implement --self-test",
+   "fix": "Call paddock_proc::self_test::handle(...) first in main (it starts, runs its checks, touches nothing and exits 0)."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

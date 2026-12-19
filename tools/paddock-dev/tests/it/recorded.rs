@@ -40,6 +40,17 @@ pub(crate) fn write(p: &std::path::Path, v: &Value) {
     std::fs::write(p, text).unwrap();
 }
 
+/// The deliberate difference recorded for `case` (`{ "reason", "js": <the JavaScript check's answer> }`): where the JavaScript check answered
+/// a pass, an empty list or a crash for a tree it could not look at, and the port answers `not measured` (ER-33). The file is written by hand
+/// from the JavaScript answer, never blessed.
+#[cfg(unix)]
+pub(crate) fn deliberate(case: &str) -> Value {
+    let p = path(case);
+    let text =
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("no recorded deliberate difference for {case} ({e}): {}", p.display()));
+    serde_json::from_str(&text).unwrap()
+}
+
 fn read(case: &str, p: &std::path::Path) -> Value {
     let text = std::fs::read_to_string(p).unwrap_or_else(|e| {
         panic!(
@@ -84,7 +95,23 @@ pub(crate) fn scrub(v: Value) -> Value {
 pub(crate) fn live_tree_problems(report: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if report["errors"] != 0 {
-        out.push(format!("{} errors", report["errors"]));
+        // The first few errors by file and message, so a run on another machine (CI) says what it found, not only how many (ER-27).
+        let first: Vec<String> = report["findings"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter(|f| f["severity"] == "error")
+            .take(3)
+            .map(|f| {
+                format!(
+                    "{} {}: {}",
+                    f["file"].as_str().unwrap_or("?"),
+                    f["line"],
+                    f["message"].as_str().unwrap_or("?")
+                )
+            })
+            .collect();
+        out.push(format!("{} errors, first: {first:?}", report["errors"]));
     }
     let runs = report["runs"].as_array().map_or(&[][..], Vec::as_slice);
     if runs.is_empty() {

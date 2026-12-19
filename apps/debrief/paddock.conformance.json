@@ -1,0 +1,13 @@
+{
+  "windowWeight": {
+    "windows": {
+      "main": {
+        "maxKb": 1355
+      },
+      "popout": {},
+      "about": {
+        "maxKb": 480
+      }
+    }
+  }
+}

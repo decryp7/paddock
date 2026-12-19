@@ -21,6 +21,7 @@ use crate::ci_run::select::{Narrow, narrow_lines};
 use crate::plan::RepoGraph;
 use crate::plan_ci::LINUX;
 use crate::repo_model::World;
+use paddock_repo_graph::GraphError;
 use paddock_repo_graph::model::glob;
 use paddock_repo_graph::model::{Alters, Reached, Selection, selection};
 use serde_json::{Map, Value, json};
@@ -388,9 +389,9 @@ fn detail<'a>(plan: &'a Value, id: &str) -> Option<&'a Value> {
 
 /// The packages of the reached nextest targets of a narrowed project that hold OS-specific code (the derived placement of
 /// `workspace`, `select_os`): its host legs run for them (review round 2 P2-3).
-fn host_packages(d: &Value, graph: &RepoGraph, workspace: &str) -> BTreeSet<String> {
-    let derived = graph.derived(workspace);
-    d["targets"]
+fn host_packages(d: &Value, graph: &RepoGraph, workspace: &str) -> Result<BTreeSet<String>, GraphError> {
+    let derived = graph.derived(workspace)?;
+    Ok(d["targets"]
         .as_array()
         .into_iter()
         .flatten()
@@ -398,19 +399,23 @@ fn host_packages(d: &Value, graph: &RepoGraph, workspace: &str) -> BTreeSet<Stri
         .filter_map(|t| t.strip_prefix("nextest:"))
         .map(|b| b.split("::").next().unwrap_or(b).to_string())
         .filter(|p| derived.packages.contains(p))
-        .collect()
+        .collect())
 }
 
 /// The app legs of `matrix` narrowed by the graph's selection: phases blanked, the graph's filterset on the Rust step through its own
 /// channel (`graph_filter`: no test found fails, review round 2 P2-2) with the gates kept (fmt, clippy: P2-1), e2e legs dropped when
 /// no e2e phase is kept, a host leg for affected tests only when a reached target holds OS-specific code, and a leg left with
 /// nothing to run dropped.
-pub fn narrow_app_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph) -> Vec<Value> {
+///
+/// # Errors
+///
+/// When the placement of an app cannot be derived.
+pub fn narrow_app_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph) -> Result<Vec<Value>, GraphError> {
     legs.into_iter()
         .filter_map(|mut leg| {
             let app = leg["app"].as_str().unwrap_or("").to_string();
             let Some(d) = detail(plan, &format!("app:{app}")) else {
-                return Some(leg);
+                return Some(Ok(leg));
             };
             let kept = |p: &str| d["narrow"]["phases"].as_array().is_some_and(|l| l.iter().any(|x| x == p));
             let e2e = leg["e2e_leg"].as_str().unwrap_or("").to_string();
@@ -420,8 +425,12 @@ pub fn narrow_app_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph) -> Vec
             let affected_only = d["affectedOnly"].as_bool() == Some(true);
             // The app's folder is its leg's `dir` (from its contract), the key of its derived placement.
             let dir = leg["dir"].as_str().unwrap_or("").to_string();
-            if leg["os"] != LINUX && affected_only && host_packages(d, graph, &dir).is_empty() {
-                return None;
+            if leg["os"] != LINUX && affected_only {
+                match host_packages(d, graph, &dir) {
+                    Ok(p) if p.is_empty() => return None,
+                    Ok(_) => {}
+                    Err(e) => return Some(Err(e)),
+                }
             }
             for (phase, key) in APP_PHASES {
                 if !kept(phase) {
@@ -443,7 +452,7 @@ pub fn narrow_app_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph) -> Vec
                     return None;
                 }
             }
-            Some(leg)
+            Some(Ok(leg))
         })
         .collect()
 }
@@ -453,15 +462,26 @@ pub fn narrow_app_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph) -> Vec
 /// A host leg runs only for affected targets in packages with OS-specific code (`crates`, its packages narrowed to them; paddock-dev's
 /// placement is by module, so its narrowed runs stay on Linux). A selection without Rust tests keeps the Linux leg for its gates and
 /// skips its tests (`test_skip`), never a filter that selects nothing.
-pub fn narrow_workspace_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph, id: &str, workspace: &str) -> Vec<Value> {
-    let Some(d) = detail(plan, id) else { return legs };
+///
+/// # Errors
+///
+/// When the placement of `workspace` cannot be derived.
+pub fn narrow_workspace_legs(
+    legs: Vec<Value>,
+    plan: &Value,
+    graph: &RepoGraph,
+    id: &str,
+    workspace: &str,
+) -> Result<Vec<Value>, GraphError> {
+    let Some(d) = detail(plan, id) else { return Ok(legs) };
     let nextest = d["nextest"].as_str().unwrap_or("").to_string();
     let hosts = if id == "crates" && d["affectedOnly"].as_bool() == Some(true) {
-        host_packages(d, graph, workspace)
+        host_packages(d, graph, workspace)?
     } else {
         BTreeSet::new()
     };
-    legs.into_iter()
+    Ok(legs
+        .into_iter()
         .filter(|l| l["os"] == LINUX || !hosts.is_empty())
         .map(|mut l| {
             if nextest.is_empty() {
@@ -475,7 +495,7 @@ pub fn narrow_workspace_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph, 
             }
             l
         })
-        .collect()
+        .collect())
 }
 
 /// The operating systems of `legs` (the `crate` or `paddock-dev` legs a plan emitted).
@@ -548,10 +568,16 @@ pub fn partial_projects(plan: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
 /// lint always, P2-1; its Rust tests with the graph's filterset, and its macOS tests when a reached target holds OS-specific code,
 /// P2-3; the frontend and e2e jobs whole when a spec of theirs changed, lint included) and the Rust filtersets. `None`: the app runs
 /// in full (not narrowed, or a selection this mapping cannot carry: a smoke set or phases).
-pub fn app_workflow_outputs(plan: &Value, app: &str, graph: &RepoGraph, dir: &str) -> Option<Vec<(String, String)>> {
-    let d = detail(plan, &format!("app:{app}"))?;
+///
+/// # Errors
+///
+/// When the placement of `dir` cannot be derived.
+pub fn app_workflow_outputs(plan: &Value, app: &str, graph: &RepoGraph, dir: &str) -> Result<Option<Vec<(String, String)>>, GraphError> {
+    let Some(d) = detail(plan, &format!("app:{app}")) else {
+        return Ok(None);
+    };
     if d["affectedOnly"].as_bool() != Some(true) {
-        return None;
+        return Ok(None);
     }
     let mut jobs = vec!["rust-lint"];
     let mut out = Vec::new();
@@ -559,7 +585,7 @@ pub fn app_workflow_outputs(plan: &Value, app: &str, graph: &RepoGraph, dir: &st
     if !nextest.is_empty() {
         jobs.push("rust-test");
         out.push(("rust_test_filter".to_string(), nextest.to_string()));
-        if !host_packages(d, graph, dir).is_empty() {
+        if !host_packages(d, graph, dir)?.is_empty() {
             jobs.push("rust-test-macos");
             out.push(("rust_test_macos_filter".to_string(), nextest.to_string()));
         }
@@ -577,13 +603,13 @@ pub fn app_workflow_outputs(plan: &Value, app: &str, graph: &RepoGraph, dir: &st
         .as_object()
         .is_some_and(|f| f.keys().any(|r| r != "vitest" && r != "playwright"))
     {
-        return None;
+        return Ok(None);
     }
     out.push(("rerun_jobs".to_string(), json!(jobs).to_string()));
-    Some(out)
+    Ok(Some(out))
 }
 
-/// What the escape monitor records as selected (ADR 0117 WP-9): what CI runs after the wiring, project by project, with the OS legs
+/// What the plan record keeps as selected (ADR 0117 D13): what CI runs after the wiring, project by project, with the OS legs
 /// that run it and the label of the graph's selection (`all`, `rust`, `ui`, `smoke`, `tests`, `phases`) and, for affected tests,
 /// the exact targets.
 pub fn escape_selected(plan: &Value, legs: &[Value], os_legs: &[String]) -> BTreeMap<String, crate::escape::Sel> {

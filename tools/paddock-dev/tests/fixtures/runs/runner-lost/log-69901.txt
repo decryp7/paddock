@@ -1,0 +1,2 @@
+2026-12-12T17:55:56.7780190Z Job: app
+2026-12-12T17:58:08.1932966Z [32;1m    Starting[0m [1m351[0m tests across [1m22[0m binaries ([1m1[0m test [33;1mskipped[0m)

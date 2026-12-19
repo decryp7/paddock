@@ -1,4 +1,4 @@
-// paddock.waivers.toml: `[[waiver]]` tables with string values (check, path, reason, expires = YYYY-MM-DD). This is the
+// paddock.waivers.toml: `[[waiver]]` tables with string values (check, path, reason; no date, user decision 526). This is the
 // whole TOML subset the file uses; anything else in it is reported rather than guessed at.
 
 /** Parses the waiver file. Returns { waivers, problems } where problems are strings naming the line. */
@@ -44,27 +44,22 @@ function commitWaiverFixed(w, problems) {
 const EXACT_PATH_CHECKS = new Set(['C99']);
 
 /**
- * Splits findings into kept and waived, and adds findings for bad waivers: a waiver without a reason or a valid date is
- * W002, one past its date is W001 (and waives nothing). With `checksRun`, a live waiver for one of those checks that
+ * Splits findings into kept and waived, and adds findings for bad waivers: a waiver without a reason, or one that still has
+ * an `expires` key, is W002 (and waives nothing). With `checksRun`, a live waiver for one of those checks that
  * waived no finding is a W003 warning (the finding was fixed: delete the waiver). `skipUnused(waiver)` drops the W003 for a waiver the run could not have used (a scoped run). A finding with `unwaivable: true` (a check
  * that could not run, "check broken" or "not measured") is never waived.
  */
-export function applyWaivers({ findings, waivers, problems = [], now = new Date(), file = 'paddock.waivers.toml', pathMatches, checksRun = null, skipUnused = () => false }) {
-  const today = now.toISOString().slice(0, 10);
+export function applyWaivers({ findings, waivers, problems = [], file = 'paddock.waivers.toml', pathMatches, checksRun = null, skipUnused = () => false }) {
   const extra = problems.map((p) => ({ check: 'W002', severity: 'error', rule: 5, file, line: 1, message: `waiver file: ${p}`, fix: 'Fix the line.' }));
   const live = [];
   for (const w of waivers) {
     const where = { file, line: w.line, rule: 5 };
-    if (!w.check || !w.path || !w.reason?.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(w.expires ?? '')) {
-      extra.push({ check: 'W002', severity: 'error', ...where, message: 'a waiver needs check, path, reason and expires (YYYY-MM-DD)', fix: 'Fill in all four keys, or delete the waiver.' });
+    if ('expires' in w) {
+      extra.push({ check: 'W002', severity: 'error', ...where, message: 'a waiver has no date (user decision 526); it has an expires key', fix: 'Remove the expires line. A waiver stays until its finding is fixed (W003 says when).' });
+    } else if (!w.check || !w.path || !w.reason?.trim()) {
+      extra.push({ check: 'W002', severity: 'error', ...where, message: 'a waiver needs check, path and reason', fix: 'Fill in all three keys, or delete the waiver.' });
     } else if (EXACT_PATH_CHECKS.has(w.check) && w.path.includes('*')) {
       extra.push({ check: 'W004', severity: 'error', ...where, message: `waiver for ${w.check} ${w.path} uses a glob; a ${w.check} waiver names one exact path`, fix: 'Name the exact path of each finding (for C99: Cargo.lock#<key> as the finding prints it).' });
-    } else if (w.expires < today) {
-      extra.push({
-        check: 'W001', severity: 'error', ...where,
-        message: `waiver for ${w.check} ${w.path} expired on ${w.expires}`,
-        fix: 'Fix the finding, or renew the waiver with a new date and a reason.',
-      });
     } else live.push(w);
   }
   const kept = [];
@@ -74,7 +69,7 @@ export function applyWaivers({ findings, waivers, problems = [], now = new Date(
     const w = f.unwaivable ? undefined : live.find((x) => x.check === f.check && pathMatches(x.path, f.file ?? ''));
     if (w) {
       used.add(w);
-      waived.push({ ...f, waiver: { reason: w.reason, expires: w.expires } });
+      waived.push({ ...f, waiver: { reason: w.reason, inline: false } });
     } else kept.push(f);
   }
   if (checksRun) {

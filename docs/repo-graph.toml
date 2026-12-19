@@ -147,9 +147,12 @@ files = ["docs/gates.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
 
 [[input]]
-name = "escape-register"
-files = ["docs/escape-register.toml"]
+# The two ui configs a paddock-dev test reads as text (tests/it/test_results_producers.rs: every Angular and Playwright config of the
+# tree adds the JSON results reporter, ui's included). The files keep their owner (ui); a change to them also plans paddock-dev's tests.
+name = "test-results-producer-configs"
+files = ["ui/angular.json", "ui/playwright.config.ts"]
 reaches = ["project:paddock-dev"]
+adds = true
 
 [[input]]
 name = "generators-register"
@@ -189,15 +192,6 @@ files = ["docs/ci-active-apps.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
 
 [[input]]
-# The CI fleet's per-runner-class layout (tools/paddock-dev/src/ci_fleet.rs, its one accessor; user decision 175, 2026-11-30):
-# `dev ci build-jobs`, setup-rust's lane count and conformance/ci/build-jobs.sh (through `dev ci fleet`) read it, and the tests that
-# hold the file equal to the numbers the code had are paddock-dev's. A job's parallelism follows it at run time; no other project's
-# test reads it.
-name = "ci-fleet-layout"
-files = ["docs/ci-fleet.toml"]
-reaches = ["project:paddock-dev"]
-
-[[input]]
 # The dispatch guards' first green uses (tools/paddock-dev/src/ci_runs/dispatch_guards.rs, its one reader and `ci guard-record` its
 # one writer): which guards of `./dev ci dispatch` block and which are report-only (ER-41).
 name = "ci-dispatch-guards"
@@ -217,6 +211,12 @@ name = "test-cache-config"
 files = ["docs/test-cache.toml"]
 reaches = ["project:paddock-dev"]
 
+[[input]]
+# The switch and bounds of remote gate rows (tools/paddock-dev/src/ci_runs/gate_config.rs, its one accessor; user decision 481a).
+name = "gate-rows-config"
+files = ["docs/gate-rows.toml"]
+reaches = ["project:paddock-dev"]
+
 # The pins of the features Cargo resolves for watched crates (`./dev locks guard`, run by the crates job and train gates).
 [[input]]
 name = "shared-crate-features"
@@ -228,6 +228,12 @@ reaches = ["project:crates", "project:paddock-dev"]
 name = "os-removals"
 files = ["docs/os-removals.toml"]
 reaches = ["project:paddock-dev"]
+
+# The register of test time limits (user decision 392): ui/vitest-preset.mts and a conformance test read it.
+[[input]]
+name = "test-time-limits"
+files = ["docs/test-time-limits.json"]
+reaches = ["project:conformance", "project:ui"]
 
 [[input]]
 name = "design-docs"
@@ -329,9 +335,10 @@ adds = true
 [[input]]
 # Files outside paddock-dev that its tests read from the real repository (`repo_root().join(..)` in tests/it: the parity corpus, the
 # conformance contract C182, C183 and C186 parse, the IPC endings corpus). `plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev` derives the
-# list from the test sources and plans each file; `adds`: the files keep their owner (conformance, crates).
+# list from the test sources (`repo_root()` or a test file's own `repo()` helper, joined with a literal) and plans each file (a committed traced
+# script, `conformance/ci/*.sh`, is declared here: files mode refuses it, build_jobs.rs reads build-jobs.sh as data); `adds`: the files keep their owner (conformance, crates).
 name = "paddock-dev-reads"
-files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**"]
+files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**", "conformance/ci/*.sh", "apps/dyno/scripts/check-bundle.sh"]
 reaches = ["project:paddock-dev"]
 adds = true
 
@@ -339,6 +346,15 @@ adds = true
 name = "conformance-parity"
 files = ["conformance/src/**/*.mjs", "conformance/src/**/*.json", "conformance/bin/**/*.mjs", "conformance/bin/**/*.json", "conformance/baselines/**/*.mjs", "conformance/baselines/**/*.json"]
 reaches = ["project:paddock-dev"]
+adds = true
+
+[[input]]
+# The Pitwall client's contract test reads the router of the Pitwall app as text (crates/paddock-pitwall/tests/contract.rs,
+# `pitwalls_router_still_has_every_route_of_the_contract`): a change of the router must run it, whether or not Pitwall is active (ER-33).
+name = "pitwall-router-contract"
+files = ["apps/pitwall/crates/pitwall-server/src/http.rs"]
+reaches = ["project:crates"]
+reach = "test"
 adds = true
 
 [[input]]
@@ -434,7 +450,7 @@ release_gate_phases = ["checks"]
 # is declared; adding a glob needs the user (ER-46). An app's own workflows (`debrief*.yml`, `<app>-release.yml`, `dyno-screenshots.yml`)
 # are not listed: the rule tables never classified them as plumbing (the app's workflow marks the app), and listing them is a deliberate
 # later step, not part of making the graph answer what the rule tables did (decision 178 (a)).
-plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/canary.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", ".gitea/workflows/test-cache-probe.yml", ".gitea/workflows/throttle-release.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
+plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", ".gitea/workflows/test-cache-probe.yml", ".gitea/workflows/throttle-release.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
 
 # [ci.jobs]: the projects a ci.yml job runs for by choice, which no `if:` shows (ADR 0123 §2; read by
 # tools/paddock-dev/src/repo_inputs.rs `ci_jobs`, ER-42). The job model (crates/paddock-ci-config) derives every other project from the

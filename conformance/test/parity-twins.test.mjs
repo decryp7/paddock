@@ -17,6 +17,9 @@ export const unixOnly = (text) =>
     return /\bunix\b|NOTWINDOWS|target_os\s*=\s*"(?:macos|linux)"/.test(rest) && !(/^any\(/.test(rest) && /\bwindows\b/.test(rest));
   });
 
+/** main.rs that includes the generated `it_mods.rs` (tools/paddock-dev/build.rs, user decision 417) makes every file of the folder a module. */
+const GENERATED_MODS = /^\s*include!\(concat!\(env!\("OUT_DIR"\), "\/it_mods\.rs"\)\);/m;
+
 /** What is wrong with the Unix-only files of `files` ({ name: text }). */
 export function twinProblems(files) {
   const found = [];
@@ -32,7 +35,7 @@ export function twinProblems(files) {
       const twin = files[file];
       if (twin === undefined) found.push(`${name}: the twin ${file} does not exist`);
       else if (unixOnly(twin)) found.push(`${name}: the twin ${file} is Unix-only too`);
-      else if (files['main.rs'] !== undefined && !new RegExp(`^\\s*mod ${file.replace(/\.rs$/, '')};`, 'm').test(files['main.rs'])) {
+      else if (files['main.rs'] !== undefined && !GENERATED_MODS.test(files['main.rs']) && !new RegExp(`^\\s*mod ${file.replace(/\.rs$/, '')};`, 'm').test(files['main.rs'])) {
         found.push(`${name}: the twin ${file} is not a module of main.rs (add \`mod ${file.replace(/\.rs$/, '')};\`), so no build compiles it`);
       }
     }
@@ -47,6 +50,13 @@ test('a twin that main.rs does not declare as a module is a problem: no build co
   assert.equal(twinProblems({ 'a.rs': a, 'b.rs': '#![cfg(windows)]\n', 'main.rs': 'mod a;\n' }).length, 1);
   assert.equal(twinProblems({ 'a.rs': a, 'b.rs': '#![cfg(windows)]\n', 'main.rs': 'mod a;\nmod b;\n' }).length, 0);
   assert.equal(twinProblems({ 'a.rs': a, 'b.rs': '#![cfg(windows)]\n', 'main.rs': 'mod a;\n// mod b;\n' }).length, 1, 'a commented module is none');
+});
+
+test('a main.rs that includes the generated module lines declares every file, a comment of it does not', () => {
+  const a = '// windows-twin: b.rs\n#![cfg(unix)]\n';
+  const files = { 'a.rs': a, 'b.rs': '#![cfg(windows)]\n' };
+  assert.equal(twinProblems({ ...files, 'main.rs': 'include!(concat!(env!("OUT_DIR"), "/it_mods.rs"));\n' }).length, 0);
+  assert.equal(twinProblems({ ...files, 'main.rs': '// include!(concat!(env!("OUT_DIR"), "/it_mods.rs"));\n' }).length, 1);
 });
 
 test('every Unix-only integration test file of paddock-dev names the file that covers Windows', () => {

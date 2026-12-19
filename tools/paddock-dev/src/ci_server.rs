@@ -6,6 +6,7 @@
 //! test 300 s and the member audits timed out for everyone). The same refusal stands at the one transport ([`check_url`], called by
 //! `wait::CurlOnce`), which also covers the command-line defaults ([`REAL`] as a clap default). A test sets `GITHUB_SERVER_URL` to
 //! `paddock_testkit::ci_server::url()`.
+use paddock_ci_config::settings::PADDOCK_TEST_RUN;
 
 /// The family's Gitea server.
 pub const REAL: &str = "https://dev.decryptology.net";
@@ -15,15 +16,18 @@ pub const REPO: &str = "decryp7/paddock";
 
 /// The variable `paddock_testkit::TestCommand` gives every child (its `TEST_RUN_VAR`; a unit test below checks they agree): the kit clears
 /// the environment, so the programs a test starts never inherit nextest's own marker.
-pub const TEST_RUN_VAR: &str = "PADDOCK_TEST_RUN";
+pub const TEST_RUN_VAR: &str = PADDOCK_TEST_RUN.name;
 
-/// Whether this process is a test run: a unit test of this crate is a `cfg(test)` build; nextest sets `NEXTEST_RUN_ID`; a plain
-/// `cargo test` sets `RUST_TEST_THREADS` when it is given one; a program a test starts through the kit carries [`TEST_RUN_VAR`].
+/// The variables only a test run carries: the kit's marker ([`TEST_RUN_VAR`], on every program a test starts) and nextest's
+/// `NEXTEST_RUN_ID` (every test process of a nextest run). `RUST_TEST_THREADS` is not one: it is a thread setting that libtest reads and
+/// cargo never sets; throttle and the shim gave it to every command they ran as its share of the cores (until user decisions 605 to 607), so
+/// `./dev merge ready-check` under throttle was taken for a test and refused the real CI server (8 branches not measured after train bl).
+pub const TEST_MARKERS: [&str; 2] = [TEST_RUN_VAR, "NEXTEST_RUN_ID"];
+
+/// Whether this process is a test run: a unit test of this crate is a `cfg(test)` build, any other test process carries one of
+/// [`TEST_MARKERS`]. The one test-run guard of this crate: every refusal of a real service under a test reads it.
 pub fn under_test(env: &dyn Fn(&str) -> Option<String>) -> bool {
-    cfg!(test)
-        || [TEST_RUN_VAR, "NEXTEST_RUN_ID", "RUST_TEST_THREADS"]
-            .iter()
-            .any(|k| env(k).is_some())
+    cfg!(test) || TEST_MARKERS.iter().any(|k| env(k).is_some())
 }
 
 /// The refusal text.

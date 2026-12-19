@@ -23,6 +23,7 @@ pub const PROTECTED: &[&str] = &[
     "sccache",
     "vm",
     "vm-data",
+    // conformance: no-local-vm — a folder name the cleaner never judges, not a start
     "docker",
     "orbstack",
     "cache",

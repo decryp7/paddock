@@ -190,6 +190,7 @@ mod tests {
         let other = dir.path().join("other");
         std::fs::write(&other, "keep\n").unwrap();
         let p = dir.path().join("lifecycle.log");
+        // conformance: not-a-program — a log file the test makes a refusal for, never run
         std::fs::hard_link(&other, &p).unwrap();
         assert!(append(&p, "x").is_err());
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep\n");

@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { testLimitClass } from './helpers.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, '..', 'release', 'macos-verify-bundle.sh');
@@ -147,11 +148,12 @@ test('the main executable is the one Info.plist names, even when a sidecar sorts
 });
 
 test('a sidecar that hangs is stopped after SIDECAR_TIMEOUT and fails the bundle', { skip }, () => {
-  const started = Date.now();
-  const r = verify(bundle({ hang: true }), { env: { SIDECAR_TIMEOUT: '1' } });
+  // The limit is the register's class "script-phase" (decision 392). The test asserts no elapsed time (ER-12): the message that names the
+  // sidecar proves the run ended by its limit, because the 60-second sleep would otherwise never end it.
+  const limit = testLimitClass('script-phase').ms / 1000;
+  const r = verify(bundle({ hang: true }), { env: { SIDECAR_TIMEOUT: String(limit) } });
   assert.notEqual(r.status, 0, r.out);
   assert.match(r.out, /sidecar fake-sidecar of .* does not start/);
-  assert.ok(Date.now() - started < 30000, 'the 60-second sleep was cut short');
 });
 
 test('--tauri-conf starts every bundle.externalBin when no --sidecar is given; an explicit --sidecar wins', { skip }, () => {

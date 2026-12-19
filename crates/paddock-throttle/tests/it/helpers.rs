@@ -110,6 +110,8 @@ impl Rig {
         // One at a time unless a test asks for more (slots) on a machine of 16 cores.
         c.slots = 1;
         c.cpus = 16;
+        // The tests of the queue run the queue (it is off by default, user decision 584).
+        c.queue = true;
         c
     }
 
@@ -183,9 +185,7 @@ impl Rig {
     /// that dropped a holder calls it before the next poll, so that poll does not judge a descriptor a spawning child still copies.
     pub fn await_slot_free(&self, n: u32, what: &str) {
         let path = self.root().join(format!("throttle-slot{n}.lock"));
-        paddock_testkit::lock::await_free(what, || {
-            paddock_throttle::slotfile::is_held(&path).unwrap()
-        });
+        paddock_testkit::lock::await_free(what, || self.store.is_held(&path).unwrap());
     }
 
     /// The info record of slot 1: there while a holder holds the slot, gone after a clean release.
@@ -252,6 +252,7 @@ pub fn req(name: &str) -> Request {
         high: false,
         expected_secs: None,
         row: None,
+        light: false,
     }
 }
 
@@ -285,6 +286,13 @@ pub fn once(a: &mut Acquirer<'_>) -> Poll {
 pub struct MemStore {
     clock: Arc<FakeClock>,
     st: Arc<Mutex<MemState>>,
+    /// Runs once, just before the next claim (a ticket, a high marker or a drain marker) lands under its name (race tests: another run
+    /// polls at that moment).
+    pub before_claim_lands: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Files that are there and cannot be read, with the error a read gives.
+    pub unreadable: Mutex<std::collections::BTreeMap<PathBuf, std::io::ErrorKind>>,
+    /// The kind of claim ([`kind_of`]) that cannot be written now.
+    pub refuse_claim: Mutex<Option<&'static str>>,
 }
 
 #[derive(Default)]
@@ -321,6 +329,9 @@ impl MemStore {
         MemStore {
             clock,
             st: Arc::default(),
+            before_claim_lands: Mutex::default(),
+            unreadable: Mutex::default(),
+            refuse_claim: Mutex::default(),
         }
     }
 
@@ -356,6 +367,16 @@ impl Store for MemStore {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        let kind = kind_of(to);
+        if *self.refuse_claim.lock().unwrap() == Some(kind) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        if matches!(kind, "ticket" | "high" | "drain") {
+            let hook = self.before_claim_lands.lock().unwrap().take();
+            if let Some(f) = hook {
+                f();
+            }
+        }
         let mut s = self.state();
         let f = s.files.remove(from).ok_or_else(not_found)?;
         s.files.insert(to.to_path_buf(), f);
@@ -371,6 +392,9 @@ impl Store for MemStore {
     }
 
     fn read_bounded(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        if let Some(kind) = self.unreadable.lock().unwrap().get(path) {
+            return Err((*kind).into());
+        }
         let mut b = self
             .state()
             .files

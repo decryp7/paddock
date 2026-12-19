@@ -86,6 +86,18 @@ fn check_url(url: &str) -> Result<(), RenderError> {
     }
 }
 
+/// The page's own time ran out, whichever step it ran out in: the budget before a step, the load, the browser's silence
+/// or the element that never came. The caller (and a test, ER-42) tells these apart from other failures by this one
+/// function, never by the wording.
+const NO_TIME_LEFT: &str = "the page did not finish in time";
+const LOAD_TIMED_OUT: &str = "the page did not finish loading in time";
+const ELEMENT_TIMED_OUT: &str = "did not appear in time";
+
+/// True when the render failed because the page's time ran out (see the messages above).
+pub fn ran_out_of_time(e: &RenderError) -> bool {
+    matches!(e, RenderError::Failed(m) if m.starts_with(NO_TIME_LEFT) || m == LOAD_TIMED_OUT || m.ends_with(ELEMENT_TIMED_OUT))
+}
+
 fn blocking_render(
     exe: Browser,
     opts: LaunchOptions,
@@ -102,20 +114,20 @@ fn blocking_render(
         timeout
             .checked_sub(started.elapsed())
             .filter(|d| !d.is_zero())
-            .ok_or_else(|| RenderError::Failed(format!("the page did not finish in time ({reason})")))
+            .ok_or_else(|| RenderError::Failed(format!("{NO_TIME_LEFT} ({reason})")))
     };
     let result = (|| {
         let page = browser.new_page().map_err(failed)?;
         match page.navigate(&url, left("loading")?) {
             Ok(()) => {}
-            Err(Error::Timeout(_)) => return Err(RenderError::Failed("the page did not finish loading in time".into())),
+            Err(Error::Timeout(_)) => return Err(RenderError::Failed(LOAD_TIMED_OUT.into())),
             Err(e) => return Err(failed(e)),
         }
         let waited = match page.wait_ready(selector.as_deref(), &Rule::default(), left("waiting")?) {
             // The browser answered no look at the page before its time ran out (a starved host, or a hung tab).
             Err(Error::Timeout(what)) => {
                 return Err(RenderError::Failed(format!(
-                    "the page did not finish in time (the browser did not answer {what} before the page's time ran out)"
+                    "{NO_TIME_LEFT} (the browser did not answer {what} before the page's time ran out)"
                 )))
             }
             r => r.map_err(failed)?,
@@ -125,7 +137,7 @@ fn blocking_render(
             Outcome::Challenge(c) => return Err(RenderError::NeedsYou(c.reason().into())),
             Outcome::TimedOut(Readiness::WaitingForElement) => {
                 return Err(RenderError::Failed(format!(
-                    "the element {} did not appear in time",
+                    "the element {} {ELEMENT_TIMED_OUT}",
                     selector.as_deref().unwrap_or("")
                 )))
             }
@@ -182,6 +194,19 @@ mod tests {
         assert!(check_url("http://a.test").is_ok());
         assert!(matches!(check_url("file:///etc/passwd"), Err(RenderError::Failed(_))));
         assert!(matches!(check_url("javascript:alert(1)"), Err(RenderError::Failed(_))));
+    }
+
+    #[test]
+    fn running_out_of_time_is_told_from_other_failures() {
+        let f = |m: &str| RenderError::Failed(m.into());
+        assert!(ran_out_of_time(&f(&format!("{NO_TIME_LEFT} (loading)"))));
+        assert!(ran_out_of_time(&f(&format!(
+            "{NO_TIME_LEFT} (the browser did not answer a look before the page's time ran out)"
+        ))));
+        assert!(ran_out_of_time(&f(LOAD_TIMED_OUT)));
+        assert!(ran_out_of_time(&f(&format!("the element #x {ELEMENT_TIMED_OUT}"))));
+        assert!(!ran_out_of_time(&f("only http and https addresses can be rendered")));
+        assert!(!ran_out_of_time(&RenderError::Unavailable(NO_TIME_LEFT.into())));
     }
 
     #[tokio::test]

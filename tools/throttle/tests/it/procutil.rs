@@ -3,13 +3,15 @@
 
 use paddock_proc::command;
 use paddock_testkit::{TestChild, TestCommand};
+use paddock_throttle::lock::TICKET_PREFIX;
+use paddock_throttle::record::{Ticket, parse_ticket};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_throttle");
-/// Every wait in the tests is bounded by this.
-pub const DEADLINE: Duration = Duration::from_secs(40);
+/// Every wait in the tests is bounded by the shared hang detector (user decision 711).
+pub use paddock_testkit::HANG_GUARD;
 
 /// A child that is killed (and reaped) when dropped, so a failing test leaves no process behind.
 pub struct Guard {
@@ -22,24 +24,14 @@ impl Guard {
         self.child.id()
     }
 
-    /// Waits for the exit within `limit`; None on timeout.
+    /// Waits for the exit within `limit` (the kit's poll); None on timeout.
     pub fn wait(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
-        let end = Instant::now() + limit;
-        loop {
-            if let Ok(Some(s)) = self.child.try_wait() {
-                return Some(s);
-            }
-            if Instant::now() >= end {
-                return None;
-            }
-            // conformance: hang-guard — a poll of the child's exit, bounded by the 40 s limit the caller passes
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        paddock_testkit::poll_for(limit, || self.child.try_wait().ok().flatten())
     }
 
     pub fn finish(&mut self) -> std::process::ExitStatus {
-        self.wait(DEADLINE)
-            .unwrap_or_else(|| panic!("{} did not finish within {DEADLINE:?}", self.label))
+        self.wait(HANG_GUARD)
+            .unwrap_or_else(|| panic!("{} did not finish within {HANG_GUARD:?}", self.label))
     }
 }
 
@@ -52,18 +44,9 @@ impl Drop for Guard {
     }
 }
 
-/// Polls `cond` every 20 ms until it holds or the deadline passes.
-pub fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
-    let end = Instant::now() + DEADLINE;
-    while Instant::now() < end {
-        if cond() {
-            return;
-        }
-        // conformance: hang-guard — a poll of a condition, bounded by the 40 s DEADLINE
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("timed out waiting for {what}");
-}
+/// Polls `cond` until it holds, at most [`HANG_GUARD`]: the kit's wait. Every caller is a Unix-only test.
+#[cfg(unix)]
+pub use paddock_testkit::wait_until;
 
 /// A scratch world: the lock folder, a flag file, an output file, a home folder.
 pub struct World {
@@ -76,13 +59,8 @@ impl Drop for World {
     fn drop(&mut self) {
         self.release();
         let dir = self.dir.path().to_path_buf();
-        let end = Instant::now() + Duration::from_secs(10);
-        let mut left = leaked_in(&dir);
-        while !left.is_empty() && Instant::now() < end {
-            // conformance: hang-guard — a poll of the holders ending after the release, bounded by 10 s
-            std::thread::sleep(Duration::from_millis(50));
-            left = leaked_in(&dir);
-        }
+        let gone = paddock_testkit::poll_until_within(HANG_GUARD, || leaked_in(&dir).is_empty());
+        let left = if gone { Vec::new() } else { leaked_in(&dir) };
         if left.is_empty() {
             return;
         }
@@ -144,8 +122,34 @@ impl World {
             .unwrap_or("")
             .to_string()
     }
+    /// The queue tickets in the folder, whole ones only (never a `.tmp` that is still being written). A ticket that vanished between the
+    /// listing and the read is no ticket; any other error ends the test, or a wait would read "cannot look" as "not there".
+    fn tickets(&self) -> Vec<Ticket> {
+        let there = |what: &Path, e: std::io::Error| {
+            assert!(e.kind() == std::io::ErrorKind::NotFound, "cannot read {}: {e}", what.display());
+        };
+        let root = self.root();
+        let entries = std::fs::read_dir(&root).unwrap_or_else(|e| panic!("cannot list {}: {e}", root.display()));
+        entries
+            .filter_map(|e| e.map_err(|e| there(&root, e)).ok())
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with(TICKET_PREFIX) && !n.ends_with(".tmp")
+            })
+            .filter_map(|e| std::fs::read(e.path()).map_err(|err| there(&e.path(), err)).ok())
+            .map(|b| parse_ticket(&b))
+            .collect()
+    }
+    /// The run `name` has its place in the queue. Waits ask for the run by name, never for a number of tickets: a run that was just
+    /// admitted keeps its ticket for a moment beside its lock record (lock.rs removes it after the take), so a count takes the
+    /// holder's ticket for the next run's (CI run 11053: C was started before B had queued, and was rightly served first).
+    pub fn queued(&self, name: &str) -> bool {
+        self.tickets().iter().any(|t| t.name == name)
+    }
+    /// Some run holds the slot and has left the queue: its record is written and its own ticket is gone.
     pub fn locked(&self) -> bool {
-        std::fs::metadata(self.lock_dir()).is_ok_and(|m| m.len() > 0)
+        let holder = self.owner_line(0);
+        !holder.is_empty() && !self.tickets().iter().any(|t| t.pid_text == holder)
     }
     pub fn read(&self, p: impl AsRef<Path>) -> String {
         std::fs::read_to_string(p).unwrap_or_default()
@@ -188,6 +192,8 @@ pub fn base_env(c: &mut TestCommand, w: &World) {
         .env("PLOCK_UNREADABLE_LIMIT", "3")
         // One at a time: the tests of the queue need it whatever the load of the machine they run on (slots.rs covers the rest).
         .env("THROTTLE_SLOTS", "1")
+        // The queue is off by default (user decision 584); the tests of the queue turn it on, no_queue.rs turns it off again.
+        .env("THROTTLE_QUEUE", "1")
         // The world's home and every per-user folder derived from it, set together: testkit's command sandbox names its own (XDG_*,
         // APPDATA, ...), and throttle reads XDG_STATE_HOME and XDG_CONFIG_HOME before HOME on Linux, so a HOME alone left the
         // sandbox's folders in force there (run 9143, places tests on the Linux runner).

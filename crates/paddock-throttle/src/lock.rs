@@ -27,8 +27,10 @@ use crate::record::{self, Owner, OwnerRead};
 use crate::store::{RealStore, SlotLock, Store};
 use crate::timefmt::{clock_text, day_text, mins, oneline, utc_text};
 use crate::waitfor::{self, Break, Role, Rules, Waiter};
+use paddock_proc::StartTime;
 use paddock_proc::queue_stall::{Holder as QueueHolder, QueueView, within_cap};
 use serde_json::{Value, json};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -104,6 +106,15 @@ pub struct WaitNote {
 /// What [`Throttle::wait_hook`] holds.
 pub type WaitHook = Arc<dyn Fn(&WaitNote) + Send + Sync>;
 
+/// The CPU idle share read in the poll in progress and in the one before it.
+#[derive(Debug, Default, Clone, Copy)]
+struct IdleHist {
+    poll: u64,
+    seen_poll: u64,
+    now: Option<f64>,
+    prev: Option<f64>,
+}
+
 /// One participant: its settings, ports, identity and log.
 pub struct Throttle {
     /// Settings.
@@ -129,6 +140,9 @@ pub struct Throttle {
     /// The lock folder's operations (the real folder; a test puts an in-memory store here).
     pub store: Arc<dyn Store>,
     seq: AtomicU64,
+    /// The number of the poll in progress ([`Acquirer::poll`] bumps it) and the CPU idle readings of this and the previous poll: the
+    /// second slot's hysteresis (user decision 420). Reading the pressure several times in one poll gives the same pair.
+    idle_hist: Mutex<IdleHist>,
 }
 
 /// What a request to run is.
@@ -147,13 +161,19 @@ pub struct Request {
     pub expected_secs: Option<f64>,
     /// The row's key in the history (`THROTTLE_ROW`: the caller's name for the row plus its workspace); `None`: no history is read or kept.
     pub row: Option<String>,
+    /// The caller declared the command light (`--light`, user decision 418): it takes a place in the quick lane like a row the history
+    /// says is quick, with no history needed.
+    pub light: bool,
 }
 
 impl Request {
-    /// Whether this row is expected to be quick: it has a history and the history says under `CHEAP_SECS`. A container run never is.
+    /// Whether this row may take a place in the quick lane: it is declared light, or it has a history that says under `CHEAP_SECS`.
+    /// A container run never is.
     pub fn is_quick(&self) -> bool {
-        self.expected_secs
-            .is_some_and(|s| s < crate::gate::CHEAP_SECS)
+        (self.light
+            || self
+                .expected_secs
+                .is_some_and(|s| s < crate::gate::CHEAP_SECS))
             && !is_container_command(&self.cmdline)
     }
 }
@@ -211,6 +231,8 @@ impl Throttle {
         pid: u32,
         say: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Throttle {
+        // The first idle reading is taken now, so the first poll already has a previous one to confirm (user decision 420).
+        let first_idle = load.idle_percent();
         Throttle {
             cfg,
             clock,
@@ -224,6 +246,10 @@ impl Throttle {
             fs_kind: Arc::new(fsinfo::of),
             store: Arc::new(RealStore),
             seq: AtomicU64::new(0),
+            idle_hist: Mutex::new(IdleHist {
+                now: first_idle,
+                ..IdleHist::default()
+            }),
         }
     }
 
@@ -432,7 +458,8 @@ impl Throttle {
             let suffix = &b[HIGH_PREFIX.len()..];
             let bytes = match self.store.read_bounded(&f) {
                 Ok(b) => b,
-                Err(_) => continue, // vanished: nothing to judge
+                Err(e) if e.kind() == ErrorKind::NotFound => continue, // vanished: nothing to judge
+                Err(_) => Vec::new(), // there, but unreadable: judged by the pid in its name
             };
             let ep = record::parse_marker_epoch(&bytes).or_else(|| self.mtime(&f));
             let pid = record::marker_pid(suffix);
@@ -535,6 +562,50 @@ impl Throttle {
         gone
     }
 
+    /// The ticket at `f`; `None` when it is not there any more (gone between listing and reading), or when it cannot be read and nobody
+    /// holds it. A ticket that is there and cannot be read is no reason to pass its owner: it counts under the pid in its name
+    /// (`<us>-<pid>`) while that process lives. A process that started after the ticket was made was handed the pid (rule 53).
+    fn read_ticket(&self, f: &Path) -> Option<record::Ticket> {
+        let e = match self.store.read_bounded(f) {
+            Ok(bytes) => return Some(record::parse_ticket(&bytes)),
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            Err(e) => e,
+        };
+        let b = file_name(f);
+        let (us, pid) = b.strip_prefix(TICKET_PREFIX)?.split_once('-')?;
+        let (made, pid) = (us.parse::<u64>().ok()?, pid.parse::<u32>().ok()?);
+        match self.procs.probe(pid) {
+            Presence::Gone => return None,
+            Presence::Present {
+                start_micros: Some(s),
+            } if s > made && !StartTime::from_micros(s).is_near(StartTime::from_micros(made)) => {
+                return None;
+            }
+            Presence::Present { .. } => {}
+        }
+        Some(record::Ticket {
+            pid_text: pid.to_string(),
+            pid: Some(pid),
+            start: record::RecordedStart::Unknown,
+            name: format!("pid {pid} (its ticket cannot be read: {e})"),
+            epoch: Some(made / 1_000_000),
+            container: false,
+        })
+    }
+
+    /// Writes a claim marker aside and renames it into place, so a reader sees no marker or a whole one.
+    fn write_mark(&self, kind: &str, m: &Mark) -> std::io::Result<()> {
+        let tmp = self.tmp_name(kind);
+        let body = record::format_marker(self.pid, &self.start_line(), m.epoch);
+        self.store
+            .write(&tmp, body.as_bytes())
+            // conformance: write-atomic — the rename claims a name in the lock protocol (it fails when the name exists); the marker is a few bytes written under this holder's own name
+            .and_then(|()| self.store.rename(&tmp, &m.path))
+            .inspect_err(|_| {
+                let _ = self.store.remove_file(&tmp);
+            })
+    }
+
     /// Prunes dead tickets; returns (my position 1-based or 0, queue length, name of the head).
     pub fn queue(&self, ticket: &Path, who: &str) -> (usize, usize, String) {
         let (mut pos, mut len, mut head) = (0, 0, String::new());
@@ -549,11 +620,9 @@ impl Throttle {
                 }
                 continue;
             }
-            let bytes = match self.store.read_bounded(&f) {
-                Ok(b) => b,
-                Err(_) => continue, // vanished between listing and reading
+            let Some(t) = self.read_ticket(&f) else {
+                continue;
             };
-            let t = record::parse_ticket(&bytes);
             let mut name = t.name.clone();
             if t.pid_text.is_empty() {
                 if self
@@ -647,8 +716,10 @@ impl Throttle {
         for f in self.dir_entries(DRAIN_PREFIX) {
             let b = file_name(&f);
             let suffix = &b[DRAIN_PREFIX.len()..];
-            let Ok(bytes) = self.store.read_bounded(&f) else {
-                continue;
+            let bytes = match self.store.read_bounded(&f) {
+                Ok(b) => b,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(_) => Vec::new(), // as a high marker: judged by the pid in its name
             };
             let ep = record::parse_marker_epoch(&bytes).or_else(|| self.mtime(&f));
             let pid = record::marker_pid(suffix);
@@ -713,7 +784,7 @@ impl Throttle {
     /// How many steps may run together now for `req`, and what the rule saw (for the wait line and the log). A step that is a
     /// container run counts as holding the machine alone; so does any live container holder.
     pub fn allowed(&self, req: &Request, held: &[Holder]) -> (u32, String) {
-        let p = self.pressure();
+        let p = self.pressure_of(held);
         let a = core::admission(&Inputs {
             max_slots: self.cfg.slots,
             cpus: self.cfg.cpus,
@@ -741,15 +812,50 @@ impl Throttle {
         (n, seen)
     }
 
-    /// What the machine looks like now: the load averages, the CPU idle share and the memory available.
+    /// A new poll starts: the next pressure reading is the one a poll later than the last (the idle hysteresis).
+    fn begin_poll(&self) {
+        if let Ok(mut h) = self.idle_hist.lock() {
+            h.poll += 1;
+        }
+    }
+
+    /// What the machine looks like now: the load averages, the CPU idle share (and the one of the previous poll) and the memory available.
     pub fn pressure(&self) -> Pressure {
+        self.pressure_of(&self.held_holders())
+    }
+
+    /// [`Throttle::pressure`] for holders already read: `recent_steps` counts those admitted less than `RAMP_SECS` ago (a holder whose
+    /// record is not there yet was admitted just now).
+    pub fn pressure_of(&self, held: &[Holder]) -> Pressure {
         let l = self.load.load();
+        let idle = self.load.idle_percent();
+        let (idle_now, idle_prev) = match self.idle_hist.lock() {
+            Ok(mut h) => {
+                if h.seen_poll != h.poll {
+                    h.seen_poll = h.poll;
+                    h.prev = h.now;
+                    h.now = idle;
+                }
+                (h.now.or(idle), h.prev)
+            }
+            Err(_) => (idle, None),
+        };
+        let now = self.now();
+        let recent = held
+            .iter()
+            .filter(|x| {
+                x.epoch
+                    .is_none_or(|e| now.saturating_sub(e) < crate::gate::RAMP_SECS)
+            })
+            .count();
         Pressure {
             load1: l.map(|l| l[0]),
             load5: l.map(|l| l[1]),
             load15: l.map(|l| l[2]),
-            idle: self.load.idle_percent(),
+            idle: idle_now,
             memory_mb: self.load.available_memory_mb(),
+            idle_prev,
+            recent_steps: u32::try_from(recent).unwrap_or(u32::MAX),
         }
     }
 
@@ -819,7 +925,11 @@ impl Throttle {
                 .filter_map(|f| {
                     let b = file_name(f);
                     let suffix = &b[prefix.len()..];
-                    let bytes = self.store.read_bounded(f).ok()?;
+                    let bytes = match self.store.read_bounded(f) {
+                        Ok(b) => b,
+                        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+                        Err(_) => Vec::new(),
+                    };
                     let pid = record::marker_pid(suffix);
                     live(pid, record::parse_marker_start(&bytes)).then(|| {
                         (
@@ -841,10 +951,9 @@ impl Throttle {
             if file_name(&f).ends_with(".tmp") {
                 continue;
             }
-            let Ok(bytes) = self.store.read_bounded(&f) else {
+            let Some(t) = self.read_ticket(&f) else {
                 continue;
             };
-            let t = record::parse_ticket(&bytes);
             if !live(t.pid, t.start) {
                 continue;
             }
@@ -946,8 +1055,7 @@ impl Throttle {
             if file_name(&f).ends_with(".tmp") {
                 continue;
             }
-            if let Ok(b) = self.store.read_bounded(&f) {
-                let t = record::parse_ticket(&b);
+            if let Some(t) = self.read_ticket(&f) {
                 out += &format!("queued: {} pid {}\n", t.name, t.pid_text);
             }
         }
@@ -976,16 +1084,28 @@ impl Throttle {
     }
 }
 
+/// A marker file of this run and the epoch it announces: its age bounds how long others yield, so a marker that comes back keeps it.
+struct Mark {
+    path: PathBuf,
+    epoch: u64,
+}
+
 /// One run's claim on the lock: its ticket or marker, and the slot it holds.
 pub struct Acquirer<'a> {
     h: &'a Throttle,
     /// The request.
     pub req: Request,
-    ticket: PathBuf,
-    marker: Option<PathBuf>,
+    /// The ticket's path once this run has queued; its name carries the queue age, so it never changes (a take removes the file, not the
+    /// name). `None` for a high-priority run, which has a marker instead.
+    ticket: Option<PathBuf>,
+    /// The high marker, while it is in the folder.
+    marker: Option<Mark>,
+    /// The markers the last take removed: a slot given back needs them again.
+    taken_marker: Option<Mark>,
+    taken_drain: Option<Mark>,
     held: Option<(u32, Box<dyn SlotLock>)>,
-    /// How many steps the rule allowed at once when this run took its slot: its share of the cores is `1/share`
-    /// (`gate::step_threads`). 1 until it holds a slot.
+    /// How many steps the rule allowed at once when this run took its slot: no thread number is set from it.
+    /// 1 until it holds a slot.
     share: u32,
     epoch: u64,
     fails: u32,
@@ -996,9 +1116,11 @@ pub struct Acquirer<'a> {
     waited_micros: u64,
     bound_said: bool,
     /// The drain marker of this run, once it asked for the machine to drain.
-    drain: Option<PathBuf>,
+    drain: Option<Mark>,
     /// When a wait-for cycle was last reported by this run (it is said once a minute at most).
     cycle_said: Option<u64>,
+    /// A part of the claim could not be written back and that was logged: not again at every poll.
+    claim_said: bool,
 }
 
 impl<'a> Acquirer<'a> {
@@ -1014,8 +1136,10 @@ impl<'a> Acquirer<'a> {
         let mut a = Acquirer {
             h,
             req,
-            ticket: PathBuf::from("/nonexistent.ticket"),
+            ticket: None,
             marker: None,
+            taken_marker: None,
+            taken_drain: None,
             held: None,
             share: 1,
             epoch: 0,
@@ -1028,30 +1152,23 @@ impl<'a> Acquirer<'a> {
             bound_said: false,
             drain: None,
             cycle_said: None,
+            claim_said: false,
         };
         if a.req.high {
-            let m = h.cfg.root.join(format!(
-                "{HIGH_PREFIX}{}-{}",
-                h.pid,
-                record::sanitize_name(&a.req.name)
-            ));
-            let tmp = h.tmp_name("high.");
-            // conformance: write-atomic — the rename claims a name in the lock protocol (it fails when the name exists); the marker is a few bytes written under this holder's own name
-            let ok = h
-                .store
-                .write(
-                    &tmp,
-                    record::format_marker(h.pid, &h.start_line(), h.now()).as_bytes(),
-                )
-                .is_ok()
-                && h.store.rename(&tmp, &m).is_ok();
-            if !ok {
-                let _ = h.store.remove_file(&tmp);
-                return Err(format!(
+            let m = Mark {
+                path: h.cfg.root.join(format!(
+                    "{HIGH_PREFIX}{}-{}",
+                    h.pid,
+                    record::sanitize_name(&a.req.name)
+                )),
+                epoch: h.now(),
+            };
+            h.write_mark("high.", &m).map_err(|_| {
+                format!(
                     "cannot write a high-priority marker in {} (is it writable and not full?); giving up, no lock taken",
                     h.cfg.root.display()
-                ));
-            }
+                )
+            })?;
             a.marker = Some(m);
         } else {
             a.make_ticket()?;
@@ -1101,7 +1218,7 @@ impl<'a> Acquirer<'a> {
                 h.cfg.root.display()
             ));
         }
-        self.ticket = ticket;
+        self.ticket = Some(ticket);
         Ok(())
     }
 
@@ -1149,8 +1266,9 @@ impl<'a> Acquirer<'a> {
         // Who this run is: its ticket, or its high-priority marker (never its name, which two runs can share).
         let mine = self
             .ticket
-            .file_name()
-            .or_else(|| self.marker.as_deref().and_then(Path::file_name));
+            .as_deref()
+            .or(self.marker.as_ref().map(|m| m.path.as_path()))
+            .and_then(Path::file_name);
         let Some(me) = waiters
             .iter()
             .position(|w| mine.is_some_and(|m| m.to_string_lossy() == w.id))
@@ -1190,17 +1308,77 @@ impl<'a> Acquirer<'a> {
         if action == Break::WithdrawDrain
             && let Some(d) = self.drain.take()
         {
-            let _ = self.h.store.remove_file(&d);
+            let _ = self.h.store.remove_file(&d.path);
         }
+    }
+
+    /// Whether this run's ticket file is in the folder.
+    fn ticket_there(&self) -> bool {
+        self.ticket
+            .as_ref()
+            .is_some_and(|t| self.h.store.stat(t).is_some())
+    }
+
+    /// Puts back whatever of this run's claim is not in the folder: the ticket under its own name and the markers the last take removed
+    /// with their own age, never a younger claim. What cannot be written is logged once and tried again at the next poll.
+    fn restore_claim(&mut self) -> Result<(), String> {
+        let mut first_err = None;
+        if let Some(t) = self.ticket.clone()
+            && !self.ticket_there()
+            && let Err(e) = self.write_ticket(t)
+        {
+            self.claim_not_restored("ticket", &e);
+            first_err = Some(e);
+        }
+        if let Some(m) = self.taken_marker.take() {
+            match self.h.write_mark("high.", &m) {
+                Ok(()) => self.marker = Some(m),
+                Err(e) => {
+                    self.claim_not_restored("high-priority marker", &e.to_string());
+                    self.taken_marker = Some(m);
+                }
+            }
+        }
+        if let Some(m) = self.taken_drain.take() {
+            match self.h.write_mark("drain.", &m) {
+                Ok(()) => self.drain = Some(m),
+                Err(e) => {
+                    self.claim_not_restored("drain marker", &e.to_string());
+                    self.taken_drain = Some(m);
+                }
+            }
+        }
+        self.claim_said =
+            first_err.is_some() || self.taken_marker.is_some() || self.taken_drain.is_some();
+        first_err.map_or(Ok(()), Err)
+    }
+
+    fn claim_not_restored(&self, what: &str, error: &str) {
+        if self.claim_said {
+            return;
+        }
+        self.h.log.warn(
+            "throttle.claim",
+            &format!(
+                "the {what} of {} could not be written back, so a younger run can go first until the next poll writes it",
+                self.req.name
+            ),
+            &[("Claim", json!(what)), ("Error", json!(error))],
+        );
     }
 
     /// One attempt. Call again after a poll interval while it says `Waiting`.
     pub fn poll(&mut self) -> Poll {
         let h = self.h;
+        h.begin_poll();
         let name = self.req.name.clone();
         {
             if self.held.is_some() {
                 return Poll::Held;
+            }
+            // Normally everything is there. A ticket somebody removed, or a claim that could not be written back, comes back here.
+            if let Err(e) = self.restore_claim() {
+                return Poll::GaveUp(e);
             }
             // A container run that has waited long for the machine to be free of other steps asks for it to drain; every other
             // step then waits (a stream of high-priority runs cannot keep the container run out for good).
@@ -1211,31 +1389,21 @@ impl<'a> Acquirer<'a> {
                 && waited_now >= h.cfg.drain_after.as_secs()
                 && !h.held_slots().is_empty()
             {
-                let m = h.cfg.root.join(format!(
-                    "{DRAIN_PREFIX}{}-{}",
-                    h.pid,
-                    record::sanitize_name(&name)
-                ));
-                let tmp = h.tmp_name("drain.");
-                // conformance: write-atomic — the rename claims a name in the lock protocol (it fails when the name exists); the marker is a few bytes written under this holder's own name
-                if self
-                    .h
-                    .store
-                    .write(
-                        &tmp,
-                        record::format_marker(h.pid, &h.start_line(), h.now()).as_bytes(),
-                    )
-                    .is_ok()
-                    && self.h.store.rename(&tmp, &m).is_ok()
-                {
+                let m = Mark {
+                    path: h.cfg.root.join(format!(
+                        "{DRAIN_PREFIX}{}-{}",
+                        h.pid,
+                        record::sanitize_name(&name)
+                    )),
+                    epoch: h.now(),
+                };
+                if h.write_mark("drain.", &m).is_ok() {
                     h.log.info(
                         "throttle.wait",
                         "a container run asks for the machine to drain",
                         &[("WaitedSeconds", json!(waited_now))],
                     );
                     self.drain = Some(m);
-                } else {
-                    let _ = self.h.store.remove_file(&tmp);
                 }
             }
             // A container run that asked for the machine to drain goes before the high-priority runs it made wait.
@@ -1287,7 +1455,7 @@ impl<'a> Acquirer<'a> {
             let held = h.held_slots();
             let cheap = h.held_cheap();
             let holders = holders_of(&held);
-            let pressure = h.pressure();
+            let pressure = h.pressure_of(&holders);
             let mut inputs = Inputs {
                 max_slots: h.cfg.slots,
                 cpus: h.cfg.cpus,
@@ -1300,12 +1468,14 @@ impl<'a> Acquirer<'a> {
             };
             let quick_ok = core::quick_ok(&inputs);
             if waitfor::follows_queue(role, rules) {
-                if !self.h.store.stat(&self.ticket).is_some()
+                // Only a run with no ticket at all makes one here: one that released its claim and asks again.
+                if self.ticket.is_none()
                     && let Err(e) = self.make_ticket()
                 {
                     return Poll::GaveUp(e);
                 }
-                let (pos, len, head) = h.queue(&self.ticket, &name);
+                let (pos, len, head) =
+                    h.queue(self.ticket.as_deref().unwrap_or(Path::new("")), &name);
                 inputs.at_head = pos == 1;
                 if pos != 1 && !quick_ok {
                     self.check_cycle();
@@ -1430,11 +1600,15 @@ impl<'a> Acquirer<'a> {
                         if h.cfg.slots == 1
                             && let Some(m) = self.marker.take()
                         {
-                            let _ = self.h.store.remove_file(&m);
+                            let _ = self.h.store.remove_file(&m.path);
+                            self.taken_marker = Some(m);
                         }
-                        let _ = self.h.store.remove_file(&self.ticket);
+                        if let Some(t) = &self.ticket {
+                            let _ = self.h.store.remove_file(t);
+                        }
                         if let Some(d) = self.drain.take() {
-                            let _ = self.h.store.remove_file(&d);
+                            let _ = self.h.store.remove_file(&d.path);
+                            self.taken_drain = Some(d);
                         }
                         return Poll::Held;
                     }
@@ -1508,10 +1682,9 @@ impl<'a> Acquirer<'a> {
     /// A holder whose record is younger than `holder_cap` is `live`: running, and inside the bound this waiter would give its own
     /// command, so the wait behind it is progress, not a stall. `None`: no holder is trusted for any time.
     pub fn queue_view(&self, holder_cap: Option<Duration>) -> QueueView {
-        let position = if self.h.store.stat(&self.ticket).is_some() {
-            self.h.queue(&self.ticket, &self.req.name).0
-        } else {
-            0
+        let position = match &self.ticket {
+            Some(t) if self.ticket_there() => self.h.queue(t, &self.req.name).0,
+            _ => 0,
         };
         let now = self.h.now();
         let owners: Vec<Owner> = self
@@ -1568,29 +1741,31 @@ impl<'a> Acquirer<'a> {
 
     /// Gives everything back: the marker, the ticket, and the slot.
     pub fn release(&mut self) {
-        if let Some(m) = self.marker.take() {
-            let _ = self.h.store.remove_file(&m);
+        (self.taken_marker, self.taken_drain) = (None, None);
+        for m in [self.marker.take(), self.drain.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = self.h.store.remove_file(&m.path);
         }
-        let _ = self.h.store.remove_file(&self.ticket);
-        let _ = self
-            .h
-            .store
-            .remove_file(&PathBuf::from(format!("{}.tmp", self.ticket.display())));
-        if let Some(d) = self.drain.take() {
-            let _ = self.h.store.remove_file(&d);
+        if let Some(t) = self.ticket.take() {
+            let _ = self.h.store.remove_file(&t);
+            let tmp = PathBuf::from(format!("{}.tmp", t.display()));
+            let _ = self.h.store.remove_file(&tmp);
         }
         self.release_slot();
     }
 
-    /// Gives the slot back and nothing else: the ticket and the marker stay, for a taker that steps back and waits again.
-    /// Gives the slot back and keeps the claim, with its age: the ticket (removed when the slot was taken) is written again under its
-    /// own name, so the next [`Acquirer::poll`] finds this run where it stood and a younger waiter does not pass it. For a slot taken
-    /// just as the load gate closed. A high-priority run (no ticket) just waits again.
+    /// Gives the slot back and keeps the claim, with its age: what the take removed (the ticket, the high marker, the drain marker) comes
+    /// back under its own name, so the next [`Acquirer::poll`] finds this run where it stood and nobody behind it passes. For a slot taken
+    /// just as the load gate closed.
+    ///
+    /// The claim comes back before the slot goes, so nobody ever sees a free slot without this run ahead of it: the other way round, a
+    /// younger run that polled between the two was head of the queue beside a free slot and overtook. A claim that cannot be written is
+    /// logged and does not keep the slot; the next poll writes it.
     pub fn step_back(&mut self) {
+        let _ = self.restore_claim();
         self.release_slot();
-        if self.marker.is_none() && !self.h.store.stat(&self.ticket).is_some() {
-            let _ = self.write_ticket(self.ticket.clone());
-        }
     }
 
     /// Gives the slot back: the record goes first (so the next taker's record is never the one removed), then the kernel lock.

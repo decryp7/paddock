@@ -98,11 +98,13 @@ fn big_repo() -> (tempfile::TempDir, String, String) {
 /// (its promisor remote), which no test writes into. A private copy of it: no git start.
 fn partial_clone() -> tempfile::TempDir {
     let origin = two_commits();
-    let t = paddock_testkit::git_fixture::template(
+    let origin_text = origin.display().to_string();
+    let t = paddock_testkit::git_fixture::template_with(
         "git-reader-partial-clone",
         include_str!("reader.rs"),
-        |b, _| {
-            let origin = origin.display().to_string();
+        &[&origin_text],
+        |b, _, inputs| {
+            let [origin] = inputs else { unreachable!() };
             // conformance: path-text — a file:// URL for git clone (URLs use `/`), not a path compared with another
             let url = format!("file://{}", origin.replace('\\', "/"));
             let out = TestCommand::new("git")
@@ -375,4 +377,25 @@ fn a_mode_never_panics_on_hostile_bytes() {
     paddock_testkit::assert_never_panics(&[b"100644".as_slice(), b"040000", b"160000"], |b| {
         paddock_git::Mode::parse(b)
     });
+}
+
+/// Reading files by path in process reads each tree on the way once, however many files are asked for (a plan asks for thousands of
+/// one commit, and parsing the root tree for each of them cost more than asking git).
+#[test]
+fn files_of_one_commit_read_each_tree_once_and_ask_git_nothing() {
+    let (d, first, _) = repo();
+    let mut r = gix_reader(d.path());
+    let one = [
+        (first.as_str(), "a.txt"),
+        (first.as_str(), "d/b.txt"),
+        (first.as_str(), "d/e/c.bin"),
+        (first.as_str(), "d/gone.txt"),
+    ];
+    let many: Vec<(&str, &str)> = one.iter().copied().cycle().take(40).collect();
+    let got: Vec<Option<Vec<u8>>> = r.files_at(&many).into_iter().map(Result::unwrap).collect();
+    assert_eq!(got[1].as_deref(), Some(b"bee\n".as_slice()));
+    assert_eq!(got[3], None);
+    assert!(got.chunks(4).all(|c| c == &got[..4]));
+    // The root, `d` and `d/e`.
+    assert_eq!((r.trees_read(), r.round_trips(), r.starts()), (3, 0, 0));
 }

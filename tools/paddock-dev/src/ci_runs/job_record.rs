@@ -15,7 +15,7 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::logfind;
-use crate::escape_ci::artifact::unzip_one;
+use crate::ci_runs::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
@@ -57,6 +57,8 @@ pub struct JobRecord {
     pub steps: Vec<StepResult>,
     /// When the record was written, RFC 3339 UTC.
     pub ended: String,
+    /// The numbers the job kept (`sccache-stats`: memory peak, `oom_kill`, cache hits), when it kept any.
+    pub metrics: Option<Value>,
 }
 
 /// What the record says about the job.
@@ -93,7 +95,7 @@ pub enum Lost {
 impl JobRecord {
     /// The record as JSON.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "version": VERSION,
             "job": self.job,
             "run": self.run,
@@ -101,7 +103,11 @@ impl JobRecord {
             "status": self.status,
             "steps": self.steps.iter().map(|s| json!({"name": s.name, "outcome": s.outcome})).collect::<Vec<_>>(),
             "ended": self.ended,
-        })
+        });
+        if let Some(m) = &self.metrics {
+            v["metrics"] = m.clone();
+        }
+        v
     }
 
     /// A record from its text; anything short of the whole shape is an error.
@@ -143,6 +149,7 @@ impl JobRecord {
             status: string("status")?,
             steps,
             ended: string("ended")?,
+            metrics: v.get("metrics").filter(|m| m.is_object()).cloned(),
         })
     }
 
@@ -163,6 +170,12 @@ impl JobRecord {
 /// The artifact a job's record is uploaded as: the prefix, the job's name as a slug and the attempt. The record carries the exact name,
 /// which the reader checks, so two names with one slug can never be mistaken for each other.
 pub fn artifact_name(job: &str, attempt: u64) -> String {
+    format!("{ARTIFACT_PREFIX}-{}-a{attempt}", slug(job))
+}
+
+/// A job's name as the slug of its artifacts' names (`test-results-<slug>-a<attempt>` too, [`super::results`]): lower-case letters
+/// and digits, one `-` for each run of other characters, at most 80 characters.
+pub fn slug(job: &str) -> String {
     let mut slug = String::new();
     for c in job.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() {
@@ -172,7 +185,7 @@ pub fn artifact_name(job: &str, attempt: u64) -> String {
         }
     }
     let slug: String = slug.trim_matches('-').chars().take(80).collect();
-    format!("{ARTIFACT_PREFIX}-{}-a{attempt}", slug.trim_end_matches('-'))
+    slug.trim_end_matches('-').to_string()
 }
 
 /// The steps of the workflow's `steps` context (`toJSON(steps)`): each step by its id or number, with its `outcome`.
@@ -274,17 +287,35 @@ pub fn steps_proof(job: &TimedJob) -> Result<(), String> {
 }
 
 /// What the record of a failed `job` of attempt `attempt` of `run` makes of it, or `None` when no record is to be asked: the log shows a
-/// failure or stops early, or the log is there and the server's step records show a failing step (the server's records and the log are
-/// the evidence a lost report is judged on, decision 137: run 9280's `crates` job had failing steps and a log that ended `Job succeeded`,
-/// and that failure was real). The record is asked for when the log is missing (run 9502) or when the log and the step records agree that
-/// every step passed (run 9501). `log` is the job's log, `None` when the server has none.
+/// failure or stops early, or the log is there, the server's step records show a failing step and the log does not end `Job succeeded`.
+/// The record is asked for when the log is missing (run 9502), when the log and the step records agree that every step passed (run 9501),
+/// and when the log runs clean to `Job succeeded` against failing steps in the server's records (runs 10149 and 9280: Gitea's state
+/// disagrees with the log, [`super::infra::state_mismatch`]; user decision 388 (2026-12-12) over 137, which had called 9280's failure
+/// real). `log` is the job's log, `None` when the server has none.
 pub fn lost_report(client: &mut Client, run: &RunInfo, attempt: u64, job: &TimedJob, log: Option<&str>) -> Option<Lost> {
+    // Gitea's state disagreeing with the job's log (user decision 388): a log that ends `Job succeeded` with no failed step, a skipped
+    // conditional step beside it (run 10149), is asked for its record too, and a job with no record is named as that shape.
+    let mismatch = super::infra::state_mismatch(job, log);
     let log_says = match log_shows(log) {
         LogShows::Missing => "it has no log",
         LogShows::Passed if steps_proof(job).is_ok() => "its log and its step records show every step passed",
+        LogShows::Passed if mismatch => "its log ends `Job succeeded` with no failure line, against the server's step records",
         LogShows::Passed | LogShows::Failure(_) | LogShows::Unfinished(_) => return None,
     };
     let name = &job.name;
+    let unproven = |record: String| {
+        if mismatch {
+            format!(
+                "{}: job {name:?} (job {}) is marked failed and {log_says}, and {record}; next: rerun that job alone once (Gitea's per-job rerun \
+                 of run {}: `./dev ci rule54` does it for a release run, the integrator for a train), then read its new attempt",
+                super::infra::STATE_MISMATCH_WHAT,
+                job.id,
+                run.id
+            )
+        } else {
+            format!("job {name:?} is marked failed and {log_says}, and {record}")
+        }
+    };
     Some(match fetch(client, run.id, attempt, name) {
         Found::Record(r) => match r.proof() {
             Proof::AllPassed => Lost::Proven(format!(
@@ -293,12 +324,8 @@ pub fn lost_report(client: &mut Client, run: &RunInfo, attempt: u64, job: &Timed
             )),
             Proof::Failing(why) => Lost::Failing(format!("job {name:?}: its result record shows a failure ({why})")),
         },
-        Found::Missing(why) => Lost::NotMeasured(format!(
-            "job {name:?} is marked failed and {log_says}, and it has no result record ({why})"
-        )),
-        Found::Unreadable(why) => Lost::NotMeasured(format!(
-            "job {name:?} is marked failed and {log_says}, and its result record cannot be read ({why})"
-        )),
+        Found::Missing(why) => Lost::NotMeasured(unproven(format!("it has no result record ({why})"))),
+        Found::Unreadable(why) => Lost::NotMeasured(unproven(format!("its result record cannot be read ({why})"))),
     })
 }
 
@@ -408,13 +435,21 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             a.run, a.attempt
         )));
     }
+    // The numbers this job kept (`sccache-stats`: memory peak, oom kills, cache hits), so the record has them when the log is cut.
+    let metrics = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|m| m.as_object().is_some_and(|o| !o.is_empty()));
     let record = JobRecord {
         job: a.job_name.clone(),
         run: a.run,
         attempt: a.attempt,
         status: a.status.clone(),
         steps,
-        ended: jiff::Timestamp::now().to_string(),
+        ended: jiff::Timestamp::try_from(paddock_env::clock::Clock::system_time(&paddock_env::clock::SystemClock))
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+            .to_string(),
+        metrics,
     };
     let file = a.dir.join(RECORD_FILE);
     let text = serde_json::to_string(&record.to_json()).map_err(|e| fail(e.to_string()))?;
@@ -468,6 +503,7 @@ mod tests {
                 })
                 .collect(),
             ended: "2026-11-29T10:00:00Z".into(),
+            metrics: None,
         }
     }
 
@@ -662,13 +698,34 @@ mod tests {
             ("Job: x\nFailure - Main t\nCleaning up container for job x\n", job(1)),
             ("", job(1)),
             ("Job: x\nSuccess - Post a\n", job(1)),
-            // run 9280: the server's step records show failing steps and the log ends `Job succeeded`: the failure is real
+            // A failing step in the server's records, no step that passed, and a log that does not end `Job succeeded`.
             (PASSED_LOG, job_with(1, "failure")),
         ] {
             let mut f = server_with(&ok);
             assert_eq!(lost_report(&mut client(&mut f), &run_info(), 1, &job, Some(log)), None, "{log:?}");
             assert!(f.requested().is_empty(), "no artifact is read for {log:?}: {:?}", f.requested());
         }
+    }
+
+    /// Runs 10149 and 9280 (user decision 388 (2026-12-12) over 137): the log runs clean to `Job succeeded`, the server's records show a
+    /// step that passed and later ones `failure`. The record decides: every step passed is green (decision 172), no record is the mismatch,
+    /// not measured, with the rerun of that job alone as the next step.
+    #[test]
+    fn a_clean_log_against_failing_server_steps_is_decided_by_the_record() {
+        let job = TimedJob::from_json(&json!({"id": 9, "name": JOB, "conclusion": "failure", "steps": [
+            {"name": "Tests", "number": 1, "conclusion": "success"},
+            {"name": "Tests with the optional features off", "number": 2, "conclusion": "failure"},
+        ]}));
+        let log = "2026-12-11T17:17:30Z Job: x\n2026-12-11T17:17:39Z Cleaning up container for job x\n2026-12-11T17:17:39Z Cleaning up network for job x\n2026-12-11T17:17:39Z Job succeeded\n";
+        let mut f = server_with(&record("success", &[("tests", "success")]));
+        let l = lost_report(&mut client(&mut f), &run_info(), 1, &job, Some(log));
+        assert!(matches!(&l, Some(Lost::Proven(n)) if n.contains("report lost")), "{l:?}");
+        let mut f = Fake::default();
+        let l = lost_report(&mut client(&mut f), &run_info(), 1, &job, Some(log));
+        assert!(
+            matches!(&l, Some(Lost::NotMeasured(w)) if w.starts_with(super::super::infra::STATE_MISMATCH_WHAT) && w.contains("rerun that job alone")),
+            "{l:?}"
+        );
     }
 
     const CUT_LOG: &str = "2026-11-29T10:00:00Z Job: x\n2026-11-29T10:00:01Z Starting 2691 tests across 46 binaries\n2026-11-29T10:00:02Z         PASS [   0.002s] ( 659/2691) a b::c d\n";
@@ -747,5 +804,43 @@ mod tests {
         };
         assert!(write(&bad).is_err());
         assert!(!d.path().join("bad").exists());
+    }
+
+    #[test]
+    fn the_values_the_job_kept_are_in_its_record_and_a_job_with_none_has_no_key() {
+        let d = tempfile::tempdir().unwrap();
+        let args = |dir: &std::path::Path| WriteArgs {
+            job_name: "ui".into(),
+            status: "success".into(),
+            steps: "{}".into(),
+            dir: dir.to_path_buf(),
+            run: 5,
+            attempt: 1,
+            output: None,
+        };
+        write(&args(d.path())).unwrap();
+        let bare: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
+        assert!(bare.get("metrics").is_none(), "{bare}");
+        std::fs::write(
+            d.path().join(crate::ci_host::sccache_stats::METRICS_FILE),
+            r#"{"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12}"#,
+        )
+        .unwrap();
+        write(&args(d.path())).unwrap();
+        let with: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
+        assert_eq!(
+            with["metrics"],
+            serde_json::json!({"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12})
+        );
+        // The reader still reads it (an unknown key is ignored).
+        assert!(JobRecord::parse(&serde_json::to_string(&with).unwrap()).is_ok());
+        // The action writes the record into the folder the metrics are kept in.
+        let action =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/job-record/action.yml"))
+                .unwrap();
+        assert!(
+            action.contains(&format!("\"$RUNNER_TEMP/{}\"", crate::ci_host::sccache_stats::METRICS_DIR)),
+            "the two folders agree"
+        );
     }
 }

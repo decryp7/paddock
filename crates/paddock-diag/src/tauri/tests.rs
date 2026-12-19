@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;
-use std::time::Duration;
 
 type App = ::tauri::App<MockRuntime>;
 
@@ -91,7 +90,7 @@ impl SavePicker for FakePicker {
                 Some(p.clone())
             }
             Pick::Wait(rx, p) => {
-                let _ = lock(rx).recv_timeout(Duration::from_secs(20));
+                let _ = lock(rx).recv_timeout(paddock_testkit::HANG_GUARD);
                 Some(p.clone())
             }
         }
@@ -166,7 +165,7 @@ fn outcomes(app: &App) -> mpsc::Receiver<Value> {
 }
 
 fn next(rx: &mpsc::Receiver<Value>) -> Value {
-    rx.recv_timeout(Duration::from_secs(20))
+    rx.recv_timeout(paddock_testkit::HANG_GUARD)
         .expect("an outcome event")
 }
 

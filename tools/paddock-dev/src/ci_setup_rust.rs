@@ -1,6 +1,6 @@
 //! `dev ci setup-rust`: the compile cache and the Tauri Linux libraries of a CI job, the port of the shell steps "Install
 //! sccache", "sccache" and "Linux dependencies for Tauri" of `.gitea/actions/setup-rust/action.yml` (docs/plans/ci-in-rust.md,
-//! step 1). The action keeps two steps in YAML, on purpose: CARGO_BUILD_JOBS (the build-jobs script) and the Rust toolchain.
+//! step 1). The action keeps two steps in YAML, on purpose: the host-load line (the build-jobs script) and the Rust toolchain.
 //! `./dev` needs `rustc` to compute its input hash and to build itself, and every later `./dev` of the job must see the same
 //! compiler, so the toolchain is installed and made the default before the first `./dev` of the action runs.
 //!
@@ -11,9 +11,9 @@
 //!    `${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/<version>` and add that folder to `$GITHUB_PATH`, unless the `sccache` on
 //!    `PATH` is exactly that version. A failed download is a warning (the job builds without the cache); a checksum mismatch
 //!    fails the step.
-//! 2. **Configure** it: the backend (`local`, `auto` or `redis`), the server port (4227 in a Linux container, else the job
-//!    slot's own port), the local folder and size (the slot's kept folder on a host; in a container the job's lane folder
-//!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111; the host's budget divided between the slots or lanes), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
+//! 2. **Configure** it: the backend (`local`, `auto` or `redis`), where the server listens (a unix socket in the job's own folder, the slot's
+//!    port on Windows: [`crate::sccache_endpoint`], user decision 677), the local folder and size (the slot's kept folder on a host; in a container the job's lane folder
+//!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111, a fixed [`LANE_SCCACHE_SIZE`]; on a host the budget divided between its slots), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
 //!    `$GITHUB_ENV`. A server that does not start leaves the wrapper unset: the cache may slow a build, never fail it.
 //! 3. **Tauri libraries** (`--tauri-linux-deps true`, Linux only): `apt-get update` and `apt-get install` of the libraries.
 //!
@@ -28,8 +28,14 @@ use crate::ci_isolation::{self, Ctx, Sinks, home};
 use crate::ci_tool::{NETWORK_ENV, Output, TAIL_LINES, ToolCall, tail};
 use crate::local_sccache::server_env;
 use crate::log_text::error_line;
+use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
 use paddock_ci_config::settings::sccache::{S3Ci, S3Off};
+use paddock_ci_config::settings::{
+    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_RELEASE,
+    PADDOCK_CI_SCCACHE_GB, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT,
+    PADDOCK_SCCACHE_REDIS_ENDPOINT, PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
+};
 use paddock_env::Vars;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -41,10 +47,14 @@ use std::time::{Duration, Instant};
 /// (`ci-image/Dockerfile`, checked by scripts/ci-image.test.mjs).
 pub const SCCACHE_VERSION: &str = "0.20.1";
 const RELEASES: &str = "https://github.com/mozilla/sccache/releases/download";
-/// The compile-cache budget of a Linux host in GB, divided between its lanes like the other classes' (`PADDOCK_CI_SCCACHE_GB`
-/// overrides it): 6 lanes get 10 GB each, the share Mac and Windows slots have. Before ADR 0111 the whole `/sccache` mount was
-/// one 20 GB cache. Not measured against d-gtr9's disk: that needs a run there.
-pub const LINUX_SCCACHE_GB: u64 = 60;
+/// The size of one Linux lane's compile cache. Fixed: no count of lanes divides a budget, because no count exists (a lane is the first
+/// free one by lock, else a new one). The mount holds as many lanes as jobs ever ran at once, so it holds at most that many times
+/// this size, twice when the S3 level's sibling folder (`<mount>/sccache-<lane>-s3`) is on, so up to 20 GB a lane and never more than
+/// [`LANE_BOUND`] times that. No sweep removes an idle lane yet.
+pub const LANE_SCCACHE_SIZE: &str = "10G";
+/// The most lanes one mount hands out: a safety bound against a runaway, not a capacity. A job that cannot get a lane runs without one
+/// and says so in one log line; the CI server decides how many jobs run at once.
+pub const LANE_BOUND: u32 = 64;
 /// The folder of lane `lane` on the kept `mount`: the one place that names it (`<mount>/sccache-<lane>`). Never the mount itself.
 /// Another tier of the compile cache that needs a folder of its own beside it (a local tier of an S3 cache) derives its folder from
 /// this one (`<mount>/sccache-<lane>-s3`), so no two writers ever share a folder.
@@ -99,10 +109,8 @@ pub fn server_conf_text() -> String {
 }
 
 /// The `$GITHUB_ENV` variable that says the job's server did not start (`off:<cause>`); `dev ci sccache-stats` reads it.
-pub const STATE_VAR: &str = "PADDOCK_SCCACHE_STATE";
+pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
 
-/// The server port in a Linux container (one job per host there); a host job takes its slot's from ports.txt.
-const CONTAINER_PORT: &str = "4227";
 /// What an sccache child gets from the job's environment besides the base list (paddock_proc::KEPT_ENV): its own settings,
 /// cargo's and rustup's. Never a token.
 const SCCACHE_PASS: [&str; 3] = ["SCCACHE_*", "CARGO_*", "RUSTUP_*"];
@@ -348,17 +356,43 @@ pub fn choose_backend(backend: &str, endpoint: &str, db: &str) -> Result<Backend
 /// A host slot's share of the host's sccache budget: `total_gb` (`PADDOCK_CI_SCCACHE_GB`; 40 when unset or not digits)
 /// divided by the slots, at least 2 GB.
 pub fn slot_cache_size(total_gb: Option<&str>, slots: u64) -> String {
-    slot_cache_size_or(total_gb, slots, 40)
-}
-
-/// [`slot_cache_size`] with the class's own default budget (Linux: [`LINUX_SCCACHE_GB`]).
-pub fn slot_cache_size_or(total_gb: Option<&str>, slots: u64, default_gb: u64) -> String {
     let total = total_gb
         .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|t| t.parse::<u64>().ok())
-        .unwrap_or(default_gb);
+        .unwrap_or(40);
     let per = (total / slots.max(1)).max(2);
     format!("{per}G")
+}
+
+/// What a job sees of its machine when it starts its cache, for the one log line per job (ER-27). The cores it may use, and its memory
+/// as far as it can be read: with a numeric cgroup `memory.max` that limit, else (`max`, or no cgroup v2) the memory of the OUTER
+/// machine from /proc/meminfo, said so and never called free memory of the job, because a container inside an LXC does not see the
+/// runner's own limit. `memory.current` is the job's own use. `unknown` for what cannot be read: said, never guessed. The shell
+/// twin of this text is the `SEEN` variable of setup-rust's action.yml.
+pub fn seen_by_the_job() -> String {
+    let cores = std::thread::available_parallelism().map_or_else(|_| "unknown".to_string(), |n| n.get().to_string());
+    let cgroup = |file: &str| {
+        std::fs::read_to_string(format!("/sys/fs/cgroup/{file}"))
+            .ok()
+            .and_then(|t| t.trim().parse::<u64>().ok())
+            .map(|b| b / 1_048_576)
+    };
+    let memory = match cgroup("memory.max") {
+        Some(limit) => format!("cgroup memory.max {limit} MB"),
+        None => {
+            let outer = std::fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|t| {
+                    t.lines()
+                        .find_map(|l| l.strip_prefix("MemAvailable:"))
+                        .and_then(|r| r.split_whitespace().next()?.parse::<u64>().ok())
+                })
+                .map_or_else(|| "unknown".to_string(), |kb| format!("{} MB", kb / 1024));
+            format!("memory of the outer machine (/proc/meminfo) {outer} (this job cannot see the limit of the runner itself)")
+        }
+    };
+    let used = cgroup("memory.current").map_or_else(String::new, |m| format!(", memory.current of this job {m} MB"));
+    format!("cores {cores}, {memory}{used}")
 }
 
 /// Cargo's switch back to its legacy build-dir layout (one `-L dependency=<deps>` instead of one per indirect dependency), read
@@ -369,20 +403,42 @@ pub fn slot_cache_size_or(total_gb: Option<&str>, slots: u64, default_gb: u64) -
 /// Remove it once the pinned sccache passes a response file to rustc; cargo may drop the variable in a later release.
 pub const LEGACY_BUILD_DIR_LAYOUT: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1";
 
+/// Lets sccache pass incremental crates through and keep caching the rest (see [`env_lines`]); sccache hashes only `CARGO_*` variables.
+pub const ALLOW_INCREMENTAL: &str = "SCCACHE_ALLOW_INCREMENTAL=1";
+
+/// Whether this job builds incrementally: its build folder is kept between runs (`ci build-folder` says so) and it is no release or
+/// rule 54 run, whose builds are never incremental (the profile's own release setting and a build the installers are made from).
+pub fn wants_incremental(kept_folder: Option<&str>, release_run: Option<&str>) -> bool {
+    kept_folder == Some("1") && release_run != Some("true")
+}
+
 /// The lines for `$GITHUB_ENV`, in the shell's order: on Windows [`LEGACY_BUILD_DIR_LAYOUT`] follows the wrapper settings.
-pub fn env_lines(port: &str, settings: &[(String, String)], windows: bool) -> Vec<String> {
+///
+/// `incremental`: the build folder survives to the next run and the run is no release (see [`wants_incremental`]), so cargo builds
+/// incrementally: `CARGO_INCREMENTAL=1` instead of the pin to 0 that a fresh folder keeps (sccache serves its crates there), with
+/// `SCCACHE_ALLOW_INCREMENTAL=1` so sccache keeps caching the non-incremental crates and passes the incremental ones through (without
+/// it sccache 0.20 refuses the compile, trial run 9830). cargo turns incremental builds off when `CI` is set and only `CARGO_INCREMENTAL`
+/// or `build.incremental` brings them back, so merely not pinning 0 gives nothing (trial run 11016: the kept folder's incremental
+/// cache stayed empty). One rule for every OS and every leg (`docs/benchmarks.md`, "Incremental builds on kept build folders").
+pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bool, incremental: bool) -> Vec<String> {
     let mut lines = vec![
         "RUSTC_WRAPPER=sccache".to_string(),
         "SCCACHE_IGNORE_SERVER_IO_ERROR=1".to_string(),
-        format!("SCCACHE_SERVER_PORT={port}"),
+        endpoint.env_line(),
     ];
     // After the wrapper: the `CARGO_*` variables sccache hashes into every key, one definition with the agents' shim.
     lines.splice(
         1..1,
         paddock_ci_config::settings::sccache::CI_KEY_ENV
             .iter()
-            .map(|(k, v)| format!("{k}={v}")),
+            .map(|(k, v)| match (incremental, *k) {
+                (true, "CARGO_INCREMENTAL") => format!("{k}=1"),
+                _ => format!("{k}={v}"),
+            }),
     );
+    if incremental {
+        lines.push(ALLOW_INCREMENTAL.to_string());
+    }
     if windows {
         lines.push(LEGACY_BUILD_DIR_LAYOUT.to_string());
     }
@@ -485,6 +541,22 @@ impl Step<'_> {
             .find_map(|k| self.path_var(k))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"))
+    }
+
+    /// Where this job's sccache server listens ([`crate::sccache_endpoint::choose`]), or why it has no address.
+    fn endpoint(&mut self) -> Result<Endpoint, String> {
+        let base = self.path_var(PADDOCK_SOCKET_BASE.name).map(PathBuf::from);
+        let temp = self.temp_base();
+        let unix = self.os() != "Windows";
+        sccache_endpoint::choose(unix, base.as_deref(), &temp, || {
+            self.isolation(&["port", "sccache"])
+                .map_err(|code| format!("the slot's sccache port cannot be read (ci isolation port ended {code})"))
+                .and_then(|p| {
+                    p.trim()
+                        .parse()
+                        .map_err(|e| format!("the slot's sccache port {p:?} is not a number ({e})"))
+                })
+        })
     }
 
     /// `dev ci isolation <args>`, in this process: its value, or its message and exit code.
@@ -600,20 +672,29 @@ impl Step<'_> {
     fn fetch_and_place(&mut self, pin: Pin, dl: &Path, dest: &Path, bin: &Path) -> Result<bool, i32> {
         let name = format!("sccache-v{SCCACHE_VERSION}-{}", pin.target);
         let archive = dl.join(format!("{name}.{}", pin.ext));
-        let base = self.get("PADDOCK_SCCACHE_RELEASES").unwrap_or(RELEASES).to_string();
+        let base = self.get(PADDOCK_SCCACHE_RELEASES.name).unwrap_or(RELEASES).to_string();
         let url = format!("{base}/v{SCCACHE_VERSION}/{name}.{}", pin.ext);
         let curl = ToolCall::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
-            .args([archive.to_string_lossy().into_owned(), url])
+            .args(["-fsSL"])
             .pass(NETWORK_ENV.iter().copied())
             .timeout(Duration::from_secs(300));
-        match self.run(&curl) {
-            Ok(r) if r.success => {}
-            other => {
+        let parent = self.ctx.env_snapshot();
+        match crate::download::fetch(
+            &parent,
+            &curl,
+            &url,
+            &archive,
+            &mut crate::wait::SystemClock::new(),
+            &mut *self.io.out,
+        ) {
+            Ok(()) => {}
+            Err(failed) => {
                 // A failed download must not fail the job: the build runs without the cache.
-                let why = match other {
-                    Ok(r) => format!("curl {}; {}", r.how, tail(&r.stderr, 3).trim()),
-                    Err(e) => e,
+                let why = match failed {
+                    crate::download::Failed::Tries { how, stderr, tries } => {
+                        format!("curl {how} after {tries} try(ies); {}", stderr.trim())
+                    }
+                    crate::download::Failed::Start(e) => e,
                 };
                 self.say(format!(
                     "::warning::could not download sccache {SCCACHE_VERSION}; building without the compile cache ({why})."
@@ -672,8 +753,8 @@ impl Step<'_> {
                         "-Command",
                         "Expand-Archive -Path $env:PADDOCK_ARCHIVE -DestinationPath $env:PADDOCK_ARCHIVE_TO",
                     ])
-                    .env("PADDOCK_ARCHIVE", home::native(&a))
-                    .env("PADDOCK_ARCHIVE_TO", home::native(&d))
+                    .env(PADDOCK_ARCHIVE.name, home::native(&a))
+                    .env(PADDOCK_ARCHIVE_TO.name, home::native(&d))
             }
         } else {
             ToolCall::new("tar").args(["-xzf", a.as_str(), "-C", d.as_str()])
@@ -706,7 +787,7 @@ impl Step<'_> {
             self.say("::warning::sccache is not available on this runner; building without the compile cache.");
             return Ok(());
         };
-        let endpoint = self.get("PADDOCK_SCCACHE_REDIS_ENDPOINT").unwrap_or("").to_string();
+        let endpoint = self.get(PADDOCK_SCCACHE_REDIS_ENDPOINT.name).unwrap_or("").to_string();
         // The runner masks it in every later line of the job too (the variable reaches $GITHUB_ENV).
         if let Some(pw) = endpoint_password(&endpoint)
             && self.get("GITHUB_ACTIONS") == Some("true")
@@ -717,12 +798,17 @@ impl Step<'_> {
             Ok(b) => b,
             Err(line) => return Err(self.fail(line)),
         };
-        // CI's own server: a host may run a developer's sccache on the default port 4226 with its own backend. On a host each
-        // job slot has its own port (ports.txt), so a concurrent job's start or stats never takes this job's server away.
-        let port = if self.os() == "Linux" {
-            CONTAINER_PORT.to_string()
-        } else {
-            self.isolation(&["port", "sccache"])?
+        // CI's own server: a host may run a developer's sccache on the default port 4226 with its own backend, so the job's own server
+        // listens where only this job looks (a socket in the job's folder, or a free port): a concurrent job's start or stats never
+        // takes this job's server away, and two jobs on one network never share a number (run 10728).
+        // The cache must slow a build down, never fail it: no address is the same plain uncached job as a server that did not start.
+        let listen = match self.endpoint() {
+            Ok(e) => e,
+            Err(why) => {
+                self.say(format!("::warning::{why}"));
+                self.summary_line("- sccache: OFF (no-address); this job built without the compile cache");
+                return self.append("GITHUB_ENV", &[format!("{STATE_VAR}=off:no-address")]);
+            }
         };
         // `settings` go to $GITHUB_ENV (every later step); `server_settings` only to the server's own start. They differ for S3: the
         // chain, the bucket and the keys belong to the server alone.
@@ -769,8 +855,8 @@ impl Step<'_> {
                         };
                         guard_port = Some(guard.port);
                         let guard_env = [
-                            ("PADDOCK_S3_GUARD_PORT".to_string(), guard.port.to_string()),
-                            ("PADDOCK_S3_GUARD_LOG".to_string(), guard.log),
+                            (PADDOCK_S3_GUARD_PORT.name.to_string(), guard.port.to_string()),
+                            (PADDOCK_S3_GUARD_LOG.name.to_string(), guard.log),
                         ];
                         // Gitea masks secrets it passes itself; masking them again here also covers a value reaching the step another way.
                         if self.get("GITHUB_ACTIONS") == Some("true") {
@@ -807,7 +893,7 @@ impl Step<'_> {
         // changed with every slot flip and the hit rate was 0%: sccache 0.20 strips these bases from every path in a Rust key
         // (`SCCACHE_BASEDIRS`), and keeps the manifest paths verbatim for the crates that bake them in (local_sccache::basedir_vars).
         // The server reads them at its start and each compile reads the verbatim list, so they go to both.
-        let roots: Vec<String> = ["PADDOCK_WORKSPACE", "GITHUB_WORKSPACE", "PADDOCK_BUILD_FOLDER"]
+        let roots: Vec<String> = [PADDOCK_WORKSPACE.name, "GITHUB_WORKSPACE", PADDOCK_BUILD_FOLDER.name]
             .iter()
             .filter_map(|k| self.path_var(k))
             .collect();
@@ -844,7 +930,7 @@ impl Step<'_> {
         let call = |a: &str| {
             let c = ToolCall::new(sccache.to_string_lossy())
                 .args([a])
-                .env("SCCACHE_SERVER_PORT", port.as_str())
+                .env(listen.env().0, listen.env().1)
                 .secret(secret.clone())
                 .secret(password.clone())
                 .pass(SCCACHE_PASS)
@@ -902,7 +988,11 @@ impl Step<'_> {
         // sccache itself is the wrapper, never a script around it (Windows starts a .cmd through cmd.exe, whose 8191-character
         // command line rustc's arguments for a large crate exceed). Cached builds are not incremental.
         let windows = self.os() == "Windows";
-        self.append("GITHUB_ENV", &env_lines(&port, &settings, windows))
+        let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name), self.get(PADDOCK_CI_RELEASE.name));
+        if incremental {
+            self.say("setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL=1, sccache lets it through).");
+        }
+        self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows, incremental))
     }
 
     /// The S3 store's health check: an HTTP GET that answers 2xx within curl's own limits ([`S3_HEALTH_CONNECT`], [`S3_HEALTH_MAX`]).
@@ -1003,20 +1093,20 @@ impl Step<'_> {
     /// job (with a notice), never in a folder another job can see.
     fn local_cache(&mut self) -> Result<(String, String, String), i32> {
         let (dir, size, tier) = if self.os() == "Linux" {
-            let mount = self.path_var("PADDOCK_SCCACHE_MOUNT").unwrap_or_else(|| "/sccache".to_string());
+            let mount = self.path_var(PADDOCK_SCCACHE_MOUNT.name).unwrap_or_else(|| "/sccache".to_string());
             let own = |s: &mut Self, why: &str| {
                 let temp = s.path_var("RUNNER_TEMP").unwrap_or_else(|| "/tmp".to_string());
                 s.say(format!("::notice::{why}; the compile cache lives and dies with the job."));
+                s.say(format!("sccache: this job has no lane ({})", seen_by_the_job()));
                 let plain = format!("{temp}/sccache");
                 let tier = s3_tier_of(&plain);
                 (plain, "20G".to_string(), tier)
             };
             if Path::new(&mount).is_dir() && dir_writable(Path::new(&mount)) {
-                let slots = self.lane_count();
-                match slots.and_then(|slots| self.lane(&mount, slots).map(|lane| (lane, slots))) {
-                    Ok((lane, slots)) => (
+                match self.lane(&mount) {
+                    Ok(lane) => (
                         lane_sccache_dir(&mount, &lane),
-                        slot_cache_size_or(self.get("PADDOCK_CI_SCCACHE_GB"), slots, LINUX_SCCACHE_GB),
+                        LANE_SCCACHE_SIZE.to_string(),
                         lane_s3_dir(&mount, &lane),
                     ),
                     Err(why) => {
@@ -1032,7 +1122,7 @@ impl Step<'_> {
             let dir = self.isolation(&["path", "sccache"])?;
             let slots = self.isolation(&["slots"])?;
             let slots: u64 = slots.parse().unwrap_or(1);
-            let size = slot_cache_size(self.get("PADDOCK_CI_SCCACHE_GB"), slots);
+            let size = slot_cache_size(self.get(PADDOCK_CI_SCCACHE_GB.name), slots);
             let dir = paddock_env::winpath::from_git_bash(&dir, home::os_of(self.ctx.windows));
             let tier = s3_tier_of(&dir);
             (dir, size, tier)
@@ -1093,33 +1183,15 @@ impl Step<'_> {
         }
     }
 
-    /// How many lanes a Linux host has: `PADDOCK_CI_SLOTS`, else the runner's jobs per host, else the Linux class of docs/ci-fleet.toml
-    /// (6 on d-gtr9); `Err` when that file cannot be read (the caller takes a job-private folder: ER-33).
-    fn lane_count(&self) -> Result<u64, String> {
-        let n = |k: &str| {
-            self.get(k)
-                .filter(|v| crate::ci_build_jobs::is_count(v))
-                .and_then(|v| v.parse::<u64>().ok())
-        };
-        match n("PADDOCK_CI_SLOTS").or_else(|| n("PADDOCK_CI_JOBS_PER_HOST")) {
-            Some(slots) => Ok(slots),
-            None => Ok(crate::ci_fleet::Fleet::load_here()?.layout("Linux").jobs_per_host as u64),
-        }
-    }
-
     /// The job's lane on a Linux host: the slot an earlier step took (`PADDOCK_CI_SLOT`), else one taken now from the mount's
     /// `lanes/` folder with the same slot holder the host runners use (`dev ci slot`), and recorded in `$GITHUB_ENV` so every later
     /// step of the job keeps it. The holder lives until the job's folder (`RUNNER_TEMP`) is gone.
-    fn lane(&mut self, mount: &str, slots: u64) -> Result<String, String> {
-        if let Some(s) = self.get("PADDOCK_CI_SLOT").filter(|s| home::valid_slot(s)) {
+    fn lane(&mut self, mount: &str) -> Result<String, String> {
+        if let Some(s) = self.get(PADDOCK_CI_SLOT.name).filter(|s| home::valid_slot(s)) {
             return Ok(s.to_string());
         }
         let owner = self.path_var("RUNNER_TEMP").ok_or("RUNNER_TEMP is not set")?;
-        let args = crate::slots::AcquireArgs::new(
-            u32::try_from(slots).unwrap_or(1),
-            PathBuf::from(&owner),
-            Path::new(mount).join("lanes"),
-        );
+        let args = crate::slots::AcquireArgs::new(LANE_BOUND, PathBuf::from(&owner), Path::new(mount).join("lanes"));
         let report = crate::slots::acquire(&args).map_err(|e| format!("{e}"))?;
         let slot = report.json()["slot"]
             .as_str()
@@ -1132,7 +1204,7 @@ impl Step<'_> {
         }
         self.append("GITHUB_ENV", &env_lines)
             .map_err(|_| format!("the lane {slot} could not be recorded in GITHUB_ENV (the error is above)"))?;
-        self.say(format!("sccache: this job holds lane {slot} of {slots} on {mount}"));
+        self.say(format!("sccache: this job holds lane {slot} on {mount} ({})", seen_by_the_job()));
         self.clean_legacy_mount(mount);
         Ok(slot)
     }
@@ -1177,7 +1249,7 @@ pub fn run(args: &SetupRustArgs, out: &mut dyn Write, err: &mut dyn Write) -> i3
     let tables = ci_isolation::find_tables(None, &env, &cwd);
     let exe = crate::tool_cache::self_exe().unwrap_or_default();
     let mut ctx = Ctx::new(env, tables, exe);
-    ctx.windows |= ctx.get("PADDOCK_CI_ASSUME_WINDOWS") == Some("1");
+    ctx.windows |= ctx.get(PADDOCK_CI_ASSUME_WINDOWS.name) == Some("1");
     run_with(ctx, args, out, err)
 }
 
@@ -1427,7 +1499,7 @@ mod tests {
         assert_eq!(get(&server, "SCCACHE_S3_KEY_PREFIX").as_deref(), Some("paddock-ci/Linux-x86_64"));
         // What every later step gets: no chain, no bucket, no key; the survival settings and the error log.
         let build = s3_build_settings("/sccache", "20G", "/tmp/sccache-error.log");
-        let lines = env_lines("4227", &build, false).join("\n");
+        let lines = env_lines(&Endpoint::Port(4227), &build, false, false).join("\n");
         for gone in [
             "MULTILEVEL",
             "SCCACHE_BUCKET",
@@ -1531,10 +1603,12 @@ mod tests {
     #[test]
     fn the_environment_lines_are_the_wrapper_then_the_settings() {
         let lines = env_lines(
-            "4228",
+            &Endpoint::Socket(Path::new("s/pd-1").join("paddock-sccache.sock")),
             &[("SCCACHE_DIR".into(), "/d".into()), ("SCCACHE_CACHE_SIZE".into(), "10G".into())],
             false,
+            false,
         );
+        let socket = format!("SCCACHE_SERVER_UDS={}", Path::new("s/pd-1").join("paddock-sccache.sock").display());
         assert_eq!(
             lines,
             [
@@ -1542,24 +1616,56 @@ mod tests {
                 "CARGO_INCREMENTAL=0",
                 "CARGO_TERM_COLOR=always",
                 "SCCACHE_IGNORE_SERVER_IO_ERROR=1",
-                "SCCACHE_SERVER_PORT=4228",
+                socket.as_str(),
                 "SCCACHE_DIR=/d",
                 "SCCACHE_CACHE_SIZE=10G"
             ]
         );
     }
 
+    #[test]
+    fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it_off() {
+        let fresh = env_lines(&Endpoint::Port(4227), &[], false, false);
+        assert!(
+            fresh.contains(&"CARGO_INCREMENTAL=0".to_string()),
+            "a fresh folder: sccache serves the crates, {fresh:?}"
+        );
+        assert!(!fresh.iter().any(|l| l.starts_with("SCCACHE_ALLOW_INCREMENTAL")), "{fresh:?}");
+        let kept = env_lines(&Endpoint::Port(4227), &[], false, true);
+        assert!(kept.contains(&"CARGO_INCREMENTAL=1".to_string()), "{kept:?}");
+        assert!(!kept.contains(&"CARGO_INCREMENTAL=0".to_string()), "{kept:?}");
+        assert!(
+            kept.contains(&ALLOW_INCREMENTAL.to_string()),
+            "sccache refuses an incremental compile without it: {kept:?}"
+        );
+        assert!(
+            kept.contains(&"CARGO_TERM_COLOR=always".to_string()),
+            "the other key variable stays: {kept:?}"
+        );
+        assert_eq!(kept[0], "RUSTC_WRAPPER=sccache");
+        assert_eq!(kept.iter().filter(|l| l.starts_with("CARGO_INCREMENTAL")).count(), 1, "{kept:?}");
+    }
+
+    #[test]
+    fn only_a_kept_folder_of_a_run_that_is_no_release_builds_incrementally() {
+        assert!(wants_incremental(Some("1"), None));
+        assert!(wants_incremental(Some("1"), Some("false")));
+        assert!(!wants_incremental(Some("1"), Some("true")), "a release or rule 54 run");
+        assert!(!wants_incremental(None, None), "a fresh folder (a Linux container)");
+        assert!(!wants_incremental(Some("0"), Some("false")));
+    }
+
     // Run 8027 (job 37099): under cargo 1.100's build-dir layout, rustc for spotter_app_lib had 313 `-L dependency=` arguments, about
     // 38,000 characters; cargo fell back to an @argfile, sccache 0.19 expanded it and could not start rustc (os error 206).
     #[test]
     fn on_windows_the_wrapper_comes_with_cargos_legacy_build_dir_layout() {
-        let windows = env_lines("4227", &[], true);
+        let windows = env_lines(&Endpoint::Port(4227), &[], true, false);
         assert!(
             windows.contains(&"__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1".to_string()),
             "{windows:?}"
         );
         assert_eq!(windows[0], "RUSTC_WRAPPER=sccache");
-        let unix = env_lines("4227", &[], false);
+        let unix = env_lines(&Endpoint::Port(4227), &[], false, false);
         assert!(!unix.iter().any(|l| l.starts_with("__CARGO")), "{unix:?}");
     }
 

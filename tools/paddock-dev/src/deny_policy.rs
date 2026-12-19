@@ -1,15 +1,18 @@
-//! How a yanked crate is judged by `cargo deny`, by the kind of run (user decision 227, 2026-12-03; ER-22, ER-62).
+//! What `cargo deny` says about an advisory or a yanked version, by the kind of run (user decisions 227, 361 and 569; ER-22, ER-62).
 //!
-//! A version yanked from crates.io is not a vulnerability: one yanked crate (pin-project-lite 0.2.17) turned `cargo deny` red on every
-//! branch, trial and train with no change in the code. The deny.toml files keep `yanked = "deny"`, the strict policy that every run
-//! gets by default, so a release or tag step that never asks this module stays strict (ER-33: nothing here can loosen a run by being
-//! skipped). A run that is only a branch, a trial or a train adds cargo-deny's own `--warn yanked`, which makes the same diagnostic
-//! a warning. The nightly (a `schedule` event or its `os_full` input) and a tag or release run stay strict.
+//! An advisory or a yanked version is published by someone else: it turned `cargo deny` red on every branch, trial, train and nightly leg
+//! with no change in the code (nine red jobs a night, nightlies 9661, 9901 and 10023). Decision 569: a notice about a dependency already on
+//! main is a **warning** on a branch, a trial, a train and a landing, and the nightly leg warns too, because the nightly `audit` job
+//! (`./dev audit nightly`) is the one job that turns red for it, naming each advisory, crate and lockfile; a tag or release run keeps every
+//! check strict, so an advisory blocks a tag. A change that adds or updates a dependency with an advisory is red at once through `audit compare`
+//! in ci.yml's quick job (`./dev audit compare`: the merge base's lockfiles with the same tools, a finding the base lacks, any version of a cargo
+//! dependency included, fails); the push hook's deny row ([`crate::pre_push::deny`], [`PUSH_FLAGS`]) exists only for Pitwall.
+//! The deny.toml files keep `yanked = "deny"` and every advisory lint at its strict level: a run that never asks this module stays strict
+//! (ER-33: nothing here can loosen a run by being skipped).
 //!
-//! The kind comes from the run's event and ref, never from a machine fact (ER-62), the same signals as
-//! [`crate::plan_ci::full_os`] minus `PLAN_APP` (an app's own workflow runs on branches too). `dev ci deny-flags` prints the flags for
-//! the CI steps (`cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}`: with no tool the step stays strict); the push
-//! hook's deny row calls [`flags`] directly with [`RunKind::Branch`].
+//! The kind comes from the run's event and ref, never from a machine fact (ER-62): the planner's `PLAN_RELEASE` or a tag ref is strict,
+//! everything else (the nightly included) warns. `dev ci deny-flags` prints the flags for the CI steps
+//! (`cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}`: with no tool the step stays strict).
 
 use clap::Args;
 use std::io::Write;
@@ -17,48 +20,60 @@ use std::io::Write;
 /// What kind of run is judging the dependencies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunKind {
-    /// A branch, a trial, a train or a push to main: a yanked version is a warning.
-    Branch,
-    /// The nightly and a release or tag run: a yanked version is an error.
+    /// A branch, a trial, a train, a push to main or the nightly: an advisory or a yanked version is a warning (the nightly audit is red).
+    Warn,
+    /// A tag or a release run: every advisory is an error.
     Strict,
 }
 
-/// The run's kind from its environment (`GITHUB_EVENT_NAME`, `GITHUB_REF`, the planner's `PLAN_FULL_OS` and `PLAN_RELEASE`).
+/// The run's kind from its environment (`GITHUB_REF`, the planner's `PLAN_RELEASE`).
 pub fn run_kind(env: &dyn Fn(&str) -> Option<String>) -> RunKind {
-    let set = |k: &str| env(k).is_some_and(|v| v == "true" || v == "1");
-    let strict = set("PLAN_FULL_OS")
-        || set("PLAN_RELEASE")
-        || env("GITHUB_EVENT_NAME").as_deref() == Some("schedule")
-        || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"));
-    if strict { RunKind::Strict } else { RunKind::Branch }
-}
-
-/// The `cargo deny check` options this kind adds (cargo-deny's `--warn <lint>`; the lint code of a yanked version is `yanked`).
-pub fn flags(kind: RunKind) -> &'static [&'static str] {
-    match kind {
-        RunKind::Branch => &["--warn", "yanked"],
-        RunKind::Strict => &[],
+    let release = env("PLAN_RELEASE").is_some_and(|v| v == "true" || v == "1");
+    if release || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/")) {
+        RunKind::Strict
+    } else {
+        RunKind::Warn
     }
 }
+
+/// Left out of every `cargo deny check` of CI: the inclusion graph printed under each finding (one run printed 35,000 lines, 2.5 MB, in a
+/// burst that made the server's last log upload take 20 to 60 s). A finding still names its crate and version, the lint and the rule; the
+/// graph (who depends on it) is `cargo tree -i <crate>` or a local `cargo deny check` without the flag.
+pub const HIDE_INCLUSION_GRAPH: &str = "--hide-inclusion-graph";
+
+/// The `cargo deny check` options of this kind: [`HIDE_INCLUSION_GRAPH`] for every kind, and cargo-deny's `--warn <lint>` for each
+/// advisory lint when an advisory is a warning (a yanked version is `yanked`).
+pub fn flags(kind: RunKind) -> Vec<&'static str> {
+    let lints: Vec<&'static str> = match kind {
+        RunKind::Warn => ADVISORY_LINTS.iter().flat_map(|l| ["--warn", *l]).collect(),
+        RunKind::Strict => Vec::new(),
+    };
+    std::iter::once(HIDE_INCLUSION_GRAPH).chain(lints).collect()
+}
+
+/// The advisory lints of cargo-deny 0.20 (`cargo deny check advisories`).
+pub const ADVISORY_LINTS: [&str; 5] = ["vulnerability", "unmaintained", "unsound", "notice", "yanked"];
+
+/// What the push hook's deny row adds when it does run the advisories (Pitwall only): a yanked version is a warning on a push (user decision 227).
+pub const PUSH_FLAGS: [&str; 2] = ["--warn", "yanked"];
 
 /// `dev ci deny-flags`.
 #[derive(Args, Debug)]
 pub struct DenyFlagsArgs {}
 
-/// Prints the flags of this run's kind on one line (nothing for a strict run) and a `::notice::` naming the kind; always exit 0.
+/// Prints the flags of this run's kind on one line (nothing for a strict run) and a note naming the kind; always exit 0.
 pub fn run(out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env = |k: &str| std::env::var(k).ok();
     let kind = run_kind(&env);
     let _ = writeln!(out, "{}", flags(kind).join(" "));
     let _ = writeln!(
         err,
-        "deny-flags: {} run, a yanked crate is {}",
+        "deny-flags: {}",
         if kind == RunKind::Strict {
-            "strict (nightly, release or tag)"
+            "strict run (tag or release): an advisory is an error"
         } else {
-            "branch"
-        },
-        if kind == RunKind::Strict { "an error" } else { "a warning" }
+            "an advisory is a warning here; the nightly `audit` job is the one that turns red (user decision 569)"
+        }
     );
     0
 }
@@ -72,53 +87,42 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_trial_train_or_main_push_warns_on_a_yanked_crate() {
+    fn a_branch_a_trial_a_train_main_and_the_nightly_warn() {
         for vars in [
             vec![("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/heads/feat/x")],
-            vec![
-                ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-                ("GITHUB_REF", "refs/heads/trial/feat/x"),
-            ],
-            vec![
-                ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-                ("GITHUB_REF", "refs/heads/train/2026-12-02-au"),
-            ],
-            vec![("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/heads/main")],
+            vec![("GITHUB_REF", "refs/heads/train/2026-12-02-au")],
+            vec![("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")],
+            vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("PLAN_FULL_OS", "true")],
             vec![],
         ] {
-            assert_eq!(kind(&vars), RunKind::Branch, "{vars:?}");
+            assert_eq!(kind(&vars), RunKind::Warn, "{vars:?}");
         }
-        assert_eq!(flags(RunKind::Branch), ["--warn", "yanked"]);
     }
 
     #[test]
-    fn the_nightly_a_tag_and_a_release_run_deny_a_yanked_crate() {
+    fn a_tag_and_a_release_run_stay_strict() {
         for vars in [
-            vec![("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")],
             vec![("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/tags/dyno-v1.2.0")],
-            vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("PLAN_FULL_OS", "true")],
             vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("PLAN_RELEASE", "1")],
         ] {
             assert_eq!(kind(&vars), RunKind::Strict, "{vars:?}");
         }
-        assert!(flags(RunKind::Strict).is_empty());
+        // Positive control: a strict run adds no option that could loosen it, only the one that shortens the log.
+        assert_eq!(flags(RunKind::Strict), [HIDE_INCLUSION_GRAPH]);
     }
 
     #[test]
-    fn positive_control_the_strict_kind_adds_nothing_that_could_loosen_the_run() {
-        // The deny.toml files keep `yanked = "deny"`; the strict run adds no option, so whatever skips this module stays strict.
-        assert!(flags(RunKind::Strict).iter().all(|f| !f.contains("warn") && *f != "yanked"));
-        // And a run whose kind cannot be read as a tag or the nightly is a branch only by the absence of those signals.
-        assert_eq!(kind(&[("GITHUB_REF", "refs/tags/v1")]), RunKind::Strict);
-        assert_eq!(kind(&[("PLAN_FULL_OS", "false"), ("GITHUB_REF", "refs/heads/x")]), RunKind::Branch);
+    fn the_warning_kind_warns_every_advisory_lint() {
+        let f = flags(RunKind::Warn);
+        assert_eq!(f.len(), 1 + 2 * ADVISORY_LINTS.len());
+        assert!(f.contains(&HIDE_INCLUSION_GRAPH));
+        for lint in ADVISORY_LINTS {
+            assert!(f.windows(2).any(|w| w == ["--warn", lint]), "{lint}");
+        }
     }
 
     #[test]
-    fn the_command_prints_the_flags_of_its_environment() {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert_eq!(run(&mut out, &mut err), 0);
-        let text = String::from_utf8(out).unwrap();
-        // The process environment decides: a line of flags (branch) or an empty line (strict), never anything else.
-        assert!(text == "--warn yanked\n" || text == "\n", "{text:?}");
+    fn the_push_row_warns_only_on_a_yanked_crate() {
+        assert_eq!(PUSH_FLAGS, ["--warn", "yanked"]);
     }
 }

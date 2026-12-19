@@ -940,23 +940,6 @@ mod tests {
         assert_eq!(parse_items(&text).len(), usize::from(MAX_ITEMS));
     }
 
-    /// ER-20 measurement, not a check: `cargo test -p dyno-app --lib measure_32 -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "a measurement that prints the drawing time of 32 graph items; it asserts nothing about time"]
-    fn measure_32_graph_items() {
-        let specs: Vec<ItemSpec> = (0..32)
-            .map(|n| ItemSpec::new(&format!("cpu-{n}"), Metric::CpuTotal, Glyph::Graph))
-            .collect();
-        let mut items = TrayItems::new(specs, mac_env());
-        let start = Instant::now();
-        let mut drawn = 0;
-        for tick in 0..200 {
-            drawn += items.frames(&update((tick % 100) as f32), true).len();
-        }
-        let per_tick = start.elapsed() / 200;
-        println!("32 graph items: {drawn} frames in 200 ticks, {per_tick:?} per tick (all items changing every tick)");
-    }
-
     #[test]
     fn a_frame_sets_the_picture_once_and_the_tooltip_only_when_it_changed() {
         let first = paint_ops("", "Dyno CPU 5%", true, 1);

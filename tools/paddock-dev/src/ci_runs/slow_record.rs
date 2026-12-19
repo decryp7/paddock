@@ -36,6 +36,15 @@ pub fn start(state: &Path, sha: &str) -> Result<(), String> {
     write(state, sha, &json!({ "sha": sha, "finished": false, "rows": [] }))
 }
 
+/// Whether a slow run on `sha` has started and not finished: the record [`start`] wrote is there for this commit and still unfinished. The
+/// push of a gate ref (`gate/*`, remote gate rows) is accepted without a gate only while such a run is under way for its commit.
+pub fn started(state: &Path, sha: &str) -> bool {
+    std::fs::read_to_string(record_path(state, sha))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v["sha"].as_str() == Some(sha) && v["finished"] == false)
+}
+
 /// Reads the record of `sha`: [`SlowState::NotHeld`] unless a finished run of this commit says every slow row passed or did not apply.
 pub fn read(state: &Path, sha: &str) -> SlowState {
     let path = record_path(state, sha);
@@ -109,5 +118,30 @@ pub fn held_rows(state: &Path, sha: &str) -> Vec<String> {
     match read(state, sha) {
         SlowState::Green => passed_rows(state, sha),
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn a_run_counts_as_started_only_while_its_record_for_that_commit_is_unfinished() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!started(d.path(), SHA), "no record: not started");
+        start(d.path(), SHA).unwrap();
+        assert!(started(d.path(), SHA));
+        assert!(
+            !started(d.path(), "ffffffffffffffffffffffffffffffffffffffff"),
+            "another commit's run is not this one's"
+        );
+        write(d.path(), SHA, &json!({"sha": SHA, "finished": true, "rows": []})).unwrap();
+        assert!(!started(d.path(), SHA), "a finished run has no gate push left to make");
+        write(d.path(), SHA, &json!({"sha": "other", "finished": false, "rows": []})).unwrap();
+        assert!(!started(d.path(), SHA), "a record that names another commit is not a start");
+        std::fs::write(record_path(d.path(), SHA), "not json").unwrap();
+        assert!(!started(d.path(), SHA));
     }
 }

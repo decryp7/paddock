@@ -78,6 +78,15 @@ The derivation is `tools/paddock-dev/src/places.rs`; scripts ask `./dev places` 
 ignore every environment variable). The hooks, which run before any binary is built, have the one copy,
 `.claude/hooks/lib/paddockpaths.py` (docs/known-copies.toml, `dev-places`; a parity test runs both on one table).
 
+**Probes read this machine for real, tests never do (ER-14).** `./dev probe list` names the diagnostics that read the developer's own machine (its
+mounts, Full Disk Access, login items, sockets, the credential store) and those that need a test machine or an administrator (`elevated-vm`, printed as
+"elevated, not measured"); `./dev probe run <name>` runs one by hand, never in CI. The table is `tools/paddock-dev/src/probe.rs`; the code of a probe is
+an `#[ignore]`d test that only this command runs. A probe needs no register entry (user decision 476): `./dev gates check` (C100) reads the
+probe table `PROBES` as the proof that the test is run, so its test carries no `[[ignored]]` entry and no date; an entry that still names it is a finding, and so is
+a `PROBES` row whose test does not exist or is not `#[ignore]`d (a test that returns at once without the probe's own variable, `model-replay`, counts as its gate). A
+probe takes its variables from the caller's environment, which the child inherits (ER-47): `./dev probe list` names each one (`required` or `optional`), and a
+required one that is unset stops `probe run` before it starts (`MODEL_REPLAY='<path>' ./dev probe run model-replay`).
+
 The Mac mini's layout since 2026-11-14 (one SSD for all dev data; media and backups are on another disk, which no tool reads):
 
 | Name | Folder |
@@ -131,7 +140,6 @@ Put these in the shell profile (`~/.zshenv` on macOS):
 ```sh
 export SCCACHE_DIR=<dev-targets>/sccache   # on the dev disk ("Where things live" below), not the system disk
 export SCCACHE_CACHE_SIZE=60G       # the default 10G is too small for several apps
-export CARGO_BUILD_JOBS=2           # per job; several run at once (Mac mini: about five heavy jobs at most)
 ```
 
 Do not export `RUSTC_WRAPPER` in the profile: `eval "$(./dev sccache env)"` sets it per shell (a shim, below), and a profile value of `sccache` makes `./dev` decline its own. The shared compile cache's hit rate is `sccache --show-stats`.
@@ -296,10 +304,10 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   secrets `PADDOCK_SCCACHE_S3_ACCESS_KEY_ID` and `PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY` (one key for every runner class, scoped to
   `sccache-paddock/paddock-ci/*`). The key reaches only the `setup-rust` step (each use passes it; conformance C141
   checks that, and that the gates job and the release workflows hold none); the sccache server gets the chain and the key, every
-  later step only the local disk. **A release, rule 54 or tag run never reads the shared store** (any branch could have written to
+  later step only the local disk. **A release or tag run never reads the shared store** (any branch could have written to
   it: cache poisoning): its workflows hold no key (C141), `./dev ci setup-rust` refuses S3 for a tag ref, a tag rehearsal and `PADDOCK_CI_RELEASE=true` (setup-rust sets it from
-  `conformance/ci/kit.sh release-path`, the one definition: tag, rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that release and rule 54
-  workflows set; the guard never reads that flag itself, since setup-rust sets it for any job without a read token too) with a
+  `conformance/ci/kit.sh release-path`, the one definition: tag, rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release
+  workflows set on a tag (a rule-54 run is a branch run: it reads the shared store and the prebuilt tool, decision 383); the guard never reads that flag itself, since setup-rust sets it for any job without a read token too) with a
   `::notice::` that names the trigger, and the action's shell path takes `s3` as `local`; tests: `the_default_on_a_tag_or_release_run_is_the_plain_local_disk`,
   `the_release_paths_shell_steps_never_use_s3`. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
   (`/minio/health/live`, 5 s at most) fails, and a failed S3 write never fails a build. A store that hangs in the middle of a job
@@ -323,7 +331,7 @@ third (branches `ci/dev-ci-tier-writer` and `feat/dev-launcher-ci-tier`); until 
 then a build under the host build lock. The download tries the main store (`PADDOCK_DEV_PACKAGES`, default
 `paddock-build-inputs/generic`, written only by `main`) and then, when `PADDOCK_DEV_CI_PACKAGES` is set, the CI tier
 (`paddock-build-ci/generic`, written only by `train/*` runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
-job with `PADDOCK_DEV_DOWNLOAD=0` (a release) never downloads at all. The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
+job with `PADDOCK_DEV_DOWNLOAD=0` (a tag's jobs and the publish jobs) never downloads at all; a rule-54 run downloads like any branch run (decision 383). The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
 organisations).
 
 | Variable | Meaning |
@@ -562,6 +570,17 @@ developer's Mac and the tests never sign, even with the identity in place.
 disk and are signed for when they do touch the volume; add `chrome-headless-shell` only if the TCC log names it, as its entry is by
 path and the path holds Playwright's revision), and for `pitcrew-service` (CI runs it only as a child of the runner).
 **Rotating the certificate** (it is valid for 10 years) means: move the keychain away, `create`, then steps 2 and 3 again.
+
+### The volume access check (user decision 419)
+
+On 2026-12-14 the runner lost its access to `/Volumes/vault-dev` in the middle of a job: `Operation not permitted`, even in the
+runner's own teardown (rule 54 run 10353). The cause is macOS privacy control (Removable Volumes), not code. The first step of every
+macOS job, the `acquire` of the `job-isolation` action, first reads and writes the work folder, the job temp folder and the CI
+home (`volume_check` in `conformance/ci/job-isolation.sh` and `ci_isolation/volume.rs`), and when it cannot it fails at once with one line, `::error::job-isolation: Removable Volumes access lost
+for the runner: <what> (<the system's words>); re-grant it in System Settings > Privacy & Security ..., then rerun`. After you re-grant
+it (Removable Volumes, and Full Disk Access for the runner), rerun the job. Playwright's browsers already have one fixed folder on the
+boot disk (`conformance/ci/playwright-browsers.sh`, see the table above), so a browser update never creates a new process identity on
+the volume.
 
 ## Things that cost time when forgotten
 

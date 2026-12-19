@@ -43,7 +43,7 @@ libduckdb set up (`eval "$(bash crates/debrief-store-duck/scripts/fetch-libduckd
 | Benchmark | Measures | Command | Budget asserted | CI |
 |---|---|---|---|---|
 | [`scripts/ci/startup-bench.mjs`](../scripts/ci/startup-bench.mjs) | Median start-up marks (`windowCreated` … `firstInteractive`) over N everyday starts of the built app, with a throw-away data folder | `node scripts/ci/startup-bench.mjs <app> --runs 5 [--report-only] [--out timings.json]` | [`scripts/ci/startup-budgets.json`](../scripts/ci/startup-budgets.json), macOS only (325/400/790/915/920/930/940 ms) | `debrief.yml` job `tauri-smoke`, nightly 00:30 and dispatch: Linux report only. Artifact `startup-timings-<os>`. macOS (the enforced budgets) is a manual run on a Mac with a login session since 2026-11-25: the CI Mac is a LaunchDaemon with no window server (ADR 0120, user decision 2026-11-25); it is a step of the release checklist ([releasing.md](releasing.md), "Before tagging") |
-| [`app/scripts/window-weight.mjs`](../app/scripts/window-weight.mjs) | The JS a window loads before first paint (rule 35) | `cd app && npx ng build --stats-json && node scripts/window-weight.mjs main` (or `npm run check:window-weight`) | main ≤ 1355 kB, About ≤ 480 kB; pop-out reported | `debrief.yml` job `frontend`, every run |
+| [`paddock-conformance window-weight`](../../../conformance/src/window-weight/cli.mjs) | The JS a window loads before first paint (rule 35) | `cd app && npx ng build --stats-json && node ../../../conformance/bin/paddock-conformance.mjs window-weight --app debrief --root ..` (or `npm run check:window-weight`) | main ≤ 1355 kB, About ≤ 480 kB; pop-out reported | `debrief.yml` job `frontend`, every run |
 | `app/angular.json` budgets | `ng build`'s initial chunks and component styles | `cd app && npx ng build` | initial warn 185 kB / error 192 kB; component style warn 16 / error 32 kB | `debrief.yml` `frontend` |
 
 ### Measurement scripts (macOS, manual)
@@ -74,7 +74,7 @@ the `perf script` importer; `e2e/scale-*.e2e.ts` check virtualisation (DOM row c
 | CPU, memory and idle gates (D7): idle ≤ 0.5% of a core and ≤ 1 wake-up/s; catalogue ≤ 512 MB; import ≤ 6 s and ≤ 32 CPU-s per GB; post-import ≤ 20 CPU-s/GB; name rebuild ≤ 1 s at 50k groups | as listed | [research/2026-10-28-cpu-memory.md](research/2026-10-28-cpu-memory.md) §4 | nothing yet (`bench/budgets.toml` and `regress_1_2.rs` are planned, not written) |
 | Profile operations | 100–2000 ms each | [profiling.md](profiling.md#performance) | `debrief-profile` `perf.rs` |
 | Start-up marks (macOS) | see `startup-budgets.json` | Paddock rule 16, [ADR 0058](adr/0058-startup-contract-and-window-watchdog.md) | `startup-bench.mjs` |
-| First-paint JS | main 1355 kB, About 480 kB | Paddock rule 35 | `window-weight.mjs` |
+| First-paint JS | main 1355 kB, About 480 kB, pop-out not budgeted yet (apps/debrief/paddock.conformance.json) | Paddock rule 35 | `paddock-conformance window-weight` |
 
 ## Results history: engine, store and memory (newest first)
 
@@ -780,9 +780,9 @@ consumers. How to measure: `npx ng build --stats-json`, then group `dist/app/bro
 `ng build`'s `initial` budget only sees `main`, polyfills and styles, because `main.ts` imports `bootstrap` dynamically and
 `bootstrap` imports `app` and `app.config` dynamically. The real first-paint set is the static-import closure of the
 chunks for `src/main.ts`, `src/bootstrap.ts`, `src/app/app.ts` and `src/app/app.config.ts` (for a pop-out `popout-shell.ts`
-replaces `app.ts`; for a dialog window the dialog shell, its bootstrap and its content). `app/scripts/window-weight.mjs`
-measures it from `dist/app/browser-stats.json` (`npx ng build --stats-json`, then `node scripts/window-weight.mjs main`;
-`npm run check:window-weight` does both) and prints the heaviest chunks and packages. CI runs it after the frontend build.
+replaces `app.ts`; for a dialog window the dialog shell, its bootstrap and its content). `paddock-conformance window-weight`
+measures it from `dist/app/browser-stats.json` (`npx ng build --stats-json`, then `npm run check:window-weight`;
+which does both, reads the budgets from `windowWeight` in `apps/debrief/paddock.conformance.json`) and prints the heaviest chunks and packages. CI runs it after the frontend build.
 
 | Measure | Before | After | Budget (measured + 10%) |
 |---|---|---|---|
@@ -814,7 +814,7 @@ the `@decryp7/paddock-ui` root or Angular Material, merged from `fix/paddock-ui-
 command registrations load their code when the window is idle or a command runs (`lazyCommands` /
 `lazyCommandFactory`; 42 lazy sets in all; `BuiltinCommands` and `UndoCommands` stay eager, see
 `extensions/lazy-commands.spec.ts`), and the status bar's items are `statusItems` contributions whose components load
-after the first paint. Measured with `npx ng build --stats-json`, then `node scripts/window-weight.mjs <window>`
+after the first paint. Measured with `npx ng build --stats-json`, then `paddock-conformance window-weight --app debrief --root .. <window>`
 (production build, Mac mini, CI runners sharing the machine). "Part 1" is the block below (0c52ca0c1); "light entry" is that tree with the
 shared fix merged and the six registry imports switched (5ccee1542 plus the import switch); "after" is this branch's
 head.
@@ -848,7 +848,7 @@ formatters) from Debrief's own `DEBRIEF_*` multi-provider tokens into the shell'
 of `@decryp7/paddock-ui/shell`), and starts lazy registration: a `*.contributions.ts` file lists command stubs and the
 commands' class loads when the window is idle or a command runs (`extensions/lazy-registration.ts`). Converted: the six
 share command classes, search everything, the analysis commands and the Store pane's commands. Measured with
-`npx ng build --stats-json`, then `node scripts/window-weight.mjs <window>` (production build, Mac mini, same tree before
+`npx ng build --stats-json`, then `paddock-conformance window-weight --app debrief --root .. <window>` (production build, Mac mini, same tree before
 and after; base 38f735ce3).
 
 | Window (static closure before first paint) | Before | After | Budget |

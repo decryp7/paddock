@@ -1,0 +1,10 @@
+2026-12-09T21:28:27.6395729Z Job: crates
+2026-12-09T21:30:51.2056867Z [32;1m    Starting[0m [1m5668[0m tests across [1m125[0m binaries ([1m2[0m tests [33;1mskipped[0m)
+2026-12-09T21:32:28.1832281Z [32;1m     Summary[0m [  96.976s] [1m5668[0m tests run: [1m5668[0m [32;1mpassed[0m, [1m2[0m [33;1mskipped[0m
+2026-12-09T21:33:00.4113146Z [32;1m    Starting[0m [1m46[0m tests across [1m4[0m binaries ([1m442[0m tests [33;1mskipped[0m)
+2026-12-09T21:33:00.6024386Z [32;1m     Summary[0m [   0.191s] [1m46[0m tests run: [1m46[0m [32;1mpassed[0m, [1m442[0m [33;1mskipped[0m
+2026-12-09T21:33:03.1684449Z ::error::command failed (exit 1): cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)} (in crates) Next step: run `cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}` in crates to reproduce, or `./dev ci run crates deny`
+2026-12-09T21:33:03.2166534Z ##[error]Process completed with exit code 1.
+2026-12-09T21:33:06.8046658Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:33:06.8047776Z Cleaning up container for job crates (fmt, workspace hack, unused deps, coverage, deny)
+2026-12-09T21:33:09.0129544Z Job failed

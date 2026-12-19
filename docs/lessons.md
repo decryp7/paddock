@@ -3709,7 +3709,7 @@ logged with what the rule saw (ER-27). Lesson: an admission rule needs a cost, n
 - **Class (ER-21, second instance).** A test that reads the repository graph but is outside the `repo-graph` group: the ownership test
   (run 8694, fix/owner-test-windows-cost) and this one (job 47457). Proposed check, not built here: nextest exports `NEXTEST_TEST_GROUP`
   and `NEXTEST_PROFILE` to every test (and a `./dev` the test starts inherits them, ER-47), so the one place that reads the graph
-  (`read_graph_placing`) can refuse to run under the ci or member-audits profile of paddock-dev unless the group is `repo-graph`. A new
+  (`plan::read_graph`) can refuse to run under the ci or member-audits profile of paddock-dev unless the group is `repo-graph`. A new
   reader then fails on its first run on every OS, with the next step named, instead of flaking under load. About half a day with its
   tests and positive control. Open design points for the coordinator: it puts a test-profile condition into the tool's code; and it
   must start report-only (ER-41), but nextest does not show a passing test's output, so a report-only warning would go unseen.
@@ -5152,6 +5152,39 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
   per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
 
+## Five nextest runs, one `junit.xml`: a flaky test lost from the results (2026-12-18, run 10803, user decision 738, ER-33)
+- **What happened.** Run 10803's `crate (ubuntu-latest, 1/3)` job was graded not measured: "the nextest results show no failing or flaky test but the log names
+  one". The first nextest run had a test that failed and passed on its retry (`FLKY-FL`), and the results file did not have it.
+- **Cause.** Not the adapter (`results_adapt.rs` reads `flakyFailure` as FLAKY). The job runs nextest's `ci` profile five times in `crates/` (the main run, then
+  four runs with optional features off), and each run writes the same `<build folder>/nextest/ci/junit.xml`; the `job-record` action found only the last one
+  (129 tests). The reader was right to refuse a grade.
+- **Fix.** `./dev ci test-results keep --label <l>` renames the report of the run that ended to `junit-<l>.xml` before the next run; the crate job keeps each,
+  goes on after a red run and fails at the end; `job-record` reads `junit*.xml`. Guard: `results_adapt::tests::tree_a_job_that_runs_nextest_more_than_once_keeps_each_runs_report`
+  (a job that writes results and runs the `ci` profile more than once keeps every report but the last). Replay shape `results-overwritten-flaky` (run 10803).
+- **Class (ER-21).** One fixed output path written by several runs of one tool in one job (the same as the Playwright reports before `playwright-<n>.json`).
+
+## A stopped `ci rule54` left its running record and landing-held read the tip as not held for ever (2026-12-18, user decision 738, rule 53)
+- **What happened.** A `ci rule54` waiter was stopped. It left `<state>/rule54/<sha>.running.json` (and its `.lock`), and `ci landing-held` read the tip as
+  "has not finished" however long ago the command died, though the release runs it dispatched had finished on the server.
+- **Cause.** The reader judged the running record by the file's existence. Nothing in it said who ran it or what it had dispatched.
+- **Fix.** The running record names its owner (pid and start time, `paddock_proc::ProcessId`) and each dispatched run (`record::dispatched`, through the
+  `Ports::sent` hook). `landing_state_with` reads it as still going while the owner is not proven gone; once the owner is gone it reads each dispatched run's
+  result from the server and judges it as the command would (`real::finished`: unfinished, unreadable or infra-only red is not measured). The reader never
+  deletes the file. The `.lock` is a kernel lock, freed when its holder ends, so a left file holds nothing. Test:
+  `rule54::tests::a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_live_one_is_still_going`.
+- **Class (ER-21).** A state file judged by its existence instead of its owner (rule 53; the same class as rule 105's owned records).
+
+## A newer `./dev wait` ended the running one: "superseded by pid" (2026-12-18, user decision 738, ER-32)
+- **What happened.** Three agents' waits on 2026-12-18 ended `superseded by pid:<n>` (exit 6) when another wait started in the same worktree: the wait each of them
+  relied on measured nothing, and the work behind it stalled.
+- **Cause.** Decision 403 let a newer wait of the same owner (`PADDOCK_AGENT_ID`, often unset, so every agent looked like the coordinator) end the running one and take
+  its slot. One worktree, one owner as far as the tool could tell, so a second wait for the same CI run killed the first.
+- **Fix.** `wait_lock::acquire_worktree_waiting`: a second wait never ends another and is never refused. For the same target it joins the running one and ends with
+  the result the holder shares in `<lock>.result` (keyed by its pid, start time and target; only an event that ended is shared, so a holder that hit its `--max`
+  leaves the joiner to look itself); for another target it waits for the kernel lock. One line names the running wait; the second wait's own `--max` bounds it.
+  Tests: `wait_lock::tests::a_wait_for_*`, `wait::tests::a_second_wait_for_*`, `tests/it/wait_worktree.rs` (real binary: join and share, wait for another target).
+- **Class (ER-21).** A guard that ends work it did not start (here, a newer wait ending an older one) instead of waiting for it or sharing it.
+
 ## A test that could not measure: nextest counted it as a pass (2026-12-04, feat/testkit-not-measured, ER-33, ER-21, ER-44, build decision 255)
 
 - **What happened.** The store-worker test (408a78528 on feat/dev-debrief-test-setup, not landed) printed `NOT MEASURED` and returned when nextest did not pass cargo's `[env]` on,
@@ -5203,7 +5236,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   computed, so the reached test was dropped with the app. The planner selects projects and packages, never one app test.
 - **Fix (option B, user decision 270).** The rule that inactive apps run nothing in CI stays. Each such test is declared once in `textAudits` of the
   app's `paddock.ci.json`; the plan names it NOT MEASURED in CI (`::notice::`, `--explain` `textAudits`); the push and member gate run it (row
-  `text-audits`); conformance C189 (report-only) finds an undeclared outside read. 14 tests of 5 apps (Pitwall, Dyno, Pitcrew and the two demos) were found and declared.
+  `text-audits`); conformance C189 (a gate since 2026-12-16) finds an undeclared outside read. 14 tests of 5 apps (Pitwall, Dyno, Pitcrew and the two demos) were found and declared.
 - **Rule of thumb.** What an inactive app's tests read from the shared tree is a declared input, never an accident of what the plan kept.
 - **Class (ER-21).** A selection removed by a policy after it was computed: this is the first instance recorded; the rule-54 throwaway run is the
   safety net that found it.
@@ -5234,6 +5267,16 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Rule of thumb.** A command that decides something is run through the shared probe, or says in a comment why its failure may stay unlogged.
 - **Class (ER-21).** A failed question read as an answer: four instances in one branch (above); earlier cousins are the skipped unreadable lines of
   rule 111 and the `not measured` of ER-33.
+
+## A `./dev` call with its stderr discarded built the tool in a CI step and logged nothing (2026-12-13, fix/fleet-load-no-build, ER-27, ER-21, decision 394)
+
+- **What happened.** The shell `build-jobs` step read the fleet layout with `bash ./dev ci fleet 2>/dev/null`. On the Mac and Windows legs, which have no built tool, that built it from source
+  inside the step: 59 s and 158 s (run 10233), with no line in the log. The same class as the first-`./dev` build WP-C found (175 to 245 s), so the second hidden build of the tool.
+- **Cause.** The call was written as a read of a file's contents; that it can start a build is not visible in the line, and the discarded stderr removed the only trace.
+- **Fix.** The script reads `docs/ci-fleet.toml` itself (`fleet_read`, equal to the Rust reader by a parity test) and logs what it read and how long it took.
+  C194 (rule 116, a gate, zero findings) fails any `./dev` call in `.gitea/` or `conformance/ci` that discards its stderr.
+- **Rule of thumb.** A call of the tool keeps its stderr in the log, or the step does not call the tool.
+- **Class (ER-21).** A hidden build or failure of the tool behind a quiet redirect: two instances (WP-C's first build, this one); C191's probe class is the near cousin.
 
 ## A FLAKY test outside the change blocked the local gates (2026-12-07, fix/flaky-outside-reach-not-blocking, ER-12, ER-22, decision 292)
 - **What happened.** ER-12 and rule 5 (4) let a FLAKY test (failed once, passed its one retry) block only a change that reaches its package,
@@ -5336,6 +5379,24 @@ could be dispatched. **Rule:** a tool path whose output another check judges is 
 The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
 changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
 
+## Locks nobody released piled up a second time (2026-12-11, decision 380, ER-21)
+
+Decision 235 (2026-12-03) dropped 267 locked worktrees by hand and made only the landing step drop a train's. Eight days later 215 of 235
+worktrees were locked again (1.6 TiB of worktrees, 714 GiB of gen-check folders, the dev disk at 92%): a lock records who a worktree is for,
+never whether that someone still exists, and no cleanup may remove a locked worktree (ER-2). Class: a **hold with no liveness**, seen twice.
+**Rule:** a lock carries its owner's process identity (`session=<pid>@<start>` in the note, `paddock_proc::ProcessId`), and `clean` releases it
+only when that identity is proven gone and the work is pushed, clean, unstashed and unused; unknown owners wait 7 days. The kept folders that
+serve worktrees carry a cap with least-recently-used eviction that spares live ones (`gen-check`, 200 GiB). Tests: `tests/it/worktree/expiry.rs`.
+
+## Report-only phases ended with their findings untouched (2026-12-11, decision 375, rule 118)
+
+C172, C176/C177, C179 and C174/C175 were each registered report-only with findings on the real tree and reached their review date (14 days, then
+the user's one extension) with those findings still open, so the phase gave a date and no fixes. Class: a **gate that is allowed to start
+failing**. **Rule:** a new check lands with zero findings; the fixes go in its branch or before it. C100 now refuses a new `[[report_only]]`
+entry whose check reports any finding on the real tree (or cannot be counted), reading the count from the same conformance run a person
+uses; report-only remains for the first green run at zero. Test: `a_new_report_only_entry_with_findings_is_refused_...` in
+`tools/paddock-dev/src/gates/register.rs` with its positive controls.
+
 ## Four tests read the live active-apps registry (2026-12-07, decision 316, rule 115)
 
 Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
@@ -5360,3 +5421,376 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] apps/spotter/crates/spotter-render/tests/install.rs` review_by 2026-12-13.
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
+
+## ready-check measured a stale local branch (2026-12-10, fix/member-commit-resolver, ER-21, ER-22, ER-33, decision 364)
+
+In trains bh and bi `merge ready-check` reported `chore/gates-review-deletions` as a conflict; the integrator's `git merge-tree` of origin's
+head was clean. The tool looked the name up as a local branch first, and the main checkout still had the branch at e88784ad7, two days
+behind origin's a4fbfd272 (before it merged main for decision 339), whose old head does conflict. `merge member` and sync-member each had
+their own lookup too (train ak's wrong `Paddock-Member` from a flat local branch was the first instance of the class). **Rule:** a member's
+commit is read in one place, as origin's pushed head; a differing local copy is named with both commits and the fix, and a name with no
+pushed copy is not measured. Tests: `a_stale_local_branch_behind_origin_is_not_measured_origins_head_is_and_the_line_names_both` (the replay,
+red on the old resolver with `conflict`) and `the_three_tools_resolve_a_member_only_through_this_module`.
+
+## A test that meets the real clock (2026-12-10; user decision 358)
+Nightly 10023 started `ci_runs::rule54::tests::the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only` at 21:08 UTC. The code under test asks the
+clock whether it is inside the nightly's quiet window (20:30 to 22:30 UTC) and refused the rerun, in both tries; the same test passed all day. It
+read the real clock through `jiff::Timestamp::now()` inside the window code. The fix of that test (fix/rule54-test-clock) passes the time in as a
+port. The class is wider: production code in `crates/` and `tools/` holds about 330 reads of the OS clock, five crates keep their own `Clock`
+trait, and a test that depends on any of them depends on the hour it runs in. One port now exists, `paddock_env::clock::Clock` (the real clock in
+`crates/paddock-env/src/clock.rs` only, `ManualClock` for tests), and a check (to land at zero after the migration) will list each remaining read; a true use that no test needs
+to set carries `// conformance: clock — <why>`. Rule 119.
+
+## gen check counted the queue against the run's hang guard (2026-12-10, fix/gen-check-cap-run-time-only, ER-12, ER-43, ER-44)
+
+On feat/charts-round-10, `./dev gen check` reported `publish-dry-run` and `i18n-debrief` NOT MEASURED without ever starting them:
+`publish-dry-run` waited 1850 s for the heavy slot, then ran in 9 s. Each generator's hang guard (1800 s for a heavy one) was the process
+timeout around `throttle`, so it counted the wait for the slot as run time. The push gate had already split them (`--run-max` and
+`--queue-stall`); gen check had not. **Fix:** gen check gives our `throttle` the guard as `--run-max` (counted from the slot taken) and the
+wait its own bound (`--queue-stall`, `PADDOCK_QUEUE_STALL`), with the process timeout only a backstop of the wait; throttle's run limit
+(exit 80) is a timeout and its stalled queue (exit 79) is a slot wait that names the holder. A wrapper that is not our `throttle` is still
+bounded from its start. **Rule:** a hang guard counts run time only; a caller that queues for a slot bounds the wait apart (ER-43).
+
+## The landing left the train's sync scratch behind (2026-12-10, fix/clean-landed-sync, ER-21, ER-51, decision 357)
+
+`./dev worktree clean --landed` dropped only worktrees in the base, so a pulled member's sync worktree and every sync branch with no
+worktree (`sync/<member>`, `sync/<member>/<sha>`, the integrator's `wip/integrator-<label>-sync-<n>`) stayed after each train. A flat
+`sync/<member>` left that way then made the next train's `sync/<member>/<sha>` fail with git's bare "cannot lock ref", and when it was
+checked out in an old worktree, the delete sync-member named (`git branch -D`) was refused too. **Rule:** what a train makes per train is
+dropped by its landing whether its member landed or not, kept only for work no remote has; a leftover that blocks a later step is named
+with the command that removes it, at the first step that can see it. Tests: `a_landing_drops_the_trains_sync_worktrees_and_branches_of_every_named_member_landed_or_not`,
+`a_flat_sync_branch_left_in_another_worktree_is_named_with_the_worktree_drop`, `a_leftover_flat_sync_branch_is_named_even_when_the_trial_is_skipped`.
+
+## A missing prerequisite read as "the code does not compile" (2026-12-10, fix/gate-rows-prepare-needs, ER-21, ER-22, ER-45, decision 356)
+
+Only `merge sync-member` and `merge ready-check` made a tree ready before their rows; the push gate and the member gate ran rows on whatever the
+worktree held. In a worktree without libduckdb the goldens row ran `ts-debrief-wire`, cargo printed both "library 'duckdb' not found" and
+"could not compile", and the sign list matched the second first, so the row said "the code does not compile". **Rule:** every entry that runs
+rows prepares their needs first through one shared function, and a missing prerequisite is reported by its id and the command that makes it,
+before any row and in any order of the tool's output. Tests: `the_push_entry_prepares_the_rows_needs_first_and_a_missing_one_is_named_by_its_id`,
+`a_missing_prerequisite_is_named_by_its_id_and_the_command_that_makes_it`,
+`a_missing_libduckdb_is_named_as_the_prerequisite_even_when_cargo_says_it_could_not_compile`.
+
+## A red nightly did not hold the next train (2026-12-10, feat/red-nightly-holds-trains, ER-33, ER-41, decision 359)
+
+Nightly run 10023 was red in five jobs. The green-main guard reads the nightly only when a train is dispatched (and is still
+report-only), and nothing at the landing asked about it, so a red night could stay red with no fix branch named for it. **Rule (decision 359):**
+`./dev ci landing-held` holds a train's landing while the newest finished scheduled nightly on main is red and a red job has no fix branch
+(`./dev ci nightly-ack "<job>" --fix-branch <branch>`), until a later nightly is green; `./dev ci fix-items --nightly` files one fix item
+per red job with its failing step's first error. A nightly that cannot be read, or none whose commit carries the rule, is not held. The hold
+starts report-only (one `::warning::` line) and blocks once its first green use is recorded (`./dev ci guard-record --guard red-nightly`).
+
+## Two holds of one tool got one name and the first drop took the second's binary (2026-12-11, fix/tool-hold-unique-name, ER-51)
+
+On train bi every slow row after the first was NOT MEASURED ("throttle ... is not installed"): two slow rows held throttle at the same
+moment and `tool_cache::link` named both `throttle-47144-18eff7118eb7bca0` (pid plus the clock in nanoseconds, and macOS's clock gives
+microseconds). The copy checked that the name was free and then copied, so both rows got the same file, and the first row's drop removed it
+under the second. **Fix:** a hold's stamp is unique per hold within the process (a process-wide atomic: the clock, or one past the last
+stamp), and the hold never replaces another holder's file: on macOS its name is claimed with a create-new open before the copy is written
+into it (no hard link: rule 112), elsewhere the hard link itself fails on a taken name. The clock stays in the name because the sweep judges the hold's pid by it (rule 53). **Rule:** a name that two holders
+must never share comes from a counter or a create-new, never from a clock reading alone.
+
+## A check made blocking by one member flagged another member's code only on the train: `merge member` re-checks at the join (2026-12-10)
+
+- **What happened.** One member made C169 blocking while another member added code it flags. Both were synced against the same train
+  tip, so neither sync tip held the other member: each `merge sync-member` (whose `conformance` row runs every check on the sync tip)
+  passed, the member's first green run was on an older main, and the combined train went red.
+- **Why.** The sync tip is the member plus the train as it was; members synced at the same time never meet before the train itself.
+- **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
+  commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
+  member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.
+
+## A job whose runner went away read as an unknown red or "not measured", and a dispatch waited silently for an offline runner (2026-12-13)
+
+- **What happened.** Run 10237 (a train's full run) lost the Windows runner in the middle of `app spotter (windows-latest)`: the log stops
+  inside the test step, every later step is `failure`, no result record was uploaded. The readers could say only "not a test step" or "log
+  cannot be read", the train tools did not rerun it, and the next dispatches waited behind the queued Windows jobs for hours with nothing
+  naming the offline runner.
+- **Fix (user decision 393).** `infra::runner_lost` (the one classifier, ER-22): a failed job with a runner, no end line, no result record
+  and a runner the server lists as offline is `infra: runner <name> lost` (`Fault::RunnerLost`); the verdict reader's red says so and
+  `ci rule54` reruns the failed job once, never counting it as a pass without that rerun. The runners come from the read-only
+  `GET /api/v1/admin/actions/runners` (the repository's own list is empty on this server; the answer has the status now, no time of the
+  last contact, so a runner that came back reads as an unknown red, ER-33). `./dev ci dispatch` asks the same list up front and ends with
+  `runner offline: <name>`, sending nothing, when every runner of a class the workflow needs is offline. Replay shape `runner-lost`
+  (run 10237, with `runners.json` as the fake API).
+
+## Gitea's state disagreed with the job's log, and one such job had been ruled a real failure (2026-12-12, fix/ci-gitea-state-mismatch, ER-33, user decision 388 over 137)
+
+- **What happened.** Run 10149's `crate (ubuntu-latest, 1/3)` was marked failed although its log ran every step and ended `Job succeeded`
+  with no failure line: the server recorded the running step and the three after it as `failure` at 17:26:06, 8.5 minutes after the log's
+  last line. Run 10144's `app dyno (ubuntu-latest, e2e-1)` was marked failed with no log and every step "failed" in the same second:
+  nothing ran. The readers called the first red (the server's records showed failing steps, so no result record was asked) and the
+  second an anonymous "no result record".
+- **The reversal.** Run 9280's `crates` job (the replay shape `failing-step-rerun`) has the same shape: a clean log to `Job succeeded` at
+  15:31:19 and failing steps closed by the server at 15:37:18. Decision 137 had ruled that failure real, and nothing in the records tells
+  the two apart. The user ruled (decision 388, option a) that this shape is Gitea's state disagreeing with the log, 9280 included.
+- **Fix.** One shape in `ci_runs::infra::classify` (`state_mismatch`, "infra: Gitea state disagrees with the log"): a log with no failure
+  line that ends `Job succeeded` beside at least one passed step, or no log and every step zero seconds long. The readers keep decision 172:
+  a result record that shows every step passed is green with no rerun; without one the job is not measured (ER-33) and the next step is
+  one rerun of that job alone. The readers stay read-only (ER-45); rule 54 reruns a sole such job through Gitea's per-job rerun (it starts
+  the next attempt and reruns the jobs that need it: Gitea's `services/actions/rerun.go`), and `read_earlier` accepts an earlier
+  attempt's mismatch once that job passed in the deciding attempt. Triage shows it as one INFRA row, a job that never ran included.
+  Recorded as the replay shapes `gitea-state-log-succeeded` (10149) and `gitea-state-no-log` (10144).
+- **Lesson.** A ruling that a red is real is evidence about one run; when a later run of the same shape is plainly the server's, the
+  earlier ruling is re-read against the records, not kept by default.
+
+## A hang detector ended a stub look on a slow Windows runner, and the test read "no answer" (2026-12-12, fix/health-tests-deterministic, ER-12, ER-27)
+
+- **What happened.** Train bk's full run 10153 marked two paddock-dev tests FLAKY on Windows (job 67771):
+  `health::tests::a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502` (the push hold named "no answer", not HTTP 502) and
+  `a_real_outage_then_recovery_holds_and_goes_on_through_the_stub_server` (`Done` after 45 s, where three looks give 30 s).
+- **Cause.** Each test started real `curl` at a local stub server and assumed every look returns. On the loaded runner one look outlived
+  its 15 s hang detector (`run_bounded`'s limit, above curl's own `--max-time 8`), so its tree was ended: `Outcome::TimedOut`, no exit
+  code, no stderr, which `classify` reads as the anonymous "no answer". The failing try took 19.8 s against 3.0 s for a pass. Ruled out:
+  a reset from the stub (curl would print `curl: (56)`) and a wrong URL or proxy (the first look of the same test read 502). Reproduced on
+  the Mac with a stub that loses one answer: both old bodies failed with the CI symptoms.
+- **Fix.** The push test runs the hold on a scripted look and a fake clock through a seam (`GitTrain::gitea_look`, a fn pointer like
+  `planner`; `real_gitea_look` outside the tests). The outage test counts the looks real curl made and asserts the mechanism (held while
+  down, on at the first answer, elapsed = interval x holds, the inner probe asked once) over stubs that lose an answer in different
+  places. `read_look` names an ended look ("curl did not finish within 15s and was ended ...") instead of "no answer" (ER-27). No limit
+  was raised; the product has no fixed bound against the real Gitea (the hold is the caller's `--max`). Stress: 30 of 30 at load 18
+  (macOS); trial 10162 green on Windows.
+- **Class.** ER-12: a test whose outcome depends on how fast a real process starts on a busy machine, through a wall-time bound (here
+  inside the product's hang detector). User decisions 358 and 363 add the clock and elapsed check that flags such bounds in tests. Assert
+  the mechanism on a fake clock; keep one real-process test per probe, whose only bound is the hang detector.
+
+## Train bk's phase 1 hung 3 h with no output and read three green trials as "not measured" (2026-12-11)
+
+- **What happened.** `./dev merge ready-check` on 9 branches (started 10:57Z) printed nothing until it ended, and was judged hung at 13:52Z.
+  Lane 3 (ci/rule54-not-a-release) had a throttle child (`ci test-cache run --workspace crates`, the overlap-tests row) logged as
+  "queued", `High: false`, never admitted in 34 minutes at 0% CPU, 2 h 52 min into its lane; lane 0 had written nothing since 13:07Z;
+  lanes 1 and 2 had finished but their verdicts were lost because the lines print only when every lane ends. A re-run with
+  `--stall 3600` took 23 minutes. It also read "the trial was not measured (run null)" for port-conformance-1, delete-dead-tooling and
+  rule54-not-a-release, whose apps-on trials 10112, 10122 and 10125 `ci trial-verdict` reads as green, and `sync-member` started trials
+  10139, 10141 and 10144 for nothing.
+- **Why.** The rows ran in throttle's normal lane under a 15-minute load of 27 to 38, and a lane waited with no end but the row's own
+  queue-stall; the command printed per branch only at the end. The "run null" lines were the trial reader answering `not-measured`
+  because `GITEA_TOKEN` was not set in that process (the reader says so only in its text, which the JSON caller did not read): the same
+  reader, a different shell from the one that ran `sync-member`.
+- **Fix (user decisions 386 and 387).** `--priority train` for an integrator; a second run waits for a free lane (`--max`) and names the
+  holder; a result line per branch as its lane ends and a heartbeat for branches in their rows; the reader's `why` travels in its JSON;
+  a run with no token says so before it starts; a branch with no trial of its head gets the apps-on trial dispatched once through the
+  function `sync-member` uses, and a running one reads `waiting: trial <id>`. **Rule:** a reader that cannot look says why in the field
+  its caller reads, and a long run says where it is.
+
+## A volume-cache test counted listings while its own polling asked for another one (2026-12-12)
+
+Symptom: `disk::centre::tests::the_cached_volumes_never_list_on_the_request` failed again as FLAKY (ci.yml run 10152, Windows Dyno leg): `a cached read within the freshness window never asks the system again`, left 2, right 1. Earlier sightings: runs 7767, 8495, 8576, and `cached_volumes_refresh_once_they_are_older_than_the_freshness_window` on 2026-11-09.
+
+Cause (confirmed, ER-28): `wait_cached` polled `cached_volumes()` while the list was empty, and each such ask starts a listing or, while one runs, makes it run once more (the single-flight rule: the last change is never missed). The first answer was therefore visible before the second listing began, and the test took its call count between the two. Reproduced on the unchanged code: 1 of 40 iterations of the whole dyno-agent lib at 14 workers; 400 iterations of the test alone never failed (no load, no overlap). A new test holds the lister's calls at gates and fails deterministically on the old helper (`nothing runs when the helper returns`); with the helper waiting for the background listing to end, 100 of 100 iterations of the lib at 14 workers pass. No sleep, no longer timeout, no product change: the product rule is right, the test helper returned too early.
+
+Class: a test that counts calls into a fake after waiting for the first result of a background job must wait for the job to end (second sighting of the 2026-11-09 lesson). Use `wait_cached` for every volume-cache test.
+
+## Fifty gate entries came due together because most were not checks at all (2026-12-16, user decision 446, ER-41)
+
+Symptom: on 2026-12-20, 50 entries of `docs/gates.toml` (49 registered 2026-11-08, one 2026-11-12, all `approved = "coordinator"`) reached their review date and would have blocked every push from 2026-12-21. None of the 43 skipped tests or 7 unrun scripts had a recorded catch since it was registered.
+
+Cause: the register took every skipped test and every unrun `check-*` script as a missing check. Most were something else. Fifteen were picture captures, twelve were by-hand measurements, two were the child half of a test that does run, five read the real machine (ER-14), and four were VM rows nobody had run since 2026-11-20. A review date on those buys nothing; it only comes back every 60 days. Three were real guards that never ran: the Pitwall wire contract passed without looking (it returned when `PADDOCK_PITWALL_HTTP_RS` was unset, and nothing set it; ER-33), and the two deep model checks.
+
+Fix: make the kind structural, so no date is needed. A capture is tagged `@shot` and leaves the test projects (`grepInvert`); a `capture` project runs it on request and a capture without its folder variable fails (never skips). A measurement is `gate = "measurement"` with a results block that names it (rule 48); wall-clock asserts became recordings (ER-12). A child probe says it is the "child half of `parent`" and C100 counts it through the parent when the parent is a test CI runs and starts the child by its path (`scan::child_probes`, fail closed). C07 and C08 run in the release workflow of each app on the tagged commit. A test that guards something runs, and a check never reads a pass from a missing input.
+
+**Rule:** before a skipped test or an unrun script goes into the register, name its kind; only a guard that should run and does not belongs there, and it is fixed or deleted, not dated.
+
+## Dates in the registers stopped trains and were moved instead of the cause being fixed (2026-12-17, user decision 526, ER-41)
+
+Cause: 55 gate-register entries carried a `review_by`; dates stopped trains on 2026-12-06, 12-07 and twice since, and each time people moved the date. The waiver file, the rule 54 register, the npm audit exceptions and the known-failing list each had their own date as well. A date is a deadline nobody owns, so it measures the calendar and not the thing it was meant to watch.
+
+Fix: every register entry lost its date (`since` stays as history), and an entry that still has one is refused, so dates cannot creep back. The lists only shrink (ER-46). A security exception ends by condition: an npm audit exception turns red as soon as `npm audit` shows a fixed version inside the allowed range, and the nightly turns it red when no lockfile reports the advisory any more; a `fixAvailable` that cannot be read is not measured, never a pass. `./dev gates due`, `./dev gates review-ahead`, the sunset rule, the `Gates-date:` trailer for dates and the land-train date step are deleted (the trailer stays for a ratchet's target).
+
+**Rule:** a register entry names a cause and an owner, never a day; what makes it end is a condition a tool reads, or a list that only shrinks.
+
+## The runner's job count was typed in four files and none of them was the machine's (2026-12-17, user decision on "no typed limits", ER-22, ER-62)
+
+Cause: `conformance/ci/runner-slots.json` said 3, `docs/ci-fleet.toml` 6, setup-rust's shell fallback 6 and the runner itself 8. The cache lanes were counted from a typed number, so a job on an eighth lane was refused with "All 6 slots are busy" while eight jobs ran, and the dispatcher kept a train's waiting runs below a typed count.
+
+Fix: a lane is the first free one by lock, else a new one (a safety bound of 64, not a capacity); a lane has a fixed size and the job logs the lane, its cores and the free memory it saw; the dispatcher no longer counts waiting train runs (the server queues them). `runner-slots.json` and its test are deleted.
+
+**Rule:** a number the machine knows (its capacity, its cores) is read from the machine or not needed at all; a repository never types it, and a log line says what a job saw.
+
+- **From the full ci.yml run 10762 (637b2fef9), in crates and apps the change did not reach (each FLAKY: failed once, passed its retry):**
+  `paddock-dev release_isolation::tests::a_ci_toml_as_build_folder_writes_it_passes_and_a_foreign_remap_or_flag_fails` (job 75683, paddock-dev (windows-latest); log https://dev.decryptology.net/decryp7/paddock/actions/runs/10762/jobs/75683).
+  Measured cause (branch fix/nightly-10759-windows-paddock-dev, not removed there): `npm config get globalconfig` of the probe did not
+  finish within its 10 s limit (`src/release_isolation/config.rs`, `npm_get`). The Windows job ran with no NEXTEST_TEST_THREADS since
+  ab8e341af (user decisions 605-607: nextest's default, 16 threads on the 16-core runner, against 5 before), and the release_isolation
+  tests went from 1.1 to 4.8 s (run 10407) to 21 to 53 s (run 10762); even the pure `path_door` test went from 0.05 s to 0.38 s. The
+  same load stopped `golden::recorded_command_line_cases_match_the_planners_answers_on_the_fixture_repository` at its 300 s limit in
+  nightly 10759 (174 s in run 10407). The fix (a hang-detector limit for the probe, or test concurrency for the Windows job) is the
+  user's decision, not taken here.
+  Next: a failing reproduction for each first.
+
+## `fetch`'s fixed 10 s connect timeout failed a server that was up on a starved runner (2026-12-18, user decision 711, ER-12, ER-28)
+
+CI run 10845, job 76668 (ui, d-gtr9, `npm run test:scripts`, about 11:18:42 UTC; the job's load went from 9.6 at the start to 91.2 at
+the end): `serve-prod.test.ts` "the server sends the CSP and the SPA entry point" failed with undici's `ConnectTimeoutError` (10000 ms)
+against its own listening server, and `server-ready.test.ts`'s "fails fast" control failed its "< 10 s" check at 11.96 s. Both passed
+in runs 10837 and 10808 on the same runner. Both ways: `fetch` with libuv's one thread held busy 12 s (`UV_THREADPOOL_SIZE=1`, a long
+`pbkdf2`; the `localhost` lookup waits there and undici's connect timeout covers it) fails with the same error at 10.55 s, and
+`node:http` passes with the pool busy 19 s. A 10.5 s stall of the process fails the old "fails fast" check (10.9 s) and passes the new
+one. A stall of the event loop alone does not trip undici (it looks at the socket again after the I/O phase).
+
+**Rule:** a test request uses `httpGet` of `scripts/test-kit.mjs` (bounded by `HANG_GUARD_MS`, now 300 s, the value of Rust's
+`HANG_GUARD`, checked by a test), never `fetch` with its built-in clock; a "fails fast" test proves the path from the message (the exit
+status, not "did not answer within"), never by how long it took. The same file had more races, found by 5 and then 20 local runs:
+a pid file read between its creation and its write (pid 0), a tree identified after its parent or a 300 ms timer had already ended
+it, and `allGone` deciding on a second sample of `ps` that disagreed with the first while the process exited (macOS stat `E`). A
+failed test also left its parent process running, which held node --test open with no end (ER-51). Now the pid file is written by
+rename, leaders and parents exit on the test's word (SIGUSR2, stdin), one sample decides, a failed `ps` throws instead of reading as
+"gone", and an `after` hook ends every parent a test spawned.
+
+## A full drain pool closed refused MCP clients undrained, and drains that had not run yet filled it (2026-12-19, ER-12, ER-28)
+
+CI run 10915, job 77753 (`crate (windows-latest)`): `paddock-mcp::it transports::a_client_turned_down_for_lack_of_places_reads_the_refusal_not_a_reset`
+failed at attempt 48 of 50 with os error 10053 (`ConnectionAborted`) on the first read, before the refusal, and passed on its retry. The
+branch under test changed only `paddock-env` and `paddock-testkit` code that paddock-mcp never calls. Every busy refusal starts a drain
+thread under one of 16 drain places; the client of each attempt leaves at once, but on a loaded runner the drain threads had not run yet,
+so they still held their places when the next refusals came, and with none left the listener closed the connection at once with the key
+line unread. A close with received data pending resets the connection (RFC 1122 §4.2.2.13), and the reset discarded the refusal. The same
+class was fixed three times before (2026-11-07 the first drain, 6ce5d6953 and 29990de5f a separate pool of 16), each time by giving more
+places; ADR 0072 I19 had listed the "closed at once" path as at risk. Both ways on macOS: a unit test that holds every place with refused
+clients (drains that have not run) and gates the late client's key line in failed 50 of 50 runs on the old code (reset after the refusal)
+and passed 200 of 200 runs with the fix.
+
+**Rule:** a refusal that finds every drain place taken waits for one to be given back (`DrainPool::take_within`, bounded by the drain time
+and the stop) instead of closing undrained: lagging drain threads slow the next accept, never reset a client. A bound that exists to
+limit threads is met by waiting, not by dropping the work on the floor.
+
+## A Pitwall spec waited 80 ms for Run all, and a loaded runner left a benchmark running past the test (2026-12-19, fix/pitwall-benchmarks-spec-leak, rule 49, ER-12)
+
+Nightly 10916 on main b308d0ef7 (job "app pitwall (ubuntu-latest)", host load 39.75 and 67.84 at the job's start; the test took 804 ms):
+`benchmarks-page.spec.ts` "has one primary Run all, ..." failed with the leak detector's "left a live setTimeout(1) started at
+mock-backend.ts:526". The spec clicked Run all, which runs every model one after the other (each run waits the mock's 1 ms latency),
+then waited a fixed 80 ms; on a loaded runner the chain was still running when the test ended. Its last check (`rows > 5`) passed with
+nothing run, since the page starts with 7 rows. First hypothesis, a regression in the 136 commits since green nightly 10759: refuted,
+no file of Pitwall's UI, its test helpers, the paddock-ui testing kit or the vitest set-up changed in 8b29c9a90..b308d0ef7. Both ways:
+with the 80 ms cut to 0 (what a slow runner amounts to) the same leak error comes back at once; with the waits on conditions the spec
+passed 30 of 30 runs (8 tests each, one worker, one engine, macOS). The logs showed it: the leak detector names the timer and its line.
+
+**Rule:** rule 49 (a) already forbids it; the spec now waits with the kit's `until` (event-loop rounds, no clock) until no run spins and
+Run all is enabled again, and counts the new rows. Class: a spec waits a fixed time for async work (rule 49 (a)); about 17 app spec
+files still define a `wait(ms)` helper and nothing checks for it.
+
+- **From the full ci.yml run 10938 (5f2673ec0), in crates and apps the change did not reach (each FLAKY: failed once, passed its retry):**
+  `paddock-download::it http::errors_on_a_range_or_a_stream_are_typed` (job 78060, crate (windows-latest); log https://dev.decryptology.net/decryp7/paddock/actions/runs/10938/jobs/78060).
+  Next: a failing reproduction for each first.
+  **Cause (fix/download-freeze-not-a-stall):** the whole Windows runner stood still for 11.6 s (no log line from 00:47:47.22 to
+  00:47:58.84; tests that start nothing took 11.6 to 13 s), and the downloader judged a stall as "no byte for `stall_timeout`" on
+  a monotonic clock that counts the pause (QueryPerformanceCounter counts sleep and hibernate, Microsoft Learn "Acquiring
+  high-resolution time stamps"), so a machine waking from sleep failed its downloads the same way. The supervisor now leaves a
+  gap between two of its own looks longer than 1 s out of the idle time. Both ways: SIGSTOP for 11.6 s mid-test gave `Stalled`
+  in 20 of 48 runs before, 0 of 32 after. **Class: a watchdog that counts time in which nothing it watches could run.**
+
+- **A scanner that cuts Rust source at the first `#[cfg(test)]` (2026-12-19, decision 785, rule 131).** C172, a blocking
+  gate, read only the text before the first `#[cfg(test)]` and so missed 42 files, where a `#[cfg(test)] mod tests;` or a test `use`
+  near the top hid all production code below it (a container start there would have passed rule 101). The temp-prefix scan of
+  ci-actions.test.mjs missed 35 files the same way, C123 judged production code below a test item as test code, and the role-single-reader
+  lint wrote a third private blanker (28 files) although `without_test_items` had existed since 2026-11-17. Eight instances since
+  2026-10-30 (C45, C56, C71, C172, ...). The JS twin also counted UTF-16 units in one place and code points in another, so offsets drifted
+  after an astral character (one corpus row now holds it). **Class: a text landmark used as an item boundary.** The fix is one reader
+  (`without_test_items`, `production_lines`, `only_test_items`; JS `withoutTestItems`, `productionLines`, `onlyTestItems`) over one corpus, and
+  C199 (a gate, at zero findings) that refuses the landmark cut; the app self-scans and the private copies are the follow-up
+  (docs/known-copies.toml, `test-item-blanker`).
+- **From the local gates on d2bf6ede3, in packages the change did not reach (each FLAKY: failed once, passed its retry):**
+  `paddock-testkit-start reap::tests::wait_ends_at_its_bound_while_a_child_runs_and_reports_gone_after_the_end` (gate row tests crates, commit d2bf6ede3); log /Volumes/vault-dev/dev.decryptology.net/paddock/.git/paddock-pre-push/logs/10233-18f29376fb7132c8/tests-crates-31b291b80da5.log.
+  Next: a failing reproduction for each first.
+
+## A browser closed a moment after a denied download never quit: Chrome on macOS held the quit on a modal alert (2026-12-19, fix/chromium-cancelled-load, ER-12, ER-28)
+
+ci.yml run 11032 (job 79207, crate (macos-latest), b3cd8750f): `paddock-chromium::it real_browser::a_cancelled_load_says_whether_it_was_a_download_or_replaced`
+failed once and passed its retry: "answered = Some(true), exited by itself = false, waited 300.1 s". The earlier failures of this test
+(macOS 6662, Windows 6726) were slow exits judged by the 5 s grace; this browser never quit.
+
+**Root cause:** the test's first load is a zip. The page denies downloads (`Browser.setDownloadBehavior`), but Chrome starts a denied
+download and cancels it only after `Page.navigate` has answered. A `Browser.close` in between finds a download in progress, and Chrome on
+macOS puts up a modal alert (main thread in `[NSAlert runModal]`, by `sample`) that nobody answers, headless or not.
+
+**Hypotheses:** a root stuck in the kernel's exit: refuted, the macOS unified log shows it alive and idle until the forced end. The held
+`/held` socket: refuted, a test without one closes with the same times under the same load (100 runs each, at most 10.5 s). The
+temp-folder read at quit: `MAC_CHROMIUM_TMPDIR` is set. The alert: the CI browser left the same trace in the unified log as a probe
+browser known to sit in the alert (a glass window made key, WindowServer's "AppVisible"); the passing retry and a control left neither.
+IconServices faults (ExcUserFault reports) are noise: the passing retry had one too. **Not shown:** in CI two more loads ran between the
+download and the close, and the longest cancel measured here was 86 ms, so why it took that much longer in CI is inferred from its load.
+
+**Both ways (pinned Chrome 156, one Mac, one worker, interleaved):** close on the answer of the load: 7 of 20 never exited; close after the
+browser's own `canceled` report: 0 of 20. **Fix:** the page asks for download events, a load that became a download returns only once the
+browser reported that download ended, and `close_gracefully` cancels the downloads in progress, closes the tabs and cancels what began meanwhile, before `Browser.close`. A first
+version that looked only at close time still hung once in 60 runs: the event that a download began can come after the answer too. A
+second version cancelled the known downloads but left the tabs open: a page that started 20 downloads still held the quit, because the next
+one began after the last look. So the source goes too: the tabs are closed before the last look (9 of 12 closes hung without that, 0 of 60 with it, same page).
+Nothing helps afterwards: once `Browser.close` has met a download, Chrome answers no DevTools command (a cancel sent 30 or 500 ms later: no
+answer and no exit, 10 of 10). A browser's very first download can still
+begin between the look and `Browser.close`.
+**Open:** the page with 20 downloads still held the quit in 3 of 980 closes with all of this (2 of 60 and 1 of 120 with three and four
+browsers at once, 0 of 800 in other runs). The driver's log of one: all 8 reported downloads ended, no tab left after 48 ms, `Browser.close`
+answered, no exit. Not known: whether that browser sat in the same alert (none was sampled), or had a download it never reported. A 500 ms
+pause after the tabs closed showed no late report in 180 runs. The real-browser tests now print the driver's log when they fail.
+
+**Why the logs did not show it:** the close logged its result only; the driver now logs each download's begin and end and what a close ended.
+**Class: a DevTools answer comes before the browser has finished what the command started** (a new tab's own first navigation cancelling the
+load, Spotter Windows runs 6473 and 6563; the replaced navigation's barrier in `Page::navigate`; now a denied download). **Rule:** wait for
+the browser's own report of the end, never for the answer. Spotter's and Debrief's driver copies have the same gap (docs/known-copies.toml, `browser-driver`).
+
+## A tool's exit code changed with the OS: curl `--retry` exits 0 after a failed transfer (2026-12-19, fix/download-honest-exit, ER-12, ER-22, ER-33)
+
+The Mac was updated to macOS 27.3 at 21:34 on 2026-12-19; the Mac CI runner is the same machine. Its `/usr/bin/curl` 8.14.1 exits 0
+after a FAILED transfer when `--retry N` (N > 0) is given and the error is not one curl retries. Measured on that machine:
+
+| Case | Without `--retry` | With `-f --retry 1..3` |
+|---|---|---|
+| HTTP 404 (`-f`) | 22 | **0** |
+| Refused port | 7 | **0** |
+| Missing `file://` | 37 | **0** |
+| Unknown host | 6 | 6 |
+
+`%{exitcode}` in `-w` also said 0. Every download of ours read a failure as a success and went on to a checksum of a file that was not
+there: `heavy_install::a_bad_checksum_is_refused_with_an_error_line_and_installs_nothing` and
+`setup_rust::without_sccache_the_job_builds_without_the_cache` went red on main's code, and so did every landing and the nightly on macOS.
+
+**Class: a program's exit code trusted as the whole verdict.** An OS update changed what a tool's exit code means, and no line of ours had
+changed. The fix is one function, `paddock_dev::download::fetch` (ER-22): no `--retry`, one curl per try, our own bounded retry (4 tries,
+1, 2 and 4 s through the `Clock`) only for what curl calls transient (timeouts, connection errors, HTTP 408, 429, 5xx), success only when
+curl exits 0 AND the file exists, no partial file left, every try logged. The shell sites use a small bounded loop with the same file check.
+`tests/it/download_lint.rs` refuses a `--retry` in tracked source (positive control on a real file's text). A fake curl that prints an
+error, writes no file and exits 0 is a failure in `download::tests::fake`.
+
+## 2026-12-20: five checkouts for four edits, and a look at a lock that came too late (nightly 11064, windows-latest)
+
+Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 79629).
+
+- **A test paid for files nobody read.** The two live narrowing tests of `tests/it/golden.rs` made five full checkouts at once, 584 to 874 s
+  each on the Windows disk, and met the 900 s guard. The planner reads a commit range from git, so each edit is now a commit on one
+  copy per test with no checkout (only `docs/repo-graph.toml`, the `paddock.ci.json` contracts and the edited files are written). The plans
+  of all 23 edits were the same JSON both ways. Third slow copy of this class (ADR 0095, cause 3, removed the hashing, not the writing).
+- **"It was held" read after the fact.** `slots::a_holder_lets_go_at_its_lifetime_cap_while_the_job_folder_still_exists` looked at the lock
+  after `acquire` had returned; with a 1 s cap the hold was over and it waited 300 s for a state that had passed. A short-lived state
+  is taken from the command that made it (its exit code and answer), never from a probe afterwards.
+
+## The throttle queue test took the holder's ticket for the next run's, and a slot given back could be overtaken (2026-12-20, fix/throttle-queue-order, ER-12, ER-21, ER-28, ER-44)
+
+- **What happened.** `contenders_are_served_in_queue_order_whatever_their_poll_rate` (tools/throttle/tests/it/real.rs) was served A, C, B once in CI run
+  11053 (Linux) and passed on the retry. Its log has the cause: "B queued" was true 33 microseconds after its wait began, before a new process can queue.
+- **Causes listed, each with what ruled it out.** (1) The branch under test changed the load reader: ruled out, it adds a method this program never calls, and the
+  test runs with `--no-gate`. (2) C overtook a queued B: not needed to explain the run, and refuted by the gated runs below, where the same product code serves A, B, C once
+  the wait is right. (3) The wait for B was met by something else: confirmed, below.
+- **Cause.** A take writes the lock record first and removes the run's ticket after it. The test waited for the record, then for "at least one ticket", which A's own
+  ticket met, so B and C started together. With both steps held 300 ms the old test failed 20 of 20 times with CI's output; with the fix it passed 20 of 20.
+  Held the same way, `a_queued_run_stopped_by_sigterm_leaves_no_ticket` failed too (B was signalled before it had queued and died of the signal).
+- **Found beside it, in the product.** `Acquirer::step_back` (a slot taken just as the load rose) freed the slot and then wrote the ticket back; a younger run that
+  polled between the two overtook. The ticket now comes back first.
+- **The rest of the class, found by the review.** A claim could vanish from the others' view in three more ways: `step_back` never put back a high marker or a drain
+  marker (and wrote a placeholder path for a run without a ticket); a missing ticket was made anew under a younger name; and a ticket or marker that was there but
+  could not be read was skipped as if it were gone. Now a claim comes back whole, under its own name and age, before the slot goes; only "not found" means gone, and an
+  unreadable one counts while the process its name gives lives (`crates/paddock-throttle/tests/it/claims.rs`).
+- **Fix.** `World::queued("B")` asks for the ticket by the run's name, and `World::locked()` also needs the holder's own ticket to be gone, so every test that uses them
+  waits for the settled state. `53d53b41c2` (2026-12-18) had fixed the same window in one shim test only; that special case is now the shared helper.
+- **Rule.** A wait names the thing it waits for (whose ticket, whose lock), never a count that something else can meet (ER-12). A reader treats only "not found" as
+  absent; "cannot look" is never "not there" (ER-33).
+
+## A plan asked git for every file by a branch name, and derived an answer nobody had asked for (2026-12-20, perf/plan-process-starts, ER-20, rule 85)
+
+- **What was found.** The in-process git reader answers full object ids only. The planner named files as `HEAD:<path>`, so all 3,964 reads of a
+  plan went through the pipe of `git cat-file`, one wait each, and no test saw it: the budget counted process starts (1), not round trips.
+  `read_graph` derived the OS placement for every caller (92% of its time); a plain plan never reads it.
+- **Also found.** A name asked for at several steps can name several commits. A `HEAD` that moved during a plan gave the changed files of one
+  commit and the model of another.
+- **Rule.** Turn a revision into a commit id once, where it enters (`repo_model::pinned`). A budget test counts the waits as well as the
+  starts. What only some callers read is worked out when it is first asked for.

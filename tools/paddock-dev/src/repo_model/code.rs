@@ -22,6 +22,7 @@
 //!   get an `imports` edge from each importer, so their change selects the specs that import them. A helper no spec imports stays code (D6: cannot prove), and so does every helper of a
 //!   project with an unresolved import in its specs or helpers (the project runs in full on a test reach).
 
+use super::memo::{At, Memo};
 use super::reads::{How, Parsed, rust_reads};
 use super::ts::{self, Target};
 use paddock_repo_graph::Graph;
@@ -51,6 +52,8 @@ pub struct CodeExtractor {
     pub rev: Option<String>,
     /// How many processes it started (the spawn-budget test reads it).
     pub spawned: std::rc::Rc<Cell<usize>>,
+    /// What earlier plans on the same graph read from each blob.
+    pub memo: std::sync::Arc<Memo>,
 }
 
 /// One project's declared test files (`graph.tests` in its `paddock.ci.json`), globs over repository paths.
@@ -215,10 +218,59 @@ pub fn blind_of(parsed: &Parsed, text: &str) -> Vec<String> {
     }
 }
 
+/// The most files one `git grep` is given by name (a Windows command line holds 32,767 characters).
+const MAX_NAMED: usize = 100;
+
+/// The limits of the `git grep` of the read candidates: no wall clock (user decisions 699 and 711). On a loaded runner one grep
+/// outlived a 60 s limit and was ended (CI run 10812, job 76228, Windows); only a tree that stops moving is a hang.
+pub(crate) fn grep_limits() -> paddock_proc::Limits {
+    paddock_proc::Limits::hang_guarded().max_output(1 << 24)
+}
+
 impl CodeExtractor {
-    /// The `.rs` files that may read a path: one `git grep -l` over the tracked tree at `rev` (`None`: the working tree, files
-    /// mode).
-    fn read_candidates(&self, rev: Option<&str>) -> Result<Vec<String>, String> {
+    /// The `.rs` files of `tracked` that may read a path: [`CodeExtractor::grep`] over the files an earlier plan did not ask about.
+    fn read_candidates(&self, rev: Option<&str>, tracked: &BTreeSet<String>, read: &dyn BulkRead) -> Result<Vec<String>, String> {
+        let sources: Vec<String> = tracked
+            .iter()
+            .filter(|f| std::path::Path::new(f).extension().is_some_and(|e| e == "rs"))
+            .cloned()
+            .collect();
+        let ids = read.ids(&sources);
+        let at = |i: usize| Some((sources[i].clone(), ids.as_ref()?.get(i)?.clone()?));
+        let known: Vec<Option<bool>> = (0..sources.len()).map(|i| self.memo.candidate(&at(i)?)).collect();
+        let new: Vec<String> = known
+            .iter()
+            .zip(&sources)
+            .filter(|(k, _)| k.is_none())
+            .map(|(_, f)| f.clone())
+            .collect();
+        let found: BTreeSet<String> = if new.is_empty() {
+            BTreeSet::new()
+        } else {
+            // Many files: the whole tree, as a command line cannot name them all.
+            self.grep(rev, if new.len() <= MAX_NAMED { &new } else { &[] })?
+                .into_iter()
+                .collect()
+        };
+        self.memo.grepped(new.len());
+        let mut out = Vec::new();
+        for (i, f) in sources.iter().enumerate() {
+            let yes = known[i].unwrap_or_else(|| found.contains(f));
+            if known[i].is_none()
+                && let Some(at) = at(i)
+            {
+                self.memo.keep_candidate(at, yes);
+            }
+            if yes {
+                out.push(f.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// The `.rs` files that may read a path: one `git grep -l` at `rev` (`None`: the working tree, files mode) over `only`, or over
+    /// the tracked tree when it names none.
+    fn grep(&self, rev: Option<&str>, only: &[String]) -> Result<Vec<String>, String> {
         self.spawned.set(self.spawned.get() + 1);
         let mut cmd = crate::git_env::git();
         cmd.arg("-C")
@@ -227,15 +279,20 @@ impl CodeExtractor {
         if let Some(rev) = rev {
             cmd.arg(rev);
         }
-        cmd.args(["--", "*.rs"]);
-        let out = paddock_proc::run_bounded(
-            cmd,
-            paddock_proc::Limits::new(std::time::Duration::from_secs(60)).max_output(1 << 24),
-        )
-        .map_err(|e| e.to_string())?;
+        cmd.arg("--");
+        if only.is_empty() {
+            cmd.arg("*.rs");
+        }
+        cmd.args(only.iter().map(|f| format!(":(top,literal){f}")));
+        let out = paddock_proc::run_bounded(cmd, grep_limits()).map_err(|e| e.to_string())?;
         let code = match out.outcome {
             paddock_proc::Outcome::Exited(s) => s.code(),
-            _ => None,
+            other => {
+                return Err(format!(
+                    "git grep was ended before it finished ({other:?}): {}",
+                    out.stderr_text().trim()
+                ));
+            }
         };
         grep_files(code, &out.stdout_text(), &out.stderr_text(), out.truncated, rev)
     }
@@ -247,32 +304,25 @@ impl CodeExtractor {
     /// The `reads` edges and data nodes, with the fallback count; a required read (`include*!`, `#[path]`) of a path that is not
     /// tracked is an unresolved reference of its source.
     fn reads(&self, tracked: &BTreeSet<String>, read: &dyn BulkRead, x: &mut Extracted, stats: &mut CodeStats) -> Result<(), ExtractError> {
-        let candidates: Vec<String> = self
-            .read_candidates(self.rev.as_deref())
-            .map_err(|e| ExtractError {
-                extractor: "code",
-                file: "git grep".into(),
-                reason: e,
-            })?
-            .into_iter()
-            .filter(|f| tracked.contains(f))
-            .collect();
-        // A candidate that cannot be read is an error (fail closed); only a file that is not there is skipped.
-        let texts = in_order(&candidates, texts_of("code", read, &candidates)?);
-        self.reads_of(&candidates, texts, tracked, x, stats, true);
-        Ok(())
+        let candidates: Vec<String> = self.read_candidates(self.rev.as_deref(), tracked, read).map_err(|e| ExtractError {
+            extractor: "code",
+            file: "git grep".into(),
+            reason: e,
+        })?;
+        self.reads_of(&candidates, read, tracked, x, stats, true)
     }
 
-    /// The reads of `candidates` (their texts in order) against `tracked`; `unresolved` records required reads that miss.
+    /// The reads of `candidates` against `tracked`; `unresolved` records required reads that miss. Only a candidate whose blob no
+    /// earlier plan parsed is read. One that cannot be read is an error (fail closed); only a file that is not there is skipped.
     pub(crate) fn reads_of(
         &self,
         candidates: &[String],
-        texts: Vec<Option<String>>,
+        read: &dyn BulkRead,
         tracked: &BTreeSet<String>,
         x: &mut Extracted,
         stats: &mut CodeStats,
         unresolved: bool,
-    ) {
+    ) -> Result<(), ExtractError> {
         let exists = |p: &str| {
             tracked.contains(p)
                 || tracked
@@ -285,14 +335,37 @@ impl CodeExtractor {
             .iter()
             .filter_map(|n| n.id.strip_prefix("data:").map(str::to_string))
             .collect();
-        let sources: Vec<(&String, String, &str)> = candidates
-            .iter()
-            .zip(texts)
-            .filter_map(|(f, text)| Some((f, text?, self.crate_of(f)?)))
+        let ids = read.ids(candidates);
+        let at = |i: usize| -> Option<At> { Some((candidates[i].clone(), ids.as_ref()?.get(i)?.clone()?)) };
+        let kept: Vec<Option<std::sync::Arc<Vec<super::reads::Read>>>> = (0..candidates.len())
+            .map(|i| self.memo.rust(&at(i)?, self.crate_of(&candidates[i])?))
             .collect();
-        let parsed = parse_all(&sources);
-        for ((f, text, reader), rr) in sources.iter().zip(parsed) {
-            let (f, reader) = (*f, *reader);
+        let new: Vec<String> = kept
+            .iter()
+            .zip(candidates)
+            .filter(|(k, _)| k.is_none())
+            .map(|(_, f)| f.clone())
+            .collect();
+        let mut texts = texts_of("code", read, &new)?;
+        let sources: Vec<(&String, String, &str)> = new.iter().filter_map(|f| Some((f, texts.remove(f)?, self.crate_of(f)?))).collect();
+        self.memo.parsed_rust(sources.len());
+        let mut fresh: BTreeMap<&str, (Parsed, &str)> = sources
+            .iter()
+            .zip(parse_all(&sources))
+            .map(|((f, text, _), p)| (f.as_str(), (p, text.as_str())))
+            .collect();
+        for (i, (f, kept)) in candidates.iter().zip(kept).enumerate() {
+            let Some(reader) = self.crate_of(f) else { continue };
+            let (rr, text) = match (kept, fresh.remove(f.as_str())) {
+                (Some(k), _) => (Parsed::Reads(k.to_vec()), ""),
+                (None, Some((p, text))) => {
+                    if let (Parsed::Reads(r), Some(at)) = (&p, at(i)) {
+                        self.memo.keep_rust(at, reader, r.clone());
+                    }
+                    (p, text)
+                }
+                (None, None) => continue,
+            };
             stats.rust_sources += 1;
             // The source reads something the extractor cannot follow: its crate is blind (ADR 0116 §2).
             if unresolved {
@@ -343,6 +416,7 @@ impl CodeExtractor {
                 x.edges.push(Edge::new(format!("crate:{reader}"), id, EdgeKind::Reads));
             }
         }
+        Ok(())
     }
 
     /// The reads at the base revision, for the changed files the head no longer has (review P1-3: a deleted read target keeps its
@@ -359,15 +433,13 @@ impl CodeExtractor {
         if deleted.is_empty() {
             return Ok(x);
         }
-        let candidates = self.read_candidates(Some(base)).map_err(|e| ExtractError {
+        let candidates = self.read_candidates(Some(base), base_files, read).map_err(|e| ExtractError {
             extractor: "code",
             file: format!("git grep at {base}"),
             reason: e,
         })?;
-        let candidates: Vec<String> = candidates.into_iter().filter(|f| base_files.contains(f)).collect();
-        let texts = in_order(&candidates, texts_of("code", read, &candidates)?);
         let mut stats = CodeStats::default();
-        self.reads_of(&candidates, texts, base_files, &mut x, &mut stats, false);
+        self.reads_of(&candidates, read, base_files, &mut x, &mut stats, false)?;
         // Keep only the data nodes that name a deleted file (or a folder holding one), owning exactly the deleted files.
         let keep: BTreeSet<String> = x
             .nodes
@@ -399,15 +471,13 @@ impl CodeExtractor {
     }
 }
 
-/// How many threads parse the Rust sources at once. `syn` parses the about 430 candidate sources (2.5 MB) in about 0.7 s of one
-/// core in a debug build (2026-11-24, docs/benchmarks.md); the parse is pure, so a few workers cut the wait, and more than four would
-/// crowd the other tests of a run (ER-48), as the replay's [`super::replay::WORKERS`].
-pub const PARSE_WORKERS: usize = 4;
-
-/// [`rust_reads`] of each `(file, text, crate folder)`, in order, in up to [`PARSE_WORKERS`] threads (results do not depend on the
+/// [`rust_reads`] of each `(file, text, crate folder)`, in order, in as many threads as the standard library's own
+/// `available_parallelism` says (no number of ours; the results do not depend on the
 /// thread count). A worker that panicked is parsed again on this thread, so its panic surfaces here as it did before.
 fn parse_all(sources: &[(&String, String, &str)]) -> Vec<Parsed> {
-    let workers = PARSE_WORKERS.min(sources.len()).max(1);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(crate::fan_out::one_per_item(sources.len()));
     let mut out: Vec<Option<Parsed>> = vec![None; sources.len()];
     std::thread::scope(|s| {
         let handles: Vec<_> = (0..workers)
@@ -432,11 +502,6 @@ fn parse_all(sources: &[(&String, String, &str)]) -> Vec<Parsed> {
         .zip(sources)
         .map(|(p, (f, text, dir))| p.unwrap_or_else(|| rust_reads(f, text, dir)))
         .collect()
-}
-
-/// The texts of `paths` in their order (absent files `None`), from the map [`texts_of`] answered.
-fn in_order(paths: &[String], mut texts: BTreeMap<String, String>) -> Vec<Option<String>> {
-    paths.iter().map(|p| texts.remove(p)).collect()
 }
 
 /// The id of a data node: a file or folder read at build or test time from outside every crate.
@@ -567,6 +632,30 @@ impl CodeExtractor {
                 .collect()
         };
 
+        // The specifiers of each file; only one whose blob no earlier plan parsed is read.
+        let parsed = |paths: &[String]| -> Vec<Option<ts::Parsed>> {
+            let ids = read.ids(paths);
+            let at = |i: usize| -> Option<At> { Some((paths[i].clone(), ids.as_ref()?.get(i)?.clone()?)) };
+            let kept: Vec<Option<ts::Parsed>> = (0..paths.len()).map(|i| self.memo.script(&at(i)?)).collect();
+            let new: Vec<String> = kept
+                .iter()
+                .zip(paths)
+                .filter(|(k, _)| k.is_none())
+                .map(|(_, p)| p.clone())
+                .collect();
+            let mut texts: BTreeMap<&String, Option<String>> = new.iter().zip(bulk(&new)).collect();
+            kept.into_iter()
+                .zip(paths)
+                .enumerate()
+                .map(|(i, (kept, p))| {
+                    kept.or_else(|| {
+                        let text = texts.remove(p).flatten()?;
+                        Some(self.memo.parsed_script(at(i), ts::specifiers(p, &text)))
+                    })
+                })
+                .collect()
+        };
+
         // imports between JS scripts, transitively from the CI adapter's scripts
         let seeds: Vec<String> = self
             .scripts
@@ -577,7 +666,7 @@ impl CodeExtractor {
         for s in &seeds {
             x.nodes.push(ModelNode::new(format!("script:{s}"), NodeKind::Script, &[s.as_str()]));
         }
-        let g = ts::import_graph(&seeds, &resolver, &bulk, &|p| !p.contains("/node_modules/"));
+        let g = ts::import_graph_of(&seeds, &resolver, &parsed, &|p| !p.contains("/node_modules/"));
         if let Some(e) = failed.borrow_mut().take() {
             return Err(e);
         }
@@ -626,7 +715,7 @@ impl CodeExtractor {
                 .cloned()
                 .collect();
             let helper = |p: &str| d.helpers.iter().any(|h| glob::matches(h, p)) && !specs.contains_key(p);
-            let g = ts::import_graph(&mine, &resolver, &bulk, &|p| helper(p));
+            let g = ts::import_graph_of(&mine, &resolver, &parsed, &|p| helper(p));
             if let Some(e) = failed.borrow_mut().take() {
                 return Err(e);
             }

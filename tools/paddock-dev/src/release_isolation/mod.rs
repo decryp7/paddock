@@ -20,6 +20,7 @@ pub mod identity;
 pub mod ledger;
 pub mod links;
 pub use crate::pathfind;
+use paddock_ci_config::settings::PADDOCK_RELEASE_LEDGER;
 pub mod setup;
 pub mod verify;
 
@@ -128,7 +129,7 @@ fn ledger_path(given: Option<PathBuf>, env: &Env, temp: Option<&std::path::Path>
     if let Some(p) = given {
         return Ok(p);
     }
-    if let Some(p) = env.get("PADDOCK_RELEASE_LEDGER") {
+    if let Some(p) = env.get(PADDOCK_RELEASE_LEDGER.name) {
         return Ok(PathBuf::from(p));
     }
     let base = temp.map(PathBuf::from).or_else(|| env.get("RUNNER_TEMP").map(PathBuf::from));

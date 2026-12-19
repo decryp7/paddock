@@ -2,12 +2,13 @@
 //! [`serve`], which reports its own identity (pid and start time) to a file the moment it runs and then sleeps. The test reads
 //! the identity from that file, so it holds the process it means (rule 53) and never a pid it looked up after the process ended.
 
+use paddock_ci_config::settings::PADDOCK_TEST_SLEEPER_FILE;
 use paddock_proc::{ProcessId, StartTime};
 use std::path::Path;
 use std::time::Duration;
 
 /// The variable that names the file the helper writes its identity to.
-pub(crate) const FILE_VAR: &str = "PADDOCK_TEST_SLEEPER_FILE";
+pub(crate) const FILE_VAR: &str = PADDOCK_TEST_SLEEPER_FILE.name;
 /// Where the helper test is, for the re-executed `--exact` filter.
 const TEST: &str = "test_sleeper::the_sleeper_helper";
 /// The helper never outlives this, so a failing test cannot leave it behind (ER-14).

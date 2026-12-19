@@ -2,7 +2,7 @@
 //! that declares them is read with a TOML parser (the format's own reader, ER-42), and every clause of its filter is matched against the
 //! names of this binary's own tests (`--list`, no nested nextest: that waits on the build-directory lock the outer run holds, a 120 s
 //! hang measured 2026-11-17). A clause that selects nothing (a renamed audit, a typo) fails here, and so does an exclusion that no longer
-//! excludes anything (ER-33). The gate's wiring and verdicts are tested in `src/pre_push/tests.rs`; `--no-tests=fail` turns an empty
+//! excludes anything (ER-33). The gate's wiring and verdicts are tested in `src/pre_push/tests/`; `--no-tests=fail` turns an empty
 //! selection into a failure there.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -95,6 +95,7 @@ fn every_clause_of_the_profile_selects_at_least_one_test() {
     for audit in [
         "dev_bin::a_spawned_binary_has_the_wrapper_off",
         "cargo_target_lint::only_the_listed_files_set_the_build_folder_as_a_variable",
+        "download_lint::the_lint_finds_the_flag_in_a_whole_file_and_the_tree_has_none",
         "inputs::inputs_txt_matches_cargo_metadata",
         // The dev-tool workflow's push paths against inputs.txt: a missing path pulled a member of train af from the slow row.
         "dev_tool_workflow::the_publish_workflow_runs_when_an_input_of_the_tool_changes",

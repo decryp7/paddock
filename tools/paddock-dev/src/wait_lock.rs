@@ -6,6 +6,7 @@
 //! looked at counts as running, so a lock is never taken from a process that might still wait. The takeover itself is guarded
 //! by a kernel lock on a second file (rule 105 (2)), never by that file's existence or age.
 
+use paddock_ci_config::settings::PADDOCK_WAIT_STATE;
 use paddock_proc::{Claim, InstanceLock, Presence, ProcessId, StartTime};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -143,6 +144,9 @@ pub struct WorktreeLocks<'a> {
     pub me: ProcessId,
     /// Seconds since the Unix epoch now (the refusal's "time left").
     pub now_unix: u64,
+    /// Who asks, as the caller declares itself (`PADDOCK_AGENT_ID`; empty: the coordinator). Only shown: a wait never ends another, of
+    /// any owner (user decision 738 replaced decision 403's "supersede").
+    pub owner: String,
     /// Whether the process an info file names still runs.
     pub presence: &'a dyn Fn(ProcessId) -> Presence,
 }
@@ -158,6 +162,8 @@ pub struct Holder {
     pub max_secs: u64,
     /// When it began, seconds since the Unix epoch.
     pub began_unix: u64,
+    /// The owner it declared ([`WorktreeLocks::owner`]).
+    pub owner: String,
 }
 
 impl Holder {
@@ -168,12 +174,13 @@ impl Holder {
 
     fn render(&self) -> String {
         format!(
-            "{} {}\n{} {}\n{}\n",
+            "{} {}\n{} {}\n{}\n{}\n",
             self.id.pid(),
             self.id.started().as_micros(),
             self.began_unix,
             self.max_secs,
-            self.target
+            self.target,
+            self.owner
         )
     }
 
@@ -184,11 +191,14 @@ impl Holder {
         let began_unix = times.next()?.parse().ok()?;
         let max_secs = times.next()?.parse().ok()?;
         let target = lines.next()?.to_string();
+        // A description without an owner line (an older waiter) has the coordinator's empty owner.
+        let owner = lines.next().unwrap_or_default().to_string();
         Some(Holder {
             id,
             target,
             max_secs,
             began_unix,
+            owner,
         })
     }
 }
@@ -199,6 +209,8 @@ pub struct WorktreeLock {
     _held: InstanceLock,
     info: PathBuf,
     mine: String,
+    /// Where this wait leaves its result for the waits that joined it (`<lock>.result`).
+    result: PathBuf,
 }
 
 /// Why the worktree's lock was not taken.
@@ -248,13 +260,174 @@ pub fn acquire_worktree(l: &WorktreeLocks<'_>, target: &str, max_secs: u64) -> R
         target: target.to_string(),
         max_secs,
         began_unix: l.now_unix,
+        owner: l.owner.clone(),
     }
     .render();
     // Written whole and renamed in (`paddock_env::write_atomic`, C169), so a reader sees the old holder's text or this one's, never half of it.
     if let Err(e) = paddock_env::write_atomic(&info, mine.as_bytes(), false) {
         return Err(WorktreeError::Io(format!("{}: {e}", info.display())));
     }
-    Ok(WorktreeLock { _held: held, info, mine })
+    Ok(WorktreeLock {
+        _held: held,
+        info,
+        mine,
+        result: path.with_extension("result"),
+    })
+}
+
+/// The end of a wait, as it is shared with the waits that joined it (user decision 738): only a wait that saw its event end, well or
+/// not, shares it; one that reached its own `--max`, broke or measured nothing shares nothing, and a joined wait then looks itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shared {
+    /// The event ended well (`done`) or not (`failed`).
+    pub ok: bool,
+    /// What the holder's probe saw.
+    pub detail: String,
+}
+
+impl WorktreeLock {
+    /// Leaves this wait's result for the waits of the same target that joined it; written whole (C169) before the lock is dropped, so a
+    /// joined wait that sees the lock free also sees the result. Keyed by this holder's pid and start time and its target.
+    pub fn share(&self, result: &Shared) -> std::io::Result<()> {
+        let head = self.mine.lines().next().unwrap_or_default();
+        let target = self.mine.lines().nth(2).unwrap_or_default();
+        let status = if result.ok { "done" } else { "failed" };
+        let text = format!("{head}\n{target}\n{status}\n{}\n", result.detail.replace('\n', " "));
+        paddock_env::write_atomic(&self.result, text.as_bytes(), false).map_err(std::io::Error::other)
+    }
+}
+
+/// The result `holder` shared for `target`, if it did (a result of another holder or target is not this one's).
+fn shared_by(result: &Path, holder: &Holder, target: &str) -> Option<Shared> {
+    let text = std::fs::read_to_string(result).ok()?;
+    let mut lines = text.lines();
+    if parse(lines.next()?)? != holder.id || lines.next()? != target {
+        return None;
+    }
+    let ok = match lines.next()? {
+        "done" => true,
+        "failed" => false,
+        _ => return None,
+    };
+    Some(Shared {
+        ok,
+        detail: lines.next().unwrap_or_default().to_string(),
+    })
+}
+
+/// How long a wait that waits for the worktree's running wait pauses between two looks at its lock. Each look at a held lock costs about
+/// 0.4 s of the kernel lock's settling (`paddock_proc::instance::HELD_CHECKS`), so a look every 5 s keeps a waiting wait cheap; a joined wait
+/// also reads the holder's result at every look.
+pub const LOCK_LOOK: Duration = Duration::from_secs(5);
+
+/// What [`acquire_worktree_waiting`] tells its caller to say (the caller words it: the times are its to format).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said<'h> {
+    /// The running wait has the same target: this one joins it (`None`: it could not be named yet).
+    Joining(&'h Holder),
+    /// The running wait has another target (or cannot be named yet): this one waits for the lock first.
+    Waiting(Option<&'h Holder>),
+    /// The joined wait ended with nothing to share: this one looks itself.
+    NothingShared(&'h Holder),
+}
+
+/// What [`acquire_worktree_waiting`] got.
+#[derive(Debug)]
+pub enum Slot {
+    /// The worktree's lock: this wait runs. `waited_for` is the running wait it waited for first, if any.
+    Taken {
+        /// The lock.
+        lock: WorktreeLock,
+        /// The wait it waited for (or joined, when that one ended with nothing to share).
+        waited_for: Option<Holder>,
+    },
+    /// The running wait had the same target and ended with this result: this wait shares it and runs nothing itself.
+    Joined {
+        /// The wait it joined.
+        holder: Holder,
+        /// Its result.
+        result: Shared,
+    },
+}
+
+/// Why [`acquire_worktree_waiting`] did not get a slot.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WaitingError {
+    /// `pause` said this wait's own `--max` passed while the worktree's running wait (if it could be named) still held the lock.
+    GaveUp {
+        /// The running wait.
+        holder: Option<Holder>,
+        /// The lock file, for the hint.
+        path: PathBuf,
+    },
+    /// The lock could not be taken (no folder, no file locking here).
+    Io(String),
+}
+
+/// [`acquire_worktree`] for a wait that never refuses and never ends another (user decision 738, ER-32): while the worktree's lock is
+/// held, a wait for the same target JOINS the running one (it ends with that one's [`Shared`] result, read at each look) and a wait for
+/// another target waits for the lock. `say` gets one line when the waiting begins, naming the running wait. `pause` sleeps between two
+/// looks and returns `false` once this wait's own `--max` has passed: the waiting then ends as [`WaitingError::GaveUp`], so there is
+/// never an unbounded second wait. A joined wait whose holder ended with nothing to share takes the lock and looks itself.
+pub fn acquire_worktree_waiting(
+    l: &WorktreeLocks<'_>,
+    target: &str,
+    max_secs: u64,
+    pause: &mut dyn FnMut(Duration) -> bool,
+    say: &mut dyn FnMut(Said<'_>),
+) -> Result<Slot, WaitingError> {
+    let path = l.dir.join("worktrees").join(file_name(&l.root.display().to_string()));
+    let result = path.with_extension("result");
+    let mut waited_for: Option<Holder> = None;
+    let mut joined = false;
+    let mut said = false;
+    loop {
+        if joined
+            && let Some(h) = &waited_for
+            && let Some(r) = shared_by(&result, h, target)
+        {
+            return Ok(Slot::Joined {
+                holder: h.clone(),
+                result: r,
+            });
+        }
+        match acquire_worktree(l, target, max_secs) {
+            Ok(lock) => {
+                // The joined wait may have ended between the read above and the claim: its result is read once more.
+                if joined
+                    && let Some(h) = &waited_for
+                    && let Some(r) = shared_by(&result, h, target)
+                {
+                    return Ok(Slot::Joined {
+                        holder: h.clone(),
+                        result: r,
+                    });
+                }
+                if joined && let Some(h) = &waited_for {
+                    say(Said::NothingShared(h));
+                }
+                return Ok(Slot::Taken { lock, waited_for });
+            }
+            Err(WorktreeError::Held { holder, path: held }) => {
+                if !said {
+                    said = true;
+                    joined = holder.as_ref().is_some_and(|h| h.target == target);
+                    say(match &holder {
+                        Some(h) if joined => Said::Joining(h),
+                        h => Said::Waiting(h.as_ref()),
+                    });
+                    waited_for = holder;
+                }
+                if !pause(LOCK_LOOK) {
+                    return Err(WaitingError::GaveUp {
+                        holder: waited_for,
+                        path: held,
+                    });
+                }
+            }
+            Err(WorktreeError::Io(e)) => return Err(WaitingError::Io(e)),
+        }
+    }
 }
 
 impl Drop for WorktreeLock {
@@ -268,7 +441,7 @@ impl Drop for WorktreeLock {
 
 /// The lock folder of the repository the current folder is in, if any.
 pub fn dir_for(common_dir: &Path) -> PathBuf {
-    crate::git::state_override("PADDOCK_WAIT_STATE").unwrap_or_else(|| common_dir.join("paddock").join("waits"))
+    crate::git::state_override(PADDOCK_WAIT_STATE.name).unwrap_or_else(|| common_dir.join("paddock").join("waits"))
 }
 
 #[cfg(test)]
@@ -463,7 +636,15 @@ mod tests {
             root: PathBuf::from(root),
             me: me(pid),
             now_unix: 1_000,
+            owner: String::new(),
             presence,
+        }
+    }
+
+    fn owned<'a>(dir: &Path, root: &str, pid: u32, owner: &str, presence: &'a dyn Fn(ProcessId) -> Presence) -> WorktreeLocks<'a> {
+        WorktreeLocks {
+            owner: owner.into(),
+            ..wt(dir, root, pid, presence)
         }
     }
 
@@ -529,5 +710,120 @@ mod tests {
         drop(l);
         assert!(!info.exists(), "its description goes with it");
         assert!(acquire_worktree(&wt(d.path(), "/w/one", 11, &running), "t", 60).is_ok());
+    }
+
+    fn waiting(l: &WorktreeLocks<'_>, target: &str, pause: &mut dyn FnMut(Duration) -> bool) -> (Result<Slot, WaitingError>, Vec<String>) {
+        let mut said = Vec::new();
+        let r = acquire_worktree_waiting(l, target, 60, pause, &mut |s| {
+            said.push(match s {
+                Said::Joining(h) => format!("joining pid {}", h.id.pid()),
+                Said::Waiting(h) => format!("waiting for this worktree's running wait: pid {}", h.map_or(0, |h| h.id.pid())),
+                Said::NothingShared(h) => format!("no result to share from pid {}", h.id.pid()),
+            })
+        });
+        (r, said)
+    }
+
+    /// User decision 738: a wait for the target the running wait has joins it and ends with its result; it takes no slot of its own.
+    #[test]
+    fn a_wait_for_the_same_target_joins_the_running_one_and_ends_with_its_result() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let mut first = Some(acquire_worktree(&owned(d.path(), "/w/one", 10, "agent-a", &running), "pid:7", 300).unwrap());
+        let mut looks = 0;
+        let mut pause = |_: Duration| {
+            looks += 1;
+            if looks == 2
+                && let Some(f) = first.take()
+            {
+                f.share(&Shared {
+                    ok: true,
+                    detail: "pid 7 exited".into(),
+                })
+                .unwrap();
+            }
+            true
+        };
+        let (r, said) = waiting(&owned(d.path(), "/w/one", 11, "agent-b", &running), "pid:7", &mut pause);
+        let Ok(Slot::Joined { holder, result }) = r else {
+            panic!("joined: {r:?}");
+        };
+        assert_eq!((holder.id, result.ok, result.detail.as_str()), (me(10), true, "pid 7 exited"));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("joining") && said[0].contains("pid 10"), "{said:?}");
+    }
+
+    /// A joined wait whose holder ended with nothing to share (its own --max, a stop) takes the slot and looks itself; a result another
+    /// holder left (a stale file) is never read as the joined one's.
+    #[test]
+    fn a_joined_wait_whose_holder_shared_nothing_takes_the_slot_and_a_stale_result_is_not_its() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let earlier = acquire_worktree(&owned(d.path(), "/w/one", 9, "", &running), "pid:7", 300).unwrap();
+        earlier
+            .share(&Shared {
+                ok: false,
+                detail: "old".into(),
+            })
+            .unwrap();
+        drop(earlier);
+        let mut first = Some(acquire_worktree(&owned(d.path(), "/w/one", 10, "", &running), "pid:7", 300).unwrap());
+        let mut pause = |_: Duration| {
+            first = None;
+            true
+        };
+        let (r, said) = waiting(&owned(d.path(), "/w/one", 11, "", &running), "pid:7", &mut pause);
+        let Ok(Slot::Taken { lock, waited_for }) = r else {
+            panic!("taken: {r:?}");
+        };
+        assert_eq!(waited_for.map(|h| h.id), Some(me(10)));
+        assert!(lock.mine.starts_with("11 "));
+        assert!(said.iter().any(|s| s.contains("no result to share")), "{said:?}");
+    }
+
+    /// A wait for another target waits for the lock, saying so once, and gives up when its own --max passes (ER-32: never unbounded);
+    /// the running wait is never asked to end.
+    #[test]
+    fn a_wait_for_another_target_waits_naming_the_holder_once_and_gives_up_at_its_max() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let first = acquire_worktree(&owned(d.path(), "/w/one", 10, "agent-a", &running), "pid:7", 300).unwrap();
+        let mut looks = 0;
+        let (r, said) = waiting(&owned(d.path(), "/w/one", 11, "agent-a", &running), "pid:8", &mut |_| {
+            looks += 1;
+            looks < 3
+        });
+        let Err(WaitingError::GaveUp { holder: Some(h), .. }) = r else {
+            panic!("gave up: {r:?}");
+        };
+        assert_eq!((h.id, h.target.as_str()), (me(10), "pid:7"));
+        assert_eq!(said.len(), 1, "one line for the whole wait: {said:?}");
+        assert!(said[0].contains("waiting for this worktree's running wait") && said[0].contains("pid 10"));
+        assert_eq!(
+            std::fs::read_to_string(&first.info).unwrap(),
+            first.mine,
+            "the running wait is untouched"
+        );
+    }
+
+    #[test]
+    fn a_gone_holder_is_taken_over_without_waiting() {
+        let e = tempfile::tempdir().unwrap();
+        let gone = |_: ProcessId| Presence::Gone;
+        let running = |_: ProcessId| Presence::Running;
+        // The description a dead waiter left behind; nobody holds the kernel lock.
+        let dead = acquire_worktree(&owned(e.path(), "/w/one", 10, "agent-a", &running), "old", 60).unwrap();
+        let left = std::fs::read_to_string(&dead.info).unwrap();
+        let info = dead.info.clone();
+        drop(dead);
+        std::fs::write(&info, left).unwrap();
+        let (r, said) = waiting(&owned(e.path(), "/w/one", 12, "agent-a", &gone), "new", &mut |_| {
+            panic!("a gone holder is not waited for")
+        });
+        let Ok(Slot::Taken { lock, waited_for: None }) = r else {
+            panic!("taken: {r:?}");
+        };
+        assert!(said.is_empty());
+        assert!(std::fs::read_to_string(&lock.info).unwrap().starts_with("12 "));
     }
 }

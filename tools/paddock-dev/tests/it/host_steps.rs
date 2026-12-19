@@ -109,6 +109,11 @@ fn norm(text: &str, fx: &Fx) -> String {
     // The Rust phase says how many programs of an abandoned phase it ended and how long that took (ER-27); the shell's `bounded` ends
     // the function's tree and says nothing.
     let ended_line = regex::Regex::new(r": ended \d+ program\(s\) of the abandoned phase in \d+ ms$").unwrap();
+    // The host's load at the job's end is a reading of the moment: the two runs cannot see the same one (ER-27).
+    // The Rust command reads every OS; the shell twin reads /proc and sysctl only: the figures and the words of a reading that one of them
+    // could not take are masked, the line itself stays.
+    let reading = regex::Regex::new(r"(host at the (?:start|end) of the job): [^\n]*").unwrap();
+    let text = reading.replace_all(text, "$1: READING").into_owned();
     text.replace(&root, "<ROOT>")
         .lines()
         // The wrapper contract's lines, and the one line per pattern the Rust clean-up adds (ER-27).
@@ -242,7 +247,7 @@ fn fill(s: &str, fx: &Fx) -> String {
 
 fn base_env(fx: &Fx) -> Vec<(String, String)> {
     vec![
-        ("PATH".into(), format!("{}:/usr/bin:/bin", fx.p("bin").display())),
+        ("PATH".into(), format!("{}:/usr/bin:/bin:/usr/sbin", fx.p("bin").display())),
         ("HOME".into(), fx.p("home").display().to_string()),
         ("PADDOCK_CI_TABLES".into(), repo().join("conformance/ci").display().to_string()),
         // A secret of the job that no step has any use for: the Rust command never passes it on.
@@ -564,9 +569,74 @@ fn sccache_stats(port: Option<&'static str>) -> Step {
         shell: vec!["conformance/ci/host/sccache-stats.sh"],
         shell_env: vec![],
         rust: vec!["sccache-stats"],
-        env: port.map(|p| vec![("SCCACHE_SERVER_PORT", p.to_string())]).unwrap_or_default(),
+        // The job's cgroup folder is a parameter of both (an absent folder prints no memory line, on any OS, so the real machine's
+        // numbers never reach the parity check).
+        env: port
+            .map(|p| vec![("SCCACHE_SERVER_PORT", p.to_string())])
+            .unwrap_or_default()
+            .into_iter()
+            .chain([("PADDOCK_CGROUP_DIR", "<ROOT>/cgroup".to_string())])
+            .collect(),
         cwd: None,
     }
+}
+
+#[test]
+fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words() {
+    let put = |fx: &Fx, files: &[(&str, &str)]| {
+        std::fs::create_dir_all(fx.p("cgroup")).unwrap();
+        for (f, v) in files {
+            std::fs::write(fx.p(&format!("cgroup/{f}")), v).unwrap();
+        }
+    };
+    let shim = |fx: &Fx| fx.shim("sccache", |a| a.stdout("Compile requests 10"));
+    let ok = same(
+        &|fx| {
+            shim(fx);
+            put(
+                fx,
+                &[
+                    ("memory.peak", "3145728000\n"),
+                    ("memory.current", "1048576000\n"),
+                    ("memory.events", "oom 0\noom_kill 0\n"),
+                ],
+            );
+        },
+        &sccache_stats(Some("4501")),
+    );
+    assert!(ok.stdout.contains("peak 3000 MB, current 1000 MB, oom_kill 0"), "{ok:?}");
+    assert!(!ok.stdout.contains("lowest free"), "no invented free-memory figure: {ok:?}");
+    assert!(
+        ok.stdout.contains("host at the end of the job: READING"),
+        "the host reading is logged at the end: {ok:?}"
+    );
+    assert!(!ok.stdout.contains("::error::"), "{ok:?}");
+    let killed = same(
+        &|fx| {
+            shim(fx);
+            put(fx, &[("memory.peak", "2097152\n"), ("memory.events", "oom 1\noom_kill 1\n")]);
+        },
+        &sccache_stats(Some("4501")),
+    );
+    assert!(killed.stdout.contains("peak 2 MB, current unknown, oom_kill 1"), "{killed:?}");
+    assert!(
+        killed
+            .stdout
+            .contains("::error::1 process(es) of this job were killed for lack of memory"),
+        "{killed:?}"
+    );
+    // A folder with nothing readable in it is not measured, never a pass; the off state prints it too.
+    let empty = same(
+        &|fx| {
+            shim(fx);
+            put(fx, &[]);
+        },
+        &sccache_stats(None),
+    );
+    assert!(
+        empty.stdout.contains("not measured: memory.peak, memory.current and memory.events"),
+        "{empty:?}"
+    );
 }
 
 #[test]
@@ -584,7 +654,7 @@ fn sccache_stats_prints_the_statistics_and_stops_only_the_jobs_own_server() {
     assert!(
         default_port
             .stdout
-            .contains("not measured: the job's server did not start (setup-rust set no server port)"),
+            .contains("not measured: the job's server did not start (setup-rust set no server address)"),
         "{default_port:?}"
     );
     assert!(!default_port.stdout.contains("Compile requests"), "{default_port:?}");
@@ -988,10 +1058,11 @@ fn host_cleanup_ends_a_real_process_of_the_job_and_only_that_one() {
         let out = paddock_proc::command("ps").args(["-axo", "pid=,command="]).output().unwrap();
         String::from_utf8_lossy(&out.stdout).contains(&marker.display().to_string())
     };
-    assert!(paddock_testkit::poll_until_within(std::time::Duration::from_secs(30), || ps_lists(
+    assert!(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || ps_lists(
         &fx.p("tmp/marker-x")
-    )
-        && ps_lists(&fx.p("other-job-tmp/marker-x"))));
+    ) && ps_lists(
+        &fx.p("other-job-tmp/marker-x")
+    )));
     let mut env: Vec<(String, String)> = base_env(&fx);
     env.extend([("RUNNER_OS", "macOS"), ("PADDOCK_CI_SLOT", "s2")].map(|(k, v)| (k.to_string(), v.to_string())));
     env.push(("PADDOCK_JOB_TEMP".into(), fx.p("tmp").display().to_string()));

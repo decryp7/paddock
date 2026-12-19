@@ -108,7 +108,7 @@ fn status_install_and_the_event_reach_every_window_and_health() {
     let mut last = Value::Null;
     while last["status"]["repair"]["state"] != json!("succeeded") {
         last = rx
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the install's update");
     }
     assert!(r.sys.commands().iter().any(|c| c.starts_with("reg add")));

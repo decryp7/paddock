@@ -1,8 +1,9 @@
 // ci-runs-reader: ci dispatch's guards read a train's full runs and failed-only rounds, and main's newest nightly and push run
 //! The guards `./dev ci dispatch` runs before a train dispatch (user, 2026-11-24).
 //!
-//! - **failed-first** (ER-10): on a `train/*` ref, a full dispatch of a workflow that takes `since_run` is refused while the train's
-//!   last full run of that workflow is red and no failed-only round is green on the branch's current head. The refusal prints the
+//! - **failed-first** (ER-10): on any branch (user decision 759; only `train/*` refs before trains ended, decision 709), a full dispatch
+//!   of a workflow that takes `since_run` is refused while the branch's last full run of that workflow is red and no failed-only round
+//!   is green on the branch's current head. The refusal prints the
 //!   exact failed-only command (`--input since_run=<the newest red run>`). The coordinator's override is `--full-anyway "<reason>"`,
 //!   which is logged.
 //! - **green-main**: a train dispatch (a failed-only round of a train already in CI excepted) reads the newest finished nightly on main
@@ -26,6 +27,7 @@ use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::read_marker;
 use crate::registers::DISPATCH_GUARDS;
+use paddock_ci_config::settings::PADDOCK_DISPATCH_AUDITS;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A guard of `ci dispatch`.
@@ -38,6 +40,9 @@ pub enum Guard {
     /// The repository-wide audits (the member audits and the conformance line) green on the train's head before a dispatch (user,
     /// 2026-11-25): 4 of 8 red train rounds were audits that failed only on the merged train.
     TrainAudits,
+    /// Not a dispatch guard but a landing's (user decision 359): `ci landing-held` holds a train while the newest scheduled nightly on
+    /// main is red and a red job has no fix branch ([`super::nightly_hold`]). Its mode is kept in the same register.
+    RedNightly,
 }
 
 impl Guard {
@@ -47,12 +52,13 @@ impl Guard {
             Guard::FailedFirst => "failed-first",
             Guard::GreenMain => "green-main",
             Guard::TrainAudits => "train-audits",
+            Guard::RedNightly => "red-nightly",
         }
     }
 
     /// The guard of a name.
     pub fn parse(name: &str) -> Option<Guard> {
-        [Guard::FailedFirst, Guard::GreenMain, Guard::TrainAudits]
+        [Guard::FailedFirst, Guard::GreenMain, Guard::TrainAudits, Guard::RedNightly]
             .into_iter()
             .find(|g| g.name() == name)
     }
@@ -63,6 +69,8 @@ impl Guard {
             Guard::FailedFirst => "--full-anyway",
             Guard::GreenMain => "--red-main-anyway",
             Guard::TrainAudits => "--audits-anyway",
+            // A landing has no override: a red job is released by its fix branch (`./dev ci nightly-ack`).
+            Guard::RedNightly => "(none: ./dev ci nightly-ack <job> --fix-branch <branch> | --commit <sha>)",
         }
     }
 }
@@ -89,7 +97,7 @@ pub fn recorded(text: &str, guard: Guard) -> Result<Option<u64>, String> {
         .ok_or_else(|| format!("{DISPATCH_GUARDS} has no [first_green] table"))?;
     if let Some(k) = table.keys().find(|k| Guard::parse(k).is_none()) {
         return Err(format!(
-            "{DISPATCH_GUARDS}: first_green.{k} is not a guard (failed-first, green-main, train-audits)"
+            "{DISPATCH_GUARDS}: first_green.{k} is not a guard (failed-first, green-main, train-audits, red-nightly)"
         ));
     }
     match table.get(guard.name()) {
@@ -292,7 +300,7 @@ pub fn checkout(root: &std::path::Path) -> Result<Checkout, String> {
 /// Runs the audit rows in `root` through this program (or `PADDOCK_DISPATCH_AUDITS`, a test's stand-in): its exit code and the last
 /// lines it printed. Bounded like the member gate (each row has its own cap; this bound only ends a hang of the gate itself).
 pub fn run_audits(root: &std::path::Path) -> AuditRun {
-    let program = match std::env::var_os("PADDOCK_DISPATCH_AUDITS") {
+    let program = match std::env::var_os(PADDOCK_DISPATCH_AUDITS.name) {
         Some(p) => std::path::PathBuf::from(p),
         None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?,
     };
@@ -331,9 +339,32 @@ pub struct Stopped {
     pub message: String,
 }
 
-/// The guards of one dispatch, the one entry point of `ci dispatch` and the landing queue: nothing for a ref that is not a train's;
-/// failed-first for a full run of a workflow that takes `since_run`; green-main for every train dispatch but a failed-only round. Each
-/// is decided by its mode in [`DISPATCH_GUARDS`] under `root` and its override. The JSON rows of the guards that let it go, or the stop.
+/// Which guards a dispatch meets ([`applies`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applies {
+    /// failed-first: a full run of a workflow that takes `since_run`, on any branch (user decision 759).
+    pub failed_first: bool,
+    /// green-main: a train dispatch but a failed-only round.
+    pub green_main: bool,
+    /// train-audits: a train's full run.
+    pub audits: bool,
+}
+
+/// The guards a dispatch of `kind` on `git_ref` meets. failed-first covers every branch since trains are gone (user decisions 709 and
+/// 759: after a red full run, the next full run on that branch waits for a green failed-only round, `--full-anyway "<reason>"` the
+/// logged override); green-main and the train audits stay a train's.
+pub fn applies(git_ref: &str, kind: RunKind, takes_since: bool) -> Applies {
+    let train = is_train(git_ref);
+    Applies {
+        failed_first: kind == RunKind::Full && takes_since,
+        green_main: train && !matches!(kind, RunKind::Since(_)),
+        audits: train && kind == RunKind::Full,
+    }
+}
+
+/// The guards of one dispatch, the one entry point of `ci dispatch` and the landing queue, as [`applies`] picks them: failed-first for a
+/// full run of a workflow that takes `since_run` on any branch; green-main and the audits for a train. Each is decided by its mode in
+/// [`DISPATCH_GUARDS`] under `root` and its override. The JSON rows of the guards that let it go, or the stop.
 #[allow(clippy::too_many_arguments)]
 pub fn check_train(
     http: &mut dyn Http,
@@ -345,12 +376,13 @@ pub fn check_train(
     now_ms: f64,
     log: &mut dyn std::io::Write,
 ) -> Result<Vec<serde_json::Value>, Stopped> {
-    if !is_train(&req.git_ref) {
+    let kind = RunKind::of(&req.inputs);
+    let applies = applies(&req.git_ref, kind, takes_since_run(&req.workflow, read));
+    if !(applies.failed_first || applies.green_main || applies.audits) {
         return Ok(Vec::new());
     }
     let register = std::fs::read_to_string(root.join(DISPATCH_GUARDS)).map_err(|e| e.to_string());
     let mode = |g: Guard| mode_of(register.as_deref().map_err(String::as_str), g);
-    let kind = RunKind::of(&req.inputs);
     let branch = req.git_ref.strip_prefix("refs/heads/").unwrap_or(&req.git_ref).to_string();
     let Target { server, repo, token } = *target;
     let mut rows = Vec::new();
@@ -361,7 +393,7 @@ pub fn check_train(
         }
         Decision::Stop { not_measured, message } => Err(Stopped { not_measured, message }),
     };
-    if kind == RunKind::Full && takes_since_run(&req.workflow, read) {
+    if applies.failed_first {
         let mut client = Client::new(http, server, repo, token);
         let finding = match client.branch_head(&branch) {
             Ok(Some(head)) => match read_train(&mut client, &req.workflow, &branch) {
@@ -391,7 +423,7 @@ pub fn check_train(
             log,
         ))?;
     }
-    if !matches!(kind, RunKind::Since(_)) {
+    if applies.green_main {
         let apps = apps_in(root);
         let main = {
             let mut client = Client::new(http, server, repo, token);
@@ -424,7 +456,7 @@ pub fn check_train(
     }
     // Last: the audits take minutes, so they run only once the guards that read the API let the dispatch go, and only before a full
     // run of the train (its first dispatch and its landing run): a failed-only round reruns what failed, a member run is narrowed.
-    if kind == RunKind::Full {
+    if applies.audits {
         let head = Client::new(http, server, repo, token).branch_head(&branch);
         let finding = match head {
             Ok(Some(h)) => train_audits(checkout(root), &h, &branch, &mut || {
@@ -527,6 +559,26 @@ pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str
         ),
         next,
     }
+}
+
+/// A builder's trial after a red trial (user decision 759 (3)): the red run whose failed-only round the next trial dispatch is, or `None`
+/// for the whole trial. `runs` are the trial ref's runs of the workflow, newest first ([`read_train`] on `trial/<branch>`): the last
+/// finished trial (a member run) decides; when it is red and no finished failed-only round after it is green, the round reruns the
+/// newest red run of that chain. A cancelled or skipped run counts as neither.
+pub fn trial_round(runs: &[TrainRun]) -> Option<u64> {
+    let counted = |r: &TrainRun| r.finished && !matches!(r.conclusion.as_str(), "cancelled" | "skipped" | "");
+    let last = runs.iter().find(|r| r.kind == Some(RunKind::Member) && counted(r))?;
+    if last.conclusion == "success" {
+        return None;
+    }
+    let rounds: Vec<&TrainRun> = runs
+        .iter()
+        .filter(|r| r.id > last.id && matches!(r.kind, Some(RunKind::Since(_))) && counted(r))
+        .collect();
+    if rounds.iter().any(|r| r.conclusion == "success") {
+        return None;
+    }
+    Some(rounds.iter().find(|r| r.conclusion == "failure").map_or(last.id, |r| r.id))
 }
 
 /// The red full run the failed-first guard measures from, and the newest red run of its chain (the full run, or a failed-only round
@@ -793,18 +845,18 @@ pub fn failed_jobs(jobs: &[TimedJob]) -> Vec<String> {
 
 /// Whether a finished nightly measured anything: a job other than its gates ran to a success or a failure (a night the gate skipped
 /// measured nothing: main unchanged since the last green nightly, or a train in CI).
-fn measured(jobs: &[TimedJob]) -> bool {
+pub(super) fn measured(jobs: &[TimedJob]) -> bool {
     jobs.iter()
         .filter(|j| !j.name.starts_with("gate") && !j.name.starts_with("installers gate"))
         .any(|j| matches!(j.outcome, JobOutcome::Passed | JobOutcome::Failed))
 }
 
 /// How many pages of 50 runs the readers look through at most.
-const PAGES: u32 = 4;
+pub(super) const PAGES: u32 = 4;
 /// How many finished nightlies that measured nothing are passed over at most.
-const SKIPPED_NIGHTS: usize = 10;
+pub(super) const SKIPPED_NIGHTS: usize = 10;
 
-fn on_branch(r: &RunInfo, branch: &str) -> bool {
+pub(super) fn on_branch(r: &RunInfo, branch: &str) -> bool {
     r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref()) == branch
 }
 

@@ -1,0 +1,11 @@
+2026-12-12T08:13:40.3552705Z Job: paddock-dev
+2026-12-12T08:17:03.8047666Z [32;1m    Starting[0m [1m1097[0m tests across [1m3[0m binaries ([1m2233[0m tests [33;1mskipped[0m, including [1m114[0m tests via [1mprofile.ci.default-filter[0m)
+2026-12-12T08:18:33.5243188Z [35;1m  TRY 1 FAIL[0m [   9.006s] (─────────) [35;1mpaddock-dev::it[0m [36mbuild_env[0m[36m::[0m[34;1mthe_rust_command_and_the_script_append_and_print_the_same[0m
+2026-12-12T08:18:35.7363594Z [31;1m  TRY 2 PASS[0m [   2.222s] ( 945/1097) [35;1mpaddock-dev::it[0m [36mbuild_env[0m[36m::[0m[34;1mthe_rust_command_and_the_script_append_and_print_the_same[0m
+2026-12-12T08:20:12.4601634Z [31;1m     Summary[0m [ 188.671s] [1m1097[0m tests run: [1m1096[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m, [1m2233[0m [33;1mskipped[0m
+2026-12-12T08:20:12.4602415Z [31;1m FLKY-FL 2/2[0m [   2.222s] ( 945/1097) [35;1mpaddock-dev::it[0m [36mbuild_env[0m[36m::[0m[34;1mthe_rust_command_and_the_script_append_and_print_the_same[0m
+2026-12-12T08:20:12.5237074Z [31;1merror[0m: test run failed
+2026-12-12T08:20:12.5715779Z ##[error]Process completed with exit code 100.
+2026-12-12T08:20:42.8590296Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T08:20:42.8590296Z Cleaning up container for job paddock-dev (windows-latest)
+2026-12-12T08:20:46.7046056Z Job failed

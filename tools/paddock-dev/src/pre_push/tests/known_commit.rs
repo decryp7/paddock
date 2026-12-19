@@ -1,0 +1,903 @@
+use super::super::known::{self, Evidence, Lookups};
+use super::super::train_split::Landing;
+use super::super::{PrePushArgs, command_in, node_env_problem};
+use crate::git::git_text;
+use paddock_cli::Exit;
+use std::path::{Path, PathBuf};
+
+struct Fake {
+    ls: Option<String>,
+    ci: Result<u64, String>,
+    landing: Landing,
+    asked: std::cell::RefCell<Vec<String>>,
+}
+impl Lookups for Fake {
+    fn ls_remote(&self, remote: &str) -> Option<String> {
+        self.asked.borrow_mut().push(format!("ls-remote {remote}"));
+        self.ls.clone()
+    }
+    fn ci_green(&self, sha: &str) -> Result<u64, String> {
+        self.asked.borrow_mut().push(format!("ci {sha}"));
+        self.ci.clone()
+    }
+    fn landing(&self, sha: &str) -> Landing {
+        self.asked.borrow_mut().push(format!("landing {sha}"));
+        self.landing.clone()
+    }
+}
+fn fake(ls: Option<&str>, ci: Result<u64, &str>) -> Fake {
+    Fake {
+        ls: ls.map(String::from),
+        ci: ci.map_err(String::from),
+        landing: Landing::NotHeld("no landing given to the fake".into()),
+        asked: Default::default(),
+    }
+}
+
+fn args() -> PrePushArgs {
+    PrePushArgs {
+        root: None,
+        base: None,
+        remote: Some("origin".into()),
+        only: vec![],
+        dry_run: false,
+        files: vec![],
+        refs_from_stdin: true,
+        member_gate: false,
+        all_apps: false,
+        accept_not_measured: vec![],
+        no_reuse: false,
+        overlap_since: None,
+        slow_held_by: None,
+        tree_tool: None,
+        set: Default::default(),
+        cancel_ci_run: None,
+        priority: Default::default(),
+    }
+}
+
+/// A repository with two commits; main is at the first, origin/train at the second (the 2026-11-13 shape).
+fn repo() -> (tempfile::TempDir, PathBuf, String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("r");
+    std::fs::create_dir(&r).unwrap();
+    let git = |a: &[&str]| git_text(&r, a).unwrap_or_else(|| panic!("git {a:?}"));
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(r.join("a.txt"), "1\n").unwrap();
+    // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
+    std::fs::create_dir(r.join("docs")).unwrap();
+    std::fs::write(
+        r.join("docs/repo-graph.toml"),
+        include_str!("../../../tests/golden/fixture/docs/repo-graph.toml"),
+    )
+    .unwrap();
+    git(&["add", "a.txt", "docs/repo-graph.toml"]);
+    git(&["commit", "-q", "-m", "one"]);
+    let one = git(&["rev-parse", "HEAD"]).trim().to_string();
+    git(&["update-ref", "refs/remotes/origin/main", &one]);
+    std::fs::write(r.join("a.txt"), "2\n").unwrap();
+    git(&["commit", "-q", "-am", "two"]);
+    let two = git(&["rev-parse", "HEAD"]).trim().to_string();
+    git(&["update-ref", "refs/remotes/origin/train", &two]);
+    (d, r, one, two)
+}
+
+fn state(r: &Path) -> PathBuf {
+    r.join(".git/paddock-pre-push")
+}
+
+/// A pass of the push gate for `sha`, made the only way a pass is made: through `measure`.
+fn pass_for(r: &Path, sha: &str) -> paddock_cli::Outcome {
+    let subject = crate::subject::subject_of(r, Some(sha));
+    paddock_cli::measure(
+        paddock_cli::CheckId::new("pre-push"),
+        subject,
+        crate::pre_push::exec::tool(),
+        paddock_cli::outcome::UnixSeconds(1),
+        || Ok(Vec::new()),
+    )
+}
+
+fn push_line(sha: &str) -> String {
+    format!("refs/heads/x {sha} refs/heads/feat/x {}\n", "0".repeat(40))
+}
+
+#[test]
+fn a_commit_on_a_remote_branch_without_evidence_is_checked_not_passed() {
+    let (_d, r, _one, two) = repo();
+    let l = fake(None, Err("no run"));
+    let (found, _) = known::find(&r, &state(&r), None, std::slice::from_ref(&two), &["origin/main"], &l);
+    assert!(found.is_none(), "origin/train holds it, but that is no evidence");
+}
+
+#[test]
+fn a_pass_record_of_the_exact_sha_and_tree_is_the_evidence() {
+    let (_d, r, one, two) = repo();
+    let l = fake(None, Err("no run"));
+    known::write_record(
+        &r,
+        &state(&r),
+        &two,
+        "origin/main",
+        &["fmt crates".into()],
+        1_700_000_000,
+        &pass_for(&r, &two),
+    )
+    .unwrap();
+    let (found, trail) = known::find(&r, &state(&r), None, std::slice::from_ref(&two), &["origin/main"], &l);
+    let found = found.unwrap();
+    assert!(
+        matches!(&found[..], [Evidence::Record { id, outcome: paddock_cli::Outcome::KnownCommit(_) }] if *id == format!("{}@1700000000", &two[..12])),
+        "{found:?}"
+    );
+    assert!(trail[0].contains("pass record"), "{trail:?}");
+    // The record of another sha is no evidence; a record whose tree changed is none either.
+    let (found, _) = known::find(&r, &state(&r), None, std::slice::from_ref(&one), &["origin/main"], &l);
+    assert!(found.is_none());
+    std::fs::copy(
+        state(&r).join("records").join(format!("{two}.json")),
+        state(&r).join("records").join(format!("{one}.json")),
+    )
+    .unwrap();
+    let (found, _) = known::find(&r, &state(&r), None, &[one], &["origin/main"], &l);
+    assert!(found.is_none(), "a record is read only for its own sha");
+    let rec = state(&r).join("records").join(format!("{two}.json"));
+    let text = std::fs::read_to_string(&rec).unwrap();
+    let tree = text.split("\"tree\":\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    std::fs::write(&rec, text.replace(&tree, &"0".repeat(40))).unwrap();
+    let (found, _) = known::find(&r, &state(&r), None, &[two], &["origin/main"], &l);
+    assert!(found.is_none(), "the tree id no longer matches");
+}
+
+/// A pass made by a tool with fewer rows is no evidence for one with more (review: a record from before `gates-register` existed
+/// would have let a push skip it). The record carries the tool's fixed row set; a different one is refused with the reason.
+#[test]
+fn a_record_made_with_another_set_of_rows_is_no_evidence() {
+    let (_d, r, _one, two) = repo();
+    let l = fake(None, Err("no run"));
+    known::write_record(&r, &state(&r), &two, "origin/main", &["fmt crates".into()], 1, &pass_for(&r, &two)).unwrap();
+    let rec = state(&r).join("records").join(format!("{two}.json"));
+    let text = std::fs::read_to_string(&rec).unwrap();
+    assert!(text.contains("\"gate_rows\""), "the record names the rows: {text}");
+    let (found, _) = known::find(&r, &state(&r), None, std::slice::from_ref(&two), &["origin/main"], &l);
+    assert!(found.is_some(), "positive control: the same row set is evidence");
+    let old = text.replace("gates-register,", "");
+    assert_ne!(old, text, "the control changed the record");
+    std::fs::write(&rec, old).unwrap();
+    let (found, trail) = known::find(&r, &state(&r), None, &[two], &["origin/main"], &l);
+    assert!(found.is_none(), "a record of an older row set is refused");
+    assert!(trail.iter().any(|t| t.contains("rows")), "{trail:?}");
+}
+
+#[test]
+fn a_complete_green_ci_run_counts_only_when_the_pushed_remote_has_the_sha_as_a_tip() {
+    let (_d, r, _one, two) = repo();
+    let tip = format!("{two}\trefs/heads/train/x\n");
+    let green = fake(Some(&tip), Ok(8053));
+    let (found, trail) = known::find(&r, &state(&r), Some("origin"), std::slice::from_ref(&two), &["origin/main"], &green);
+    assert!(
+        matches!(
+            found.as_deref(),
+            Some([Evidence::CiRun {
+                run: 8053,
+                outcome: paddock_cli::Outcome::KnownCommit(_)
+            }])
+        ),
+        "{found:?}"
+    );
+    assert!(trail.iter().any(|t| t.contains("git ls-remote origin (live)")), "{trail:?}");
+    for (ls, remote) in [
+        (None, Some("origin")),
+        (Some("1111\trefs/heads/other\n"), Some("origin")),
+        (Some(tip.as_str()), None),
+    ] {
+        let l = fake(ls, Ok(8053));
+        let (found, _) = known::find(&r, &state(&r), remote, std::slice::from_ref(&two), &["origin/main"], &l);
+        assert!(found.is_none(), "{ls:?} {remote:?}");
+        assert!(
+            !l.asked.borrow().iter().any(|a| a.starts_with("ci ")),
+            "no CI lookup without a confirmed tip"
+        );
+    }
+    let red = fake(Some(&tip), Err("red or partial"));
+    let (found, trail) = known::find(&r, &state(&r), Some("origin"), &[two], &["origin/main"], &red);
+    assert!(
+        found.is_none() && trail.last().unwrap().contains("no complete green CI run"),
+        "{trail:?}"
+    );
+}
+
+#[test]
+fn evidence_applies_only_to_the_hooks_push_with_nothing_overridden() {
+    let pushed = vec!["a".repeat(40)];
+    assert!(known::applicable(&args(), &pushed));
+    assert!(!known::applicable(&args(), &[]), "a delete-only push has no commit");
+    for tweak in [
+        (|a: &mut PrePushArgs| a.base = Some("origin/main".into())) as fn(&mut PrePushArgs),
+        |a| a.files = vec!["x".into()],
+        |a| a.only = vec!["fmt".into()],
+        |a| a.dry_run = true,
+        |a| a.refs_from_stdin = false,
+    ] {
+        let mut a = args();
+        tweak(&mut a);
+        assert!(!known::applicable(&a, &pushed));
+        // Only the no-stdin tweak is a full run (a person's working-tree run may leave a record); every other tweak is partial.
+        assert_eq!(
+            known::recordable(&a, 0, 0, Exit::Ok),
+            !a.refs_from_stdin,
+            "no record from a partial run"
+        );
+    }
+    assert!(known::recordable(&args(), 0, 0, Exit::Ok));
+    assert!(!known::recordable(&args(), 1, 0, Exit::Ok) && !known::recordable(&args(), 0, 1, Exit::Ok));
+    assert!(!known::recordable(&args(), 0, 0, Exit::NotMeasured) && !known::recordable(&args(), 0, 0, Exit::Findings));
+}
+
+#[test]
+fn the_known_commit_report_is_its_own_verdict_and_says_not_re_checked() {
+    let (_d, r, _one, two) = repo();
+    known::write_record(&r, &state(&r), &two, "origin/main", &[], 5, &pass_for(&r, &two)).unwrap();
+    let rep = command_in(
+        &PrePushArgs {
+            root: Some(r.clone()),
+            ..args()
+        },
+        &r,
+        &push_line(&two),
+        &fake(None, Err("x")),
+        crate::local_sccache::Lazy::off(),
+        Some(&super::Fake::default()),
+    )
+    .unwrap();
+    assert_eq!(rep.exit, Exit::Ok);
+    assert_eq!(rep.data["verdict"], "known_commit");
+    assert_eq!(rep.data["not_rechecked"], true);
+    assert_eq!(rep.data["commits"][0]["sha"], two.as_str());
+    assert_eq!(rep.data["commits"][0]["evidence"]["kind"], "record");
+    assert_eq!(rep.data["remote"], "origin");
+    assert!(rep.data.get("passed").is_none(), "it is not a measured pass: {}", rep.data);
+    assert!(rep.text.starts_with("pre-push: not re-checked: known commit"), "{}", rep.text);
+    let log = std::fs::read_to_string(state(&r).join("known-commits.log")).unwrap();
+    assert!(
+        log.contains(&two) && log.contains("remote=origin") && log.contains("pass record"),
+        "{log}"
+    );
+}
+
+/// The guard is wired before every gate and every known-commit shortcut: a push to main with a pass record is still refused
+/// without a landing, and passes (as the known commit) with one; a push to another branch never asks for a landing.
+#[test]
+fn a_push_to_main_needs_a_landing_before_the_known_commit_shortcut_applies() {
+    let (_d, r, one, two) = repo();
+    known::write_record(&r, &state(&r), &two, "origin/main", &[], 5, &pass_for(&r, &two)).unwrap();
+    let a = PrePushArgs {
+        root: Some(r.clone()),
+        ..args()
+    };
+    let to_main = format!("refs/heads/x {two} refs/heads/main {one}\n");
+    let run =
+        |l: &Fake, stdin: &str| command_in(&a, &r, stdin, l, crate::local_sccache::Lazy::off(), Some(&super::Fake::default())).unwrap();
+    let mut l = fake(None, Err("x"));
+    let rep = run(&l, &to_main);
+    assert_eq!(rep.exit, Exit::NotMeasured, "{}", rep.text);
+    assert!(
+        rep.text.starts_with("::error::pre-push: refused:") && !rep.text.contains('\n'),
+        "{}",
+        rep.text
+    );
+    let other = run(&l, &push_line(&two));
+    assert_eq!(other.exit, Exit::Ok, "{}", other.text);
+    l.landing = Landing::Landable;
+    let rep = run(&l, &to_main);
+    // A landable main push is never the known commit: its due rows are planned (review of e5dcdd9237).
+    assert_ne!(rep.data["verdict"], "known_commit", "{}", rep.text);
+}
+
+/// The known-commit shortcut skipped every row of a train tip that is on origin with a green CI run (the commit has a pass record, the
+/// remote lists it, CI is green): `text-audits`, `goldens`, the throttle tests and the rows CI never runs were never planned. A landable
+/// main push plans them: commit-lint ran, and `goldens`, which this fixture cannot read, is named not measured, so the push is refused.
+/// The control: the same commit pushed to a branch IS the known commit.
+#[test]
+fn a_landable_main_push_of_a_known_train_tip_still_runs_its_due_rows() {
+    let (_d, r, one, two) = repo();
+    known::write_record(&r, &state(&r), &two, "origin/main", &[], 5, &pass_for(&r, &two)).unwrap();
+    let listing = format!("{two}\trefs/heads/train/t\n");
+    let mut l = fake(Some(&listing), Ok(1));
+    l.landing = Landing::Landable;
+    let a = PrePushArgs {
+        root: Some(r.clone()),
+        ..args()
+    };
+    let gates = standin_dev();
+    let main = command_in(
+        &a,
+        &r,
+        &format!("refs/heads/x {two} refs/heads/main {one}\n"),
+        &l,
+        crate::local_sccache::Lazy::off(),
+        Some(&gates),
+    )
+    .unwrap();
+    assert_ne!(main.data["verdict"], "known_commit", "{}", main.text);
+    let rows = main.data["gates"].as_array().expect("the rows of the run");
+    let verdict = |id: &str| rows.iter().find(|g| g["id"] == id).map(|g| g["verdict"].clone());
+    assert_eq!(verdict("commit-lint"), Some(serde_json::json!("passed")), "{}", main.text);
+    assert_ne!(main.exit, Exit::Ok, "goldens is due and not measured here: {}", main.text);
+    let branch = command_in(
+        &a,
+        &r,
+        &push_line(&two),
+        &l,
+        crate::local_sccache::Lazy::off(),
+        Some(&standin_dev()),
+    )
+    .unwrap();
+    assert_eq!(branch.data["verdict"], "known_commit", "positive control: {}", branch.text);
+}
+
+/// ADR 0089 amendment (rows 3 and 7): the known commit is an outcome that names the commit and tree it stands on, exits 0 and
+/// says `not_rechecked`; a consumer asking about another tree (merge check) refuses it, and a record without evidence is none.
+#[test]
+fn the_known_commit_outcome_names_its_tree_and_a_consumer_about_another_tree_refuses_it() {
+    use paddock_cli::outcome::{Sha, TreeId};
+    use paddock_cli::{Outcome, Subject};
+    let (_d, r, _one, two) = repo();
+    known::write_record(&r, &state(&r), &two, "origin/main", &[], 5, &pass_for(&r, &two)).unwrap();
+    let rep = command_in(
+        &PrePushArgs {
+            root: Some(r.clone()),
+            ..args()
+        },
+        &r,
+        &push_line(&two),
+        &fake(None, Err("x")),
+        crate::local_sccache::Lazy::off(),
+        Some(&super::Fake::default()),
+    )
+    .unwrap();
+    let tree = git_text(&r, &["rev-parse", &format!("{two}^{{tree}}")]).unwrap().trim().to_string();
+    let ask = Subject::Commit {
+        sha: Sha::new(two.as_str()),
+        tree: TreeId::new(tree.as_str()),
+    };
+    let wire = &rep.data["outcome"];
+    assert_eq!(wire["status"], "known-commit");
+    assert_eq!(wire["not_rechecked"], true);
+    assert!(
+        matches!(Outcome::from_wire(wire, &ask, true), Outcome::KnownCommit(_)),
+        "the pre-push hook accepts it"
+    );
+    assert!(
+        matches!(Outcome::from_wire(wire, &ask, false), Outcome::NotMeasured(_)),
+        "merge check does not"
+    );
+    let other = Subject::Commit {
+        sha: Sha::new("0".repeat(40)),
+        tree: TreeId::new(tree),
+    };
+    assert!(
+        matches!(Outcome::from_wire(wire, &other, true), Outcome::NotMeasured(_)),
+        "another commit"
+    );
+    // A record written before evidence existed (no `evidence`) proves nothing.
+    let rec = state(&r).join("records").join(format!("{two}.json"));
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+    v.as_object_mut().unwrap().remove("evidence");
+    std::fs::write(&rec, v.to_string()).unwrap();
+    let (found, _) = known::find(
+        &r,
+        &state(&r),
+        None,
+        std::slice::from_ref(&two),
+        &["origin/main"],
+        &fake(None, Err("x")),
+    );
+    assert!(found.is_none());
+}
+
+/// Only a `Clean` outcome can leave a record: findings, not measured and an empty run cannot.
+#[test]
+fn only_a_pass_leaves_a_record() {
+    let (_d, r, _one, two) = repo();
+    for not_a_pass in [
+        paddock_cli::Outcome::NotMeasured(paddock_cli::Reason::new("x")),
+        paddock_cli::Outcome::NotApplicable(paddock_cli::Reason::new("x")),
+    ] {
+        assert!(known::write_record(&r, &state(&r), &two, "b", &[], 1, &not_a_pass).is_err());
+    }
+    assert!(!state(&r).join("records").join(format!("{two}.json")).exists());
+}
+
+#[test]
+fn graph_an_explicit_base_never_uses_evidence() {
+    let (_d, r, _one, two) = repo();
+    known::write_record(&r, &state(&r), &two, "origin/main", &[], 5, &pass_for(&r, &two)).unwrap();
+    let l = fake(None, Err("x"));
+    // The gates of the run are measured afresh, never read from the record: gates-register reaches the executor, started as
+    // the stand-in dev program (a test process is never started as paddock-dev, 48fa2449a).
+    let a = PrePushArgs {
+        root: Some(r.clone()),
+        base: Some("origin/main".into()),
+        ..args()
+    };
+    let gates = standin_dev();
+    let got = command_in(&a, &r, &push_line(&two), &l, crate::local_sccache::Lazy::off(), Some(&gates));
+    assert!(got.as_ref().map_or(true, |rep| rep.data["verdict"] != "known_commit"), "{got:?}");
+    assert_measured_afresh(&got, &gates);
+}
+
+/// `git push origin --delete <branch>` sends no commit: the gate does not run (it took about 5 minutes), one line says so, and
+/// no gate row reaches the executor. Positive control: the same refs with a commit on one line still run the gates.
+#[test]
+fn a_delete_only_push_skips_the_gate_with_one_line() {
+    let (_d, r, _one, two) = repo();
+    let l = fake(None, Err("x"));
+    let delete = format!("(delete) {} refs/heads/old {}\n", "0".repeat(40), two);
+    let gates = standin_dev();
+    let a = PrePushArgs {
+        root: Some(r.clone()),
+        ..args()
+    };
+    let rep = command_in(&a, &r, &delete, &l, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
+    assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
+    assert_eq!(rep.text, "pre-push: deleting refs/heads/old, nothing to check.");
+    assert_eq!(rep.data["outcome"]["status"], "not-applicable", "{}", rep.data);
+    assert!(gates.ran.lock().unwrap().is_empty(), "no row ran: {:?}", gates.ran.lock().unwrap());
+    assert!(l.asked.borrow().is_empty(), "no lookup of any kind: {:?}", l.asked.borrow());
+    // Several deletes are one line naming all of them.
+    let two_deletes = format!("{delete}(delete) {} refs/heads/older {}\n", "0".repeat(40), two);
+    let rep = command_in(&a, &r, &two_deletes, &l, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
+    assert_eq!(rep.text, "pre-push: deleting refs/heads/old, refs/heads/older, nothing to check.");
+    // A push that deletes one ref and sends a commit on another is gated like any push.
+    let mixed = format!("{delete}{}", push_line(&two));
+    let gates = standin_dev();
+    let got = command_in(&a, &r, &mixed, &l, crate::local_sccache::Lazy::off(), Some(&gates));
+    assert_measured_afresh(&got, &gates);
+}
+
+/// Deleting main is refused with its reason, in the hook's own path (not only in the guard's unit).
+#[test]
+fn deleting_main_is_refused_not_skipped() {
+    let (_d, r, _one, two) = repo();
+    let l = fake(None, Err("x"));
+    let gates = standin_dev();
+    let delete = format!("(delete) {} refs/heads/main {}\n", "0".repeat(40), two);
+    let rep = command_in(
+        &PrePushArgs {
+            root: Some(r.clone()),
+            ..args()
+        },
+        &r,
+        &delete,
+        &l,
+        crate::local_sccache::Lazy::off(),
+        Some(&gates),
+    )
+    .unwrap();
+    assert_eq!(rep.exit, Exit::Findings, "{}", rep.text);
+    assert!(
+        rep.text
+            .starts_with("::error::pre-push: refused: this push deletes refs/heads/main"),
+        "{}",
+        rep.text
+    );
+    assert!(gates.ran.lock().unwrap().is_empty());
+}
+
+/// The ids of the rows the executor started in a run of `stdin`, and the report.
+fn rows_run(stdin: &str, r: &Path) -> (Vec<String>, paddock_cli::Report) {
+    let gates = standin_dev();
+    let rep = command_in(
+        &PrePushArgs {
+            root: Some(r.to_path_buf()),
+            ..args()
+        },
+        r,
+        stdin,
+        &fake(None, Err("x")),
+        crate::local_sccache::Lazy::off(),
+        Some(&gates),
+    )
+    .unwrap();
+    let ran = gates.ran.lock().unwrap().clone();
+    (ran, rep)
+}
+
+/// Decision 356 with ER-14 and ER-45: the real executor makes nothing ready in a CI job or a test run (run 10047: the tree_ tests ran
+/// `./dev deps install` from inside the push entry on the runner and every row became NOT MEASURED). Each variable is its own control.
+#[test]
+fn the_real_readiness_step_is_off_in_ci_and_in_a_test_run() {
+    use crate::pre_push::exec::readiness_skipped;
+    // A unit test is a `cfg(test)` build, so `under_test` holds here whatever the environment says.
+    assert!(readiness_skipped(&|_: &str| None::<String>).is_some_and(|w| w.contains("test run")));
+    for k in ["CI", "GITHUB_ACTIONS", "GITEA_ACTIONS"] {
+        let on = |v: &str| (v == k).then(|| "true".to_string());
+        assert!(readiness_skipped(&on).is_some_and(|w| w.contains("CI job")), "{k}");
+        let off = |v: &str| (v == k).then(|| "false".to_string());
+        assert!(
+            !readiness_skipped(&off).is_some_and(|w| w.contains("CI job")),
+            "{k}=false is not a CI job"
+        );
+    }
+}
+
+/// Decision 356: the push entry makes the tree ready before any row, and a tree that lacks a prerequisite runs no row: each is NOT
+/// MEASURED, naming the prerequisite's id and `./dev worktree ready --needs <ids>`, never "the code does not compile". The control is
+/// the same push with the tree ready: the rows run, after the readiness step. Removing the step from the entry fails both halves.
+#[test]
+fn the_push_entry_prepares_the_rows_needs_first_and_a_missing_one_is_named_by_its_id() {
+    let (_d, r, _one, two) = repo();
+    let zero = "0".repeat(40);
+    let stdin = format!("refs/heads/x {two} refs/heads/x {zero}\n");
+    let run = |not_ready: Vec<String>| {
+        let gates = super::Fake {
+            dev_program: Some("/x/dev".into()),
+            not_ready: Some(not_ready),
+            ..Default::default()
+        };
+        let rep = command_in(
+            &PrePushArgs {
+                root: Some(r.clone()),
+                ..args()
+            },
+            &r,
+            &stdin,
+            &fake(None, Err("x")),
+            crate::local_sccache::Lazy::off(),
+            Some(&gates),
+        )
+        .unwrap();
+        let (ran, readied) = (gates.ran.lock().unwrap().clone(), gates.readied.lock().unwrap().clone());
+        (rep, ran, readied)
+    };
+    let (rep, ran, readied) = run(vec!["libduckdb".into()]);
+    assert_eq!(readied, vec![0], "the entry asked once, before any row: {}", rep.text);
+    assert!(ran.is_empty(), "no row runs on a tree that is not ready: {ran:?}");
+    assert_ne!(rep.exit, Exit::Ok, "never a pass: {}", rep.text);
+    let rows = rep.data["gates"].as_array().expect("the report lists the rows");
+    // The rows that would have run are NOT MEASURED for the missing prerequisite (this fixture also has rows that are not measured or
+    // broken for reasons of its own: no Cargo workspace, no active-apps file).
+    let for_it: Vec<&serde_json::Value> = rows
+        .iter()
+        .filter(|g| g["verdict"] == "not measured" && g["reason"].as_str().is_some_and(|r| r.contains("libduckdb")))
+        .collect();
+    assert!(!for_it.is_empty(), "{}", rep.data);
+    assert!(
+        for_it
+            .iter()
+            .all(|g| g["next"].as_str().unwrap().contains("./dev worktree ready --needs libduckdb")),
+        "{}",
+        rep.data
+    );
+    assert!(
+        rep.text.contains("libduckdb") && rep.text.contains("./dev worktree ready --needs libduckdb"),
+        "{}",
+        rep.text
+    );
+    assert!(!rep.text.contains("does not compile"), "{}", rep.text);
+    // Control: a ready tree runs its rows, after the step.
+    let (rep, ran, readied) = run(Vec::new());
+    assert_eq!(readied, vec![0], "{}", rep.text);
+    assert!(!ran.is_empty(), "a ready tree runs its rows: {}", rep.text);
+}
+
+/// User decision 171 (2026-11-29): a push to a scratch ref (`sync/*`, `trial/sync/*`) runs the fast rows only; a full-gate push (a
+/// tag here; a developer's branch has run only the fast rows since decision 323) still runs the slow ones. Both pushes are of the
+/// same commit, so the rows differ by the shape alone.
+#[test]
+fn a_scratch_push_runs_only_the_fast_rows_and_a_branch_push_the_slow_ones_too() {
+    use super::super::push_shape::skipped_row;
+    let (_d, r, _one, two) = repo();
+    let zero = "0".repeat(40);
+    let to = |remote_ref: &str| format!("refs/heads/x {two} {remote_ref} {zero}\n");
+    let (branch_ran, _) = rows_run(&to("refs/tags/x-v1.0.0"), &r);
+    let slow_in_branch: Vec<&String> = branch_ran.iter().filter(|id| skipped_row(id)).collect();
+    assert!(
+        !slow_in_branch.is_empty(),
+        "positive control: a branch push runs a slow row here, or this test sees nothing: {branch_ran:?}"
+    );
+    for scratch in ["refs/heads/sync/feat/x/abcdef123", "refs/heads/trial/sync/feat/x/abcdef123"] {
+        let (ran, rep) = rows_run(&to(scratch), &r);
+        assert!(ran.iter().all(|id| !skipped_row(id)), "{scratch}: {ran:?}");
+        assert!(ran.contains(&"gates-register".to_string()), "the fast rows still run: {ran:?}");
+        let rows = rep.data["gates"].as_array().unwrap();
+        for id in &slow_in_branch {
+            let row = rows
+                .iter()
+                .find(|g| g["id"] == id.as_str())
+                .unwrap_or_else(|| panic!("{id} is in the table: {rep:?}"));
+            assert_eq!(row["verdict"], "skipped", "{id} is skipped, never a pass: {row}");
+        }
+    }
+}
+
+/// Decision 550: a developer's push runs no slow row (the host tests CI runs) and starts no detached run; the control is the same commit
+/// pushed as a tag (the full gate), which says nothing of a developer push. What the push left out is named by `untested_line`
+/// (`push_shape.rs`), pinned there with its positive control.
+#[test]
+fn a_developer_push_runs_no_slow_row_and_starts_no_detached_run() {
+    use super::super::push_shape::detached_row;
+    let (_d, r, _one, two) = repo();
+    let zero = "0".repeat(40);
+    let gates = standin_dev();
+    let push = |remote_ref: &str, g: &super::Fake| {
+        command_in(
+            &PrePushArgs {
+                root: Some(r.clone()),
+                ..args()
+            },
+            &r,
+            &format!("refs/heads/x {two} {remote_ref} {zero}\n"),
+            &fake(None, Err("x")),
+            crate::local_sccache::Lazy::off(),
+            Some(g),
+        )
+        .unwrap()
+    };
+    let dev = push("refs/heads/feat/x", &gates);
+    assert!(
+        gates.ran.lock().unwrap().iter().all(|id| !detached_row(id)),
+        "no slow row runs in the push"
+    );
+    assert!(
+        dev.data.get("slow_run").is_none() && !dev.text.contains("run detached"),
+        "{}",
+        dev.text
+    );
+    let tag_gates = standin_dev();
+    let tag = push("refs/tags/x-v1.0.0", &tag_gates);
+    assert!(!tag.text.contains("developer push:"), "{}", tag.text);
+}
+
+/// A scratch run skipped rows, so it is not a complete pass and leaves no pass record (the table's `leaves_record` is tested
+/// with its positive control in push_shape.rs; these fixtures never reach a green run, so here only the absence is checked).
+#[test]
+fn a_scratch_push_leaves_no_pass_record() {
+    let (_d, r, _one, two) = repo();
+    let zero = "0".repeat(40);
+    let (_, rep) = rows_run(&format!("refs/heads/x {two} refs/heads/sync/feat/x/abcdef123 {zero}\n"), &r);
+    assert!(rep.text.contains("leaves no pass record"), "{}", rep.text);
+    assert!(!state(&r).join("records").join(format!("{two}.json")).exists());
+}
+
+/// Decision 550 (review P1-3): a push to main is judged by the guard and runs only the rows CI does not run for their reach, measured from
+/// main's old tip. A landing that is not held refuses with no row run; a due row that fails refuses a push whose CI is green (positive
+/// control: the same row passing lets it through); no other row runs (the control: a tag's full gate runs them).
+#[test]
+fn a_main_push_runs_only_the_guard_and_the_rows_ci_does_not_run() {
+    use super::super::push_shape::skipped_row;
+    let (_d, r, one, two) = repo();
+    let line = format!("refs/heads/x {two} refs/heads/main {one}\n");
+    let run = |landing: Landing, fail: &[&str]| {
+        let mut l = fake(None, Err("x"));
+        l.landing = landing;
+        let gates = super::Fake {
+            dev_program: Some("/x/dev".into()),
+            fail: fail.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let rep = command_in(
+            &PrePushArgs {
+                root: Some(r.clone()),
+                ..args()
+            },
+            &r,
+            &line,
+            &l,
+            crate::local_sccache::Lazy::off(),
+            Some(&gates),
+        )
+        .unwrap();
+        let ran = gates.ran.lock().unwrap().clone();
+        (rep, ran, l.asked.borrow().clone())
+    };
+    for (landing, exit) in [
+        (Landing::Refused("CI is not green: red".into()), Exit::Findings),
+        (Landing::NotHeld("CI: the run is cancelled".into()), Exit::NotMeasured),
+        (Landing::NotHeld("CI: the run could not be read".into()), Exit::NotMeasured),
+    ] {
+        let (rep, ran, _) = run(landing, &[]);
+        assert_eq!(rep.exit, exit, "{}", rep.text);
+        assert!(ran.is_empty(), "a refused push runs no row: {ran:?}");
+    }
+    let (rep, ran, asked) = run(Landing::Landable, &[]);
+    assert!(asked.iter().any(|q| q.starts_with("landing ")), "the guard asked: {asked:?}");
+    assert!(
+        ran.iter().all(|id| crate::gate_rows::runs_at_main_push(id)),
+        "only the rows CI does not run: {ran:?}"
+    );
+    assert!(rep.text.contains("main's old tip"), "measured from main's old tip: {}", rep.text);
+    // A due row that cannot be measured refuses a push whose CI is green (ER-33): here the generator registry of the fixture is unreadable.
+    assert_eq!(rep.exit, Exit::NotMeasured, "{}", rep.text);
+    assert!(
+        rep.text.contains("goldens"),
+        "the row that was due and not measured is named: {}",
+        rep.text
+    );
+    let (branch_ran, _) = rows_run(&format!("refs/heads/x {two} refs/tags/x-v1.0.0 {}\n", "0".repeat(40)), &r);
+    assert!(
+        branch_ran
+            .iter()
+            .any(|id| !skipped_row(id) && !crate::gate_rows::runs_at_main_push(id)),
+        "positive control: a tag runs the other rows: {branch_ran:?}"
+    );
+}
+
+/// The executor of the gates with a stand-in for this program: in a test process the real one is the test harness, which the
+/// rows `./dev` runs itself must never start (`tool_cache::self_exe`).
+fn standin_dev() -> super::Fake {
+    super::Fake {
+        dev_program: Some("/x/dev".into()),
+        ..Default::default()
+    }
+}
+
+/// The gates of this run were measured afresh, none read from the record: commit-lint passed in process and gates-register
+/// went to the executor (started as the stand-in) and passed.
+fn assert_measured_afresh<E: std::fmt::Debug>(got: &Result<paddock_cli::Report, E>, gates: &super::Fake) {
+    let rep = got.as_ref().unwrap_or_else(|e| panic!("no report: {e:?}"));
+    let rows = rep.data["gates"].as_array().expect("the report lists the gates of the run");
+    let verdict = |id: &str| rows.iter().find(|g| g["id"] == id).map(|g| g["verdict"].clone());
+    assert_eq!(verdict("commit-lint"), Some(serde_json::json!("passed")), "{rep:?}");
+    assert_eq!(verdict("gates-register"), Some(serde_json::json!("passed")), "{rep:?}");
+    assert!(gates.ran.lock().unwrap().contains(&"gates-register".to_string()), "{rep:?}");
+}
+
+/// A record measured from a nearer base (a local train, a branch's old commit) checked less than a push from an older base
+/// needs: it counts only for a push measured from its own base or a newer one, or through the records of the bases between.
+#[test]
+fn a_pass_record_counts_only_for_a_push_measured_from_its_base_or_an_older_one() {
+    let (_d, r, one, two) = repo();
+    std::fs::write(r.join("a.txt"), "3\n").unwrap();
+    git_text(&r, &["commit", "-q", "-am", "three"]).unwrap();
+    let three = git_text(&r, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    let l = fake(None, Err("no run"));
+    known::write_record(&r, &state(&r), &three, &two, &[], 5, &pass_for(&r, &three)).unwrap();
+    let (found, trail) = known::find(&r, &state(&r), None, std::slice::from_ref(&three), &[one.as_str()], &l);
+    assert!(found.is_none(), "{trail:?}");
+    assert!(
+        trail[0].contains("measured from") && trail[0].contains(&two[..12]) && trail[0].contains("no valid pass record of its own"),
+        "{trail:?}"
+    );
+    let (found, _) = known::find(&r, &state(&r), None, std::slice::from_ref(&three), &[two.as_str()], &l);
+    assert!(found.is_some(), "its own base");
+    // A base no remote-tracking ref holds (a local commit) takes no record, even a newer one.
+    let (found, trail) = known::find(&r, &state(&r), None, std::slice::from_ref(&three), &[three.as_str()], &l);
+    assert!(found.is_none() && trail[0].contains("on no remote-tracking ref"), "{trail:?}");
+    // Through the record of the base in between: two was measured from one, so three's record covers a push from one.
+    known::write_record(&r, &state(&r), &two, &one, &[], 5, &pass_for(&r, &two)).unwrap();
+    let (found, trail) = known::find(&r, &state(&r), None, std::slice::from_ref(&three), &[one.as_str()], &l);
+    assert!(found.is_some(), "{trail:?}");
+    // A record that does not name its base commit proves nothing.
+    let rec = state(&r).join("records").join(format!("{three}.json"));
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+    v.as_object_mut().unwrap().remove("base_commit");
+    std::fs::write(&rec, v.to_string()).unwrap();
+    let (found, _) = known::find(&r, &state(&r), None, std::slice::from_ref(&three), &[two.as_str()], &l);
+    assert!(found.is_none());
+}
+
+fn reads<'a>(files: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    move |p| files.iter().find(|(n, _)| *n == p).map(|(_, t)| t.to_string())
+}
+const MANIFEST: &str = r#"{"dependencies":{"yaml":"^2.9.1"}}"#;
+const LOCK: &str = r#"{"packages":{"node_modules/yaml":{"version":"2.9.1"}}}"#;
+
+#[test]
+fn the_node_install_is_stale_when_a_version_differs_missing_or_unreadable_and_ready_when_equal() {
+    let ok = [
+        ("node_modules/.package-lock.json", LOCK),
+        ("package-lock.json", LOCK),
+        ("conformance/package.json", MANIFEST),
+    ];
+    assert_eq!(node_env_problem(false, &reads(&ok)), None);
+    let old = r#"{"packages":{"node_modules/yaml":{"version":"2.8.0"}}}"#;
+    let stale = [
+        ("node_modules/.package-lock.json", old),
+        ("package-lock.json", LOCK),
+        ("conformance/package.json", MANIFEST),
+    ];
+    let why = node_env_problem(false, &reads(&stale)).unwrap();
+    assert!(why.contains("2.8.0") && why.contains("2.9.1"), "{why}");
+    let gone = [
+        ("node_modules/.package-lock.json", r#"{"packages":{}}"#),
+        ("package-lock.json", LOCK),
+        ("conformance/package.json", MANIFEST),
+    ];
+    assert!(node_env_problem(false, &reads(&gone)).unwrap().contains("missing"));
+    assert!(node_env_problem(false, &reads(&[])).unwrap().contains("nothing is installed"));
+    assert!(
+        node_env_problem(false, &reads(&ok[..2])).is_some(),
+        "an unreadable manifest is a problem, not a pass"
+    );
+    assert!(
+        node_env_problem(true, &reads(&ok))
+            .unwrap()
+            .contains("throw-away worktree has no node_modules")
+    );
+}
+
+/// `./dev land`'s slim push check (`--set land`) leaves a pass record scoped to its row set. The developer-push hook of the same
+/// commit reuses it (the rows are the same: both leave exactly the slow rows to CI), but it is no full-set pass for anything else
+/// (ER-33), and a full-set record still stands for the developer push.
+#[test]
+fn a_land_record_stands_for_the_developer_push_hook_and_for_nothing_wider() {
+    use known::Scope;
+    let (_d, r, _one, two) = repo();
+    let l = fake(None, Err("no run"));
+    known::write_record_scoped(
+        &r,
+        &state(&r),
+        &two,
+        "origin/main",
+        &["fmt crates".into()],
+        7,
+        &pass_for(&r, &two),
+        Scope::Land,
+    )
+    .unwrap();
+    let pushed = std::slice::from_ref(&two);
+    let (found, trail) = known::find_for(&r, &state(&r), None, pushed, &["origin/main"], &l, Scope::Land);
+    assert!(found.is_some(), "the developer push reuses it: {trail:?}");
+    let (found, trail) = known::find_for(&r, &state(&r), None, pushed, &["origin/main"], &l, Scope::Full);
+    assert!(found.is_none(), "a full-set push does not: {trail:?}");
+    assert!(trail.iter().any(|t| t.contains("land")), "the trail says why: {trail:?}");
+    let (found, _) = known::find(&r, &state(&r), None, pushed, &["origin/main"], &l);
+    assert!(found.is_none(), "the default lookup needs a full-set record");
+    assert!(
+        !known::has_record(&r, &state(&r), &two),
+        "a land record is no evidence to measure a later push from"
+    );
+    // A full record stands for both.
+    known::write_record_scoped(&r, &state(&r), &two, "origin/main", &[], 8, &pass_for(&r, &two), Scope::Full).unwrap();
+    for need in [Scope::Land, Scope::Full] {
+        let (found, trail) = known::find_for(&r, &state(&r), None, pushed, &["origin/main"], &l, need);
+        assert!(found.is_some(), "{need:?}: {trail:?}");
+    }
+    assert!(known::has_record(&r, &state(&r), &two));
+}
+
+#[test]
+fn only_the_land_set_and_the_all_set_leave_a_record_each_with_its_own_scope() {
+    use crate::pre_push::train_split::RowSet;
+    use known::Scope;
+    let with = |set: RowSet| {
+        let mut a = args();
+        a.refs_from_stdin = false;
+        a.set = set;
+        a
+    };
+    assert_eq!(known::scope_of(&with(RowSet::All)), Some(Scope::Full));
+    assert_eq!(known::scope_of(&with(RowSet::Land)), Some(Scope::Land));
+    assert_eq!(known::scope_of(&with(RowSet::Fast)), None);
+    assert_eq!(known::scope_of(&with(RowSet::Slow)), None);
+    assert!(known::recordable(&with(RowSet::Land), 0, 0, Exit::Ok));
+    assert!(!known::recordable(&with(RowSet::Land), 0, 0, Exit::NotMeasured));
+    assert!(!known::recordable(&with(RowSet::Fast), 0, 0, Exit::Ok));
+    assert!(!known::recordable(&with(RowSet::Slow), 0, 0, Exit::Ok));
+    // The hook's own run with the land set is not a hook run: evidence is looked up only for the all set.
+    let mut a = args();
+    a.set = RowSet::Land;
+    assert!(!known::applicable(&a, &["a".repeat(40)]));
+}
+
+/// A push to main needs main's guard and the rows CI does not run; the rows the landing check already passed on that exact commit are
+/// not run again, the ones it did not pass (the host tests of `tests tools/throttle`) still are.
+#[test]
+fn a_land_record_gives_a_push_to_main_the_rows_it_passed_and_only_those() {
+    use known::Scope;
+    let (_d, r, _one, two) = repo();
+    let rows = ["goldens".to_string(), "member-audits".to_string()];
+    assert!(
+        known::reusable_rows(&r, &state(&r), &two, "origin/main", Scope::Land).is_none(),
+        "no record"
+    );
+    known::write_record_scoped(&r, &state(&r), &two, "origin/main", &rows, 9, &pass_for(&r, &two), Scope::Land).unwrap();
+    let (id, got) = known::reusable_rows(&r, &state(&r), &two, "origin/main", Scope::Land).unwrap();
+    assert_eq!((id.as_str(), got.as_slice()), (format!("{}@9", &two[..12]).as_str(), &rows[..]));
+    // Another commit has none.
+    assert!(known::reusable_rows(&r, &state(&r), &"b".repeat(40), "origin/main", Scope::Land).is_none());
+}

@@ -8,7 +8,7 @@ inputs:
     description: "needs.plan.outputs.run ('true' or 'false'); empty when the workflow has no plan job."
     default: ""
   skip-reason:
-    description: "'train' when the plan ended a scheduled run early because a train was in CI; empty otherwise."
+    description: "'train' when the plan ended a scheduled run early because a train was in CI; 'not-preparing' when the app is not in release preparation (./dev ci installers-plan, user decision 731); empty otherwise."
     default: ""
   release-result:
     description: needs.<release job>.result.

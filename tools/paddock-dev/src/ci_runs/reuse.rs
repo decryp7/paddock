@@ -21,7 +21,7 @@
 
 use super::client::Client;
 use super::job_record;
-use super::logfind;
+use super::results;
 use super::verdict::{self, Verdict};
 use crate::job_outcome::JobOutcome;
 
@@ -69,7 +69,7 @@ impl Reuse {
 
 /// Reads the jobs of the green run `run` and refuses it when a job that ran has a FLAKY test, a log that cannot be read, or a log
 /// whose test runner did not finish. Returns the number of logs read.
-fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, String> {
+pub(super) fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, String> {
     let jobs = match client.timed_jobs(run) {
         Ok(Some(j)) => j,
         Ok(None) => return Err(format!("run {run} has no job list on the server")),
@@ -82,27 +82,39 @@ fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, String> {
         .iter()
         .filter(|j| !j.is_caller() && !j.never_ran() && j.outcome != JobOutcome::Skipped)
     {
+        // "Is this job green" has one reader (ER-22): `job_record::finished`, the one landing-held and the fix items ask. A job whose own
+        // result record shows it finished and green (decision 172: run 10523's job 74443, a log cut at test 1411 of 1414) is complete: the
+        // cut log's missing test results are then no reason to run (its FLAKY tests are still looked for in what can be read).
+        let proved = match job_record::finished(client, run, attempt, job) {
+            job_record::Finish::Finished(Some(note)) => {
+                super::green::notice(&note);
+                true
+            }
+            job_record::Finish::Finished(None) => false,
+            job_record::Finish::Cut(why)
+            | job_record::Finish::NoLog(why)
+            | job_record::Finish::Unread(why)
+            | job_record::Finish::Failing(why) => return Err(format!("run {run}: not measured ({why})")),
+        };
         match client.log(job.id) {
             Ok(Some(log)) => {
                 read += 1;
-                let f = logfind::read(&log);
+                // per-item: one named artifact lookup a job (the server has no bulk call by job); a run has a few dozen jobs.
+                let f = results::of_job(client, run, attempt, &job.name, &log).findings;
+                if let Some(why) = f.broken.as_ref().filter(|_| !proved) {
+                    return Err(format!(
+                        "run {run}: not measured (the test results of job {:?} cannot be read: {why})",
+                        job.name
+                    ));
+                }
                 if let Some(t) = f.flaky.iter().next() {
                     return Err(format!(
                         "job {:?} of run {run} has a FLAKY test ({t}), and tag.yml needs a run without one",
                         job.name
                     ));
                 }
-                // "Complete" is the verdict's one definition: a cut log is complete only when the job's own record shows it finished.
-                match job_record::finished(client, run, attempt, job) {
-                    job_record::Finish::Finished(_) => {}
-                    job_record::Finish::Cut(why)
-                    | job_record::Finish::NoLog(why)
-                    | job_record::Finish::Unread(why)
-                    | job_record::Finish::Failing(why) => {
-                        return Err(format!("run {run}: not measured ({why})"));
-                    }
-                }
             }
+            Ok(None) if proved => {}
             Ok(None) => return Err(format!("job {:?} of run {run} has no log", job.name)),
             Err(e) => return Err(format!("the log of job {:?} of run {run} could not be read: {e}", job.name)),
         }
@@ -350,6 +362,26 @@ mod tests {
             "{r:?}"
         );
         assert!(!r.skip());
+    }
+
+    /// User decision 398: the job's own results file is the reading; its log is only the fallback. A job whose log shows nothing (it was
+    /// lost or cut) but whose results file has a flaky test is a run `tag.yml` cannot use, and a file with no flaky test is reused.
+    #[test]
+    fn a_flaky_test_in_a_jobs_results_file_blocks_the_reuse_whatever_its_log_shows() {
+        let flaky = "{\"v\":1,\"kind\":\"test\",\"tool\":\"playwright\",\"id\":\"[chromium] › a.spec.ts:1:1 › t\",\"outcome\":\"flaky\"}\n\
+                     {\"v\":1,\"kind\":\"end\",\"tool\":\"playwright\",\"tests\":1}\n";
+        let clean = "{\"v\":1,\"kind\":\"end\",\"tool\":\"playwright\",\"tests\":0}\n";
+        for (results, blocked) in [(flaky, true), (clean, false)] {
+            let mut f = server(
+                vec![run(7, "workflow_dispatch", "train/x", "success")],
+                &[7],
+                7,
+                &[(72, Some("ok\n"))],
+            );
+            crate::ci_runs::testutil::serve_results(&mut f, API, 7, "job 72", 990_072, results);
+            let r = ask(&mut f, Some(9));
+            assert_eq!(matches!(&r, Reuse::Run(why) if why.contains("FLAKY")), blocked, "{r:?}");
+        }
     }
 
     #[test]

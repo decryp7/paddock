@@ -14,6 +14,7 @@ use crate::input_hash::{self, Real};
 use crate::throttle;
 pub use crate::tool_cache::Held;
 use crate::tool_cache::{exe, home, touch};
+use paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -81,7 +82,7 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
             "the push gate's budget was spent before heavy ({key}) could be built. Next: re-run `./dev check --pre-push`"
         ));
     }
-    let base = match env.get("PADDOCK_DEV_TARGET_DIR").filter(|d| !d.is_empty()) {
+    let base = match env.get(PADDOCK_DEV_TARGET_DIR.name).filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => root.join("tools/throttle/target"),
     };
@@ -114,22 +115,26 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
     published.map(|()| cached)
 }
 
-/// Builds heavy into `target` and returns the binary's path there.
-fn build(root: &Path, env: &HashMap<String, String>, target: &Path, key: &str, limit: Duration) -> Result<PathBuf, String> {
-    let built = target.join("release").join(exe("throttle"));
-    // The build folder as cargo configuration, never `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
+/// The cargo call that builds heavy into `target`: the build folder as cargo configuration, never `CARGO_TARGET_DIR` (sccache hashes it:
+/// crate::cargo_target), and no job number of ours (user decision 652): cargo's default applies, a caller's own `CARGO_BUILD_JOBS` passes.
+fn build_call(root: &Path, target: &Path, limit: Duration) -> ToolCall {
     let args = crate::cargo_target::with_target_dir(
         &["build", "--release", "--locked", "--quiet"].map(String::from),
         &target.display().to_string(),
     );
-    let call = ToolCall::new("cargo")
+    ToolCall::new("cargo")
         .args(args)
         .pass(PASS.iter().copied())
         .cwd(root.join("tools/throttle"))
         .without("CARGO_TARGET_DIR")
         .without("CARGO_BUILD_TARGET_DIR")
-        .env("CARGO_BUILD_JOBS", "2")
-        .timeout(limit);
+        .timeout(limit)
+}
+
+/// Builds heavy into `target` and returns the binary's path there.
+fn build(root: &Path, env: &HashMap<String, String>, target: &Path, key: &str, limit: Duration) -> Result<PathBuf, String> {
+    let built = target.join("release").join(exe("throttle"));
+    let call = build_call(root, target, limit);
     let ran = call.run(env, &mut std::io::sink()).map_err(|e| {
         format!("throttle ({key}) could not be built: {e}. Next: run `cargo build --release --locked` in tools/throttle to see why")
     })?;
@@ -187,6 +192,8 @@ pub fn throttle_command_for(
     // Every heavy step goes through here: the first one of the process may start the self-scheduled disk clean (detached, never
     // waited for, never fails this step; skipped in CI and under tests).
     let _ = crate::disk::self_clean::on_heavy_step(root, env);
+    // The same moment, the same skips: one environment check (disk, load, memory), warnings only; it never fails the step.
+    let _ = crate::env_health::on_heavy_step(root, env);
     if throttle::throttle_override(env).map(|v| v.trim()) == Some("off") {
         // Only a test may run without the slot: anything else is an override that makes the gate not measured.
         return if env.contains_key(throttle::TEST_THROTTLE_OFF) {
@@ -259,5 +266,21 @@ mod tests {
             "the entry was marked as used before the probe (age {age:?})"
         );
         assert!(bin.is_file(), "and the binary that failed its probe is not removed");
+    }
+}
+
+#[cfg(test)]
+mod build_env_tests {
+    use super::*;
+
+    #[test]
+    fn the_throttle_build_gets_no_job_number_of_ours_and_keeps_the_callers() {
+        let call = build_call(Path::new("repo"), Path::new("target"), Duration::from_secs(1));
+        let mut env: HashMap<String, String> = HashMap::from([("PATH".into(), "/usr/bin".into())]);
+        let plain = call.child_env(&env);
+        assert!(plain.iter().all(|(k, _)| k != "CARGO_BUILD_JOBS"), "{plain:?}");
+        env.insert("CARGO_BUILD_JOBS".into(), "3".into());
+        let own = build_call(Path::new("repo"), Path::new("target"), Duration::from_secs(1)).child_env(&env);
+        assert!(own.contains(&("CARGO_BUILD_JOBS".into(), "3".into())), "{own:?}");
     }
 }

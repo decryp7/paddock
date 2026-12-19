@@ -113,6 +113,14 @@ pub fn reservation_push() -> Outcome {
     ))
 }
 
+/// The outcome of the push of a gate ref (`gate/*`) made by a slow run already under way for that commit: the run judges the commit, the
+/// push sends nothing new, so it is not applicable, never a pass.
+pub fn gate_push() -> Outcome {
+    Outcome::NotApplicable(Reason::new(
+        "the push only sends a gate ref of a slow run already under way for that commit, so there was nothing new to check",
+    ))
+}
+
 /// The outcome of a push that only deletes refs (git's local sha is all zeros): no commit is sent, so not applicable, never a pass.
 pub fn delete_only_push() -> Outcome {
     Outcome::NotApplicable(Reason::new(

@@ -563,6 +563,7 @@ mod windows_tests {
         std::fs::write(&original, b"x").unwrap();
         let folder = dir.path().join("folder");
         std::fs::create_dir(&folder).unwrap();
+        // conformance: not-a-program — a data file of a test of what the trust check refuses, never run
         std::fs::hard_link(&original, folder.join("link.txt")).unwrap();
         let _unlock = Unlock(folder.clone());
         let before = RealTrust.node(&text(&original)).unwrap().unwrap();
@@ -580,6 +581,7 @@ mod windows_tests {
         // The attack needs a link to a file the user may not write. Recorded, not asserted: an administrator may.
         let dir = tempfile::tempdir().unwrap();
         let target = std::path::Path::new("C:\\Windows\\win.ini");
+        // conformance: not-a-program — a data file of the recorded attack probe, never run
         let result = std::fs::hard_link(target, dir.path().join("hl.ini"));
         eprintln!(
             "HARDLINK_RESULT win.ini -> {}",

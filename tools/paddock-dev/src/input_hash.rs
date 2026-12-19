@@ -7,6 +7,7 @@
 //! runs both on one repository. When an input has uncommitted changes (`git status --porcelain --untracked-files=all`), the
 //! hash cannot describe the files and the wrapper builds.
 
+use paddock_ci_config::settings::PADDOCK_DEV_WRAPPER_HASH;
 use paddock_cli::{CliError, Report};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
 use serde_json::json;
@@ -15,7 +16,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The hash the binary was built from, when the wrapper passed it (`PADDOCK_DEV_HASH`).
-pub const EMBEDDED: Option<&str> = option_env!("PADDOCK_DEV_EMBEDDED_HASH");
+pub const EMBEDDED: Option<&str> = embedded_from(include_str!(concat!(env!("OUT_DIR"), "/embedded_hash.txt")));
+
+/// The hash in the file build.rs writes to OUT_DIR from `PADDOCK_DEV_HASH`: empty when the wrapper passed none (`option_env!` takes
+/// only a literal, so the source names no variable, C175).
+pub const fn embedded_from(file: &str) -> Option<&str> {
+    if file.is_empty() { None } else { Some(file) }
+}
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -354,13 +361,33 @@ pub fn compute_for(
     root: &Path,
     tool_dir: &str,
 ) -> Result<InputHash, CliError> {
+    compute_at(exec, env, vars, root, tool_dir, "HEAD")
+}
+
+/// [`compute_for`] over the inputs as commit `rev` holds them (`git ls-tree <rev>`), with the toolchain of the checkout at `root`: the
+/// hash of another commit's tool, for example `origin/main`'s, which `./dev land` runs the push check with (user decision 758). The
+/// `dirty` flag still describes the checkout's own files, so it is only meaningful for `HEAD`.
+pub fn compute_at(
+    exec: &dyn Exec,
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: &[(String, String)],
+    root: &Path,
+    tool_dir: &str,
+    rev: &str,
+) -> Result<InputHash, CliError> {
     let tool = root.join(tool_dir);
-    let list = std::fs::read_to_string(tool.join("inputs.txt")).map_err(|e| {
-        CliError::failure(format!("{tool_dir}/inputs.txt could not be read: {e}.")).with_hint("Run ./dev inside the Paddock repository.")
-    })?;
+    // The input list is the commit's own: another commit may hash other paths.
+    let list = if rev == "HEAD" {
+        std::fs::read_to_string(tool.join("inputs.txt")).map_err(|e| {
+            CliError::failure(format!("{tool_dir}/inputs.txt could not be read: {e}."))
+                .with_hint("Run ./dev inside the Paddock repository.")
+        })?
+    } else {
+        exec.run("git", &["show", &format!("{rev}:{tool_dir}/inputs.txt")], root, None)?
+    };
     let inputs = parse_inputs(&list)?;
     let (compiler, flags) = toolchain(exec, env, vars, root, &tool)?;
-    let mut git_args: Vec<&str> = vec!["ls-tree", "HEAD", "--"];
+    let mut git_args: Vec<&str> = vec!["ls-tree", rev, "--"];
     git_args.extend(inputs.iter().map(String::as_str));
     let tree = exec.run("git", &git_args, root, None)?;
     let hash = exec
@@ -393,7 +420,7 @@ pub fn command() -> Result<Report, CliError> {
         .map_err(|e| e.with_hint("Run ./dev inside the Paddock repository."))?;
     let vars: Vec<(String, String)> = crate::process_env::vars().collect();
     let h = compute(&Real, &env, &vars, Path::new(root.trim()))?;
-    let wrapper = env("PADDOCK_DEV_WRAPPER_HASH");
+    let wrapper = env(PADDOCK_DEV_WRAPPER_HASH.name);
     let text = format!(
         "hash     {}\nwrapper  {}\nembedded {}\ndirty    {}",
         h.hash,
@@ -427,6 +454,26 @@ pub fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    /// The binary embeds the `PADDOCK_DEV_HASH` the build ran with (cargo gives rustc the same environment, and build.rs keeps
+    /// `rerun-if-env-changed` for it), and nothing when none was passed.
+    #[test]
+    fn the_embedded_hash_is_the_build_time_hash_variable() {
+        let built = option_env!("PADDOCK_DEV_HASH").filter(|h| !h.is_empty());
+        assert_eq!(EMBEDDED, built);
+    }
+
+    /// Case: the wrapper passed no hash, the file is empty, nothing is embedded.
+    #[test]
+    fn an_empty_hash_file_embeds_nothing() {
+        assert_eq!(embedded_from(""), None);
+    }
+
+    /// Case: the wrapper passed `PADDOCK_DEV_HASH=abc123`, the file holds it, and it is the embedded hash.
+    #[test]
+    fn a_hash_in_the_file_is_the_embedded_hash() {
+        assert_eq!(embedded_from("abc123"), Some("abc123"));
+    }
 
     /// The child echoes more than a pipe holds: its output must be read while it runs, or it blocks until the limit.
     #[cfg(unix)]
@@ -609,6 +656,55 @@ mod tests {
         assert!(!compute(&clean, &|_: &str| None, &[], d.path()).unwrap().dirty);
     }
 
+    /// `./dev land` runs the push check with main's tool (user decision 758): the hash of another commit is the hash its own checkout
+    /// gives, read from that commit's tree and input list, never from the files checked out.
+    #[test]
+    fn the_hash_at_another_commit_is_the_hash_that_commit_gives_as_head() {
+        struct GitAndRustc;
+        impl Exec for GitAndRustc {
+            fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
+                if program == "rustc" {
+                    return Ok("commit-hash: c1\nrelease: 1.0\n".into());
+                }
+                Real.run(program, args, cwd, stdin)
+            }
+        }
+        let d = repo();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git()
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("tools/paddock-dev/a.rs"), "one\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let first = git(&["rev-parse", "HEAD"]);
+        let at_first = compute(&GitAndRustc, &|_: &str| None, &[], root).unwrap().hash;
+        std::fs::write(root.join("tools/paddock-dev/a.rs"), "two\n").unwrap();
+        // The newer commit hashes one more input: the older commit's own list is the one read.
+        std::fs::write(root.join("tools/paddock-dev/inputs.txt"), "tools/paddock-dev\ncrates/a\ncrates/b\n").unwrap();
+        git(&["commit", "-qam", "two"]);
+        let head = compute(&GitAndRustc, &|_: &str| None, &[], root).unwrap();
+        let back = compute_at(&GitAndRustc, &|_: &str| None, &[], root, "tools/paddock-dev", &first).unwrap();
+        assert_eq!(back.hash, at_first, "the older commit's hash, read at it");
+        assert_ne!(head.hash, at_first, "positive control: the commits' tools differ");
+        assert_eq!(back.inputs, ["tools/paddock-dev", "crates/a"], "its own input list");
+    }
+
     #[test]
     fn compute_asks_the_compiler_named_by_the_environment() {
         let d = repo();
@@ -678,7 +774,7 @@ mod tests {
         // It reported its own identity (pid and start time) when it ran: once it is gone a bare pid reads the same as a failed
         // look, and the wait below would pass on nothing (rule 53).
         let grandchild = crate::test_sleeper::reported(&report).expect("the grandchild reported its identity before the limit");
-        let gone = paddock_testkit::poll_until_within(Duration::from_secs(10), || grandchild.has_ended());
+        let gone = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || grandchild.has_ended());
         assert!(gone, "the grandchild (pid {}) is still running after the limit", grandchild.pid());
     }
 

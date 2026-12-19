@@ -177,6 +177,12 @@ describe('install-test-browser from a catalogue', () => {
     await assert.rejects(installFromCatalogue({ text, dir: join(scratch, 'b2'), key: 'macos-aarch64', fetchBytes, extract }), /not a SHA-256/);
     await assert.rejects(installFromCatalogue({ text: text.replace('linux-x86_64', 'windows-aarch64'), dir, key: 'windows-aarch64', fetchBytes, extract }), /no build for windows-aarch64/);
     assert.deepEqual(installArgs(['--catalogue', 'c.toml']), { catalogue: 'c.toml' });
+    // --zip-out keeps the verified archive (and downloads even when the folder is current); it needs a catalogue.
+    const zipOut = join(scratch, 'kept', 'cft.zip');
+    await installFromCatalogue({ text, dir, key: 'linux-x86_64', fetchBytes, extract, zipOut });
+    assert.equal(readFileSync(zipOut).toString(), 'fake zip');
+    assert.deepEqual(installArgs(['--catalogue', 'c.toml', '--zip-out', 'z']), { catalogue: 'c.toml', 'zip-out': 'z' });
+    assert.throws(() => installArgs(['--pin', 'p.json', '--zip-out', 'z']), /--zip-out needs --catalogue/);
     // Windows: the system tar by its full path, never the GNU tar Git for Windows puts first on PATH.
     const [win, winArgs] = extractCommand('a.zip', 'd', 'win32', { SystemRoot: 'C:\\Windows' });
     assert.equal(win, 'C:\\Windows\\System32\\tar.exe');

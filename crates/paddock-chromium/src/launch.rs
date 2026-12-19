@@ -611,15 +611,10 @@ pub struct Chromium {
     cpu_sampler: Option<CpuSampler>,
     /// `LaunchOptions::max_lifetime`, for the message when it ended the browser during the start.
     max_lifetime: Duration,
-    /// Set once the first page is open: the start is over, and later commands have fixed deadlines again
-    /// ([`LATER_LIST`], [`LATER_CALL`]).
+    /// Set once the first page is open: the start is over, and later commands are waited for while the browser makes
+    /// progress ([`Connection::call_watched`], user decision 763).
     opened: AtomicBool,
 }
-
-/// After the start, how long `Target.getTargets` may take ([`Chromium::page_count`], a later [`Chromium::start_page`]).
-pub const LATER_LIST: Duration = Duration::from_secs(5);
-/// After the start, how long each command that opens a page may take ([`Chromium::new_page`]).
-pub const LATER_CALL: Duration = Duration::from_secs(10);
 
 impl Chromium {
     /// Starts `exe` and connects to it. The sandbox follows [`Sandbox::from_environment`].
@@ -701,21 +696,24 @@ impl Chromium {
             over_cap_at_start(opts, lock(&process).id()).map_or(Ok(conn), Err)
         });
         match started {
-            Ok(conn) => Ok(Chromium {
-                conn: Arc::new(conn),
-                process,
-                dir,
-                throwaway,
-                stop,
-                timed_out,
-                exe: exe.clone(),
-                clock: opts.clock.clone(),
-                close_answered: None,
-                patience: opts.patience,
-                cpu_sampler: opts.cpu_sampler.clone(),
-                max_lifetime: opts.max_lifetime,
-                opened: AtomicBool::new(false),
-            }),
+            Ok(conn) => {
+                conn.set_watch(browser_watch(&process, opts));
+                Ok(Chromium {
+                    conn: Arc::new(conn),
+                    process,
+                    dir,
+                    throwaway,
+                    stop,
+                    timed_out,
+                    exe: exe.clone(),
+                    clock: opts.clock.clone(),
+                    close_answered: None,
+                    patience: opts.patience,
+                    cpu_sampler: opts.cpu_sampler.clone(),
+                    max_lifetime: opts.max_lifetime,
+                    opened: AtomicBool::new(false),
+                })
+            }
             Err(e) => {
                 stop.cancel();
                 lock(&process).kill();
@@ -774,7 +772,7 @@ impl Chromium {
     }
 
     /// Opens another page (tab) to drive, beside the ones the browser has. As the browser's first page, its answers are
-    /// waited for while it is alive and working ([`crate::answer`]); later, each within [`LATER_CALL`].
+    /// waited for while it is alive and working ([`crate::answer`]); later, while it makes progress ([`Connection::call_watched`]).
     pub fn new_page(&self) -> Result<Page> {
         let page = Page::attach(
             self.conn.clone(),
@@ -845,9 +843,9 @@ impl Chromium {
 
     /// Sends `method` and waits for its answer. Until the first page is open (the start), while the browser is alive and
     /// working (ADR 0071): judged on its process, its DevTools connection and its CPU time with the launch's patience,
-    /// never a fixed deadline; the time limit ([`LaunchOptions::max_lifetime`]) is the overall bound. After the start,
-    /// within [`LATER_LIST`] or [`LATER_CALL`], so a command later in a long-lived browser's life cannot wait for its
-    /// whole time limit. `phase` names the step in the log.
+    /// never a fixed deadline; the time limit ([`LaunchOptions::max_lifetime`]) is the overall bound. After the start, while
+    /// it makes progress ([`Connection::call_watched`]): a browser that stopped working for the stall window ends the wait,
+    /// a slow one that works does not (user decision 763). `phase` names the step in the log.
     fn ask(
         &self,
         session: Option<&str>,
@@ -856,12 +854,7 @@ impl Chromium {
         phase: &str,
     ) -> Result<Value> {
         if self.opened.load(Ordering::Acquire) {
-            let bound = if method == "Target.getTargets" {
-                LATER_LIST
-            } else {
-                LATER_CALL
-            };
-            return self.call_within(session, method, params, bound);
+            return self.call_watched(session, method, params);
         }
         let pending = self.conn.send(session, method, params)?;
         let mut life = BrowserLife {
@@ -875,46 +868,22 @@ impl Chromium {
         crate::answer::await_answer(&pending, method, phase, &mut life, self.patience)
     }
 
-    /// Sends `method` and waits for its answer up to `bound` on the browser's clock ([`LaunchOptions::clock`], so a test
-    /// runs the bound out without waiting). A browser ended by one of its limits meanwhile is named in the log.
-    fn call_within(
-        &self,
-        session: Option<&str>,
-        method: &str,
-        params: Value,
-        bound: Duration,
-    ) -> Result<Value> {
-        let pending = self.conn.send(session, method, params)?;
-        let end = Deadline::after(self.clock.clone(), bound);
-        loop {
-            // pace: a slice of the wait for the reply, which ends at once when it comes; the browser's clock bounds it
-            if let Some(reply) = pending.wait(POLL) {
-                if matches!(reply, Err(Error::Closed)) && self.timed_out.load(Ordering::Acquire) {
-                    log::warn!(
-                        "The browser was ended by its time limit ({} s) while {method} was owed",
-                        self.max_lifetime.as_secs()
-                    );
-                }
-                return reply;
-            }
-            if end.passed() {
-                log::warn!("The browser did not answer {method} within {bound:?} after its start");
-                return Err(Error::Timeout("a command"));
-            }
+    /// Sends `method` and waits for its answer while the browser makes progress ([`Connection::call_watched`]). A browser
+    /// ended by one of its limits meanwhile is named in the log.
+    fn call_watched(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+        let reply = self.conn.call_watched(session, method, params);
+        if matches!(reply, Err(Error::Closed)) && self.timed_out.load(Ordering::Acquire) {
+            log::warn!(
+                "The browser was ended by its time limit ({} s) while {method} was owed",
+                self.max_lifetime.as_secs()
+            );
         }
+        reply
     }
 
     fn pages(&self) -> Result<Vec<Value>> {
         let r = self.ask(None, "Target.getTargets", json!({}), "listing the pages")?;
-        Ok(r.get("targetInfos")
-            .and_then(Value::as_array)
-            .map(|t| {
-                t.iter()
-                    .filter(|i| i.get("type").and_then(Value::as_str) == Some("page"))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default())
+        Ok(page_targets(&r))
     }
 
     fn first_page_target(&self) -> Result<Option<String>> {
@@ -933,31 +902,46 @@ impl Chromium {
         Ok(self.pages()?.len())
     }
 
-    /// Closes the browser the way a user would (`Browser.close`), waits up to `grace` for it to exit, ends what is left of
-    /// the tree, and removes a throwaway profile. Ending a browser that is still starting by force can leave a copy of it
+    /// Closes the browser the way a user would: sends `Browser.close` and waits for the exit, all within the one `grace`; then ends
+    /// what is left of the tree and removes a throwaway profile. A browser that reported a download has its tabs closed and its
+    /// downloads ended first, in at most half of the grace whatever their number, so one that does not comply still has time to quit.
+    /// For a kept profile this means that after any reported download the open tabs are closed before the browser quits, so Chrome
+    /// may not offer to restore them at its next start.
+    ///
+    /// Chrome on macOS holds a quit that finds a download in progress on a modal alert nobody answers (`NSAlert runModal`; CI run
+    /// 11032 waited 300 s), and from then on answers no DevTools command, so a cancel after `Browser.close` cannot help. What is
+    /// left: a browser's very first download can begin in the moment between the look and `Browser.close`; and a page that started
+    /// many downloads still held the quit in 3 of 980 closes although every reported download had ended (cause open,
+    /// docs/lessons.md). The tree is then ended when the grace is over.
+    /// Ending a browser that is still starting by force can leave a copy of it
     /// behind on macOS (the code-sign clone), so every normal end comes through here. Returns true when it exited by itself.
     /// Idempotent.
     pub fn close_gracefully(&mut self, grace: Duration) -> bool {
+        let end = Instant::now() + grace;
         self.stop.cancel();
         let mut exited = !self.proc().is_running();
         if !exited && !self.conn.is_closed() {
-            let answer = self.conn.call(
-                None,
-                "Browser.close",
-                json!({}),
-                grace.min(Duration::from_secs(2)),
-            );
-            self.close_answered = Some(answer.is_ok());
-            if let Err(e) = answer {
-                // Not an error to the caller (a closing browser may drop the connection before it answers), but the
-                // reason a close was slow or forced.
-                log::debug!("Browser.close was not answered: {e}");
+            let tabs = self.end_downloads(grace / 2);
+            let left = || end.saturating_duration_since(Instant::now());
+            if tabs != Tabs::BrowserQuit {
+                let answer = self.conn.call(
+                    None,
+                    "Browser.close",
+                    json!({}),
+                    left().min(Duration::from_secs(2)),
+                );
+                self.close_answered = match &answer {
+                    // It quit on its own once its tabs were closed, before it read the command.
+                    Err(Error::Closed) if tabs != Tabs::Kept => None,
+                    answer => Some(answer.is_ok()),
+                };
+                if let Err(e) = answer {
+                    // Not an error to the caller (a closing browser may drop the connection before it answers), but the
+                    // reason a close was slow or forced.
+                    log::debug!("Browser.close was not answered: {e}");
+                }
             }
-            let end = Instant::now() + grace;
-            while !exited && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(25));
-                exited = !self.proc().is_running();
-            }
+            exited = self.wait_exit(left());
         }
         if !exited {
             log::warn!(
@@ -973,8 +957,101 @@ impl Chromium {
         exited
     }
 
+    /// Waits, at most `allowed`, until the browser's process ended; whether it did.
+    fn wait_exit(&self, allowed: Duration) -> bool {
+        let end = Instant::now() + allowed;
+        loop {
+            if !self.proc().is_running() {
+                return true;
+            }
+            if Instant::now() >= end {
+                self.conn.ran_out(allowed);
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Makes sure the `Browser.close` that follows finds no download in progress, within `budget`: cancels the downloads in
+    /// progress, closes the tabs, so that no page starts another one, and cancels what began meanwhile. The tabs get at most half
+    /// of the budget, so one that does not close leaves time for the downloads. Only for a browser that reported a download at
+    /// all. What is left when the budget is over is logged and the close goes on. Returns how the tabs ended.
+    fn end_downloads(&self, budget: Duration) -> Tabs {
+        let begun = self.conn.downloads_begun();
+        if begun == 0 {
+            return Tabs::Kept;
+        }
+        let start = Instant::now();
+        log::info!(
+            "{begun} download(s) began in this browser: ending the ones in progress and closing its tabs before Browser.close, at most {budget:?}"
+        );
+        self.conn.cancel_downloads();
+        let tabs = self.close_tabs(budget / 2);
+        if tabs == Tabs::BrowserQuit {
+            log::info!(
+                "The browser quit with its last tab after {:?}",
+                start.elapsed()
+            );
+            return tabs;
+        }
+        let live = self
+            .conn
+            .end_downloads(budget.saturating_sub(start.elapsed()));
+        if live.is_empty() && tabs == Tabs::Closed {
+            log::info!("No tab and no download is left after {:?}", start.elapsed());
+        } else {
+            log::warn!(
+                "Before Browser.close, after {:?}: tabs {tabs:?}, {} download(s) in progress {live:?}; it may not end the browser",
+                start.elapsed(),
+                live.len()
+            );
+        }
+        tabs
+    }
+
+    /// Closes every tab, the ones that open meanwhile too, in at most `budget`.
+    fn close_tabs(&self, budget: Duration) -> Tabs {
+        let start = Instant::now();
+        let left = || budget.saturating_sub(start.elapsed());
+        let mut asked = std::collections::HashSet::new();
+        loop {
+            let pages = match self.conn.call(None, "Target.getTargets", json!({}), left()) {
+                Ok(r) => page_targets(&r),
+                Err(Error::Closed) => return Tabs::BrowserQuit,
+                Err(e) => {
+                    log::debug!("The tabs could not be listed before the close: {e}");
+                    return Tabs::Unknown;
+                }
+            };
+            if pages.is_empty() {
+                return Tabs::Closed;
+            }
+            if left().is_zero() {
+                return Tabs::Open(pages.len());
+            }
+            // per-item: `Target.closeTarget` takes one tab and DevTools has no bulk form; no answer is waited for, the next list is.
+            for id in pages
+                .iter()
+                .filter_map(|p| p.get("targetId").and_then(Value::as_str))
+            {
+                if asked.insert(id.to_string()) {
+                    let _ = self
+                        .conn
+                        .send(None, "Target.closeTarget", json!({"targetId": id}));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25).min(left()));
+        }
+    }
+
+    /// How many downloads the browser reported begun so far (tests wait for a page's own download to begin).
+    #[doc(hidden)]
+    pub fn downloads_begun(&self) -> u64 {
+        self.conn.downloads_begun()
+    }
+
     /// Whether the browser answered the last `Browser.close` that [`close_gracefully`](Self::close_gracefully) sent
-    /// (`None` when none was sent: the browser or its connection had ended already). For a slow or forced close it tells
+    /// (`None` when none was sent: the browser or its connection had ended already, or it quit when its last tab was closed). For a slow or forced close it tells
     /// "the browser never took the request" from "it took it and was slow to exit".
     pub fn close_answered(&self) -> Option<bool> {
         self.close_answered
@@ -1005,6 +1082,35 @@ impl Drop for Chromium {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// How the tabs of a browser about to be closed ended ([`Chromium::end_downloads`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tabs {
+    /// None was closed: the browser never reported a download.
+    Kept,
+    /// All are closed.
+    Closed,
+    /// This many were still open at the last look.
+    Open(usize),
+    /// The browser did not list them in time: how many are open is not known.
+    Unknown,
+    /// The connection ended while they were being closed: the browser quit with its last tab.
+    BrowserQuit,
+}
+
+/// The pages (tabs and windows) in an answer to `Target.getTargets`.
+fn page_targets(reply: &Value) -> Vec<Value> {
+    reply
+        .get("targetInfos")
+        .and_then(Value::as_array)
+        .map(|t| {
+            t.iter()
+                .filter(|i| i.get("type").and_then(Value::as_str) == Some("page"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The launch error when the browser `pid` uses more than the cap right after it connected.
@@ -1129,6 +1235,34 @@ fn process_liveness(process: &Mutex<Supervised>, dir: &Path) -> Liveness {
 }
 
 /// The CPU time of the tree at `id`, from the caller's sampler or the OS.
+/// What every later command of the browser `process` is waited for with (user decision 763): its process tree (or the test's CPU
+/// sampler) and its DevTools messages, on the browser's clock.
+fn browser_watch(process: &Mutex<Supervised>, opts: &LaunchOptions) -> crate::cdp::Watch {
+    let id = lock(process).process();
+    let sampler = opts.cpu_sampler.clone();
+    crate::cdp::Watch {
+        progress: Arc::new(move || browser_progress(id, sampler.as_ref())),
+        clock: opts.clock.clone(),
+        ..crate::cdp::Watch::default()
+    }
+}
+
+/// The browser tree's progress for a watched command ([`crate::cdp::Watch`]): its CPU time and I/O from the OS, or the
+/// test's CPU sampler (CPU only). `None`: not measured this time (never idle).
+fn browser_progress(
+    id: Option<ProcessId>,
+    cpu: Option<&CpuSampler>,
+) -> Option<paddock_proc::Progress> {
+    let id = id?;
+    match cpu {
+        Some(sample) => sample(id).map(|d| paddock_proc::Progress {
+            cpu_micros: u64::try_from(d.as_micros()).unwrap_or(u64::MAX),
+            io_bytes: 0,
+        }),
+        None => paddock_proc::tree_progress(id),
+    }
+}
+
 fn sample_cpu(id: Option<ProcessId>, cpu: Option<&CpuSampler>) -> Option<Duration> {
     let id = id?;
     match cpu {

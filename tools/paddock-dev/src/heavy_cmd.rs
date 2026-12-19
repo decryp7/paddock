@@ -35,6 +35,8 @@ pub fn plan(
     let prefix = throttle_command_for(root, env, has, built, BUILD_LIMIT).map_err(|why| {
         format!("dev throttle: no machine-wide throttle slot, so `{}` was not started: {why}. Next: put `throttle` on PATH, set PADDOCK_THROTTLE, or fix the build of tools/throttle", command[0])
     })?;
+    // A command declared light (`crate::light`) goes through the quick lane beside the full slots, not behind a build (decision 418).
+    let prefix = crate::throttle::with_light(&prefix, crate::light::is_light(command));
     Ok(prefix.into_iter().chain(command.iter().cloned()).collect())
 }
 
@@ -166,6 +168,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(line, ["throttle", "run", "pre-push", "--", "cargo", "clippy"]);
+    }
+
+    /// Decision 418: a command the light table declares goes through the quick lane (`--light`); the same prefix with a heavy command
+    /// (the control) and a `PADDOCK_THROTTLE` that is not ours get no flag.
+    #[test]
+    fn a_declared_light_command_gets_the_light_flag_and_a_heavy_one_does_not() {
+        let built = OnceLock::new();
+        let on_path = |p: &str| p == "throttle";
+        let root = paddock_testkit::path::abs(["nonexistent"]);
+        let light: Vec<String> = ["npx", "playwright", "test", "--list"].map(String::from).to_vec();
+        let line = plan(&light, &HashMap::new(), &on_path, &root, &built).unwrap();
+        assert_eq!(line[..5], ["throttle", "run", "--light", "pre-push", "--"], "{line:?}");
+        let heavy = plan(&cmd(), &HashMap::new(), &on_path, &root, &built).unwrap();
+        assert!(!heavy.iter().any(|a| a == "--light"), "control: {heavy:?}");
+        let env = HashMap::from([("PADDOCK_THROTTLE".to_string(), "/x/heavy.sh".to_string())]);
+        let other = plan(&light, &env, &|_| false, &root, &built).unwrap();
+        assert_eq!(
+            other,
+            ["/x/heavy.sh", "npx", "playwright", "test", "--list"],
+            "a tool that is not ours has no such flag"
+        );
     }
 
     #[test]

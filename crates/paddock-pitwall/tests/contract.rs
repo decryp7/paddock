@@ -104,15 +104,25 @@ fn the_fake_serves_every_route_the_contract_names() {
     }
 }
 
-/// When Pitwall's source is at hand (`PADDOCK_PITWALL_HTTP_RS=<pitwall>/crates/pitwall-server/src/http.rs`), every route of the
-/// contract must still be in its router: the consumer-driven check that catches drift. Without the variable the test passes
-/// (CI of this repo has no Pitwall checkout); Pitwall's own CI runs it with the variable set.
+/// Pitwall's router, in this repository: every route of the contract must still be in it, the consumer-driven check that catches
+/// drift. The router is read as text from the app's folder (`docs/repo-graph.toml`, the input `pitwall-router-contract`, makes a change
+/// of that file reach this crate's tests); a missing file is a failure, never a pass (ER-33).
+const PITWALL_ROUTER: &str = "../../apps/pitwall/crates/pitwall-server/src/http.rs";
+
 #[test]
 fn pitwalls_router_still_has_every_route_of_the_contract() {
-    let Ok(path) = std::env::var("PADDOCK_PITWALL_HTTP_RS") else {
-        return;
-    };
-    let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(PITWALL_ROUTER);
+    let source = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}. Next step: the router lives at apps/pitwall/crates/pitwall-server/src/http.rs; if it moved, change PITWALL_ROUTER and the repo-graph input.",
+            path.display()
+        )
+    });
+    check_routes(&source);
+}
+
+/// Every route of the contract is in `source`, with its verb.
+fn check_routes(source: &str) {
     for (method, pattern) in PITWALL_ROUTES {
         let verb = method.to_ascii_lowercase();
         let line = source
@@ -124,6 +134,13 @@ fn pitwalls_router_still_has_every_route_of_the_contract() {
             "{pattern} is not a {method} route in Pitwall: {line}"
         );
     }
+}
+
+/// The positive control (ER-33): a router that lacks a route, or has it under another verb, fails the check.
+#[test]
+#[should_panic(expected = "Pitwall's router has no route")]
+fn a_router_without_a_route_of_the_contract_fails_the_check() {
+    check_routes("Router::new().route(\"/not-a-route\", get(h))");
 }
 
 #[test]

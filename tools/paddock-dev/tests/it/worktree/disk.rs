@@ -416,3 +416,46 @@ fn a_missing_root_is_not_measured_in_the_report_not_an_empty_disk() {
     assert_eq!(disk["measured"], false);
     assert!(disk["free_bytes"].is_null());
 }
+
+/// A worktree's test temp folder (`tt/<hash>`, owner `dev:test-tmp`) holding a git fixture the test kit marked (an origin-less clone
+/// with commits, as `paddock_testkit::git_fixture` templates are) is removable: the fixture is the kit's own scratch, rebuilt from its
+/// recipe. Landings kept such folders with "it has N commits that are on no remote" (ab77ced8, 39cf86be, 2026-12-18).
+fn test_tmp_with_fixture(fx: &Fixture, name: &str, owner: &str, marked: bool) -> PathBuf {
+    let dir = fx.root.join("tt").join(name);
+    let repo = dir.join("paddock-git-fixture-templates/shard/demo-1/clone");
+    std::fs::create_dir_all(&repo).unwrap();
+    paddock_dev::disk::record::write(
+        &dir,
+        &paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Build, owner),
+    )
+    .unwrap();
+    fx.git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    fx.git(&repo, &["add", "a.txt"]);
+    fx.git(&repo, &["commit", "-qm", "fixture"]);
+    if marked {
+        paddock_env::test_fixture::mark(&repo).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn a_test_temp_folder_whose_only_repository_is_a_marked_fixture_may_be_removed() {
+    let fx = Fixture::new();
+    let dir = test_tmp_with_fixture(&fx, "a1", paddock_dev::kept_folders::TEST_TMP_OWNER, true);
+    let proof = paddock_dev::safe_remove::check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+    assert!(proof.is_ok(), "{proof:?}");
+}
+
+/// Positive controls: the same repository unmarked is kept (it could be anyone's work), and a marked one is honoured only in a test
+/// temp folder, never under another owner's folder.
+#[test]
+fn an_unmarked_repository_or_a_marker_outside_a_test_temp_folder_is_still_kept() {
+    let fx = Fixture::new();
+    let unmarked = test_tmp_with_fixture(&fx, "b1", paddock_dev::kept_folders::TEST_TMP_OWNER, false);
+    let r = paddock_dev::safe_remove::check_with(&unmarked, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "{r:?}");
+    let elsewhere = test_tmp_with_fixture(&fx, "b2", "implementer:probe", true);
+    let r = paddock_dev::safe_remove::check_with(&elsewhere, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "{r:?}");
+}

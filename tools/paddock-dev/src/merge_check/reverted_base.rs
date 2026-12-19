@@ -10,8 +10,10 @@
 //! A revert that is itself reverted (a re-land by revert-of-revert, however deep) is not live, and neither is one that a later
 //! merge of the same branch in `member..target` re-landed. A live reverted merge is a finding for the member when the member holds
 //! the merge or any commit the merge brought in (a member forked from the reverted branch itself). A member forked before the
-//! merge, or a reverted commit that is not a merge, says nothing. It never fails the check: one `::warning::` line per reverted
-//! branch, with the next step.
+//! merge, or a reverted commit that is not a merge, says nothing. A reverted merge of another branch is one `::warning::` line per
+//! branch, with the next step (report-only, ER-41). A reverted merge of the member's own branch that the member has not re-applied
+//! and the merge does not name (`Paddock-Reland`) is a finding ([`own_open`]): a plain merge would keep the revert in force and lose
+//! the work silently (train bq, decision 407); `merge member` refuses it before merging ([`super::member`]).
 
 use super::{Merge, generator_step::Step};
 use crate::git::{Git, short};
@@ -49,6 +51,41 @@ fn subject_target(message: &str) -> Option<String> {
     let first = message.lines().next()?.trim();
     let s = first.strip_prefix("Revert \"")?.strip_suffix('"')?;
     (!s.is_empty()).then(|| s.to_string())
+}
+
+/// The branch a hand-made pull-out names in its subject, `revert: pull <branch> from <train>` (what an integrator writes when a train
+/// takes a member out again, user decision 407): the first line only, and only for a message with no `This reverts commit` line.
+pub(crate) fn pull_subject_branch(message: &str) -> Option<String> {
+    if !trailer_targets(message).is_empty() {
+        return None;
+    }
+    let first = message.lines().next()?.trim();
+    let rest = first.strip_prefix("revert: pull ")?;
+    let (name, _) = rest.split_once(" from ")?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The newest merge on the first-parent line before `from` that brought in `branch` (its `Paddock-Member`, else its subject): the merge a
+/// `revert: pull <branch> from ...` took out.
+fn pulled_merge(git: &Git, from: &str, branch: &str) -> Result<Option<String>, String> {
+    let log = git.text(&[
+        "log",
+        "--first-parent",
+        "--merges",
+        &format!("--format=%H%x00%s%x00{TRAILERS_FORMAT}%x01"),
+        &format!("{from}^"),
+    ])?;
+    for rec in log.split('\u{1}') {
+        let mut f = rec.trim_start().splitn(3, '\0');
+        let (Some(sha), Some(subject), Some(block)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        if merge_member(subject, block).branch == branch {
+            return Ok(Some(sha.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 /// The commits whose revert is still in force: `(reverted, reverter)` from `edges`, `(reverter, reverted)` pairs of full shas.
@@ -243,6 +280,17 @@ fn find(git: &Git, target: &str, member: &str) -> Result<Found, String> {
             }
         }
     }
+    for c in &commits {
+        if let Some(name) = pull_subject_branch(&c.message) {
+            match pulled_merge(git, &c.sha, &name)? {
+                Some(full) => edges.push((c.sha.clone(), full)),
+                None => unresolved.push(format!(
+                    "{} pulls {name}, and no merge of it is on the line before it",
+                    short(&c.sha)
+                )),
+            }
+        }
+    }
     let position: HashMap<&str, usize> = commits.iter().enumerate().map(|(i, c)| (c.sha.as_str(), i)).collect();
     let mut reverted = Vec::new();
     // In the order of `member..target` (newest first there), not by sha: the output order is the history's order.
@@ -274,7 +322,43 @@ fn find(git: &Git, target: &str, member: &str) -> Result<Found, String> {
     Ok(Found { reverted, unresolved })
 }
 
-/// The step for a merge: warnings, a warning that it could not look, or nothing (`None`) when the member is clean.
+/// The live reverts of merges of the member's own branch that a plain merge of it would leave in force: the member's commits are
+/// already part of the train through the reverted merge, so the merge brings nothing back and the work stays out without a word
+/// (train bq: `feat/e2e-prod-build-all` kept 684 reverted lines). `(merge, revert, merge subject, branch)` for each one that the member
+/// has not re-applied (`This reverts commit <revert>` in `target..member`) and that `named` (the `Paddock-Reland` trailers or the
+/// `--reland` values, full shas) does not carry. A member that only holds another branch's reverted merge stays a warning.
+pub(super) fn own_open(git: &Git, target: &str, member: &str, member_name: &str, named: &[String]) -> Result<Vec<LiveRevert>, String> {
+    let mut open = Vec::new();
+    for r in look(git, target, member)?.0 {
+        if !super::sync_member::is_own(&r.3, member_name)
+            || named
+                .iter()
+                .any(|n| resolve(git, n).ok().flatten().as_deref() == Some(r.1.as_str()))
+        {
+            continue;
+        }
+        if !reapplied(git, &r.1, target, member)? {
+            open.push(r);
+        }
+    }
+    Ok(open)
+}
+
+/// The one error line for the reverts [`own_open`] found: what happened, the revert, and the two ways out.
+pub(super) fn own_open_line(label: &str, member_name: &str, open: &[LiveRevert]) -> String {
+    let list = |f: fn(&LiveRevert) -> &str| open.iter().map(|r| short(f(r))).collect::<Vec<_>>().join(", ");
+    let first = open.first().map_or("", |r| short(&r.1));
+    format!(
+        "::error::{label}: {member_name} was merged into the train and then reverted (merge {}; revert {}), so a plain merge of it brings back nothing \
+and the work stays out. Next step: re-apply the revert in the member (`git revert {first}` on {member_name}, merge the train first), push, \
+then run `./dev merge member {member_name} --reland {first}`; or name it on a merge made by hand with a `Paddock-Reland: {first}` trailer.",
+        list(|r| &r.0),
+        list(|r| &r.1),
+    )
+}
+
+/// The step for a merge: warnings, a warning that it could not look, or nothing (`None`) when the member is clean. A member whose own
+/// merge the train reverted and that neither re-applied it nor names it (`Paddock-Reland`) is a finding, not a warning.
 pub fn run(git: &Git, merge: &Merge) -> Option<Step> {
     let [target, member] = merge.parents.as_slice() else { return None };
     let names = Names {
@@ -282,7 +366,30 @@ pub fn run(git: &Git, merge: &Merge) -> Option<Step> {
         member: &merge.member_name,
         merged: merge.commit.is_some(),
     };
-    of_refs(git, &merge.label, target, member, &names)
+    let step = of_refs(git, &merge.label, target, member, &names);
+    let who = merge_member(merge.message.lines().next().unwrap_or(""), &merge.trailers);
+    let name = if who.branch.is_empty() {
+        merge.member_name.clone()
+    } else {
+        who.branch.clone()
+    };
+    let open = match own_open(git, target, member, &name, &who.relands) {
+        Ok(open) => open,
+        Err(_) => return step, // the report step above already says what it could not read
+    };
+    if open.is_empty() {
+        return step;
+    }
+    let mut text = step.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+    text.push(own_open_line(&merge.label, &name, &open));
+    Some(Step {
+        text,
+        data: json!({
+            "outcome": "findings",
+            "own_reverted": open.iter().map(|r| json!({"branch": r.3, "merge": r.0, "revert": r.1})).collect::<Vec<_>>(),
+        }),
+        exit: Exit::Findings,
+    })
 }
 
 /// The same for a member and a target that have no merge result (they conflict: the case that matters most, since a member built
@@ -364,6 +471,21 @@ mod tests {
 
     fn edge(reverter: &str, reverted: &str) -> (String, String) {
         (reverter.to_string(), reverted.to_string())
+    }
+
+    #[test]
+    fn a_pull_subject_names_the_branch_and_only_without_the_trailer() {
+        assert_eq!(
+            pull_subject_branch("revert: pull chore/x from train bl\n\nwhy").as_deref(),
+            Some("chore/x")
+        );
+        assert_eq!(pull_subject_branch("revert: pull chore/x"), None, "no train named");
+        assert_eq!(pull_subject_branch("revert: something else from a"), None);
+        assert_eq!(
+            pull_subject_branch("revert: pull chore/x from t\n\nThis reverts commit abcdef1234567."),
+            None,
+            "git's own line wins"
+        );
     }
 
     #[test]

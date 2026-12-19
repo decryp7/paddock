@@ -51,15 +51,14 @@ pub enum Match {
 }
 
 /// The path registers, declared once. A register is a file a tool or a person keeps by hand with repo-relative paths in it.
-pub const REGISTERS: [Match; 15] = [
+pub const REGISTERS: [Match; 14] = [
     // Ownership and plan inputs.
     Match::Exact("CODEOWNERS"),
     Match::Exact("docs/repo-graph.toml"),
     Match::Exact("docs/generators.toml"),
-    // Registers of copies, gates, escapes, endpoints and features.
+    // Registers of copies, gates, endpoints and features.
     Match::Exact("docs/known-copies.toml"),
     Match::Exact("docs/gates.toml"),
-    Match::Exact("docs/escape-register.toml"),
     Match::Exact("docs/ipc-endpoints.toml"),
     Match::Exact("docs/shared-crate-features.toml"),
     // Waivers and the conformance contract.
@@ -264,16 +263,20 @@ impl Check for C183 {
             match ctx.moves() {
                 Ok(m) => m.to_vec(),
                 Err(why) => {
-                    // A warning that says what was not measured, never a pass and never a CI error: a shallow checkout cannot read the moves.
-                    findings.push(Finding::warn(
-                        "C183",
-                        RULE,
-                        SELF_FILE,
-                        1,
-                        format!("not measured: the files git sees renamed or deleted could not be read ({why}), so no register line was judged"),
-                        "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with.",
-                    )
-                    .as_base_note());
+                    // What was not measured is said, never a pass: a warning locally, and in CI (where a shallow or `blob:none` clone is a
+                    // fault of the checkout, not of the code) a not-measured error no waiver covers (ADR 0089), as the growth checks do.
+                    let message = format!(
+                        "not measured: the files git sees renamed or deleted could not be read ({why}), so no register line was judged"
+                    );
+                    let fix = "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with.";
+                    let finding = if ctx.in_ci() {
+                        Finding::error("C183", RULE, SELF_FILE, 1, message, fix)
+                            .unwaivable()
+                            .with_outcome(super::outcome::Outcome::NotMeasured)
+                    } else {
+                        Finding::warn("C183", RULE, SELF_FILE, 1, message, fix)
+                    };
+                    findings.push(finding.as_base_note());
                     Vec::new()
                 }
             }

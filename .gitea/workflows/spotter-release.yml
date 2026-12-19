@@ -32,6 +32,10 @@ on:
         type: boolean
         default: false
 
+# The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
+env:
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+
 # A newer push to main supersedes the run still going; a tag has its own ref, so a release is never cancelled by a later push. The group differs from ci.yml's (that
 # one is called below and names this workflow too), or the called workflow would cancel its caller.
 concurrency:
@@ -50,15 +54,37 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       # 'true' when the app is not active (docs/ci-active-apps.toml): the verdict says so instead of failing a manual run.
       inactive: ${{ steps.plan.outputs.inactive }}
+    env:
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
-      # needs (./dev ci runner-wait); the queued run is what scheduled runs yield to. Other events: nothing.
-      - uses: ./.gitea/actions/runner-wait
+      # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
+      - uses: ./.gitea/actions/dev-tool-cache
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # The audit of 2026-12-16 (user decision 446): the one test that extracts the real pinned Chrome for Testing archive of Spotter's own
+      # manifest and starts the browser (`the_real_pinned_archive_extracts_and_runs`, #[ignore]d and gated on the archive's path) runs on a tag,
+      # here in the plan job, so that a red one stops `gates` and `release` (both need the plan). The installer downloads the archive, checks its
+      # SHA-256 against the manifest and keeps the zip (`zip-out`); the test checks the hash again, extracts it with its links and asks the
+      # browser for `--version`.
+      # (setup-rust has no `if:`: conformance/test/ci-actions.test.mjs wants an unconditional one in every job that runs cargo.)
+      - uses: ./.gitea/actions/setup-rust
+      - uses: ./.gitea/actions/install-test-browser
+        if: ${{ startsWith(github.ref, 'refs/tags/spotter-v') }}
         with:
-          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          catalogue: apps/spotter/crates/spotter-render/src/chromium-manifest.toml
+          env-prefix: SPOTTER
+          zip-out: ${{ runner.temp }}/spotter-chromium.zip
+      - name: The real pinned archive extracts and runs
+        if: ${{ startsWith(github.ref, 'refs/tags/spotter-v') }}
+        working-directory: apps/spotter
+        env:
+          SPOTTER_TEST_CHROMIUM_ZIP: ${{ runner.temp }}/spotter-chromium.zip
+        run: cargo nextest run --locked --profile ci -p spotter-render --test install --run-ignored only -E 'test(the_real_pinned_archive_extracts_and_runs)' --no-tests=fail
       # ./dev plan for Spotter, and the skip of a main push whose commit carries a spotter-v* tag (the tag run is the gate).
       # The nightly builds installers even when main's CI nightly was green.
       - id: plan
@@ -68,10 +94,15 @@ jobs:
           tag-pattern: spotter-v*
           nightly-marker: "false"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          release: "true"
           workflow: spotter-release.yml
           # Full when the gates job runs (a tag, or a dispatch with gates on): the scope of the plan action's verdict line.
           full: ${{ startsWith(github.ref, 'refs/tags/spotter-v') || github.event.inputs.gates == 'true' }}
+
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/spotter-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app spotter --root apps/spotter --only C07,C08 --paddock .
 
   # A tag is gated by exactly Spotter's legs of ci.yml (all of them, both halves, on the tagged commit).
   gates:
@@ -82,8 +113,8 @@ jobs:
     with:
       app: spotter
       release: true
-      # A manual run with gates is the "one CI build with bundles" before a tag: WebKit included, as the old bundles run was.
-      webkit: ${{ github.event_name == 'workflow_dispatch' }}
+      # No `webkit` input (user decision 382, rule 54 (a4)): a manual run with gates builds the installers and runs the legs, WebKit only
+      # on a tag (the planner reads the ref); the train's ci.yml run and the nightly test the rest.
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
@@ -119,6 +150,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -153,6 +185,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}

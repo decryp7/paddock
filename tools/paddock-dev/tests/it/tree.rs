@@ -237,7 +237,7 @@ fn graph_rust_checks_windows_clippy_and_last_packages_follow_the_apps_contract()
         .collect()
     };
     assert!(win("pitwall").iter().all(|v| v == "true") && !win("pitwall").is_empty());
-    assert!(win("pitcrew").iter().all(|v| v == "false") && !win("pitcrew").is_empty());
+    assert!(win("pitcrew").iter().all(|v| v == "true") && !win("pitcrew").is_empty());
     let last: std::collections::BTreeSet<&str> = pw.iter().map(|l| l["last_packages"].as_str().unwrap()).collect();
     assert_eq!(last, ["pitwall-app"].into());
     assert!(
@@ -738,15 +738,15 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
 #[test]
 fn every_scheduled_workflow_skips_while_a_train_is_in_ci_and_never_marks_a_skipped_run() {
     let dir = root().join(".gitea/workflows");
-    let mut scheduled = 0;
+    let mut scheduled = std::collections::BTreeSet::new();
     for e in std::fs::read_dir(&dir).unwrap() {
         let path = e.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
         if !text.contains("\n  schedule:\n") {
             continue;
         }
-        scheduled += 1;
         let name = path.file_name().unwrap().to_string_lossy().to_string();
+        scheduled.insert(name.trim_end_matches(".yml").to_string());
         assert!(
             text.contains(&format!(
                 "uses: ./.gitea/actions/schedule-skip\n        with:\n          workflow: {name}\n"
@@ -763,7 +763,24 @@ fn every_scheduled_workflow_skips_while_a_train_is_in_ci_and_never_marks_a_skipp
             );
         }
     }
-    assert!(scheduled >= 9, "the scheduled workflows were found ({scheduled})");
+    // The schedules table of docs/ci-schedules.md names exactly the workflows that have a `schedule:` trigger: neither side holds a
+    // hand-typed number (ER-42), so adding or deleting one is a change of the file and of its row only.
+    let doc = std::fs::read_to_string(root().join("docs/ci-schedules.md"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let listed: std::collections::BTreeSet<String> = doc
+        .lines()
+        .skip_while(|l| !l.starts_with("| Workflow | Cron (UTC)"))
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .filter_map(|l| l.trim_start_matches('|').split('|').next())
+        .map(|c| c.trim().to_string())
+        .collect();
+    assert!(!listed.is_empty(), "the schedules table of docs/ci-schedules.md was found");
+    assert_eq!(
+        scheduled, listed,
+        "the workflows with a schedule trigger, and the rows of docs/ci-schedules.md"
+    );
     let plan = std::fs::read_to_string(root().join(".gitea/actions/plan/action.yml")).unwrap();
     assert!(plan.contains("ci schedule-skip"));
     let action = std::fs::read_to_string(root().join(".gitea/actions/schedule-skip/action.yml")).unwrap();
@@ -1098,7 +1115,7 @@ fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metad
 fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_they_feed() {
     assert_eq!(run(&["icons/shell-demo/shell-demo-macos-1024.png"])["apps"], json!(["shell-demo"]));
     // Apps without a CI workflow yet (pacenotes, sighter) are not planned: every app that has one is.
-    for f in ["icons/tools/build.mjs", "conformance/src/checks/C03-icons.mjs"] {
+    for f in ["icons/tools/build.mjs", "conformance/src/checks/C07-release-preflight.mjs"] {
         let got = names(&run(&[f])["apps"]);
         assert!(got.len() >= 5 && got.iter().all(|a| apps().contains(a)), "{f}: {got:?}");
     }

@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C79"
+ ],
+ "findings": [
+  {
+   "check": "C79",
+   "severity": "error",
+   "rule": 53,
+   "file": "src/bin/listed.rs",
+   "line": 1,
+   "message": "can start supervised children but does not call the orphan guardian first in main: if it is killed, they run on",
+   "fix": "Call `paddock_proc::guardian::run_if_requested();` first thing in `main` (ADR 0076 amendment 2026-11-09)."
+  },
+  {
+   "check": "C79",
+   "severity": "warn",
+   "rule": 53,
+   "file": "src/main.rs",
+   "line": 1,
+   "message": "does not call the orphan guardian yet (Debrief app: adopts in 1.2)",
+   "fix": "Call `paddock_proc::guardian::run_if_requested();` first thing in `main` (ADR 0076 amendment 2026-11-09)."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 1
+}

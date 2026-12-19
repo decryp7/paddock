@@ -46,7 +46,7 @@ pub struct Finding {
     pub outcome: Option<Outcome>,
     /// The JSON key order of the JavaScript object this mirrors: waiver findings put `file` and `line` before `rule`.
     where_first: bool,
-    /// The reason of a comment at the finding's site that waives it: the host counts it as waived (with `expires` "inline"), not as a finding.
+    /// The reason of a comment at the finding's site that waives it: the host counts it as waived, not as a finding.
     pub inline_waiver: Option<String>,
     /// Set on a finding about the base of a shrink-only list, never about the code the check judges ([`BaseFinding`]). A typed marker, so a
     /// test or a reader separates these from a check's own findings without reading message text (ER-42, `check::split_base_findings` in
@@ -170,16 +170,16 @@ pub struct Waived {
     pub finding: Finding,
     /// The waiver's reason.
     pub reason: String,
-    /// The waiver's last day, `YYYY-MM-DD`.
-    pub expires: String,
+    /// A comment at the finding's site waived it (no file waiver).
+    pub inline: bool,
 }
 
 impl Waived {
-    /// The finding's JSON plus `waiver: { reason, expires }`.
+    /// The finding's JSON plus `waiver: { reason, inline }`.
     pub fn json(&self) -> Value {
         let mut v = self.finding.json();
         if let Value::Object(m) = &mut v {
-            m.insert("waiver".into(), json!({"reason": self.reason, "expires": self.expires}));
+            m.insert("waiver".into(), json!({"reason": self.reason, "inline": self.inline}));
         }
         v
     }

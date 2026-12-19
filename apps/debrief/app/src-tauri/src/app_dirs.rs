@@ -203,20 +203,10 @@ pub fn sweep_in_background(
     }
 }
 
-/// Sets the modification time of a folder (marks it used now, or backdates it in a test).
+/// Sets the modification time of a folder (marks it used now, or backdates it in a test): the shared setter, which opens a folder the
+/// way Windows needs (`paddock_env::file_time::set_modified`).
 pub fn set_folder_mtime(folder: &Path, when: std::time::SystemTime) -> std::io::Result<()> {
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        // A folder is opened with backup semantics, for attribute writes only.
-        std::fs::OpenOptions::new()
-            .access_mode(0x100)
-            .custom_flags(0x0200_0000)
-            .open(folder)?
-    };
-    #[cfg(not(windows))]
-    let file = std::fs::File::open(folder)?;
-    file.set_modified(when)
+    paddock_env::file_time::set_modified(folder, when)
 }
 
 /// Debrief's config folder (settings, profiles, window state).

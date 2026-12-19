@@ -323,7 +323,7 @@
      "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
      "waiver": {
       "reason": "pinned layout",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],
@@ -400,7 +400,7 @@
      "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
      "waiver": {
       "reason": "own reason",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],
@@ -458,7 +458,7 @@
      "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
      "waiver": {
       "reason": "filler data",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],
@@ -499,7 +499,7 @@
      "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
      "waiver": {
       "reason": "filler data",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],
@@ -566,7 +566,7 @@
      "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
      "waiver": {
       "reason": "pinned layout",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],
@@ -677,7 +677,7 @@
      "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
      "waiver": {
       "reason": "filler data",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],
@@ -781,7 +781,7 @@
      "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
      "waiver": {
       "reason": "filler data",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],
@@ -822,7 +822,7 @@
      "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
      "waiver": {
       "reason": "own reason",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],

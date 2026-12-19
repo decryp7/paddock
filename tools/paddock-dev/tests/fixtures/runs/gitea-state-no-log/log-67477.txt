@@ -1,0 +1,6 @@
+2026-12-11T15:55:13.0457411Z Job: app
+2026-12-11T15:56:13.9261357Z [32;1m    Starting[0m [1m424[0m tests across [1m9[0m binaries
+2026-12-11T15:56:23.9384834Z [32;1m     Summary[0m [  10.014s] [1m424[0m tests run: [1m424[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-11T15:56:54.2568049Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T15:56:54.2568049Z Cleaning up container for job app pitcrew (windows-latest)
+2026-12-11T15:56:56.7323664Z Job succeeded

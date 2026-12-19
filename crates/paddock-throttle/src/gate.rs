@@ -17,6 +17,22 @@ pub trait LoadSource: Send + Sync {
     fn available_memory_mb(&self) -> Option<u64> {
         None
     }
+    /// The memory totals and swap in MiB (`total`, `swap used`, `swap total`); `None` when the platform cannot say. A machine with no
+    /// swap answers a swap total of 0, which is a measurement, not a gap.
+    fn memory_totals_mb(&self) -> Option<MemoryTotals> {
+        None
+    }
+}
+
+/// The memory totals of the machine, in MiB: what `./dev health` judges next to the available memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryTotals {
+    /// All memory.
+    pub total_mb: u64,
+    /// Swap in use.
+    pub swap_used_mb: u64,
+    /// All swap (0 when the machine has none).
+    pub swap_total_mb: u64,
 }
 
 /// The operating system's load average and CPU idle share. The idle share is measured between two readings at least
@@ -82,6 +98,18 @@ impl LoadSource for SysLoad {
         // sysinfo answers 0 when it cannot read the figure: that is "unknown", not "no memory left".
         (bytes > 0).then_some(bytes / (1024 * 1024))
     }
+
+    fn memory_totals_mb(&self) -> Option<MemoryTotals> {
+        let mut sys = sysinfo::System::new().ok()?;
+        sys.refresh_memory();
+        let mb = |b: u64| b / (1024 * 1024);
+        // sysinfo answers 0 when it cannot read the total: unknown, never "no memory".
+        (sys.total_memory() > 0).then(|| MemoryTotals {
+            total_mb: mb(sys.total_memory()),
+            swap_used_mb: mb(sys.used_swap()),
+            swap_total_mb: mb(sys.total_swap()),
+        })
+    }
 }
 
 /// A load made by hand, for tests.
@@ -93,11 +121,11 @@ pub struct FakeLoad(
 );
 
 impl FakeLoad {
-    /// A load of `one` (the other averages equal it), 100 % idle and 64 GiB of memory available.
+    /// A load of `one` (the other averages equal it), the idle share that goes with it ([`FakeLoad::set`]) and 64 GiB of memory available.
     pub fn new(one: f64) -> FakeLoad {
         FakeLoad(
             Mutex::new(Some([one, one, one])),
-            Mutex::new(Some(100.0)),
+            Mutex::new(Some(Self::idle_of(one))),
             Mutex::new(Some(64 * 1024)),
         )
     }
@@ -113,11 +141,19 @@ impl FakeLoad {
             *m = idle;
         }
     }
-    /// Changes the load.
+    /// Changes the load, and the idle share with it as a machine would show it: a load of [`FakeLoad::BUSY_LOAD`] or more is a machine with
+    /// 30 % of the CPU idle (4 of 14 cores, under the 7 a second step needs), under it a machine 100 % idle. A test that wants them apart
+    /// calls [`FakeLoad::set_idle`] after.
     pub fn set(&self, one: f64) {
         if let Ok(mut m) = self.0.lock() {
             *m = Some([one, one, one]);
         }
+        self.set_idle(Some(Self::idle_of(one)));
+    }
+    /// The load at and above which the fake shows a busy CPU.
+    pub const BUSY_LOAD: f64 = 10.0;
+    fn idle_of(load: f64) -> f64 {
+        if load >= Self::BUSY_LOAD { 30.0 } else { 100.0 }
     }
     /// A platform without a load average.
     pub fn none() -> FakeLoad {
@@ -150,6 +186,12 @@ pub struct Pressure {
     pub idle: Option<f64>,
     /// Memory available (free plus reclaimable) in MiB, when known.
     pub memory_mb: Option<u64>,
+    /// The CPU idle share this waiter read at its previous poll, when it read one: a second slot opens only when two readings a poll
+    /// apart both say so (the hysteresis, user decision 420).
+    pub idle_prev: Option<f64>,
+    /// How many of the steps running were admitted less than [`RAMP_SECS`] ago: their load is not in the idle share yet, so their cores
+    /// are reserved (user decision 420).
+    pub recent_steps: u32,
 }
 
 /// Build jobs one heavy step gets at most (`CARGO_BUILD_JOBS=2` is the family's cap for a builder, ER-24; the push gate sets the same).
@@ -158,56 +200,98 @@ pub const CORES_PER_SLOT: f64 = 2.0;
 /// test rows at once (4 test threads each) finished fewer per hour than two (7 each), docs/benchmarks.md, "Concurrent push-gate test rows
 /// on the shared Mac" (2026-11-25).
 pub const MAX_AUTO_SLOTS: u32 = 2;
-/// The 5-minute load, as a share of the cores, under which more than one step may run: entry 0 is the limit for 2 steps at once. 0.85
-/// (11.9 on 14 cores): every batch of that measurement started under a 5-minute load of 12, and two at once gave 22 % more rows per hour
-/// than one there; above it there is no measurement that a second step helps.
-pub const SLOT_LOAD_SHARE: [f64; MAX_AUTO_SLOTS as usize - 1] = [0.85];
+/// The 5-minute load, as a share of the cores, at and above which no further step opens (user decision 420; it was the limit of the
+/// second slot, 0.85, until then). Only a brake against cycling: a machine whose average stays at twice its cores is overloaded
+/// whatever the idle share of one reading says. The same factor as the quick lane's 1-minute brake ([`cheap_admitted`]).
+pub const LOAD5_BRAKE_SHARE: f64 = 2.0;
+/// Seconds a step admitted just now is counted at its full share of the cores: the CPU idle share lags a start (a compile or a test run
+/// takes seconds to fill its threads), so without this two steps admitted one poll apart both see an idle machine.
+pub const RAMP_SECS: u64 = 20;
 /// Memory one heavy step is counted to use, in MiB: a builder at `CARGO_BUILD_JOBS=2` (rustc with LTO off, a linker, a test binary).
 /// The one place this is decided; the admission rule and its tests read it from here (ER-22).
 pub const MEMORY_PER_SLOT_MB: u64 = 3072;
 /// Memory that must stay available after a step is admitted, in MiB. On 2026-11-22 free memory fell to about 1 GB with 16 GB compressed
 /// while load and CPU still looked acceptable (ER-24): twice that is kept back for the rest of the machine.
 pub const MEMORY_RESERVE_MB: u64 = 2048;
-/// The most rows expected to be quick (see [`CHEAP_SECS`]) that run beside the full slots at once.
-pub const CHEAP_LANE: u32 = 2;
+/// The most quick rows that run beside the full slots at once: rows the history says take under [`CHEAP_SECS`] and commands the caller
+/// declares light (`--light`, user decision 418; [`LIGHT_LIMIT_SECS`]).
+pub const CHEAP_LANE: u32 = 4;
+/// The class limit of a declared light command, in seconds of wall time (about one CPU-minute for a command that uses one core). A light
+/// command that runs longer is reported (`::warning::`, `throttle.light-over`), never silently let through: its declaration is wrong or
+/// its cost grew, and it is taking a place that quick rows need.
+pub const LIGHT_LIMIT_SECS: f64 = 120.0;
+
+/// Whether a declared light command that ran `ran_secs` is over its class limit ([`LIGHT_LIMIT_SECS`]).
+pub fn light_over(light: bool, ran_secs: f64) -> bool {
+    light && ran_secs > LIGHT_LIMIT_SECS
+}
 /// A row whose measured run time is under this many seconds goes first: it does not wait behind long steps.
 pub const CHEAP_SECS: f64 = 10.0;
 /// A quick row is admitted beside the full slots only while the CPU has at least this idle share: it adds `CORES_PER_SLOT` cores for
 /// seconds, so the 15-minute load is no reason to hold it, but a CPU with no idle left is.
 pub const CHEAP_MIN_IDLE_PERCENT: f64 = 15.0;
 
-/// The 5-minute load under which `n` steps may run at once on `cpus` cores; `None` for one (always allowed) and above
-/// [`MAX_AUTO_SLOTS`].
-pub fn slot_load_limit(cpus: u32, n: u32) -> Option<f64> {
-    let i = usize::try_from(n.checked_sub(2)?).ok()?;
-    SLOT_LOAD_SHARE.get(i).map(|share| share * f64::from(cpus))
+/// The cores one more step is counted to take: half of the cores (the queue's rule, off by default), so a second step opens only
+/// when half the machine is free for it.
+pub fn extra_step_cores(cpus: u32) -> f64 {
+    f64::from(cpus) / f64::from(MAX_AUTO_SLOTS)
 }
 
-/// How many heavy steps may run together now, between 1 and `max` (and never above [`MAX_AUTO_SLOTS`]): the most `n` whose
-/// [`slot_load_limit`] the **5-minute load** is under, and as many as the memory available holds. The count is of ALL steps running,
-/// ours included: their own load is in the average, which is why the limits come from a measurement of steps running together (user
-/// decision 2026-11-25: several slots when the machine is idle enough, one otherwise). Every step admitted while `n` may run gets `1/n`
-/// of the cores ([`step_threads`]), so a second or third step does not add threads beyond the cores (ER-48). One while a container run
-/// is going (or is the request: it runs alone), and one when the load or the memory is unknown: nothing is guessed in favour of running
-/// more (ER-24, ER-33). Pure: numbers in, a count out.
-pub fn allowed_slots(max: u32, cpus: u32, p: &Pressure, container: bool) -> u32 {
+/// How many heavy steps may run together now, between 1 and `max` (and never above [`MAX_AUTO_SLOTS`]), from what is free **now**
+/// (user decision 420; it followed the lagging 5-minute load until then, which held a second slot closed for hours on a half idle
+/// machine, docs/benchmarks.md, "The second slot follows the 5-minute load"):
+///
+/// - the steps running now, `running`, always keep their slots: a count that follows the free cores never drops below it, so nothing is
+///   stopped or sent back to the queue by a load that rises;
+/// - one more for each [`extra_step_cores`] free: `cpus x idle` less the cores reserved for the steps admitted less than [`RAMP_SECS`]
+///   ago ([`Pressure::recent_steps`], whose load the idle share does not show yet);
+/// - the idle share is the lower of this reading and the one a poll earlier ([`Pressure::idle_prev`]): a single quiet sample opens
+///   nothing, and none is read as closed (the first poll of a waiter);
+/// - the 5-minute load at or above [`LOAD5_BRAKE_SHARE`] of the cores opens nothing;
+/// - memory as before: as many steps as the memory available after the reserve holds ([`MEMORY_PER_SLOT_MB`]).
+///
+/// One while a container run is going (or is the request: it runs alone). An unknown idle share, load or memory opens nothing and
+/// takes nothing away (ER-24, ER-33: nothing is guessed in favour of running more). Pure: numbers in, a count out.
+pub fn allowed_slots(max: u32, cpus: u32, p: &Pressure, running: u32, container: bool) -> u32 {
+    allowed_slots_with(max, cpus, p, running, container, extra_step_cores(cpus))
+}
+
+/// [`allowed_slots`] with the cores one more step is counted to take given: the replay of a recorded day compares sizes.
+pub fn allowed_slots_with(
+    max: u32,
+    cpus: u32,
+    p: &Pressure,
+    running: u32,
+    container: bool,
+    step_cores: f64,
+) -> u32 {
     if max <= 1 || container {
         return 1;
     }
-    let (Some(load5), Some(memory)) = (p.load5, p.memory_mb) else {
-        return 1;
+    let max = max.min(MAX_AUTO_SLOTS);
+    let keep = running.clamp(1, max);
+    let (Some(load5), Some(idle), Some(memory)) = (p.load5, p.idle, p.memory_mb) else {
+        return keep;
     };
-    if !load5.is_finite() {
-        return 1;
+    if !load5.is_finite() || !idle.is_finite() {
+        return keep;
     }
-    let by_load = (2..=MAX_AUTO_SLOTS)
-        .rev()
-        .find(|n| slot_load_limit(cpus, *n).is_some_and(|limit| load5 < limit))
-        .unwrap_or(1);
-    // The memory left after the reserve, `MEMORY_PER_SLOT_MB` a step: the second step is refused when it would not fit.
     let by_memory = memory.saturating_sub(MEMORY_RESERVE_MB) / MEMORY_PER_SLOT_MB;
     let by_memory = u32::try_from(by_memory).unwrap_or(u32::MAX);
-    by_load.min(by_memory).clamp(1, max)
+    let extra = match p.idle_prev {
+        Some(prev)
+            if prev.is_finite()
+                && load5 < LOAD5_BRAKE_SHARE * f64::from(cpus)
+                && step_cores > 0.0 =>
+        {
+            let free = f64::from(cpus) * idle.min(prev).clamp(0.0, 100.0) / 100.0;
+            let free = (free - f64::from(p.recent_steps) * step_cores).max(0.0);
+            // Small epsilon: 7.0 free cores of 14 must count as one step, not 0.9999.
+            (free / step_cores + 1e-9).floor() as u32
+        }
+        _ => 0,
+    };
+    running.saturating_add(extra).min(by_memory).clamp(1, max)
 }
 
 /// Whether a quick row (expected under [`CHEAP_SECS`]) may start beside the full slots now: the machine has the idle CPU and the memory
@@ -230,48 +314,12 @@ pub fn auto_max_slots(cpus: u32) -> u32 {
     (cpus / 4).clamp(1, MAX_AUTO_SLOTS)
 }
 
-/// The threads one step may use (ER-48).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StepThreads {
-    /// `CARGO_BUILD_JOBS`.
-    pub build_jobs: u32,
-    /// `NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS`.
-    pub test_threads: u32,
-}
-
-/// The threads of a step admitted while `share` steps may run at once: `cores / share` test threads (all of them for a step alone, as
-/// before), and that many build jobs up to the family's cap of `CORES_PER_SLOT`. Steps at once times threads stay within the cores.
-pub fn step_threads(cpus: u32, share: u32) -> StepThreads {
-    let per = (cpus / share.max(1)).max(1);
-    StepThreads {
-        build_jobs: per.min(CORES_PER_SLOT as u32),
-        test_threads: per,
-    }
-}
-
-/// The variables throttle gives the command for its share of the cores, leaving out any the caller set itself (its value wins, ER-47).
-pub fn step_env(
-    cpus: u32,
-    share: u32,
-    get: &dyn Fn(&str) -> Option<String>,
-) -> Vec<(String, String)> {
-    let t = step_threads(cpus, share);
-    [
-        ("CARGO_BUILD_JOBS", t.build_jobs),
-        ("NEXTEST_TEST_THREADS", t.test_threads),
-        ("RUST_TEST_THREADS", t.test_threads),
-    ]
-    .into_iter()
-    .filter(|(k, _)| get(k).is_none())
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect()
-}
-
 /// Whether a command line is a container run (`docker`, `podman`, `nerdctl`, or the family's `linux-container.sh`): it counts as a
 /// builder of its own and runs alone, because the VM behind it takes the memory and cores that `throttle` cannot see.
 pub fn is_container_command(cmdline: &str) -> bool {
     cmdline.split_whitespace().any(|t| {
         let base = t.rsplit('/').next().unwrap_or(t);
+        // conformance: no-local-vm — recognises a container command line to run it alone, starts nothing
         matches!(base, "docker" | "podman" | "nerdctl") || base == "linux-container.sh"
     })
 }

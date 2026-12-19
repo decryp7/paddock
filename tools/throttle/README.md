@@ -7,11 +7,19 @@ real ports (user decision 77, 2026-11-26). Everything else is the shared crate `
 are there, as are the fake-world tests `tests/it/{ported,slots,priority,share,admission,logging,filelock}.rs`).
 
 ```sh
-throttle run [--high] [--no-gate] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent> -- <command...>
+throttle run [--high] [--no-gate] [--light] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent> -- <command...>
 throttle status
 ```
 
-`run` queues (a FIFO ticket; `--high` goes first), takes the lock, waits for the load gate (1-minute load below the
+**No queue (user decision 584, 2026-12-17; a five-day trial).** By default `run` starts the command at once: no ticket, slot, load gate,
+weight or priority marker, so `--high`, `--gate-load`, `--slots`, `--queue-max` and `--queue-stall` have no effect. The command runs at normal
+priority (only `--low` lowers a step: nice 10, below normal on Windows, children inherit it) and sets no job or thread number (user decisions 605 to 607, 613, 652: every tool uses its
+own default, the operating system shares the machine, and a variable the caller set reaches the command as it is, in both modes). The line says `<agent> starts at once (no queue)`; the status file keeps its `queued`, `admitted` (`queued_secs` 0) and `done`
+events. A container run no longer runs alone (nothing counts the steps; rule 101 keeps containers off this Mac). The run log, the hang detector (`--stall`), masking and the held child are as before. **To go back,** set
+`QUEUE_DEFAULT` to `true` in `crates/paddock-throttle/src/config.rs` (one line), or `THROTTLE_QUEUE=1` for one process; the rest of this
+file describes that queue, which stays until it is deleted.
+
+When the queue is on, `run` queues (a FIFO ticket; `--high` goes first), takes the lock, waits for the load gate (1-minute load below the
 threshold, default 30), runs the command with your stdio, releases, and exits with the command's code (127 not found, 126
 not runnable, 128+signal for a signal, 130/143 when `throttle` itself was interrupted/terminated; the command's whole process
 tree is ended then).
@@ -35,7 +43,13 @@ reduced to `[A-Za-z0-9._-]`). It prints `<agent> run log <path>` when the comman
 find it (docs/dev-setup.md, "Where things live"): `PADDOCK_DEV_TARGETS`, else the parent of `git config paddock.worktreeRoot`, else of
 `PADDOCK_WORKTREE_ROOT` (`capture::dev_targets_of`, a registered copy of `tools/paddock-dev/src/places.rs`; `./dev throttle` passes
 the folder it derives). With none, the logs go to `<lock folder>/runs`. A log that cannot be written is said, and the run goes on with the
-terminal only. This is ADR 0090's captured tool output in its minimal form: a whole capture of each run, nothing parsed.
+terminal only. This is ADR 0090's captured tool output in its minimal form: a whole capture of each run.
+
+**The final record (user decision 422).** When the command ends, throttle writes one JSON line as the very last line of the log, once:
+`{"throttle":"run-end","v":1,"exit":<code>,"seconds":<s>,"state":"ran|hung","log":"<this log's path>"}`
+(`capture::RunEnd`). `capture::read_end(tail, log)` is its one reader: only the last non-empty line counts, and only a version-1 record that
+names this very log, so queue lines that look like an ending and a nested run's record copied into the log are never an end. `./dev wait
+--run <log>` waits for it.
 
 The run logs are a shared cache (ER-51): **owner** throttle, which writes and removes only names of its own shape; **size** at most 128 MiB
 a log (the rest still reaches the terminal, and the log says where it stopped) and the newest 20 logs per agent; **eviction** at the
@@ -43,17 +57,24 @@ start of every run: the agent's logs beyond the newest 20, and every agent's log
 numbers are decided).
 
 **Hang detector, `--stall S`** (or `THROTTLE_STALL`; the flag wins). When the command has written nothing **and** its process tree (the
-command and everything below it, by identity) has used no CPU for `S` seconds, throttle says and logs
-`hung: no output and no CPU for S s`, ends the tree by the identity it holds (pid plus start time: the group, then each process of the
-tree, `paddock_proc::kill_tree`; never by name, rule 53) and exits **81**. Output is watched all the time; CPU is read (`tree_cpu_time`,
+command and everything below it, by identity) has used no CPU and read or written no bytes for `S` seconds, throttle says and logs
+`hung: no output, CPU or I/O for S s`, ends the tree by the identity it holds (pid plus start time: the group, then each process of the
+tree, `paddock_proc::kill_tree`; never by name, rule 53) and exits **81**. Output is watched all the time; CPU and I/O are read (`tree_progress`,
 macOS, Linux and Windows) only after the output has been quiet for a quarter of `S` (at most 1 s). Any change of the CPU sum is activity.
 A CPU time that cannot be read is "not measured" and never counts as idle (ER-33); a stopped (paused) command is not hung.
 
-It is a hang detector, never a speed limit (ER-12): a step that computes or prints is never ended, however long it takes. **It is off
-by default**, because no measurement yet says how long a healthy step can be silent and idle, and some are by design: a `rustc` run
-through sccache waits idle while the sccache server (not in the tree) compiles, cargo waiting for a build-folder lock prints one line
-and then waits, and a test waiting on a network or a container is idle. A caller sets `--stall` from the longest quiet gap it measured
-for its step, with a wide margin (several times that gap; minutes, not seconds), and records the measurement next to the value.
+It is a hang detector, never a speed limit (ER-12): a step that computes or prints is never ended, however long it takes. **It is on by
+default, with a limit per command class** (decision 411): `cargo-build`, `cargo-test`, `cargo`, `npm`, `playwright`, `git` and `other`, told
+from the program and, for cargo, its subcommand (`quiet.rs`, the one declared place of the limits; a class is a unit of measure, not a
+promise about the command). Some steps are quiet and idle by design (a `rustc` run through sccache waits idle while the sccache server,
+not in the tree, compiles; cargo waiting for a build-folder lock prints one line and then waits; a test waiting on a network or a
+container is idle), so the limits are minutes, not seconds. **They are provisional**: 10 times the longest quiet gap measured, at least 30
+minutes, because a few runs on a quiet machine understate the worst gap. Every run measures its longest stretch with no output and no
+CPU (`HangWatch::measuring`, read at most once a second while quiet; not measured when the CPU cannot be read) and writes it, with its
+class, into the end record of its log (`class`, `quiet_max_secs`); **`throttle quiet-report`** shows the longest per class from the logs
+under `<dev-targets>/runs`, and the limits are tightened from that. The figures and their basis are in docs/benchmarks.md, "Throttle
+hang detector default". `--stall S` (or `THROTTLE_STALL`; the flag wins) gives one limit for every class; **`--stall 0` or
+`THROTTLE_STALL=0` turns the detector off**. A run ended by it says its class, its limit, the class default and the basis.
 
 **Queue status, `THROTTLE_STATUS_FILE`.** A caller that wraps a command whose children queue for a slot of their own (the push gate's
 `goldens` row starts `./dev gen check`, whose builds go through throttle) names a file in this variable. Every `throttle run` below it
@@ -63,6 +84,8 @@ exit code). The caller reads the file through `paddock_throttle::status::read` (
 ER-42): a child that is `queued` is waiting for a slot, never stuck, and the queue seconds are told from the run seconds. A file that cannot be
 written is skipped and the run goes on; a reader that cannot read it says "not measured", never "waiting" (ER-33). A run inside a held slot
 (`THROTTLE_HELD`) queues for nothing and writes nothing.
+
+**End file, `THROTTLE_END_FILE`.** A caller names a file; the run writes its end record there (the same record as the last line of the run log, `capture::read_end_of` reads it): how it ended, `hung` included. The push gate decides "hung" and "run limit" from it, because a run without a queue prints no `timing queued` line. Memory: a step that starts with under 8 GiB available prints one `::warning::` with the figure and the number of steps running, and both are in the `throttle.run` record `admitted at once: no queue` (`AvailableMemoryMb`, `RunningSteps`); it is never refused.
 
 ## The slot locks: kernel file locks held by handle (user decision, 2026-11-26)
 
@@ -75,7 +98,7 @@ and the "child still runs" line (measured: docs/benchmarks.md, "Slot locks on ke
 ```text
 <lock folder>/throttle-slotN.lock      slot N: the file that is locked (never deleted; empty)
 <lock folder>/throttle-slotN.info      who holds it: the 6-line owner record, written by the holder after it took the lock, removed before release
-<lock folder>/throttle-cheapN.lock/.info   the quick lane's places (at most 2)
+<lock folder>/throttle-cheapN.lock/.info   the quick lane's places (at most 4: `CHEAP_LANE`)
 <lock folder>/pitcrew-heavy.ticket.<016 microseconds>-<pid>   FIFO queue tickets (4 lines)
 <lock folder>/pitcrew-heavy.high.<pid>-<name>               high markers (3 lines)
 <lock folder>/pitcrew-heavy.drain.<pid>-<name>              drain markers of a container run
@@ -112,25 +135,31 @@ every machine (the runner and every agent's cached binary) to this one together;
 `THROTTLE_SLOTS` (or `--slots N`) is the most steps that may run together: `auto` (the default) is a step per 4 cores and at most 2
 (`MAX_AUTO_SLOTS`: three at once finished fewer push-gate rows per hour than two), a number is that maximum (never above 2: no limit is
 measured beyond it), 1 is one at a time. How many run at a moment
-is `gate::allowed_slots`, read by the head of the queue on every poll (user decision 2026-11-25: several slots when the machine is idle
-enough, one otherwise):
+is `gate::allowed_slots`, read by the head of the queue on every poll (user decision 420, 2026-12-14: the slots follow what is free now;
+until then the 5-minute load decided, and it held a second slot closed on a half idle machine, docs/benchmarks.md, "The second slot follows
+the 5-minute load"):
 
-- the **5-minute load**: 2 under `SLOT_LOAD_SHARE[0]` (0.85) of the cores (11.9 on the 14-core Mac), else 1 (`gate.rs`, the one place they
-  are decided; the numbers come from the measurement in docs/benchmarks.md, "Concurrent push-gate test rows on the shared Mac"). The
-  count is of all steps running, throttle's own included: their load is in the average;
+- the **free cores now**: the steps running always keep their slots, and one more opens for each `cpus / 2` cores idle (7 of 14: the
+  share of the cores a second step is counted to take), at most 2 in all (`MAX_AUTO_SLOTS`). `cpus x idle` is read from the CPU idle share, as the lower
+  of this poll's reading and the previous poll's: **two quiet samples a poll apart** open a second slot, one does not, and a first poll with
+  no earlier reading opens nothing (`Pressure::idle_prev`; the first slot has no such wait);
+- the **reservation**: a step admitted less than `RAMP_SECS` (20 s) ago has not filled its cores yet, so its `cpus / 2` are taken off the
+  free cores (`Pressure::recent_steps`); two big starts one poll apart do not both see an idle machine;
+- the **5-minute load as a brake only**: at `LOAD5_BRAKE_SHARE` (2.0) times the cores or more nothing opens, whatever one idle reading says;
 - the **memory available** (free plus reclaimable) after a reserve of 2 GiB, 3 GiB a step (`MEMORY_RESERVE_MB`, `MEMORY_PER_SLOT_MB`): a
-  second step is refused when it would not fit. On 2026-11-22 free memory fell to about 1 GB while load and CPU still looked acceptable
-  (ER-24). The first step always runs;
-- one while a container run is going (it runs alone), and one when the load or the memory is unknown (Windows has no load average).
-  Unknown is never read as plenty (ER-33).
+  second step is refused when it would not fit, as before. On 2026-11-22 free memory fell to about 1 GB while load and CPU still looked
+  acceptable (ER-24). The first step always runs;
+- one while a container run is going (it runs alone), and one when the idle share, the load or the memory is unknown (Windows has no load
+  average). Unknown is never read as plenty (ER-33), and never takes a slot from a step that runs.
+
+`cargo run -p paddock-throttle --example replay -- <log>` replays a recorded log against this rule (the `replay` module): the predicted
+waits are in docs/benchmarks.md, "Free-core admission: replay of 2026-12-14".
 
 Common practice: Bazel's `--local_resources` / `--jobs` and the cargo and make jobservers admit work by a resource budget (cores, RAM), not by one
-step at a time; `make -l` and `ninja -l` add a load brake. This rule is the same shape with the 5-minute load and a memory budget.
+step at a time; `make -l` and `ninja -l` add a load brake. This rule is the same shape with the free cores, a reservation, a load brake and a memory budget.
 
-**Each step's threads (ER-48).** A step admitted while `n` steps may run gets `1/n` of the cores (`gate::step_threads`):
-`NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS` = `cores / n` (all of them for a step alone), `CARGO_BUILD_JOBS` = that, at most 2 (the
-family's cap). The caller's own values win (ER-47). So 2 steps at once on 14 cores run 7 test threads each, not 14. Logged once
-(`throttle.run`, "threads set for the step", `Share`).
+**No thread numbers (user decisions 605 to 607, 613, 652).** throttle sets no `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` or `RUST_TEST_THREADS`, with
+the queue on or off. The caller's own values reach the command as they are (ER-47).
 
 ## Quick rows go first (the history)
 
@@ -139,10 +168,20 @@ row with `THROTTLE_ROW` (its step plus its workspace, for example `clippy apps/d
 throttle keeps how long each row took when it passed (`heavy-history.tsv` in the lock folder, written only by throttle): the expected time is the slowest of
 its last 3 runs. A row expected under 10 s (`CHEAP_SECS`) is **quick**: when the machine has the idle CPU (15 %), the memory for a step more (the reserve
 stays) and a 1-minute load under twice the cores (`cheap_admitted`; the 15-minute load does not decide it), it takes a place in the **quick lane**
-(`throttle-cheapN.lock`, at most 2 at once) beside the full slots, without waiting in the queue. The queued long steps are not delayed by it (the
+(`throttle-cheapN.lock`, at most 4 at once, `CHEAP_LANE`) beside the full slots, without waiting in the queue. The queued long steps are not delayed by it (the
 lane does not count against their slots) and a container run waits for the lane to empty and starts nothing beside it. No history, an unreadable history,
 a row at or over 10 s, or unknown readings: the row queues like any other (ER-33). A quick row that cannot get a place keeps its ticket and its place in
 the FIFO queue; a waiter holds a ticket, never a slot (ER-43).
+
+**Declared light commands (user decision 418, 2026-12-14).** The quick lane also takes a command its caller declares light, with no history: `throttle run --light`
+(a config load, `playwright test --list`, one project's `tsc --noEmit`, an eslint of explicit files, a `command -v` probe: about a CPU-minute at most).
+The commands are declared in ONE table, `tools/paddock-dev/src/light.rs`, read by `./dev throttle` and by a CI line `./dev ci run` starts; throttle itself
+only honours the flag, so another caller can use it too. The lane has `CHEAP_LANE` (4) places, shared by history-quick rows and declared light ones, and the
+same admission brake (idle CPU, memory, a 1-minute load under twice the cores): a light command that cannot get a place keeps its ticket and queues like any
+other (ER-33). A light command is never a container run. **A light command that runs over its class limit (`LIGHT_LIMIT_SECS`, 120 s) is reported**:
+`::warning::throttle: <name> was declared light (class limit 120 s) and ran N s` on stderr and a `throttle.light-over` event in the log, with the next step;
+it is not ended (a hang is the `--stall` detector's), but it is never silent. Measured costs per kind, and the wait before and after:
+docs/benchmarks.md, "Throttle: nested `./dev` entries and the light lane".
 
 The history is bounded (ER-51): at most 5 lines a row and 512 in all, oldest first; a file over 256 KiB is read as no history. A failed run is not
 recorded. It is a hint: a writer that loses a race loses a line.
@@ -228,6 +267,7 @@ the user installs, or a stable path the wrapper finds). `HEAVY_LOCK_DIR` is igno
 | an unreadable ticket removed after | `THROTTLE_UNREADABLE_LIMIT`, `PLOCK_UNREADABLE_LIMIT` | 120 s |
 | load gate threshold / poll | `THROTTLE_GATE_LOAD` (`--gate-load`), `THROTTLE_GATE_POLL` | 30 / 20 s |
 | priority bound (`--high` yields to nobody; others stop yielding after this) | `THROTTLE_PRIORITY_MAX` | 1800 s |
+| queue on or off | `THROTTLE_QUEUE` (`0` or `1`; default `QUEUE_DEFAULT` in `config.rs`, off) | off: every step starts at once |
 | most steps at once | `--slots N`, `THROTTLE_SLOTS` (`auto` or 1..64) | auto: half the cores, at most 5 |
 | the row's key for the run-time history (quick rows go first) | `THROTTLE_ROW` | none: no history is read or kept |
 | the run-time history | `heavy-history.tsv` in the lock folder; the old folder it moved from has its file read until the first record copies it over, once: `THROTTLE_MOVED_FROM`, else `<dev-targets>/throttle` (the folder `./dev` used to hand throttle), else `/private/tmp/claude-501`, the first that is another folder and holds a history | the lock folder |
@@ -235,7 +275,7 @@ the user installs, or a stable path the wrapper finds). `HEAVY_LOCK_DIR` is igno
 | cores counted against the load | `THROTTLE_CPUS` | the OS's count |
 | wait for the command's output pipes after it exited (ms) | `THROTTLE_DRAIN_MS` | 500 |
 | the queue status file of the caller's row: every run below it appends `queued`, `admitted` and `done` as JSON lines | `THROTTLE_STATUS_FILE` | not set: nothing is written |
-| hang detector: no output and no CPU for this many seconds ends the command (exit 81) | `THROTTLE_STALL` (`--stall`) | off |
+| hang detector: no output, CPU or I/O for this many seconds ends the command (exit 81); `0` turns it off | `THROTTLE_STALL` (`--stall`) | the class default (`quiet.rs`, provisional: 1800 s for every class) |
 | the folder of the run logs is `<this>/runs` | `PADDOCK_DEV_TARGETS`, else git config `paddock.worktreeRoot`'s parent, else `PADDOCK_WORKTREE_ROOT`'s | `<lock folder>/runs` |
 | correlation id | `DEVKIT_RUN_ID` is reused as the run id and passed to the command | made per run |
 | log | `THROTTLE_LOG_FILE` (`--log-file`), `THROTTLE_VERBOSE=1` (`--verbose`) | `<folder>/throttle-logs/throttle.<day>.log` |

@@ -7,7 +7,7 @@ use std::path::Path;
 pub const REGISTER: &str = crate::registers::KEPT_FOLDERS;
 
 /// The most entries that may declare a gap (no size limit or no eviction). Lists only shrink: lower it when a gap is closed.
-pub const MAX_GAPS: usize = 3;
+pub const MAX_GAPS: usize = 2;
 
 /// Functions whose call in production Rust code derives a kept folder's root (read on the masked source, so a comment or a string
 /// never counts).
@@ -21,7 +21,12 @@ pub const RUST_MARKERS: &[&str] = &[
 ];
 
 /// Words that name a kept folder's root in scripts and the `dev` wrapper (comment lines are skipped).
-pub const TEXT_MARKERS: &[&str] = &["PADDOCK_DEV_TARGET_DIR", "SCCACHE_DIR", "PADDOCK_DEV_HOME"];
+pub const TEXT_MARKERS: &[&str] = &[
+    "PADDOCK_DEV_TARGET_DIR",
+    "SCCACHE_DIR",
+    "PADDOCK_DEV_HOME",
+    "PADDOCK_PLAYWRIGHT_BROWSERS",
+];
 
 /// One declared kept folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,7 +169,7 @@ impl Register {
 /// A scan of the source tree: the files that match a marker, repository-relative with `/`.
 pub fn marker_files(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
-    for top in ["tools/paddock-dev/src", "tools/throttle/src", "scripts", "tools"] {
+    for top in ["tools/paddock-dev/src", "tools/throttle/src", "scripts", "tools", "conformance/ci"] {
         walk(&root.join(top), root, &mut found);
     }
     let dev = root.join("dev");

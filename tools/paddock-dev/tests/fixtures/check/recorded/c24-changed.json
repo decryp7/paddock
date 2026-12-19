@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C24"
+ ],
+ "findings": [
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/dark/a.png",
+   "line": 1,
+   "message": "differs from its hashes.json entry (edited or stale)",
+   "fix": "Regenerate with SCREENSHOTS=1 and have the new image reviewed."
+  },
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/REVIEWED.md",
+   "line": 5,
+   "message": "dark/a.png changed since it was reviewed (reviewed a854f481d4cb, now 886a8385057e)",
+   "fix": "Review the new image and update its row."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

@@ -176,41 +176,11 @@ process.stdout.write(JSON.stringify(ver.versionSources(ctx)));
 }
 
 #[test]
-fn markdown_table_findings_equal_the_javascript_ones_on_every_document() {
-    let root = repo();
-    let files = files_of(&root, "docs/", |f| f.ends_with(".md"));
-    assert!(files.len() > 50, "{}", files.len());
+fn markdown_table_findings_see_every_kind_of_broken_table() {
+    // The JavaScript helper (util/md-tables.mjs) was retired with C112 (decision 371): C112's recorded answers hold the port to it.
     let tricky = "| a | b |\n|---|---|\n| 1 |\n\ntext\n| a | b |\n|--|--|\n| x \\| y | z |\nplain\n|---|\n> | q | r |\n> |--|--|\n> | 1 |\n```\n| f |\n|--|\n```\n";
-    let mut docs: Vec<(String, String)> = files
-        .iter()
-        .map(|f| (f.clone(), std::fs::read_to_string(root.join(f)).unwrap()))
-        .collect();
-    docs.push(("tricky".into(), tricky.into()));
-    let js = node(
-        r#"
-import { pathToFileURL } from 'node:url';
-import { join } from 'node:path';
-const m = await import(pathToFileURL(join(process.cwd(), 'conformance/src/util/md-tables.mjs')).href);
-const { docs } = JSON.parse(process.env.UTIL_INPUT);
-process.stdout.write(JSON.stringify(docs.map(([f, t]) => [f, m.tableFindings(t)])));
-"#,
-        &json!({ "docs": docs }),
-    );
-    let rust: Vec<Value> = docs
-        .iter()
-        .map(|(f, t)| {
-            let found: Vec<Value> = md_tables::table_findings(t)
-                .into_iter()
-                .map(|x| json!({"line": x.line, "problem": x.problem, "fix": x.fix}))
-                .collect();
-            json!([f, found])
-        })
-        .collect();
-    assert_eq!(Value::Array(rust), js);
-    assert!(
-        js.as_array().unwrap().last().unwrap()[1].as_array().unwrap().len() >= 4,
-        "the tricky document finds problems"
-    );
+    let lines: Vec<usize> = md_tables::table_findings(tricky).into_iter().map(|x| x.line).collect();
+    assert!(lines.len() >= 4, "the tricky document finds problems: {lines:?}");
 }
 
 /// The inline waiver comment (its JavaScript twin was retired with the last JS check that used it, pair P3): a tag, a dash and a reason.

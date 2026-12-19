@@ -293,3 +293,114 @@ fn build_dir_refuses_the_primary_checkout_and_a_bad_workspace_name() {
     assert_eq!(bad.code, 2, "{}", bad.json);
     assert!(bad.json["error"].as_str().unwrap().contains("not a worktree name"), "{}", bad.json);
 }
+
+/// The branches (`refs/heads/...`) that still exist, of `names`.
+fn branches_left(fx: &Fixture, names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|b| fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")]))
+        .map(|b| b.to_string())
+        .collect()
+}
+
+/// Decision 357: the landing also drops the train's own sync worktrees and the sync branches (`sync/<member>`, `sync/<member>/<sha>`,
+/// `wip/integrator-<train label>-sync-*`) of every member it names, landed or not: they are rebuilt per train. A dirty one and one
+/// with a commit no remote has stay, each with its reason; another train's and an unnamed member's are not touched.
+#[test]
+fn a_landing_drops_the_trains_sync_worktrees_and_branches_of_every_named_member_landed_or_not() {
+    let fx = Fixture::new();
+    let m1 = member(&fx, "m1");
+    let late = member(&fx, "late");
+    fx.git(&late, &["push", "-q", "origin", "HEAD:refs/heads/late"]);
+    let train = landed_train(&fx, "train-bh", &["m1"]);
+    let train_tip = fx.git(&train, &["rev-parse", "HEAD"]);
+    // `late` was pulled from the train: its sync worktree merges the train into it, is pushed as its sync ref and is not in main.
+    let sync = fx.path("sync-late");
+    fx.git(
+        &fx.primary,
+        &[
+            "worktree",
+            "add",
+            "--lock",
+            "--reason",
+            "owner=integrator:sync",
+            "-b",
+            "wip/integrator-bh-sync-m2",
+            p(&sync),
+            "late",
+        ],
+    );
+    fx.git(
+        &sync,
+        &["merge", "-q", "--no-ff", "-m", "Merge train-bh into sync/late", &train_tip],
+    );
+    let sync_tip = fx.git(&sync, &["rev-parse", "HEAD"]);
+    fx.git(
+        &sync,
+        &["push", "-q", "origin", &format!("HEAD:refs/heads/sync/late/{}", &sync_tip[..9])],
+    );
+    std::fs::write(sync.join("wip.txt"), "x").unwrap();
+    // Branches with no worktree: pushed or in main (they go), one with a commit no remote has, and others the landing does not name.
+    let m1_tip = fx.git(&m1, &["rev-parse", "HEAD"]);
+    let nested = format!("sync/m1/{}", &m1_tip[..9]);
+    fx.git(&fx.primary, &["branch", &nested, &m1_tip]);
+    fx.git(&fx.primary, &["branch", "wip/integrator-bh-sync-m1", &train_tip]);
+    fx.git(&fx.primary, &["branch", "sync/late", "late"]);
+    fx.git(&fx.primary, &["branch", "wip/integrator-zz-sync-m1", &train_tip]);
+    fx.git(&fx.primary, &["branch", "sync/other/abcdef123", &train_tip]);
+    let lone = fx.path("lone");
+    fx.git(
+        &fx.primary,
+        &["worktree", "add", "-q", "-b", "wip/integrator-bh-sync-m3", p(&lone), &train_tip],
+    );
+    fx.commit_in(&lone, "unpushed.txt");
+    fx.git(&fx.primary, &["worktree", "remove", p(&lone)]);
+
+    let r = landing(&fx, "train-bh", &["m1", "late"], &[]);
+    assert_eq!(r.code, 0, "{} {}", r.json, r.err);
+    assert!(reason(&r, &sync).contains("uncommitted"), "a dirty sync worktree stays: {}", r.json);
+    assert!(sync.exists());
+    assert_eq!(
+        branches_left(
+            &fx,
+            &[
+                &nested,
+                "wip/integrator-bh-sync-m1",
+                "sync/late",
+                "wip/integrator-bh-sync-m3",
+                "wip/integrator-zz-sync-m1",
+                "sync/other/abcdef123"
+            ]
+        ),
+        vec!["wip/integrator-bh-sync-m3", "wip/integrator-zz-sync-m1", "sync/other/abcdef123"],
+        "{}",
+        r.json
+    );
+    let kept: Vec<&str> = r.json["kept_branches"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no kept_branches: {}", r.json))
+        .iter()
+        .map(|b| b["branch"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, vec!["wip/integrator-bh-sync-m3"], "{}", r.json);
+    assert!(
+        r.json["kept_branches"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("on no remote branch"),
+        "{}",
+        r.json
+    );
+
+    // Positive control (ER-33): once its work is gone the pulled member's sync worktree goes too, although it is not in main.
+    std::fs::remove_file(sync.join("wip.txt")).unwrap();
+    let again = landing(&fx, "train-bh", &["m1", "late"], &[]);
+    assert_eq!(again.code, 0, "{} {}", again.json, again.err);
+    assert!(!sync.exists(), "{}", again.json);
+    assert!(branches_left(&fx, &["wip/integrator-bh-sync-m2"]).is_empty(), "{}", again.json);
+    assert!(
+        late.exists(),
+        "the pulled member's own worktree is not in main and stays: {}",
+        again.json
+    );
+}

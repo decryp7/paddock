@@ -211,7 +211,7 @@ fn write_shim(path: &Path, calls: &Path, fail: Fail) {
             .appends_with(&calls.with_file_name("tokens").display().to_string(), "tok={env:PADDOCK_DEV_TOKEN}\n")
             .appends_with(
                 &calls.display().to_string(),
-                "{args} port={env:SCCACHE_SERVER_PORT} io={env:SCCACHE_IGNORE_SERVER_IO_ERROR} dir={env:SCCACHE_DIR} size={env:SCCACHE_CACHE_SIZE} redis={env:SCCACHE_REDIS_ENDPOINT} db={env:SCCACHE_REDIS_DB} chain={env:SCCACHE_MULTILEVEL_CHAIN} bucket={env:SCCACHE_BUCKET} idle={env:SCCACHE_IDLE_TIMEOUT} meta={env:AWS_EC2_METADATA_DISABLED} key={env:AWS_ACCESS_KEY_ID} secret={env:AWS_SECRET_ACCESS_KEY} errlog={env:SCCACHE_ERROR_LOG} endpoint={env:SCCACHE_ENDPOINT} ssl={env:SCCACHE_S3_USE_SSL} conf={env:SCCACHE_CONF}\n",
+                "{args} port={env:SCCACHE_SERVER_PORT} uds={env:SCCACHE_SERVER_UDS} io={env:SCCACHE_IGNORE_SERVER_IO_ERROR} dir={env:SCCACHE_DIR} size={env:SCCACHE_CACHE_SIZE} redis={env:SCCACHE_REDIS_ENDPOINT} db={env:SCCACHE_REDIS_DB} chain={env:SCCACHE_MULTILEVEL_CHAIN} bucket={env:SCCACHE_BUCKET} idle={env:SCCACHE_IDLE_TIMEOUT} meta={env:AWS_EC2_METADATA_DISABLED} key={env:AWS_ACCESS_KEY_ID} secret={env:AWS_SECRET_ACCESS_KEY} errlog={env:SCCACHE_ERROR_LOG} endpoint={env:SCCACHE_ENDPOINT} ssl={env:SCCACHE_S3_USE_SSL} conf={env:SCCACHE_CONF}\n",
             )
     };
     let mut shim = StandIn::new(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap())
@@ -270,13 +270,17 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
         "cargo's build-dir layout is changed on Windows only: {}",
         rs.env
     );
+    // The server listens on a unix socket in the job's own folder, never on a port (user decision 677; run 10728): the same
+    // line from the shell twin and the Rust command, and every sccache call sees it.
+    let socket = format!("{}/temp/paddock-sccache.sock", r.root.display());
     assert!(
-        rs.env.contains("SCCACHE_SERVER_PORT=4227\n") && rs.env.contains("/.paddock-ci/sccache-s1\n"),
+        rs.env.contains(&format!("SCCACHE_SERVER_UDS={socket}\n")) && rs.env.contains("/.paddock-ci/sccache-s1\n"),
         "{}",
         rs.env
     );
+    assert!(!rs.env.contains("SCCACHE_SERVER_PORT"), "no fixed or slot port is left: {}", rs.env);
     assert!(rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"), "{}", rs.env);
-    assert!(rs.calls.contains("--start-server port=4227"), "{}", rs.calls);
+    assert!(rs.calls.contains(&format!("--start-server port= uds={socket} ")), "{}", rs.calls);
     let (_, rs) = same(
         &r,
         &LOCAL,
@@ -288,7 +292,7 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
         true,
     );
     assert!(
-        rs.env.contains("SCCACHE_SERVER_PORT=4228\n") && rs.env.contains("SCCACHE_CACHE_SIZE=20G\n"),
+        rs.env.contains("SCCACHE_SERVER_UDS=") && rs.env.contains("SCCACHE_CACHE_SIZE=20G\n"),
         "{}",
         rs.env
     );
@@ -302,6 +306,41 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
 
 /// The checkout and the build folder change with the slot or the work folder; both implementations hand sccache the same base
 /// directories and keep the manifest paths verbatim, to the server (its start call) and to every later step.
+/// User decision 792b: one rule, "incremental on when the build folder is kept, off when it is fresh". `ci build-folder` marks a kept
+/// folder (a host runner's); the Rust command then exports `CARGO_INCREMENTAL=1` and `SCCACHE_ALLOW_INCREMENTAL=1` (cargo turns incremental
+/// builds off when `CI` is set, so leaving the pin out gives nothing; sccache refuses an incremental compile without the second one). A
+/// release or rule 54 run keeps the pin, and so does the shell twin (release and tag runs), which never sees the marker.
+#[test]
+fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it_off() {
+    let r = Runner::new(Some(Fail::Never));
+    let (_, fresh) = same(&r, &LOCAL, &[], true);
+    assert!(
+        fresh.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"),
+        "a fresh folder: {}",
+        fresh.env
+    );
+    let kept = r.rust(&LOCAL, &[("PADDOCK_BUILD_FOLDER_KEPT", "1")]);
+    assert_eq!(kept.code, 0, "{}", kept.out);
+    assert!(kept.env.lines().any(|l| l == "CARGO_INCREMENTAL=1"), "a kept folder: {}", kept.env);
+    assert!(kept.env.lines().any(|l| l == "SCCACHE_ALLOW_INCREMENTAL=1"), "{}", kept.env);
+    assert!(!kept.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"), "{}", kept.env);
+    let others = |env: &str| -> Vec<String> {
+        env.lines()
+            .filter(|l| !l.starts_with("CARGO_INCREMENTAL") && !l.starts_with("SCCACHE_ALLOW_INCREMENTAL"))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(others(&kept.env), others(&fresh.env), "nothing else differs");
+    assert!(kept.out.contains("builds incrementally"), "the job log says so: {}", kept.out);
+    let release = r.rust(&LOCAL, &[("PADDOCK_BUILD_FOLDER_KEPT", "1"), ("PADDOCK_CI_RELEASE", "true")]);
+    assert!(
+        release.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"),
+        "a release run is never incremental: {}",
+        release.env
+    );
+    assert!(!release.env.contains("ALLOW_INCREMENTAL"), "{}", release.env);
+}
+
 #[test]
 fn the_checkout_and_build_folder_are_sccache_base_directories_and_the_manifest_paths_stay_verbatim() {
     let r = Runner::new(Some(Fail::Never));
@@ -330,7 +369,7 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
     let mount = r.root.join("mount");
     std::fs::create_dir_all(&mount).unwrap();
     let mount = mount.display().to_string();
-    // Both implementations, the lane an earlier step took: its folder, its share of the budget (60 GB over 6 lanes).
+    // Both implementations, the lane an earlier step took: its folder and its fixed size (10 GB).
     let (_, rs) = same(
         &r,
         &LOCAL,
@@ -347,7 +386,7 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
         "never the mount root: {}",
         rs.env
     );
-    // Another host layout: 3 lanes share the same budget, 20 GB each.
+    // A lane's size is fixed: no count of slots or budget variable divides it (a number the machine knows is never typed here).
     let (_, rs) = same(
         &r,
         &LOCAL,
@@ -356,17 +395,26 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
             ("PADDOCK_SCCACHE_MOUNT", &mount),
             ("PADDOCK_CI_SLOT", "s2"),
             ("PADDOCK_CI_SLOTS", "3"),
+            ("PADDOCK_CI_SCCACHE_GB", "60"),
         ],
         true,
     );
     assert!(
-        rs.env.contains("/sccache-s2\n") && rs.env.contains("SCCACHE_CACHE_SIZE=20G\n"),
+        rs.env.contains("/sccache-s2\n") && rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"),
         "{}",
         rs.env
     );
     let absent = r.root.join("absent").display().to_string();
-    let (_, rs) = same(&r, &LOCAL, &[("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", &absent)], true);
+    let (sh, rs) = same(&r, &LOCAL, &[("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", &absent)], true);
     assert!(rs.env.contains("/temp/sccache\n"), "{}", rs.env);
+    // A job without a lane says what it saw as well, in both twins (the log is how the next run is understood).
+    for (who, out) in [("shell", &sh.out), ("rust", &rs.out)] {
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("sccache: this job has no lane (cores ") && l.contains("memory")),
+            "{who}: {out}"
+        );
+    }
     assert!(rs.out.contains("::notice::no /sccache mount in this container"), "{}", rs.out);
 }
 
@@ -382,7 +430,6 @@ fn a_container_job_without_a_slot_takes_a_lane_and_two_jobs_never_share_one() {
     let extra = [
         ("RUNNER_OS", "Linux"),
         ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
-        ("PADDOCK_CI_SLOTS", "2"),
         ("PADDOCK_CI_SLOT", ""),
     ];
     let first = r.rust(&LOCAL, &extra);
@@ -403,6 +450,72 @@ fn a_container_job_without_a_slot_takes_a_lane_and_two_jobs_never_share_one() {
     let second = other.rust(&LOCAL, &extra);
     assert_eq!(second.code, 0, "{}", second.out);
     assert!(second.env.contains(&format!("SCCACHE_DIR={mount}/sccache-s2\n")), "{}", second.env);
+}
+
+/// The shell twin's two numbers are the Rust ones: a lane bound and a lane size typed in `action.yml` that drift from `LANE_BOUND` and
+/// `LANE_SCCACHE_SIZE` are what a Linux job would otherwise show as two sizes for one lane (ER-22). The step is read by `step_body`.
+#[test]
+fn the_shell_twin_uses_the_lane_bound_and_the_lane_size_of_the_rust_command() {
+    let body = step_body("sccache");
+    let value = |name: &str| {
+        body.lines()
+            .find_map(|l| l.trim().strip_prefix(&format!("{name}=")))
+            .map(|v| v.split_whitespace().next().unwrap_or("").to_string())
+    };
+    assert_eq!(value("LANES"), Some(paddock_dev::ci_setup_rust::LANE_BOUND.to_string()), "{body}");
+    let sizes: Vec<_> = body
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("SIZE="))
+        .map(|v| v.split_whitespace().next().unwrap_or("").to_string())
+        .collect();
+    assert!(
+        sizes.iter().any(|s| s == paddock_dev::ci_setup_rust::LANE_SCCACHE_SIZE),
+        "no SIZE= of the lane in {sizes:?}"
+    );
+}
+
+#[test]
+fn with_more_jobs_than_any_earlier_count_each_job_gets_its_own_lane_and_says_what_it_saw() {
+    // No count of lanes exists: the first free lane by lock, else the next one. Twelve jobs at once (more than any count this
+    // repository ever declared: 3, 4, 6, 8) get twelve different lanes and none is refused or runs without one.
+    let first = Runner::new(Some(Fail::Never));
+    let mount = first.root.join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let mount = mount.display().to_string();
+    let extra = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+        ("PADDOCK_CI_SLOT", ""),
+    ];
+    let mut lanes = Vec::new();
+    let mut held = Vec::new(); // a job's holder lives as long as its folder: keep every job until the end
+    for n in 0..12 {
+        let job = if n == 0 { None } else { Some(Runner::new(Some(Fail::Never))) };
+        let rs = job.as_ref().unwrap_or(&first).rust(&LOCAL, &extra);
+        assert_eq!(rs.code, 0, "job {n}: {}", rs.out);
+        let lane = rs
+            .env
+            .lines()
+            .find_map(|l| l.strip_prefix("PADDOCK_CI_SLOT="))
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !lane.is_empty() && !lanes.contains(&lane),
+            "job {n} got lane '{lane}', taken: {lanes:?}\n{}",
+            rs.out
+        );
+        assert!(rs.env.contains(&format!("SCCACHE_DIR={mount}/sccache-{lane}\n")), "{}", rs.env);
+        assert!(
+            rs.out
+                .lines()
+                .any(|l| l.starts_with(&format!("sccache: this job holds lane {lane} on {mount} (cores ")) && l.contains("memory")),
+            "one log line says the lane and what the job saw: {}",
+            rs.out
+        );
+        assert!(!rs.out.contains("slots are busy"), "{}", rs.out);
+        lanes.push(lane);
+        held.push(job);
+    }
 }
 
 /// `dir` and every folder below it were last changed `days` days ago.
@@ -447,7 +560,6 @@ fn a_lane_removes_what_older_jobs_left_at_the_mount_root_and_never_the_lanes_or_
         ("RUNNER_OS", "Linux"),
         ("PADDOCK_SCCACHE_MOUNT", mount_text.as_str()),
         ("PADDOCK_CI_SLOT", ""),
-        ("PADDOCK_CI_SLOTS", "4"),
     ];
     let rs = r.rust(&LOCAL, &extra);
     assert_eq!(rs.code, 0, "{}", rs.out);
@@ -552,7 +664,7 @@ fn a_server_that_starts_gets_a_start_timeout_above_the_guards_stall_in_its_conf_
             .unwrap_or_else(|| panic!("SCCACHE_CONF is in the job's env: {}", res.env));
         let text = std::fs::read_to_string(conf).unwrap_or_else(|e| panic!("the conf {conf}: {e}"));
         assert_eq!(text.trim(), "server_startup_timeout_ms = 30000", "{conf}");
-        assert!(res.env.contains("SCCACHE_SERVER_PORT="), "the job's own port: {}", res.env);
+        assert!(res.env.contains("SCCACHE_SERVER_UDS="), "the job's own socket: {}", res.env);
         assert!(!res.env.contains("PADDOCK_SCCACHE_STATE"), "{}", res.env);
     }
     // The server's own start sees the conf too (the client's wait is read there, from the file named by SCCACHE_CONF).
@@ -751,10 +863,11 @@ fn on_a_windows_host_the_slot_and_the_exe_names_are_used() {
     let rs = r.rust(&LOCAL, &win);
     assert_eq!(rs.code, 0, "{}", rs.out);
     assert!(
-        rs.env.contains("RUSTC_WRAPPER=sccache\n") && rs.env.contains("SCCACHE_SERVER_PORT=4227\n"),
-        "{}",
+        rs.env.contains("RUSTC_WRAPPER=sccache\n") && !rs.env.contains("SCCACHE_SERVER_UDS"),
+        "sccache has no unix sockets on Windows: {}",
         rs.env
     );
+    let port = server_port(&rs.env);
     assert!(
         rs.env.contains("/.paddock-ci/sccache-s1\n") && rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"),
         "{}",
@@ -762,7 +875,7 @@ fn on_a_windows_host_the_slot_and_the_exe_names_are_used() {
     );
     // sccache 0.19 expands cargo's @argfile and starts rustc with the whole command line (run 8027, os error 206).
     assert!(rs.env.contains("__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1\n"), "{}", rs.env);
-    assert!(rs.calls.contains("--start-server port=4227"), "{}", rs.calls);
+    assert!(rs.calls.contains(&format!("--start-server port={port} ")), "{}", rs.calls);
     assert_eq!(rs.path, "", "a runner with the pinned version keeps it");
     let rs = r.rust(
         &LOCAL,
@@ -773,7 +886,7 @@ fn on_a_windows_host_the_slot_and_the_exe_names_are_used() {
         ],
     );
     assert!(
-        rs.env.contains("SCCACHE_SERVER_PORT=4229\n") && rs.env.contains("sccache-s3\n"),
+        rs.env.contains("SCCACHE_SERVER_PORT=") && rs.env.contains("sccache-s3\n"),
         "{}",
         rs.env
     );
@@ -1085,6 +1198,14 @@ fn a_store_that_fails_its_health_check_leaves_the_job_on_its_local_disk() {
         "{}",
         rs.env
     );
+}
+
+/// The port of the job's own sccache server (Windows), from `$GITHUB_ENV`: a number the operating system chose, never a fixed one.
+fn server_port(env: &str) -> u16 {
+    env.lines()
+        .find_map(|l| l.strip_prefix("SCCACHE_SERVER_PORT="))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("the job env names the server's port:\n{env}"))
 }
 
 /// The port of the timeout guard that setup-rust started, from `$GITHUB_ENV`.

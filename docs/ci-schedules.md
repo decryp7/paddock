@@ -1,16 +1,24 @@
 # Scheduled CI runs
 
-Scheduled workflows run at night, local time UTC+8 (cron is UTC), staggered so they do not overlap on the three Linux
-runner slots. Matrix jobs are capped with `strategy.max-parallel` so one Linux slot stays free for release and branch runs
-(rule 50; trigger: Debrief's fuzz run at 10:23 local held all three slots for about 30 minutes).
+Scheduled workflows run at night, local time UTC+8 (cron is UTC), staggered so they do not overlap on the Linux
+runner. The fuzz and mutation matrices set no `strategy.max-parallel` (user decision 652: no limit on how many shards run at once); the
+runner's own capacity is the only number of jobs, and the stagger keeps the windows apart (trigger of the old cap: Debrief's fuzz run at 10:23
+local held every slot of the then three for about 30 minutes).
 
 **A train in CI skips the night (user, 2026-11-12).** Every scheduled workflow first asks `./dev ci schedule-skip` (the
-`schedule-skip` action, or the `plan` action's step): while a train's `workflow_dispatch` run on `train/*` is queued or in
+`schedule-skip` action, or the `plan` action's step): while a landing's `workflow_dispatch` run (its role: a dispatch with `--landing`, or a train ref) is queued or in
 progress, the scheduled run ends early with one `::notice::skipped: train <branch> in CI ...` line, runs nothing and
 writes no green marker; it runs again on the next schedule after the train lands. Such a run is not measured, never green
 (ADR 0093, amendment 2026-11-12), and the nightly's installers verdict warns so. A workflow is never skipped twice in a row,
 nor when its last measured scheduled run is older than 36 h (`debrief-mutants`, weekly: 192 h), so a long train costs at
 most one skipped night. When the Actions API cannot be read the run proceeds (fail open) and says so in its summary. A run still listed as running after 24 h is named but not counted, so a lost runner cannot stop every schedule.
+
+**A landing run tests the apps the train reaches (user decision 382, 2026-12-11).** The planner switches on, for a landing run (its role, `ci_runs/role.rs`; a `train/*` run too) with
+`PLAN_LANDING_BASE`, each inactive app the diff reaches, so the counting `ci.yml` run tests it; rule 54 then needs only the installers
+(`gates=false`) for it, and `landing-held` holds that record because the run's declared scope names the app's legs (rule 54 (a4)).
+**While the foundation phase is set** (`phase` in [ci-rule54.toml](ci-rule54.toml), decision 431's one switch), it switches on only the
+phase's apps (the demos); a product the train reaches is named `landing run: <app> is not switched on` and its legs run in the nightly
+(user decision 508, 2026-12-17). Removing the phase brings back the switch for every reached app.
 
 **A push to main reuses a green train run (ER-49, user, 2026-11-21).** `ci.yml` and `debrief.yml` ask `./dev ci reuse` first for a push
 to main: when `./dev ci verdict`'s reader finds a complete green run of the same workflow on that exact commit (the train's
@@ -67,24 +75,23 @@ known; 04:00 local (20:00 UTC) is assumed until evidence says otherwise. The Win
 Typical durations are from the last five scheduled runs (Gitea API, 2026-11-06 to 11-10; the failed runs count, they
 ran the same jobs).
 
-The Linux runner runs 3 jobs at once (3 Linux slots, declared in `conformance/ci/runner-slots.json`).
+The Linux runner runs as many jobs at once as its own configuration says (`capacity`); no file here states the number, and each Rust job logs the lane (or that it has none), the cores and the memory it saw.
 
 | Workflow | Cron (UTC) | Local (UTC+8) | OS legs | Typical duration | Linux slots at most |
 | --- | --- | --- | --- | --- | --- |
 | debrief-mutants | `3 12 * * 6` | Saturday 20:03 | Linux | not measured (never ran on schedule) | 1 |
 | debrief-bench | `3 14 * * *` | 22:03 | Linux | 5-13 min | 1 |
-| canary | `23 14 * * *` | 22:23 | Linux | 2-5 min | 1 (`max-parallel: 1`) |
 | debrief-corpus | `43 14 * * *` | 22:43 | Linux | 0-21 min | 1 |
-| debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once; about 3 h at 2 at a time | 2 (`max-parallel: 2`), alone in its window |
-| nightly | `3 21 * * *` | 05:03 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; added to `mark` after the first green run (record run id: not yet) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
-| debrief | `3 0 * * 0` | Sunday 08:03 | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:03 + 123 min) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
-| dev-tool | `33 21 * * *` | 05:33 | Linux, Windows, macOS | not measured | 1 (Linux leg) |
+| debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once (measured before the cap of 2 was removed) | the runner's capacity, alone in its window |
+| nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; added to `mark` after the first green run (record run id: not yet) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
+| mutants | `33 22 * * *` | 06:33 | Linux | not measured (user decision 432, 2026-12-16: nightly instead of after each landing; shards as the runners' capacity allows, yields to trains) | the runner's capacity |
+| debrief | `3 0 * * *` | 08:03 (nightly again since user decision 431, 2026-12-16; Sunday only before) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
+| dev-tool | `3 22 * * *` | 06:03 | Linux, Windows, macOS | not measured | 1 (Linux leg) |
 | tag-rehearsal | `3 1 * * *` | 09:03 | Linux, Windows, macOS | not measured (never ran; first green run id: not yet) | 1 (Linux), the four apps chained |
 
 The Linux-only block (22:03-23:13) is serial so that fuzz, which takes two slots, runs after the small jobs have ended.
-nightly and debrief cannot be capped by `max-parallel` (many unrelated jobs); only the stagger and the runner's capacity
-limit them. Gitea counts runner slots per caller, so `max-parallel` inside the reusable `app-fuzz.yml` does not cap
-five separate callers: nightly chains them with `needs:` instead.
+nightly and debrief hold many unrelated jobs; only the stagger and the runner's capacity limit them. nightly chains the five
+`app-fuzz.yml` callers with `needs:` instead.
 
 ## Active apps
 
@@ -110,7 +117,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - **A run of an inactive app that measured nothing is NOT MEASURED, never green (user decision 193, 2026-11-30, ER-33).** Evidence: debrief.yml's
   daily runs 9525 and 9548 ran only their plan job and showed success, hiding 201 broken WebKit tests since 2026-11-26. Gitea cannot mark a run
   whose plan job passed as neutral, so the form is: (1) no scheduled run of debrief.yml ends for an inactive app any more: its one
-  scheduled run is weekly (Sunday 08:03 UTC+8, `3 0 * * 0`), plans every app like the nightly (`active_apps::every_app`) and is a full
+  scheduled run is nightly again (08:03 UTC+8, `3 0 * * *`, user decision 431; weekly on Sundays under decision 193), plans every app like the nightly (`active_apps::every_app`) and is a full
   run, with the train yield and the 192 h bound of schedule-skip; (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
   and its job summary says `NOT MEASURED: nothing ran, the green mark of this run is its plan job only`. Every reader of this repository
   already counts such a run as not complete (its scope line declares `ran` as nothing); only Gitea's own conclusion says success, so read
@@ -169,7 +176,7 @@ apart, both answered by `./dev audit` (`tools/paddock-dev/src/audit`; `cargo den
 - **Does main have a finding?** The `audit` job of nightly.yml runs `./dev audit nightly` every night, outside the gate (an advisory
   appears while main is unchanged). One `::error::` per advisory names the advisory, the dependency path and the decision step: an
   exception with a reason and a review date (`deny.toml` `ignore` for cargo; `scripts/npm-audit-allow.json` for npm, the family's list that
-  `scripts/npm-audit.mjs` also reads, which `./dev audit` reads in the same format: an approved entry warns, one on its review day counts as a finding
+  `./dev audit npm` (the apps' plain audit) also reads, which `./dev audit` reads in the same format: an approved entry warns, one on its review day counts as a finding
   again), which needs the user's approval (ER-46), or a fix. The failed job is the nightly's failure path.
 - **Does this change add one?** The audit step of ci.yml's `quick` job runs `./dev audit compare --base <merge base ref>` on every change. It audits the
   merge base's lockfiles with the same tools, only when the change has a finding. An advisory main has too is a `::warning::` ("already
@@ -192,9 +199,21 @@ decides the arguments and the printed line). A push that skips them prints `advi
 them. A run with a file list the caller gave (`--files`) is not measured from the base, so it runs them (not measured never passes, ADR 0089). Reason: an outside advisory (lettre 0.11.23,
 2026-11-18) turned every push of every branch red, also those that touch no dependency.
 
-**A yanked crate (user decision 227, 2026-12-03).** The deny.toml files keep `yanked = "deny"`. A branch, a trial, a train and a push to main add
-cargo-deny's `--warn yanked` (`./dev ci deny-flags`, `tools/paddock-dev/src/deny_policy.rs`, the push hook's row too), so a yanked version is a warning there;
-the nightly (`schedule`, or `os_full`), a tag and a release run stay strict. `tests/it/deny_flags.rs` checks every deny step.
+**Installers in scheduled runs.** `app-release.yml` and `debrief.yml` upload the installers as artifacts only outside a scheduled run, or in a tag rehearsal: only the
+tag's release job and the rehearsal download them, and a lost upload (cause 1 of the 2026-12-17 nightly study: nightlies 9772, 9851, 9945) turned a measured bundle red.
+`tests/it/installer_upload_if.rs` evaluates both conditions.
+
+**Advisories and yanked crates (user decisions 227, 361 and 569).** An advisory or a yanked version appears while main is unchanged and turned nine jobs a
+night red (nightlies 9661, 9901, 10023). Decision 569: on a branch, a trial, a train, a push to main and in the nightly's workspace legs every
+`cargo deny` step runs with every advisory lint as a warning (`./dev ci deny-flags`, `tools/paddock-dev/src/deny_policy.rs`); the `audit` job of nightly.yml
+(`./dev audit nightly`) is the one job that turns red for it, naming each advisory, crate and lockfile (it fails the nightly only when the repository
+variable `PADDOCK_AUDIT_ENFORCE` is `1`, ER-41; the user sets it); a tag or release run (`publish.yml`, the demos' release workflows, a `PLAN_RELEASE` or tag
+ref) keeps every check strict, so an advisory blocks a tag; ci.yml's step for `tools/throttle` only warns, so a `throttle-v*` tag runs the strict
+`cargo deny check` for it in the `deny` job of throttle-release.yml, which `release` needs: a failed, skipped or cancelled check publishes nothing
+(tag.yml runs nothing of the tagged tree). A change that adds or updates a dependency with an advisory is red at once:
+`./dev audit compare` in ci.yml's quick job audits the merge base's lockfiles with the same tools and fails a finding the base lacks, for a cargo
+lockfile on another version of the same dependency too (the lettre case; once `PADDOCK_AUDIT_ENFORCE` is `1`, like the nightly audit). The push hook's deny row
+(its scope above) exists only for Pitwall. `tests/it/deny_flags.rs` checks every deny step.
 
 **Fix items of a landing (ADR 0117 WP-4, ER-12).** A commit may land on a run that is green with fix items: red only through FLAKY tests of crates and
 apps its plan did not reach (`ci_runs/green.rs`, the one definition of green that `./dev ci verdict`, `./dev ci reuse`, the queue and the planner's base

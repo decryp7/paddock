@@ -124,10 +124,47 @@ where
     fds
 }
 
-/// Closes every inherited descriptor above 2.
+/// The descriptors above 2 that were open when the process began, recorded by [`note_inherited`].
+#[cfg(unix)]
+static AT_ENTRY: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+
+/// Records which descriptors above 2 this process inherited. Call it as the first thing `main` does, before any file, pipe or
+/// process of its own: [`close_inherited`] then closes exactly these and never one the process opened later (closing an owner's
+/// descriptor under it makes std abort on its drop: "IO Safety violation: owned file descriptor already closed"). Only the first
+/// call records. A descriptor the listing itself opened is closed again by the time the check below runs, so it is not recorded.
+#[cfg(unix)]
+#[allow(unsafe_code)] // fcntl(F_GETFD) asks whether a number is an open descriptor; it changes nothing
+pub fn note_inherited() {
+    AT_ENTRY.get_or_init(|| {
+        let listed = std::fs::read_dir("/dev/fd")
+            .map(|d| {
+                parse_fd_listing(
+                    d.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned()),
+                )
+            })
+            .unwrap_or_default();
+        // SAFETY: F_GETFD takes a plain integer and only reads the descriptor's flags.
+        listed
+            .into_iter()
+            .filter(|fd| unsafe { libc::fcntl(*fd as libc::c_int, libc::F_GETFD) } != -1)
+            .collect()
+    });
+}
+
+/// Nothing to record.
+#[cfg(not(unix))]
+pub fn note_inherited() {}
+
+/// Closes every inherited descriptor above 2: those [`note_inherited`] recorded at the process's start, or, when it was never called,
+/// every one open now (then the process must have opened none of its own yet).
 #[cfg(unix)]
 #[allow(unsafe_code)] // close(2) and close_range(2) on descriptors this process did not open itself
 pub fn close_inherited() {
+    if let Some(recorded) = AT_ENTRY.get() {
+        recorded.iter().copied().for_each(close);
+        return;
+    }
     #[cfg(target_os = "linux")]
     {
         // SAFETY: close_range takes plain integers and closes only descriptors of this process.
@@ -522,5 +559,44 @@ mod tests {
             .unwrap();
         child.wait().unwrap();
         assert!(said.contains("DETACHED-OK"), "{said}");
+    }
+
+    /// A descriptor the process opened itself, before `close_inherited`, must stay open: closing it under its owner makes std abort the
+    /// process on the drop ("IO Safety violation: owned file descriptor already closed"; the slot holder, 18 of 200 stress iterations once
+    /// its start check opened one). The probe runs in a child of this test binary, because closing every descriptor above 2 would also
+    /// close the harness's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_descriptor_the_process_opened_itself_survives_close_inherited() {
+        const PROBE: &str = "PADDOCK_CLOSE_INHERITED_PROBE";
+        if std::env::var_os(PROBE).is_some() {
+            probe_prelude();
+            let own = std::fs::File::open("/dev/null").expect("open");
+            close_inherited();
+            own.metadata()
+                .expect("the process's own descriptor is still open");
+            drop(own);
+            println!("probe-ok");
+            return;
+        }
+        let me = std::env::current_exe().expect("exe");
+        let out = crate::command::command(me)
+            .args([
+                "--exact",
+                "detach::tests::a_descriptor_the_process_opened_itself_survives_close_inherited",
+                "--nocapture",
+            ])
+            .env(PROBE, "1")
+            .output()
+            .expect("the probe starts");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("probe-ok"), "{text}");
+    }
+
+    /// What the probe does first thing, as `main` does.
+    #[cfg(unix)]
+    fn probe_prelude() {
+        note_inherited();
     }
 }

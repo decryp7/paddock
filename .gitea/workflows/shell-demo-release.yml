@@ -23,6 +23,10 @@ on:
         description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
         default: ""
+      gates:
+        description: "Run the gates job before the bundles. ./dev ci rule54 sends false for a train (user decision 509): ci.yml tests the demo on the same commit and landing-held needs that run green too. A tag always runs them."
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -36,6 +40,8 @@ env:
 jobs:
   gates:
     name: gates (version, icons, ui, app)
+    # Skipped only on a dispatch with gates=false (rule 54 (a3), decision 509); a tag and a hand dispatch run them.
+    if: ${{ startsWith(github.ref, 'refs/tags/') || github.event.inputs.gates != 'false' }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
@@ -44,9 +50,10 @@ jobs:
       # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
       RUSTUP_TOOLCHAIN: stable
       # A release job (tag, or the dispatch that builds bundles: rule 54): ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
-      PADDOCK_DEV_DOWNLOAD: "0"
-      # scripts/npm-audit.test.mjs (npm run test:scripts) measures its allow list's growth against this base (ER-46); a base it cannot read fails the test as
-      # not measured (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # A test that measures a list's growth against this base (ER-46; `npm run test:scripts` is one) fails as not measured when it cannot read
+      # the base (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
       PADDOCK_BASE_REF: origin/main
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -55,7 +62,7 @@ jobs:
           # The history for PADDOCK_BASE_REF and its merge base.
           fetch-depth: 0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
+      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -65,6 +72,12 @@ jobs:
       - name: The tag names the app's version
         if: startsWith(github.ref, 'refs/tags/shell-demo-v')
         run: node scripts/demo-release.mjs shell-demo check-tag "${{ github.ref_name }}"
+
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/shell-demo-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app shell-demo --root apps/shell-demo --only C07,C08 --paddock .
 
       - name: The app icons are the icon pipeline's
         run: node scripts/demo-release.mjs shell-demo icons
@@ -99,6 +112,8 @@ jobs:
   bundle:
     name: bundle (${{ matrix.os }})
     needs: [gates]
+    # After the gates passed, or at once when a gates=false dispatch skipped them; never after a failed or cancelled gates job.
+    if: ${{ !cancelled() && (needs.gates.result == 'success' || (needs.gates.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,7 +127,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux runs in the garage image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5' || '' }}
     defaults:
@@ -138,7 +154,7 @@ jobs:
         run: |
           echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-shell-demo" >> "$GITHUB_ENV"
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows); on Windows the build folder is the slot's kept one.
@@ -158,8 +174,17 @@ jobs:
       # The About page's commit and date (plan X10): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for option_env!.
       - uses: ./.gitea/actions/build-env
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      # The host Windows leg installs the family's one Rust version, the `channel` of rust-toolchain.toml (rule 55), with the pinned
+      # action's `toolchain` input (that revision has no default).
+      - name: Rust version of the family (Windows)
+        id: rust
         if: runner.os == 'Windows'
+        run: echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        if: runner.os == 'Windows'
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
 
       - name: Toolchain present
         run: rustc --version && cargo --version && node --version

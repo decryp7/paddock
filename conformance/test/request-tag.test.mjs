@@ -31,7 +31,10 @@ test('a throttle-v tag is checked against the version of tools/throttle/Cargo.to
   assert.match(run('release'), /sha256sum throttle-\* > SHA256SUMS/);
   assert.match(run('release'), /conformance\/release\/publish\.mjs .*--dir release\b/);
   assert.doesNotMatch(run('release'), /release\/NOTES\.md/, 'the notes are not an uploaded asset');
-  assert.deepEqual(wf.jobs.release.needs, ['build-linux', 'build-host']);
+  // `deny` is the strict dependency check of a throttle tag (user decision 569): a failed, skipped or cancelled one publishes nothing.
+  assert.deepEqual(wf.jobs.release.needs, ['build-linux', 'build-host', 'deny']);
+  assert.match(run('deny'), /cargo deny check$/m);
+  assert.equal(wf.jobs.release.if, undefined, 'release runs only when every need succeeded');
   assert.equal(wf.jobs.crate, undefined, 'the crate paddock-throttle is published by a v* tag, not by this workflow');
   // Every build job checks the compiler against the pin right before it builds: the step before `cargo build` is `./dev ci rust-pin`.
   for (const id of ['build-linux', 'build-host']) {
@@ -169,6 +172,22 @@ test('an app tag asks the verdict for that app (docs/ci-active-apps.toml: the ru
   // Positive control: the reader's refusal of a run that left the app inactive fails the check with its words.
   const refused = await runChecks(world({ verdict: async () => res(5, { verdict: 'red', detail: 'run 5 is green but not dyno\'s: dyno was inactive in it' }) }));
   assert.match(refused.find((x) => !x.ok)?.detail ?? '', /dyno was inactive/);
+});
+
+test('a product tag also needs a full green run of its release workflow on that commit (decision 431), and a missing one refuses it', async () => {
+  const c = 'apps/dyno/app/src-tauri/tauri.conf.json';
+  const withRelease = (verdict) =>
+    world({ verdict, read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno-release.yml': 'name: dyno-release\n' }) });
+  const asked = [];
+  const ok = await runChecks(withRelease(async (wf, sha, app) => (asked.push([wf, app]), res(0, { verdict: 'green', run: 1 }))));
+  assert.ok(ok.every((x) => x.ok), JSON.stringify(ok.filter((x) => !x.ok)));
+  assert.deepEqual(asked, [['dyno.yml', 'dyno'], ['dyno-release.yml', 'dyno']]);
+  // Positive control: green CI but no full run of the release workflow on the commit refuses the tag, by that check's name.
+  const refused = await runChecks(withRelease(async (wf) => (wf === 'dyno-release.yml' ? res(5, { verdict: 'red', detail: 'no full run of dyno-release.yml on this commit' }) : res(0, { verdict: 'green', run: 1 }))));
+  const bad = refused.filter((x) => !x.ok);
+  assert.equal(bad.length, 1);
+  assert.match(bad[0].name, /full rule 54 of dyno/);
+  assert.match(bad[0].detail, /no full run of dyno-release\.yml/);
 });
 
 test('P1-3: a commit only on a feature branch is refused; main and release/* are accepted', async () => {

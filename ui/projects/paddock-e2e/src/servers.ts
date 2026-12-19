@@ -35,3 +35,18 @@ function globalSetupFile(): string {
 export function paddockServers(servers: readonly ServerSpec[]): Pick<PlaywrightTestConfig, 'globalSetup' | 'metadata'> {
   return { globalSetup: globalSetupFile(), metadata: { paddockServers: servers } };
 }
+
+/**
+ * What `ng serve` gets on every e2e leg, Chromium and WebKit alike: the production build, without hot reload or live reload (rule
+ * 120; user decisions 366 and 389). A dev server compiles a module when it is first
+ * asked for, so the first test to reach a route waits for the compile (Dyno's tray test took 8.6 s on its first try in trial 10161 and 0.5 s
+ * on the retry); the production build is compiled once before the first request. Measured on the Linux WebKit leg (trials 10090, 10098,
+ * 10099 and 10102 of fix/webkit-chart-theme-redraw, 25 runs each, one worker): the dev server applied a theme switch 3.4 to 6.8 s after its
+ * click (median 4.1 to 6.1 s); the production build applied it in 0.19 to 0.74 s (median 0.47 s). macOS applies it in 0.08 s either way.
+ */
+export const SERVE_ARGS = '--configuration production --no-hmr --no-live-reload';
+
+/** The extra `ng serve` arguments of every run, with a leading space: `npx ng serve --port ${port}${ngServeArgs()}`. */
+export function ngServeArgs(): string {
+  return ` ${SERVE_ARGS}`;
+}

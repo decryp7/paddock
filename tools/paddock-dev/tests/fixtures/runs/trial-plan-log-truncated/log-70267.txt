@@ -1,0 +1,21 @@
+2026-12-13T02:59:04.9169780Z Job: app
+2026-12-13T02:59:36.2235420Z [32;1m    Starting[0m [1m366[0m tests across [1m22[0m binaries ([1m1[0m test [33;1mskipped[0m)
+2026-12-13T03:00:43.2677970Z [32;1m     Summary[0m [  67.044s] [1m366[0m tests run: [1m366[0m [32;1mpassed[0m, [1m1[0m [33;1mskipped[0m
+2026-12-13T03:00:49.6257180Z Success - Post ./.gitea/actions/job-record
+2026-12-13T03:00:49.6260460Z Success - Post ./.gitea/actions/job-isolation
+2026-12-13T03:00:49.6263680Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-13T03:00:49.6267380Z Success - Post ./.gitea/actions/prune-build-folder
+2026-12-13T03:00:49.6271340Z Success - Post ./.gitea/actions/host-cleanup
+2026-12-13T03:00:49.6277180Z Success - Post ./.gitea/actions/app-gates
+2026-12-13T03:00:49.6281120Z Success - Post Chrome for Testing (macOS, Windows)
+2026-12-13T03:00:49.6283990Z Success - Post ./.gitea/actions/host-tools
+2026-12-13T03:00:49.6288950Z Success - Post ./dev tool cache
+2026-12-13T03:00:49.6290650Z Success - Post ./.gitea/actions/setup-rust
+2026-12-13T03:00:49.6293890Z Success - Post ./.gitea/actions/build-folder
+2026-12-13T03:00:49.6296910Z Success - Post ./.gitea/actions/kept-clone
+2026-12-13T03:00:49.6299450Z Success - Post ./.gitea/actions/job-isolation
+2026-12-13T03:00:49.6303340Z Success - Post ./dev tool cache
+2026-12-13T03:00:49.6305150Z Success - Post ./.gitea/actions/build-jobs
+2026-12-13T03:00:50.0445650Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T03:00:50.0452690Z Cleaning up container for job app spotter (macos-latest)
+2026-12-13T03:00:50.0622940Z Job succeeded

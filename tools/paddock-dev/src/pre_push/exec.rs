@@ -5,7 +5,7 @@
 use super::budget::{Slot, Timing, hang_limit, parse_throttle_timing, with_throttle_flags};
 use super::gates::{Gate, Need, Planned};
 use super::progress::{Counter, Progress, with_cargo_json, without_json};
-use super::skip::SkipReason;
+use super::skip::{NotHere, SkipReason};
 use super::stacks;
 use super::watchdog::{Observation, StepInfo, StepWatch, Stuck, WATCH_POLL, Watchdog, phase_line, stuck_how};
 use crate::ci_tool::{Output, ToolCall, tail};
@@ -153,10 +153,11 @@ pub trait Exec: Sync {
             .map(|p| p.to_string_lossy().to_string())
             .map_err(|e| e.to_string())
     }
-    /// What starts the detached slow run of a developer's push ([`super::detached_slow`]). `None`: this executor starts none (a test's
-    /// stand-in unless it gives one, so a test never starts a process on the machine, ER-14).
-    fn slow_starter(&self) -> Option<&dyn super::detached_slow::Starter> {
-        None
+    /// What makes the tree ready before the rows ([`crate::prerequisites::before_rows`], decision 356). `Err` says why this executor
+    /// prepares nothing: a test's stand-in unless it gives one, and the real one in a CI job or a test run, so a test never installs or
+    /// builds on the machine (ER-14, ER-45) and a CI job keeps the preparation its own steps did.
+    fn readiness(&self) -> Result<&dyn crate::prerequisites::before_rows::Readiness, &'static str> {
+        Err("this executor prepares nothing")
     }
 }
 
@@ -238,6 +239,13 @@ impl Row {
         let mut r = Row::plain(o, 0.0, String::new(), String::new());
         r.reused = Some(green);
         r
+    }
+
+    /// A pass the gate job of run `run` on a CI runner measured for this commit (user decision 481a): a pass like any other for the
+    /// verdict, and the table says where it ran. Never stored for reuse (it is not a fresh local pass).
+    pub fn remote_pass(id: &str, subject: &Subject, run: u64, secs: f64) -> Row {
+        let o = measure(check_id(id), subject.clone(), tool(), UnixSeconds::now(), || Ok(Vec::new()));
+        Row::plain(o, secs, format!("passed in the gate job of run {run}"), String::new())
     }
 
     /// A pass this run measured itself: the only kind stored for reuse (never a reused row, a failure, a skipped, not-measured,
@@ -329,18 +337,24 @@ fn lock_line(name: &str) -> String {
     format!("{name}{LOCK_TAKEN}")
 }
 
+/// What heavy prints when the step named `name` starts without a queue: the same meaning as [`lock_line`].
+fn started_line(name: &str) -> String {
+    format!("{name}{}", paddock_throttle::runner::STARTED_AT_ONCE)
+}
+
 /// A step's log read from where it stopped: only the new bytes each time (a log can hold megabytes of compiler output), with the
 /// last bytes of the previous read carried over so a line cut between two reads is still found.
 struct LockSeen {
-    needle: String,
+    /// The step's line for "the slot is taken" and its line for "started without a queue": either one ends the wait.
+    needles: [String; 2],
     pos: u64,
     carry: String,
 }
 
 impl LockSeen {
-    fn new(needle: String) -> LockSeen {
+    fn new(name: &str) -> LockSeen {
         LockSeen {
-            needle,
+            needles: [lock_line(name), started_line(name)],
             pos: 0,
             carry: String::new(),
         }
@@ -365,10 +379,10 @@ impl LockSeen {
         };
         self.pos += n as u64;
         self.carry.push_str(&String::from_utf8_lossy(&buf));
-        if self.carry.contains(&self.needle) {
+        if self.needles.iter().any(|n| self.carry.contains(n.as_str())) {
             return true;
         }
-        let keep = self.needle.len().saturating_sub(1);
+        let keep = self.needles.iter().map(String::len).max().unwrap_or(0).saturating_sub(1);
         if self.carry.len() > keep {
             let mut cut = self.carry.len() - keep;
             while !self.carry.is_char_boundary(cut) {
@@ -621,27 +635,43 @@ fn flaky_graded(row: Row, grading: &super::flaky::Grading, text: &str, gate: &Ga
     }
 }
 
-/// `row` (a run nextest passed) read against the run's not-measured file ([`paddock_env::not_measured`]): `not measured: <n> tests
-/// (<names>)` when a test recorded itself or the file cannot be read, else `row` unchanged. An absent file is a run no test asked about.
-fn not_measured_by_tests(row: Row, file: &Path, gate: &Gate) -> Row {
-    let (reason, next) = match paddock_env::not_measured::read(file) {
-        Ok(read) if read.is_clean() => return row,
+/// What the not-measured file of a run says: `Some((reason, next step))` when a test recorded that it could not look or the file cannot
+/// be read (never a pass, ER-33), `None` for a clean read (an absent file is a run no test asked about). The one reading of the file,
+/// shared by the local row ([`not_measured_by_tests`]) and the remote gate job (`ci gate-run`, [`crate::ci_runs::gate_job`]): one verdict
+/// path (ER-22).
+pub(crate) fn unmeasured_by_file(file: &Path) -> Option<(String, String)> {
+    match paddock_env::not_measured::read(file) {
+        Ok(read) if read.is_clean() => None,
         Ok(read) => {
             let next = read
                 .records
                 .iter()
                 .map(|r| r.next.as_str())
                 .find(|n| !n.is_empty())
-                .unwrap_or(DEFAULT_NEXT);
-            (read.summary(), format!("{next}; then re-run {}", gate.rerun()))
+                .unwrap_or(DEFAULT_NEXT)
+                .to_string();
+            Some((read.summary(), next))
         }
-        Err(e) => (
+        Err(e) => Some((
             format!(
                 "not measured: the not-measured file {} cannot be read ({e}), so what the tests recorded is unknown",
                 file.display()
             ),
-            format!("re-run {}", gate.rerun()),
-        ),
+            String::new(),
+        )),
+    }
+}
+
+/// `row` (a run nextest passed) read against the run's not-measured file ([`unmeasured_by_file`]): `not measured: <n> tests
+/// (<names>)` when a test recorded itself or the file cannot be read, else `row` unchanged.
+fn not_measured_by_tests(row: Row, file: &Path, gate: &Gate) -> Row {
+    let Some((reason, next)) = unmeasured_by_file(file) else {
+        return row;
+    };
+    let next = if next.is_empty() {
+        format!("re-run {}", gate.rerun())
+    } else {
+        format!("{next}; then re-run {}", gate.rerun())
     };
     let mut out = Row::not_measured(reason, next);
     out.secs = row.secs;
@@ -654,8 +684,6 @@ const DEFAULT_NEXT: &str = "make the test's precondition true (its reason is abo
 
 /// How a run is bounded.
 pub struct RunOpts<'a> {
-    /// Gates at a time.
-    pub workers: usize,
     /// How long a step's wait for the heavy slot may go without progress ([`QUEUE_STALL`]). No total is shared by the rows.
     pub queue_stall: Duration,
     /// Set by SIGINT or SIGTERM: nothing more starts.
@@ -666,14 +694,13 @@ pub struct RunOpts<'a> {
     pub reuse: Option<&'a super::reuse::Reuse>,
 }
 
-/// Every planned row decided, `workers` at a time, lowest rank first; the result keeps the planned order. The default stall limit,
+/// Every planned row decided, all at once (one worker per row: [`crate::fan_out::one_per_item`]), lowest rank first; the result keeps the planned order. The default stall limit,
 /// never stopped.
-pub fn run_all(planned: &[Planned], exec: &dyn Exec, workers: usize, subject: &Subject) -> Vec<(String, Row)> {
+pub fn run_all(planned: &[Planned], exec: &dyn Exec, subject: &Subject) -> Vec<(String, Row)> {
     run_all_with(
         planned,
         exec,
         &RunOpts {
-            workers,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject,
@@ -695,45 +722,62 @@ pub fn run_all_with(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> Vec
     run_all_timed(planned, exec, opts).0
 }
 
-/// How many heavy steps of one push may run at once: as many as the gate has workers (ADR 0102, amendment 2026-11-26, at the user's
-/// request of that day; it was one since 2026-11-15). `heavy`'s own slots, which follow the machine's cores and load, still decide
-/// whether a step runs, so a step beyond them waits in heavy's queue and its wait is reported apart as the row's "queued" seconds (the
-/// row-timings table): waiting for others is still told from running. Each step's threads are heavy's share of the cores
-/// (`gate::step_threads`: cores divided by the steps in flight). [`workers`] is one at machine load 20 or more, so a loaded machine
-/// runs one at a time. `PADDOCK_HEAVY_AT_ONCE` (a number from 1) overrides it, for a measurement (1 is the earlier behaviour).
-pub fn heavy_limit(env: &std::collections::HashMap<String, String>, workers: usize) -> usize {
-    env.get("PADDOCK_HEAVY_AT_ONCE")
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|n| *n >= 1)
-        .unwrap_or(workers.max(1))
-}
-
 /// Whether a row may start, from [`Turns::next`].
 enum Start {
     /// It may run; `concurrent` is the number of heavy steps of this push in flight with it, itself included when it is heavy.
     Go(Limits, usize),
     Interrupted,
+    /// A heavy row, and the cheap static row (its id) that is red: it does not start (speed lever 4).
+    StaticRed(String),
 }
 
-/// The rows left and the heavy steps of the push in flight, at most `limit` ([`heavy_limit`]). Earlier, one heavy step at a time: heavy's slots follow the machine's
+/// The rows left and the heavy steps of the push in flight; no number of them is limited (user decisions 606, 652). Earlier, one heavy step at a time: heavy's slots followed the machine's
 /// load (several when it is low), so a second heavy step of the same push would queue behind the first at high load, and that
 /// wait could not be told from waiting for other agents (ADR 0102). With one in flight, every second a heavy step queues is time
 /// spent waiting for others, and the next heavy step is decided only after the one before has ended. While a heavy step is in
 /// flight, a free worker takes the next light row instead of waiting.
 struct Turns {
-    /// The rows left, the heavy steps in flight, and the most heavy steps seen in flight at once.
-    state: Mutex<(VecDeque<usize>, usize, usize)>,
+    state: Mutex<TurnState>,
     changed: std::sync::Condvar,
-    /// How many heavy steps may be in flight at once.
-    limit: usize,
+}
+
+/// What [`Turns`] guards.
+struct TurnState {
+    /// The rows left.
+    queue: VecDeque<usize>,
+    /// The heavy steps in flight.
+    in_flight: usize,
+    /// The most heavy steps seen in flight at once.
+    peak: usize,
+    /// The cheap static rows ([`crate::gate_rows::RowKind::static_first`]) that have not ended yet.
+    static_pending: usize,
+    /// The first static row that ended red: no heavy row starts after it.
+    static_red: Option<String>,
+}
+
+/// Whether a planned row takes a `throttle` slot, or starts a child that does: the rows a red static row keeps from starting.
+fn is_heavy_work(p: &Planned) -> bool {
+    matches!(p, Planned::Run(g) if g.heavy || g.children_queue)
+}
+
+/// Whether a planned row is a cheap static row that decides before any heavy row starts.
+fn is_static_first(p: &Planned) -> bool {
+    matches!(p, Planned::Run(g) if crate::gate_rows::is_static_first(&g.id))
 }
 
 impl Turns {
-    fn new(order: VecDeque<usize>, limit: usize) -> Turns {
+    fn new(order: VecDeque<usize>, planned: &[Planned]) -> Turns {
+        // A static row that is also heavy would wait for itself: it never decides first (ER-43).
+        let static_pending = planned.iter().filter(|p| is_static_first(p) && !is_heavy_work(p)).count();
         Turns {
-            state: Mutex::new((order, 0, 0)),
+            state: Mutex::new(TurnState {
+                queue: order,
+                in_flight: 0,
+                peak: 0,
+                static_pending,
+                static_red: None,
+            }),
             changed: std::sync::Condvar::new(),
-            limit,
         }
     }
 
@@ -743,27 +787,39 @@ impl Turns {
         let heavy = |i: usize| matches!(&planned[i], Planned::Run(g) if g.heavy);
         let mut st = self.state.lock().ok()?;
         loop {
-            if st.0.is_empty() {
+            if st.queue.is_empty() {
                 return None;
             }
             if opts.stop.load(Ordering::SeqCst) {
-                let i = st.0.pop_front()?;
+                let i = st.queue.pop_front()?;
                 return Some((i, matches!(planned[i], Planned::Run(_)).then_some(Start::Interrupted)));
             }
-            let busy = st.1 >= self.limit;
-            if let Some(pos) = st.0.iter().position(|&i| !(busy && heavy(i))) {
-                let i = st.0.remove(pos)?;
+            // A heavy row of the push is held back until every cheap static row has ended, and not started at all once one is red.
+            let held = st.static_red.is_none() && st.static_pending > 0;
+            let eligible = |i: usize| {
+                if !is_heavy_work(&planned[i]) {
+                    return true;
+                }
+                st.static_red.is_some() || !held
+            };
+            if let Some(pos) = st.queue.iter().position(|&i| eligible(i)) {
+                let i = st.queue.remove(pos)?;
                 if !matches!(planned[i], Planned::Run(_)) {
                     return Some((i, None));
                 }
-                if heavy(i) {
-                    st.1 += 1;
-                    st.2 = st.2.max(st.1);
+                if is_heavy_work(&planned[i])
+                    && let Some(red) = st.static_red.clone()
+                {
+                    return Some((i, Some(Start::StaticRed(red))));
                 }
-                let start = Start::Go(Limits { stall: opts.queue_stall }, st.1);
+                if heavy(i) {
+                    st.in_flight += 1;
+                    st.peak = st.peak.max(st.in_flight);
+                }
+                let start = Start::Go(Limits { stall: opts.queue_stall }, st.in_flight);
                 return Some((i, Some(start)));
             }
-            // Only heavy rows are left and one is in flight: woken when it ends; the timeout only re-reads the stop flag.
+            // Only heavy rows are left and the static rows have not ended: woken when one does; the timeout only re-reads the stop flag.
             st = match self.changed.wait_timeout(st, Duration::from_millis(500)) {
                 Ok((g, _)) => g,
                 Err(_) => return None,
@@ -777,14 +833,28 @@ impl Turns {
             return;
         }
         if let Ok(mut st) = self.state.lock() {
-            st.1 = st.1.saturating_sub(1);
+            st.in_flight = st.in_flight.saturating_sub(1);
+        }
+        self.changed.notify_all();
+    }
+
+    /// A row has its verdict: a cheap static row that ended lets the heavy rows go (or, red, stops them).
+    fn settled(&self, planned: &Planned, row: &Row) {
+        if !is_static_first(planned) || is_heavy_work(planned) {
+            return;
+        }
+        if let Ok(mut st) = self.state.lock() {
+            st.static_pending = st.static_pending.saturating_sub(1);
+            if matches!(row.kind(), Kind::Failed | Kind::Broken) && st.static_red.is_none() {
+                st.static_red = Some(row_id(planned).to_string());
+            }
         }
         self.changed.notify_all();
     }
 
     /// The most heavy steps that were in flight at once.
     fn peak(&self) -> usize {
-        self.state.lock().map_or(0, |st| st.2)
+        self.state.lock().map_or(0, |st| st.peak)
     }
 }
 
@@ -815,22 +885,17 @@ pub struct RunDetail {
 
 /// [`run_all_timed`] with the concurrency of every row.
 pub fn run_all_detailed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> RunDetail {
-    run_all_limited(planned, exec, opts, opts.workers.max(1))
-}
-
-/// [`run_all_detailed`] with at most `heavy_at_once` heavy steps in flight ([`heavy_limit`]); `run_all_detailed` takes the worker count.
-pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, heavy_at_once: usize) -> RunDetail {
     let mut order: Vec<usize> = (0..planned.len()).collect();
     order.sort_by_key(|&i| match &planned[i] {
         Planned::Run(g) => g.rank,
         _ => 0,
     });
-    let turns = Turns::new(order.into_iter().collect::<VecDeque<_>>(), heavy_at_once.max(1));
+    let turns = Turns::new(order.into_iter().collect::<VecDeque<_>>(), planned);
     let timings = Mutex::new(BTreeMap::<String, Timing>::new());
     let concurrency = Mutex::new(BTreeMap::<String, usize>::new());
     let results: Vec<Mutex<Option<Row>>> = planned.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|s| {
-        for _ in 0..opts.workers.max(1) {
+        for _ in 0..crate::fan_out::one_per_item(planned.len()) {
             s.spawn(|| {
                 while let Some((i, start)) = turns.next(planned, opts) {
                     let v = match &planned[i] {
@@ -839,6 +904,7 @@ pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, hea
                                 "the push was interrupted before it started",
                                 format!("re-run `./dev check --pre-push --only {}`", first_word(&g.id)),
                             ),
+                            Start::StaticRed(red) => Row::skipped(SkipReason::NotHere(NotHere::StaticRed(red))),
                             Start::Go(limits, in_flight) => {
                                 if let Ok(mut m) = concurrency.lock() {
                                     m.insert(g.id.clone(), in_flight);
@@ -846,8 +912,10 @@ pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, hea
                                 let key = match opts.reuse.map(|r| r.lookup(g)) {
                                     Some(super::reuse::Lookup::Hit(green)) => {
                                         turns.end(g.heavy);
+                                        let row = Row::reused(&g.id, opts.subject, green);
+                                        turns.settled(&planned[i], &row);
                                         if let Ok(mut slot) = results[i].lock() {
-                                            *slot = Some(Row::reused(&g.id, opts.subject, green));
+                                            *slot = Some(row);
                                         }
                                         continue;
                                     }
@@ -881,6 +949,7 @@ pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, hea
                         Planned::NotMeasured { reason, next, .. } => Row::not_measured(reason.clone(), next.clone()),
                         Planned::Broken { cause, next, .. } => Row::broken(cause.clone(), next.clone()),
                     };
+                    turns.settled(&planned[i], &v);
                     if let Ok(mut slot) = results[i].lock() {
                         *slot = Some(v);
                     }
@@ -906,16 +975,6 @@ pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, hea
         timings: timings.into_inner().unwrap_or_default(),
         concurrency: concurrency.into_inner().unwrap_or_default(),
         peak_heavy: turns.peak(),
-    }
-}
-
-/// How many gates run at once: one while the machine is loaded (ER-24: 20 or more on the 1-minute average), else three or one per 4
-/// cores (throttle's `auto_max_slots`: the steps it can admit), at most eight. Each may hold a heavy step ([`heavy_limit`]); the extra
-/// workers run the cheap gates meanwhile.
-pub fn workers(load: Option<f64>, cores: usize) -> usize {
-    match load {
-        Some(l) if l >= 20.0 => 1,
-        _ => (cores / 4).clamp(3, 8).min(cores.max(1)),
     }
 }
 
@@ -1059,6 +1118,42 @@ impl RealExec {
         (gate.children_queue && !gate.heavy).then(|| self.logs.join(format!("{}.queue.jsonl", log_name(&gate.id))))
     }
 
+    /// The file a heavy row's `throttle` writes its end record to (`THROTTLE_END_FILE`): the row's own, beside its log.
+    fn end_file(&self, gate: &Gate) -> PathBuf {
+        self.logs.join(format!("{}.end", log_name(&gate.id)))
+    }
+
+    /// The Windows cross-compile environment for a `cargo xwin ...` row, prepared once per process under one lock ([`super::xwin_env`]).
+    /// `Ok(None)` for any other row; `Err` (the row is not measured, with this cause) when the preparation failed: no fallback into the
+    /// race the preparation exists to avoid.
+    fn xwin_prepared(&self, gate: &Gate, limits: Limits) -> Result<Option<Vec<(String, String)>>, String> {
+        if !crate::cargo_target::is_cargo(&gate.program) || super::xwin_env::plain_cargo_args(&gate.args).is_none() {
+            return Ok(None);
+        }
+        // In the checkout's own state folder (every worktree of the repository shares it, as the build-folder locks of this gate do).
+        let lock = self.state.join("xwin-cache.lock");
+        let prepared = super::xwin_env::environment(&lock, limits.stall, &self.stop, &|l| eprintln!("{l}"), || {
+            let call = ToolCall::new("cargo")
+                .args(["xwin", "env", "--target", "x86_64-pc-windows-msvc"])
+                .pass(crate::child_env::PASS.iter().copied())
+                .cwd(self.root.clone())
+                .timeout(Duration::from_secs(30 * 60))
+                .cancel_on(Arc::clone(&self.stop));
+            let ran = call.run(&self.env, &mut std::io::sink())?;
+            if ran.success {
+                Ok(ran.stdout)
+            } else {
+                Err(format!("cargo xwin env failed ({})", ran.how))
+            }
+        });
+        match prepared {
+            Ok(v) => Ok(Some(v.clone())),
+            Err(why) => Err(format!(
+                "the Windows environment could not be prepared ({why}). Next step: run `cargo xwin env --target x86_64-pc-windows-msvc` by hand, then push again"
+            )),
+        }
+    }
+
     fn call(&self, gate: &Gate, limits: Limits, log: &Path, name: &str) -> ToolCall {
         let own = own_run_limit(gate);
         // A heavy step: its run time is limited by heavy itself (`--run-max`), its wait for a slot separately (`--queue-stall`: no
@@ -1086,6 +1181,13 @@ impl RealExec {
         } else {
             gate.args.clone()
         };
+        // A Windows Clippy row runs plain `cargo clippy --target ...` with the environment `cargo xwin env` printed once (under one lock):
+        // `cargo xwin` itself would rewrite the user's shared cache folder at every start, and the rows start together.
+        let xwin = self.xwin_prepared(gate, limits).ok().flatten();
+        let gate_args = match xwin.as_ref().and_then(|_| super::xwin_env::plain_cargo_args(&gate_args)) {
+            Some(plain) => plain,
+            None => gate_args,
+        };
         let (program, args): (String, Vec<String>) = match heavy.split_first() {
             Some((first, rest)) => (
                 first.clone(),
@@ -1111,8 +1213,8 @@ impl RealExec {
             .cwd(self.root.join(&gate.cwd))
             .timeout(timeout)
             .cancel_on(Arc::clone(&self.stop));
-        if gate.heavy && !self.env.contains_key("CARGO_BUILD_JOBS") {
-            call = call.env("CARGO_BUILD_JOBS", "2");
+        if let Some(prepared) = &xwin {
+            call = super::xwin_env::apply(call, prepared, self.env.get("PATH").map_or("", String::as_str));
         }
         // The row's own name (its id: the step and its workspace), so heavy keeps how long it takes and lets a row that takes seconds
         // go first (the run's agent name differs every run, so it cannot be the key). An older heavy ignores the variable.
@@ -1129,6 +1231,13 @@ impl RealExec {
         // watch tells waiting from stuck by it, and the row's queue seconds are reported apart from its run seconds.
         if let Some(queue) = self.queue_file(gate) {
             call = call.env(paddock_throttle::status::STATUS_FILE_VAR, queue.to_string_lossy().to_string());
+        }
+        // How the run ended, typed: with no queue throttle prints no `timing` line, so hung and the run limit are read from this record.
+        if gate.heavy {
+            call = call.env(
+                paddock_throttle::capture::END_FILE_VAR,
+                self.end_file(gate).to_string_lossy().to_string(),
+            );
         }
         // A row that runs nextest tells its tests where to record that they could not measure (`paddock_env::not_measured`); the gate
         // reads the file when the run ends ([`decide_with`]). The file is the run's own: an earlier run's is cleared first.
@@ -1243,7 +1352,27 @@ pub fn run_token() -> String {
     format!("{:x}-{nanos:x}", std::process::id())
 }
 
+/// Why the real executor makes nothing ready, or `None` when it does: a CI job's own steps prepare its tree (the runners set `CI`, and
+/// Gitea's and GitHub's act runners their own variable), and a test run never installs or builds on the machine (ER-14, ER-45). The same
+/// facts `disk::self_clean` reads.
+pub fn readiness_skipped(env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let on = |k: &str| env(k).is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"));
+    if ["CI", "GITHUB_ACTIONS", "GITEA_ACTIONS"].iter().any(|k| on(k)) {
+        return Some("this is a CI job: its own steps prepare the tree");
+    }
+    if crate::ci_server::under_test(env) {
+        return Some("this is a test run: a test never installs or builds on the machine (ER-14, ER-45)");
+    }
+    None
+}
+
 impl Exec for RealExec {
+    fn readiness(&self) -> Result<&dyn crate::prerequisites::before_rows::Readiness, &'static str> {
+        match readiness_skipped(&|k| self.env.get(k).cloned()) {
+            Some(why) => Err(why),
+            None => Ok(&crate::prerequisites::before_rows::RealReady),
+        }
+    }
     fn has_tool(&self, program: &str) -> bool {
         on_path(&self.env, program)
     }
@@ -1273,6 +1402,8 @@ impl Exec for RealExec {
             return Err(why);
         }
         crate::test_cost::charge_argv("pre_push::exec (gate row)", &gate.program, &gate.args)?;
+        // A Windows Clippy row whose environment could not be prepared is not measured, with the cause.
+        self.xwin_prepared(gate, limits)?;
         let _ = std::fs::create_dir_all(&self.logs);
         let log = self.logs.join(format!("{}.log", log_name(&gate.id)));
         // Best-effort: the .id file only helps a reader; a failed write never stops the gate.
@@ -1308,6 +1439,19 @@ impl Exec for RealExec {
         };
         let call = self.call(gate, limits, &log, &name);
         let _ = std::fs::File::create(&log);
+        // Which build folder the row holds and how long it waited for it, beside its log (user decision 756b): a row that waits
+        // inside cargo for a folder another row builds in shows here which folder it locked (best-effort, like the .id file).
+        if let Some(dir) = gate.build_dir.as_deref().filter(|_| gate.heavy) {
+            let _ = std::fs::write(
+                log.with_extension("folder"),
+                format!(
+                    "build folder {dir}; held: {}; waited for it {:.1} s\n",
+                    build_lock.held.is_some(),
+                    lock_wait.as_secs_f64()
+                ),
+            );
+        }
+        let _ = std::fs::remove_file(self.end_file(gate));
         // Fresh for this row: no event of an earlier run of it is read.
         let queue = self.queue_file(gate);
         if let Some(q) = &queue {
@@ -1345,7 +1489,7 @@ impl Exec for RealExec {
         let ran = std::thread::scope(|s| {
             if ours {
                 s.spawn(|| {
-                    let mut seen = LockSeen::new(lock_line(&name));
+                    let mut seen = LockSeen::new(&name);
                     let mut said = began + WAITING_SAY;
                     while !done.load(Ordering::SeqCst) {
                         if seen.seen(&log) {
@@ -1404,6 +1548,16 @@ impl Exec for RealExec {
                 }
                 None => None,
             };
+            // The typed end of the run (`THROTTLE_END_FILE`): there is none for a row that is not ours or that never ran.
+            let end = paddock_throttle::capture::read_end_of(&self.end_file(gate));
+            if timing.is_none()
+                && let Some(e) = &end
+            {
+                timing = Some(Timing {
+                    queued: 0.0,
+                    ran: e.seconds,
+                });
+            }
             // heavy's own limits: 79 no slot in time (the command never ran), 80 the command was ended at its run limit.
             let how = ran.how.clone();
             match how.as_str() {
@@ -1412,11 +1566,11 @@ impl Exec for RealExec {
                     ending = Ending::QueueLimit;
                 }
                 // 81: `--stall` found the command silent and idle for its hang limit and ended it with everything it started.
-                "exit 81" if timing.is_some() && hang_limit(first_word(&gate.id)).is_some() => {
+                "exit 81" if end.as_ref().is_some_and(|e| e.hung) && hang_limit(first_word(&gate.id)).is_some() => {
                     ran.how = hung_how(&gate.id);
                     ending = Ending::Hung;
                 }
-                "exit 80" if timing.is_some() => {
+                "exit 80" if end.as_ref().is_some_and(|e| e.exit == 80) => {
                     ran.how = format!("timed out after {} s of running", timing.map_or(0.0, |t| t.ran).round());
                     ending = Ending::RowCap;
                 }
@@ -1589,7 +1743,7 @@ fn build_holder_view(record: &str, now: u64, cap: Duration) -> paddock_proc::que
 /// A held advisory lock on a build folder; dropping it (or the process ending) releases it.
 pub struct BuildLock {
     /// The locked file: held for its lock, and where the holder's record is kept.
-    held: Option<std::fs::File>,
+    held: Option<paddock_env::held_lock::HeldLock>,
 }
 
 impl BuildLock {
@@ -1597,8 +1751,8 @@ impl BuildLock {
     /// counts is the one the step runs under, from when it runs and not from when it took the folder (it may have queued for the
     /// slot for longer than the cap).
     fn restamp(&self, id: &str, now: u64) {
-        if let Some(f) = &self.held {
-            write_holder_record_or_say(f, id, now);
+        if let Some(lock) = &self.held {
+            write_holder_record_or_say(lock.file(), id, now);
         }
     }
 }
@@ -1632,20 +1786,22 @@ impl RealExec {
         let began = Instant::now();
         let mut clock = paddock_proc::queue_stall::StallClock::new(stall, 0);
         let mut said = false;
+        let mut file = file;
         loop {
-            match file.try_lock() {
-                Ok(()) => {
+            use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+            match HeldLock::attempt(file, Mode::Exclusive) {
+                Ok(Attempt::Held(lock)) => {
                     let waited = began.elapsed();
                     if said {
                         eprintln!("pre-push: the build folder {dir} is free after {:.1} s", waited.as_secs_f64());
                         self.set_slot(Slot::Unknown);
                     }
-                    write_holder_record_or_say(&file, id, unix_now());
-                    return Ok((BuildLock { held: Some(file) }, if said { waited } else { Duration::ZERO }));
+                    write_holder_record_or_say(lock.file(), id, unix_now());
+                    return Ok((BuildLock { held: Some(lock) }, if said { waited } else { Duration::ZERO }));
                 }
-                Err(std::fs::TryLockError::WouldBlock) => {}
+                Ok(Attempt::Busy(back)) => file = back,
                 // The OS does not do advisory locks here: cargo's own lock serialises, as before.
-                Err(std::fs::TryLockError::Error(_)) => return Ok((BuildLock { held: None }, Duration::ZERO)),
+                Err(_) => return Ok((BuildLock { held: None }, Duration::ZERO)),
             }
             if !said {
                 said = true;
@@ -1869,15 +2025,23 @@ mod tests {
         let file = lock_file_options().open(&path).unwrap();
         let t0 = 1_000_000u64;
         write_holder_record(&file, "clippy a", t0).unwrap();
-        let held = BuildLock { held: Some(file) };
         let cap = ROW_CAP + CAP_GRACE;
         let later = t0 + 70 * 60;
+        // Read with no lock held: on Windows a lock (LockFileEx) also keeps other handles from reading the file (error 33).
         let before = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later, cap);
         assert!(
             !before.live,
             "stamped at the folder lock, 70 minutes old: past the cap, the bug: {before:?}"
         );
+        let held = BuildLock {
+            held: Some(
+                paddock_env::held_lock::HeldLock::try_lock(file, paddock_env::held_lock::Mode::Exclusive)
+                    .unwrap()
+                    .expect("free"),
+            ),
+        };
         held.restamp("clippy a", later);
+        drop(held);
         let after = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later + 60, cap);
         assert!(after.live && after.holders.len() == 1, "stamped when its slot was taken: {after:?}");
     }
@@ -1969,6 +2133,7 @@ mod tests {
             children_queue: false,
             reads_not_measured: false,
             flaky: None,
+            remote: None,
         })
     }
 
@@ -1977,16 +2142,6 @@ mod tests {
         assert_eq!(parse_load("16:09  up 17:24, 1 user, load averages: 21.92 22.50 17.34"), Some(21.92));
         assert_eq!(parse_load("up 3 days, load average: 0.52, 0.58, 0.59"), Some(0.52));
         assert_eq!(parse_load("no numbers"), None);
-    }
-
-    #[test]
-    fn a_loaded_machine_runs_one_gate_at_a_time() {
-        assert_eq!(workers(Some(35.0), 14), 1);
-        assert_eq!(workers(Some(5.0), 14), 3);
-        assert_eq!(workers(None, 2), 2);
-        assert_eq!(workers(Some(1.0), 0), 1);
-        assert_eq!(workers(Some(5.0), 16), 4, "one per 4 cores, the steps heavy admits");
-        assert_eq!(workers(Some(5.0), 64), 8, "at most eight");
     }
 
     /// A stand-in for `throttle`: a directory is the lock (`mkdir`), a waiter prints who holds it as heavy does, the holder runs
@@ -2053,6 +2208,7 @@ exit $rc
                 children_queue: false,
                 reads_not_measured: false,
                 flaky: None,
+                remote: None,
             }
         }
 
@@ -2164,6 +2320,34 @@ exit $rc
                 ..gate("clippy crates", r#"test -z "${CI_ONLY_SETTING:-}""#)
             };
             assert_eq!(decide(&other, &ex, &test_subject()).kind(), Kind::Passed);
+        }
+
+        /// ER-43 (user decision 418): a push gate started inside a `throttle` slot (`./dev throttle -- ./dev check --pre-push`) hands every row the
+        /// holder marker, so a row's own `throttle run` runs inside the slot its parent holds instead of queueing behind it. The marker
+        /// reached the rows only through the legacy `HEAVY_*` pattern; it is named by its own name now, in the PASS list and in CI's job
+        /// environment. The control: a variable the lists do not name (a stray `THROTTLE_OTHER`) does not reach a PASS row.
+        #[test]
+        fn a_rows_child_sees_the_marker_of_the_slot_its_gate_runs_in() {
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path(), &d.path().join("lock"));
+            ex.env.insert("THROTTLE_HELD".into(), "run1:4242".into());
+            ex.env.insert("THROTTLE_OTHER".into(), "x".into());
+            let pass = Gate {
+                heavy: false,
+                ..gate(
+                    "clippy crates",
+                    r#"test "$THROTTLE_HELD" = run1:4242 && test -z "${THROTTLE_OTHER:-}""#,
+                )
+            };
+            let row = decide(&pass, &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+            let ci = Gate {
+                heavy: false,
+                ci_env: true,
+                ..gate("tests crates", r#"test "$THROTTLE_HELD" = run1:4242"#)
+            };
+            let row = decide(&ci, &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
         }
 
         /// Rule 55: the member rows' environment is CI's job environment less the secrets, variable for variable, for the same caller.
@@ -2578,6 +2762,38 @@ exit $rc
             }
         }
 
+        /// A heavy row gets no job, thread or worker number from us (user decisions 605 to 607, 652): its tools use their own defaults. A
+        /// variable the caller set passes through as it is.
+        #[test]
+        fn a_heavy_row_gets_no_job_or_thread_number_and_the_callers_own_passes() {
+            const SIZING: [&str; 4] = [
+                "CARGO_BUILD_JOBS",
+                "NEXTEST_TEST_THREADS",
+                "RUST_TEST_THREADS",
+                "VITEST_MAX_WORKERS",
+            ];
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = repo_with_fake_cargo(d.path(), true);
+            let mut g = gate("clippy a", "");
+            g.program = "cargo".into();
+            g.heavy = true;
+            let limits = Limits {
+                stall: Duration::from_secs(60),
+            };
+            let log = d.path().join("g.log");
+            let plain = ex.call(&g, limits, &log, "pre-push-1-1").child_env(&ex.env);
+            assert!(
+                plain.iter().all(|(k, _)| !SIZING.contains(&k.as_str())),
+                "a number of ours reached the row: {plain:?}"
+            );
+            ex.env.insert("CARGO_BUILD_JOBS".into(), "7".into());
+            let own = ex.call(&g, limits, &log, "pre-push-1-1").child_env(&ex.env);
+            assert!(
+                own.contains(&("CARGO_BUILD_JOBS".into(), "7".into())),
+                "the caller's own value passes: {own:?}"
+            );
+        }
+
         /// The build folder travels as cargo configuration: a `CARGO_TARGET_DIR` in the caller's environment never reaches the
         /// gate (sccache would hash it), and the wrapper's variables reach a compiling gate only when the wrapper is on.
         #[test]
@@ -2755,7 +2971,7 @@ exit $rc
                     .write_all(t.as_bytes())
                     .unwrap();
             };
-            let mut seen = LockSeen::new(lock_line("pre-push-7-3"));
+            let mut seen = LockSeen::new("pre-push-7-3");
             assert!(!seen.seen(&f), "no file yet");
             append("pre-push holds the lock (pid 1)\npre-push-7-30 holds the lock (pid 2)\n");
             assert!(
@@ -2767,8 +2983,12 @@ exit $rc
             assert!(!seen.seen(&f));
             append("ds the lock (pid 4) at x\n");
             assert!(seen.seen(&f));
+            // A step that started without a queue (user decision 584) has left the queue too; another step's line has not.
+            append("pre-push-8-1 starts at once (no queue)\n");
+            assert!(LockSeen::new("pre-push-8-1").seen(&f));
+            assert!(!LockSeen::new("pre-push-8-2").seen(&f), "control: another step's name");
             // Only new bytes are read: a megabyte of output is read once, not at every poll.
-            let mut seen = LockSeen::new(lock_line("pre-push-7-9"));
+            let mut seen = LockSeen::new("pre-push-7-9");
             append(&"x".repeat(200 * 1024));
             while seen.pos < std::fs::metadata(&f).unwrap().len() {
                 let before = seen.pos;
@@ -2837,22 +3057,46 @@ exit $rc
             assert!(!lines[5].contains("--stall"), "{}", lines[5]);
         }
 
-        /// A row `throttle` ended as hung (exit 81) is not measured, says how long nothing moved and what to do; never a pass or a finding.
+        /// Without a queue throttle prints no `timing queued ..` line (user decision 584): the end is read from the typed end record the row's
+        /// `THROTTLE_END_FILE` names (`paddock_throttle::capture::RunEnd`, written by the real tool: `tools/throttle` tests/it/no_queue.rs).
+        /// The gate here writes it with the same writer. Controls: the same exit codes without a record are the row's own failure.
         #[test]
-        fn a_row_throttle_ended_as_hung_is_not_measured_and_says_so() {
+        fn a_hung_or_capped_row_of_a_run_without_a_queue_is_read_from_the_end_record() {
+            use paddock_throttle::capture::RunEnd;
             let d = tempfile::tempdir().unwrap();
             let ex = repo_with_fake_cargo(d.path(), true);
-            let g = gate("tests a", "echo 'throttle: pre-push timing queued 0.5 s, ran 910.0 s'; exit 81");
-            let r = decide(&g, &ex, &test_subject());
+            let end_path = |g: &Gate| ex.logs.join(format!("{}.end", log_name(&g.id)));
+            let with_end = |id: &str, exit: i32, hung: bool| {
+                let end = RunEnd {
+                    exit,
+                    seconds: 910.0,
+                    hung,
+                    class: None,
+                    quiet_max_secs: None,
+                };
+                let line = end.record(&end_path(&gate(id, "")));
+                gate(id, &format!("printf '%s\\n' '{line}' > \"$THROTTLE_END_FILE\"; exit {exit}"))
+            };
+            let hung = with_end("tests a", 81, true);
+            let r = decide(&hung, &ex, &test_subject());
             assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
             assert!(r.reason().contains("hung (no output, no CPU for 900 s)"), "{}", r.reason());
-            assert!(r.next.contains("sccache"), "{}", r.next);
-            assert_eq!(r.ended_by.as_deref(), Some("hang detector"));
+            let capped = with_end("tests a", 80, false);
+            let r = decide(&capped, &ex, &test_subject());
+            assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
+            assert!(r.reason().contains("timed out after 910 s of running"), "{}", r.reason());
             // A row that ran busy to a normal end (or failed with another code) is judged by its own exit, never as hung.
             let busy = gate("tests a", "echo 'throttle: pre-push timing queued 0.5 s, ran 910.0 s'; exit 0");
             assert_eq!(decide(&busy, &ex, &test_subject()).kind(), Kind::Passed);
-            let failed = gate("tests a", "echo 'throttle: pre-push timing queued 0.5 s, ran 9.0 s'; exit 1");
-            assert_eq!(decide(&failed, &ex, &test_subject()).kind(), Kind::Failed);
+            // Controls: the row itself exits 81 or 80 and throttle wrote no record.
+            for code in [81, 80] {
+                let own = gate("tests a", &format!("exit {code}"));
+                assert_eq!(
+                    decide(&own, &ex, &test_subject()).kind(),
+                    Kind::Failed,
+                    "exit {code} without a record"
+                );
+            }
         }
 
         #[test]
@@ -3378,7 +3622,7 @@ exit $rc
             let lock_path = ex.build_lock_path("tgt/a");
             std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
             let other = std::fs::OpenOptions::new().create(true).append(true).open(&lock_path).unwrap();
-            other.lock().unwrap();
+            let other = paddock_env::held_lock::HeldLock::lock(other, paddock_env::held_lock::Mode::Exclusive).unwrap();
             let limits = Limits {
                 stall: Duration::from_secs(2),
             };
@@ -3389,6 +3633,37 @@ exit $rc
             drop(other);
             let r = decide_with(&g, &ex, limits, &test_subject(), &mut |_| {});
             assert_eq!(r.kind(), Kind::Passed, "the control: free folder, same step: {r:?}");
+        }
+
+        /// User decision 756b: two rows of one push that build in one folder take turns through the push's folder lock, and the
+        /// second one's wait, longer than the stall window, is judged by its holder's progress (a row inside its cap), never as a
+        /// hang. The planning side (every building row's key is the folder cargo builds in) is
+        /// `tests::worktrees::every_building_row_locks_the_folder_cargo_builds_in`.
+        #[test]
+        fn two_rows_of_one_folder_take_turns_and_the_waiting_one_is_not_ended() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("l"));
+            // Each row works (prints) for about 3 s, longer than the 2 s stall window, so whichever goes second waits that long.
+            let working = "i=0; while [ $i -lt 3 ]; do echo step $i; sleep 1; i=$((i+1)); done";
+            let mut first = gate("clippy a", working);
+            first.build_dir = Some("tgt/shared".into());
+            let mut second = gate("tests a", working);
+            second.build_dir = Some("tgt/shared".into());
+            let planned = vec![Planned::Run(first), Planned::Run(second)];
+            let stop = AtomicBool::new(false);
+            let opts = RunOpts {
+                queue_stall: Duration::from_secs(2),
+                stop: &stop,
+                subject: &test_subject(),
+                reuse: None,
+            };
+            let (rows, timings) = run_all_timed(&planned, &ex, &opts);
+            for (id, row) in &rows {
+                assert_eq!(row.kind(), Kind::Passed, "{id}: {row:?}");
+            }
+            // The control: the row that went second did wait for the folder, longer than the stall window.
+            let queued = timings.values().map(|t| t.queued).fold(0.0, f64::max);
+            assert!(queued >= 2.0, "the second row waited {queued} s for the folder: {timings:?}");
         }
 
         /// There is no total shared by the rows (2026-11-21): a 6 s step runs to its end and passes, heavy or not, and what ends a step is

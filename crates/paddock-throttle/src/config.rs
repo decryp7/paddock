@@ -5,9 +5,17 @@ use crate::places::{self, Host};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Whether heavy steps queue (user decision 584, 2026-12-17). `false`: every step is admitted at once, at normal priority;
+/// no ticket, slot, load gate or priority marker is made. `true`: the old
+/// queue. This is the one place to switch back (a five-day trial; `THROTTLE_QUEUE=1` does it for one process); the queue code
+/// stays until it is deleted.
+pub const QUEUE_DEFAULT: bool = false;
+
 /// Everything the lock needs to know.
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Steps wait for a slot (the old behaviour, [`QUEUE_DEFAULT`]); off, every step starts at once.
+    pub queue: bool,
     /// Folder holding the lock, tickets, markers and logs.
     pub root: PathBuf,
     /// Seconds between attempts.
@@ -53,11 +61,13 @@ pub struct Config {
     /// The folder of the run logs (`crate::capture`): `<dev-targets>/runs`, resolved by the program at its edge; `None` is
     /// `<root>/runs` ([`Config::runs_dir`]).
     pub runs: Option<PathBuf>,
-    /// The hang detector's default (`THROTTLE_STALL`, seconds; `--stall` wins): off unless set.
-    pub stall: Option<Duration>,
+    /// The hang detector's setting (`THROTTLE_STALL`, seconds; `--stall` wins): the class default unless set, 0 turns it off ([`crate::quiet`]).
+    pub stall: crate::quiet::Stall,
     /// The queue status file of the caller's row (`THROTTLE_STATUS_FILE`, [`crate::status`]): every run appends its queued, admitted
     /// and done events to it. `None`: nothing is written.
     pub status_file: Option<PathBuf>,
+    /// The file the caller wants the run's end record in (`THROTTLE_END_FILE`, [`crate::capture::END_FILE_VAR`]); `None`: none.
+    pub end_file: Option<PathBuf>,
 }
 
 /// Problems found while reading settings (shown once, then the default is used).
@@ -173,7 +183,20 @@ impl Config {
             },
         };
         let flag = |n: &str| get(n).is_some_and(|v| v == "1");
+        let queue = match first(get, &["THROTTLE_QUEUE"]).as_deref().map(str::trim) {
+            None => QUEUE_DEFAULT,
+            Some("1") => true,
+            Some("0") => false,
+            Some(v) => {
+                w.push(format!(
+                    "THROTTLE_QUEUE={v:?} is not 1 or 0; using {}",
+                    u8::from(QUEUE_DEFAULT)
+                ));
+                QUEUE_DEFAULT
+            }
+        };
         let cfg = Config {
+            queue,
             root: root.clone(),
             poll: Duration::from_secs_f64(poll),
             wait_log: Duration::from_secs_f64(wait_log),
@@ -197,15 +220,19 @@ impl Config {
             ),
             runs: None,
             status_file: first(get, &[crate::status::STATUS_FILE_VAR]).map(PathBuf::from),
+            end_file: first(get, &[crate::capture::END_FILE_VAR]).map(PathBuf::from),
             stall: match first(get, &["THROTTLE_STALL"]) {
-                None => None,
+                None => crate::quiet::Stall::Default,
                 Some(v) => match v.trim().parse::<f64>() {
-                    Ok(x) if x.is_finite() && x > 0.0 => Some(Duration::from_secs_f64(x)),
+                    Ok(0.0) => crate::quiet::Stall::Off,
+                    Ok(x) if x.is_finite() && x > 0.0 => {
+                        crate::quiet::Stall::After(Duration::from_secs_f64(x))
+                    }
                     _ => {
                         w.push(format!(
-                            "THROTTLE_STALL={v:?} is not a number of seconds > 0; the hang detector stays off"
+                            "THROTTLE_STALL={v:?} is not a number of seconds (0 turns the hang detector off); the class default applies"
                         ));
-                        None
+                        crate::quiet::Stall::Default
                     }
                 },
             },
@@ -248,14 +275,17 @@ mod tests {
     }
 
     #[test]
-    fn the_hang_detector_is_off_unless_set() {
-        assert_eq!(cfg(&[]).0.stall, None);
+    fn the_hang_detector_uses_the_class_default_unless_set_and_zero_turns_it_off() {
+        use crate::quiet::Stall;
+        assert_eq!(cfg(&[]).0.stall, Stall::Default);
         assert_eq!(
             cfg(&[("THROTTLE_STALL", "900")]).0.stall,
-            Some(Duration::from_secs(900))
+            Stall::After(Duration::from_secs(900))
         );
         let (c, w) = cfg(&[("THROTTLE_STALL", "0")]);
-        assert_eq!((c.stall, w.len()), (None, 1));
+        assert_eq!((c.stall, w.len()), (Stall::Off, 0));
+        let (c, w) = cfg(&[("THROTTLE_STALL", "soon")]);
+        assert_eq!((c.stall, w.len()), (Stall::Default, 1));
         let l = abs(["l"]);
         let (c, _) = cfg(&[("THROTTLE_DIR", txt(&l))]);
         assert_eq!(c.runs_dir(), l.join("runs"));
@@ -302,7 +332,11 @@ mod tests {
         ]);
         assert_eq!(
             (c.root, c.slots, c.stall),
-            (old.clone(), 3, Some(Duration::from_secs(70)))
+            (
+                old.clone(),
+                3,
+                crate::quiet::Stall::After(Duration::from_secs(70))
+            )
         );
         let (c, _) = cfg(&[("HEAVY_DIR", txt(&old)), ("THROTTLE_DIR", txt(&new))]);
         assert_eq!(c.root, new);

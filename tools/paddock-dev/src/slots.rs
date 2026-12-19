@@ -27,6 +27,7 @@
 //! slot is skipped (exit 0, `"ran": false`). The command sees `PADDOCK_CI_IDLE_SLOT=sN`.
 
 use clap::Args;
+use paddock_ci_config::settings::PADDOCK_CI_IDLE_SLOT;
 use paddock_cli::{CliError, Report};
 use paddock_env::winpath;
 use paddock_slots::{Announcement, FsLocks, SlotError, SlotId, SlotLocks, release as release_slot, slot_states, with_idle};
@@ -508,7 +509,7 @@ pub fn release(a: &ReleaseArgs) -> Result<Report, CliError> {
 }
 
 /// The variable that tells an `idle-run` command which slot it holds.
-pub const IDLE_SLOT_VAR: &str = "PADDOCK_CI_IDLE_SLOT";
+pub const IDLE_SLOT_VAR: &str = PADDOCK_CI_IDLE_SLOT.name;
 
 /// `dev ci slot idle-run`.
 pub fn idle_run(a: &IdleRunArgs) -> Result<Report, CliError> {

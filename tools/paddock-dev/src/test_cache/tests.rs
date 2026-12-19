@@ -839,8 +839,38 @@ fn tags_releases_the_nightly_and_an_off_dispatch_read_nothing() {
 }
 
 #[test]
-fn only_main_and_train_runs_write_in_ci_and_never_a_rerun() {
+fn trust_follows_the_role_a_landing_run_is_trusted_like_main_and_a_trial_is_not() {
+    use super::trust::Provenance;
+    use crate::ci_runs::role::Role;
+    let facts = |role| super::trust::RunFacts {
+        git_ref: "refs/heads/ci/x".into(),
+        role,
+        jobs: vec![("crate (linux)".into(), JobOutcome::Passed)],
+    };
+    for (role, trusted) in [
+        (Role::Landing, true),
+        (Role::Main, true),
+        (Role::Trial, false),
+        (Role::Other, false),
+        (Role::Scheduled, false),
+    ] {
+        let p = Provenance::new(move |_, _| Ok(Some(facts(role))));
+        assert_eq!(p.check(&ci_rec("9001", "crate (linux)", 1)).is_ok(), trusted, "{role:?}");
+    }
+}
+
+#[test]
+fn only_main_and_landing_runs_write_in_ci_and_never_a_rerun() {
     let ci = |r: &'static str| vec![("GITHUB_ACTIONS", "true"), ("GITHUB_REF", r)];
+    // A dispatch of a branch that declared a landing (`./dev land`) writes; the same branch without the declaration, and a trial, do not.
+    let landing = |id: &'static str, r: &'static str| {
+        let mut v = ci(r);
+        v.extend([("GITHUB_EVENT_NAME", "workflow_dispatch"), ("PADDOCK_DISPATCH_ID", id)]);
+        v
+    };
+    assert!(write_allowed(&env(&landing("0123456789abcdef.full.landing", "refs/heads/ci/x"))).is_ok());
+    assert!(write_allowed(&env(&landing("0123456789abcdef.full", "refs/heads/ci/x"))).is_err());
+    assert!(write_allowed(&env(&landing("0123456789abcdef.full.landing", "refs/heads/trial/ci/x"))).is_err());
     assert!(write_allowed(&env(&ci("refs/heads/main"))).is_ok());
     assert!(write_allowed(&env(&ci("refs/heads/train/2026-11-26-m"))).is_ok());
     assert!(
@@ -975,6 +1005,7 @@ fn the_nightly_is_recognised_by_its_event_or_its_workflow() {
 fn run_facts(git_ref: &str, jobs: &[(&str, bool)]) -> super::trust::RunFacts {
     super::trust::RunFacts {
         git_ref: git_ref.into(),
+        role: crate::ci_runs::role::of_facts(git_ref, "workflow_dispatch", None),
         jobs: jobs
             .iter()
             .map(|(n, ok)| (n.to_string(), if *ok { JobOutcome::Passed } else { JobOutcome::Failed }))
@@ -1003,6 +1034,7 @@ fn a_record_counts_only_when_its_run_is_a_main_or_train_run_and_its_own_job_succ
         (8639, 1) => Err("503".to_string()),
         (8641, 1) => Ok(Some(super::trust::RunFacts {
             git_ref: "refs/heads/main".into(),
+            role: crate::ci_runs::role::Role::Main,
             jobs: vec![("crate (linux)".into(), JobOutcome::Unfinished)],
         })),
         (8640, 1) => Ok(Some(run_facts(
@@ -1024,7 +1056,7 @@ fn a_record_counts_only_when_its_run_is_a_main_or_train_run_and_its_own_job_succ
         p.check(&ci_rec("8637", "crate (linux)", 1))
             .unwrap_err()
             .reason()
-            .contains("not main or a train"),
+            .contains("not main or a landing"),
         "a branch run"
     );
     assert!(

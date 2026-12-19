@@ -220,6 +220,11 @@ fn server(runs: &[Run]) -> Fake {
                 json!({"total_count": jobs.len(), "jobs": jobs}),
             );
         }
+        // A job the server marks success shows what ran only through its log or its record (decision 550, P2-1): every job has a plain log
+        // unless the test gives it one or takes it away (`forget_log`).
+        for j in r.jobs.iter().filter(|j| j["conclusion"] == "success") {
+            f.log(j["id"].as_u64().unwrap(), "ok\n");
+        }
         f.log(r.jobs[0]["id"].as_u64().unwrap(), &r.plan);
         for (id, log) in &r.logs {
             f.log(*id, log);
@@ -665,6 +670,23 @@ fn a_run_rerun_in_place_is_graded_on_its_earlier_attempts_too() {
     ));
 }
 
+/// Review P2-1 (decision 550): a job the server marks success with neither a log nor a result record is not measured, never a pass.
+#[test]
+fn a_success_job_with_neither_log_nor_record_is_not_measured() {
+    let bare = Run::train(8901, &sha(9), "success");
+    let mut f = server(std::slice::from_ref(&bare));
+    f.forget_log(890101);
+    assert!(
+        matches!(grade(&mut f, &bare, touched(&[])).result, GradedResult::NotMeasured(w) if w.contains("no log")),
+        "no log, no record"
+    );
+    // The control: the same run with its log is green.
+    let mut logged = Run::train(8901, &sha(9), "success");
+    logged.logs.push((890101, "ok\n".into()));
+    let mut f = server(std::slice::from_ref(&logged));
+    assert_eq!(grade(&mut f, &logged, touched(&[])).result, GradedResult::Green);
+}
+
 #[test]
 fn the_change_of_a_train_is_measured_from_the_last_good_commit_not_from_its_last_member() {
     // P1-4: a train lands by fast-forward, so `sha^1` is only its last member. Two members, m1 touched the spotter app and m2 the
@@ -729,8 +751,8 @@ fn the_search_costs_pages_plus_the_candidate_runs_not_a_call_per_commit() {
     let calls = f.requested().len();
     // The deciding run's jobs that ran each have their log read once more: a job is complete only when its log (or its record) shows the
     // finished run (`job_record::finished`, ER-49), so the budget is the pages, two calls per run that is evidence, and the logs of the
-    // jobs of the one run that decides (3 here).
-    let (pages, evidence, deciding_job_logs) = (3, 20 + 1, 3);
+    // jobs of the one run that decides (2 here: the fixture's jobs have a plain log each since decision 550, so none asks for its record).
+    let (pages, evidence, deciding_job_logs) = (3, 20 + 1, 2);
     assert_eq!(
         calls,
         pages + 2 * evidence + deciding_job_logs,
@@ -818,11 +840,23 @@ fn the_search_with_a_touched_measure_reads_the_run_list_once() {
 // ---- ADR 0117 WP-8: the base of a train's landing dispatch (G1, G14) ----
 
 fn landing_inputs(f: &mut Fake, git_ref: &str, inputs: &[(&str, &str)], chain: &[String]) -> (Vec<(String, String)>, Vec<String>) {
+    landing_inputs_as(f, git_ref, false, inputs, chain)
+}
+
+/// [`landing_inputs`] for a dispatch that declares itself a landing (`ci dispatch --landing`) or not.
+fn landing_inputs_as(
+    f: &mut Fake,
+    git_ref: &str,
+    landing: bool,
+    inputs: &[(&str, &str)],
+    chain: &[String],
+) -> (Vec<(String, String)>, Vec<String>) {
     let given: Vec<(String, String)> = inputs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let mut said = Vec::new();
     let got = super::super::landing::with_landing_base(
         "ci.yml",
         git_ref,
+        landing,
         given,
         &mut || Ok(base(f, chain, touched(&[])).map(|b| (b.sha, b.run))),
         &mut |l| said.push(l.to_string()),
@@ -853,7 +887,7 @@ fn a_train_dispatch_without_a_complete_base_stays_as_it_was_and_the_run_tests_ev
     assert!(got.is_empty(), "{got:?}");
     assert!(said.iter().any(|l| l.contains("tests everything")), "{said:?}");
     let mut said = Vec::new();
-    let got = super::super::landing::with_landing_base("ci.yml", "train/x", vec![], &mut || Err("HTTP 500".into()), &mut |l| {
+    let got = super::super::landing::with_landing_base("ci.yml", "train/x", false, vec![], &mut || Err("HTTP 500".into()), &mut |l| {
         said.push(l.to_string())
     });
     assert!(got.is_empty() && said.iter().any(|l| l.contains("HTTP 500")), "{got:?} {said:?}");
@@ -880,6 +914,7 @@ fn only_a_full_ci_dispatch_on_a_train_is_a_landing_run_nightly_tags_and_the_othe
         let got = super::super::landing::with_landing_base(
             "ci.yml",
             git_ref,
+            false,
             given.clone(),
             &mut || {
                 asked = true;
@@ -890,8 +925,28 @@ fn only_a_full_ci_dispatch_on_a_train_is_a_landing_run_nightly_tags_and_the_othe
         assert!(!asked && got == given, "{git_ref} {inputs:?}: asked={asked} got={got:?}");
     }
     // Another workflow (an app's own) is not ci.yml.
-    let got = super::super::landing::with_landing_base("dyno.yml", "train/x", vec![], &mut || Ok(Some(("a".into(), 1))), &mut |_| {});
+    let got =
+        super::super::landing::with_landing_base("dyno.yml", "train/x", false, vec![], &mut || Ok(Some(("a".into(), 1))), &mut |_| {});
     assert!(got.is_empty());
+}
+
+#[test]
+fn a_dispatch_that_declares_a_landing_on_a_branch_carries_the_landing_base_and_an_undeclared_one_does_not() {
+    // `./dev land` dispatches the branch itself (no train ref): the declaration is what makes it a landing run.
+    let tip = sha(2);
+    let mut f = server(&[Run::train(8554, &tip, "success")]);
+    let chain = std::slice::from_ref(&tip);
+    let (got, _) = landing_inputs_as(&mut f, "ci/landing-run-role", true, &[], chain);
+    assert_eq!(got, vec![("landing_base".to_string(), tip.clone())]);
+    assert!(
+        landing_inputs_as(&mut f, "ci/landing-run-role", false, &[], chain).0.is_empty(),
+        "no declaration, no landing"
+    );
+    assert!(
+        landing_inputs_as(&mut f, "main", true, &[], chain).0.is_empty(),
+        "main is no landing"
+    );
+    assert!(landing_inputs_as(&mut f, "ci/x", true, &[("base", "abc")], chain).0 == vec![("base".to_string(), "abc".to_string())]);
 }
 
 #[test]
@@ -1065,12 +1120,18 @@ struct Shape {
 /// by every test that reads it, ER-20); the commits' ids are in the template's `shas` file.
 fn train_g_shape(revert_flip: bool) -> Shape {
     let name = if revert_flip { "shape-revert" } else { "shape" };
-    let t = paddock_testkit::git_fixture::template(name, include_str!("tests.rs"), |build, _| {
-        let repo = build.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let [b, x, y] = build_shape(&repo, revert_flip);
-        std::fs::write(build.join("shas"), format!("{b}\n{x}\n{y}\n")).unwrap();
-    });
+    let t = paddock_testkit::git_fixture::template_with(
+        name,
+        include_str!("tests.rs"),
+        &[if revert_flip { "revert-flip" } else { "plain" }],
+        |build, _, inputs| {
+            let revert_flip = inputs == ["revert-flip"];
+            let repo = build.join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            let [b, x, y] = build_shape(&repo, revert_flip);
+            std::fs::write(build.join("shas"), format!("{b}\n{x}\n{y}\n")).unwrap();
+        },
+    );
     let dir = tempfile::tempdir().unwrap();
     paddock_testkit::git_fixture::copy_tree(&t.join("repo"), dir.path());
     let shas = std::fs::read_to_string(t.join("shas")).unwrap();
@@ -1553,14 +1614,12 @@ fn a_flaky_test_in_the_crates_coverage_step_is_graded_only_when_the_coverage_flo
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, ipc_untouched());
     assert!(
-        matches!(&o.result, GradedResult::NotMeasured(why) if why.contains("coverage-gate.mjs") && why.contains("not measured")),
+        matches!(&o.result, GradedResult::NotMeasured(why) if why.contains("coverage-gate") && why.contains("not measured")),
         "{o:?}"
     );
     assert!(!o.lands());
     // With the floor run after the tests and passed, the FLAKY test in an untouched package is a fix item and the run lands.
-    let floored = format!(
-        "{CRATES_COVERAGE_FLAKY}2026-11-24T17:53:44.0000000Z ran: node ../scripts/coverage-gate.mjs lcov.info 90 (exit 0, 0.4 s)\n"
-    );
+    let floored = format!("{CRATES_COVERAGE_FLAKY}2026-11-24T17:53:44.0000000Z ran: ../dev coverage-gate lcov.info 90 (exit 0, 0.4 s)\n");
     let r = Run::train(9001, &c, "failure").failing_in(JOBS_9001, CRATES, &floored);
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, ipc_untouched());

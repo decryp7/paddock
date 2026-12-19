@@ -29,8 +29,10 @@ serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
 # ci_isolation: the {src} key of a kept build folder (ADR 0025 amendment); release_isolation: SHA-256 of the .crate archives.
 sha2 = "0.10"
-# escape_ci/artifact: the zip an Actions artifact download is (one stored or deflated entry): inflate only, no archive library.
+# ci_runs/artifact: the zip an Actions artifact download is (one stored or deflated entry): inflate only, no archive library.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+# ci_runs/results: the JUnit XML nextest writes (ER-42: a test report is read through a parser, never a regex).
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 # The repository graph's TypeScript and JavaScript import edges (repo_model/ts.rs, ADR 0117 §10): oxc's parser and resolver resolve
 # tsconfig paths and package exports, which a text scan cannot. They live here, not in paddock-repo-graph: as optional crate deps
 # they changed paddock-workspace-hack, and oxc_resolver turns on serde_json's preserve_order, which --all-features unified into
@@ -60,6 +62,8 @@ paddock-slots = { path = "../../crates/paddock-slots" }
 # pre_push: the queue status channel a row's `./dev` child writes when it queues for a slot (`status`, one definition for writer and reader, ER-22).
 paddock-throttle = { path = "../../crates/paddock-throttle" }
 yaml-rust2 = "0.13"
+# svg-drift: its scratch export folder, removed on every exit
+tempfile = "3"
 # disk: the usage index, as cargo's own global cache tracker is SQLite too (cargo clean gc). Bundled: no system library needed; MIT, SQLite is public domain.
 rusqlite = { version = "0.41", features = ["bundled"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
@@ -81,7 +85,6 @@ ctrlc = "3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
-tempfile = "3"
 paddock-testkit = { path = "../../crates/paddock-testkit" }
 paddock-testkit-start = { path = "../../crates/paddock-testkit-start" }
 

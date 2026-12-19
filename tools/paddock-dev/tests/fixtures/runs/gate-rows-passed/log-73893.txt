@@ -1,0 +1,5 @@
+2026-12-16T21:23:18.9204795Z Job: rows
+2026-12-16T21:24:31.2363141Z gate-row-verdict	7e1b3a8bd8c176f0.part	tests crates	passed	
+2026-12-16T21:24:31.4265260Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-16T21:24:31.4266013Z Cleaning up container for job rows
+2026-12-16T21:24:32.7217139Z Job succeeded

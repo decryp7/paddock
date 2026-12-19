@@ -7,13 +7,15 @@
  */
 export { test, expect, type PaddockFixtures } from './fixtures.ts';
 export type { Page, Locator, BrowserContext } from '@playwright/test';
-export { e2ePort, e2eWorkers } from './env.ts';
+export { e2ePort, resultsReporters } from './env.ts';
 export { stablePressPoint } from './press.ts';
 export { scrollAnchoringShift, expectNoScrollMovesOfItsOwn, anchoringVerdict, type AnchoringShift } from './owned-scroll.ts';
 export { clickShape, hoverShape, pointInShape, type PagePoint } from './svg.ts';
 export { assertChromeForTesting, browserProblems, isInstalledBrowser, pinnedChrome, CHROME_ENV, CHROMIUM_TEST_ENV, INSTALLED_CHANNELS, type BrowserUse, type GuardedConfig } from './browser.ts';
 export { startServers, ServerNotReady, type ServerSpec, type RunningServers } from './server-ready.ts';
 export { paddockTrace, TRACE_WITHOUT_SCREENSHOTS } from './trace.ts';
+export { ngServeArgs, SERVE_ARGS } from './servers.ts';
+export { E2E_EXPECT_LIMIT_MS } from './limits.ts';
 export { paddockConfig, paddockServers, isOn, SCREENSHOT_SPECS, DOC_SCREEN_VIEWPORT, type PaddockConfigOptions } from './config.ts';
 export {
   captureDocScreens,

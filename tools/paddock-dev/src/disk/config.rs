@@ -132,7 +132,7 @@ impl Settings {
             .jobs
             .or_else(|| st.number(PADDOCK_DISK_JOBS).and_then(|n| usize::try_from(n).ok()))
             .filter(|n| *n > 0)
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(1, 4)));
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, std::num::NonZero::get));
         Settings {
             warn_bytes: args
                 .warn_gib

@@ -1,0 +1,21 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C139"
+ ],
+ "findings": [
+  {
+   "check": "C139",
+   "severity": "error",
+   "rule": 49,
+   "file": "ui/eslint-suppressions.json",
+   "line": 1,
+   "message": "the exception list grew: 2 entries are (counting each `count`) not in ui/eslint-suppressions.json at the merge base <sha>; it may only shrink",
+   "fix": "Wait with a ready helper from @decryp7/paddock-e2e (ui/projects/paddock-e2e/src/ready.ts) instead. An exception is an entry of the project's eslint-suppressions.json, and the file only shrinks: a new entry needs the user's approval (ER-46).",
+   "unwaivable": true
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

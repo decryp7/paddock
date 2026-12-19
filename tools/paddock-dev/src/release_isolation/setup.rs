@@ -6,6 +6,10 @@
 
 use super::identity::identity_of;
 use super::ledger::{self, Kind, Mode, simplified};
+use paddock_ci_config::settings::{
+    PADDOCK_RELEASE_CLONE, PADDOCK_RELEASE_LEDGER, PADDOCK_RELEASE_MODE, PADDOCK_RELEASE_NODE_MODULES, PADDOCK_RELEASE_TARGET,
+    PADDOCK_RELEASE_TAURI_TOOLS,
+};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io;
@@ -146,15 +150,18 @@ pub fn setup(temp: &Path, ledger_path: &Path, dev_tool: Option<&Path>) -> Result
             .map_or_else(|| Ok(String::new()), |(_, p)| simplified(p).map(|s| s.display().to_string()))
     };
     let env = vec![
-        ("PADDOCK_RELEASE_MODE".to_string(), "1".to_string()),
-        ("PADDOCK_RELEASE_LEDGER".to_string(), simplified(ledger_path)?.display().to_string()),
-        ("PADDOCK_RELEASE_CLONE".to_string(), path_of(Kind::Workspace)?),
-        ("PADDOCK_RELEASE_TARGET".to_string(), path_of(Kind::Target)?),
+        (PADDOCK_RELEASE_MODE.name.to_string(), "1".to_string()),
+        (
+            PADDOCK_RELEASE_LEDGER.name.to_string(),
+            simplified(ledger_path)?.display().to_string(),
+        ),
+        (PADDOCK_RELEASE_CLONE.name.to_string(), path_of(Kind::Workspace)?),
+        (PADDOCK_RELEASE_TARGET.name.to_string(), path_of(Kind::Target)?),
         ("CARGO_TARGET_DIR".to_string(), path_of(Kind::Target)?),
         ("CARGO_HOME".to_string(), path_of(Kind::CargoHome)?),
         ("npm_config_cache".to_string(), path_of(Kind::Npm)?),
-        ("PADDOCK_RELEASE_NODE_MODULES".to_string(), path_of(Kind::NodeModules)?),
-        ("PADDOCK_RELEASE_TAURI_TOOLS".to_string(), path_of(Kind::TauriTools)?),
+        (PADDOCK_RELEASE_NODE_MODULES.name.to_string(), path_of(Kind::NodeModules)?),
+        (PADDOCK_RELEASE_TAURI_TOOLS.name.to_string(), path_of(Kind::TauriTools)?),
         ("RUSTC_WRAPPER".to_string(), String::new()),
         ("CARGO_BUILD_RUSTC_WRAPPER".to_string(), String::new()),
         ("RUSTC_WORKSPACE_WRAPPER".to_string(), String::new()),

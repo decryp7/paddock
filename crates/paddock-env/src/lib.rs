@@ -11,6 +11,7 @@
 //!   folder, which is per user and verified, never a shared fixed path.
 //! - [`write_atomic`]: the atomic replace under it, for files that are not JSON state; [`write_atomic_created`] where
 //!   the caller creates the temporary file (an owner-only, unshared file for a secret on Windows).
+//! - [`clock`]: the clock port (`Clock`, the real `SystemClock`, a test's `ManualClock`): the one place production code reads the time (C193).
 //! - [`command`]: the canonical no-console `Command` constructor, [`command::RESTRICTING`] (the variables no policy strips from a child,
 //!   ER-47) and [`command::clear_env`], the one function that clears a child's environment.
 //! - [`vars`]: this process's environment as text, skipping (and naming) a variable that is not valid Unicode instead of panicking
@@ -21,6 +22,8 @@
 //! - [`winpath`]: Windows paths without the verbatim `\\?\` prefix, in one place (`plain`, `for_tools`, `real*`, `same`).
 //! - [`home_guard`]: the one "is this folder inside the home folder" check (symlinks resolved), shared by `heavy` and `paddock-dev`.
 //! - [`lifeline`]: the variable that names the test process whose life bounds a helper a tested program leaves running (ER-51).
+//! - [`file_time`]: `set_modified`, a folder's or file's modification time set the same way on every OS (a plain `File::open` cannot
+//!   open a folder on Windows); behind the test kit's `set_folder_time` and the tool caches' "used now" marks.
 //! - [`not_measured`]: the channel a test that could not look uses to tell its gate (`PADDOCK_NOT_MEASURED_FILE`), so the run never counts as
 //!   a pass (ER-33); written by `paddock_testkit::not_measured`, read by the push gate and `ci test-cache run`.
 //! - [`program_file`]: the one way to put a program file in place to run it (a copy on macOS, else a hard link).
@@ -33,12 +36,17 @@ mod app;
 mod atomic;
 pub mod cachedir;
 pub mod cargo_layout;
+pub mod clock;
 pub mod command;
 pub mod dev_override;
 mod dirs;
 mod error;
 pub mod file_identity;
+pub mod file_time;
 mod folder;
+pub mod handle_info;
+pub mod hang_guard;
+pub mod held_lock;
 pub mod home_guard;
 pub mod lifeline;
 pub mod not_measured;
@@ -46,6 +54,7 @@ pub mod private;
 mod process_vars;
 pub mod program_file;
 pub mod starts;
+pub mod test_fixture;
 pub mod text_busy;
 mod versioned;
 pub mod winpath;

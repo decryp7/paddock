@@ -1,0 +1,13 @@
+2026-12-12T09:46:11.4716616Z Job: app
+2026-12-12T09:47:43.8431666Z [32;1m    Starting[0m [1m351[0m tests across [1m22[0m binaries ([1m1[0m test [33;1mskipped[0m)
+2026-12-12T09:49:17.6119543Z [35;1m  TRY 1 FAIL[0m [  21.687s] (───────) [35;1mspotter-render::real_browser[0m [34;1mchallenges_become_needs_you[0m
+2026-12-12T09:49:23.5404779Z [31;1m  TRY 2 PASS[0m [   5.922s] (345/351) [35;1mspotter-render::real_browser[0m [34;1mchallenges_become_needs_you[0m
+2026-12-12T09:49:37.4204499Z [31;1m     Summary[0m [ 113.584s] [1m351[0m tests run: [1m350[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m, [1m1[0m [33;1mskipped[0m
+2026-12-12T09:49:37.4204499Z [31;1m FLKY-FL 2/2[0m [   5.922s] (345/351) [35;1mspotter-render::real_browser[0m [34;1mchallenges_become_needs_you[0m
+2026-12-12T09:49:37.8447719Z ::error::failed (exit 100): cargo nextest run -p spotter-app -p spotter-engine -p spotter-render -p spotter-sources --profile ci
+2026-12-12T09:49:37.9057071Z ::endgroup::
+2026-12-12T09:49:37.9228008Z ##[error]Process completed with exit code 1.
+2026-12-12T09:49:37.9274500Z ##[error]Process completed with exit code 1.
+2026-12-12T09:50:02.2071549Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T09:50:02.2077309Z Cleaning up container for job app spotter (windows-latest)
+2026-12-12T09:50:04.5365913Z Job failed

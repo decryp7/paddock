@@ -3,6 +3,7 @@
 use super::home::{ci_home, slot};
 use super::table::{Kept, expand_dirs, glob_match, glob_of};
 use super::{Ctx, R, Stop};
+use paddock_ci_config::settings::{PADDOCK_CI_KEEP_SLOTS, PADDOCK_CI_ORPHAN_DAYS, PADDOCK_CI_SLOTS};
 use paddock_env::winpath;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -57,7 +58,7 @@ pub fn retired_folders(kept: &Kept, home: &Path, n: u32) -> Vec<PathBuf> {
 
 /// The most slots one host hands out (`PADDOCK_CI_SLOTS`, default 4).
 pub fn max_slots(ctx: &Ctx) -> R<u32> {
-    let max = ctx.get("PADDOCK_CI_SLOTS").unwrap_or("4");
+    let max = ctx.get(PADDOCK_CI_SLOTS.name).unwrap_or("4");
     match max.parse::<u32>() {
         Ok(n) if n > 0 && max.bytes().all(|b| b.is_ascii_digit()) => Ok(n),
         _ => Err(Stop::die(format!("PADDOCK_CI_SLOTS must be a whole number above 0 (got '{max}')"))),
@@ -66,7 +67,7 @@ pub fn max_slots(ctx: &Ctx) -> R<u32> {
 
 /// How many slots keep their folders (`PADDOCK_CI_KEEP_SLOTS`, default the maximum).
 pub fn keep_slots(ctx: &Ctx) -> R<u32> {
-    match ctx.get("PADDOCK_CI_KEEP_SLOTS") {
+    match ctx.get(PADDOCK_CI_KEEP_SLOTS.name) {
         Some(k) if k.bytes().all(|b| b.is_ascii_digit()) => Ok(k.parse().unwrap_or(0)),
         _ => max_slots(ctx),
     }
@@ -86,7 +87,7 @@ pub fn old(folder: &Path, days: u64, now: SystemTime) -> bool {
 /// layout are due at once, whatever their age (amendment §1). The old unslotted layout's folders belong to slot 1.
 pub fn due(ctx: &Ctx, kept: &Kept, home: &Path, n: u32, all: bool, now: SystemTime) -> R<Vec<(PathBuf, String)>> {
     let keep = keep_slots(ctx)?;
-    let days = ctx.digits("PADDOCK_CI_ORPHAN_DAYS").unwrap_or(14);
+    let days = ctx.digits(PADDOCK_CI_ORPHAN_DAYS.name).unwrap_or(14);
     let mut folders = slot_folders(kept, home, n);
     if n == 1 {
         folders.extend(legacy_folders(kept, home));

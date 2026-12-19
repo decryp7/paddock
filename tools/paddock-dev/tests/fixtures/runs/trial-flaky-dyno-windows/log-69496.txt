@@ -1,0 +1,7 @@
+2026-12-12T10:32:00.4779480Z Job: app
+2026-12-12T10:33:14.2932305Z Success - Post Angular build cache
+2026-12-12T10:33:14.4851140Z Success - Post npm download cache
+2026-12-12T10:33:14.5089696Z Success - Post ./.gitea/actions/node-caches
+2026-12-12T10:33:14.6982839Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T10:33:15.0038438Z Cleaning up container for job app spotter (ubuntu-latest, e2e-2)
+2026-12-12T10:33:18.3127952Z Job succeeded

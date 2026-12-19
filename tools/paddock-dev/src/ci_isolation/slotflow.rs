@@ -6,6 +6,10 @@ use super::folders::{due, max_slots as folders_max_slots};
 use super::home::{ci_home, is_linux, job_temp, native, slot_number, valid_slot};
 use super::table::Kept;
 use super::{Ctx, R, Sinks, Stop, tmpdir};
+use paddock_ci_config::settings::{
+    PADDOCK_CI_HOME, PADDOCK_CI_IDLE_SLOT, PADDOCK_CI_MIN_FREE_GB, PADDOCK_CI_SLOT, PADDOCK_CI_SLOT_TOKEN, PADDOCK_CI_TABLES, PADDOCK_DEV,
+    PADDOCK_DF, PADDOCK_HEAVY_BIN, PADDOCK_SLOT_WAIT_SECONDS, PADDOCK_SLOT_WAIT_TRIES, PADDOCK_THROTTLE_BIN,
+};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
@@ -34,7 +38,7 @@ pub enum Capture {
 
 /// Runs paddock-dev (`PADDOCK_DEV`, else this binary) without the job's compiler wrappers; its standard error is the job's.
 pub fn dev_tool(ctx: &Ctx, args: &[&str], capture: Capture, extra_env: &[(&str, &str)]) -> R<Called> {
-    let program: PathBuf = ctx.get("PADDOCK_DEV").map_or_else(|| ctx.exe.clone(), PathBuf::from);
+    let program: PathBuf = ctx.get(PADDOCK_DEV.name).map_or_else(|| ctx.exe.clone(), PathBuf::from);
     let mut cmd = paddock_proc::command(&program);
     // Inherits this step's handles (std's Windows default); harmless: `ci slot acquire` keeps every handle from its holder (paddock_proc::spawn_detached_clearing_handles).
     cmd.args(args).stdin(Stdio::null()).stderr(Stdio::inherit());
@@ -62,7 +66,7 @@ pub fn dev_tool(ctx: &Ctx, args: &[&str], capture: Capture, extra_env: &[(&str, 
 /// The tool the job started with, for the later steps and the release: `PADDOCK_DEV --print-binary` when `PADDOCK_DEV` is set (the
 /// `./dev` wrapper answers it), else this binary itself.
 fn pin_tool(ctx: &Ctx) -> Option<String> {
-    if ctx.get("PADDOCK_DEV").is_some() {
+    if ctx.get(PADDOCK_DEV.name).is_some() {
         let c = dev_tool(ctx, &["--print-binary"], Capture::Read, &[]).ok()?;
         return (c.code == 0 && !c.stdout.is_empty()).then_some(c.stdout);
     }
@@ -72,55 +76,25 @@ fn pin_tool(ctx: &Ctx) -> Option<String> {
 /// Whole gigabytes free for this user on the folder's disk. `PADDOCK_DF` replaces the measurement with a `df -Pk`-shaped program (tests);
 /// else Windows asks `GetDiskFreeSpaceExW` and the others run `df -Pk`. `Err` says why it could not be measured.
 pub fn free_gb(ctx: &Ctx, folder: &str) -> Result<u64, String> {
-    #[cfg(windows)]
-    if ctx.get("PADDOCK_DF").is_none() {
-        return windows_free_gb(folder);
-    }
-    let df = ctx.get("PADDOCK_DF").unwrap_or("df");
-    let out = paddock_proc::command(df)
-        .arg("-Pk")
-        .arg(folder)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("{df} could not be run: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("{df} -Pk failed ({})", out.status));
-    }
-    parse_df(&String::from_utf8_lossy(&out.stdout))
+    // The one reader of the machine's disk (decision 805): `df -Pk`, or `GetDiskFreeSpaceExW` on Windows.
+    let df = ctx.get(PADDOCK_DF.name).unwrap_or("df");
+    crate::env_health::read::free_bytes(Path::new(folder), df).map(|b| b / (1024 * 1024 * 1024))
 }
 
-/// The free gigabytes of `df -Pk`'s second line (its fourth column is the available kilobytes).
-pub fn parse_df(text: &str) -> Result<u64, String> {
-    let kb = text
-        .lines()
-        .nth(1)
-        .and_then(|l| l.split_whitespace().nth(3))
-        .ok_or_else(|| "df printed no data line".to_string())?;
-    kb.parse::<u64>()
-        .map(|kb| kb / 1_048_576)
-        .map_err(|_| format!("df's available column is '{kb}', not a number"))
-}
-
+/// The bytes available to the caller and the size of the disk holding `folder` (what `./dev health` reads on Windows, where `df`
+/// does not exist).
 #[cfg(windows)]
 #[allow(unsafe_code)] // one Win32 call on a wide string this function owns
-fn windows_free_gb(folder: &str) -> Result<u64, String> {
-    windows_free_bytes(folder).map(|b| b / (1024 * 1024 * 1024))
-}
-
-/// The bytes available to the caller on the disk holding `folder` (also what `dev disk check` reads on Windows).
-#[cfg(windows)]
-#[allow(unsafe_code)] // one Win32 call on a wide string this function owns
-pub(crate) fn windows_free_bytes(folder: &str) -> Result<u64, String> {
+pub(crate) fn windows_disk_space(folder: &str) -> Result<(u64, u64), String> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let wide: Vec<u16> = folder.replace('/', "\\").encode_utf16().chain(std::iter::once(0)).collect();
-    let mut available = 0u64;
-    // SAFETY: `wide` is NUL terminated and outlives the call; the two optional out-pointers are null, `available` is a valid u64.
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+    let (mut available, mut total) = (0u64, 0u64);
+    // SAFETY: `wide` is NUL terminated and outlives the call; the free-bytes out-pointer is null, `available` and `total` are valid u64s.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, std::ptr::null_mut()) };
     if ok == 0 {
         return Err(format!("GetDiskFreeSpaceExW failed: {}", std::io::Error::last_os_error()));
     }
-    Ok(available)
+    Ok((available, total))
 }
 
 fn owner_field(home: &str, slot: &str, key: &str) -> Option<String> {
@@ -164,7 +138,7 @@ pub fn status(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 /// Removes what `due` lists for the idle slot (`PADDOCK_CI_IDLE_SLOT`). Only under `dev ci slot idle-run`, which holds the slot's lock
 /// throughout: no job can take the slot while its folders go.
 pub fn sweep_slot(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
-    let s = ctx.get("PADDOCK_CI_IDLE_SLOT").unwrap_or("");
+    let s = ctx.get(PADDOCK_CI_IDLE_SLOT.name).unwrap_or("");
     if !valid_slot(s) {
         return Err(Stop::die(
             "sweep-slot runs only under `dev ci slot idle-run` (which holds the slot's lock)",
@@ -204,7 +178,7 @@ fn idle_sweep(ctx: &Ctx, home: &str, n: u32, all: bool) -> R<bool> {
     if all {
         args.push("all");
     }
-    let called = dev_tool(ctx, &args, Capture::Discard, &[("PADDOCK_CI_TABLES", &tables)])?;
+    let called = dev_tool(ctx, &args, Capture::Discard, &[(PADDOCK_CI_TABLES.name, &tables)])?;
     Ok(called.code == 0)
 }
 
@@ -255,8 +229,8 @@ fn env_lines(file: &str, lines: &[String]) -> R<()> {
 /// (`~/.paddock-dev/bin/throttle-<hash>`, built by any agent's pre-push). It never builds one: that would slow every job's first step.
 fn throttle_bin(ctx: &Ctx) -> Option<PathBuf> {
     if let Some(b) = ctx
-        .get("PADDOCK_THROTTLE_BIN")
-        .or_else(|| ctx.get("PADDOCK_HEAVY_BIN"))
+        .get(PADDOCK_THROTTLE_BIN.name)
+        .or_else(|| ctx.get(PADDOCK_HEAVY_BIN.name))
         .filter(|b| !b.is_empty())
     {
         return Some(PathBuf::from(b));
@@ -325,22 +299,32 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     }
     let out = ctx.need("GITHUB_ENV", "GITHUB_ENV is not set")?.to_string();
     let temp = job_temp(ctx)?;
+    // First of all, before any message about a missing folder: a lost volume grant makes folders look missing (the home is checked again below).
+    super::volume::check(
+        ctx,
+        &[
+            ctx.get("GITHUB_WORKSPACE").unwrap_or(""),
+            &temp,
+            ctx.get(PADDOCK_CI_HOME.name).unwrap_or(""),
+        ],
+    )?;
     if !Path::new(&temp).is_dir() {
         return Err(Stop::die(format!("the runner's per-job temp folder {temp} does not exist")));
     }
     let max = max_slots(ctx)?;
-    if let Some(held) = ctx.get("PADDOCK_CI_SLOT").filter(|s| valid_slot(s)) {
+    if let Some(held) = ctx.get(PADDOCK_CI_SLOT.name).filter(|s| valid_slot(s)) {
         io.say(format!("job-isolation: this job already holds {held}"));
         return Ok(());
     }
     let home = ci_home(ctx)?;
+    super::volume::check(ctx, &[&home])?;
     let kept = ctx.kept()?;
     let wait: u32 = ctx
-        .digits("PADDOCK_SLOT_WAIT_TRIES")
+        .digits(PADDOCK_SLOT_WAIT_TRIES.name)
         .and_then(|v| u32::try_from(v).ok())
         .unwrap_or(20);
     let pause = ctx
-        .get("PADDOCK_SLOT_WAIT_SECONDS")
+        .get(PADDOCK_SLOT_WAIT_SECONDS.name)
         .and_then(|v| v.parse::<f64>().ok())
         .unwrap_or(6.0);
     let mut tries = 0;
@@ -410,7 +394,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         "job-isolation: slot {slot} (kept folders end in -{slot}); temp folders in {temp}"
     ));
     sweep(ctx, &kept, &home, false, None, io)?;
-    let floor: u64 = ctx.digits("PADDOCK_CI_MIN_FREE_GB").unwrap_or(30);
+    let floor: u64 = ctx.digits(PADDOCK_CI_MIN_FREE_GB.name).unwrap_or(30);
     let not_measured = |io: &mut Sinks<'_>, why: &str| {
         io.say(format!(
             "::warning::job-isolation: free disk on {home} not measured ({why}); the floor was not checked"
@@ -468,8 +452,8 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 /// The environment of `ctx` with the job's slot and token added (what the later steps see).
 fn ctx_env_with(ctx: &Ctx, slot: &str, token: &str) -> std::collections::HashMap<String, String> {
     let mut env = ctx.env_snapshot();
-    env.insert("PADDOCK_CI_SLOT".into(), slot.into());
-    env.insert("PADDOCK_CI_SLOT_TOKEN".into(), token.into());
+    env.insert(PADDOCK_CI_SLOT.name.into(), slot.into());
+    env.insert(PADDOCK_CI_SLOT_TOKEN.name.into(), token.into());
     env
 }
 
@@ -538,8 +522,8 @@ pub fn release(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         }
         io.say("::warning::job-isolation: the job's socket folder could not be removed");
     }
-    let s = ctx.get("PADDOCK_CI_SLOT").unwrap_or("").to_string();
-    let token = ctx.get("PADDOCK_CI_SLOT_TOKEN").unwrap_or("").to_string();
+    let s = ctx.get(PADDOCK_CI_SLOT.name).unwrap_or("").to_string();
+    let token = ctx.get(PADDOCK_CI_SLOT_TOKEN.name).unwrap_or("").to_string();
     if !valid_slot(&s) {
         io.say("job-isolation: this job holds no slot");
         return Ok(());
@@ -593,7 +577,7 @@ pub fn release(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{affinity_key, free_gb, parse_df};
+    use super::{affinity_key, free_gb};
     use crate::ci_isolation::testkit::{ctx, go};
 
     #[test]
@@ -620,19 +604,9 @@ mod tests {
     }
 
     #[test]
-    fn df_is_read_from_its_second_line_and_a_bad_answer_says_what_it_was() {
-        assert_eq!(
-            parse_df("Filesystem 1024-blocks Used Available Capacity Mounted\ndisk 1 1 31457280 1% /\n"),
-            Ok(30)
-        );
-        assert!(parse_df("Filesystem\n").unwrap_err().contains("no data line"));
-        assert!(parse_df("h\ndisk 1 1 lots 1% /\n").unwrap_err().contains("'lots'"));
-    }
-
-    #[test]
     fn a_program_that_is_not_df_is_an_unmeasured_disk_not_a_free_one() {
         let c = ctx(&[("PADDOCK_DF", "/nonexistent/df")]);
-        assert!(free_gb(&c, "/").unwrap_err().contains("could not be run"));
+        assert!(free_gb(&c, "/").unwrap_err().contains("did not run"));
     }
 
     #[test]

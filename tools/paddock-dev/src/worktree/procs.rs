@@ -85,16 +85,30 @@ mod imp {
     }
 }
 
+/// The limits of an `lsof` scan: no wall clock (user decisions 699 and 711). A loaded Mac runner's scan outlived a 60 s limit and
+/// was ended with nothing printed ("lsof printed nothing: ", CI run 10472, job 74022); only a tree that stops moving or spins ends it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn lsof_limits(cap: usize) -> paddock_proc::Limits {
+    paddock_proc::Limits::hang_guarded().max_output(cap)
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
-    use paddock_proc::{Limits, command, run_bounded};
+    use super::lsof_limits;
+    use paddock_proc::{Outcome, command, run_bounded};
     use std::path::PathBuf;
-    use std::time::Duration;
 
     pub fn process_folders() -> Result<Vec<PathBuf>, String> {
         let mut cmd = command("lsof");
         cmd.args(["-w", "-a", "-d", "cwd", "-Fn"]);
-        let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 26)).map_err(|e| e.to_string())?;
+        let out = run_bounded(cmd, lsof_limits(1 << 26)).map_err(|e| e.to_string())?;
+        if let Outcome::TimedOut | Outcome::OutputCap = out.outcome {
+            return Err(format!(
+                "lsof was ended before it finished ({:?}): {}",
+                out.outcome,
+                out.stderr_text().trim()
+            ));
+        }
         // lsof exits 1 when nothing matched some filter; any output at all means it ran.
         if out.stdout.is_empty() && !out.success() {
             return Err(format!("lsof printed nothing: {}", out.stderr_text().trim()));
@@ -110,7 +124,14 @@ mod imp {
     pub fn open_paths() -> Result<Vec<PathBuf>, String> {
         let mut cmd = command("lsof");
         cmd.args(["-w", "-n", "-P", "-Fn"]);
-        let out = run_bounded(cmd, Limits::new(Duration::from_secs(120)).max_output(1 << 28)).map_err(|e| e.to_string())?;
+        let out = run_bounded(cmd, lsof_limits(1 << 28)).map_err(|e| e.to_string())?;
+        if let Outcome::TimedOut | Outcome::OutputCap = out.outcome {
+            return Err(format!(
+                "lsof was ended before it finished ({:?}): {}",
+                out.outcome,
+                out.stderr_text().trim()
+            ));
+        }
         if out.stdout.is_empty() && !out.success() {
             return Err(format!("lsof printed nothing: {}", out.stderr_text().trim()));
         }
@@ -147,6 +168,14 @@ mod tests {
         assert!(any_inside(&folders, Path::new("/w/b")));
         assert!(!any_inside(&folders, Path::new("/w/ab")));
         assert!(!any_inside(&folders, Path::new("/w/c")));
+    }
+
+    /// Regression (CI run 10472, job 74022): the scan's `lsof` was ended by a 60 s clock on a loaded Mac runner.
+    #[test]
+    fn an_lsof_scan_is_ended_by_no_clock() {
+        let l = lsof_limits(1);
+        assert_eq!(l.timeout, std::time::Duration::MAX, "a wall clock ends the scan");
+        assert!(l.stall.is_some() && l.spin.is_some(), "the scan has no hang guard: {l:?}");
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

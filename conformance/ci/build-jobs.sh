@@ -1,228 +1,41 @@
 #!/usr/bin/env bash
-# CARGO_BUILD_JOBS for a CI job: the one place CI sets it (ER-22). The build-jobs action runs it as an early step of a job
-# (before job-isolation, which builds paddock-dev), and setup-rust runs it when no earlier step did, so every Rust job has it.
-# A conformance test (conformance/test/ci-actions.test.mjs) fails when a workflow, action or CI script sets CARGO_BUILD_JOBS
-# itself, passes a fixed -j/--jobs to cargo, or runs cargo in a job without build-jobs or setup-rust.
-#
-#   build-jobs.sh [<split>]   writes CARGO_BUILD_JOBS=<n> to $GITHUB_ENV (or prints it when GITHUB_ENV is unset), or leaves
-#                             it unset where the runner class keeps cargo's own default; says why on stderr. <split>: how
-#                             many builds this job runs at once (cargo mutants --jobs N), each getting 1/<split> of the share.
-#
-# The agents' local cap of 2 (ER-24) is for the shared developer Mac; a CI runner gets its share of the host:
-#
-#   1. PADDOCK_CI_BUILD_JOBS (a runner's runner.envs), a whole number >= 1: used as it is (divided by <split>).
-#   2. Otherwise the smaller of
-#        cores:  (the host's cores - PADDOCK_CI_RESERVED_CORES) / PADDOCK_CI_JOBS_PER_HOST
-#        memory: (the host's RAM - PADDOCK_CI_RESERVED_RAM_MB) / (PADDOCK_CI_JOBS_PER_HOST x PADDOCK_CI_RUSTC_MB)
-#      divided by <split>, at least 1. PADDOCK_CI_RUSTC_MB defaults to 1536, an estimate (about 1 GB per debug rustc plus
-#      a margin), not a measurement: the A/B in docs/benchmarks.md (Gaps) is to measure it.
-#      Without the runner.envs, the runner class's declared layout: docs/ci-fleet.toml (jobs per host, cores kept, RAM kept, the
-#      documented cores; user decision 175, 2026-11-30), read through `./dev ci fleet <class>`, the one reader. This script holds no
-#      copy of those numbers and no TOML parser. Without a tool that can answer (no ./dev for this checkout) the layout is not
-#      held (ER-33): a ::warning:: says so and CARGO_BUILD_JOBS stays unset, as it does for a host whose cores cannot be counted.
-#
-# NEXTEST_TEST_THREADS, written with CARGO_BUILD_JOBS and divided by <split>: a runner's PADDOCK_CI_TEST_THREADS
-# (runner.envs), else the class's test_threads when the layout sets one, else the job's core share, no class has a fixed number (macOS had 8 until 2026-11-24: 3 jobs x 8 threads on 12
-# usable cores; its measurement was one dyno lib run alone, 47.8 s at 4 threads against 15.7 s at 8, not three lanes at once, docs/benchmarks.md,
-# "CI share on the shared Mac"; Windows: 3 jobs x 8 threads oversubscribed its 16 vCPUs, runs 8335 against 8359), i.e. the job's
-# core share ((cores - kept) / jobs per host, not capped by RAM: that ceiling is per rustc; PADDOCK_CI_BUILD_JOBS stands in
-# for it). Left unset where CARGO_BUILD_JOBS is (nextest then runs the profile's num-cpus).
-#
-# Cores: nproc (Linux and Git Bash; honours the container's cpuset), else sysctl hw.ncpu (macOS), else NUMBER_OF_PROCESSORS,
-# else getconf. RAM: the cgroup's memory.max when it is a number, else /proc/meminfo (Linux and Git Bash), else sysctl
-# hw.memsize. PADDOCK_CI_CORES, PADDOCK_CI_RAM_MB and RUNNER_OS replace the probes in tests; PADDOCK_DEV names the tool that answers
-# `ci fleet` (else the checkout's ./dev). Runs under macOS' bash 3.2.
+# The first step of every Rust job: sets NO job, thread or worker number (user decisions 605 to 607, 612, 613, 652). CARGO_BUILD_JOBS,
+# NEXTEST_TEST_THREADS, RUST_TEST_THREADS and the Vitest and Playwright worker variables stay with each tool's own default, the operating
+# system shares the machine, and the runner's own capacity is the only number of jobs. A variable the caller set reaches every step as it is.
+# It says what it saw (ER-27): the load and the memory available at the start of the job (`--reading` gives only that); `sccache-stats` logs the same two and the job's own memory peak at its end. The name
+# stays because workflows owned by other branches call the action. The Rust command is `./dev ci build-jobs` (tools/paddock-dev/src/ci_build_jobs.rs);
+# tools/paddock-dev/tests/it/build_jobs.rs holds the two equal. <split> is accepted and ignored.
 set -euo pipefail
 
-say() { echo "build-jobs: $*" >&2; }
-fail() {
-  echo "::error::$*"
-  exit 1
-}
-# A whole number >= 1 / >= 0, written without leading zeros (bash reads 010 as octal 8 and 08 as an error).
-is_count() { case "$1" in '' | *[!0-9]* | 0*) return 1 ;; *) return 0 ;; esac; }
-is_amount() { [ "$1" = 0 ] || is_count "$1"; }
-
-cores() {
-  if [ -n "${PADDOCK_CI_CORES:-}" ]; then
-    echo "$PADDOCK_CI_CORES"
-    return
+# What the host looks like right now, for the log at the start and the end of a job (ER-27, ER-33): the 1- and 5-minute load and the memory
+# available. Here, in build-jobs.sh (the start); host/sccache-stats.sh (the end) asks it with `build-jobs.sh --reading`, so there is one reading. Its Rust twin is
+# `host_reading` of tools/paddock-dev/src/ci_build_jobs.rs (throttle's reader, every OS); this one reads /proc and sysctl, so on a host with
+# neither (native Windows, a Mac for the memory) a figure says "not measured". On Linux the OS's figure inside a container is the outer
+# machine's (a container sees its host's /proc/meminfo); the job's own peak is logged apart by sccache-stats.
+host_reading() {
+  local load="" mem="" kb
+  if [ -r /proc/loadavg ]; then
+    # probe-quiet: a fallback chain; a failure goes to the next source and the answer below says "not measured"
+    load=$(awk '{ printf "load %.2f %.2f (1 and 5 minutes)", $1, $2 }' /proc/loadavg 2>/dev/null) || load=""
   fi
-  local n=""
-  n=$(nproc 2>/dev/null) || n=""
-  is_count "$n" || n=$(sysctl -n hw.ncpu 2>/dev/null) || n=""
-  is_count "$n" || n="${NUMBER_OF_PROCESSORS:-}"
-  is_count "$n" || n=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || n=""
-  echo "$n"
-}
-
-ram_mb() {
-  if [ -n "${PADDOCK_CI_RAM_MB:-}" ]; then
-    echo "$PADDOCK_CI_RAM_MB"
-    return
+  if [ -z "$load" ] && command -v sysctl >/dev/null 2>&1; then
+    # probe-quiet: a fallback chain; a failure goes to the next source and the answer below says "not measured"
+    load=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{ printf "load %.2f %.2f (1 and 5 minutes)", $1, $2 }') || load=""
   fi
-  local m=""
-  if [ -r /sys/fs/cgroup/memory.max ]; then m=$(cat /sys/fs/cgroup/memory.max 2>/dev/null) || m=""; fi
-  if is_count "$m"; then
-    echo $((m / 1048576))
-    return
-  fi
+  [ -n "$load" ] || load="load not measured: this host did not give a load average"
   if [ -r /proc/meminfo ]; then
-    m=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null) || m=""
-    if is_count "$m"; then
-      echo "$m"
-      return
-    fi
+    # probe-quiet: a fallback chain; a failure leaves the answer below at "not measured"
+    kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo 2>/dev/null) || kb=""
+    case "$kb" in '' | *[!0-9]*) ;; *) mem="memory available $((kb / 1024)) MB (as the OS reports it: in a container, the outer machine's)" ;; esac
   fi
-  m=$(sysctl -n hw.memsize 2>/dev/null) || m=""
-  if is_count "$m"; then
-    echo $((m / 1048576))
-    return
-  fi
-  echo ""
+  [ -n "$mem" ] || mem="memory available not measured: this host did not say"
+  printf '%s, %s' "$load" "$mem"
 }
 
-# <variable> <class default>: the runner's value, else the default.
-setting() {
-  local v
-  eval "v=\${$1:-}"
-  if [ -n "$v" ]; then echo "$v"; else echo "$2"; fi
-}
-# The class's layout from `./dev ci fleet` (docs/ci-fleet.toml): lines of key=value, read once. Empty when the tool cannot answer.
-fleet_text=""
-fleet_load() {
-  local root
-  root=$(cd "$(dirname "$0")/../.." && pwd)
-  if [ -n "${PADDOCK_DEV:-}" ]; then
-    fleet_text=$("$PADDOCK_DEV" ci fleet "${RUNNER_OS:-}" 2>/dev/null) || fleet_text=""
-  elif [ "${PADDOCK_TOOLCHAIN_FAILED:-}" != 1 ] && command -v rustc >/dev/null 2>&1 && [ -f "$root/dev" ]; then
-    fleet_text=$(bash "$root/dev" ci fleet "${RUNNER_OS:-}" 2>/dev/null) || fleet_text=""
-  fi
-}
-class_default() { # <share|cores|ram|rustc|doc_cores|threads>: the declared value, `-` where the class sets none
-  local key
-  case "$1" in
-    share) key=jobs_per_host ;;
-    cores) key=reserved_cores ;;
-    ram) key=reserved_ram_mb ;;
-    rustc) key=rustc_mb ;;
-    doc_cores) key=cores ;;
-    threads) key=test_threads ;;
-  esac
-  printf '%s\n' "$fleet_text" | sed -n "s/^$key=//p"
-}
-
-put() { # <name> <value> <why>
-  say "$1=$2 ($3)"
-  if [ -n "${GITHUB_ENV:-}" ]; then echo "$1=$2" >>"$GITHUB_ENV"; else echo "$1=$2"; fi
-}
-emit() { put CARGO_BUILD_JOBS "$@"; }
-# emit_threads <threads> <why>: nextest's test threads (NEXTEST_TEST_THREADS overrides the profile's num-cpus): the
-# runner's PADDOCK_CI_TEST_THREADS, else the given share; divided by the split.
-emit_threads() {
-  local t="$1" why="$2" class
-  [ -n "$fleet_text" ] || fleet_load
-  class="$(class_default threads)"
-  [ -n "$class" ] || class=-
-  if [ -n "${PADDOCK_CI_TEST_THREADS:-}" ]; then
-    t=$((PADDOCK_CI_TEST_THREADS / split))
-    why="the runner's PADDOCK_CI_TEST_THREADS / $split test runs at once"
-  elif [ "$class" != - ]; then
-    t=$((class / split))
-    why="the ${RUNNER_OS} class's measured test threads / $split test runs at once"
-  fi
-  [ "$t" -ge 1 ] || t=1
-  put NEXTEST_TEST_THREADS "$t" "$why"
-}
-
-# emit_workers <share> <why> [<cores> <lanes>]: Playwright's workers (PADDOCK_E2E_WORKERS) and Vitest's (VITEST_MAX_WORKERS, which
-# Vitest reads itself): the runner's PADDOCK_CI_TEST_WORKERS, else the job's core share. With <cores> and <lanes> the runner's number
-# is checked against them (ER-48): lanes x workers must fit the host's cores.
-emit_workers() {
-  local w="$1" why="$2"
-  if [ -n "${PADDOCK_CI_TEST_WORKERS:-}" ]; then
-    w=$PADDOCK_CI_TEST_WORKERS
-    why="the runner's PADDOCK_CI_TEST_WORKERS"
-    if [ $# -ge 4 ] && [ $((w * $4)) -gt "$3" ]; then
-      echo "::warning::build-jobs: PADDOCK_CI_TEST_WORKERS is $w and the host runs $4 jobs at once: $((w * $4)) workers on $3 cores, more than the host has (ER-48); lower it to $(($3 / $4 > 0 ? $3 / $4 : 1)) or fewer"
-    fi
-  fi
-  [ "$w" -ge 1 ] || w=1
-  put PADDOCK_E2E_WORKERS "$w" "$why"
-  put VITEST_MAX_WORKERS "$w" "$why"
-}
-
-split="${1:-1}"
-is_count "$split" || fail "the split (builds at once in this job) must be a whole number >= 1, not '$split'"
-if [ -n "${PADDOCK_CI_TEST_THREADS:-}" ]; then
-  is_count "$PADDOCK_CI_TEST_THREADS" || fail "PADDOCK_CI_TEST_THREADS must be a whole number >= 1, not '$PADDOCK_CI_TEST_THREADS'"
+# `build-jobs.sh --reading`: only the reading, for the end of the job (host/sccache-stats.sh).
+if [ "${1:-}" = --reading ]; then host_reading; exit 0; fi
+# The job's start marker (twin: ci_build_jobs::mark_job_start): a report older than it belongs to an earlier job on a kept build folder.
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  { mkdir -p "$RUNNER_TEMP" && rm -f "$RUNNER_TEMP/.job-start" && : > "$RUNNER_TEMP/.job-start"; } || echo "::warning::build-jobs: the job start marker could not be made; the job's test results cannot be read from its reports" >&2
 fi
-if [ -n "${PADDOCK_CI_TEST_WORKERS:-}" ]; then
-  is_count "$PADDOCK_CI_TEST_WORKERS" || fail "PADDOCK_CI_TEST_WORKERS must be a whole number >= 1, not '$PADDOCK_CI_TEST_WORKERS'"
-fi
-n=$(cores)
-mem=$(ram_mb)
-say "this host: ${n:-unknown} cores, ${mem:-unknown} MB of RAM, runner class ${RUNNER_OS:-unknown}"
-
-if [ -n "${PADDOCK_CI_BUILD_JOBS:-}" ]; then
-  is_count "$PADDOCK_CI_BUILD_JOBS" || fail "PADDOCK_CI_BUILD_JOBS must be a whole number >= 1, not '$PADDOCK_CI_BUILD_JOBS'"
-  jobs=$((PADDOCK_CI_BUILD_JOBS / split))
-  [ "$jobs" -ge 1 ] || jobs=1
-  emit "$jobs" "the runner's PADDOCK_CI_BUILD_JOBS / $split builds at once"
-  emit_threads "$jobs" "the runner's PADDOCK_CI_BUILD_JOBS / $split test runs at once"
-  emit_workers "$jobs" "the runner's PADDOCK_CI_BUILD_JOBS / $split test runs at once"
-  exit 0
-fi
-
-fleet_load
-if [ -z "$fleet_text" ]; then
-  echo "::warning::build-jobs: the fleet layout is not held (\`./dev ci fleet\` gave no answer: docs/ci-fleet.toml unreadable or no ./dev for this checkout); CARGO_BUILD_JOBS stays unset (cargo uses every core it sees). Next step: fix docs/ci-fleet.toml, then run the job again."
-  exit 0
-fi
-share=$(setting PADDOCK_CI_JOBS_PER_HOST "$(class_default share)")
-if [ -n "${PADDOCK_CI_JOBS_PER_HOST:-}" ]; then
-  share_src="the runner's PADDOCK_CI_JOBS_PER_HOST"
-else
-  share_src="the ${RUNNER_OS:-unknown} class default of $share jobs per host"
-  [ "${RUNNER_OS:-}" != Windows ] || echo "::notice::build-jobs assumes the Windows runner's capacity is $share (the class default); set PADDOCK_CI_JOBS_PER_HOST or fix its class in docs/ci-fleet.toml if it differs"
-fi
-is_count "$share" || fail "PADDOCK_CI_JOBS_PER_HOST must be a whole number >= 1, not '$share'"
-reserved=$(setting PADDOCK_CI_RESERVED_CORES "$(class_default cores)")
-is_amount "$reserved" || fail "PADDOCK_CI_RESERVED_CORES must be a whole number >= 0 without leading zeros, not '$reserved'"
-ram_kept=$(setting PADDOCK_CI_RESERVED_RAM_MB "$(class_default ram)")
-is_amount "$ram_kept" || fail "PADDOCK_CI_RESERVED_RAM_MB must be a whole number >= 0 without leading zeros, not '$ram_kept'"
-per_rustc=$(setting PADDOCK_CI_RUSTC_MB "$(class_default rustc)")
-is_count "$per_rustc" || fail "PADDOCK_CI_RUSTC_MB must be a whole number >= 1, not '$per_rustc'"
-
-if ! is_count "$n"; then
-  # Unknown cores: leave cargo's own default and say so; never fail a build over this.
-  echo "::warning::could not count this host's cores; CARGO_BUILD_JOBS stays unset (cargo uses every core it sees)"
-  exit 0
-fi
-doc_cores=$(class_default doc_cores)
-if [ -z "${PADDOCK_CI_JOBS_PER_HOST:-}" ] && [ "$doc_cores" != - ] && [ "$n" -ne "$doc_cores" ]; then
-  echo "::warning::build-jobs: the ${RUNNER_OS} layout documents $doc_cores cores, this host has $n; the share follows the real cores, but update the ${RUNNER_OS} class in docs/ci-fleet.toml to the runner's new capacity"
-fi
-if [ "$reserved" -ge "$n" ]; then
-  echo "::warning::PADDOCK_CI_RESERVED_CORES ($reserved) keeps all of this host's $n cores; the job gets 1 build job"
-fi
-jobs=$(((n - reserved) / share))
-why="($n cores - $reserved kept) / $share jobs per host; $share_src"
-# The tests' share is the cores alone: the memory ceiling below is per rustc, not per test.
-threads=$((jobs / split))
-threads_why="($n cores - $reserved kept) / $share jobs per host / $split test runs at once"
-if is_count "$mem"; then
-  by_ram=$(((mem - ram_kept) / (share * per_rustc)))
-  if [ "$by_ram" -lt "$jobs" ]; then
-    jobs=$by_ram
-    why="($mem MB - $ram_kept MB kept) / ($share jobs per host x $per_rustc MB per rustc); $share_src"
-  fi
-else
-  say "RAM unknown: no memory ceiling"
-fi
-jobs=$((jobs / split))
-[ "$jobs" -ge 1 ] || jobs=1
-emit "$jobs" "$why / $split builds at once"
-emit_threads "$threads" "$threads_why"
-[ "$threads" -ge 1 ] || threads=1
-emit_workers "$threads" "$threads_why" "$n" "$share"
+echo "build-jobs: host at the start of the job: $(host_reading). No job, thread or worker number is set: every tool uses its own default and the runner's capacity is the only limit." >&2

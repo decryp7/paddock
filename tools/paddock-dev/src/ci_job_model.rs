@@ -12,8 +12,8 @@
 //! - while `plan_gitea::CI_JOBS` exists: a job whose derived projects differ from it (the bridge to ADR 0117 D12).
 //!
 //! **Report-only (ER-41).** [`BLOCKING`] is `false`: a finding is a `::warning::` and the exit is 0. It becomes `true` after the first
-//! green run on the real tree, recorded in [`BLOCKING_RECORD`]; the review date is [`REVIEW_BY`]. Two places run it: a step of ci.yml's
-//! plan job and the member gate's `job-model` row (`pre_push/gates.rs`); a test fails when either is removed (ER-33).
+//! green run on the real tree, recorded in [`BLOCKING_RECORD`]; it has no deadline (user decision 526). Two places run it: a step of ci.yml's
+//! plan job and the member gate's `job-model` row (`pre_push/gates/job_model.rs`); a test fails when either is removed (ER-33).
 
 use crate::plan_ci::{self, LINUX_PARTITIONS};
 use crate::plan_gitea::CI_JOBS;
@@ -31,10 +31,6 @@ pub const BLOCKING: bool = false;
 /// Where the first green run that makes the check blocking is recorded: empty while it is report-only (set the constant above and this
 /// to the run id and date together; ER-41).
 pub const BLOCKING_RECORD: &str = "";
-
-/// The check's review date (ER-41): three months after it starts reporting (2026-11-27). A check that caught nothing real by then is
-/// deleted; one that did is made blocking (a test fails once the date has passed with the check still report-only and unrecorded).
-pub const REVIEW_BY: &str = "2027-02-27";
 
 /// The workflow and the inputs file the check reads.
 const WORKFLOW: &str = ".gitea/workflows/ci.yml";
@@ -77,6 +73,8 @@ pub enum Part {
     Conventions,
     /// The result record of the jobs and the `job-record` action.
     Record,
+    /// The artifact uploads of ci.yml: a diagnostic record is bounded and never fatal, a result stays fatal.
+    Upload,
     /// The rendered job names.
     Names,
     /// The bridge to `plan_gitea::CI_JOBS`, while that table exists.
@@ -337,6 +335,7 @@ pub fn findings(workflow: &str, inputs: &str, actions: &BTreeMap<String, String>
     };
     conventions(&model, &mut out);
     record_action(actions, &mut out);
+    uploads(workflow, &mut out);
     names(&model, &mut out);
     bridge(&model, &mut out);
     out
@@ -378,6 +377,122 @@ fn record_action(actions: &BTreeMap<String, String>, out: &mut Vec<Finding>) {
         }
         if step.get_text("timeout-minutes").is_none() {
             out.push(finding(Part::Record,None, format!("the `job-record` action's step `uses: {uses}` must have a `timeout-minutes`: a dead artifact service must cost seconds, not minutes")));
+        }
+    }
+    results_upload(steps, out);
+}
+
+/// Every test step's results reach the artifact (user decision 398): the `job-record` action, the last step of every graded job, writes the
+/// job's test results (`./dev ci test-results write`) and uploads the file it names as `test-results-<job>-a<attempt>`, for the days
+/// [`results::RETENTION_DAYS`](crate::ci_runs::results::RETENTION_DAYS) says. The job-record check above already makes every graded job
+/// end with this action, so a test step in any job is covered by it.
+fn results_upload(steps: &[paddock_ci_config::yaml::Node], out: &mut Vec<Finding>) {
+    let writes = steps
+        .iter()
+        .any(|s| s.get_text("id") == Some("results") && s.get_text("run").is_some_and(|r| r.contains("ci test-results write")));
+    if !writes {
+        out.push(finding(
+            Part::Record,
+            None,
+            "the `job-record` action has no step `id: results` that runs `./dev ci test-results write`: the job's test results would not be written (user decision 398)",
+        ));
+    }
+    let upload = steps.iter().find(|s| {
+        s.get("with")
+            .and_then(|w| w.get_text("name"))
+            .is_some_and(|n| n.contains("steps.results.outputs.name"))
+    });
+    match upload {
+        None => out.push(finding(
+            Part::Record,
+            None,
+            "the `job-record` action has no upload step named `${{ steps.results.outputs.name }}`: the test results would not reach the artifact (user decision 398)",
+        )),
+        Some(u) => {
+            let days = u.get("with").and_then(|w| w.get_text("retention-days")).and_then(|d| d.parse::<u32>().ok());
+            if days != Some(crate::ci_runs::results::RETENTION_DAYS) {
+                out.push(finding(
+                    Part::Record,
+                    None,
+                    format!(
+                        "the test results upload keeps {days:?} days; ci_runs::results::RETENTION_DAYS says {}: change both",
+                        crate::ci_runs::results::RETENTION_DAYS
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// The v4 fork every artifact upload of ci.yml goes through.
+const UPLOAD_ACTION: &str = "ChristopherHX/gitea-upload-artifact@";
+
+/// What an upload of ci.yml carries (user decision 362, 2026-12-10; nightly runs 9772, 9851 and 9945: five lost attempts of `plan-record`
+/// ended its step in exit 1 and skipped every job after the plan). A **diagnostic** record helps to read a run and decides nothing: its step is
+/// `continue-on-error: true`, has a `timeout-minutes` and is followed by a step that says `record not uploaded`. A **result** (what a test
+/// run or a release produced, which a person or a later job reads as the answer) stays fatal: it has no `continue-on-error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadKind {
+    /// The plan's selection record, the coverage file, the Windows Chrome logs.
+    Diagnostic,
+    /// The browser tests' failure reports.
+    Result,
+}
+
+/// The kind of the artifact named `name` (a template with `${{ }}` parts keeps its literal start or middle); `None` for one not declared here:
+/// a new upload is classified when it is added, never by default (ER-52: an unresolved case fails closed).
+pub fn upload_kind(name: &str) -> Option<UploadKind> {
+    let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-"];
+    let result = ["e2e-webkit-results"];
+    if diagnostic.iter().any(|d| name.starts_with(d)) {
+        Some(UploadKind::Diagnostic)
+    } else if result.contains(&name) || name.contains("-results-") {
+        Some(UploadKind::Result)
+    } else {
+        None
+    }
+}
+
+/// Every upload step of `workflow` is declared ([`upload_kind`]) and keeps its kind's conventions (ER-42: read through the YAML reader).
+fn uploads(workflow: &str, out: &mut Vec<Finding>) {
+    let Ok(doc) = paddock_ci_config::yaml::parse(workflow) else {
+        return;
+    };
+    let Some(jobs) = doc.get("jobs") else { return };
+    for (job, node) in jobs.entries() {
+        let steps = node.get("steps").map(|s| s.items()).unwrap_or_default();
+        for (i, step) in steps.iter().enumerate() {
+            if !step.get_text("uses").is_some_and(|u| u.starts_with(UPLOAD_ACTION)) {
+                continue;
+            }
+            let name = step.get("with").and_then(|w| w.get_text("name")).unwrap_or_default();
+            let at = |what: String| finding(Part::Upload, Some(job), format!("the upload of `{name}`: {what}"));
+            match upload_kind(name) {
+                None => out.push(at("is not declared as a diagnostic record or a result in `ci_job_model::upload_kind`: say which, so its failure is judged the right way".into())),
+                Some(UploadKind::Result) => {
+                    if step.get_text("continue-on-error") == Some("true") {
+                        out.push(at("carries a test result and must stay fatal: remove `continue-on-error`".into()));
+                    }
+                }
+                Some(UploadKind::Diagnostic) => {
+                    if step.get_text("continue-on-error") != Some("true") {
+                        out.push(at("is a diagnostic record and must be `continue-on-error: true`: a lost record never fails the job".into()));
+                    }
+                    if step.get_text("timeout-minutes").is_none() {
+                        out.push(at("is a diagnostic record and must have a `timeout-minutes`: a dead artifact service must cost seconds, not minutes".into()));
+                    }
+                    let says = |id: &str| {
+                        steps[i + 1..].iter().any(|n| {
+                            n.get_text("if").is_some_and(|c| c.contains(&format!("steps.{id}.outcome")) && c.contains("failure"))
+                                && n.get_text("run").is_some_and(|r| r.contains("not uploaded"))
+                        })
+                    };
+                    match step.get_text("id") {
+                        Some(id) if says(id) => {}
+                        _ => out.push(at("is a diagnostic record and needs an `id` and a later step `if: steps.<id>.outcome == 'failure'` whose `run` says `record not uploaded`".into())),
+                    }
+                }
+            }
         }
     }
 }
@@ -470,7 +585,6 @@ pub fn command(a: &JobModelArgs) -> Result<Report, CliError> {
     let data = json!({
         "findings": found.iter().map(|f| json!({"job": f.job, "message": f.message})).collect::<Vec<_>>(),
         "blocking": blocking,
-        "review_by": REVIEW_BY,
     });
     let text = if found.is_empty() {
         "job-model check: ci.yml models, every job keeps the conventions and every name is unique over the planner's legs\n".to_string()
@@ -478,7 +592,7 @@ pub fn command(a: &JobModelArgs) -> Result<Report, CliError> {
         text
     } else {
         format!(
-            "{text}job-model check: report-only until its first green run is recorded (review by {REVIEW_BY}); {} finding(s)\n",
+            "{text}job-model check: report-only until its first green run is recorded; {} finding(s)\n",
             found.len()
         )
     };
@@ -498,7 +612,7 @@ mod tests {
     const RESTORE: &str = "runs:\n  using: composite\n  steps:\n    - run: echo restore\n";
 
     /// The result-record action in the shape of the real one: its upload step is non-fatal and bounded.
-    const RECORD: &str = "runs:\n  using: composite\n  steps:\n    - id: write\n      run: echo write\n    - id: upload\n      uses: ChristopherHX/gitea-upload-artifact@abc\n      continue-on-error: true\n      timeout-minutes: 1\n    - if: steps.upload.outcome == 'failure'\n      run: echo warn\n";
+    const RECORD: &str = "runs:\n  using: composite\n  steps:\n    - id: write\n      run: echo write\n    - id: upload\n      uses: ChristopherHX/gitea-upload-artifact@abc\n      continue-on-error: true\n      timeout-minutes: 1\n    - id: results\n      run: ./dev ci test-results write --dir x\n    - id: upload-results\n      uses: ChristopherHX/gitea-upload-artifact@abc\n      continue-on-error: true\n      timeout-minutes: 1\n      with:\n        name: ${{ steps.results.outputs.name }}\n        retention-days: 14\n    - if: steps.upload.outcome == 'failure'\n      run: echo warn\n";
 
     fn actions() -> BTreeMap<String, String> {
         BTreeMap::from([
@@ -528,6 +642,53 @@ mod tests {
             .into_iter()
             .filter(|f| f.part != Part::Bridge)
             .collect()
+    }
+
+    /// A workflow of one job whose steps are `steps`.
+    fn one_job(steps: &str) -> String {
+        format!("name: ci\njobs:\n  plan:\n    steps:\n{steps}")
+    }
+
+    const GOOD_RECORD: &str = "      - id: save\n        continue-on-error: true\n        timeout-minutes: 2\n        uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: plan-record\n      - if: steps.save.outcome == 'failure'\n        run: echo \"::warning::record not uploaded\"\n";
+
+    fn upload_findings(workflow: &str) -> Vec<Finding> {
+        let mut out = Vec::new();
+        uploads(workflow, &mut out);
+        out
+    }
+
+    /// User decision 362: nightly 9945's `plan-record` upload failed five times and ended its step in exit 1, which skipped ci.yml's every job.
+    #[test]
+    fn a_diagnostic_upload_that_is_fatal_or_unbounded_or_silent_is_a_finding() {
+        assert_eq!(upload_findings(&one_job(GOOD_RECORD)), Vec::<Finding>::new());
+        for (broken, why) in [
+            (GOOD_RECORD.replace("        continue-on-error: true\n", ""), "continue-on-error"),
+            (GOOD_RECORD.replace("        timeout-minutes: 2\n", ""), "timeout-minutes"),
+            (GOOD_RECORD.replace("record not uploaded", "done"), "record not uploaded"),
+            (
+                GOOD_RECORD.replace("steps.save.outcome", "steps.other.outcome"),
+                "record not uploaded",
+            ),
+        ] {
+            let found = upload_findings(&one_job(&broken));
+            assert!(
+                found.len() == 1 && found[0].part == Part::Upload && found[0].message.contains(why),
+                "{why}: {found:?}"
+            );
+        }
+    }
+
+    /// A result stays fatal and an upload nobody declared fails closed (ER-52, ER-33).
+    #[test]
+    fn a_result_upload_stays_fatal_and_an_undeclared_upload_is_a_finding() {
+        let result = "      - uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: e2e-webkit-results\n";
+        assert_eq!(upload_findings(&one_job(result)), Vec::<Finding>::new());
+        let loosened = result.replace("        with:", "        continue-on-error: true\n        with:");
+        assert!(upload_findings(&one_job(&loosened))[0].message.contains("must stay fatal"));
+        let unknown = result.replace("e2e-webkit-results", "something-new");
+        assert!(upload_findings(&one_job(&unknown))[0].message.contains("not declared"));
+        // Positive control: a step that is not an upload is not looked at.
+        assert!(upload_findings(&one_job("      - run: echo hi\n")).is_empty());
     }
 
     #[test]
@@ -644,6 +805,26 @@ mod tests {
         );
     }
 
+    /// User decision 398: every test step's results reach the artifact, because the `job-record` action every graded job ends with writes
+    /// and uploads them. Each part, taken away, is a finding (the positive controls of the check).
+    #[test]
+    fn a_job_record_action_that_does_not_write_and_upload_the_test_results_is_found() {
+        let with = |action: &str| {
+            let mut files = actions();
+            files.insert("job-record".into(), action.into());
+            findings(&good(), INPUTS, &files)
+                .into_iter()
+                .filter(|f| f.part != Part::Bridge)
+                .collect::<Vec<Finding>>()
+        };
+        let found = with(&RECORD.replace("test-results write", "echo nothing"));
+        assert!(found.iter().any(|f| f.message.contains("test-results write")), "{found:?}");
+        let found = with(&RECORD.replace("steps.results.outputs.name", "steps.other.outputs.name"));
+        assert!(found.iter().any(|f| f.message.contains("no upload step")), "{found:?}");
+        let found = with(&RECORD.replace("retention-days: 14", "retention-days: 3"));
+        assert!(found.iter().any(|f| f.message.contains("RETENTION_DAYS")), "{found:?}");
+    }
+
     /// An optional job (`continue-on-error: true` on the job) is not graded and needs no record.
     #[test]
     fn an_optional_job_needs_no_result_record() {
@@ -737,15 +918,5 @@ mod tests {
             INPUTS,
         );
         assert!(found.iter().any(|f| f.message.contains("would rename")), "{found:?}");
-    }
-
-    /// The review date has not passed with the check still report-only and unrecorded (ER-41).
-    #[test]
-    fn a_check_past_its_review_date_is_blocking_or_recorded() {
-        let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date().to_string();
-        assert!(
-            today.as_str() <= REVIEW_BY || BLOCKING || !BLOCKING_RECORD.is_empty(),
-            "the job-model check is past its review date {REVIEW_BY}: make it blocking or delete it (ER-41)"
-        );
     }
 }

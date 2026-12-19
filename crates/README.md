@@ -9,7 +9,7 @@ Rules for a crate here:
 
 - Pure logic and thin adapters, no dependency on any app crate. Edition and licence come from `[workspace.package]`.
 - Library errors are typed, no `unwrap`/`expect` on user data or I/O, `cargo clippy -- -D warnings` clean,
-  >= 90% line coverage (a report-only 99% target for the security code listed in `scripts/coverage-gate.mjs`).
+  >= 90% line coverage (a report-only 99% target for the security code listed in `tools/paddock-dev/src/coverage_gate.rs`).
 - Native glue (code only a real desktop runs, that tests cannot reach by rule 7 or because Tauri does not let them build
   the value: a real tray icon, window effects, `RunEvent::ExitRequested`) lives in one small file per crate named
   `native.rs` under the adapter and is left out of the coverage job (`--ignore-filename-regex` in the `crates` job of
@@ -2168,7 +2168,7 @@ installs them on a PATH by itself: put `<dir>` first on PATH to use them, or tak
 - `shim::run`: plain pass-through (`exec` on Unix) when `PADDOCK_SHIM=off`, when a `.paddock-shim-off` file is in the project folder
   or above it up to the `.git` root, or when `THROTTLE_HELD` names a live holder (nested: no second slot, ER-43); otherwise it takes
   a slot through `paddock_throttle::runner::admit` (normal priority, the train lane when `THROTTLE_PRIORITY=train`), runs the real
-  tool with inherited stdin, stdout and stderr and its exit code, and hands it `THROTTLE_HELD` and the thread share of its slot.
+  tool with inherited stdin, stdout and stderr and its exit code, and hands it `THROTTLE_HELD`; it sets no thread or job number (user decision 652).
   Where no slot can be taken (an unwritable lock folder) the tool still runs and the cause is logged.
 - `event`: the stream (`Started`, `Stalled`, `Ended`) and the `Sink` trait. Built now: `sinks::RunLogSink` (one line per run in
   `<dev-targets>/runs/shim/<day>.log`: tool, project, start, duration, exit code, never the command line, ER-27; mirrored into
@@ -2218,10 +2218,9 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   warning on a branch and an error at landing; Mismatch is always an error. `judge_entries` applies it to a whole register against the
   target branch's. `Stage::or_strictest(None)` is landing.
 - The kinds that carry one word are judged by the same `Claim::verdict` (user decision 125: one crate judges every approval kind): an npm
-  audit exception's `approvedBy` (`tools/paddock-dev/src/audit/allow.rs`; `scripts/npm-audit.mjs` keeps its copy, and the shared
-  `scripts/npm-audit-fixtures.json` make both answer alike), the active apps' `by` (`active_apps.rs`) and the `Gates-date:` trailers
+  audit exception's `approvedBy` (`tools/paddock-dev/src/npm_allow.rs`, the one reader since `scripts/npm-audit.mjs` was ported to `./dev audit npm`), the active apps' `by` (`active_apps.rs`) and the `Gates-date:` trailers
   (`date_move_claim`, over the trailer block git's own parser gives: `%(trailers:only,unfold)`, never the message). A `Copies-date:` trailer
-  and a `[[date_move]]` record have no reader: the first is only a comment in docs/known-copies.toml (check C58 is not built), the second is
+  and a `[[date_move]]` record have no reader: the first is only a comment in docs/known-copies.toml (the copies check was never built), the second is
   ADR 0075, which the user dropped on 2026-11-11.
 - Used by `paddock-dev` through `check::growth_approval` (a thin adapter), C100's register row (`gates check`) and C155. The stage reaches
   them through `PADDOCK_APPROVAL_STAGE`, which `./dev check --pre-push` sets (`branch-push`, or `member-gate` with `--member-gate`); in CI,

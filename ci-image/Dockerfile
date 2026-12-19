@@ -46,7 +46,7 @@ ARG PLAYWRIGHT_VERSION=1.64.1
 ARG CHROME_VERSION=156.0.8078.47
 ARG CHROME_SHA256_AMD64=e6c94490f0b6b337225aeb2d2a5034858516b7017356980ba94f5176d8774a50
 
-# draw.io desktop (the CLI export of the SVG drift check, scripts/svg-drift.mjs). Source: GitHub release jgraph/drawio-desktop
+# draw.io desktop (the CLI export of the SVG drift check, `./dev svg-drift`). Source: GitHub release jgraph/drawio-desktop
 # v32.6.10 (2026-11-04), drawio-amd64-32.6.10.deb; the SHA-256 is the release's own digest and was recomputed on 2026-11-12.
 # The version is the one that exported the committed diagrams (the kit writes mxfile version 32.5.5; the export script is unchanged).
 # renovate: datasource=github-releases depName=jgraph/drawio-desktop
@@ -131,7 +131,7 @@ COPY --from=fetch /out/libduckdb /opt/libduckdb
 COPY --from=fetch /out/chrome-for-testing /opt/chrome-for-testing
 COPY --from=fetch /out/drawio /tmp/drawio
 
-# draw.io desktop for scripts/svg-drift.mjs (it runs headless under xvfb-run with --no-sandbox; the check passes both).
+# draw.io desktop for `./dev svg-drift` (it runs headless under xvfb-run with --no-sandbox; the check passes both).
 RUN if [ -f /tmp/drawio/drawio.deb ]; then apt-get update && apt-get install -y --no-install-recommends /tmp/drawio/drawio.deb; fi \
  && rm -rf /tmp/drawio /var/lib/apt/lists/*
 

@@ -835,6 +835,154 @@ fn drop_refuses_commits_that_are_on_no_remote_and_allows_them_once_pushed() {
     );
 }
 
+/// A worktree `w1` of agent A with one commit no remote has, and a bundle at `root/<name>.bundle` of the given refs made in it.
+fn local_only_worktree(fx: &Fixture) -> std::path::PathBuf {
+    let path = fx.path("w1");
+    let r = fx.dev(&[
+        "worktree",
+        "add",
+        "w1",
+        "-b",
+        "w1",
+        "--base",
+        "origin/main",
+        "--owner",
+        "a:b",
+        "--agent",
+        "agent-A",
+    ]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    fx.commit_in(&path, "f.txt");
+    path
+}
+
+fn bundle_of(fx: &Fixture, from: &std::path::Path, name: &str, refs: &[&str]) -> std::path::PathBuf {
+    let file = fx.root.join(format!("{name}.bundle"));
+    let mut args = vec!["bundle", "create", "-q", p(&file)];
+    args.extend_from_slice(refs);
+    fx.git(from, &args);
+    file
+}
+
+#[test]
+fn drop_with_kept_in_accepts_commits_that_only_a_bundle_holds() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    let bundle = bundle_of(&fx, &path, "holds", &["w1"]);
+    let tip = fx.git(&path, &["rev-parse", "HEAD"]);
+    let plain = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A"]);
+    assert_eq!(plain.code, 4, "without a bundle the commit still refuses: {}", plain.err);
+    let plan = fx.dev(&[
+        "worktree",
+        "drop",
+        p(&path),
+        "--agent",
+        "agent-A",
+        "--kept-in",
+        p(&bundle),
+        "--dry-run",
+    ]);
+    assert_eq!(plan.code, 0, "{} {}", plan.json, plan.err);
+    assert!(path.exists(), "a dry run removes nothing");
+    assert_eq!(plan.json["removed"], false, "{}", plan.json);
+    let ok = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
+    assert_eq!(ok.code, 0, "{} {}", ok.json, ok.err);
+    assert!(!path.exists());
+    assert_eq!(ok.json["kept_in"]["commits"], 1, "{}", ok.json);
+    assert!(
+        ok.json["kept_in"]["covered"][0].as_str().unwrap().starts_with(&tip[..12]),
+        "{}",
+        ok.json
+    );
+    assert!(
+        ok.json["kept_in"]["bundle"].as_str().unwrap().ends_with("holds.bundle"),
+        "{}",
+        ok.json
+    );
+    assert!(
+        fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", "refs/heads/w1"]),
+        "drop keeps the branch"
+    );
+    assert!(
+        fx.git(&fx.primary, &["for-each-ref", "refs/kept"]).is_empty(),
+        "the check leaves no ref in the repository"
+    );
+}
+
+#[test]
+fn drop_with_kept_in_still_refuses_a_bundle_that_lacks_the_commit() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    let bundle = bundle_of(&fx, &path, "lacks", &["main"]);
+    let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
+    assert_eq!(r.code, 4, "{} {}", r.json, r.err);
+    assert!(r.err.contains("bundle"), "{}", r.err);
+    assert!(path.exists());
+}
+
+#[test]
+fn drop_with_kept_in_refuses_a_bundle_that_is_not_one_and_a_path_that_is_not_a_file() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    let junk = fx.root.join("junk.bundle");
+    std::fs::write(&junk, "not a bundle\n").unwrap();
+    let missing = fx.root.join("missing.bundle");
+    for (what, b) in [("junk", &junk), ("missing", &missing), ("a folder", &fx.root)] {
+        let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(b)]);
+        assert_eq!(r.code, 4, "{what}: {} {}", r.json, r.err);
+        assert!(path.exists(), "{what}");
+    }
+}
+
+#[test]
+fn drop_with_kept_in_takes_a_thin_bundle_only_when_a_remote_holds_its_prerequisites() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    // One commit past main: the thin bundle leaves out main's commit, which origin holds.
+    let thin = bundle_of(&fx, &path, "thin", &["w1", "^origin/main"]);
+    let ok = fx.dev(&[
+        "worktree",
+        "drop",
+        p(&path),
+        "--agent",
+        "agent-A",
+        "--kept-in",
+        p(&thin),
+        "--dry-run",
+    ]);
+    assert_eq!(ok.code, 0, "{} {}", ok.json, ok.err);
+    // A second local commit: a bundle of only that one leans on the first, which no remote has.
+    fx.commit_in(&path, "g.txt");
+    let leaning = bundle_of(&fx, &path, "leaning", &["w1", "^w1~1"]);
+    let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&leaning)]);
+    assert_eq!(r.code, 4, "{} {}", r.json, r.err);
+    assert!(r.err.contains("prerequisite"), "{}", r.err);
+    assert!(path.exists());
+    // The thin bundle that holds both local commits works for the longer branch.
+    let both = bundle_of(&fx, &path, "both", &["w1", "^origin/main"]);
+    let done = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&both)]);
+    assert_eq!(done.code, 0, "{} {}", done.json, done.err);
+    assert_eq!(done.json["kept_in"]["commits"], 2, "{}", done.json);
+}
+
+#[test]
+fn drop_with_kept_in_keeps_every_other_refusal() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    let bundle = bundle_of(&fx, &path, "holds", &["w1"]);
+    std::fs::write(path.join("dirty.txt"), "d\n").unwrap();
+    let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
+    assert_eq!(r.code, 4, "{} {}", r.json, r.err);
+    assert!(r.err.contains("uncommitted"), "{}", r.err);
+    assert!(path.exists());
+    // A commit made after the bundle was written is not in it.
+    std::fs::remove_file(path.join("dirty.txt")).unwrap();
+    fx.commit_in(&path, "later.txt");
+    let late = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
+    assert_eq!(late.code, 4, "{} {}", late.json, late.err);
+    assert!(path.exists());
+}
+
 #[test]
 fn a_corrupt_owner_map_stops_claims_and_is_not_overwritten() {
     let fx = Fixture::new();
@@ -879,13 +1027,15 @@ fn the_owner_map_file_is_versioned_and_lives_in_the_common_dir_under_the_adrs_na
 }
 
 #[test]
-fn a_claim_stays_fast_while_a_slow_add_runs() {
-    // P1-1: `add` holds the owner map's lock only to reserve and to confirm, never across git. A fake `git` that sleeps in
-    // `worktree add` (the seam: a script first on the PATH) must not delay a claim of another worktree.
-    use std::time::{Duration, Instant};
+fn a_claim_does_not_wait_behind_an_add_inside_git() {
+    // P1-1: `add` holds the owner map's lock only to reserve and to confirm, never across git. A fake `git` held inside
+    // `worktree add` (the seam: a script first on the PATH) until the test releases it must not hold up a claim of another
+    // worktree: the claim ends while the add is still held. Judged by that order, not by how long the claim took (decision
+    // 711; it was a 1 s bound against a 3 s sleep, FLAKY on run 10889). Were the lock held across git, the claim would wait for
+    // the release, and the hang guard ends the wait.
     let fx = Fixture::new();
     let other = fx.add("other");
-    let (path_env, reached) = fx.fake_slow_add("slow");
+    let held = fx.fake_held_add("slow");
     let mut slow = fx
         .cmd(
             &fx.primary,
@@ -901,22 +1051,31 @@ fn a_claim_stays_fast_while_a_slow_add_runs() {
                 "agent-S",
             ],
         )
-        .path_first(&path_env)
+        .path_first(&held.path_env)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    // Wait for the add to be inside its slow git call (the reservation is in place).
-    fx.wait_inside_add(&reached);
-    let t = Instant::now();
-    let r = fx.claim(&other, "agent-A");
-    let took = t.elapsed();
+    // Wait for the add to be inside its held git call (the reservation is in place).
+    fx.wait_inside_add(&held);
+    let (got, add_still_inside) = std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (fx, other) = (&fx, &other);
+        s.spawn(move || {
+            let _ = tx.send(fx.claim(other, "agent-A"));
+        });
+        let got = rx.recv_timeout(paddock_testkit::HANG_GUARD);
+        // Order, not time: the claim has ended (or the guard gave up) while the add is still held.
+        let add_still_inside = slow.try_wait().unwrap().is_none();
+        if got.is_err() {
+            // Let the add go on, so that the claim thread ends and the scope can join it.
+            held.release();
+        }
+        (got, add_still_inside)
+    });
+    let r = got.expect("a claim of another worktree waited behind an add held inside git");
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-    assert!(took < Duration::from_millis(1000), "a claim waited {took:?} behind an add");
-    assert!(
-        slow.try_wait().unwrap().is_none(),
-        "the slow add must still be running when the claim finished"
-    );
+    assert!(add_still_inside, "the held add ended before the claim did: it failed early");
     // A second add of the same path meanwhile is refused by the reservation.
     let dup = fx.dev(&[
         "worktree",
@@ -931,6 +1090,7 @@ fn a_claim_stays_fast_while_a_slow_add_runs() {
     ]);
     assert_eq!(dup.code, 4, "{}", dup.err);
     assert!(dup.err.contains("being made"), "{}", dup.err);
+    held.release();
     let out = slow.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(fx.owner_of(&fx.path("slow")).as_deref(), Some("agent-S"));
@@ -944,7 +1104,7 @@ fn a_second_add_of_a_reserved_path_is_refused_while_git_lists_a_half_made_worktr
     // reserved, so the second add must say "being made" (exit 4) before it lists anything. Git's own docs say nothing of
     // concurrent adds (git-worktree(1)); the half-made admin folder is made by `add_worktree` in builtin/worktree.c.
     let fx = Fixture::new();
-    let (path_env, reached) = fx.fake_slow_add("half");
+    let held = fx.fake_held_add("half");
     let slow = fx
         .cmd(
             &fx.primary,
@@ -960,12 +1120,12 @@ fn a_second_add_of_a_reserved_path_is_refused_while_git_lists_a_half_made_worktr
                 "agent-S",
             ],
         )
-        .path_first(&path_env)
+        .path_first(&held.path_env)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    fx.wait_inside_add(&reached);
+    fx.wait_inside_add(&held);
     let admin = fx.primary.join(".git/worktrees/half-made");
     std::fs::create_dir_all(&admin).unwrap();
     std::fs::write(admin.join("gitdir"), format!("{}\n", fx.path("half-made").join(".git").display())).unwrap();
@@ -985,6 +1145,7 @@ fn a_second_add_of_a_reserved_path_is_refused_while_git_lists_a_half_made_worktr
     std::fs::remove_dir_all(&admin).unwrap();
     assert_eq!(dup.code, 4, "{} {}", dup.json, dup.err);
     assert!(dup.err.contains("being made"), "{}", dup.err);
+    held.release();
     assert!(slow.wait_with_output().unwrap().status.success());
 }
 
@@ -1148,15 +1309,15 @@ fn drop_says_so_when_the_lock_could_not_be_put_back() {
 fn two_adds_with_different_roots_cannot_nest_through_a_reservation() {
     // Add A is inside its slow git call (its path is only reserved, nothing on disk yet); add B names A's folder as its root.
     let fx = Fixture::new();
-    let (path_env, reached) = fx.fake_slow_add("nest");
+    let held = fx.fake_held_add("nest");
     let slow = fx
         .cmd(&fx.primary, &["worktree", "add", "a", "--base", "origin/main", "--owner", "a:b"])
-        .path_first(&path_env)
+        .path_first(&held.path_env)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    fx.wait_inside_add(&reached);
+    fx.wait_inside_add(&held);
     let inside = fx.dev(&[
         "worktree",
         "add",
@@ -1188,6 +1349,7 @@ fn two_adds_with_different_roots_cannot_nest_through_a_reservation() {
     ]);
     assert_eq!(around.code, 4, "{}", around.err);
     assert!(around.err.contains("around"), "{}", around.err);
+    held.release();
     assert!(slow.wait_with_output().unwrap().status.success());
     assert!(fx.path("a").exists() && !fx.path("a").join("b").exists());
     // Once made, the same nesting is refused against the real worktree.

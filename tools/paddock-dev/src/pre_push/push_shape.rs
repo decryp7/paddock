@@ -8,15 +8,24 @@
 //! |---|---|---|---|
 //! | `Reservation` (only check-id blobs) | none | no | all |
 //! | `DeleteOnly` (no commit is sent) | none | no | all |
-//! | `Main` (any line names `refs/heads/main`) | full | yes | none |
+//! | `Main` (any line names `refs/heads/main`) | only the rows CI does not run for their reach | yes | the rest ([`rows::runs_at_main_push`]) |
 //! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`rows::scratch_leaves`] |
-//! | `Developer` (commits to `refs/heads/*` only, none scratch) | fast rows, then the slow rows detached | no | [`rows::is_slow`], started detached |
+//! | `Developer` (commits to `refs/heads/*` only, none scratch) | fast rows | no | [`rows::is_slow`] (CI runs them) |
 //! | `Branch` (anything else: a person's run, an unreadable line, a tag, a mix) | full | no | none |
 //!
-//! A `Developer` push (user decision 323, 2026-12-08) runs the fast rows and then starts the slow rows (the host tests) detached on
-//! the exact pushed commit ([`super::detached_slow`]): the 30 to 60 minutes the host tests waited behind train work in throttle's queue
-//! were the main cost of every review round. The detached run writes the slow-row record of that commit ([`super::train_split`]),
-//! which the member gate and `./dev ci landing-held` read; a push that waited for nothing is never a pass for them (ER-33).
+//! A push to main (user decision 550, branch `perf/land-on-ci-verdict`) is judged by the guard (`ci landing-held`: the complete green CI run
+//! on that exact commit, and rule 54 when due) and runs only the rows CI does not run for their reach and that are due (`text-audits`,
+//! `goldens`, `member-audits` when CI plans no paddock-dev, `tests tools/throttle`; [`rows::runs_at_main_push`]), measured from main's old tip.
+//! The rest ran on the branch and the train, so a second run of them at the push cost 7.5 to 10 minutes for nothing (ER-49). A row that is
+//! due and not measured refuses the push (ER-33); a push that carries main and another ref is refused (`main_guard`).
+//!
+//! A `./dev land` push check (`--set land`) leaves a pass record of scope `land` for its commit (`known::Scope`): the `Developer` push of that
+//! commit reuses it (it runs the same rows), and a push to main skips the rows it lists as passed ([`skip_for_landing_record`]), still judged
+//! by the main guard; it is no full-set pass for any other push.
+//!
+//! A `Developer` push runs the fast rows and no host test: CI runs the host tests (`tests <ws>` with a [`rows::CI_HOMES`] entry) on the
+//! landing commit. The detached run of decision 323 is not started any more (its record is no longer read by a landing); the push
+//! names the workspaces whose tests it did not run, with the command to run them (`mod.rs`).
 //!
 //! A `Scratch` push (user decision 171, 2026-11-29) skips the slow rows (`member-audits` and the host tests) because the train's
 //! member gate runs them on the merged tree minutes later and landing still needs the full green run (ER-49). The skipped rows are
@@ -30,13 +39,19 @@ use crate::gate_rows as rows;
 /// The remote refs `./dev merge sync-member` creates for the integrator's trial: the sync tip and the trial of it.
 pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];
 
-/// The prefix of the check-id reservation refs (blobs, no commit).
-const RESERVATION_PREFIX: &str = "refs/paddock/check-ids/";
+/// The refs of remote gate rows (user decision 481a): `gate/<branch>/<short sha>`, pushed by the tool from inside a gate run, carrying a
+/// commit whose rows that run already judges. A push of nothing else runs no gate (a nested gate would queue behind its own parent); a
+/// gate ref beside any other ref is the full gate (fail closed, ER-33). Such a ref never lands: the main guard and landing-held read none.
+pub const GATE_PREFIX: &str = "refs/heads/gate/";
+
+/// The prefixes of the reservation refs (blobs, no commit): the check ids of `check new-id` and the port claims of `port claim`, both taken
+/// with a push that only one builder can make ([`crate::check_ids::take_ref`]).
+const RESERVATION_PREFIXES: &[&str] = &["refs/paddock/check-ids/", "refs/paddock/ports/"];
 
 /// The kind of a push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
-    /// Only creates or deletes check-id reservation refs that hold a blob.
+    /// Only creates or deletes reservation refs (check ids, port claims) that hold a blob.
     Reservation,
     /// Only deletes refs; these are the remote refs.
     DeleteOnly(Vec<String>),
@@ -44,7 +59,9 @@ pub enum Shape {
     Main,
     /// Sends commits only to scratch refs ([`SCRATCH_PREFIXES`]).
     Scratch,
-    /// Sends commits only to `refs/heads/*` branches that are neither `main` nor scratch: the fast rows now, the slow rows detached.
+    /// Sends commits only to `gate/*` refs ([`GATE_PREFIX`]): the tool's own push for a remote gate job; no gate runs.
+    Gate,
+    /// Sends commits only to `refs/heads/*` branches that are neither `main` nor scratch: the fast rows only; the host tests are CI's (decision 550).
     Developer,
     /// Every other push.
     Branch,
@@ -59,8 +76,6 @@ pub struct Rule {
     pub main_guard: bool,
     /// Whether the slow rows are skipped ([`skipped_row`]).
     pub skip_slow: bool,
-    /// Whether the skipped slow rows are started detached on the pushed commit once the fast rows are green.
-    pub detach_slow: bool,
 }
 
 impl Rule {
@@ -73,18 +88,17 @@ impl Rule {
 impl Shape {
     /// The shape's rule: the one table.
     pub fn rule(&self) -> Rule {
-        let (gate, main_guard, skip_slow, detach_slow) = match self {
-            Shape::Reservation | Shape::DeleteOnly(_) => (false, false, false, false),
-            Shape::Main => (true, true, false, false),
-            Shape::Scratch => (true, false, true, false),
-            Shape::Developer => (true, false, true, true),
-            Shape::Branch => (true, false, false, false),
+        let (gate, main_guard, skip_slow) = match self {
+            Shape::Reservation | Shape::DeleteOnly(_) | Shape::Gate => (false, false, false),
+            Shape::Main => (true, true, true),
+            Shape::Scratch => (true, false, true),
+            Shape::Developer => (true, false, true),
+            Shape::Branch => (true, false, false),
         };
         Rule {
             gate,
             main_guard,
             skip_slow,
-            detach_slow,
         }
     }
 }
@@ -115,12 +129,15 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     }
     if lines
         .iter()
-        .all(|(sha, r, del)| r.starts_with(RESERVATION_PREFIX) && (*del || is_blob(sha)))
+        .all(|(sha, r, del)| RESERVATION_PREFIXES.iter().any(|p| r.starts_with(p)) && (*del || is_blob(sha)))
     {
         return Shape::Reservation;
     }
     if lines.iter().all(|(_, _, del)| *del) {
         return Shape::DeleteOnly(lines.iter().map(|(_, r, _)| r.to_string()).collect());
+    }
+    if lines.iter().filter(|(_, _, del)| !*del).all(|(_, r, _)| r.starts_with(GATE_PREFIX)) {
+        return Shape::Gate;
     }
     if lines
         .iter()
@@ -135,7 +152,7 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     if !sends.is_empty()
         && sends
             .iter()
-            .all(|r| r.starts_with("refs/heads/") && !SCRATCH_PREFIXES.iter().any(|p| r.starts_with(p)))
+            .all(|r| r.starts_with("refs/heads/") && !r.starts_with(GATE_PREFIX) && !SCRATCH_PREFIXES.iter().any(|p| r.starts_with(p)))
     {
         return Shape::Developer;
     }
@@ -147,9 +164,33 @@ pub fn skipped_row(id: &str) -> bool {
     rows::scratch_leaves(id)
 }
 
-/// Whether a developer's push leaves the row `id` to its detached run: exactly the slow rows (`member-audits` stays in the push).
+/// Whether a developer's push leaves the row `id` to CI: exactly the slow rows (`member-audits` stays in the push).
 pub fn detached_row(id: &str) -> bool {
     rows::is_slow(id)
+}
+
+/// `planned` for a push to main: every row CI runs on the landing commit is a skip that says so (a `NotMeasured` or `Broken` one too: a
+/// check CI covers cannot refuse the push); the rows [`rows::runs_at_main_push`] names stay, `member-audits` only when CI does not plan
+/// paddock-dev (`paddock_dev_in_ci`).
+pub fn skip_for_main(planned: Vec<Planned>, paddock_dev_in_ci: bool) -> Vec<Planned> {
+    let keep = |id: &str| rows::runs_at_main_push(id) && !(paddock_dev_in_ci && id == "member-audits");
+    planned
+        .into_iter()
+        .map(|p| {
+            let id = match &p {
+                Planned::Run(g) => g.id.clone(),
+                Planned::Skip { id, .. } | Planned::NotMeasured { id, .. } | Planned::Broken { id, .. } => id.clone(),
+            };
+            match p {
+                Planned::Skip { .. } => p,
+                _ if keep(&id) => p,
+                _ => Planned::Skip {
+                    id,
+                    reason: SkipReason::NotHere(NotHere::CiRunsIt),
+                },
+            }
+        })
+        .collect()
 }
 
 /// `planned` with the rows a scratch push leaves out turned into skips that say why; the other rows as they were. Returns how many
@@ -158,9 +199,58 @@ pub fn skip_for_scratch(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
     skip_rows(planned, skipped_row, NotHere::ScratchPush)
 }
 
-/// [`skip_for_scratch`] for a developer's push: the slow rows only, with the reason that names the detached run.
+/// [`skip_for_scratch`] for a developer's push: the slow rows only, with the reason that names CI.
 pub fn skip_for_developer(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
     skip_rows(planned, detached_row, NotHere::DeveloperPush)
+}
+
+/// The one line a developer's push prints for the host tests it left to CI: each workspace whose tests did NOT run here and the command
+/// that runs them now. `None` when no test row was left out (a docs-only change, an inactive app).
+pub fn untested_line(planned: &[Planned]) -> Option<String> {
+    let ids: Vec<&str> = planned
+        .iter()
+        .filter_map(|p| match p {
+            Planned::Skip {
+                id,
+                reason: SkipReason::NotHere(NotHere::DeveloperPush),
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let only: Vec<String> = ids.iter().map(|id| format!("--only '{id}'")).collect();
+    Some(format!(
+        "developer push: NOT tested here: {} (CI runs them on the landing commit, user decision 550). Run them now: ./dev check --pre-push --set slow {}",
+        ids.join(", "),
+        only.join(" ")
+    ))
+}
+
+/// `./dev land`'s push check (`--set land`): the slow rows turned into skips that say the landing CI run runs them once (ER-8, ER-33).
+pub fn skip_for_landing(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
+    skip_rows(planned, detached_row, NotHere::LandingCi)
+}
+
+/// `planned` for a push to main with the rows a `--set land` pass record (`record`) lists as passed on this exact commit turned into
+/// skips that name it; every other row as it was (ER-8: a check runs once per input; ER-33: a row the record did not pass is not skipped).
+pub fn skip_for_landing_record(planned: Vec<Planned>, passed: &[String], record: &str) -> (Vec<Planned>, usize) {
+    let mut n = 0;
+    let out = planned
+        .into_iter()
+        .map(|p| match p {
+            Planned::Run(g) if passed.contains(&g.id) => {
+                n += 1;
+                Planned::Skip {
+                    id: g.id,
+                    reason: SkipReason::NotHere(NotHere::LandingRecord(record.to_string())),
+                }
+            }
+            other => other,
+        })
+        .collect();
+    (out, n)
 }
 
 fn skip_rows(planned: Vec<Planned>, left_out: fn(&str) -> bool, why: NotHere) -> (Vec<Planned>, usize) {
@@ -198,6 +288,22 @@ mod tests {
         s == "b".repeat(40)
     }
 
+    /// `./dev port claim` takes its claim the way `check new-id` takes an id: a blob pushed to a ref that only one builder can create,
+    /// here under `refs/paddock/ports/`. It carries no commit, so it needs no gate; before this the hook measured the blob as a branch
+    /// ("There is no merge base ..."), and no port could be claimed on a real tree (decision 402's claim, found 2026-12-15).
+    #[test]
+    fn a_port_claim_is_a_reservation_like_a_check_id() {
+        let b = "b".repeat(40);
+        assert_eq!(
+            classify(&line("refs/paddock/ports/scripts-svg-drift.mjs", &b), &blob),
+            Shape::Reservation
+        );
+        assert_eq!(classify(&line("refs/paddock/ports/C06", &b), &blob), Shape::Reservation);
+        // The same ref holding a commit is a full push, and another ref under refs/paddock/ is not exempt.
+        assert_eq!(classify(&line("refs/paddock/ports/x", &sha()), &blob), Shape::Branch);
+        assert_eq!(classify(&line("refs/paddock/other/x", &b), &blob), Shape::Branch);
+    }
+
     #[test]
     fn every_shape_is_found_and_has_its_one_rule() {
         let b = "b".repeat(40);
@@ -210,7 +316,6 @@ mod tests {
                     gate: false,
                     main_guard: false,
                     skip_slow: false,
-                    detach_slow: false,
                 },
             ),
             (
@@ -220,7 +325,6 @@ mod tests {
                     gate: false,
                     main_guard: false,
                     skip_slow: false,
-                    detach_slow: false,
                 },
             ),
             (
@@ -229,8 +333,7 @@ mod tests {
                 Rule {
                     gate: true,
                     main_guard: true,
-                    skip_slow: false,
-                    detach_slow: false,
+                    skip_slow: true,
                 },
             ),
             (
@@ -239,8 +342,7 @@ mod tests {
                 Rule {
                     gate: true,
                     main_guard: true,
-                    skip_slow: false,
-                    detach_slow: false,
+                    skip_slow: true,
                 },
             ),
             (
@@ -250,7 +352,6 @@ mod tests {
                     gate: true,
                     main_guard: false,
                     skip_slow: true,
-                    detach_slow: false,
                 },
             ),
             (
@@ -260,7 +361,16 @@ mod tests {
                     gate: true,
                     main_guard: false,
                     skip_slow: true,
-                    detach_slow: false,
+                },
+            ),
+            (
+                // Remote gate rows (decision 481a): the tool's own `gate/<branch>/<sha>` ref carries a commit the push gate already judged.
+                line("refs/heads/gate/feat/x/abcdef123456", &sha()),
+                Shape::Gate,
+                Rule {
+                    gate: false,
+                    main_guard: false,
+                    skip_slow: false,
                 },
             ),
             (
@@ -270,7 +380,6 @@ mod tests {
                     gate: true,
                     main_guard: false,
                     skip_slow: true,
-                    detach_slow: true,
                 },
             ),
             (
@@ -280,7 +389,6 @@ mod tests {
                     gate: true,
                     main_guard: false,
                     skip_slow: false,
-                    detach_slow: false,
                 },
             ),
             (
@@ -290,7 +398,6 @@ mod tests {
                     gate: true,
                     main_guard: false,
                     skip_slow: false,
-                    detach_slow: false,
                 },
             ),
         ];
@@ -298,11 +405,7 @@ mod tests {
             assert_eq!(classify(&input, &blob), shape, "{input:?}");
             assert_eq!(shape.rule(), rule, "{shape:?}");
             // Only a complete run leaves a record: a scratch run skipped rows, a no-gate shape ran none.
-            assert_eq!(
-                shape.rule().leaves_record(),
-                matches!(shape, Shape::Main | Shape::Branch),
-                "{shape:?}"
-            );
+            assert_eq!(shape.rule().leaves_record(), matches!(shape, Shape::Branch), "{shape:?}");
         }
     }
 
@@ -325,6 +428,11 @@ mod tests {
             Shape::Branch,
             "a tag beside a branch is the full gate"
         );
+        // A gate ref beside any other ref is the full gate; a gate ref and a delete is still a gate ref.
+        let gate = line("refs/heads/gate/feat/x/abcdef123456", &sha());
+        assert_eq!(classify(&(gate.clone() + &branch), &blob), Shape::Branch);
+        assert_eq!(classify(&(gate.clone() + &scratch), &blob), Shape::Branch);
+        assert_eq!(classify(&(gate + &del), &blob), Shape::Gate);
         assert_eq!(classify(&(scratch + &line(MAIN_REF, &sha())), &blob), Shape::Main);
         assert_eq!(classify(&line("refs/paddock/check-ids/C9", &sha()), &blob), Shape::Branch);
         assert_eq!(classify("refs/heads/x only three\n", &blob), Shape::Branch);
@@ -337,7 +445,7 @@ mod tests {
         assert_eq!(classify(&line("refs/heads/feat/sync/x", &sha()), &blob), Shape::Developer);
     }
 
-    /// Decision 323: a developer's push leaves out the slow rows and nothing else (member-audits and text-audits-free fast rows stay),
+    /// Decision 550: a developer's push leaves out the slow rows and nothing else (member-audits and text-audits stay),
     /// each skip names the detached run, and a scratch push still leaves the wider set.
     #[test]
     fn a_developer_push_lists_only_the_fast_rows_and_names_the_detached_run() {
@@ -351,12 +459,21 @@ mod tests {
             gate("overlap-tests crates"),
         ];
         let (out, n) = skip_for_developer(plan.clone());
-        assert_eq!(n, 2);
+        let line = untested_line(&out).unwrap();
+        assert!(
+            line.contains("NOT tested here: tests crates") && line.contains("--only 'tests crates'"),
+            "{line}"
+        );
+        assert_eq!(untested_line(&plan), None, "nothing left out, nothing to say");
+        assert_eq!(n, 1, "text-audits has no CI home, so it stays in the push");
         let ran: Vec<&str> = out
             .iter()
             .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.as_str()) } else { None })
             .collect();
-        assert_eq!(ran, ["fmt crates", "member-audits", "overlap-tests crates"]);
+        assert_eq!(
+            ran,
+            ["fmt crates", "text-audits apps/pitwall", "member-audits", "overlap-tests crates"]
+        );
         assert!(out.iter().any(|p| matches!(
             p,
             Planned::Skip { id, reason: SkipReason::NotHere(NotHere::DeveloperPush) } if id == "tests crates"
@@ -370,6 +487,52 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    /// `member-audits` is CI's only when CI plans paddock-dev: dropping that condition would drop it for a change CI does not test, so this
+    /// goes red; the other CI-run rows are always dropped and the ones CI never runs always kept.
+    #[test]
+    fn a_push_to_main_keeps_member_audits_only_when_ci_does_not_plan_paddock_dev() {
+        use crate::pre_push::gates::gate as make;
+        let gate = |id: &str| Planned::Run(make(id.into(), "", "true", &[], 0, String::new()));
+        let plan = || {
+            vec![
+                gate("member-audits"),
+                gate("goldens"),
+                gate("fmt crates"),
+                gate("tests tools/throttle"),
+                gate("tests crates"),
+            ]
+        };
+        let ran = |out: Vec<Planned>| -> Vec<String> {
+            out.iter()
+                .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.clone()) } else { None })
+                .collect()
+        };
+        assert_eq!(
+            ran(skip_for_main(plan(), false)),
+            ["member-audits", "goldens", "tests tools/throttle"]
+        );
+        assert_eq!(
+            ran(skip_for_main(plan(), true)),
+            ["goldens", "tests tools/throttle"],
+            "CI runs the audits when it plans paddock-dev"
+        );
+    }
+
+    /// A push to main does not run again a row the landing check passed on that exact commit; any other row still runs.
+    #[test]
+    fn a_push_to_main_skips_the_rows_a_landing_record_passed() {
+        use crate::pre_push::gates::gate as make;
+        let gate = |id: &str| Planned::Run(make(id.into(), "", "true", &[], 0, String::new()));
+        let plan = vec![gate("goldens"), gate("member-audits"), gate("tests tools/throttle")];
+        let passed = ["goldens".to_string(), "member-audits".to_string()];
+        let (out, n) = skip_for_landing_record(plan, &passed, "abc@1");
+        assert_eq!(n, 2);
+        assert!(
+            matches!(&out[0], Planned::Skip { id, reason: SkipReason::NotHere(NotHere::LandingRecord(r)) } if id == "goldens" && r == "abc@1")
+        );
+        assert!(matches!(&out[2], Planned::Run(g) if g.id == "tests tools/throttle"));
     }
 
     #[test]

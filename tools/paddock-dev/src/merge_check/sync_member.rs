@@ -27,7 +27,6 @@ use super::reverted_base::live_for_member;
 use super::static_rows::{self, StaticGates};
 use super::trial_dispatch::{self, Dispatcher, Pusher};
 use crate::git::{Git, short};
-use crate::prerequisites;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::Path;
@@ -48,6 +47,33 @@ fn member_name(git: &Git, member: Option<&str>) -> Result<String, String> {
         .map_err(|e| e.explain("HEAD is not on a branch, so the member's name is unknown"))
 }
 
+/// The member's commit through the one resolver (decision 364: origin's pushed head, never a local copy), against what this sync is
+/// built on (`basis`: the member's tip before it merged the train, or HEAD before the merge). One `::warning::` line each when a local
+/// branch of the name differs from origin's, when the sync is not built on origin's head (both commits and the fix), or when the name has
+/// no pushed copy; nothing when the sync is built on origin's head.
+fn member_head_line(git: &Git, name: &str, basis: &str) -> Vec<String> {
+    let member = trial_dispatch::member_key(name);
+    let mut lines = Vec::new();
+    match super::member_commit::resolve(git, member) {
+        Err(why) => lines.push(format!(
+            "::warning::merge sync-member: the member's pushed head is not known: {why}"
+        )),
+        Ok(r) => {
+            if let Some(stale) = r.stale_local {
+                lines.push(format!("::warning::merge sync-member: {stale}"));
+            }
+            if r.sha != basis {
+                lines.push(format!(
+                    "::warning::merge sync-member: this sync is built on {}, but {member}'s pushed head is {}: the train merges origin's head. Next step: merge `origin/{member}` here (or push the member), then run this again.",
+                    short(basis),
+                    short(&r.sha)
+                ));
+            }
+        }
+    }
+    lines
+}
+
 /// The member's tip before it merged the train: the first parent of the oldest merge on HEAD's first-parent line that brought the
 /// train in (the train is an ancestor of its second parent and not of its first). `HEAD` itself when no merge did (a fast-forward).
 fn pre_merge_tip(git: &Git, train: &str, head: &str) -> Result<String, String> {
@@ -65,119 +91,30 @@ fn pre_merge_tip(git: &Git, train: &str, head: &str) -> Result<String, String> {
     Ok(found.unwrap_or_else(|| head.to_string()))
 }
 
-/// What making the sync tip's worktree ready said: the lines to print, the exit and the data.
-pub struct Made {
-    /// One line per prerequisite, and one `::error::` line for each that is not ready.
-    pub text: Vec<String>,
-    /// `Ok` only when every prerequisite asked for is ready.
-    pub exit: paddock_cli::Exit,
-    /// The structured answer.
-    pub data: serde_json::Value,
-}
+pub use crate::prerequisites::before_rows::{Made, Readiness, RealReady};
 
-/// Makes the prerequisites of docs/prerequisites.toml ready in the sync tip's worktree before the rows run: the eager ones and `needs`
-/// (what the generators the member's change makes due need). Behind a trait so the tests run the flow without a download or a build.
-pub trait Readiness {
-    /// Makes ready the eager entries and `needs` in `root`; `Ok(None)` when the tree declares no register; `Err` is why it could not try.
-    fn ready(&self, root: &Path, needs: &[String]) -> Result<Option<Made>, String>;
-}
-
-/// The real step: [`prerequisites::ready_in`], one lock per worktree.
-pub struct RealReady;
-
-impl Readiness for RealReady {
-    fn ready(&self, root: &Path, needs: &[String]) -> Result<Option<Made>, String> {
-        let log = |l: &str| eprintln!("{l}");
-        Ok(prerequisites::ready_in(root, needs, true, &log)?.map(|(reg, lines)| Made {
-            text: prerequisites::run::render(&reg, &lines, "error"),
-            exit: prerequisites::run::exit_of(&lines),
-            data: json!(
-                lines
-                    .iter()
-                    .map(|l| json!({"id": l.id, "ready": l.verdict.is_ready()}))
-                    .collect::<Vec<_>>()
-            ),
-        }))
-    }
-}
-
-/// The prerequisites the generators this member's change makes due `need` (`docs/generators.toml`, `needs`): the change is the sync tip
-/// against the train. A registry or a change that cannot be read gives none, and says so; the rows then name what is missing (ER-33).
-fn needs_of_change(root: &Path, git: &Git, train_tip: &str) -> (Vec<String>, Option<String>) {
-    // A tree with no generator registry has no generator to need anything.
-    if !root.join(crate::generators::registry::PATH).exists() {
-        return (Vec::new(), None);
-    }
-    let reg = match crate::generators::load(root) {
-        Ok(r) => r,
-        Err(_) => {
-            return (
-                Vec::new(),
-                Some("the generator registry cannot be read (run `./dev gen check` for the cause)".to_string()),
-            );
-        }
-    };
-    let changed = match git.changed_paths(train_tip, "HEAD") {
-        Ok(c) => c,
-        Err(e) => return (Vec::new(), Some(format!("the paths the member changed cannot be listed ({e})"))),
-    };
-    let mut needs: Vec<String> = Vec::new();
-    for n in reg.due(&changed).iter().flat_map(|g| g.needs.iter()) {
-        if !needs.contains(n) {
-            needs.push(n.clone());
-        }
-    }
-    (needs, None)
-}
-
-/// The readiness step on the sync tip (and, for `merge ready-check`, on the test merge of a branch against the base: the one step, ER-22): the lines to print (and the data), and the step that ends the command when something is not ready
-/// (rows on a tree that lacks what they read would only say NOT MEASURED, one by one).
+/// The readiness step on the sync tip (and, for `merge ready-check`, on the test merge of a branch against the base): the one shared step
+/// of every entry that runs gate rows ([`crate::prerequisites::before_rows::prepare`], decision 356), with the change read as the sync tip
+/// against the train. The lines to print (and the data), and the step that ends the command when something is not ready (rows on a tree
+/// that lacks what they read would only say NOT MEASURED, one by one).
 pub(super) fn prepare(
     root: &Path,
     git: &Git,
     train_tip: &str,
     ready: &dyn Readiness,
 ) -> (Vec<String>, serde_json::Value, Option<static_rows::Step>) {
-    let (needs, why) = needs_of_change(root, git, train_tip);
-    let mut text: Vec<String> = why
-        .map(|w| {
-            vec![format!(
-                "::warning::merge sync-member: {w}, so only the eager prerequisites are made; a row that needs another says NOT MEASURED with `./dev worktree ready --needs <id>`"
-            )]
-        })
-        .unwrap_or_default();
-    match ready.ready(root, &needs) {
-        Ok(None) => (text, json!({"outcome": "no register"}), None),
-        Ok(Some(made)) => {
-            text.extend(made.text);
-            let data =
-                json!({"outcome": if made.exit == paddock_cli::Exit::Ok { "ready" } else { "not ready" }, "prerequisites": made.data});
-            if made.exit == paddock_cli::Exit::Ok {
-                (text, data, None)
-            } else {
-                let blocked = static_rows::Step {
-                    text: vec![
-                        "static rows not run: the sync tip's worktree is not ready (above); fix it, then run this command again"
-                            .to_string(),
-                    ],
-                    data: json!({"outcome": "not run", "why": "the worktree is not ready"}),
-                    exit: made.exit,
-                };
-                (text, data, Some(blocked))
-            }
-        }
-        Err(why) => {
-            text.push(format!(
-                "::error::merge sync-member: the prerequisites NOT MEASURED: {why}. Next step: run `./dev worktree ready` in this worktree, then run this command again; rows on a tree that is not ready are not run."
-            ));
-            let blocked = static_rows::Step {
-                text: vec!["static rows not run: the sync tip's worktree could not be made ready".to_string()],
-                data: json!({"outcome": "not run", "why": "the prerequisites are not measured"}),
-                exit: paddock_cli::Exit::NotMeasured,
-            };
-            (text, json!({"outcome": "not measured", "why": why}), Some(blocked))
-        }
-    }
+    let changed = || git.changed_paths(train_tip, "HEAD").map_err(|e| e.to_string());
+    let p = crate::prerequisites::before_rows::prepare("merge sync-member", root, crate::generators::needs_of(root, &changed), ready);
+    let blocked = p.blocked.map(|b| static_rows::Step {
+        text: vec![format!(
+            "static rows not run: the sync tip's worktree is not ready ({}); {}",
+            b.why,
+            b.next()
+        )],
+        data: json!({"outcome": "not run", "why": b.why, "not_ready": b.ids}),
+        exit: b.exit,
+    });
+    (p.text, p.data, blocked)
 }
 
 /// The escapes and the trial's wait, from the command line.
@@ -305,6 +242,7 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
             String::new()
         }
     )];
+    text.extend(member_head_line(&git, &name, &basis));
     if !own.is_empty() {
         let lead = if after {
             "The train is merged; re-apply the member's work, oldest first".to_string()
@@ -383,7 +321,20 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
     } else {
         look.required(&root, &head, &bases)
     };
-    let activate: Vec<String> = required.iter().flatten().cloned().collect();
+    // While the foundation phase is set (user decision 432) no member trial is dispatched: the train's own full run covers the members.
+    let phase_skip = crate::ci_runs::rule54::phase_trial_skip(&root, &head);
+    let no_trial = no_trial.or(phase_skip.as_deref());
+    // A leftover flat `sync/<member>` in this clone is named even when no trial is pushed (decision 357); the trial path below refuses it.
+    if no_trial.is_some() || !after || step.exit != paddock_cli::Exit::Ok {
+        match trial_dispatch::local_flat_refs(&git, trial_dispatch::member_key(&name)) {
+            Ok(old) if !old.is_empty() => text.push(trial_dispatch::local_flat_ref_warning(&old)),
+            Ok(_) => {}
+            Err(why) => text.push(format!(
+                "::warning::merge sync-member: the flat sync refs of this clone could not be listed: {}",
+                why.trim()
+            )),
+        }
+    }
     // The trial follows the static rows: only a sync tip they passed (or that `--no-static` let through, logged) is worth a CI run.
     let trial = match (no_trial, after, step.exit) {
         (Some(reason), _, _) => trial_dispatch::skipped(reason.trim()),
@@ -407,20 +358,17 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
                         Err(why) => trial_dispatch::not_pushed(&synced, &why),
                         Ok(local) if !local.is_empty() => trial_dispatch::local_flat_ref_blocks(&local, &synced),
                         Ok(_) => match pusher.push(&root, &dir, &synced, opts.trial_max) {
-                            Ok(()) => trial_dispatch::interpret(
-                                dispatcher.dispatch(
-                                    &root,
-                                    &dir,
-                                    &synced,
-                                    train,
-                                    opts.trial_max,
-                                    &trial_dispatch::Extra {
-                                        relands: &relands,
-                                        activate: &activate,
-                                    },
-                                ),
+                            Ok(()) => start_trials(
+                                dispatcher,
+                                look,
+                                &root,
+                                &head,
+                                &dir,
                                 &synced,
                                 train,
+                                opts.trial_max,
+                                &relands,
+                                &required,
                             ),
                             Err(why) => trial_dispatch::not_pushed(&synced, &why),
                         },
@@ -463,6 +411,68 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
     .with_exit(exit))
 }
 
+/// The member's trials: one `ci.yml` trial with the apps that are legs of it switched on, and one in each workflow that carries an app's
+/// whole CI (Debrief's `debrief.yml`) for that workflow's apps (decision 405), so the member gate finds a trial of each of its apps. The
+/// answer is the worst of them; a branch that reaches only such apps has no `ci.yml` trial made for it.
+#[allow(clippy::too_many_arguments)]
+fn start_trials(
+    dispatcher: &dyn trial_dispatch::Dispatcher,
+    look: &dyn super::member_rule54::Look,
+    root: &Path,
+    head: &str,
+    dir: &Path,
+    synced: &str,
+    train: &str,
+    max: &str,
+    relands: &[String],
+    required: &Result<std::collections::BTreeSet<String>, String>,
+) -> trial_dispatch::Step {
+    let required = required.as_ref().cloned().unwrap_or_default();
+    let own = if required.is_empty() {
+        Ok(Default::default())
+    } else {
+        look.own_workflows(root, head, &required)
+    };
+    let own = match own {
+        Ok(o) => o,
+        Err(why) => return trial_dispatch::interpret(Err(why), super::member_rule54::CI_WORKFLOW, synced, train),
+    };
+    let ci: Vec<String> = required.iter().filter(|a| !own.values().any(|s| s.contains(*a))).cloned().collect();
+    let mut steps = Vec::new();
+    // A member whose reach is only own-workflow apps needs no `ci.yml` trial for them.
+    if !ci.is_empty() || own.is_empty() {
+        let extra = trial_dispatch::Extra {
+            workflow: super::member_rule54::CI_WORKFLOW,
+            relands,
+            activate: &ci,
+        };
+        steps.push(trial_dispatch::start(dispatcher, root, dir, synced, train, max, &extra));
+    }
+    // per-item: one dispatch per workflow that carries an app's whole CI (the runner takes one run at a time, so they cannot batch)
+    for (workflow, apps) in &own {
+        let activate: Vec<String> = apps.iter().cloned().collect();
+        let extra = trial_dispatch::Extra {
+            workflow,
+            relands,
+            activate: &activate,
+        };
+        steps.push(trial_dispatch::start(dispatcher, root, dir, synced, train, max, &extra));
+    }
+    if steps.len() == 1 {
+        return steps.remove(0);
+    }
+    let exit = steps
+        .iter()
+        .map(|s| s.exit)
+        .find(|e| *e != paddock_cli::Exit::Ok)
+        .unwrap_or(paddock_cli::Exit::Ok);
+    trial_dispatch::Step {
+        text: steps.iter().flat_map(|s| s.text.iter().cloned()).collect(),
+        data: json!(steps.iter().map(|s| s.data.clone()).collect::<Vec<_>>()),
+        exit,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,6 +497,7 @@ mod tests {
             text: vec!["ready: node-modules current (0.0 s)".into()],
             exit,
             data: json!([]),
+            not_ready: Vec::new(),
         }))
     }
 
@@ -596,5 +607,74 @@ mod tests {
         assert!(!is_own("feat/y", "feat/x"));
         assert!(!is_own("feat/x2", "feat/x"));
         assert!(!is_own("fix/feat/x", "feat/x"));
+    }
+
+    /// Decision 405: a member that reaches Debrief (its CI is `debrief.yml`) and Dyno (a leg of `ci.yml`) has two trials made, each with its
+    /// own apps switched on; one that reaches only Debrief has no `ci.yml` trial made for it.
+    #[test]
+    fn a_member_reaching_an_app_with_its_own_workflow_gets_a_trial_in_that_workflow() {
+        use std::collections::{BTreeMap, BTreeSet};
+        struct Looks;
+        impl super::super::member_rule54::Look for Looks {
+            fn required(&self, _: &Path, _: &str, _: &[String]) -> Result<BTreeSet<String>, String> {
+                unreachable!("start_trials is given the reach")
+            }
+            fn state(&self, _: &Path, _: &str, _: Option<&str>, _: &[String]) -> crate::ci_runs::rule54::member::MemberState {
+                unreachable!("start_trials reads no state")
+            }
+            fn own_workflows(&self, _: &Path, _: &str, _: &BTreeSet<String>) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+                Ok([("debrief.yml".to_string(), ["debrief".to_string()].into())].into())
+            }
+        }
+        struct Records(RefCell<Vec<(String, Vec<String>)>>);
+        impl Dispatcher for Records {
+            fn dispatch(
+                &self,
+                _: &Path,
+                _: &Path,
+                _: &str,
+                _: &str,
+                _: &str,
+                extra: &trial_dispatch::Extra<'_>,
+            ) -> Result<super::super::gates::GateRun, String> {
+                let n = self.0.borrow().len() + 1;
+                self.0.borrow_mut().push((extra.workflow.to_string(), extra.activate.to_vec()));
+                Ok(super::super::gates::GateRun {
+                    code: Some(0),
+                    text: format!("run {}", 100 + n),
+                    wire: None,
+                })
+            }
+        }
+        let go = |required: &[&str]| {
+            let d = Records(RefCell::new(Vec::new()));
+            let req = Ok(required.iter().map(|a| a.to_string()).collect());
+            let step = start_trials(
+                &d,
+                &Looks,
+                Path::new("."),
+                "abc",
+                Path::new("."),
+                "sync/x/abc",
+                "origin/train/t",
+                "1h",
+                &[],
+                &req,
+            );
+            (d.0.into_inner(), step)
+        };
+        let (calls, step) = go(&["debrief", "dyno"]);
+        assert_eq!(
+            calls,
+            vec![
+                ("ci.yml".to_string(), vec!["dyno".to_string()]),
+                ("debrief.yml".to_string(), vec!["debrief".to_string()])
+            ]
+        );
+        assert_eq!(step.exit, paddock_cli::Exit::Ok);
+        let text = step.text.join("\n");
+        assert!(text.contains("run 101") && text.contains("run 102"), "{text}");
+        let (calls, _) = go(&["debrief"]);
+        assert_eq!(calls, vec![("debrief.yml".to_string(), vec!["debrief".to_string()])]);
     }
 }

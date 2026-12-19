@@ -1,0 +1,3 @@
+2026-12-12T17:45:14.1092731Z Job: crates
+2026-12-12T17:46:31.4672437Z [32;1m    Starting[0m [1m46[0m tests across [1m4[0m binaries ([1m442[0m tests [33;1mskipped[0m)
+2026-12-12T17:46:31.6174277Z [32;1m     Summary[0m [   0.151s] [1m46[0m tests run: [1m46[0m [32;1mpassed[0m, [1m442[0m [33;1mskipped[0m

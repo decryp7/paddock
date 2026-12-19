@@ -1,0 +1,12 @@
+{
+  "reason": "A Tauri config that is not JSON: the JavaScript check took it for a config with no sidecars and passed; the port says not measured.",
+  "js": {
+    "app": "fixture",
+    "checks": [
+      "C34"
+    ],
+    "findings": [],
+    "errors": 0,
+    "warnings": 0
+  }
+}

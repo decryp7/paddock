@@ -4,6 +4,7 @@
 //! (`pre_push`), `./dev gen check`, `./dev ci run` and `./dev wait` share these, so all of them queue for the same slot. The part that
 //! builds the `throttle` binary when none is on PATH is [`crate::heavy_tool`].
 
+use paddock_ci_config::settings::{PADDOCK_HEAVY, PADDOCK_QUEUE_STALL, PADDOCK_TEST_THROTTLE_OFF, PADDOCK_THROTTLE};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -35,6 +36,15 @@ pub const CAP_GRACE: Duration = Duration::from_secs(STACK_CAPTURE_LIMIT.as_secs(
 /// longest gap seen; a holder that really runs longer is ended by its own row cap, which is the owner's guard, not this wait's.
 pub const QUEUE_STALL: Duration = Duration::from_secs(30 * 60);
 
+/// How long a step's wait for the heavy slot may go without the queue making progress: `PADDOCK_QUEUE_STALL` (seconds, at least 1) or
+/// [`QUEUE_STALL`]. The push gate and `./dev gen check` read it here.
+pub fn queue_stall(env: &HashMap<String, String>) -> Duration {
+    env.get(PADDOCK_QUEUE_STALL.name)
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|s| *s >= 1)
+        .map_or(QUEUE_STALL, Duration::from_secs)
+}
+
 /// The most steps seen waiting in heavy's queue at once: the longest queue in heavy's activity log, 2026-11-14 to 2026-11-21 ("position 7
 /// of 13"; docs/benchmarks.md, "Pre-push heavy queue progress gaps").
 const QUEUE_LENGTH_SEEN: u64 = 13;
@@ -52,11 +62,11 @@ pub const WAIT_BACKSTOP: Duration = Duration::from_secs(2 * QUEUE_LENGTH_SEEN * 
 pub const LOCK_TAKEN: &str = " holds the lock (pid ";
 
 /// The variable that, with `PADDOCK_THROTTLE=off`, lets a test run a heavy gate without the slot.
-pub const TEST_THROTTLE_OFF: &str = "PADDOCK_TEST_THROTTLE_OFF";
+pub const TEST_THROTTLE_OFF: &str = PADDOCK_TEST_THROTTLE_OFF.name;
 
 /// The value of `PADDOCK_THROTTLE`, else of the old name `PADDOCK_HEAVY` (accepted until the settings that set it are changed).
 pub fn throttle_override(env: &HashMap<String, String>) -> Option<&String> {
-    env.get("PADDOCK_THROTTLE").or_else(|| env.get("PADDOCK_HEAVY"))
+    env.get(PADDOCK_THROTTLE.name).or_else(|| env.get(PADDOCK_HEAVY.name))
 }
 
 /// The command that puts a heavy step through the machine-wide slot (ER-24): `PADDOCK_THROTTLE` as given, else `throttle` on PATH (the
@@ -90,6 +100,68 @@ pub fn with_priority(prefix: &[String], train: bool) -> Vec<String> {
     out.push("--high".into());
     out.extend_from_slice(&prefix[2..]);
     out
+}
+
+/// `prefix` (our `throttle run <agent> --`) with `--light` when the command is declared light ([`crate::light`], user decision 418): it
+/// takes a place in the quick lane beside the full slots. Anything else (not our `throttle`, or a heavy command) is returned unchanged.
+pub fn with_light(prefix: &[String], light: bool) -> Vec<String> {
+    if !light || !is_ours(prefix) {
+        return prefix.to_vec();
+    }
+    let mut out = prefix[..2].to_vec();
+    out.push("--light".into());
+    out.extend_from_slice(&prefix[2..]);
+    out
+}
+
+/// `prefix` (the `throttle run <agent> --` command) with the priority lane and the limits (`hang`: throttle's `--stall`, for a long row).
+/// Only our own `throttle` has them: a `PADDOCK_THROTTLE` of someone else's, or `heavy.sh`, is returned unchanged.
+pub fn with_throttle_flags(
+    prefix: &[String],
+    priority: bool,
+    queue_stall: Duration,
+    run_max: Duration,
+    hang: Option<Duration>,
+) -> Vec<String> {
+    let ours = crate::throttle::is_ours(prefix);
+    if !ours {
+        return prefix.to_vec();
+    }
+    let mut flags: Vec<String> = Vec::new();
+    if priority {
+        flags.push("--high".into());
+    }
+    flags.extend([
+        "--queue-stall".into(),
+        flag_secs(queue_stall),
+        "--run-max".into(),
+        flag_secs(run_max),
+    ]);
+    if let Some(h) = hang {
+        flags.extend(["--stall".into(), flag_secs(h)]);
+    }
+    let mut out = prefix[..2].to_vec();
+    out.extend(flags);
+    out.extend_from_slice(&prefix[2..]);
+    out
+}
+
+/// THE builder of a bounded queued command (user decision 391, ER-12, ER-43): `prefix` (the throttle command, or empty) with `run` as its run
+/// time, and the timeout to give the whole call. Behind our own `throttle` the run limit counts from the slot taken (`--run-max`) and the wait
+/// is bounded apart (`--queue-stall`), so the process timeout is only the backstop of both and a slow queue never reads as a hung command.
+/// Any other prefix, or none, is bounded by `run` from its start. The member audit `queued_wait_lint` fails a function that bounds a
+/// throttle command by its own timeout without this or [`with_throttle_flags`].
+pub fn run_time_only(prefix: &[String], run: Duration) -> (Vec<String>, Duration) {
+    if prefix.is_empty() || !is_ours(prefix) {
+        return (prefix.to_vec(), run);
+    }
+    let flagged = with_throttle_flags(prefix, false, WAIT_BACKSTOP, run, None);
+    (flagged, run + WAIT_BACKSTOP + Duration::from_secs(60))
+}
+
+/// A limit as `throttle` takes it: whole seconds, at least 1.
+fn flag_secs(d: Duration) -> String {
+    format!("{}", d.as_secs().max(1))
 }
 
 /// `prefix` (our `throttle run <agent> --`) with `name` as the agent: a step's own name, so its lines in a log are told from any other
@@ -131,7 +203,10 @@ pub fn wait_status(log: &str) -> Option<String> {
 /// Whether the output of a gate run through `throttle` shows that it never got the slot: it printed who holds the lock
 /// ("the lock is held by <name> (pid <n>) ...") and never "<name> holds the lock". Returns the phrase for the verdict.
 pub fn slot_wait(log: &str) -> Option<String> {
-    if log.lines().any(|l| l.contains(LOCK_TAKEN)) {
+    if log
+        .lines()
+        .any(|l| l.contains(LOCK_TAKEN) || l.contains(paddock_throttle::runner::STARTED_AT_ONCE))
+    {
         return None;
     }
     let held = log.lines().rev().find_map(|l| l.split("the lock is held by ").nth(1))?;
@@ -142,6 +217,31 @@ pub fn slot_wait(log: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queued_command_counts_its_run_from_the_slot_and_the_process_timeout_is_only_the_backstop() {
+        let ours: Vec<String> = ["throttle", "run", "agent", "--"].iter().map(|s| s.to_string()).collect();
+        let (cmd, limit) = run_time_only(&ours, Duration::from_secs(600));
+        assert!(cmd.join(" ").contains("--run-max 600"), "{cmd:?}");
+        assert!(cmd.join(" ").contains("--queue-stall"), "{cmd:?}");
+        assert!(limit > Duration::from_secs(600) + WAIT_BACKSTOP, "{limit:?}");
+        // No slot, or another tool's wrapper: bounded by its run from its start, unchanged.
+        assert_eq!(run_time_only(&[], Duration::from_secs(600)), (Vec::new(), Duration::from_secs(600)));
+        let other = vec!["my-heavy".to_string(), "--x".to_string()];
+        assert_eq!(
+            run_time_only(&other, Duration::from_secs(5)),
+            (other.clone(), Duration::from_secs(5))
+        );
+    }
+
+    #[test]
+    fn the_light_flag_goes_only_into_our_own_prefix_and_only_when_asked() {
+        let ours: Vec<String> = ["throttle", "run", "a", "--"].map(String::from).to_vec();
+        assert_eq!(with_light(&ours, true), ["throttle", "run", "--light", "a", "--"]);
+        assert_eq!(with_light(&ours, false), ours, "control: not light, no flag");
+        let theirs: Vec<String> = ["my-heavy", "--x"].map(String::from).to_vec();
+        assert_eq!(with_light(&theirs, true), theirs);
+    }
 
     #[test]
     fn heavy_is_found_when_the_variable_is_not_set() {
@@ -180,6 +280,8 @@ mod tests {
         );
         let ran = format!("{waited}throttle: pre-push holds the lock (pid 9) at 10:00:00Z, waited 5s\n");
         assert_eq!(slot_wait(&ran), None);
+        let at_once = format!("{waited}throttle: pre-push starts at once (no queue)\n");
+        assert_eq!(slot_wait(&at_once), None, "a step without a queue never waited for the slot");
         assert_eq!(slot_wait("error: boom\n"), None);
     }
 

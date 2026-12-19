@@ -7,8 +7,6 @@ use crate::queue::real::GitTrain;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-const TODAY: &str = "2026-12-05";
-
 pub(super) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -69,7 +67,6 @@ binary = "endings"
 test_prefix = "the_act_gate_sees_"
 decision = 226
 decided = "2026-12-03"
-review = "2026-12-19"
 ends = "ends when the fix lands"
 reason = "accepted for the test"
 "#,
@@ -104,15 +101,15 @@ last = ["pitcrew"]
         ("policy = \"p\"\n", "last"),
         ("policy = \"p\"\nlast = [\"a\"]\nextra = 1\n", "unknown key"),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecision = 1\ndecided = \"soon\"\nreview = \"2026-12-19\"\nends = \"e\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecision = 1\ndecided = \"soon\"\nends = \"e\"\nreason = \"r\"\n",
             "not a day",
         ),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecided = \"2026-12-01\"\nreview = \"2026-12-19\"\nends = \"e\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecided = \"2026-12-01\"\nends = \"e\"\nreason = \"r\"\n",
             "decision",
         ),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\njob = []\ndecision = 1\ndecided = \"2026-12-01\"\nreview = \"2026-12-19\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\njob = []\ndecision = 1\ndecided = \"2026-12-01\"\nreason = \"r\"\n",
             "unknown key",
         ),
     ] {
@@ -152,7 +149,7 @@ fn an_entry_accepts_only_its_app_and_exactly_one_failing_test_of_its_binary_and_
 #[test]
 fn a_green_run_with_a_passed_bundle_job_is_green_and_costs_two_calls() {
     let (read, urls) = read_shape("green", 7001);
-    assert_eq!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Green);
+    assert_eq!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Green);
     // Budget (rule 85): the run and its jobs, no log of a green run.
     assert_eq!(urls.len(), 2, "{urls:?}");
 }
@@ -160,7 +157,7 @@ fn a_green_run_with_a_passed_bundle_job_is_green_and_costs_two_calls() {
 #[test]
 fn a_real_red_names_the_job_and_its_first_error_and_costs_one_log() {
     let (read, urls) = read_shape("real-red", 7002);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Red { job, error } => {
             assert_eq!(job, "bundle (windows-latest)");
             assert_eq!(error, "cannot find module 'paddock-ui'");
@@ -206,7 +203,7 @@ fn span(name: &str, from: &str, to: &str) -> crate::ci_runs::step_log::StepSpan 
 #[test]
 fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
     let (read, _) = read_shape("compile-error-after-script-line", 9846);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Red { job, error } => {
             assert_eq!(job, "app pitcrew (windows-latest)");
             assert!(error.starts_with("error[E0433]") && !error.contains("rustup"), "{error}");
@@ -220,7 +217,7 @@ fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
 #[test]
 fn a_recorded_debrief_run_whose_bundle_jobs_skipped_is_not_measured() {
     let (read, _) = read_shape("debrief-bundles-skipped", 9840);
-    match judge(&read, &real_target("debrief"), true, &register(), TODAY) {
+    match judge(&read, &real_target("debrief"), true, &register()) {
         Verdict::NotMeasured(why) => assert!(why.contains("no installer was built"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -231,7 +228,7 @@ fn an_upload_timeout_in_an_upload_step_is_an_infra_fault_that_is_rerunnable() {
     let (read, _) = read_shape("infra-upload-timeout", 7003);
     assert!(matches!(read.failed[0].fault, Fault::Infra(_)), "{:?}", read.failed);
     assert!(
-        matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
+        matches!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Red { .. }),
         "until it is rerun it is red"
     );
     assert!(infra_only(&read, "pitcrew", &register()));
@@ -244,7 +241,7 @@ fn an_unclassified_red_is_never_infra_never_rerun_and_never_green() {
     let (read, _) = read_shape("upload-step-without-timeout", 7004);
     assert_eq!(read.failed[0].fault, Fault::Real);
     assert!(!infra_only(&read, "pitcrew", &register()));
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Red { error, .. } => assert!(error.contains("the bundle is empty"), "{error}"),
         other => panic!("{other:?}"),
     }
@@ -289,11 +286,87 @@ fn a_teardown_stall_of_the_runner_is_an_infra_fault_that_is_rerunnable() {
     );
 }
 
+/// User decision 393: run 10237's `app spotter (windows-latest)` lost its runner (no end line in its log, no result record, the server lists
+/// the runner offline). Read through the fake runners API of the recording, the failed job is `infra: runner runner-3 lost`, so the red
+/// is worth its one rerun; the same job with the runner online is an unknown red and never rerun.
+#[test]
+fn a_job_that_lost_its_runner_is_an_infra_fault_that_is_rerunnable() {
+    let read = read_recorded("runner-lost", 10237);
+    assert_eq!(read.failed.len(), 1, "{:?}", read.failed);
+    assert_eq!(read.failed[0].name, "app spotter (windows-latest)");
+    assert_eq!(read.failed[0].fault, Fault::RunnerLost("runner-3".into()));
+    assert_eq!(read.failed[0].fault.to_string(), "infra: runner runner-3 lost");
+    assert!(infra_only(&read, "spotter", &register()));
+}
+
+/// Positive control (ER-33): without the runners list (or with the runner online) the same recording is an unknown red: never rerun.
+#[test]
+fn a_job_cut_short_with_its_runner_unknown_is_never_rerun() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    fake.remove_json("https://gitea.invalid/api/v1/admin/actions/runners?limit=50");
+    let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10237).unwrap();
+    assert_eq!(read.failed[0].fault, Fault::Real, "{:?}", read.failed);
+    assert!(!infra_only(&read, "spotter", &register()));
+}
+
+#[test]
+fn a_lost_runner_is_rerun_once_and_the_second_attempt_decides() {
+    let lost = Fault::RunnerLost("win-1".into());
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 61 }]),
+        reads: VecDeque::from([
+            read_of(61, 1, "failure", vec![failed("app (windows-latest)", lost.clone())], false),
+            read_of(61, 2, "failure", vec![failed("app (windows-latest)", lost)], false),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["pitwall"]);
+    // One failed job lost its runner: that job alone is rerun, once (the one rerun path of decisions 388 and 393).
+    assert!(matches!(s.reruns.as_slice(), [(61, 1, Some(_))]), "{:?}", s.reruns);
+    assert!(
+        matches!(rows[0].verdict, Verdict::Red { .. }),
+        "never a pass without the rerun passing: {:?}",
+        rows[0]
+    );
+    assert!(
+        rows[0].reran.as_deref().is_some_and(|w| w.contains("infra: runner win-1 lost")),
+        "{:?}",
+        rows[0].reran
+    );
+}
+
+/// User decision 388, as the server answered: run 10149's `crate (ubuntu-latest, 1/3)` (its log ends `Job succeeded`, no failed step)
+/// and run 10144's `app dyno (ubuntu-latest, e2e-1)` (no log, every step "failed" in the same second) are Gitea's state disagreeing with
+/// the log: infra, so rule 54's one rerun applies to that job alone. Control: run 9795's Windows job, a failed step with a failure line
+/// in its log, stays a real failure.
+#[test]
+fn a_recorded_gitea_state_mismatch_is_infra_and_a_real_failure_is_not() {
+    let mismatch = Fault::Infra(crate::ci_runs::infra::STATE_MISMATCH_WHAT);
+    for (shape, run, job) in [
+        ("gitea-state-log-succeeded", 10149, "crate (ubuntu-latest, 1/3)"),
+        ("gitea-state-no-log", 10144, "app dyno (ubuntu-latest, e2e-1)"),
+    ] {
+        let read = read_recorded(shape, run);
+        assert_eq!(read.failed.len(), 1, "{run}: {:?}", read.failed);
+        assert_eq!(read.failed[0].name, job, "{run}");
+        assert_eq!(read.failed[0].fault, mismatch, "{run}: {:?}", read.failed);
+        assert!(infra_only(&read, "pitcrew", &register()), "{run}");
+    }
+    let read = read_recorded("teardown-stall", 9795);
+    let real = read
+        .failed
+        .iter()
+        .find(|j| j.name == "paddock-dev (windows-latest)")
+        .expect("the Windows job");
+    assert_eq!(real.fault, Fault::Real, "a failed step with a failure line in its log is real");
+}
+
 /// Positive control: a green run in which no bundle job passed built nothing (an inactive app's plan job ends green); it is not green.
 #[test]
 fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
     let (read, _) = read_shape("green-without-bundle", 7005);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::NotMeasured(why) => assert!(why.contains("no installer was built"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -303,7 +376,7 @@ fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
 fn a_cancelled_run_is_not_measured() {
     let (read, _) = read_shape("cancelled", 7006);
     assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &register(), TODAY),
+        judge(&read, &real_target("pitcrew"), true, &register()),
         Verdict::NotMeasured(_)
     ));
 }
@@ -312,21 +385,19 @@ fn a_cancelled_run_is_not_measured() {
 fn a_red_on_the_one_act_gate_test_reads_accepted_with_its_decision_and_when_it_ends() {
     let (read, _) = read_shape("accepted-red", 7007);
     assert_eq!(read.failed[0].tests.as_ref().map(Vec::len), Some(1), "{:?}", read.failed);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Accepted(why) => assert!(why.contains("decision 226") && why.contains("Pitcrew pipe train"), "{why}"),
         other => panic!("{other:?}"),
     }
     let empty = Register::parse("policy = \"p\"\nlast = [\"pitcrew\"]\n").unwrap();
-    assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &empty, TODAY),
-        Verdict::Red { .. }
-    ));
+    assert!(matches!(judge(&read, &real_target("pitcrew"), true, &empty), Verdict::Red { .. }));
     assert!(
-        matches!(judge(&read, &real_target("dyno"), true, &register(), TODAY), Verdict::Red { .. }),
+        matches!(judge(&read, &real_target("dyno"), true, &register()), Verdict::Red { .. }),
         "another app"
     );
-    match judge(&read, &real_target("pitcrew"), true, &register(), "2027-01-01") {
-        Verdict::Accepted(why) => assert!(why.contains("OVERDUE"), "{why}"),
+    // user decision 526: an accepted red has no review date, so it never reads OVERDUE however old it is
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
+        Verdict::Accepted(why) => assert!(!why.contains("OVERDUE") && !why.contains("review"), "{why}"),
         other => panic!("{other:?}"),
     }
 }
@@ -342,7 +413,7 @@ fn a_red_that_is_not_only_the_act_gate_test_stays_red() {
     ] {
         let (read, _) = read_shape(shape, run);
         assert!(
-            matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
+            matches!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Red { .. }),
             "{shape}: {:?}",
             read.failed
         );
@@ -423,7 +494,28 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gat
         release["debrief"].takes_bundles && !release["debrief"].takes_gates,
         "debrief.yml takes bundles, not gates"
     );
-    assert!(!release["shell-demo"].takes_gates, "the demos have no gates input");
+    // User decision 509: the demos take a `gates` input, so rule 54 builds their bundles only; read from the real workflows (ER-33).
+    for demo in ["shell-demo", "workbench-demo"] {
+        let t = &release[demo];
+        assert!(t.takes_gates, "{demo} takes gates (decision 509)");
+        assert_eq!(
+            dispatch_inputs(t, false),
+            vec![("gates".to_string(), "false".to_string())],
+            "{demo}: a bundles-only dispatch sends gates=false"
+        );
+        assert!(!t.gates_on(false), "{demo}: gates off really skips them");
+        assert_eq!(
+            t.proof.missing(&["bundle (ubuntu-latest)".to_string()], t.gates_on(false), false),
+            Vec::<String>::new(),
+            "{demo}: with gates off a bundle job is the whole proof"
+        );
+        assert!(
+            !t.proof
+                .missing(&["bundle (ubuntu-latest)".to_string()], t.gates_on(true), false)
+                .is_empty(),
+            "{demo}: with gates on the gates job is still required"
+        );
+    }
     assert_eq!(
         release.keys().map(String::as_str).collect::<Vec<_>>(),
         ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
@@ -511,25 +603,31 @@ pub(super) fn escaped(p: &Path) -> String {
 
 /// An origin and a working copy with the train's files: docs/ci-active-apps.toml (inactive), another docs file and a root file.
 pub(super) fn template() -> PathBuf {
-    paddock_testkit::git_fixture::template("rule54", include_str!("tests.rs"), |build, ready| {
-        let origin = build.join("origin.git");
-        let work = build.join("work");
-        std::fs::create_dir_all(work.join("docs")).unwrap();
-        git_in(build, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
-        git_in(&work, &["init", "-q", "-b", "main"]);
-        paddock_testkit::git_fixture::lf_only(&origin);
-        paddock_testkit::git_fixture::lf_only(&work);
-        git_in(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
-        std::fs::write(work.join("docs/ci-active-apps.toml"), crate::active_apps::TEST_FIXTURE).unwrap();
-        std::fs::write(work.join("docs/other.md"), "other\n").unwrap();
-        std::fs::write(work.join("root.txt"), "root\n").unwrap();
-        git_in(&work, &["add", "-A"]);
-        git_in(&work, &["commit", "-q", "-m", "train tip"]);
-        git_in(&work, &["push", "-q", "origin", "main"]);
-        let cfg = work.join(".git").join("config");
-        let text = std::fs::read_to_string(&cfg).unwrap();
-        std::fs::write(&cfg, text.replace(&escaped(&origin), &escaped(&ready.join("origin.git")))).unwrap();
-    })
+    paddock_testkit::git_fixture::template_with(
+        "rule54",
+        include_str!("tests.rs"),
+        &[crate::active_apps::TEST_FIXTURE],
+        |build, ready, inputs| {
+            let [registry] = inputs else { unreachable!() };
+            let origin = build.join("origin.git");
+            let work = build.join("work");
+            std::fs::create_dir_all(work.join("docs")).unwrap();
+            git_in(build, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+            git_in(&work, &["init", "-q", "-b", "main"]);
+            paddock_testkit::git_fixture::lf_only(&origin);
+            paddock_testkit::git_fixture::lf_only(&work);
+            git_in(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+            std::fs::write(work.join("docs/ci-active-apps.toml"), registry).unwrap();
+            std::fs::write(work.join("docs/other.md"), "other\n").unwrap();
+            std::fs::write(work.join("root.txt"), "root\n").unwrap();
+            git_in(&work, &["add", "-A"]);
+            git_in(&work, &["commit", "-q", "-m", "train tip"]);
+            git_in(&work, &["push", "-q", "origin", "main"]);
+            let cfg = work.join(".git").join("config");
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            std::fs::write(&cfg, text.replace(&escaped(&origin), &escaped(&ready.join("origin.git")))).unwrap();
+        },
+    )
 }
 
 #[test]
@@ -567,6 +665,34 @@ fn the_throwaway_commit_is_the_tip_plus_one_change_to_the_active_file_and_is_pus
     assert!(message.contains("Paddock-Rule54-Tip: ") && message.contains(&tip), "{message}");
 }
 
+/// 2026-12-18: `ci rule54 --train origin/<b> --dry-run` printed the old head c33636d35 for a branch already at b1ff00c316, because it read
+/// the checkout's remote-tracking ref without fetching. The tip of `origin/<b>` is fetched from origin first.
+#[test]
+fn the_tip_of_an_origin_train_is_fetched_never_read_from_a_stale_tracking_ref() {
+    let t = template();
+    let dir = tempfile::tempdir().unwrap();
+    let (origin, work) = (dir.path().join("origin.git"), dir.path().join("work"));
+    paddock_testkit::git_fixture::copy_tree(&t.join("origin.git"), &origin);
+    paddock_testkit::git_fixture::copy_tree(&t.join("work"), &work);
+    let cfg = work.join(".git").join("config");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, text.replace(&escaped(&t.join("origin.git")), &escaped(&origin))).unwrap();
+    let old = git_in(&work, &["rev-parse", "refs/remotes/origin/main"]);
+    // origin moves on without this checkout seeing it: one commit on top, made in the bare repository itself.
+    let tree = git_in(&origin, &["rev-parse", "main^{tree}"]);
+    let new = git_in(&origin, &["commit-tree", &tree, "-p", "main", "-m", "a newer tip"]);
+    git_in(&origin, &["update-ref", "refs/heads/main", &new]);
+    assert_eq!(
+        git_in(&work, &["rev-parse", "refs/remotes/origin/main"]),
+        old,
+        "control: the tracking ref is stale"
+    );
+    assert_eq!(train_tip(&work, "origin/main").unwrap(), new, "the tip origin has now");
+    // A local ref is read as the checkout has it (nothing to fetch).
+    assert_eq!(train_tip(&work, "main").unwrap(), old);
+    assert!(train_tip(&work, "origin/no-such-branch").is_err());
+}
+
 // ---- the run of the whole command, with scripted ports ----
 
 #[derive(Default)]
@@ -575,21 +701,40 @@ pub(super) struct Script {
     pub(super) sent: VecDeque<Sent>,
     pub(super) reads: VecDeque<RunRead>,
     pub(super) waits: VecDeque<Waited>,
-    pub(super) reruns: Vec<(u64, u64)>,
+    pub(super) reruns: Vec<(u64, u64, Option<u64>)>,
     pub(super) rerun_fails: bool,
     pub(super) calls: usize,
     pub(super) window: Option<String>,
+    /// Every dispatch and wait in the order made: `dispatch <app>`, `wait <run>`.
+    pub(super) order: Vec<String>,
+    /// The scripted monotonic clock: a wait that ends unfinished uses all the time it was given.
+    pub(super) clock: std::time::Duration,
+    /// The time each wait was given.
+    pub(super) given: Vec<std::time::Duration>,
 }
+
+/// The `--max` the scripted runs are given.
+pub(super) const MAX: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
 
 impl Ports for Script {
     fn dispatch(&mut self, t: &Target, _git_ref: &str, gates: bool) -> Sent {
         self.calls += 1;
         self.dispatched.push((t.app.clone(), gates));
+        self.order.push(format!("dispatch {}", t.app));
         self.sent.pop_front().expect("a scripted dispatch")
     }
-    fn wait(&mut self, _run: u64) -> Waited {
+    fn wait(&mut self, run: u64, within: std::time::Duration) -> Waited {
         self.calls += 1;
-        self.waits.pop_front().unwrap_or(Waited::Finished)
+        self.order.push(format!("wait {run}"));
+        self.given.push(within);
+        let w = self.waits.pop_front().unwrap_or(Waited::Finished);
+        if matches!(w, Waited::Unfinished(_)) {
+            self.clock += within;
+        }
+        w
+    }
+    fn elapsed(&mut self) -> std::time::Duration {
+        self.clock
     }
     fn read(&mut self, _run: u64) -> Result<RunRead, String> {
         self.calls += 1;
@@ -598,9 +743,9 @@ impl Ports for Script {
     fn window(&mut self, _expected: u32) -> Result<Option<String>, String> {
         Ok(self.window.clone())
     }
-    fn rerun_failed(&mut self, run: u64, after: u64) -> Result<(), String> {
+    fn rerun_failed(&mut self, run: u64, after: u64, job: Option<u64>) -> Result<(), String> {
         self.calls += 1;
-        self.reruns.push((run, after));
+        self.reruns.push((run, after, job));
         if self.rerun_fails {
             Err("the server refused".into())
         } else {
@@ -627,6 +772,7 @@ fn read_of(run: u64, attempt: u64, conclusion: &str, failed: Vec<FailedJob>, bun
 
 fn failed(name: &str, fault: Fault) -> FailedJob {
     FailedJob {
+        id: 7,
         name: name.into(),
         steps: vec!["Run actions/upload-artifact@v4".into()],
         fault,
@@ -645,7 +791,7 @@ fn targets(apps: &[&str]) -> Vec<Target> {
 
 fn go(script: &mut Script, apps: &[&str]) -> Vec<Row> {
     let mut log = Vec::new();
-    execute(&targets(apps), "throwaway/rule54-x-abc", true, script, &register(), TODAY, &mut log)
+    execute(&targets(apps), "throwaway/rule54-x-abc", true, MAX, script, &register(), &mut log)
 }
 
 #[test]
@@ -670,6 +816,67 @@ fn every_app_is_dispatched_waited_and_read_in_order_one_at_a_time_and_a_green_ru
 }
 
 #[test]
+fn every_reached_app_is_dispatched_before_the_first_wait_and_each_held_run_is_then_waited_on() {
+    // User decision 381 (WP-A): the release runs of one train run at once (one integration branch, ER-24), so the slowest app, not
+    // the sum, sets the time. Each run id is held from its dispatch and waited on through it (ER-51).
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 31 }, Sent::Yes { run: 32 }, Sent::Yes { run: 33 }]),
+        reads: VecDeque::from([
+            read_of(31, 1, "success", vec![], true),
+            read_of(32, 1, "success", vec![], true),
+            read_of(33, 1, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "spotter", "pitcrew"]);
+    assert_eq!(
+        s.order,
+        [
+            "dispatch dyno",
+            "dispatch spotter",
+            "dispatch pitcrew",
+            "wait 31",
+            "wait 32",
+            "wait 33"
+        ],
+        "all dispatched (in the declared order, Pitcrew last) before any wait"
+    );
+    assert_eq!(rows.iter().map(|r| r.run).collect::<Vec<_>>(), [Some(31), Some(32), Some(33)]);
+    assert!(rows.iter().all(|r| r.verdict == Verdict::Green));
+    assert_eq!(s.calls, 9, "per app one dispatch, one wait, one read (rule 85)");
+}
+
+#[test]
+fn three_stalled_runs_end_at_one_max_not_three() {
+    // Coordinator on WP-A: `--max` is one deadline for the whole parallel wait. The first stalled run uses it all; the others are not
+    // waited on again (they are not measured at once), so the command ends at max, never at apps x max.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 41 }, Sent::Yes { run: 42 }, Sent::Yes { run: 43 }]),
+        waits: VecDeque::from([
+            Waited::Unfinished("in_progress".into()),
+            Waited::Unfinished("in_progress".into()),
+            Waited::Unfinished("in_progress".into()),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "spotter", "pitcrew"]);
+    assert_eq!(s.clock, MAX, "the whole wait took one --max");
+    assert_eq!(s.given, [MAX], "only the first wait had time left");
+    assert!(rows.iter().all(|r| matches!(r.verdict, Verdict::NotMeasured(_))), "{rows:?}");
+    assert!(rows[1].line().contains("did not finish within --max"), "{}", rows[1].line());
+    // Positive control: a run that finishes leaves the rest of the time to the next one.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 51 }, Sent::Yes { run: 52 }]),
+        reads: VecDeque::from([read_of(51, 1, "success", vec![], true)]),
+        waits: VecDeque::from([Waited::Finished, Waited::Unfinished("in_progress".into())]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "pitcrew"]);
+    assert_eq!(s.given, [MAX, MAX]);
+    assert_eq!(rows[0].verdict, Verdict::Green);
+}
+
+#[test]
 fn an_app_without_a_gates_input_is_dispatched_without_gates() {
     let mut s = Script {
         sent: VecDeque::from([Sent::Yes { run: 1 }]),
@@ -684,7 +891,7 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         proof: bundle_only(),
         own_workflow: false,
     }];
-    execute(&t, "throwaway/x", true, &mut s, &register(), TODAY, &mut Vec::new());
+    execute(&t, "throwaway/x", true, MAX, &mut s, &register(), &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
 }
 
@@ -699,9 +906,43 @@ fn an_infra_fault_is_rerun_once_and_the_second_attempt_decides() {
         ..Script::default()
     };
     let rows = go(&mut s, &["pitwall"]);
-    assert_eq!(s.reruns, [(21, 1)], "the failed jobs of that run, after attempt 1");
+    assert_eq!(s.reruns, [(21, 1, None)], "the failed jobs of that run, after attempt 1");
     assert_eq!(rows[0].verdict, Verdict::Green);
     assert!(rows[0].reran.is_some(), "the line says it was rerun: {}", rows[0].line());
+}
+
+/// User decision 388: one job whose Gitea state disagrees with its log is rerun alone (Gitea's per-job endpoint), not every failed job.
+#[test]
+fn a_state_mismatch_reruns_that_job_alone_once() {
+    let mismatch = Fault::Infra(crate::ci_runs::infra::STATE_MISMATCH_WHAT);
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 21 }]),
+        reads: VecDeque::from([
+            read_of(
+                21,
+                1,
+                "failure",
+                vec![failed("app dyno (ubuntu-latest, e2e-1)", mismatch.clone())],
+                false,
+            ),
+            read_of(21, 2, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["pitwall"]);
+    assert_eq!(s.reruns, [(21, 1, Some(7))], "job 7 alone, after attempt 1");
+    assert_eq!(rows[0].verdict, Verdict::Green);
+    // Control: the mismatch beside another infra fault reruns the run's failed jobs, as before.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 22 }]),
+        reads: VecDeque::from([
+            read_of(22, 1, "failure", vec![failed("a", mismatch), failed("bundle", INFRA)], false),
+            read_of(22, 2, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    go(&mut s, &["pitwall"]);
+    assert_eq!(s.reruns, [(22, 1, None)]);
 }
 
 #[test]
@@ -836,13 +1077,22 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         token: "t",
         root: Path::new("."),
         max: std::time::Duration::from_secs(5),
-        // Short enough that the quiet window is not what this test is about (the next one is).
+        // Short enough that the quiet window is not what this test is about (the next ones are).
         expected: 1,
+        // The clock is set, never read: midday UTC, far from the nightly's window (run 10023 started this test at 21:08 UTC).
+        now: || 12 * 60,
+        started: std::time::Instant::now(),
+        record: None,
     };
-    ports.rerun_failed(77, 1).unwrap();
+    ports.rerun_failed(77, 1, None).unwrap();
+    // One job alone: Gitea's per-job rerun of that run (user decision 388).
+    ports.rerun_failed(77, 1, Some(4242)).unwrap();
     assert_eq!(
         fake.posted(),
-        ["POST https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77/rerun-failed-jobs"]
+        [
+            "POST https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77/rerun-failed-jobs",
+            "POST https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77/jobs/4242/rerun"
+        ]
     );
 }
 
@@ -875,6 +1125,50 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     );
     assert!(out.contains("gates=true"), "{out}");
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
+}
+
+/// User decision 509 through the command itself, at a real commit whose active-apps file names dyno: the demo is planned with its gates
+/// off and the active product with its gates on (no counting run exists for this commit).
+#[test]
+fn at_a_tip_with_an_active_product_the_command_turns_only_the_demos_gates_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    paddock_testkit::git_fixture::copy_tree(&template().join("work"), &work);
+    for file in [
+        "apps/dyno/paddock.ci.json",
+        "apps/shell-demo/paddock.ci.json",
+        ".gitea/workflows/dyno-release.yml",
+        ".gitea/workflows/shell-demo-release.yml",
+        "docs/ci-rule54.toml",
+    ] {
+        std::fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
+        std::fs::copy(repo_root().join(file), work.join(file)).unwrap();
+    }
+    let active = active_text(crate::active_apps::TEST_FIXTURE, &["dyno".to_string()]).unwrap();
+    std::fs::write(work.join(crate::active_apps::FILE), active).unwrap();
+    git_in(&work, &["add", "-A"]);
+    git_in(&work, &["commit", "-q", "-m", "dyno is active"]);
+    let plan = |app: &str| {
+        let args = [
+            "ci",
+            "rule54",
+            "--root",
+            work.to_str().unwrap(),
+            "--train",
+            "HEAD",
+            "--apps",
+            app,
+            "--dry-run",
+        ];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = crate::run(&args.map(String::from), &mut out, &mut err);
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        String::from_utf8(out).unwrap()
+    };
+    let demo = plan("shell-demo");
+    assert!(demo.contains("shell-demo-release.yml gates=false"), "{demo}");
+    let product = plan("dyno");
+    assert!(product.contains("dyno-release.yml gates=true"), "{product}");
 }
 
 /// Run 9840: Debrief was dispatched with no inputs, its plan never set `full`, and every bundle job skipped. A declared `bundles` input
@@ -915,7 +1209,7 @@ fn bad_arguments_are_refused_before_anything_runs() {
     assert!(err.contains("not an app"), "{err}");
     let (code, _, err) = cli(&["--train", "no-such-ref-anywhere", "--apps", "dyno", "--dry-run"]);
     assert_eq!(code, Exit::Failure.code(), "{err}");
-    assert!(err.contains("not in this checkout"), "{err}");
+    assert!(err.contains("cannot be read"), "{err}");
     let (code, _, _) = cli(&["--train", "HEAD", "--apps", "dyno", "--all"]);
     assert_eq!(code, Exit::Usage.code());
     let (code, _, err) = cli(&["--train", "HEAD", "--apps", "dyno", "--max", "0s", "--dry-run"]);
@@ -956,8 +1250,88 @@ pub(super) fn required(apps: &[&str]) -> BTreeSet<String> {
 pub(super) fn no_history() -> History<'static> {
     History {
         earlier: Vec::new(),
+        tested: BTreeSet::new(),
         between: &|_, _| Err("no earlier tip".into()),
+        presence: &|_| paddock_proc::Presence::Running,
+        finished: &|_, run, gates| record::Entry {
+            verdict: "not measured".into(),
+            run: Some(run),
+            gates,
+        },
     }
+}
+
+/// User decision 738: a stopped `ci rule54` left `<sha>.running.json` (and its `.lock`), so `landing-held` read the tip as not held for
+/// ever. The running record names its owner (pid and start time, rule 53): while the owner runs it is a run still going; once the owner
+/// is proven gone, the runs it dispatched are read from the server. The file is never deleted by the reader.
+#[test]
+fn a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_live_one_is_still_going() {
+    use paddock_proc::{Presence, ProcessId, StartTime};
+    use record::Rule54State as S;
+    let dir = tempfile::tempdir().unwrap();
+    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))).collect();
+    let plan = || Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
+    let owner = ProcessId::new(4242, StartTime::from_micros(7));
+    record::start_owned(dir.path(), TIP, &["dyno".to_string(), "pitcrew".to_string()], owner).unwrap();
+    record::dispatched(dir.path(), TIP, "dyno", 501, true).unwrap();
+    record::dispatched(dir.path(), TIP, "pitcrew", 502, true).unwrap();
+    let asked_cell = std::cell::RefCell::new(Vec::new());
+    let asked = &asked_cell;
+    let server = |verdict: &'static str| {
+        move |t: &Target, run: u64, gates: bool| {
+            asked.borrow_mut().push((t.app.clone(), run));
+            record::Entry {
+                verdict: verdict.into(),
+                run: Some(run),
+                gates,
+            }
+        }
+    };
+    let with = |presence: &dyn Fn(ProcessId) -> Presence, finished: &dyn Fn(&Target, u64, bool) -> record::Entry| {
+        let h = History {
+            presence,
+            finished,
+            ..no_history()
+        };
+        landing_state_with(dir.path(), TIP, &release, plan(), &h)
+    };
+    let green = server("green");
+    let alive = with(&|id| if id == owner { Presence::Running } else { Presence::Gone }, &green);
+    assert!(matches!(&alive, S::NotHeld(w) if w.contains("still going")), "{alive:?}");
+    assert!(asked.borrow().is_empty(), "a live run's runs are its own to read");
+    let unknown = with(&|_| Presence::Unknown, &green);
+    assert!(
+        matches!(&unknown, S::NotHeld(w) if w.contains("still going")),
+        "an owner that cannot be looked at runs: {unknown:?}"
+    );
+    assert_eq!(
+        with(&|_| Presence::Gone, &green),
+        S::Green,
+        "the stopped run's runs, read from the server"
+    );
+    assert_eq!(*asked.borrow(), vec![("dyno".to_string(), 501), ("pitcrew".to_string(), 502)]);
+    let red = server("red");
+    assert!(matches!(with(&|_| Presence::Gone, &red), S::Failed(a) if a.len() == 2));
+    let unfinished = server("not measured");
+    assert!(matches!(with(&|_| Presence::Gone, &unfinished), S::NotHeld(w) if w.contains("did not measure")));
+    assert!(
+        record::running_path(dir.path(), TIP).is_file(),
+        "the reader never deletes the running record"
+    );
+    // A finished record of an app wins over the stopped run's.
+    record::finish(dir.path(), TIP, &[row("pitcrew", Verdict::Green)]).unwrap();
+    record::start_owned(dir.path(), TIP, &["dyno".to_string()], owner).unwrap();
+    asked.borrow_mut().clear();
+    assert!(
+        matches!(with(&|_| Presence::Gone, &green), S::NotHeld(w) if w.contains("dyno")),
+        "no run of dyno dispatched"
+    );
+    assert!(asked.borrow().is_empty());
+    // The real reader: the owner written by `start` is this process, which runs.
+    record::start(dir.path(), TIP, &["dyno".to_string()]).unwrap();
+    let r = record::running(dir.path(), TIP).unwrap();
+    assert_eq!(r.owner.map(|o| o.pid()), Some(std::process::id()));
+    assert!(r.going(&ProcessId::presence));
 }
 
 pub(super) const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1067,6 +1441,182 @@ fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_work
         landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()),
         S::Failed(_)
     ));
+}
+
+#[test]
+fn a_gates_off_pass_holds_for_an_app_the_counting_run_tested_and_for_no_other() {
+    use record::Rule54State as S;
+    // User decision 382: the train's counting ci.yml run tests the apps the train reaches, so an installer-only run (gates off) of such an
+    // app is held; an app whose tests did not run in it keeps needing its own gates-on run (ER-33).
+    let dir = tempfile::tempdir().unwrap();
+    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let plan = Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
+    let off = |app: &str| {
+        let mut r = row(app, Verdict::Green);
+        r.gates = false;
+        r
+    };
+    record::finish(dir.path(), TIP, &[off("dyno"), off("pitcrew")]).unwrap();
+    let with = |tested: &[&str]| History {
+        tested: required(tested),
+        ..no_history()
+    };
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&[])), S::NotHeld(w) if w.contains("gates off")),
+        "no tested app: gates off is not held"
+    );
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno"])), S::NotHeld(w) if w.contains("pitcrew") && !w.contains("dyno")),
+        "Pitcrew's tests did not run in the counting run"
+    );
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno", "pitcrew"])),
+        S::Green
+    );
+    // A red or not-measured entry is never turned into a pass by the tested set.
+    record::finish(
+        dir.path(),
+        TIP,
+        &[off("dyno"), {
+            let mut r = row("pitcrew", Verdict::NotMeasured("x".into()));
+            r.gates = false;
+            r
+        }],
+    )
+    .unwrap();
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan, &with(&["dyno", "pitcrew"])), S::NotHeld(w) if w.contains("did not measure"))
+    );
+}
+
+#[test]
+fn no_gates_and_the_default_plan_agree_on_the_apps_the_counting_run_tested() {
+    // The six apps of the real case: inactive at the tip, tested by its counting ci.yml run.
+    let six = ["dyno", "pitwall", "shell-demo", "spotter", "workbench-demo", "pitcrew"];
+    let targets: Vec<Target> = six.iter().map(|a| target(a, true).1).collect();
+    let (active, tested) = (required(&[]), required(&six));
+    assert!(!gates_on(&targets, &tested, false, false), "the default plan sets gates off");
+    assert!(
+        no_gates_refused(&targets, &active, &tested).is_empty(),
+        "--no-gates must not refuse what the default plan allows"
+    );
+    // Positive control: an inactive app the counting run did not test is still refused.
+    assert_eq!(
+        no_gates_refused(&targets, &active, &required(&six[..5])),
+        vec!["pitcrew".to_string()]
+    );
+    assert!(
+        no_gates_refused(&targets, &required(&six), &required(&[])).is_empty(),
+        "active apps stay allowed"
+    );
+}
+
+#[test]
+fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
+    let targets: Vec<Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true).1).collect();
+    let tested = |apps: &[&str]| required(apps);
+    assert!(gates_on(&targets, &tested(&[]), false, false), "nothing tested: gates on");
+    assert!(gates_on(&targets, &tested(&["dyno"]), false, false), "one of two tested: gates on");
+    assert!(
+        !gates_on(&targets, &tested(&["dyno", "pitcrew", "x"]), false, false),
+        "every target tested: installers only"
+    );
+    assert!(
+        gates_on(&targets, &tested(&["dyno", "pitcrew"]), true, false),
+        "--gates forces them on"
+    );
+    assert!(!gates_on(&targets, &tested(&[]), false, true), "--no-gates forces them off");
+    assert!(gates_on(&[], &tested(&["dyno"]), false, false), "no target: unchanged default");
+}
+
+/// User decision 509: only the demos (the phase's apps) default to gates off before the counting `ci.yml` run has finished; the landing
+/// then needs that run green and its scope to show the app (ER-49). A product keeps its gates, an active one too: being active is not
+/// enough, the counting run must have tested it (decision 382).
+#[test]
+fn the_demos_build_bundles_only_beside_the_counting_run_and_a_product_keeps_its_gates() {
+    let reg = register();
+    let demos: Vec<Target> = ["shell-demo", "workbench-demo"].iter().map(|a| target(a, true).1).collect();
+    let nothing = required(&[]);
+    let by_construction = landing_tested(&nothing, &reg);
+    assert!(
+        !gates_on(&demos, &by_construction, false, false),
+        "no counting run yet: the demos still go bundles-only"
+    );
+    assert!(
+        no_gates_refused(&demos, &nothing, &by_construction).is_empty(),
+        "--no-gates allows the demos"
+    );
+    let dyno = vec![target("dyno", true).1];
+    assert!(
+        gates_on(&dyno, &by_construction, false, false),
+        "a product keeps its gates until the counting run has tested it, active or not"
+    );
+    assert_eq!(no_gates_refused(&dyno, &nothing, &by_construction), vec!["dyno".to_string()]);
+    let active = required(&["dyno"]);
+    assert!(
+        no_gates_refused(&dyno, &active, &by_construction).is_empty(),
+        "an explicit --no-gates is still allowed for an active app"
+    );
+    assert!(
+        !gates_on(&dyno, &landing_tested(&active, &reg), false, false),
+        "an app the counting run tested (decision 382) stays gates-off"
+    );
+    // Without a phase nothing is a demo by construction.
+    let mut no_phase = reg.clone();
+    no_phase.phase = None;
+    assert!(gates_on(&demos, &landing_tested(&nothing, &no_phase), false, false));
+}
+
+/// Decision 509 keeps ER-49: the bundles-only demo record lands only with the counting run green on the same commit and testing the
+/// demo. Either side red refuses; either missing is not held.
+#[test]
+fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record() {
+    use crate::pre_push::train_split::{Ci, Landing, landing_with};
+    use record::Rule54State as S;
+    let reg = register();
+    let release = reg.release_in_phase(["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect());
+    let plan = || Ok(json!({"all": false, "apps": ["shell-demo"]}));
+    let off = |v: Verdict| {
+        let mut r = row("shell-demo", v);
+        r.gates = false;
+        r
+    };
+    let state = |rows: &[Row], tested: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        if !rows.is_empty() {
+            record::finish(dir.path(), TIP, rows).unwrap();
+        }
+        let h = History {
+            tested: required(tested),
+            ..no_history()
+        };
+        landing_state_with(dir.path(), TIP, &release, plan(), &h)
+    };
+    let green = state(&[off(Verdict::Green)], &["shell-demo"]);
+    assert_eq!(green, S::Green);
+    assert_eq!(landing_with(&Ci::Green, &green), Landing::Landable);
+    // CI red, rule 54 green: refused.
+    assert!(matches!(landing_with(&Ci::Red("x".into()), &green), Landing::Refused(_)));
+    // CI still running (no tested set yet): not held, never a pass.
+    let running = state(&[off(Verdict::Green)], &[]);
+    assert!(matches!(
+        landing_with(&Ci::NotMeasured("running".into()), &running),
+        Landing::NotHeld(_)
+    ));
+    // CI green but its scope did not test the demo: the gates-off record is not held.
+    assert!(matches!(landing_with(&Ci::Green, &running), Landing::NotHeld(w) if w.contains("gates off")));
+    // Rule 54 red: refused even with CI green.
+    let red = state(
+        &[off(Verdict::Red {
+            job: "bundle (macos-latest)".into(),
+            error: "x".into(),
+        })],
+        &["shell-demo"],
+    );
+    assert!(matches!(landing_with(&Ci::Green, &red), Landing::Refused(w) if w.contains("rule 54")));
+    // Rule 54 missing: not held.
+    let missing = state(&[], &["shell-demo"]);
+    assert!(matches!(landing_with(&Ci::Green, &missing), Landing::NotHeld(_)));
 }
 
 // ---- rule 54 for a member (decision 281) ----
@@ -1335,6 +1885,42 @@ mod on_a_train {
         assert_eq!(required_of(p, &with_crate, &train), required(&["pitwall"]));
     }
 
+    /// The real walk under `state_over_chain`: a sync commit that only merged main reaches the member's own head, a sync commit with a
+    /// change of its own does not (so its older trial does not count).
+    #[test]
+    fn the_chain_reaches_the_members_own_head_past_a_merge_of_main_and_stops_at_its_own_change() {
+        use crate::ci_runs::rule54::member::MemberState;
+        use crate::merge_check::member_rule54::state_over_chain;
+        let (d, train) = world();
+        let p = d.path();
+        git_in(p, &["checkout", "-q", "-b", "m3", "origin/main"]);
+        let own = commit_file(p, "crates/paddock-proc/src/mine.rs");
+        git_in(p, &["checkout", "-q", "main"]);
+        commit_file(p, "docs/main-moves-again.md");
+        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git_in(p, &["checkout", "-q", "m3"]);
+        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into m3", "origin/main"]);
+        let only_main = git_in(p, &["rev-parse", "HEAD"]);
+        let with_change = commit_file(p, "crates/paddock-proc/src/more.rs");
+        let git = Git::new(p);
+        let bases = ["origin/main".to_string(), train];
+        let req = required(&["pitwall"]);
+        let read = |branch: &str, sha: &str| {
+            if branch == "m3" && sha == own {
+                crate::merge_check::member_rule54::trial_answer_for_test("green", 0, 10062)
+            } else {
+                crate::merge_check::member_rule54::trial_answer_for_test("no-run", 6, 0)
+            }
+        };
+        let none = MemberState::Missing(req.clone());
+        let synced = format!("sync/m3/{}", &only_main[..9]);
+        let held = state_over_chain(&read, &synced, &chain(&git, &only_main, &bases).unwrap(), &req, none.clone());
+        assert!(matches!(held, MemberState::Held { run: Some(10062), .. }), "{held:?}");
+        let synced = format!("sync/m3/{}", &with_change[..9]);
+        let missing = state_over_chain(&read, &synced, &chain(&git, &with_change, &bases).unwrap(), &req, none.clone());
+        assert_eq!(missing, none);
+    }
+
     #[test]
     fn the_rule_for_merges_of_main_is_unchanged() {
         let (d, train) = world();
@@ -1394,4 +1980,270 @@ fn threads_writing_one_record_all_succeed_and_leave_a_whole_one() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
+}
+
+/// User decision 421, run 10366 (Debrief's real-app smoke on the macOS runner): the runner lost its disk access, so the job's own files
+/// under the runner's work root answered `Operation not permitted`. The one failed job is an infra fault that is rerun alone, once.
+/// Control: the same recording with the EPERM lines taken out of the log is an unknown red, never rerun.
+#[test]
+fn a_runner_that_lost_its_disk_access_is_an_infra_fault_that_is_rerunnable_alone() {
+    let read = read_recorded("runner-lost-disk-access", 10366);
+    assert_eq!(read.failed.len(), 1, "{:?}", read.failed);
+    assert_eq!(read.failed[0].name, "real-app smoke (macos-latest)");
+    assert_eq!(read.failed[0].fault, Fault::Infra(crate::ci_runs::infra::DISK_ACCESS_WHAT));
+    assert!(read.failed[0].fault.reruns_alone());
+    assert!(infra_only(&read, "debrief", &register()));
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost-disk-access");
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    let log = std::fs::read_to_string(dir.join("log-72493.txt")).expect("the recorded log");
+    let hidden: String = log
+        .lines()
+        .filter(|l| !l.to_ascii_lowercase().contains("not permitted"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fake.log(72493, &hidden);
+    let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10366).unwrap();
+    assert_eq!(read.failed[0].fault, Fault::Real, "{:?}", read.failed);
+    assert!(!infra_only(&read, "debrief", &register()));
+}
+
+#[test]
+fn a_job_that_lost_its_disk_access_is_rerun_alone_once_and_the_second_attempt_decides() {
+    let lost = Fault::Infra(crate::ci_runs::infra::DISK_ACCESS_WHAT);
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 62 }]),
+        reads: VecDeque::from([
+            read_of(62, 1, "failure", vec![failed("real-app smoke (macos-latest)", lost.clone())], false),
+            read_of(62, 2, "failure", vec![failed("real-app smoke (macos-latest)", lost)], false),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["debrief"]);
+    assert!(
+        matches!(s.reruns.as_slice(), [(62, 1, Some(_))]),
+        "once, that job alone: {:?}",
+        s.reruns
+    );
+    assert!(matches!(rows[0].verdict, Verdict::Red { .. }), "{:?}", rows[0]);
+}
+
+/// User decision 421 (ER-62): the work root comes from the job's own log, not from where this Mac mounts its disk. The same fault on a
+/// runner whose work folder is elsewhere is the same infra fault; EPERM about a file outside act's job folder, or words in test output
+/// that are no error annotation, are not.
+#[test]
+fn the_lost_disk_access_is_read_from_the_work_root_the_log_names_not_from_a_mount_point() {
+    use crate::ci_runs::infra::{disk_access_lost, work_root_without_access};
+    let other = "2026-12-14T23:46:24Z ##[error]open /srv/ci/runner-9/work/ab12cd/act/workflow/outputcmd.txt: operation not permitted";
+    assert_eq!(
+        work_root_without_access(Some(other)).as_deref(),
+        Some("/srv/ci/runner-9/work/ab12cd")
+    );
+    assert!(disk_access_lost(Some(other)));
+    let unix_style = "::error::open /home/ci/work/x/act/workflow/envs.txt: Operation not permitted (os error 1)";
+    assert!(disk_access_lost(Some(unix_style)));
+    // Controls: no act job folder, no error annotation, no EPERM, a relative path.
+    assert!(!disk_access_lost(Some(
+        "##[error]open /srv/ci/other/file.txt: operation not permitted"
+    )));
+    assert!(!disk_access_lost(Some(
+        "test foo ... open /srv/ci/work/a/act/workflow/x: operation not permitted"
+    )));
+    assert!(!disk_access_lost(Some(
+        "##[error]open /srv/ci/work/a/act/workflow/x: no such file or directory"
+    )));
+    assert!(!disk_access_lost(Some(
+        "##[error]open work/a/act/workflow/x: operation not permitted"
+    )));
+    assert!(!disk_access_lost(None));
+}
+
+// ---- the foundation phase (user decision 431) ----
+
+#[test]
+fn the_repositorys_register_is_in_the_foundation_phase_with_the_two_demos() {
+    let p = register().phase.expect("decision 431 sets the phase");
+    assert_eq!((p.name.as_str(), p.decision, p.decided.as_str()), ("foundation", 431, "2026-12-16"));
+    assert_eq!(
+        p.apps.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["shell-demo", "workbench-demo"]
+    );
+}
+
+#[test]
+fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_rule() {
+    let bad = |extra: &str| {
+        let base = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
+        let cut = base.find("phase = ").unwrap();
+        Register::parse(&format!("{}{extra}", &base[..cut])).unwrap_err()
+    };
+    assert!(
+        bad("phase = \"other\"\nphase_apps = [\"a\"]\nphase_decision = 1\nphase_decided = \"2026-12-16\"\n").contains("not \"foundation\"")
+    );
+    assert!(bad("phase = \"foundation\"\nphase_decision = 1\nphase_decided = \"2026-12-16\"\n").contains("phase_apps"));
+    assert!(bad("phase = \"foundation\"\nphase_apps = [\"a\"]\nphase_decided = \"2026-12-16\"\n").contains("phase_decision"));
+    assert!(bad("phase_apps = [\"a\"]\n").contains("without `phase`"));
+    // No phase at all asks the full rule 54.
+    let base = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
+    let cut = base.find("# The foundation phase").unwrap();
+    let end = base.find("\n[[accepted]]\n").unwrap();
+    let full = Register::parse(&format!("{}{}", &base[..cut], &base[end..])).unwrap();
+    assert_eq!(full.phase, None);
+    let reached: BTreeSet<String> = ["debrief", "shell-demo"].iter().map(|a| a.to_string()).collect();
+    assert_eq!(
+        full.in_phase(&reached),
+        (reached.clone(), Vec::new()),
+        "no phase leaves nothing out"
+    );
+}
+
+#[test]
+fn a_trains_rule_54_plans_only_the_demos_while_the_phase_is_set_and_says_what_it_left_out() {
+    let reg = register();
+    let release = release_workflows(&checkout()).unwrap();
+    // A train that reaches the shared crates reaches every release app: the plan names the two demos only.
+    let reached = reached_apps(&json!({"all": true}), &release);
+    assert!(
+        reached.contains("dyno") && reached.contains("shell-demo"),
+        "control: the unphased reach holds the products"
+    );
+    let (kept, left) = reg.in_phase(&reached);
+    assert_eq!(
+        kept.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["shell-demo", "workbench-demo"]
+    );
+    assert!(
+        left.iter()
+            .any(|(a, why)| a == "debrief" && why.contains("decision 431") && why.contains("nightly"))
+    );
+    let (targets, _) = select(&kept, &release, &reg);
+    assert_eq!(
+        targets.iter().map(|t| t.app.as_str()).collect::<Vec<_>>(),
+        ["shell-demo", "workbench-demo"]
+    );
+}
+
+#[test]
+fn a_landing_needs_a_record_for_the_demos_only_and_a_demo_only_record_holds() {
+    use record::Rule54State as S;
+    let reg = register();
+    let dir = tempfile::tempdir().unwrap();
+    let release = reg.release_in_phase(["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)).collect());
+    let plan = |apps: &[&str]| Ok(json!({"all": false, "apps": apps}));
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan(&["dyno", "debrief"]), &no_history()),
+        S::NotApplicable,
+        "a train that reaches only product apps asks nothing of a train (the nightly builds them)"
+    );
+    assert!(
+        matches!(
+            landing_state_with(dir.path(), TIP, &release, plan(&["dyno", "shell-demo"]), &no_history()),
+            S::NotHeld(_)
+        ),
+        "it reaches a demo: the demo's record is missing"
+    );
+    record::finish(dir.path(), TIP, &[row("shell-demo", Verdict::Green)]).unwrap();
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan(&["dyno", "shell-demo"]), &no_history()),
+        S::Green,
+        "the demo-only record holds"
+    );
+    // Control: without the phase the same train and record are not held (dyno is asked and missing).
+    let full: BTreeMap<String, Target> = ["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)).collect();
+    assert!(matches!(
+        landing_state_with(dir.path(), TIP, &full, plan(&["dyno", "shell-demo"]), &no_history()),
+        S::NotHeld(w) if w.contains("dyno")
+    ));
+}
+
+#[test]
+fn a_members_gate_asks_the_demos_only_while_the_phase_is_set() {
+    let reg = register();
+    let release: BTreeMap<String, Target> = ["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect();
+    // Inactive apps are the ones a member's gate asks (an active app's legs run in ci.yml): both are inactive here.
+    let active: BTreeSet<String> = BTreeSet::new();
+    let plan = json!({"all": false, "apps": ["dyno", "shell-demo"]});
+    let phased_out = reg.release_in_phase(release.clone());
+    assert_eq!(
+        member::required_apps(&plan, &phased_out, &active)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["shell-demo"]
+    );
+    assert_eq!(
+        member::required_apps(&plan, &release, &active).len(),
+        2,
+        "control: the unphased gate asks both"
+    );
+}
+
+#[allow(clippy::disallowed_methods, reason = "a test starts git in its own scratch repository")]
+fn commit_register(dir: &Path, text: &str) -> String {
+    let git = |args: &[&str]| {
+        let out = crate::git_env::git()
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(dir.join("docs")).unwrap();
+    std::fs::write(dir.join(REGISTER), text).unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "register"]);
+    git(&["rev-parse", "HEAD"])
+}
+
+#[test]
+fn no_member_trial_is_asked_only_while_the_phase_is_set_read_from_a_real_commit() {
+    // User decision 432 (with the real git a sync-member and a member gate read the register through): the committed register decides.
+    let real = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
+    let on = tempfile::tempdir().unwrap();
+    let tip = commit_register(on.path(), &real);
+    let why = phase_trial_skip(on.path(), &tip).expect("the phase is set in the repository's register");
+    assert!(why.contains("decision 432") && why.contains("no per-member CI trials"), "{why}");
+    // Control: the same register without its phase keys asks for the trial as before.
+    let cut = real.find("# The foundation phase").unwrap();
+    let end = real.find("\n[[accepted]]\n").unwrap();
+    let off = tempfile::tempdir().unwrap();
+    let tip = commit_register(off.path(), &format!("{}{}", &real[..cut], &real[end..]));
+    assert_eq!(phase_trial_skip(off.path(), &tip), None);
+    // An unreadable register skips nothing (ER-33): the trial is asked.
+    let bad = tempfile::tempdir().unwrap();
+    let tip = commit_register(bad.path(), "this is not = [toml");
+    assert_eq!(phase_trial_skip(bad.path(), &tip), None);
+}
+
+#[test]
+fn mutation_testing_runs_once_a_night_after_the_nightly_window_and_not_after_each_landing() {
+    // User decision 432: mutants.yml has a nightly schedule and no push trigger, and still yields to trains.
+    let text = std::fs::read_to_string(repo_root().join(".gitea/workflows/mutants.yml")).unwrap();
+    let doc = &yaml_rust2::YamlLoader::load_from_str(&text).unwrap()[0];
+    let on = &doc["on"];
+    assert!(on["push"].is_badvalue(), "no run per landing");
+    assert!(!on["workflow_dispatch"].is_badvalue(), "a manual run stays");
+    let crons: Vec<&str> = on["schedule"].as_vec().unwrap().iter().filter_map(|s| s["cron"].as_str()).collect();
+    assert_eq!(crons.len(), 1);
+    // 22:33 UTC is 06:33 UTC+8: after the nightly's quiet window (04:30 to 06:30 local, 20:30 to 22:30 UTC).
+    let mut parts = crons[0].split(' ');
+    let (minute, hour): (u32, u32) = (parts.next().unwrap().parse().unwrap(), parts.next().unwrap().parse().unwrap());
+    assert!(hour * 60 + minute > 22 * 60 + 30, "{} starts after the quiet window", crons[0]);
+    assert!(
+        text.contains("schedule-skip --any-event --workflow mutants.yml"),
+        "the shards keep their own guard"
+    );
+    assert!(text.contains("uses: ./.gitea/actions/schedule-skip\n        with:\n          workflow: mutants.yml\n"));
 }

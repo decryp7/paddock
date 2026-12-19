@@ -10,6 +10,7 @@
 
 use super::finding::Finding;
 use super::jsre::is_js_space;
+use paddock_ci_config::settings::PADDOCK_BASE_REF;
 use paddock_proc::{Limits, run_bounded};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -158,17 +159,11 @@ pub type Renames = HashMap<String, String>;
 /// Gives an entry the path its file has now ([`growth_following`]).
 pub type Rekey<'a, T> = dyn Fn(T, &Renames) -> T + 'a;
 
-/// The merge base of HEAD and `base_ref`, read against the commit the ref means NOW ([`crate::base_ref::resolve`]: a remote's branch is
-/// asked for, never a stale local ref; user decision 336); on the target branch itself (HEAD is its own merge base) the commit's first
-/// parent. A base that cannot be resolved is the error, so a growth check reports "not measured" with the cause.
+/// The commit a growth check compares with: [`crate::base_ref::compare_base`], the one function (the JavaScript host keeps its own copy,
+/// `mergeBaseOf` of conformance/src/util/baseline.mjs, held equal by the parity test). The error is the JavaScript's `Command failed:`
+/// line and git's words.
 pub(super) fn merge_base(root: &Path, base_ref: &str) -> Result<String, (String, String)> {
-    let head = git(root, &["rev-parse", "HEAD"])?.trim_matches(is_js_space).to_string();
-    let tip = crate::base_ref::resolve(root, base_ref).map_err(|why| (format!("Command failed: git merge-base HEAD {base_ref}"), why))?;
-    let base = git(root, &["merge-base", "HEAD", &tip])?.trim_matches(is_js_space).to_string();
-    if base == head {
-        return Ok(git(root, &["rev-parse", "HEAD^1"])?.trim_matches(is_js_space).to_string());
-    }
-    Ok(base)
+    crate::base_ref::compare_base(root, base_ref).map_err(|e| (e.command, e.why))
 }
 
 /// The files renamed between `base` and the work tree (committed, staged or not yet committed), as `git diff -M` reports them, read with
@@ -210,7 +205,7 @@ pub fn target_ref(explicit: Option<&str>) -> String {
     explicit
         .filter(|r| !r.is_empty())
         .map(str::to_string)
-        .or_else(|| std::env::var("PADDOCK_BASE_REF").ok().filter(|r| !r.is_empty()))
+        .or_else(|| std::env::var(PADDOCK_BASE_REF.name).ok().filter(|r| !r.is_empty()))
         .unwrap_or_else(|| "origin/main".into())
 }
 
@@ -224,23 +219,29 @@ pub fn is_ci(get: &dyn Fn(&str) -> Option<String>) -> bool {
 
 const FETCH_FIX: &str =
     "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with.";
+const UNREADABLE_FIX: &str = "The clone lacks the file version at the merge base (a blob:none checkout): run `./dev ci old-versions --base <the base>` after the checkout, or use a clone with full history.";
 const PARSE_FIX: &str = "The list at the base is in an older format (an entry without a `site`), so growth cannot be measured against it; nothing to fix here: it is measured once the new format is on the base branch.";
 
 /// The finding for a growth check that could not measure: a warning with the next step, except that in CI (`ci`) a target that cannot be
 /// resolved is a not-measured error no waiver covers (ADR 0089: not measured never passes; a blocking baseline must not turn into a
 /// warning because the target ref is missing). `what` names the list (`the baseline`). The fix follows the typed reason, never its text.
 pub fn unmeasured_finding(ci: bool, id: &str, rule: u32, file: &str, what: &str, why: &Unmeasured) -> Finding {
-    if ci && matches!(why, Unmeasured::NoBase(_)) {
+    if ci && matches!(why, Unmeasured::NoBase(_) | Unmeasured::BaselineUnreadable(_)) {
+        let (cause, fix) = if matches!(why, Unmeasured::NoBase(_)) {
+            ("the target ref is not usable", FETCH_FIX)
+        } else {
+            ("the baseline at the merge base cannot be read from this clone", UNREADABLE_FIX)
+        };
         return Finding::error(
             id,
             rule,
             file,
             1,
             format!(
-                "not measured: {what}'s shrink-only rule cannot be checked, the target ref is not usable: {}",
+                "not measured: {what}'s shrink-only rule cannot be checked, {cause}: {}",
                 why.reason()
             ),
-            format!("{FETCH_FIX} A gate that cannot see its target does not pass (ADR 0089)."),
+            format!("{fix} A gate that cannot see its target does not pass (ADR 0089)."),
         )
         .unwaivable()
         .with_outcome(super::outcome::Outcome::NotMeasured)
@@ -465,6 +466,26 @@ mod tests {
             unmeasured_finding(false, "CX", 21, "f.json", "x", &tricky)
                 .fix
                 .contains("Fetch the target branch")
+        );
+    }
+
+    #[test]
+    fn a_baseline_that_cannot_be_read_is_a_not_measured_error_in_ci_and_a_warning_locally() {
+        use super::super::finding::Severity;
+        let unreadable = Unmeasured::BaselineUnreadable("the baseline at abc cannot be read".into());
+        let ci = unmeasured_finding(true, "CX", 21, "f.json", "the baseline", &unreadable);
+        assert_eq!(
+            (ci.severity, ci.unwaivable, ci.outcome),
+            (Severity::Error, true, Some(super::super::outcome::Outcome::NotMeasured))
+        );
+        assert!(
+            ci.message.contains("cannot be read from this clone") && ci.fix.contains("old-versions"),
+            "{}",
+            ci.message
+        );
+        assert_eq!(
+            unmeasured_finding(false, "CX", 21, "f.json", "the baseline", &unreadable).severity,
+            Severity::Warn
         );
     }
 

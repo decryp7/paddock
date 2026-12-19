@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import check, { localVmSites } from '../src/checks/C172-no-local-vm.mjs';
+import { PADDOCK } from './helpers.mjs';
 
 const rs = (t, f = 'tools/paddock-dev/src/pre_push/gates.rs') => localVmSites(t, f);
 
@@ -23,13 +25,13 @@ test('C172: comments, tests, waivers, CI-only code and look-alike words are not 
   assert.deepEqual(localVmSites('echo docker\n# docker\n', 'tools/githooks/pre-push'), [], 'an argument and a comment are not a command');
 });
 
-test('C172: the check passes its own positive control and reports warnings only', () => {
+test('C172: the check passes its own positive control and reports errors (it blocks)', () => {
   const files = ['tools/paddock-dev/src/pre_push/gates.rs'];
   const ctx = { files: () => files, read: () => 'f("docker");\n' };
   const out = check.run(ctx);
   assert.equal(out.length, 1);
-  assert.equal(out[0].severity, 'warn');
-  assert.equal(check.mode, 'report-only');
+  assert.equal(out[0].severity, 'error');
+  assert.equal(check.mode, 'gate');
 });
 
 test('C172: developer commands and shared crates are in scope, CI-only dev code is not', () => {
@@ -42,4 +44,17 @@ test('C172: developer commands and shared crates are in scope, CI-only dev code 
 
 test('C172: app developer scripts are in scope', () => {
   assert.deepEqual(localVmSites('set -e\n"$docker" run x\ndocker run --rm x\n', 'apps/dyno/scripts/linux-verify.sh'), [3]);
+});
+
+test('C172: a container start below a test item is found: a copy of the real test_cache/mod.rs with docker appended after its test module (ER-33, rule 131)', () => {
+  const real = readFileSync(`${PADDOCK}/tools/paddock-dev/src/test_cache/mod.rs`, 'utf8');
+  assert.ok(real.includes('#[cfg(test)]'), 'the real file has a test item near its top');
+  assert.deepEqual(rs(real), [], 'the real file starts no container');
+  const planted = `${real}${real.endsWith('\n') ? '' : '\n'}Command::new("docker");\n`;
+  assert.deepEqual(rs(planted, 'tools/paddock-dev/src/test_cache/mod.rs'), [planted.split('\n').length - 1]);
+});
+
+test('C172: a leading `#[cfg(test)] mod tests;` or `use` hides nothing below it', () => {
+  assert.deepEqual(rs('#[cfg(test)]\nmod tests;\nfn a() {\n    Command::new("docker");\n}\n'), [4]);
+  assert.deepEqual(rs('#[cfg(test)]\nuse x::y;\nfn a() { f("docker"); }\n'), [3]);
 });

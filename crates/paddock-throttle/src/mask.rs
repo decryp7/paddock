@@ -76,12 +76,14 @@ pub fn mask_args(args: &[String]) -> Vec<String> {
     for a in args {
         match base(a) {
             "mysql" | "mysqldump" | "mariadb" | "sshpass" if tool.is_empty() => tool = "mysql",
+            // conformance: no-local-vm — compares a tool name to mask its arguments, starts nothing
             "docker" if tool.is_empty() => tool = "docker",
             "curl" if tool.is_empty() => tool = "curl",
             "login" => login = true,
             _ => {}
         }
     }
+    // conformance: no-local-vm — compares a tool name to mask its arguments, starts nothing
     let pw = tool == "mysql" || (tool == "docker" && login);
     let curl = tool == "curl";
     let mut out: Vec<String> = Vec::with_capacity(args.len());

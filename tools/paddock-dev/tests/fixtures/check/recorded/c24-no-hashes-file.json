@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C24"
+ ],
+ "findings": [
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/hashes.json",
+   "line": 1,
+   "message": "missing: the screenshots have no recorded hashes",
+   "fix": "Regenerate with SCREENSHOTS=1 (captureDocScreens writes hashes.json)."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

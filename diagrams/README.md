@@ -21,9 +21,9 @@ The shared way to draw Debrief, Pitcrew, Pitwall, Dyno and Spotter diagrams. The
 3. Export: `scripts/export-diagrams.sh` (copy it from `diagrams/scripts/` once into the app's `scripts/`).
 4. Look at the PNG and a dark render before you commit.
 5. Never edit an exported SVG by hand (ER-40). CI re-exports every `.drawio` with the pinned draw.io (`ci-image/Dockerfile`,
-   `DRAWIO_VERSION`) and fails on a difference: `node scripts/svg-drift.mjs` runs the same check where draw.io is installed
+   `DRAWIO_VERSION`) and fails on a difference: `./dev svg-drift` runs the same check where draw.io is installed
    (`DRAWIO=<path>` to point at it). It ignores what depends on the host's fonts (the fallback text's wrapping, up to 12 px of root size and a sideways
-   shift of the whole drawing) and nothing else; `scripts/svg-drift.mjs` lists exactly what it normalises. A SVG is expected at `<dir>/svg/<name>.svg`, or where `EXPORT_DIRS` in the script says (Sighter's);
+   shift of the whole drawing) and nothing else; `tools/paddock-dev/src/svg_drift.rs` lists exactly what it normalises. A SVG is expected at `<dir>/svg/<name>.svg`, or where `EXPORT_DIRS` in that file says (Sighter's);
    a source whose SVG is nowhere fails as "not measured".
 
 ## Load the shape library

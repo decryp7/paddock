@@ -1,0 +1,1194 @@
+// ci-runs-reader: ./dev land waits on a run still going, reads a finished run's conclusion and failed jobs (rerun once on infra), and the failed-first guard's chain; its verdict is the one landing reader (verdict_landing_at)
+//! The real world of `./dev land` ([`super::Ports`]): git in the invoking checkout and in a landing worktree of its own, the Gitea API
+//! through the one landing reader, and the tool's own commands. No decision lives here; they are in the parent module.
+//!
+//! Which binary runs what (user decisions 758 and 766 a): what touches shared state runs with main's tool: the push check with MAIN's
+//! built tool binary (`<tool cache>/bin/<hash of origin/main's tool inputs>/paddock-dev-*`), never the branch's own `./dev`, and the
+//! worktree, dispatch, wait, fix-item and clean-up commands with this tool itself (the integrator starts `./dev land` from a checkout of
+//! main). What reads the merged tree's own registers runs with the MERGED TREE's tool, built or fetched through that tree's own `./dev`
+//! wrapper (`./dev --print-binary`): the self-check rows of the push check (`--tree-tool`: the gate register and the goldens, the check
+//! lists among them), rule 54 (its plan and its run) and `landing-held`. Each step's end event names the tools it ran with their hashes
+//! ([`Ports::take_tools`]). The sccache server is never stopped or restarted here (user decision 723).
+//! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
+
+use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Rule54};
+use crate::ci_runs::client::Client;
+use crate::ci_runs::{dispatch_guards, rule54, verdict};
+use crate::input_hash;
+use crate::wait::CurlHttp;
+use paddock_proc::{Outcome as ProcOutcome, Sink, run_waited};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The longest one plain git call takes (a fetch, an ls-remote, a merge without hooks): a hang detector, far above the seconds they take.
+pub const GIT_MAX: Duration = Duration::from_secs(600);
+
+/// The most bytes of a step's log read back for its error line.
+const TAIL: usize = 64 * 1024;
+
+/// The real ports.
+pub struct Real {
+    /// The invoking checkout.
+    pub root: PathBuf,
+    /// The bound of each long step (a wait, a dispatch, rule 54, a push whose hook runs the due rows).
+    pub max: Duration,
+    /// Where each step's log goes.
+    pub logs: PathBuf,
+    /// The Gitea server and repository.
+    pub server: String,
+    /// The repository.
+    pub repo: String,
+    /// This tool's binary, for its own commands.
+    pub tool: PathBuf,
+    /// The landing worktree of the branch being landed.
+    worktree: Option<PathBuf>,
+    seq: u32,
+    /// The log of the last child, named in its error.
+    last_log: Option<PathBuf>,
+    /// The tools the steps ran since the last [`Ports::take_tools`].
+    tools_used: Vec<String>,
+    /// The merged tree's own tool: the landing worktree's head it was resolved for, its binary and its embedded hash.
+    tree: Option<(String, PathBuf, String)>,
+}
+
+/// A child's end: its exit code (`None` when it timed out) and its log.
+struct Ran {
+    code: Option<i32>,
+    log: PathBuf,
+}
+
+impl Ran {
+    fn text(&self) -> String {
+        let bytes = std::fs::read(&self.log).unwrap_or_default();
+        let from = bytes.len().saturating_sub(TAIL);
+        String::from_utf8_lossy(&bytes[from..]).into_owned()
+    }
+
+    /// The `::error::` lines of its output, else its last non-empty line, with the log's path.
+    fn why(&self, what: &str) -> String {
+        let text = self.text();
+        let errors: Vec<&str> = text.lines().filter(|l| l.contains("::error::")).collect();
+        let line = if errors.is_empty() {
+            text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()
+        } else {
+            errors.join(" | ")
+        };
+        let ended = match self.code {
+            Some(c) => format!("exit {c}"),
+            None => "timed out".into(),
+        };
+        format!("{what} ended {ended}: {} (log {})", line.trim(), self.log.display())
+    }
+}
+
+/// The arguments of `./dev land`'s push check: the fast rows (`--set land`, decision 788 b) with the merged tree's own tool for the
+/// self-check rows (decision 766 a). A pure function so a test sees the row set.
+pub fn push_check_args(tree_tool: &str) -> Vec<String> {
+    ["check", "--pre-push", "--set", "land", "--tree-tool", tree_tool]
+        .map(String::from)
+        .into()
+}
+
+/// What a passing slim push check says for its step's end event: the rows it left to the landing CI run (the `skip` lines of its table
+/// whose reason starts with [`crate::pre_push::skip::LANDING_CI_PREFIX`]) and its own summary line. Never "passed" for a left-out row (ER-33).
+pub fn push_check_detail(log: &str) -> String {
+    let prefix = crate::pre_push::skip::LANDING_CI_PREFIX;
+    let left: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("skip "))
+        .filter_map(|rest| {
+            let rest = rest.trim_start();
+            let (id, reason) = rest.split_once("  ")?;
+            reason.trim_start().starts_with(prefix).then_some(id.trim())
+        })
+        .collect();
+    let summary = log
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("pre-push:") && l.contains(" passed, "))
+        .map_or("the fast rows passed", |l| l.trim_start_matches("pre-push:").trim());
+    if left.is_empty() {
+        format!("{summary}; no host-test row was due")
+    } else {
+        format!(
+            "{summary}; SKIPPED here, left to the landing CI run (ER-8, not passed): {}",
+            left.join(", ")
+        )
+    }
+}
+
+/// The run a successful `ci dispatch` printed (its last `run <id>` line).
+fn run_of(ran: &Ran) -> Option<u64> {
+    if ran.code != Some(0) {
+        return None;
+    }
+    ran.text()
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok()))
+}
+
+/// The slug a branch name gives in a folder or ref name (`ci/one-command-land` -> `ci-one-command-land`), as the throwaway refs make it.
+pub fn slug(branch: &str) -> String {
+    branch
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '-' })
+        .collect()
+}
+
+/// The remote refs a landed `branch` leaves, from `git ls-remote --heads` lines: the branch, its trials, its sync refs and its rule 54
+/// throwaways. Listed for the user's delete script; this tool never deletes a ref.
+pub fn leftover_refs(ls_remote: &str, branch: &str) -> Vec<String> {
+    let exact = [format!("refs/heads/{branch}"), format!("refs/heads/trial/{branch}")];
+    let prefixes = [format!("refs/heads/sync/{branch}/"), format!("refs/heads/trial/sync/{branch}/")];
+    // `throwaway/rule54-<slug>-<the tip's 9 hex digits>-<apps>` ([`crate::ci_runs::rule54::throwaway_ref`]): the digits tell this branch's
+    // throwaways from those of a branch whose name only starts with this one.
+    let throwaway = format!(
+        "refs/heads/{}{}-",
+        crate::ci_runs::dispatch::RULE54_PREFIX,
+        slug(branch).trim_matches('-')
+    );
+    let is_throwaway = |r: &str| {
+        r.strip_prefix(throwaway.as_str())
+            .is_some_and(|rest| rest.len() > 10 && rest.as_bytes()[..9].iter().all(u8::is_ascii_hexdigit) && rest.as_bytes()[9] == b'-')
+    };
+    let mut out: Vec<String> = ls_remote
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .filter(|r| exact.iter().any(|e| e == r) || prefixes.iter().any(|p| r.starts_with(p.as_str())) || is_throwaway(r))
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What `ci landing-held`'s exit says (0 may land, 5 refused, 6 not held; anything else, a timeout included, is not held: ER-33).
+pub fn held_of(code: Option<i32>, why: String) -> Held {
+    match code {
+        Some(0) => Held::Landable,
+        Some(5) => Held::Refused(why),
+        _ => Held::NotHeld(why),
+    }
+}
+
+/// The gates rule 54 runs with (decided before it starts): off only when it builds something and the counting run tested every app it
+/// builds, the reading `landing-held` holds a gates-off record by ([`crate::ci_runs::rule54::landing_state`], decision 382); otherwise on.
+pub fn gates_for(targets: &[String], tested: &std::collections::BTreeSet<String>) -> Gates {
+    if !targets.is_empty() && targets.iter().all(|t| tested.contains(t)) {
+        Gates::Off
+    } else {
+        Gates::On
+    }
+}
+
+/// The apps a `ci rule54 --dry-run --json` answer would dispatch (its `apps` with a workflow and no `skipped` verdict).
+pub fn rule54_targets(json: &serde_json::Value) -> Result<Vec<String>, String> {
+    let apps = json["apps"].as_array().ok_or("the rule 54 plan has no `apps` list")?;
+    Ok(apps
+        .iter()
+        .filter(|a| a["workflow"].is_string() && a["verdict"] != "skipped")
+        .filter_map(|a| a["app"].as_str().map(str::to_string))
+        .collect())
+}
+
+impl Real {
+    /// The real ports over the checkout at `root`, the step logs under `logs`.
+    pub fn new(root: PathBuf, max: Duration, logs: PathBuf, server: String, repo: String, tool: PathBuf) -> Real {
+        Real {
+            root,
+            max,
+            logs,
+            server,
+            repo,
+            tool,
+            worktree: None,
+            seq: 0,
+            last_log: None,
+            tools_used: Vec::new(),
+            tree: None,
+        }
+    }
+
+    fn wt(&self) -> Result<&Path, String> {
+        self.worktree
+            .as_deref()
+            .ok_or_else(|| "no landing worktree yet (prepare did not run)".to_string())
+    }
+
+    /// Runs `program args` in `cwd`, its whole output into the next step log, at most `timeout`. Prompts are off (a fetch or push never
+    /// waits on a password prompt); the environment is the caller's, so `GITEA_TOKEN` reaches the tool's own commands and never a
+    /// command line.
+    fn child(&mut self, name: &str, program: &Path, args: &[&str], cwd: &Path, timeout: Duration) -> Result<Ran, String> {
+        self.seq += 1;
+        std::fs::create_dir_all(&self.logs).map_err(|e| format!("{}: {e}", self.logs.display()))?;
+        let log = self.logs.join(format!("{:02}-{name}.log", self.seq));
+        // git through the one builder that clears a hook's GIT_DIR and the like (crate::git_env); every other program through paddock-proc.
+        let mut cmd = if program == Path::new("git") {
+            crate::git_env::git()
+        } else {
+            paddock_proc::command(program)
+        };
+        cmd.args(args)
+            .current_dir(cwd)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never");
+        eprintln!(
+            "land: {} {} (in {}, at most {}; log {})",
+            program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            args.join(" "),
+            cwd.display(),
+            crate::wait::fmt_duration(timeout),
+            log.display()
+        );
+        let outcome = run_waited(cmd, timeout, Sink::File(log.clone())).map_err(|e| format!("{name} could not start: {e}"))?;
+        self.last_log = Some(log.clone());
+        let code = match outcome {
+            ProcOutcome::Exited(s) => Some(s.code().unwrap_or(-1)),
+            ProcOutcome::TimedOut | ProcOutcome::OutputCap => None,
+        };
+        Ok(Ran { code, log })
+    }
+
+    fn git(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
+        self.child(name, Path::new("git"), args, cwd, timeout)
+    }
+
+    /// A git call that must succeed: its standard output and error, trimmed.
+    fn git_ok(&mut self, name: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
+        let ran = self.git(name, cwd, args, GIT_MAX)?;
+        if ran.code == Some(0) {
+            Ok(ran.text().trim().to_string())
+        } else {
+            Err(ran.why(&format!("git {}", args.join(" "))))
+        }
+    }
+
+    fn own(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
+        let tool = self.tool.clone();
+        self.used(format!(
+            "this run's own tool (main's) {} ({})",
+            input_hash::EMBEDDED.unwrap_or("of unknown hash"),
+            tool.display()
+        ));
+        self.child(name, &tool, args, cwd, timeout)
+    }
+
+    fn used(&mut self, what: String) {
+        if !self.tools_used.contains(&what) {
+            eprintln!("land: with {what}");
+            self.tools_used.push(what);
+        }
+    }
+
+    /// The merged tree's own tool (decision 766 a): built or fetched through the landing worktree's own `./dev` wrapper
+    /// (`./dev --print-binary`, which builds the binary for that tree's tool inputs when the cache lacks it), once per head.
+    fn tree_tool(&mut self) -> Result<PathBuf, String> {
+        let wt = self.wt()?.to_path_buf();
+        let head = self.git_ok("tree-head", &wt, &["rev-parse", "HEAD"])?;
+        if let Some((h, bin, hash)) = self.tree.clone()
+            && h == head
+        {
+            self.used(format!("the merged tree's tool {hash} ({})", bin.display()));
+            return Ok(bin);
+        }
+        let ran = self.child("tree-tool", &wt.join("dev"), &["--print-binary"], &wt, self.max)?;
+        if ran.code != Some(0) {
+            return Err(ran.why("./dev --print-binary in the landing worktree (the merged tree's tool)"));
+        }
+        let text = ran.text();
+        let bin = text
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && Path::new(l).is_file())
+            .map(PathBuf::from)
+            .ok_or_else(|| ran.why("./dev --print-binary named no binary"))?;
+        let said = self.child("tree-tool-hash", &bin, &["self", "hash"], &wt, GIT_MAX)?;
+        let hash = said
+            .text()
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("embedded ").map(|h| h.trim().to_string()))
+            .ok_or_else(|| said.why("self hash of the merged tree's tool (no `embedded` line)"))?;
+        self.tree = Some((head, bin.clone(), hash.clone()));
+        self.used(format!("the merged tree's tool {hash} ({})", bin.display()));
+        Ok(bin)
+    }
+
+    /// Runs the merged tree's own tool (decision 766 a).
+    fn tree_run(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
+        let bin = self.tree_tool()?;
+        self.child(name, &bin, args, cwd, timeout)
+    }
+
+    fn rev(&mut self, rev: &str) -> Result<String, String> {
+        let root = self.root.clone();
+        let out = self.git_ok(
+            "rev-parse",
+            &root,
+            &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")],
+        )?;
+        let sha = out.lines().last().unwrap_or("").trim().to_string();
+        if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Ok(sha)
+        } else {
+            Err(format!("{rev} did not resolve to a commit ({out:?})"))
+        }
+    }
+
+    fn client_token(&self) -> Result<String, String> {
+        crate::ci_runs::token().map_err(|e| e.text().to_string())
+    }
+
+    /// MAIN's tool binary: the cached build of `origin/main`'s tool inputs (this binary when it is that build), recorded with its hash.
+    /// `Err` names the next step.
+    fn main_tool(&mut self) -> Result<PathBuf, String> {
+        let (path, hash) = self.main_tool_at()?;
+        self.used(format!("main's tool {hash} ({})", path.display()));
+        Ok(path)
+    }
+
+    fn main_tool_at(&self) -> Result<(PathBuf, String), String> {
+        let env = |k: &str| std::env::var(k).ok();
+        let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+        let h = input_hash::compute_at(&input_hash::Real, &env, &vars, &self.root, "tools/paddock-dev", "origin/main")
+            .map_err(|e| format!("the hash of origin/main's tool could not be computed: {}", e.text()))?;
+        if input_hash::EMBEDDED == Some(h.hash.as_str()) {
+            return crate::tool_cache::self_exe()
+                .map(|p| (p, h.hash.clone()))
+                .map_err(|e| e.to_string());
+        }
+        let envmap: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+        let dir = crate::tool_cache::home(&envmap)?.join("bin").join(&h.hash);
+        let found = std::fs::read_dir(&dir).ok().and_then(|d| {
+            d.filter_map(Result::ok)
+                .map(|e| e.path())
+                .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("paddock-dev-")) && p.is_file())
+        });
+        found.map(|p| (p, h.hash.clone())).ok_or_else(|| {
+            format!(
+                "main's tool {} is not built here ({} has no paddock-dev binary): run `./dev self hash` once in a checkout of origin/main, \
+                 which builds it, then land again",
+                h.hash,
+                dir.display()
+            )
+        })
+    }
+
+    /// The worktree root, through the worktree tool's own resolver (`paddock.worktreeRoot`, then its setting).
+    fn worktree_root(&mut self) -> Result<PathBuf, String> {
+        let repo = crate::worktree::git::Repo::discover(&self.root).map_err(|e| format!("the repository cannot be found: {e}"))?;
+        crate::worktree::ops::resolve_root(&repo, None, &|k| std::env::var(k).ok()).map_err(|e| e.text().to_string())
+    }
+}
+
+impl Ports for Real {
+    fn fetch(&mut self) -> Result<String, String> {
+        let root = self.root.clone();
+        self.git_ok("fetch", &root, &["fetch", "--quiet", "origin"])?;
+        self.rev("refs/remotes/origin/main")
+    }
+
+    fn head(&mut self, branch: &str) -> Result<String, String> {
+        self.rev(&format!("refs/remotes/origin/{branch}"))
+            .map_err(|e| format!("origin has no branch {branch} ({e}): push it first"))
+    }
+
+    fn holds(&mut self, head: &str, main: &str) -> Result<bool, String> {
+        let root = self.root.clone();
+        let ran = self.git("is-ancestor", &root, &["merge-base", "--is-ancestor", main, head], GIT_MAX)?;
+        match ran.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(ran.why("git merge-base --is-ancestor")),
+        }
+    }
+
+    fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
+        let name = format!("land-{}", slug(branch));
+        let path = self.worktree_root()?.join(&name);
+        if path.join(".git").exists() {
+            // An earlier landing of this branch left it (a stop touches nothing more): used again only when it is clean.
+            let status = self.git_ok("status", &path, &["status", "--porcelain", "--untracked-files=no"])?;
+            if !status.is_empty() {
+                return Err(format!(
+                    "the landing worktree {} has uncommitted changes: read them, then remove it with `./dev worktree drop {}`",
+                    path.display(),
+                    path.display()
+                ));
+            }
+            self.git_ok("checkout", &path, &["checkout", "--quiet", "--detach", head])?;
+        } else {
+            let root = self.root.clone();
+            let owner = format!("integrator:land-{}", slug(branch));
+            let ran = self.own(
+                "worktree-add",
+                &root,
+                &["worktree", "add", &name, "--detach", "--base", head, "--owner", &owner],
+                self.max,
+            )?;
+            if ran.code != Some(0) {
+                return Err(ran.why("worktree add"));
+            }
+        }
+        self.worktree = Some(path);
+        Ok(())
+    }
+
+    fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
+        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan, Spec};
+        let wt = self.wt()?.to_path_buf();
+        // The one entry for a tool's merge (user decision 337): its message, the branch's own `Reverted:` answers read from the merge as
+        // made, and the merge drivers of `.gitattributes`. The member trailer names origin/main, as the subject did for merges by hand.
+        let spec = Spec {
+            what: "land",
+            subject: format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]),
+            member: "origin/main",
+            member_sha: main,
+            relands: &[],
+            known: Vec::new(),
+            extra: Vec::new(),
+        };
+        let drivers = crate::merge_drivers::merge_prefix(&wt, crate::git::driver_exe().as_deref())?;
+        let max = self.max;
+        let log = self.logs.join(format!("{:02}-merge-main.log", self.seq + 1));
+        self.seq += 1;
+        let run = |args: &[&str]| -> Result<GitRan, String> {
+            let mut cmd = crate::git_env::git();
+            cmd.args(args).current_dir(&wt).env("GIT_TERMINAL_PROMPT", "0");
+            let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(max)).map_err(|e| format!("git could not run: {e}"))?;
+            let (o, e) = (out.stdout_text(), out.stderr_text());
+            let note = format!("$ git {}\n{o}{e}\n", args.join(" "));
+            // silent: the step log is a record; the answer goes back to the caller either way
+            let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(note.as_bytes())
+            });
+            Ok(GitRan {
+                ok: out.success(),
+                out: o,
+                err: e,
+            })
+        };
+        let mut maker = MergeMaker {
+            drivers,
+            git: run,
+            member_sha: main.to_string(),
+            how: MessageArg::Inline,
+            quiet: true,
+        };
+        eprintln!(
+            "land: merge origin/main {} into {branch} in {} (log {})",
+            &main[..9.min(main.len())],
+            wt.display(),
+            log.display()
+        );
+        let merged = tool_merge::merge(&mut maker, &wt, &spec, &crate::merge_check::answer_lines, &mut |_, _| ())?;
+        match merged {
+            Merged::Made { head, .. } | Merged::Unchanged(head) => Ok(Merge::Made(head)),
+            Merged::Refused(ran) => {
+                let conflicted = self
+                    .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
+                    .unwrap_or_default();
+                // The merge is undone, so the worktree is left as it was: the queue goes on past a conflict (user decision 772 b), and
+                // the next landing uses this worktree again only when it is clean.
+                let aborted = self.git_ok("merge-abort", &wt, &["merge", "--abort"]);
+                let left = left_clean(self, &wt);
+                match (conflicted.is_empty(), aborted, left) {
+                    (_, Err(e), _) => Err(format!(
+                        "git merge refused ({}) and `git merge --abort` failed: {e}; the landing worktree {} needs a look",
+                        ran.err.trim(),
+                        wt.display()
+                    )),
+                    (_, Ok(_), Err(e)) => Err(format!(
+                        "the merge was aborted but the landing worktree {} is not clean: {e}",
+                        wt.display()
+                    )),
+                    (true, Ok(_), Ok(())) => Err(format!("git merge refused: {} (log {})", ran.err.trim(), log.display())),
+                    (false, Ok(_), Ok(())) => Ok(Merge::Conflict(conflicted.lines().collect::<Vec<_>>().join(", "))),
+                }
+            }
+        }
+    }
+
+    fn merge_check(&mut self, head: &str) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        let ran = self.own("merge-check", &wt, &["merge", "check", head], self.max)?;
+        if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
+    }
+
+    fn number_rules(&mut self, _branch: &str, head: &str) -> Result<Numbering, String> {
+        let wt = self.wt()?.to_path_buf();
+        eprintln!("land: numbering the NEW- rules of the merged tree in {}", wt.display());
+        // The one function `./dev rules number` calls too: free numbers are those of this tree, origin/main and every open origin branch.
+        let numbered = crate::rules_number::number_tree(&crate::input_hash::Real, &wt, false);
+        let plan = match numbered {
+            Ok((plan, _)) => plan,
+            Err(e) => {
+                // silent: the numbering's own error is returned; the tree is put back so the next landing finds it clean
+                let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
+                return Err(e);
+            }
+        };
+        if plan.numbered.is_empty() {
+            return Ok(Numbering {
+                head: head.to_string(),
+                assigned: Vec::new(),
+            });
+        }
+        let assigned: Vec<(String, u32)> = plan.numbered.iter().map(|n| (n.slug.clone(), n.number)).collect();
+        let finish = |me: &mut Real| -> Result<String, String> {
+            // A check whose rule field changed makes the generated lists stale: the merged tree's own tool writes them.
+            let ran = me.tree_run("number-lists", &wt, &["check", "lists"], me.max)?;
+            if ran.code != Some(0) {
+                return Err(ran.why("check lists after numbering"));
+            }
+            me.git_ok("number-add", &wt, &["add", "--all"])?;
+            let list = assigned.iter().map(|(s, n)| format!("NEW-{s} {n}")).collect::<Vec<_>>().join(", ");
+            let subject = format!("chore(rules): number the new rules at landing ({list})");
+            let subject: String = subject.chars().take(100).collect();
+            me.git_ok("number-commit", &wt, &["commit", "-q", "-m", &subject])?;
+            me.git_ok("number-head", &wt, &["rev-parse", "HEAD"])
+        };
+        match finish(self) {
+            Ok(h) => Ok(Numbering { head: h, assigned }),
+            Err(e) => {
+                // silent: the failure above is returned; the tree is put back so the next landing finds it clean
+                let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
+                Err(e)
+            }
+        }
+    }
+
+    fn push_check(&mut self, _head: &str) -> Result<String, String> {
+        let wt = self.wt()?.to_path_buf();
+        let tool = self.main_tool()?;
+        let tree = self.tree_tool()?.display().to_string();
+        eprintln!(
+            "land: the push check runs with main's tool {}; its self-check rows with the merged tree's tool {tree}",
+            tool.display()
+        );
+        // The fast rows only (decision 788 b): the host tests run once, in the landing CI run on this exact commit (ER-8). The table lists
+        // each of them as skipped with that reason; this reads those lines back so the step's end event says it too, never "passed".
+        let args = push_check_args(&tree);
+        let ran = self.child(
+            "push-check",
+            &tool,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            &wt,
+            self.max,
+        )?;
+        if ran.code == Some(0) {
+            Ok(push_check_detail(&ran.text()))
+        } else {
+            Err(ran.why("check --pre-push (main's tool)"))
+        }
+    }
+
+    fn push_branch(&mut self, branch: &str, _head: &str) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        let refspec = format!("HEAD:refs/heads/{branch}");
+        let ran = self.git("push-branch", &wt, &["push", "origin", &refspec], self.max)?;
+        if ran.code == Some(0) {
+            Ok(())
+        } else {
+            Err(ran.why("git push (branch)"))
+        }
+    }
+
+    fn ci_state(&mut self, head: &str) -> CiState {
+        let token = match self.client_token() {
+            Ok(t) => t,
+            Err(e) => return CiState::NotMeasured(e),
+        };
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+        // A run of the head still going is waited on, never dispatched again.
+        let page = match client.runs_page_where(1, &format!("head_sha={head}")) {
+            Ok(p) => p,
+            Err(e) => return CiState::NotMeasured(format!("the runs of {head} could not be listed: {e}")),
+        };
+        if let Some(r) = page
+            .runs
+            .iter()
+            .filter(|r| r.workflow() == "ci.yml" && r.status != "completed")
+            .max_by_key(|r| r.id)
+        {
+            return CiState::Running { run: r.id };
+        }
+        let any_ci = page.runs.iter().any(|r| r.workflow() == "ci.yml");
+        let root = self.worktree.clone().unwrap_or_else(|| self.root.clone());
+        match verdict::verdict_landing_at(&mut client, "ci.yml", head, &root) {
+            verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => CiState::Green { run },
+            verdict::Verdict::Red { run: Some(run), reason } => CiState::Red { run, reason },
+            verdict::Verdict::Red { run: None, reason } => CiState::NoRun(reason),
+            verdict::Verdict::NotMeasured(why) if !any_ci => CiState::NoRun(why),
+            verdict::Verdict::NotMeasured(why) => CiState::NotMeasured(why),
+        }
+    }
+
+    fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, String> {
+        let wt = self.wt()?.to_path_buf();
+        let max = crate::wait::fmt_duration(self.max);
+        let args = super::dispatch_args(branch, &max, None);
+        let ran = self.own("dispatch", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
+        run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
+    }
+
+    fn wait(&mut self, run: u64) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        let max = crate::wait::fmt_duration(self.max);
+        let ran = self.own(
+            &format!("wait-{run}"),
+            &wt,
+            &["wait", "--ci-run", &run.to_string(), "--max", &max],
+            self.max + Duration::from_secs(120),
+        )?;
+        // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
+        if ran.text().contains(&format!("run {run} finished:")) {
+            Ok(())
+        } else {
+            Err(ran.why("wait --ci-run"))
+        }
+    }
+
+    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String> {
+        let token = self.client_token()?;
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+        // The failed-first guard's own reading of the branch's runs (ER-22): a round is due when it would refuse a full run.
+        let runs = dispatch_guards::read_train(&mut client, "ci.yml", branch)?;
+        match dispatch_guards::failed_first(&runs, head, "ci.yml", branch) {
+            dispatch_guards::Finding::Refuse { .. } => Ok(dispatch_guards::red_chain(&runs).map(|(full, newest_red)| Due {
+                run: newest_red,
+                head: full.head.clone(),
+            })),
+            dispatch_guards::Finding::NotMeasured(why) => Err(why),
+            _ => Ok(None),
+        }
+    }
+
+    fn quiet_window(&mut self) -> Result<Option<String>, String> {
+        let root = self.root.clone();
+        let ran = self.git("quiet-window", &root, &["config", "--get", super::QUIET_WINDOW_KEY], GIT_MAX)?;
+        let text = match ran.code {
+            Some(0) => ran.text().trim().to_string(),
+            // Exit 1: the key is not set.
+            Some(1) => super::DEFAULT_QUIET_WINDOW_UTC.to_string(),
+            _ => return Err(ran.why(&format!("git config --get {}", super::QUIET_WINDOW_KEY))),
+        };
+        let window = super::parse_window(&text)?;
+        let now = crate::ci_runs::rule54::window::now_utc();
+        let said = super::window_refusal(window, now);
+        eprintln!(
+            "land: quiet window {text} UTC, now minute {now} of the UTC day: {}",
+            if said.is_some() { "inside" } else { "outside" }
+        );
+        Ok(said)
+    }
+
+    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
+        let git = crate::git::Git::new(&self.root);
+        let chain = crate::ci_runs::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
+        eprintln!(
+            "land: {} and the commits it differs from only by merges of main: {}",
+            &to[..9.min(to.len())],
+            chain.iter().map(|c| &c[..9.min(c.len())]).collect::<Vec<_>>().join(" ")
+        );
+        Ok(chain.iter().any(|c| c == from))
+    }
+
+    fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
+        let wt = self.wt()?.to_path_buf();
+        let max = crate::wait::fmt_duration(self.max);
+        let args = super::dispatch_args(branch, &max, Some(since));
+        let ran = self.own("round", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
+        run_of(&ran).ok_or_else(|| ran.why("ci dispatch (failed-only round)"))
+    }
+
+    fn run_green(&mut self, run: u64) -> Result<bool, String> {
+        let token = self.client_token()?;
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+        let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
+        if info.status != "completed" {
+            return Err(format!("run {run} is {} after its wait", info.status));
+        }
+        Ok(info.conclusion == "success")
+    }
+
+    fn faults(&mut self, run: u64) -> Faults {
+        let token = match self.client_token() {
+            Ok(t) => t,
+            Err(e) => return Faults::Unreadable(e),
+        };
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+        let read = match rule54::read_run(&mut client, run) {
+            Ok(r) => r,
+            Err(e) => return Faults::Unreadable(e),
+        };
+        let page = format!("{}/{}/actions/runs/{run}", self.server.trim_end_matches('/'), self.repo);
+        if let Some(j) = read.failed.iter().find(|j| !j.fault.is_infra()) {
+            return Faults::Real {
+                job: j.name.clone(),
+                error: j.error.clone(),
+                url: format!("{page} (job {})", j.id),
+            };
+        }
+        if !read.unsettled.is_empty() {
+            return Faults::Unreadable(format!("jobs that did not settle: {}", read.unsettled.join(", ")));
+        }
+        if read.failed.is_empty() || read.unread > 0 {
+            return Faults::Unreadable(format!(
+                "run {run} is red but {} of its failed jobs could be read",
+                if read.failed.is_empty() {
+                    "none".to_string()
+                } else {
+                    format!("only {}", read.failed.len())
+                }
+            ));
+        }
+        Faults::Infra(
+            read.failed
+                .iter()
+                .map(|j| format!("{}: {}", j.name, j.fault.next_step().unwrap_or_else(|| "infra".into())))
+                .collect(),
+        )
+    }
+
+    fn rerun(&mut self, run: u64) -> Result<(), String> {
+        let token = self.client_token()?;
+        let mut http = CurlHttp;
+        let (attempt, alone) = {
+            let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+            let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
+            let read = rule54::read_run(&mut client, run)?;
+            // A job whose own state or runner was at fault is rerun alone (Gitea's per-job rerun), as `ci rule54` does.
+            let alone = match read.failed.as_slice() {
+                [one] if one.fault.reruns_alone() => Some(one.id),
+                _ => None,
+            };
+            (info.run_attempt, alone)
+        };
+        rule54::rerun_failed_jobs(&mut http, &self.server, &self.repo, &token, run, attempt, alone)
+    }
+
+    fn rule54_gates(&mut self, branch: &str, _head: &str, run: u64) -> Result<Gates, String> {
+        let wt = self.wt()?.to_path_buf();
+        let train = format!("origin/{branch}");
+        let ran = self.tree_run(
+            "rule54-plan",
+            &wt,
+            &["ci", "rule54", "--train", &train, "--dry-run", "--json"],
+            self.max,
+        )?;
+        if ran.code != Some(0) {
+            return Err(ran.why("ci rule54 --dry-run"));
+        }
+        let text = ran.text();
+        let json = text
+            .lines()
+            .rev()
+            .find_map(|l| {
+                serde_json::from_str::<serde_json::Value>(l.trim())
+                    .ok()
+                    .filter(serde_json::Value::is_object)
+            })
+            .ok_or_else(|| ran.why("ci rule54 --dry-run --json (no JSON answer)"))?;
+        let targets = rule54_targets(&json)?;
+        let tested = crate::ci_runs::tested_apps(&self.server, &self.repo, "ci.yml", run);
+        let gates = gates_for(&targets, &tested);
+        eprintln!(
+            "land: rule 54 builds [{}]; run {run} tested [{}]: gates {gates:?}",
+            targets.join(", "),
+            tested.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+        Ok(gates)
+    }
+
+    fn rule54(&mut self, branch: &str, _head: &str, gates: Gates) -> Rule54 {
+        let wt = match self.wt() {
+            Ok(w) => w.to_path_buf(),
+            Err(e) => return Rule54::NotMeasured(e),
+        };
+        let train = format!("origin/{branch}");
+        let max = crate::wait::fmt_duration(self.max);
+        let flag = match gates {
+            Gates::On => "--gates",
+            Gates::Off => "--no-gates",
+        };
+        let ran = match self.tree_run(
+            "rule54",
+            &wt,
+            &["ci", "rule54", "--train", &train, "--max", &max, flag],
+            self.max + Duration::from_secs(600),
+        ) {
+            Ok(r) => r,
+            Err(e) => return Rule54::NotMeasured(e),
+        };
+        let lines: Vec<String> = ran
+            .text()
+            .lines()
+            .filter(|l| {
+                [": green", ": red", ": accepted", ": not measured", ": skipped"]
+                    .iter()
+                    .any(|w| l.contains(w))
+            })
+            .map(str::to_string)
+            .collect();
+        let summary = if lines.is_empty() {
+            ran.why("ci rule54")
+        } else {
+            format!("{} (log {})", lines.join(" | "), ran.log.display())
+        };
+        match ran.code {
+            Some(0) => Rule54::Held(summary),
+            Some(5) => Rule54::Red(summary),
+            _ => Rule54::NotMeasured(summary),
+        }
+    }
+
+    fn landing_held(&mut self, head: &str) -> Held {
+        // The merged tree's own tool (decision 766 a): it reads the tree's rule 54 register and records with the keys the tree uses.
+        let wt = match self.wt() {
+            Ok(w) => w.to_path_buf(),
+            Err(e) => return Held::NotHeld(e),
+        };
+        let ran = match self.tree_run("landing-held", &wt, &["ci", "landing-held", "--sha", head], GIT_MAX) {
+            Ok(r) => r,
+            Err(e) => return Held::NotHeld(e),
+        };
+        held_of(ran.code, ran.why("ci landing-held"))
+    }
+
+    fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        // A plain push: the server refuses anything but a fast-forward of main, and the pre-push hook holds it on landing-held.
+        let refspec = format!("{head}:refs/heads/main");
+        let ran = self.git("push-main", &wt, &["push", "origin", &refspec], self.max)?;
+        if ran.code == Some(0) {
+            Ok(())
+        } else {
+            Err(ran.why("git push (main)"))
+        }
+    }
+
+    fn remote_main(&mut self) -> Result<String, String> {
+        let root = self.root.clone();
+        let out = self.git_ok("ls-remote", &root, &["ls-remote", "origin", "refs/heads/main"])?;
+        out.lines()
+            .find_map(|l| l.split_whitespace().next().filter(|s| s.len() == 40).map(str::to_string))
+            .ok_or_else(|| format!("git ls-remote gave no main: {out:?}"))
+    }
+
+    fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String> {
+        let root = self.root.clone();
+        let root_text = root.display().to_string();
+        let ran = self.own(
+            "fix-items",
+            &root,
+            &[
+                "ci",
+                "fix-items",
+                "--workflow",
+                "ci.yml",
+                "--sha",
+                head,
+                "--run",
+                &run.to_string(),
+                "--root",
+                &root_text,
+            ],
+            GIT_MAX,
+        )?;
+        let last = ran.text().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+        if ran.code == Some(0) {
+            Ok(format!("{last} (in {root_text})"))
+        } else {
+            Err(ran.why("ci fix-items"))
+        }
+    }
+
+    fn clean(&mut self, branch: &str) -> Result<String, String> {
+        let root = self.root.clone();
+        let mut said = Vec::new();
+        // The landing worktree first: it is this run's own, detached at main's new tip. `worktree add` locked it, and `drop` refuses a
+        // locked worktree: released (by its owner, this run) and then dropped, which still refuses uncommitted or unpushed work.
+        if let Some(wt) = self.worktree.take() {
+            let wt_text = wt.display().to_string();
+            let released = self.own("worktree-release", &root, &["worktree", "release", &wt_text], GIT_MAX)?;
+            let ran = if released.code == Some(0) {
+                self.own("worktree-drop", &root, &["worktree", "drop", &wt_text], GIT_MAX)?
+            } else {
+                released
+            };
+            if ran.code == Some(0) {
+                said.push(format!("dropped {wt_text}"));
+            } else {
+                said.push(format!("kept {wt_text}: {}", ran.why("worktree release and drop")));
+            }
+        }
+        let ran = self.own(
+            "worktree-clean",
+            &root,
+            &["worktree", "clean", "--landed", branch, "--member", branch],
+            GIT_MAX,
+        )?;
+        let last = ran.text().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+        if ran.code != Some(0) {
+            return Err(format!("{}; {}", said.join("; "), ran.why("worktree clean --landed")));
+        }
+        said.push(format!("{last} (log {})", ran.log.display()));
+        Ok(said.join("; "))
+    }
+
+    fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String> {
+        let root = self.root.clone();
+        let out = self.git_ok("ls-remote-heads", &root, &["ls-remote", "--heads", "origin"])?;
+        Ok(leftover_refs(&out, branch))
+    }
+
+    fn take_tools(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.tools_used)
+    }
+
+    fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
+        let env = |k: &str| std::env::var(k).ok();
+        let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+        input_hash::compute_at(&input_hash::Real, &env, &vars, &self.root, "tools/paddock-dev", rev)
+            .map(|h| h.hash)
+            .map_err(|e| format!("the hash of the tool at {rev} could not be computed: {}", e.text()))
+    }
+
+    fn leftover_worktree(&mut self) -> Option<String> {
+        self.worktree.as_ref().map(|w| w.display().to_string())
+    }
+
+    fn fork(&mut self, label: &str) -> Result<Box<dyn Ports + Send>, String> {
+        // Its own log folder (the step logs are numbered per world) and its own landing worktree, made by its `prepare`.
+        Ok(Box::new(Real::new(
+            self.root.clone(),
+            self.max,
+            self.logs.join(label),
+            self.server.clone(),
+            self.repo.clone(),
+            self.tool.clone(),
+        )))
+    }
+}
+
+/// Whether the worktree at `wt` has no merge in progress and no uncommitted change to a tracked file.
+fn left_clean(r: &mut Real, wt: &Path) -> Result<(), String> {
+    let ran = r.git("merge-head", wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], GIT_MAX)?;
+    if ran.code == Some(0) {
+        return Err("a merge is still in progress (MERGE_HEAD is there)".into());
+    }
+    let status = r.git_ok("status-after-abort", wt, &["status", "--porcelain", "--untracked-files=no"])?;
+    if status.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "uncommitted changes: {}",
+            status.lines().take(5).collect::<Vec<_>>().join("; ")
+        ))
+    }
+}
+
+/// The run folders kept under `<state>/land/` (docs/kept-folders.toml, entry pre-push-state): older ones are pruned at each start.
+pub const KEEP_RUNS: usize = 20;
+
+/// Where a run's step logs and events go: `<state>/land/<run id>/`.
+pub fn run_folder(root: &Path, id: &str) -> PathBuf {
+    crate::git::state_dir(root).join("land").join(id)
+}
+
+/// Claims this run's folder (its owner file holds this process's pid, so no prune takes it while it runs) and prunes the folders beyond
+/// the newest [`KEEP_RUNS`], through the push gate's own pruner (ER-22, ER-51: a kept folder has a cap and an eviction).
+pub fn claim_and_prune(folder: &Path) {
+    crate::pre_push::exec::claim_run_logs(folder);
+    if let Some(parent) = folder.parent() {
+        crate::pre_push::exec::prune_run_logs(parent, KEEP_RUNS);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// `main` with `a.txt` changed after the branch `fix/x` (which changed `b.txt`) and `fix/y` (which changed `a.txt` the other way)
+    /// left it. Built once per machine; each test copies it.
+    fn repo() -> tempfile::TempDir {
+        let t = paddock_testkit::git_fixture::template("land-merge-main", include_str!("real.rs"), |build, _ready| {
+            git_in(build, &["init", "-q", "-b", "main"]);
+            paddock_testkit::git_fixture::lf_only(build);
+            let cfg = build.join(".git").join("config");
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            std::fs::write(
+                &cfg,
+                format!("{text}[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"),
+            )
+            .unwrap();
+            std::fs::write(build.join("a.txt"), "one\n").unwrap();
+            git_in(build, &["add", "-A"]);
+            git_in(build, &["commit", "-q", "-m", "chore: base"]);
+            for (branch, file, body) in [("fix/x", "b.txt", "branch\n"), ("fix/y", "a.txt", "theirs\n")] {
+                git_in(build, &["checkout", "-q", "-b", branch, "main"]);
+                std::fs::write(build.join(file), body).unwrap();
+                git_in(build, &["add", "-A"]);
+                git_in(build, &["commit", "-qm", &format!("fix: {file}")]);
+            }
+            git_in(build, &["checkout", "-q", "main"]);
+            std::fs::write(build.join("a.txt"), "two\n").unwrap();
+            git_in(build, &["commit", "-qam", "feat: main moves"]);
+        });
+        let d = tempfile::tempdir().unwrap();
+        paddock_testkit::git_fixture::copy_tree(&t, d.path());
+        d
+    }
+
+    fn ports_at(dir: &Path, logs: &Path) -> Real {
+        let mut r = Real::new(
+            dir.to_path_buf(),
+            Duration::from_secs(120),
+            logs.to_path_buf(),
+            "https://gitea.invalid".into(),
+            "example/paddock".into(),
+            PathBuf::from("paddock-dev"),
+        );
+        r.worktree = Some(dir.to_path_buf());
+        r
+    }
+
+    /// ER-33: the merge of main into a branch, against a real local repository: a merge commit with both parents and the subject
+    /// integrators wrote by hand, made through the one merge entry; a conflict is undone, named by its files, and leaves the checkout
+    /// as it was.
+    #[test]
+    fn main_is_merged_into_the_branch_as_one_merge_commit_and_a_conflict_is_undone() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let main = git_in(dir, &["rev-parse", "main"]);
+        git_in(dir, &["checkout", "-q", "--detach", "fix/x"]);
+        let branch_tip = git_in(dir, &["rev-parse", "HEAD"]);
+        let mut p = ports_at(dir, logs.path());
+        let Merge::Made(head) = p.merge_main("fix/x", &main).unwrap() else {
+            panic!("no merge commit")
+        };
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            git_in(dir, &["rev-parse", &format!("{head}^1")]),
+            branch_tip,
+            "first parent: the branch"
+        );
+        assert_eq!(git_in(dir, &["rev-parse", &format!("{head}^2")]), main, "second parent: main");
+        let subject = git_in(dir, &["log", "-1", "--format=%s", &head]);
+        assert_eq!(subject, format!("Merge origin/main ({}) into fix/x", &main[..9]));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        // The conflict: fix/y changed a.txt the other way.
+        git_in(dir, &["checkout", "-q", "--detach", "fix/y"]);
+        let before = git_in(dir, &["rev-parse", "HEAD"]);
+        let got = p.merge_main("fix/y", &main).unwrap();
+        assert_eq!(got, Merge::Conflict("a.txt".into()));
+        assert!(
+            crate::git_env::git()
+                .args(["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+                .current_dir(dir)
+                .output()
+                .is_ok_and(|o| !o.status.success()),
+            "no merge in progress"
+        );
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), before, "nothing was committed");
+        assert_eq!(
+            git_in(dir, &["status", "--porcelain", "--untracked-files=no"]),
+            "",
+            "the merge was undone"
+        );
+    }
+
+    #[test]
+    fn the_leftover_refs_are_the_branch_its_trials_syncs_and_throwaways_and_nothing_else() {
+        let ls = "\
+a1\trefs/heads/ci/one-command-land
+a2\trefs/heads/trial/ci/one-command-land
+a3\trefs/heads/throwaway/rule54-ci-one-command-land-8396815f1-shell-demo
+a4\trefs/heads/sync/ci/one-command-land/abc1234
+a5\trefs/heads/ci/one-command-land-2
+a6\trefs/heads/throwaway/rule54-ci-one-command-land-2-123456789-x
+a7\trefs/heads/main
+";
+        let got = leftover_refs(ls, "ci/one-command-land");
+        assert_eq!(
+            got,
+            [
+                "refs/heads/ci/one-command-land",
+                "refs/heads/sync/ci/one-command-land/abc1234",
+                "refs/heads/throwaway/rule54-ci-one-command-land-8396815f1-shell-demo",
+                "refs/heads/trial/ci/one-command-land",
+            ],
+            "neither the other branch ci/one-command-land-2 nor its throwaway is listed: {got:?}"
+        );
+    }
+
+    /// Decision 788 b: the push check runs the fast rows only, and what it left to the landing run is said as skipped, never as passed.
+    #[test]
+    fn the_land_push_check_runs_the_fast_set_and_names_the_rows_it_skipped_never_as_passed() {
+        let args = push_check_args("/t/bin");
+        assert_eq!(args, ["check", "--pre-push", "--set", "land", "--tree-tool", "/t/bin"]);
+        let reason = crate::pre_push::skip::SkipReason::NotHere(crate::pre_push::skip::NotHere::LandingCi).text();
+        let log = format!(
+            "ok            fmt crates                         1.0 s run\n\
+             skip          tests crates                       {reason}\n\
+             skip          tests tools/paddock-dev            {reason}\n\
+             skip          doctests                           doctests: off\n\
+             pre-push: 27 passed, 0 failed, 0 not measured, 0 accepted, 0 broken, 8 skipped, 1 inactive\n"
+        );
+        let said = push_check_detail(&log);
+        assert!(said.contains("27 passed"), "{said}");
+        assert!(
+            said.contains("SKIPPED here") && said.contains("not passed") && said.contains("tests crates, tests tools/paddock-dev"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("doctests"),
+            "only the rows left to the landing run are named: {said}"
+        );
+        assert!(push_check_detail("pre-push: 3 passed, 0 failed\n").contains("no host-test row was due"));
+    }
+
+    #[test]
+    fn landing_held_is_read_from_its_exit_and_anything_but_0_or_5_is_not_held() {
+        assert_eq!(held_of(Some(0), "w".into()), Held::Landable);
+        assert_eq!(held_of(Some(5), "w".into()), Held::Refused("w".into()));
+        for code in [Some(6), Some(1), Some(2), None] {
+            assert_eq!(held_of(code, "w".into()), Held::NotHeld("w".into()), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn rule_54_runs_gates_off_only_when_the_counting_run_tested_every_app_it_builds() {
+        let set = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+        let apps = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        // Today's double pass: the demos ran gates off, the counting run had not tested them, landing-held refused, a gated pass followed.
+        assert_eq!(gates_for(&apps(&["shell-demo", "workbench-demo"]), &set(&[])), Gates::On);
+        assert_eq!(
+            gates_for(&apps(&["shell-demo", "workbench-demo"]), &set(&["shell-demo"])),
+            Gates::On
+        );
+        assert_eq!(gates_for(&apps(&["shell-demo"]), &set(&["shell-demo", "dyno"])), Gates::Off);
+        assert_eq!(gates_for(&[], &set(&["dyno"])), Gates::On, "nothing to build: the default");
+        let plan = serde_json::json!({"apps": [
+            {"app": "shell-demo", "workflow": "shell-demo-release.yml", "verdict": "not measured"},
+            {"app": "dyno", "workflow": null, "verdict": "skipped"},
+        ]});
+        assert_eq!(rule54_targets(&plan).unwrap(), ["shell-demo"]);
+        assert!(rule54_targets(&serde_json::json!({})).is_err());
+    }
+}

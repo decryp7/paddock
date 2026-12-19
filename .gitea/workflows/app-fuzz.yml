@@ -71,7 +71,6 @@ jobs:
       image: ${{ inputs.image }}
     strategy:
       fail-fast: false
-      max-parallel: 2 # one of the three Linux slots stays free
       matrix:
         include: ${{ fromJSON(inputs.shards) }}
     env:
@@ -178,7 +177,9 @@ jobs:
             echo "| target | seconds | corpus files | crashes |"
             echo "|---|---|---|---|"
             for target in $TARGETS; do
+              # probe-quiet: a target with no corpus folder has no files: the count is 0 and the table says so
               files=$(find "$FUZZ_DIR/corpus/$target" -type f 2>/dev/null | wc -l | tr -d ' ')
+              # probe-quiet: a target with no artifacts folder has no crashes: the count is 0 and the table says so
               crashes=$(find "$FUZZ_DIR/artifacts/$target" -type f 2>/dev/null | wc -l | tr -d ' ')
               echo "| $target | $SECONDS_PER_TARGET | $files | $crashes |"
             done

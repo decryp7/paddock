@@ -2,6 +2,7 @@
 //! command and git's own words (ER-27), so a caller can turn it into "not measured" (ADR 0089) instead of an empty answer;
 //! [`git_text`] is the planner's lighter one (no answer on any failure) and [`state_dir`] finds the folder of a checkout's gate logs.
 
+use paddock_ci_config::settings::PADDOCK_PREPUSH_STATE;
 use paddock_proc::{Limits, run_bounded};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -54,6 +55,7 @@ impl From<GitError> for String {
 }
 
 /// What a git run produced, whatever its status.
+#[derive(Debug)]
 pub struct Out {
     /// Exit status 0.
     pub ok: bool,
@@ -61,6 +63,40 @@ pub struct Out {
     pub stdout: String,
     /// Standard error.
     pub stderr: String,
+}
+
+/// The git configuration key of the lessons merge driver (`merge=lessons`); `./dev hooks install` sets it in a worktree.
+pub const LESSONS_DRIVER_KEY: &str = "merge.lessons.driver";
+/// The git configuration key of the append merge driver (`merge=append`); `./dev hooks install` sets it in a worktree.
+pub const APPEND_DRIVER_KEY: &str = "merge.append.driver";
+/// The git configuration key of the lists merge driver (`merge=lists`); `./dev hooks install` sets it in a worktree.
+pub const LISTS_DRIVER_KEY: &str = "merge.lists.driver";
+
+/// The arguments of git's own merge of `a` and `b` (`git merge-tree`, `flags` after `merge-tree`): the one definition every merge
+/// reading of the tools uses (decisions 337 and 408: two checks of one merge give one answer): the trial's tree
+/// ([`crate::ci_runs::trial`]), the merge check's preview of a branch and its reading of git's merge of a commit's parents
+/// ([`Git::auto_merge`]).
+///
+/// A clone with no checkout and no configuration reads no `.gitattributes` and knows no merge driver, so a file whose two sides each
+/// appended a section (`docs/benchmarks.md`, `docs/lessons.md`: `merge=lessons`; `CHANGELOG.md`: `merge=append`) would merge another
+/// way than it does in a worktree. `--attr-source` reads the attributes from `a`, the tree the branch is merged onto (the branch
+/// cannot choose its own drivers), and `-c merge.<name>.driver` names the tool's own driver (`exe merge lessons-driver`, and
+/// `exe merge append-driver` and `exe merge lists-driver`, the ones `./dev hooks install` sets in a worktree) for the names the attributes use. Without a known
+/// `exe` the driver is left out: the file conflicts, loud, never a silent drop.
+pub fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(exe) = exe {
+        args.extend(crate::merge_drivers::config_args(exe));
+    }
+    args.extend(["--attr-source", a, "merge-tree"].map(String::from));
+    args.extend(flags.iter().map(|f| f.to_string()));
+    args.extend([a.to_string(), b.to_string()]);
+    args
+}
+
+/// The tool's own program for a merge driver: this process's executable, `None` in a test program (see `tool_cache::self_exe`).
+pub fn driver_exe() -> Option<String> {
+    crate::tool_cache::self_exe().ok().and_then(|p| p.to_str().map(String::from))
 }
 
 /// What git's own merge of two parents gives.
@@ -292,7 +328,8 @@ impl<'a> Git<'a> {
     /// as conflicted (exit status 1 is an answer here). A conflicted path's blob in the tree is not a merge result: for a text
     /// file it holds conflict markers, for a binary file it is parent 1's version.
     pub fn auto_merge(&self, a: &str, b: &str) -> Result<AutoMerge, String> {
-        let out = self.run(&["merge-tree", "--write-tree", "-z", "--no-messages", a, b], true)?;
+        let args = merge_tree_args(driver_exe().as_deref(), a, b, &["--write-tree", "-z", "--no-messages"]);
+        let out = self.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), true)?;
         let text = String::from_utf8_lossy(&out).into_owned();
         let mut tokens = text.split('\0');
         let tree = tokens
@@ -559,7 +596,7 @@ pub fn git_text(root: &Path, args: &[&str]) -> Option<String> {
 /// `PADDOCK_PREPUSH_STATE` replaces it (a test's own folder, so it never waits for a build-folder lock a real gate of this checkout holds,
 /// ER-14, ER-51); the run, the test cache and the slow-row records all read it through here.
 pub fn state_dir(root: &Path) -> PathBuf {
-    if let Some(own) = state_override("PADDOCK_PREPUSH_STATE") {
+    if let Some(own) = state_override(PADDOCK_PREPUSH_STATE.name) {
         return own;
     }
     git_text(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])

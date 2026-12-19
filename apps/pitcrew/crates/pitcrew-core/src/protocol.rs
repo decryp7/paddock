@@ -335,6 +335,101 @@ impl Request {
                 | Request::CachePreview { .. }
         )
     }
+
+    /// The request's name, for the log and for audit lines: a variant name, never its fields (a registration token is one of
+    /// them). A `match` naming every request, so a new one cannot be added without a name.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Request::Hello { .. } => "Hello",
+            Request::Status => "Status",
+            Request::Subscribe => "Subscribe",
+            Request::Start { .. } => "Start",
+            Request::Stop { .. } => "Stop",
+            Request::Restart { .. } => "Restart",
+            Request::Drain { .. } => "Drain",
+            Request::Resume { .. } => "Resume",
+            Request::Logs { .. } => "Logs",
+            Request::SearchLogs { .. } => "SearchLogs",
+            Request::CheckUpdate { .. } => "CheckUpdate",
+            Request::ApplyUpdate { .. } => "ApplyUpdate",
+            Request::CancelUpdate { .. } => "CancelUpdate",
+            Request::SkipVersion { .. } => "SkipVersion",
+            Request::PinVersion { .. } => "PinVersion",
+            Request::History { .. } => "History",
+            Request::Disk { .. } => "Disk",
+            Request::CleanDisk { .. } => "CleanDisk",
+            Request::GetSettings => "GetSettings",
+            Request::SaveSettings { .. } => "SaveSettings",
+            Request::AddRunner { .. } => "AddRunner",
+            Request::RemoveRunner { .. } => "RemoveRunner",
+            Request::Register { .. } => "Register",
+            Request::Diagnostics => "Diagnostics",
+            Request::Metrics { .. } => "Metrics",
+            Request::GetRunnerConfig { .. } => "GetRunnerConfig",
+            Request::PreviewRunnerConfig { .. } => "PreviewRunnerConfig",
+            Request::SaveRunnerConfig { .. } => "SaveRunnerConfig",
+            Request::Processes { .. } => "Processes",
+            Request::StopProcess { .. } => "StopProcess",
+            Request::KeepProcess { .. } => "KeepProcess",
+            Request::EngineReport => "EngineReport",
+            Request::EnginePrunePreview { .. } => "EnginePrunePreview",
+            Request::EnginePrune { .. } => "EnginePrune",
+            Request::CacheReport { .. } => "CacheReport",
+            Request::CachePreview { .. } => "CachePreview",
+            Request::CacheClean { .. } => "CacheClean",
+        }
+    }
+
+    /// Whether the service accepts the request only from an elevated administrator (Windows, where the service runs as
+    /// LocalSystem and its pipe is open to every interactive user; rule 77): a request that changes **what runs or where**,
+    /// that is, the configuration the service later acts on (runners, their programs, folders, sessions and environment, the
+    /// runner's own `config.yaml`, a registration, and the version a runner is pinned to or skips: a setting the elevated side
+    /// acts on).
+    ///
+    /// Operational requests on an existing runner (start, stop, restart, drain, resume, updates of the managed binary from
+    /// its checked release source, disk and process housekeeping) and every read stay open to the pipe's users, like `sc stop`
+    /// for a service a user may control. The match names every request, so a new one cannot be added without deciding.
+    pub fn requires_admin(&self) -> bool {
+        match self {
+            Request::SaveSettings { .. }
+            | Request::AddRunner { .. }
+            | Request::RemoveRunner { .. }
+            | Request::Register { .. }
+            | Request::SaveRunnerConfig { .. }
+            | Request::SkipVersion { .. }
+            | Request::PinVersion { .. } => true,
+            Request::Hello { .. }
+            | Request::Status
+            | Request::Subscribe
+            | Request::Start { .. }
+            | Request::Stop { .. }
+            | Request::Restart { .. }
+            | Request::Drain { .. }
+            | Request::Resume { .. }
+            | Request::Logs { .. }
+            | Request::SearchLogs { .. }
+            | Request::CheckUpdate { .. }
+            | Request::ApplyUpdate { .. }
+            | Request::CancelUpdate { .. }
+            | Request::History { .. }
+            | Request::Disk { .. }
+            | Request::CleanDisk { .. }
+            | Request::GetSettings
+            | Request::Diagnostics
+            | Request::Metrics { .. }
+            | Request::GetRunnerConfig { .. }
+            | Request::PreviewRunnerConfig { .. }
+            | Request::Processes { .. }
+            | Request::StopProcess { .. }
+            | Request::KeepProcess { .. }
+            | Request::EngineReport
+            | Request::EnginePrunePreview { .. }
+            | Request::EnginePrune { .. }
+            | Request::CacheReport { .. }
+            | Request::CachePreview { .. }
+            | Request::CacheClean { .. } => false,
+        }
+    }
 }
 
 /// What the app shows about one runner.
@@ -988,6 +1083,70 @@ mod tests {
         assert!(Request::Drain { runner: name("a") }.mutates());
         assert!(Request::CleanDisk { runner: name("a") }.mutates());
         assert!(!Request::Disk { runner: name("a") }.mutates());
+    }
+
+    #[test]
+    fn only_requests_that_change_what_runs_or_where_need_an_administrator() {
+        let runner: crate::config::RunnerConfig =
+            toml::from_str("name = \"a\"\nkind = \"gitea-runner\"\ndir = '/r'\nsession = \"service\"\n").unwrap();
+        for r in [
+            Request::SaveSettings {
+                config: crate::config::Config::default(),
+            },
+            Request::AddRunner { runner },
+            Request::RemoveRunner { runner: name("a") },
+            Request::Register {
+                runner: name("a"),
+                server_url: "https://git.example.com".into(),
+                token: Secret::new("t").unwrap(),
+                display_name: None,
+            },
+            Request::SaveRunnerConfig {
+                runner: name("a"),
+                edit: ConfigEdit::Raw { text: String::new() },
+                base: String::new(),
+            },
+            Request::PinVersion {
+                runner: name("a"),
+                version: None,
+            },
+            Request::SkipVersion {
+                runner: name("a"),
+                version: RunnerVersion::parse("5.3.0").unwrap(),
+            },
+        ] {
+            assert!(r.requires_admin(), "{r:?}");
+        }
+        for r in [
+            Request::Start { runner: name("a") },
+            Request::Stop { runner: name("a") },
+            Request::Restart { runner: name("a") },
+            Request::Drain { runner: name("a") },
+            Request::Resume { runner: name("a") },
+            Request::CleanDisk { runner: name("a") },
+            Request::CheckUpdate { runner: name("a") },
+            Request::CancelUpdate { runner: name("a") },
+            Request::Status,
+            Request::GetSettings,
+            Request::Diagnostics,
+        ] {
+            assert!(!r.requires_admin(), "{r:?}");
+        }
+        // A request that needs an administrator always changes something.
+        assert!(Request::Drain { runner: name("a") }.mutates() && !Request::Drain { runner: name("a") }.requires_admin());
+    }
+
+    #[test]
+    fn a_request_has_a_name_without_its_fields() {
+        let register = Request::Register {
+            runner: name("a"),
+            server_url: "https://git.example.com".into(),
+            token: Secret::new("the-token").unwrap(),
+            display_name: None,
+        };
+        assert_eq!(register.kind(), "Register");
+        assert!(!register.kind().contains("token"));
+        assert_eq!(Request::Status.kind(), "Status");
     }
 
     #[test]

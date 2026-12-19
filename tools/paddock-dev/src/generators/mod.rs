@@ -321,5 +321,33 @@ fn changed_since(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
     Ok(paths)
 }
 
+/// The prerequisites (docs/prerequisites.toml ids) that the generators `changed` makes due `need` (`docs/generators.toml`, `needs`), in
+/// order; `changed` gives the change's paths, or why they cannot be listed, and is called only when a registry exists. A registry or a change that cannot be read gives none, and says why; the rows then name
+/// what is missing (ER-33).
+pub fn needs_of(root: &Path, changed: &dyn Fn() -> Result<Vec<String>, String>) -> (Vec<String>, Option<String>) {
+    // A tree with no generator registry has no generator to need anything.
+    if !root.join(registry::PATH).exists() {
+        return (Vec::new(), None);
+    }
+    let Ok(reg) = load(root) else {
+        return (
+            Vec::new(),
+            Some("the generator registry cannot be read (run `./dev gen check` for the cause)".to_string()),
+        );
+    };
+    // Read only now: a tree with no registry costs no git start (ready-check's spawn budget counts them).
+    let changed = match changed() {
+        Ok(c) => c,
+        Err(e) => return (Vec::new(), Some(format!("the paths the change touches cannot be listed ({e})"))),
+    };
+    let mut needs: Vec<String> = Vec::new();
+    for n in reg.due(&changed).iter().flat_map(|g| g.needs.iter()) {
+        if !needs.contains(n) {
+            needs.push(n.clone());
+        }
+    }
+    (needs, None)
+}
+
 #[cfg(test)]
 mod tests;

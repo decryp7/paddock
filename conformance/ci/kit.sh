@@ -5,7 +5,7 @@
 # `bash conformance/ci/kit.sh <step> ...` and nothing else.
 #
 #   kit.sh which                     prints dev or shell (the reason goes to stderr)
-#   kit.sh release-path              prints true on a release, rule 54 or tag run, else false (the trigger goes to stderr): the compile
+#   kit.sh release-path              prints true on a release or tag run, else false (the trigger goes to stderr): the compile
 #                                    cache never reads the shared S3 store on one
 #   kit.sh isolation <args>          `./dev ci isolation <args>` (or job-isolation.sh <args>)
 #   kit.sh build-jobs [<split>]      `./dev ci build-jobs [<split>]` (or build-jobs.sh [<split>])
@@ -15,7 +15,8 @@
 #     node-caches <angular-dir> <name>            ci node-caches --angular-dir --name | host/node-caches.sh (ANGULAR_DIR, NAME)
 #     host-tools | sccache-stats                  ci host-tools | ci sccache-stats | host/<step>.sh
 #     build-folder <workspace> <name>             ci build-folder | build-folder.sh
-#     prune-build-folder <max-gb> [drop-bundles]  ci prune-build-folder --max-gb [--drop-bundles] | tools/prune-ci-build-folder.sh
+#     prune-build-folder <max-gb|none> [drop-bundles]  ci prune-build-folder --max-gb|--no-cap [--drop-bundles] | tools/prune-ci-build-folder.sh
+#     health                                      health check (warnings only, never fails) | skipped
 #     prune-folder <folder> <max-gb>              ci prune-folder | tools/prune-build-folders.sh
 #     host-cleanup <host-cleanup options>         ci host-cleanup | tools/host-cleanup.sh
 #     kept-clone <name> <profile> [<fresh>]       ci kept-clone --name --profile [--fresh] | kept-clone.sh (NAME, PROFILE, FRESH)
@@ -24,7 +25,7 @@
 #   check-bundle.sh run it; the Rust copy is job-tmpdir's rule in process. WP-5, docs/plans/ci-in-rust.md.)
 #
 # The shell is used for: PADDOCK_CI_KIT=shell (the fallback switch: one variable away, plan section 7), a tag run, a run that never
-# downloads the tool (PADDOCK_DEV_DOWNLOAD=0: release and rule 54 jobs), a checkout without tools/paddock-dev (another repository
+# downloads the tool (PADDOCK_DEV_DOWNLOAD=0: a tag's jobs and the publish jobs), a checkout without tools/paddock-dev (another repository
 # using the actions) and a machine without rustc (./dev hashes and builds itself with it). Every call prints one `kit:` line on
 # standard error naming the choice and why (ER-27). The scripts stay until WP-11 deletes them with this shim; both implementations are
 # held equal by tools/paddock-dev/tests/it/build_jobs.rs, tools/paddock-dev/tests/it/host_steps.rs and
@@ -39,9 +40,8 @@
 # The job's compiler wrapper is unset before every ./dev call: ./dev builds the tool when its binary is missing, and at release the
 # job's sccache server is stopped and its temp folder removed (runs 7773 to 7775).
 #
-# build-jobs: the tool's own first build needs a core limit before CARGO_BUILD_JOBS exists; it gets the default of 4 (the share of
-# a runner on the shared Mac; on Linux measured in docs/benchmarks.md, "Kit shim default"), and `./dev ci build-jobs` then writes
-# the job's real value. The shell script reads the layout through `./dev ci fleet`, so it gets the same set-up.
+# build-jobs: sets no job, thread or worker number (user decisions 605 to 607, 652); the tool's own first build uses cargo's default too,
+# and a CARGO_BUILD_JOBS the caller set reaches it as it is. The step only logs the load at the start of the job.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -72,6 +72,7 @@ if [ "${1:-}" = portable ]; then
         elif gnu_stat; then find "$d" -type f -exec stat -c '%d:%i %s %b %B' {} +
         else find "$d" -type f -exec stat -f '%d:%i %z %b' {} +
         fi
+      # probe-quiet: the listing is a best-effort size measure of a folder the caller then checks for an empty answer
       } 2>/dev/null | grep -E '^[0-9]+:[0-9]+ [0-9]+ [0-9]+( [0-9]+)?$' | sort -u |
         awk -v what="$2" '{ b += $2; a += $3 * ($4 == "" ? 512 : $4) }
           END { if (what == "file-bytes") printf "%.0f\n", b; else if (what == "file-allocated") printf "%.0f\n", a; else printf "%.0f %.0f\n", b, a }'
@@ -84,20 +85,21 @@ if [ "${1:-}" = portable ]; then
   esac
 fi
 
-# release_reason: the one definition of "this is a release, rule 54 or tag run" (it prints the reason and succeeds; prints nothing and fails
+# release_reason: the one definition of "this is a release or tag run" (it prints the reason and succeeds; prints nothing and fails
 # otherwise). The kit choice below and the compile cache's S3 guard (`kit.sh release-path`, setup-rust) both ask it, so the two never
-# disagree. PADDOCK_DEV_DOWNLOAD=0 counts here because the release and rule 54 WORKFLOWS set it; setup-rust's own export of it for a job
-# with no read token comes later and is not asked.
+# disagree. PADDOCK_DEV_DOWNLOAD=0 counts here because the release WORKFLOWS set it, on a tag only (and in the publish jobs, which run only
+# for a tag or its rehearsal); setup-rust's own export of it for a job with no read token comes later and is not asked. A rule-54 run is
+# not a release (decision 383): it is a branch run of the release workflows, sets no 0, and takes the prebuilt tool and the shared cache.
 release_reason() {
   case "${GITHUB_REF:-}" in refs/tags/*) echo "a tag run"; return 0 ;; esac
   # The tag rehearsal takes the tag's path (is-tag-run.mjs; a rehearsal on a real tag never gets here: the build step refuses it first).
   if [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ]; then echo "a tag rehearsal"; return 0; fi
-  if [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ]; then echo "PADDOCK_DEV_DOWNLOAD=0 (a release or rule 54 run)"; return 0; fi
+  if [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ]; then echo "PADDOCK_DEV_DOWNLOAD=0 (a release run)"; return 0; fi
   return 1
 }
 
 # tool_missing: prints why `./dev` cannot run in this checkout and succeeds, or prints nothing and fails when it can. The kit choice below
-# and the shell build-jobs route (it asks `./dev ci fleet` for the layout, user decision 175) both ask it.
+# is the only asker now (the shell build-jobs route starts no tool).
 tool_missing() {
   # ./dev runs the tool of the checkout it is started in (as setup-rust does): another repository using these actions, or a
   # sparse checkout without tools/, has none.
@@ -140,9 +142,15 @@ choice=$(kit_choice)
 kit=${choice%% *}
 echo "kit: $kit (${choice#* })" >&2
 
-# Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+# Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3). Whether
+# this job has it is the job's answer, made once by dev-tool-cache.sh no-download (the one lookup): a step of its own without the token
+# (an action step) must not decide again, or the wrapper looks in bin-source/ and builds the tool the job restored into bin/ (runs 10412
+# to 10452, 172 to 225 s).
 dev_env() {
-  if [ -z "${PADDOCK_DEV_TOKEN-}${GITHUB_TOKEN-}" ]; then PADDOCK_DEV_DOWNLOAD=0; export PADDOCK_DEV_DOWNLOAD; fi
+  # 1 is "may download"; 0 and anything else (the script missing or broken) build from source: fail closed.
+  rc=0
+  bash "$here/dev-tool-cache.sh" no-download || rc=$?
+  if [ "$rc" -ne 1 ]; then PADDOCK_DEV_DOWNLOAD=0; export PADDOCK_DEV_DOWNLOAD; fi
   unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER
 }
 
@@ -199,15 +207,9 @@ dev_isolation() {
 job_setup() {
   "$@" && exit 0
   rc=$?
-  echo "::error::A job setup step failed (exit $rc: $*). The job's later steps are skipped, because they would run without the slot, temp folders and core share that step sets up. Read the error above it, fix that, and rerun the job." >&2
+  echo "::error::A job setup step failed (exit $rc: $*). The job's later steps are skipped, because they would run without the slot and temp folders that step sets up. Read the error above it, fix that, and rerun the job." >&2
   if [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_JOB_ABORTED=1" >> "$GITHUB_ENV" || true; fi
   exit "$rc"
-}
-
-# first_build_jobs: the core limit for the tool's own first build (see the header: build-jobs).
-first_build_jobs() {
-  CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-  export CARGO_BUILD_JOBS
 }
 
 # dev_run <args>: `./dev ci <args>`: the pinned tool when the job has one, else the wrapper (which builds it in the shared tools folder).
@@ -215,12 +217,19 @@ dev_run() {
   dev_env
   if [ -n "${PADDOCK_DEV:-}" ]; then exec "$PADDOCK_DEV" ci "$@"; fi
   tools_home
-  first_build_jobs
   exec bash "$root/dev" ci "$@"
 }
 
+# dev_top <args>: `./dev <args>` (a top-level command), the same tool as dev_run.
+dev_top() {
+  dev_env
+  if [ -n "${PADDOCK_DEV:-}" ]; then exec "$PADDOCK_DEV" "$@"; fi
+  tools_home
+  exec bash "$root/dev" "$@"
+}
+
 host_usage() {
-  echo "usage: kit.sh host stable-workspace <name> | node-caches <angular-dir> <name> | host-tools | sccache-stats | build-folder <workspace> <name> | prune-build-folder <max-gb> [drop-bundles] | prune-folder <folder> <max-gb> | host-cleanup <options> | kept-clone <name> <profile> [<fresh>] | guardian-as-user" >&2
+  echo "usage: kit.sh host stable-workspace <name> | node-caches <angular-dir> <name> | host-tools | sccache-stats | build-folder <workspace> <name> | prune-build-folder <max-gb|none> [drop-bundles] | health | prune-folder <folder> <max-gb> | host-cleanup <options> | kept-clone <name> <profile> [<fresh>] | guardian-as-user" >&2
   exit 2
 }
 
@@ -246,9 +255,15 @@ kit_host() {
         ;;
       build-folder | prune-folder | host-cleanup) dev_run "$step" "$@" ;;
       prune-build-folder)
+        # `none`: no size cap; ./dev health judges the folder's size (decision 805), the bundles still go.
+        if [ "${1:-20}" = none ]; then
+          if [ "${2:-}" = true ]; then dev_run prune-build-folder --no-cap --drop-bundles; fi
+          dev_run prune-build-folder --no-cap
+        fi
         if [ "${2:-}" = true ]; then dev_run prune-build-folder --max-gb "${1:-20}" --drop-bundles; fi
         dev_run prune-build-folder --max-gb "${1:-20}"
         ;;
+      health) dev_top health check ;;
       *) host_usage ;;
     esac
   fi
@@ -260,6 +275,7 @@ kit_host() {
     guardian-as-user) exec bash "$here/guardian-as-user.sh" ;;
     build-folder) exec bash "$here/build-folder.sh" "$@" ;;
     prune-folder) exec bash "$root/tools/prune-build-folders.sh" "$@" ;;
+    health) echo "kit: health needs the Rust tool (PADDOCK_CI_KIT=shell or a tag run): skipped; it never fails a job." >&2; exit 0 ;;
     host-cleanup) exec bash "$root/tools/host-cleanup.sh" "$@" ;;
     prune-build-folder)
       dir="${PADDOCK_BUILD_FOLDER:-}"
@@ -291,17 +307,9 @@ case "${1:-}" in
     if [ "$kit" = dev ]; then
       dev_env
       tools_home
-      first_build_jobs
       job_setup bash "$root/dev" ci build-jobs "$@"
     fi
-    # The script asks `./dev ci fleet` for the class's layout (docs/ci-fleet.toml, user decision 175), so where the tool can run it is set up
-    # as for the Rust route (its folder under the CI home, the core limit for its first build, no compiler wrapper), and the release
-    # steps later find the one build; where it cannot, the script says the layout is not held and leaves CARGO_BUILD_JOBS unset (ER-33).
-    if ! tool_missing >/dev/null; then
-      dev_env
-      tools_home
-      first_build_jobs
-    fi
+    # The script starts no tool: the Mac and Windows release legs have none built, and a ./dev call here would build it from source in this step.
     job_setup bash "$here/build-jobs.sh" "$@"
     ;;
   build-env)

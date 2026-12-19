@@ -33,8 +33,8 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
       # A release job (v* tag): ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
       PADDOCK_DEV_DOWNLOAD: "0"
-      # scripts/npm-audit.test.mjs (npm run test:scripts) measures its allow list's growth against this base (ER-46); a base it cannot read fails the test as
-      # not measured (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
+      # A test that measures a list's growth against this base (ER-46; `npm run test:scripts` is one) fails as not measured when it cannot read
+      # the base (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
       PADDOCK_BASE_REF: origin/main
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -43,7 +43,7 @@ jobs:
           # The history for PADDOCK_BASE_REF and its merge base.
           fetch-depth: 0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
+      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -84,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
+      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

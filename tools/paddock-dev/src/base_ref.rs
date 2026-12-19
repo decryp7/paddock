@@ -44,6 +44,39 @@ pub fn resolve(root: &Path, base_ref: &str) -> Result<String, String> {
     answer
 }
 
+/// Why [`compare_base`] could not tell: the failed command as the JavaScript host words it (`Command failed: git ...`) and git's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareError {
+    /// The failed command line.
+    pub command: String,
+    /// What it said (or why the base cannot be resolved).
+    pub why: String,
+}
+
+/// The commit a change is compared with: the merge base of HEAD and what `base_ref` means now ([`resolve`]), and, when HEAD is its own
+/// merge base (a push to main, the nightly on main, a tag on main), the commit's first parent. The one definition for every reader of a
+/// base revision (growth checks, `dev ci old-versions`): a reader that used the plain merge base would look at HEAD where the checks look
+/// at HEAD^1. The JavaScript host's `mergeBaseOf` (conformance/src/util/baseline.mjs) is its copy, held equal by the parity test.
+pub fn compare_base(root: &Path, base_ref: &str) -> Result<String, CompareError> {
+    let git = Git::new(root);
+    let run = |args: &[&str]| {
+        git.text(args).map(|t| t.trim().to_string()).map_err(|e| CompareError {
+            command: format!("Command failed: git {}", args.join(" ")),
+            why: e.stderr,
+        })
+    };
+    let head = run(&["rev-parse", "HEAD"])?;
+    let tip = resolve(root, base_ref).map_err(|why| CompareError {
+        command: format!("Command failed: git merge-base HEAD {base_ref}"),
+        why,
+    })?;
+    let base = run(&["merge-base", "HEAD", &tip])?;
+    if base == head {
+        return run(&["rev-parse", "HEAD^1"]);
+    }
+    Ok(base)
+}
+
 /// Whether a remote's URL is on this machine: a path or `file://`. Anything with a scheme (`https://`, `ssh://`) or an scp-like
 /// `user@host:path` is a service.
 fn is_local_url(url: &str) -> bool {

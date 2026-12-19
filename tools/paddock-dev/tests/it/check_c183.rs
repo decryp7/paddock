@@ -96,6 +96,7 @@ fn options(root: &Path) -> RunOptions {
         today: "2026-11-28".into(),
         base_ref: Some("main".into()),
         ci: Some(false),
+        main_run: false,
     }
 }
 
@@ -243,6 +244,26 @@ fn c183_without_git_says_it_could_not_measure() {
         "{:?}",
         r.findings
     );
+}
+
+/// In CI the same "not measured" is an error no waiver covers (a clone that cannot read the moves must not pass); locally it stays a warning.
+#[test]
+fn c183_not_measured_is_an_error_in_ci_and_a_warning_locally() {
+    use paddock_dev::check::finding::Severity;
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "CODEOWNERS", OWNERS);
+    let severity = |ci: bool| {
+        let mut o = options(d.path());
+        o.ci = Some(ci);
+        let r = run_checks(&o, &registry()).unwrap();
+        let (base, _own) = split_base_findings(&r);
+        // The one finding about the base is picked by its type (split_base_findings), never by its words (ER-42).
+        assert_eq!(base.len(), 1, "{:?}", r.findings);
+        let f = base[0];
+        (f.severity, f.unwaivable)
+    };
+    assert_eq!(severity(true), (Severity::Error, true));
+    assert_eq!(severity(false), (Severity::Warn, false));
 }
 
 /// What makes the check unskippable: it is registered, and the conformance contract runs it (CI and the push gate's conformance row).

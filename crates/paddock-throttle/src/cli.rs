@@ -1,4 +1,4 @@
-//! The command line: `run [--high] [--no-gate] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file F] <agent> [--] <cmd...>`
+//! The command line: `run [--high] [--no-gate] [--light] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file F] <agent> [--] <cmd...>`
 //! and `status`. Hand parsed to keep plock's exact shape (options first, the agent name, an optional `--`, the command).
 
 /// What was asked.
@@ -6,6 +6,8 @@
 pub enum Cli {
     /// `status`.
     Status,
+    /// `quiet-report`: the longest quiet gap per command class from the end records of the run logs ([`crate::quiet`]).
+    QuietReport,
     /// `dir`: print the lock folder this environment resolves to ([`crate::places`]), the one definition `./dev` asks.
     Dir,
     /// `run ...`.
@@ -38,6 +40,9 @@ pub struct RunArgs {
     pub high: bool,
     /// Skip the load gate.
     pub no_gate: bool,
+    /// The caller declares the command light (user decision 418): it may take a place in the quick lane beside the full slots, and a run
+    /// over [`crate::gate::LIGHT_LIMIT_SECS`] is reported.
+    pub light: bool,
     /// Run the command at lower priority.
     pub low: bool,
     /// Gate threshold override.
@@ -63,13 +68,14 @@ pub struct RunArgs {
 }
 
 /// Usage text.
-pub const USAGE: &str = "usage: throttle run [--high] [--no-gate] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent-name> -- <command...>\n       throttle status\n       throttle dir   (print the lock folder: THROTTLE_DIR, else config.toml `dir`, else the per-user state folder)\n       throttle mark [--remove] ci-<name> --pid P   (a CI job on this host: normal runs yield while it lives, up to THROTTLE_CI_MAX)\n       throttle shims install <dir>   (links named cargo, npm, npx, node, playwright, ng that run those tools through a slot; put <dir> first on PATH to use them)\nExit codes: the command's own; 64 usage, 75 lock not taken, 78 refused (home guard), 79 queue limit or stalled queue, 80 run limit, 81 hung (--stall), 126/127 cannot run it, 129/130/143 stopped by a signal.\n";
+pub const USAGE: &str = "usage: throttle run [--high] [--no-gate] [--light] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent-name> -- <command...>\n       throttle status\n       throttle quiet-report   (the longest quiet gap per command class, from the end records of the run logs; the hang detector's limits rest on it)\n       throttle dir   (print the lock folder: THROTTLE_DIR, else config.toml `dir`, else the per-user state folder)\n       throttle mark [--remove] ci-<name> --pid P   (a CI job on this host: normal runs yield while it lives, up to THROTTLE_CI_MAX)\n       throttle shims install <dir>   (links named cargo, npm, npx, node, playwright, ng that run those tools through a slot; put <dir> first on PATH to use them)\nExit codes: the command's own; 64 usage, 75 lock not taken, 78 refused (home guard), 79 queue limit or stalled queue, 80 run limit, 81 hung (--stall), 126/127 cannot run it, 129/130/143 stopped by a signal.\n";
 
 /// Parses the arguments after the program name. Err is the message to print (exit 64).
 pub fn parse(args: &[String]) -> Result<Cli, String> {
     let mut it = args.iter().peekable();
     match it.next().map(String::as_str) {
         Some("status") => Ok(Cli::Status),
+        Some("quiet-report") => Ok(Cli::QuietReport),
         Some("dir") => Ok(Cli::Dir),
         Some("--help" | "-h") => Ok(Cli::Help),
         Some("--version" | "-V") => Ok(Cli::Version),
@@ -88,6 +94,7 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
                 match a {
                     "--high" => r.high = true,
                     "--no-gate" => r.no_gate = true,
+                    "--light" => r.light = true,
                     "--low" => r.low = true,
                     "--verbose" => r.verbose = true,
                     "--gate-load" => {
@@ -113,7 +120,10 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
                         let x = v
                             .parse::<f64>()
                             .ok()
-                            .filter(|x| x.is_finite() && *x > 0.0)
+                            // `--stall 0` turns the hang detector off (decision 411); the other limits stay > 0.
+                            .filter(|x| {
+                                x.is_finite() && (*x > 0.0 || (a == "--stall" && *x == 0.0))
+                            })
                             .ok_or(format!("{a} {v:?} is not a number of seconds > 0"))?;
                         if a == "--queue-max" {
                             r.queue_max = Some(x);
@@ -226,6 +236,7 @@ mod tests {
     #[test]
     fn plock_shapes() {
         assert_eq!(p("status"), Ok(Cli::Status));
+        assert_eq!(p("quiet-report"), Ok(Cli::QuietReport));
         assert_eq!(p("dir"), Ok(Cli::Dir));
         let Ok(Cli::Run(r)) = p("run --high --no-gate A -- cargo test -p x") else {
             panic!("not run")
@@ -239,6 +250,11 @@ mod tests {
             panic!("not run")
         };
         assert_eq!(r.command, ["cargo", "build"]);
+        assert!(!r.light, "control: a run is heavy unless it says light");
+        let Ok(Cli::Run(r)) = p("run --light A -- npx tsc --noEmit") else {
+            panic!("not run")
+        };
+        assert!(r.light && r.command == ["npx", "tsc", "--noEmit"]);
     }
 
     #[test]
@@ -268,7 +284,12 @@ mod tests {
             panic!("not run")
         };
         assert_eq!(r.stall, Some(600.0));
-        assert!(p("run --stall 0 A -- c").is_err());
+        // `--stall 0` turns the detector off; a negative or non-number is refused.
+        let Ok(Cli::Run(r)) = p("run --stall 0 A -- c") else {
+            panic!("not run")
+        };
+        assert_eq!(r.stall, Some(0.0));
+        assert!(p("run --stall -1 A -- c").is_err());
         assert!(p("run --stall x A -- c").is_err());
     }
 

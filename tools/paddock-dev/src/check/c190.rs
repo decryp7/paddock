@@ -12,8 +12,8 @@
 //! Lexical by design: a call inside a macro's tokens or through a renamed import (`use std::fs::hard_link as ln`) is not seen, and
 //! whether the linked file is a program is the waiver's to say, never guessed.
 //!
-//! **Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree**, recorded here and in
-//! docs/gates.toml (`[[report_only]]` C190). No baseline file (ER-46). Rust host only: born in Rust.
+//! **Errors, blocking (mode gate) from day one** (user decision 530). The four
+//! program sites of decision 283 were its real catch and are fixed. No baseline file (ER-46). Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::inline_waiver::{CommentView, Kind};
@@ -83,7 +83,7 @@ impl Check for C190 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -108,7 +108,11 @@ impl Check for C190 {
                     "fn g(a: &Path, b: &Path) {\n    // conformance: not-a-program — a lock file, never run\n    std::fs::hard_link(a, b).unwrap();\n    let _ = e.is_hard_link();\n    let _ = \"std::fs::hard_link(a, b)\";\n}\n",
                 ),
             ],
-            expect: vec![("crates/a/src/install.rs", 3), ("crates/a/src/install.rs", 4), ("crates/a/src/install.rs", 5)],
+            expect: vec![
+                ("crates/a/src/install.rs", 3),
+                ("crates/a/src/install.rs", 4),
+                ("crates/a/src/install.rs", 5),
+            ],
         }
     }
 
@@ -125,7 +129,7 @@ impl Check for C190 {
             let view = CommentView::of(&text, Kind::Rust);
             for line in lines {
                 let site = || {
-                    Finding::warn(
+                    Finding::error(
                         "C190",
                         RULE,
                         f,
@@ -135,7 +139,14 @@ impl Check for C190 {
                     )
                 };
                 findings.push(view.waiver(line, TAG).apply(site(), || {
-                    Finding::warn("C190", RULE, f, line, "`conformance: not-a-program` without a reason after the dash", FIX)
+                    Finding::error(
+                        "C190",
+                        RULE,
+                        f,
+                        line,
+                        "`conformance: not-a-program` without a reason after the dash",
+                        FIX,
+                    )
                 }));
             }
         }

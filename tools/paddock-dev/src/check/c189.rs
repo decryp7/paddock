@@ -27,8 +27,7 @@
 //! Cost per run: see docs/benchmarks.md, "C189 per run" (a text prefilter parses only the files that hold a word). Justification (PRINCIPLES,
 //! one in, one out): it replaces no check; it holds the declarations that the planner and the `text-audits` row act on complete.
 //!
-//! **Report-only (warnings; ER-41), review 2026-12-19**, recorded in docs/gates.toml (`[[report_only]]` C189): blocking after its first
-//! green run on the real tree. Lists only shrink (ER-46): no baseline, no waiver; the report is the list. Rust host only.
+//! **Errors, blocking (mode gate) from day one** (user decision 530). Lists only shrink (ER-46): no baseline, no waiver. Rust host only.
 
 use super::finding::Finding;
 use super::record::Precondition;
@@ -335,7 +334,7 @@ impl Check for C189 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -398,7 +397,7 @@ impl Check for C189 {
                 Ok(a) => {
                     audits.insert(app.to_string(), a);
                 }
-                Err(why) => findings.push(Finding::warn("C189", RULE, f, 1, why, FIX_STALE)),
+                Err(why) => findings.push(Finding::error("C189", RULE, f, 1, why, FIX_STALE)),
             }
         }
         let mut functions: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
@@ -415,7 +414,7 @@ impl Check for C189 {
             functions.entry(app.clone()).or_default().extend(names);
             let own = audits.get(&app).map(Vec::as_slice).unwrap_or_default();
             for s in sites.iter().filter(|s| !declared(own, &s.path)) {
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C189",
                     RULE,
                     f,
@@ -432,7 +431,7 @@ impl Check for C189 {
         for (app, list) in &audits {
             for a in list {
                 if !functions.get(app).is_some_and(|n| n.contains(a.function())) {
-                    findings.push(Finding::warn(
+                    findings.push(Finding::error(
                         "C189",
                         RULE,
                         &format!("apps/{app}/paddock.ci.json"),

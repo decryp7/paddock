@@ -180,6 +180,7 @@ mod tests {
         assert!(found, "the open file is listed by path");
         // Its identity is the one the file system reports, also through a hard link.
         let link = dir.path().join("link.txt");
+        // conformance: not-a-program — a data file of a test of file identity, never run
         std::fs::hard_link(&path, &link).unwrap();
         let meta = std::fs::metadata(&link).unwrap();
         // (With two names for one file the kernel may report either as the path: why lockers match on identity.)

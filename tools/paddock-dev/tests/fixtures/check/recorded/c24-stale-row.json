@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C24"
+ ],
+ "findings": [
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/REVIEWED.md",
+   "line": 7,
+   "message": "reviews gone.png, which does not exist",
+   "fix": "Remove the stale row."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

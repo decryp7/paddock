@@ -1,5 +1,5 @@
 name: build-folder
-description: "A job's Rust build folder as cargo configuration (never CARGO_TARGET_DIR, which sccache hashes): the workspace's target/ in a Linux container; on a host runner the kept folder target-<name>-<slot> of the job's slot (job-isolation), written to <workspace>/.cargo/ci.toml, which the workspace's .cargo/config.toml includes. Every cargo command, `tauri build` included, then uses it. The same file remaps the build folder to the fixed name /paddock-target (rustc --remap-path-prefix, in [target.'cfg(all())']), so a crate compiles to the same bytes in every slot and sccache keys of its dependents match across slots. Sets PADDOCK_BUILD_FOLDER."
+description: "A job's Rust build folder as cargo configuration (never CARGO_TARGET_DIR, which sccache hashes): the workspace's target/ in a Linux container; on a host runner the kept folder target-<name>-<slot> of the job's slot (job-isolation), written to <workspace>/.cargo/ci.toml, which the workspace's .cargo/config.toml includes. Every cargo command, `tauri build` included, then uses it. The same file remaps the build folder to the fixed name /paddock-target (rustc --remap-path-prefix, in [target.'cfg(all())']), so a crate compiles to the same bytes in every slot and sccache keys of its dependents match across slots. Sets PADDOCK_BUILD_FOLDER. Then `./dev health check` (decision 805) judges the machine: disk, load, memory; warnings only."
 inputs:
   workspace:
     description: "The Cargo workspace folder (absolute; on a host runner the stable path: PADDOCK_WORKSPACE, else the job workspace, then /apps/<app>; no expression here: an action file allows none in a description: gitea runner 6.1 refused it, run 9420)."
@@ -15,3 +15,8 @@ runs:
         WORKSPACE: ${{ inputs.workspace }}
         NAME: ${{ inputs.name }}
       run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+    # The machine's health at the start of a job that uses a kept build folder (decision 805; it replaced the fixed size cap that
+    # `prune-build-folder` applied at the job's end): warnings only, a prune of the oldest build output only at the disk's emergency
+    # level, never a failed step.
+    - shell: bash
+      run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" host health || echo "::warning::health did not run (exit $?); it never fails a job."

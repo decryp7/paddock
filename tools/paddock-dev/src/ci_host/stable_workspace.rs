@@ -26,6 +26,7 @@ use crate::ci_isolation::home;
 use crate::ci_tool::ToolCall;
 use crate::safe_remove::{self, RemoveError};
 use clap::Args as ClapArgs;
+use paddock_ci_config::settings::PADDOCK_STABLE_WORKSPACE_TIMEOUT;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -154,7 +155,7 @@ fn timeout_error(step: &mut Step<'_>, label: &str, limit: Duration, ws: &str, la
 /// The command over the real machine.
 pub fn run(env: &HashMap<String, String>, windows: bool, args: &Args, out: &mut dyn Write) -> i32 {
     let limit = Duration::from_secs(
-        env.get("PADDOCK_STABLE_WORKSPACE_TIMEOUT")
+        env.get(PADDOCK_STABLE_WORKSPACE_TIMEOUT.name)
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|n| *n > 0)
             .unwrap_or(300),

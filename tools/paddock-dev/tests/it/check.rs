@@ -90,6 +90,7 @@ fn options(root: &Path) -> RunOptions {
         today: "2026-11-10".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     }
 }
 
@@ -139,9 +140,7 @@ fn fixture_findings_equal_the_recorded_js_findings_exactly() {
         serde_json::to_string_pretty(&want).unwrap()
     );
     assert!(
-        r.errors() > 40
-            && r.waived.iter().filter(|w| w.expires != "inline").count() == 3
-            && r.waived.iter().filter(|w| w.expires == "inline").count() == 10,
+        r.errors() > 40 && r.waived.iter().filter(|w| !w.inline).count() == 3 && r.waived.iter().filter(|w| w.inline).count() == 10,
         "the fixture must exercise many findings, the dated waivers and the inline ones (listed under waived, ER-33)"
     );
 }
@@ -283,6 +282,7 @@ fn tree_live_tree_run_is_sound() {
                 today: paddock_dev::check::today_utc(),
                 base_ref: Some(live_base(&root)),
                 ci: Some(false),
+                main_run: false,
                 ..options(&root)
             };
             let tree = Tree::open(&root).with_progress(move || progress.tick());
@@ -441,7 +441,7 @@ fn a_whole_tree_run_that_looks_at_nothing_is_an_error_no_waiver_covers() {
     std::fs::write(d.path().join("readme.md"), "x").unwrap();
     std::fs::write(
         d.path().join("paddock.waivers.toml"),
-        "[[waiver]]\ncheck = \"C39\"\npath = \"*\"\nreason = \"try\"\nexpires = \"2099-01-01\"\n",
+        "[[waiver]]\ncheck = \"C39\"\npath = \"*\"\nreason = \"try\"\n",
     )
     .unwrap();
     let r = run_checks(&options(d.path()), &legacy_registry()).unwrap();
@@ -611,7 +611,7 @@ fn stub_tree(ids: &[&str]) -> tempfile::TempDir {
     std::fs::write(d.path().join("a.rs"), "x").unwrap();
     let waivers: String = ids
         .iter()
-        .map(|id| format!("[[waiver]]\ncheck = \"{id}\"\npath = \"*\"\nreason = \"waive all\"\nexpires = \"2099-01-01\"\n"))
+        .map(|id| format!("[[waiver]]\ncheck = \"{id}\"\npath = \"*\"\nreason = \"waive all\"\n"))
         .collect();
     std::fs::write(d.path().join("paddock.waivers.toml"), waivers).unwrap();
     d
@@ -733,7 +733,7 @@ fn an_unreadable_file_next_to_a_waived_finding_fails_the_run() {
     std::fs::write(d.path().join("b.rs"), "fn b() {}\n").unwrap();
     std::fs::write(
         d.path().join("paddock.waivers.toml"),
-        "[[waiver]]\ncheck = \"C53\"\npath = \"a.rs\"\nreason = \"x\"\nexpires = \"2099-01-01\"\n",
+        "[[waiver]]\ncheck = \"C53\"\npath = \"a.rs\"\nreason = \"x\"\n",
     )
     .unwrap();
     std::fs::set_permissions(d.path().join("b.rs"), std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -1173,6 +1173,7 @@ fn lister_run(files: Option<Vec<String>>, root: &Path) -> Vec<(String, String)> 
         today: "2026-12-01".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     };
     let registry: Vec<Box<dyn Check>> = vec![Box::new(Lister)];
     let r = run_checks_in(&Tree::open(root), &opts, &registry).unwrap();

@@ -14,13 +14,6 @@ fn fake_browser_process() {
     crate::fake::serve_if_requested();
 }
 
-/// How long a test waits for a closed browser to exit: a hang guard only (the exit is waited for on the condition). A
-/// loaded runner can take longer than the product's `CLOSE_GRACE` (5 s) to exit after it answered `Browser.close`
-/// (up to 11.7 s with 20 test browsers on the Mac, docs/benchmarks.md), so a test asserting the grace failed on load
-/// alone. 40 s: over three times that, and under CI's 60 s test kill (nextest `slow-timeout` 30 s × 2), so a real hang
-/// fails with its own message instead of being killed first.
-const CLOSE_GUARD: Duration = Duration::from_secs(40);
-
 fn opts(base: &Path) -> LaunchOptions {
     let mut o = LaunchOptions::new(Profile::Throwaway(base.to_path_buf()));
     o.window = Window::Headless;
@@ -365,7 +358,10 @@ fn the_launch_command_line_is_the_one_built_and_the_profile_goes_with_the_browse
     assert_eq!(b.exe(), &f.exe());
     assert_eq!(b.ended_by(), EndedBy::Nothing);
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD), "it exited by itself");
+    assert!(
+        b.close_gracefully(paddock_testkit::HANG_GUARD),
+        "it exited by itself"
+    );
     assert!(!dir.exists(), "the throwaway profile is gone");
     assert!(id.has_ended());
     assert!(f.fake.calls().contains(&"Browser.close".to_string()));
@@ -409,7 +405,7 @@ fn helper_starts_come_from_the_browser_or_say_nothing() {
         })
     );
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
     assert!(
         matches!(b.helper_starts(), Err(Error::Closed)),
         "a closed browser is an error"
@@ -456,7 +452,7 @@ fn a_kept_profile_is_used_with_its_theme_and_survives_the_close() {
     // A kept profile gets the long grace: ending Chrome by force in its shutdown can lose cookies or a sign-in.
     assert_eq!(b.close_grace(), CLOSE_GRACE_KEPT);
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
     assert!(kept.is_dir(), "a kept profile is not removed");
 }
 
@@ -476,7 +472,377 @@ fn a_throwaway_profile_keeps_the_short_grace_and_a_kept_one_gets_the_long_one() 
     let mut b = f.launch();
     assert_eq!(b.close_grace(), CLOSE_GRACE);
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+}
+
+/// Regression (CI run 11032, macOS): a browser closed a moment after a load turned into a download never exited (answered, 300
+/// s, then ended). The page denies downloads, but Chrome starts a denied download and cancels it only after `Page.navigate` has
+/// answered, and Chrome on macOS holds a quit with a download in progress on a modal alert nobody answers. The load therefore
+/// returns only once the browser reported its download ended: the fake holds the denial back (`SlowDownloads`) until the test
+/// lets it go, once the load waits for it (a load that does not wait has returned by then, with the download in progress).
+#[test]
+fn a_load_that_turns_into_a_download_returns_once_the_browser_ended_the_download() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    let p = b.start_page().unwrap();
+    let (e, live_at_return) = std::thread::scope(|s| {
+        let load = s.spawn(|| {
+            let e = p.navigate("https://a.test/z.zip", Duration::from_secs(60));
+            (e, b.conn.downloads_in_progress())
+        });
+        wait_until("the load waits for its download, or returned", || {
+            b.conn.download_waits() > 0 || load.is_finished()
+        });
+        f.fake.act(UserAction::FinishDownloads).unwrap();
+        load.join().unwrap()
+    });
+    let e = e.unwrap_err().to_string();
+    assert!(e.contains("file download"), "{e}");
+    assert!(
+        live_at_return.is_empty(),
+        "the load returned while its download was still in progress: {live_at_return:?}; calls {:?}",
+        f.fake.calls()
+    );
+}
+
+/// A download the page started by itself (no load of the driver's waited for it) is cancelled by the close, and only after the
+/// browser reported it ended is `Browser.close` sent: the fake, like Chrome on macOS, never ends on a close during a download.
+#[test]
+fn a_close_ends_a_download_the_page_started_first_and_the_browser_exits_by_itself() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    let _p = b.start_page().unwrap();
+    f.fake.act(UserAction::StartDownload).unwrap();
+    wait_until("the connection hears the page's download begin", || {
+        !b.conn.downloads_in_progress().is_empty()
+    });
+    let exited = b.close_gracefully(paddock_testkit::HANG_GUARD);
+    let calls = f.fake.calls();
+    assert!(
+        exited,
+        "Browser.close during a download in progress never ends the browser: {calls:?}"
+    );
+    let at = |m: &str| calls.iter().position(|c| c == m);
+    let (cancel, ended, close) = (
+        at("Browser.cancelDownload"),
+        at("download ended"),
+        at("Browser.close"),
+    );
+    assert!(
+        cancel.is_some() && cancel < ended && ended < close,
+        "the download is cancelled and ended before Browser.close: {calls:?}"
+    );
+}
+
+/// Starts `n` downloads the page began by itself and waits until the connection heard of them.
+fn page_downloads(f: &Fixture, b: &Chromium, n: usize) {
+    // per-item: each line of the control file is one more download of the fake's page.
+    for _ in 0..n {
+        f.fake.act(UserAction::StartDownload).unwrap();
+    }
+    wait_until("the connection hears the page's downloads begin", || {
+        b.conn.downloads_in_progress().len() == n
+    });
+}
+
+/// Regression (review P1): a browser that answers no cancel kept a close for 2 s per download and then another grace, so a page
+/// chose how long a close took. The waits that ran out together were allowed no more than the one grace, with ten downloads.
+#[test]
+fn a_close_stays_within_its_grace_however_many_downloads_a_wedged_browser_has() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    f.fake.act(UserAction::IgnoreCancels).unwrap();
+    let _p = b.start_page().unwrap();
+    page_downloads(&f, &b, 10);
+    // conformance: expiry-under-test — the browser must not exit in this grace; the close then ends it
+    let grace = Duration::from_millis(200);
+    let before = b.conn.expired_waits();
+    assert!(!b.close_gracefully(grace), "it had to be ended");
+    // Ten downloads that never ended were there to wait for, and the wait for the exit ran out as well: each wait counts the time
+    // it was allowed, so a second budget for any of them shows here however slow the machine is.
+    assert_eq!(b.conn.downloads_in_progress().len(), 10);
+    let waited_out = b.conn.expired_waits() - before;
+    assert!(
+        waited_out <= grace,
+        "the waits that ran out were allowed {waited_out:?}, over the grace of {grace:?}"
+    );
+}
+
+/// The known downloads are cancelled before the tabs are closed, so a tab that takes long to close cannot keep a cancel back; and
+/// the look after the tabs cancels what began meanwhile even when the time is over.
+#[test]
+fn a_close_cancels_the_downloads_before_the_tabs_and_again_with_no_time_left() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    let _p = b.start_page().unwrap();
+    page_downloads(&f, &b, 1);
+    let _ = b.conn.end_downloads(Duration::ZERO);
+    wait_until(
+        "the cancel ends the download, sent with no time left",
+        || b.conn.downloads_in_progress().is_empty(),
+    );
+    f.fake.act(UserAction::StartDownload).unwrap();
+    wait_until("the next download begins", || b.downloads_begun() == 2);
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    let calls = f.fake.calls();
+    let last_cancel = calls.iter().rposition(|c| c == "Browser.cancelDownload");
+    let tab = calls.iter().position(|c| c == "Target.closeTarget");
+    assert!(last_cancel.is_some() && last_cancel < tab, "{calls:?}");
+}
+
+/// A browser that quits when its last tab is closed exited by itself, and no `Browser.close` was sent to go unanswered.
+#[test]
+fn a_browser_that_quits_with_its_last_tab_was_not_asked_to_close() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    f.fake.act(UserAction::QuitWithLastTab).unwrap();
+    let _p = b.start_page().unwrap();
+    page_downloads(&f, &b, 1);
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    assert_eq!(b.close_answered(), None, "{:?}", f.fake.calls());
+}
+
+/// A list of the tabs that did not come in time says nothing about them: never "no tab is left".
+#[test]
+fn tabs_that_could_not_be_listed_are_unknown_not_closed() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    let _p = b.start_page().unwrap();
+    f.fake.act(UserAction::HoldPageList).unwrap();
+    // conformance: expiry-under-test — the fake holds the list back, so the wait for it runs out
+    assert_eq!(b.close_tabs(Duration::from_millis(50)), Tabs::Unknown);
+    b.kill();
+}
+
+/// Many downloads are all cancelled, and the browser then exits by itself.
+#[test]
+fn a_close_cancels_every_download_in_progress() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    let _p = b.start_page().unwrap();
+    page_downloads(&f, &b, 10);
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    let cancels = |c: &&String| c.as_str() == "Browser.cancelDownload";
+    assert_eq!(f.fake.calls().iter().filter(cancels).count(), 10);
+}
+
+/// A cancel the browser refuses because it has no such download any more ("No download item found") ends the wait for it: no event
+/// will come.
+#[test]
+fn a_cancel_refused_for_a_download_that_ended_counts_as_its_end() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    f.fake.act(UserAction::RefuseCancels).unwrap();
+    let _p = b.start_page().unwrap();
+    page_downloads(&f, &b, 2);
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    assert_eq!(b.conn.expired_waits(), Duration::ZERO, "no wait ran out");
+}
+
+/// A download that begins while the close waits for another one is cancelled too, before `Browser.close` is sent.
+#[test]
+fn a_download_that_begins_while_the_close_waits_is_cancelled_too() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    f.fake.act(UserAction::IgnoreCancels).unwrap();
+    let _p = b.start_page().unwrap();
+    page_downloads(&f, &b, 1);
+    let conn = b.conn.clone();
+    let exited = std::thread::scope(|s| {
+        let close = s.spawn(|| b.close_gracefully(paddock_testkit::HANG_GUARD));
+        wait_until("the close waits for the first download", || {
+            conn.download_waits() > 0
+        });
+        f.fake.act(UserAction::StartDownload).unwrap();
+        wait_until("the second download is cancelled too", || {
+            let calls = f.fake.calls();
+            calls
+                .iter()
+                .filter(|c| *c == "Browser.cancelDownload")
+                .count()
+                == 2
+        });
+        f.fake.act(UserAction::FinishDownloads).unwrap();
+        close.join().unwrap()
+    });
+    assert!(exited, "{:?}", f.fake.calls());
+}
+
+/// Regression (a page that started 20 downloads held real Chrome's quit even with every known one cancelled): the tabs are closed
+/// before the downloads are ended, so none begins between the last look and `Browser.close`. The fake's page starts the next
+/// download as soon as one ends, until its tab is closed.
+#[test]
+fn a_close_shuts_the_tabs_of_a_page_that_keeps_downloading_first() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    let _p = b.start_page().unwrap();
+    f.fake.act(UserAction::KeepDownloading).unwrap();
+    wait_until("the page's first download begins", || {
+        b.downloads_begun() > 0
+    });
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    let exited = b.close_gracefully(paddock_testkit::HANG_GUARD);
+    assert!(exited, "{:?}", f.fake.calls());
+}
+
+/// A load that turned into a download ends when its time is over, with the load's own error: the download may never end, or
+/// never be reported.
+#[test]
+fn a_load_whose_download_never_ends_or_is_never_reported_ends_with_its_time() {
+    for (act, left) in [
+        (UserAction::SlowDownloads, 1),
+        (UserAction::SilentDownloads, 0),
+    ] {
+        let f = Fixture::new(Mode::Obey, 1);
+        let b = f.launch();
+        f.fake.act(act).unwrap();
+        let p = b.start_page().unwrap();
+        // conformance: expiry-under-test — the download does not end or is not reported, so the load's time runs out
+        let time = Duration::from_millis(200);
+        let e = p.navigate("https://a.test/z.zip", time);
+        let e = e.unwrap_err().to_string();
+        assert!(e.contains("file download"), "{act:?}: {e}");
+        // There was a download to wait for (the report may come after a load whose time is over), and nothing ended it.
+        wait_until("the fake's download begins and is as reported", || {
+            f.fake.calls().iter().any(|c| c == "download began")
+                && b.conn.downloads_in_progress().len() == left
+        });
+        let waited_out = b.conn.expired_waits();
+        assert!(
+            waited_out <= time,
+            "{act:?}: its waits were allowed {waited_out:?}, over the load's {time:?}"
+        );
+    }
+}
+
+/// Both waits of a load that turned into a download (for its begin, for its end) end at once when the tab is closed or the
+/// connection is lost: no wait runs out, and the load says the page is gone.
+#[test]
+fn a_load_waiting_for_its_download_ends_when_the_page_or_the_connection_goes() {
+    for withheld in [UserAction::SilentDownloads, UserAction::SlowDownloads] {
+        for gone in [UserAction::CloseWindow, UserAction::DropConnection] {
+            let f = Fixture::new(Mode::Obey, 1);
+            let b = f.launch();
+            f.fake.act(withheld).unwrap();
+            let p = b.start_page().unwrap();
+            let e = std::thread::scope(|s| {
+                let load =
+                    s.spawn(|| p.navigate("https://a.test/z.zip", paddock_testkit::HANG_GUARD));
+                wait_until("the load turned into a download", || {
+                    if withheld == UserAction::SlowDownloads {
+                        b.conn.download_waits() > 0
+                    } else {
+                        f.fake.calls().iter().any(|c| c == "download began")
+                    }
+                });
+                f.fake.act(gone).unwrap();
+                load.join().unwrap()
+            });
+            assert!(
+                matches!(e, Err(Error::Closed)),
+                "{withheld:?}, {gone:?}: {e:?}"
+            );
+            assert_eq!(
+                b.conn.expired_waits(),
+                Duration::ZERO,
+                "{withheld:?}, {gone:?}: a wait ran out"
+            );
+        }
+    }
+}
+
+/// A load waits for its own download: not for one another frame began first, nor for one an earlier load left in the log.
+#[test]
+fn a_load_waits_for_its_own_download_not_another_frames_or_an_earlier_one() {
+    for child_first in [true, false] {
+        let f = Fixture::new(Mode::Obey, 1);
+        let b = f.launch();
+        let p = b.start_page().unwrap();
+        if child_first {
+            f.fake.act(UserAction::ChildDownloadFirst).unwrap();
+        } else {
+            let e = p.navigate("https://a.test/earlier.zip", Duration::from_secs(60));
+            assert!(e.is_err());
+        }
+        f.fake.act(UserAction::SlowDownloads).unwrap();
+        let waits = b.conn.download_waits();
+        let live_at_return = std::thread::scope(|s| {
+            let load = s.spawn(|| {
+                let _ = p.navigate("https://a.test/z.zip", paddock_testkit::HANG_GUARD);
+                b.conn.downloads_in_progress()
+            });
+            wait_until("the load waits for its download, or returned", || {
+                b.conn.download_waits() > waits || load.is_finished()
+            });
+            f.fake.act(UserAction::FinishDownloads).unwrap();
+            load.join().unwrap()
+        });
+        assert!(
+            live_at_return.is_empty(),
+            "child first {child_first}: returned with {live_at_return:?} in progress"
+        );
+    }
+}
+
+/// A load does not wait for a report that cannot come: the browser refused to report downloads, or the report may have left the
+/// bounded event log.
+#[test]
+fn a_load_does_not_wait_for_a_download_report_that_cannot_come() {
+    for acts in [
+        &[UserAction::RefuseDownloadBehavior][..],
+        &[UserAction::SilentDownloads, UserAction::FloodAfterDownload],
+    ] {
+        let f = Fixture::new(Mode::Obey, 1);
+        let b = f.launch();
+        for act in acts {
+            f.fake.act(*act).unwrap();
+        }
+        let p = b.start_page().unwrap();
+        let e = p.navigate("https://a.test/z.zip", paddock_testkit::HANG_GUARD);
+        let e = e.unwrap_err().to_string();
+        assert!(e.contains("file download"), "{acts:?}: {e}");
+        assert_eq!(
+            b.conn.expired_waits(),
+            Duration::ZERO,
+            "{acts:?}: a wait ran out"
+        );
+    }
+}
+
+/// A browser whose downloads all ended is closed with nothing to cancel.
+#[test]
+fn a_close_without_a_download_cancels_nothing() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    let p = b.start_page().unwrap();
+    let e = p
+        .navigate("https://a.test/z.zip", Duration::from_secs(10))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("file download"), "{e}");
+    // The browser carried out its denial (the fake does so at once without `SlowDownloads`); the connection saw it end.
+    wait_until("the denied download is reported ended", || {
+        b.conn.downloads_in_progress().is_empty()
+    });
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    let calls = f.fake.calls();
+    assert!(
+        !calls.iter().any(|c| c == "Browser.cancelDownload"),
+        "{calls:?}"
+    );
 }
 
 #[test]
@@ -486,6 +852,7 @@ fn a_browser_that_ignores_close_is_ended_after_the_grace() {
     let dir = b.profile_dir().to_path_buf();
     assert_eq!(b.close_answered(), None, "no close sent yet");
     assert!(
+        // conformance: expiry-under-test — the browser must not exit in this grace; the close then ends it
         !b.close_gracefully(Duration::from_millis(200)),
         "it had to be ended"
     );
@@ -537,7 +904,7 @@ fn start_page_answered_late(hold: UserAction, held: &str, past: Duration) {
         );
         f.fake.act(UserAction::ReleaseAnswers).unwrap();
         let page = rx
-            .recv_timeout(CLOSE_GUARD)
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the page opens once the browser answers")
             .expect("the page opens");
         assert!(!page.is_closed());
@@ -578,7 +945,7 @@ fn a_browser_that_ends_before_it_answers_fails_the_open_as_closed() {
         });
         // The process ends; a process it started keeps the DevTools socket open, so only the process tells.
         f.fake.act(UserAction::EndKeepingConnection).unwrap();
-        rx.recv_timeout(CLOSE_GUARD)
+        rx.recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the open ends once the browser has ended")
     });
     assert!(
@@ -613,7 +980,7 @@ fn a_start_ended_by_the_time_limit_says_it_was_the_time_limit() {
         });
         // The watchdog's clock runs out while the answer is owed.
         clock.advance(FAR);
-        rx.recv_timeout(CLOSE_GUARD)
+        rx.recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the open ends once the time limit ended the browser")
     });
     assert!(
@@ -625,33 +992,135 @@ fn a_start_ended_by_the_time_limit_says_it_was_the_time_limit() {
     assert_eq!(b.ended_by(), EndedBy::TimeLimit);
 }
 
-#[test]
-fn after_the_start_a_page_list_the_browser_never_answers_fails_at_its_bound_on_the_clock() {
-    let f = Fixture::new(Mode::Obey, 1);
-    let clock = FakeClock::new();
-    let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
-    b.start_page().unwrap();
+/// A CPU sampler that reads more CPU time at every look while `working` is set, the same time once it is cleared (a browser
+/// that started and then does nothing).
+fn working_until_cleared() -> (CpuSampler, Arc<AtomicBool>) {
+    let working = Arc::new(AtomicBool::new(true));
+    let (w, used) = (working.clone(), std::sync::atomic::AtomicU64::new(0));
+    let sampler: CpuSampler = Arc::new(move |_| {
+        if w.load(Ordering::SeqCst) {
+            used.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(Duration::from_millis(used.load(Ordering::Relaxed)))
+    });
+    (sampler, working)
+}
+
+/// Moves `clock` on by `step` and waits until the watched wait looked at the browser after that, or ended (the look count and
+/// the end are the events; no sleep), so the next look judges the new time.
+fn advance_and_look(b: &Chromium, clock: &FakeClock, step: Duration, ended: &dyn Fn() -> bool) {
+    // A look that read the clock before it moved may be counted after: the second look after the move surely read the new time.
+    let seen = b.conn.looks();
+    clock.advance(step);
+    wait_until(
+        "a look at the browser after the clock moved, or the end of the wait",
+        || b.conn.looks() >= seen + 2 || ended(),
+    );
+}
+
+/// Holds the page list, counts the pages on another thread while `drive` moves the clock (it is told whether the count has
+/// ended), then releases the answers; returns what the count ended with.
+fn page_count_held(
+    f: &Fixture,
+    b: &Chromium,
+    drive: impl FnOnce(&dyn Fn() -> bool),
+) -> Result<usize> {
     f.fake.act(UserAction::HoldPageList).unwrap();
-    // The browser stays alive and working; only the bound of a command after the start ends the wait, on its clock.
-    let counted = std::thread::scope(|s| {
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::channel();
-        let b = &b;
+        let ended = &ended;
         s.spawn(move || {
-            let _ = tx.send(b.page_count());
+            let r = b.page_count();
+            ended.store(true, Ordering::SeqCst);
+            let _ = tx.send(r);
         });
         wait_until("the fake to hold the answer", || {
             f.fake.calls().iter().any(|c| c == "held Target.getTargets")
         });
-        assert!(rx.try_recv().is_err(), "it waits while the clock stands");
-        clock.advance(LATER_LIST);
-        let counted = rx.recv_timeout(CLOSE_GUARD);
-        // Answered before any assert can fail, so a failure never leaves the scope's thread waiting (it would hang the test).
+        drive(&|| ended.load(Ordering::SeqCst));
+        // Released before any result is read, so a failure never leaves the scope's thread waiting (it would hang the test).
         f.fake.act(UserAction::ReleaseAnswers).unwrap();
-        counted
+        rx.recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the page count ends")
+    })
+}
+
+/// User decision 763 (CI run 10188, Windows: `every_helper_process_starts_on_the_first_try` and `a_new_tab_loads_a_page_at_once`
+/// ended with `Timeout("a command")`): a command after the start had a fixed 5 s or 10 s deadline, so a loaded machine's
+/// slow answer failed a browser that was working. It is now waited for while the browser makes progress: a minute on the
+/// clock without the answer still waits, and the answer that comes then is taken.
+#[test]
+fn after_the_start_a_page_list_the_browser_answers_late_is_taken_while_it_works() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let clock = FakeClock::new();
+    let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
+    b.start_page().unwrap();
+    let counted = page_count_held(&f, &b, |ended| {
+        advance_and_look(&b, &clock, Duration::from_secs(60), ended);
+        assert!(
+            !ended(),
+            "a working browser is waited for past the old 5 s and 10 s deadlines"
+        );
     });
-    let counted =
-        counted.expect("a command after the start ends at its bound on the browser's clock");
-    assert!(matches!(counted, Err(Error::Timeout(_))), "{counted:?}");
+    assert_eq!(counted.unwrap(), 1);
+}
+
+/// A browser that stopped working (no answer, no DevTools message, no CPU time) ends the wait after the stall window on its
+/// clock, with the command named, not after a fixed deadline and not never.
+#[test]
+fn after_the_start_a_browser_that_stopped_working_ends_the_wait_as_stalled_on_the_clock() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let clock = FakeClock::new();
+    let mut o = opts_on(&f, &clock);
+    let (sampler, working) = working_until_cleared();
+    o.cpu_sampler = Some(sampler);
+    let b = launch_on(&f, &clock, o).unwrap();
+    b.start_page().unwrap();
+    working.store(false, Ordering::SeqCst);
+    let counted = page_count_held(&f, &b, |ended| {
+        // The first reading of the process is its baseline; then nothing moves for the stall window.
+        advance_and_look(&b, &clock, Duration::from_secs(1), ended);
+        advance_and_look(
+            &b,
+            &clock,
+            paddock_proc::STALL - Duration::from_secs(2),
+            ended,
+        );
+        assert!(!ended(), "not stalled before the window is over");
+        // The look after this step judges the stall (decided before the look is counted, so the release cannot race it).
+        advance_and_look(&b, &clock, Duration::from_secs(3), ended);
+    });
+    assert!(
+        matches!(&counted, Err(Error::Stalled { method, spinning: false, .. }) if method == "Target.getTargets"),
+        "{counted:?}"
+    );
+}
+
+/// A browser that only uses CPU (no answer, no message, no I/O) is a loop: the wait ends after the spin window.
+#[test]
+fn after_the_start_a_browser_that_only_spins_ends_the_wait_after_the_spin_window() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let clock = FakeClock::new();
+    let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
+    b.start_page().unwrap();
+    let counted = page_count_held(&f, &b, |ended| {
+        // Each step's look reads more CPU (the busy sampler) and nothing else moves: a spin from the first look on.
+        let step = Duration::from_secs(60);
+        let mut moved = Duration::ZERO;
+        while !ended() {
+            assert!(
+                moved <= paddock_proc::SPIN + step,
+                "no end after the spin window"
+            );
+            advance_and_look(&b, &clock, step, ended);
+            moved += step;
+        }
+    });
+    assert!(
+        matches!(&counted, Err(Error::Stalled { spinning: true, .. })),
+        "{counted:?}"
+    );
 }
 
 #[test]
@@ -662,7 +1131,7 @@ fn a_browser_without_a_start_page_gets_a_new_one_after_the_wait_on_its_clock() {
     std::thread::scope(|s| {
         let h = s.spawn(|| b.start_page());
         // The watchdog and the start-page wait both wait on the clock.
-        assert!(clock.wait_for_waiters(2, Duration::from_secs(20)));
+        assert!(clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD));
         assert!(
             !f.fake.calls().contains(&"Target.createTarget".to_string()),
             "no new page before the wait is over"
@@ -789,7 +1258,7 @@ fn a_browser_stopped_at_start_is_paused_and_waited_for_not_called_idle() {
     };
     let e = std::thread::scope(|s| {
         let h = s.spawn(|| Chromium::launch_with(&stopped, &o, Sandbox::On));
-        assert!(clock.wait_for_waiters(2, Duration::from_secs(20)));
+        assert!(clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD));
         // Time does not move until the browser is really stopped (the pid file is written just before).
         wait_until("the browser to stop", || {
             paddock_testkit_start::recorded::look_pid_file(&pid_file)
@@ -839,7 +1308,7 @@ fn a_start_ended_by_the_callers_cap_says_it_was_the_time_limit() {
         // clock is moved on whenever anything waits: once the cap has fired the watchdog is gone and only the start loop
         // waits, and it must still be given the time to look again and find the browser ended (rule 49).
         assert!(
-            clock.wait_for_waiters(2, Duration::from_secs(20)),
+            clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD),
             "the watchdog and the start-up wait"
         );
         while !h.is_finished() {
@@ -872,7 +1341,7 @@ fn waiting_for_a_page_polls_and_times_out_on_the_clock() {
     std::thread::scope(|s| {
         let h = s.spawn(|| p.wait_ready(None, &rule, Duration::from_secs(10)));
         assert!(
-            clock.wait_for_waiters(2, Duration::from_secs(20)),
+            clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD),
             "a poll waits on the clock"
         );
         f.fake
@@ -888,7 +1357,7 @@ fn waiting_for_a_page_polls_and_times_out_on_the_clock() {
     f.fake.page_shows(&json!({"state": "loading"})).unwrap();
     std::thread::scope(|s| {
         let h = s.spawn(|| p.wait_ready(None, &rule, Duration::from_secs(10)));
-        assert!(clock.wait_for_waiters(2, Duration::from_secs(20)));
+        assert!(clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD));
         clock.advance(Duration::from_secs(10));
         // The poll after the deadline sees the time is up.
         while !h.is_finished() {
@@ -1073,7 +1542,7 @@ fn the_time_limit_runs_on_the_injected_clock() {
     let clock = FakeClock::new();
     let mut b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
     assert!(
-        clock.wait_for_waiters(1, Duration::from_secs(20)),
+        clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD),
         "the watchdog waits on the clock"
     );
     assert_eq!(b.ended_by(), EndedBy::Nothing);
@@ -1182,7 +1651,7 @@ fn a_port_that_refuses_is_tried_again_until_the_start_is_judged_stuck() {
         // Polls after the file is there: each is refused and tried again while time is left.
         for _ in 0..3 {
             assert!(
-                clock.wait_for_waiters(2, Duration::from_secs(20)),
+                clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD),
                 "the watchdog and the start-up wait"
             );
             clock.advance(POLL);
@@ -1205,7 +1674,7 @@ fn a_launch_without_a_memory_cap_uses_a_plain_child() {
     o.memory_cap = None;
     let mut b = Chromium::launch_with(&f.exe(), &o, Sandbox::On).unwrap();
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
 }
 
 #[test]
@@ -1277,7 +1746,7 @@ fn a_look_the_browser_does_not_answer_ends_with_the_pages_time_and_says_so() {
         let r = rx.recv_timeout(Duration::from_secs(5)); // conformance: expiry-under-test — the caller's 0.3 s must end the look long before the old fixed 10 s
         f.fake.act(UserAction::ReleaseAnswers).unwrap();
         if r.is_err() {
-            let _ = rx.recv_timeout(CLOSE_GUARD);
+            let _ = rx.recv_timeout(paddock_testkit::HANG_GUARD);
         }
         r
     });
@@ -1400,7 +1869,7 @@ fn a_theme_that_cannot_be_written_does_not_stop_the_launch() {
     (o.profile, o.accent) = (Profile::Persistent(kept), Some(0x336699));
     let mut b = Chromium::launch_with(&f.exe(), &o, Sandbox::On).unwrap();
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
 }
 
 #[test]

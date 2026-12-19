@@ -1,5 +1,6 @@
 use crate::{SlotError, SlotId, SlotLocks};
-use std::fs::{File, OpenOptions, TryLockError};
+use paddock_env::held_lock::{HeldLock, Mode};
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 /// The slots over lock files in `<root>/slots/`. `sN.lock` carries the lock (never read or written, because Windows
@@ -11,12 +12,15 @@ pub struct FsLocks {
     live_grace: std::time::Duration,
 }
 
-/// A held slot: dropping it closes the files and so releases both locks.
+/// A held slot: dropping it unlocks and closes both files ([`HeldLock`]: a program being spawned at that moment holds a copy of
+/// the descriptors and would otherwise keep the slot held, user decision 747).
 #[derive(Debug)]
 pub struct FsGuard {
-    _file: File,
+    /// `sN.lock`; read on Unix to tell that the file is still the one held ([`FsGuard::lock_intact`]).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    lock: HeldLock,
     /// `sN.live`, locked exclusively for as long as the slot is held: what a status probe looks at.
-    _live: File,
+    _live: HeldLock,
 }
 
 impl FsGuard {
@@ -27,7 +31,7 @@ impl FsGuard {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            match (self._file.metadata(), std::fs::metadata(path)) {
+            match (self.lock.file().metadata(), std::fs::metadata(path)) {
                 (Ok(held), Ok(now)) => held.dev() == now.dev() && held.ino() == now.ino(),
                 _ => false,
             }
@@ -84,19 +88,15 @@ impl FsLocks {
             .map_err(io(path))
     }
 
-    /// A status probe: `Some(file)` when no holder has `sN.live`, with a shared lock on it that ends when the file is dropped;
+    /// A status probe: `Some(lock)` when no holder has `sN.live`, with a shared lock on it that ends when it is dropped;
     /// `None` when a holder has it. It never touches `sN.lock`, the lock acquirers contend on, so a probe cannot make an acquirer
     /// skip a slot (a probe that stalls on a loaded machine got `ci slot acquire` refused, 1 run in 25 at load 85). A holder that
     /// is between taking `sN.lock` and `sN.live` looks free for that instant; it is a status, not an arbiter.
-    fn live_probe(&self, id: SlotId) -> Result<Option<File>, SlotError> {
+    fn live_probe(&self, id: SlotId) -> Result<Option<HeldLock>, SlotError> {
         std::fs::create_dir_all(&self.dir).map_err(io(&self.dir))?;
         let p = self.file(id, "live");
         let file = self.open(&p)?;
-        match file.try_lock_shared() {
-            Ok(()) => Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(e)) => Err(io(&p)(e)),
-        }
+        HeldLock::try_lock(file, Mode::Shared).map_err(io(&p))
     }
 
     /// The path of slot `id`'s lock file.
@@ -213,30 +213,31 @@ impl SlotLocks for FsLocks {
             .write(true)
             .open(&p)
             .map_err(io(&p))?;
-        let Some(lock) = lock_outcome(file.try_lock(), file, &p)? else {
+        let Some(lock) = HeldLock::try_lock(file, Mode::Exclusive).map_err(io(&p))? else {
             return Ok(None);
         };
         // The holder has the slot; it now says so on `sN.live`. A probe holds that file for an instant only, but flock and
         // LockFileEx let new shared locks in ahead of a waiting exclusive one, so a stream of probes could starve a blocking
         // `lock()` for good (ER-32): the holder tries for at most ACQUIRE_GRACE and then says so.
         let live_path = self.file(id, "live");
-        let live = self.open(&live_path)?;
-        let got = lock_within(self.live_grace, LIVE_PAUSE, || match live.try_lock() {
-            Ok(()) => Ok(true),
-            Err(TryLockError::WouldBlock) => Ok(false),
-            Err(TryLockError::Error(e)) => Err(e),
+        let mut live = None;
+        let got = lock_within(self.live_grace, LIVE_PAUSE, || {
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&live_path)?;
+            live = HeldLock::try_lock(file, Mode::Exclusive)?;
+            Ok(live.is_some())
         })
         .map_err(io(&live_path))?;
-        if !got {
+        let (true, Some(live)) = (got, live) else {
             return Err(SlotError::LiveBusy {
                 slot: id.to_string(),
                 waited_ms: u64::try_from(self.live_grace.as_millis()).unwrap_or(u64::MAX),
             });
-        }
-        Ok(Some(FsGuard {
-            _file: lock.into_file(),
-            _live: live,
-        }))
+        };
+        Ok(Some(FsGuard { lock, _live: live }))
     }
 
     fn is_held(&self, id: SlotId) -> Result<bool, SlotError> {
@@ -265,29 +266,6 @@ fn lock_within(
     }
 }
 
-/// The file whose lock was taken.
-#[derive(Debug)]
-struct Locked(File);
-
-impl Locked {
-    fn into_file(self) -> File {
-        self.0
-    }
-}
-
-/// The lock when it was taken, `None` when somebody else holds it; any other failure is an error.
-fn lock_outcome(
-    result: Result<(), TryLockError>,
-    file: File,
-    path: &Path,
-) -> Result<Option<Locked>, SlotError> {
-    match result {
-        Ok(()) => Ok(Some(Locked(file))),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(e)) => Err(io(path)(e)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,7 +285,7 @@ mod tests {
         assert_eq!(tries, 1);
         // A lock that frees after 50 tries is taken within a long grace, with no sleep in the test.
         let mut left = 50;
-        let got = lock_within(Duration::from_secs(3600), Duration::ZERO, || {
+        let got = lock_within(paddock_testkit::HANG_GUARD, Duration::ZERO, || {
             left -= 1;
             Ok(left < 0)
         })
@@ -315,7 +293,7 @@ mod tests {
         assert!(got);
         // An error ends it at once.
         assert!(
-            lock_within(Duration::from_secs(3600), Duration::ZERO, || Err(
+            lock_within(paddock_testkit::HANG_GUARD, Duration::ZERO, || Err(
                 std::io::Error::other("disk")
             ))
             .is_err()
@@ -351,9 +329,9 @@ mod tests {
             .live_probe(s1)
             .unwrap()
             .expect("a free slot looks free");
-        let lock = locks.open(&locks.file(s1, "lock")).unwrap();
         paddock_testkit::lock::await_free("the probe does not take sN.lock", || {
-            lock.try_lock().is_err()
+            let file = locks.open(&locks.file(s1, "lock")).unwrap();
+            HeldLock::try_lock(file, Mode::Exclusive).unwrap().is_none()
         });
     }
 
@@ -425,25 +403,5 @@ mod tests {
             locks.record_last("k", s1).is_err(),
             "a record that cannot be written is an error the holder ignores"
         );
-    }
-
-    #[test]
-    fn lock_outcomes() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = || File::create(dir.path().join("x.lock")).unwrap();
-        let p = Path::new("x.lock");
-        assert!(lock_outcome(Ok(()), file(), p).unwrap().is_some());
-        assert!(
-            lock_outcome(Err(TryLockError::WouldBlock), file(), p)
-                .unwrap()
-                .is_none()
-        );
-        let err = lock_outcome(
-            Err(TryLockError::Error(std::io::Error::other("disk"))),
-            file(),
-            p,
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("x.lock") && err.to_string().contains("disk"));
     }
 }

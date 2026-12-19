@@ -1,0 +1,68 @@
+{
+ "suites": [
+  {
+   "title": "axe.spec.ts",
+   "file": "axe.spec.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [],
+   "suites": [
+    {
+     "title": "Dyno accessibility (axe, WCAG 2.2 AA)",
+     "file": "axe.spec.ts",
+     "line": 57,
+     "column": 6,
+     "specs": [
+      {
+       "title": "every screen has no violations in either theme",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 600000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "chromium",
+         "projectName": "chromium",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "9abf67be62d153b4ed8c-ceaedb2666f41541d1dc",
+       "file": "axe.spec.ts",
+       "line": 59,
+       "column": 7
+      },
+      {
+       "title": "every dialog window and the tray popover have no violations in either theme",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 600000,
+         "annotations": [],
+         "expectedStatus": "passed",
+         "projectId": "chromium",
+         "projectName": "chromium",
+         "results": [],
+         "status": "skipped"
+        }
+       ],
+       "id": "9abf67be62d153b4ed8c-6c45babd74efb464b600",
+       "file": "axe.spec.ts",
+       "line": 62,
+       "column": 7
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "errors": [],
+ "stats": {
+  "expected": 0,
+  "skipped": 0,
+  "unexpected": 0,
+  "flaky": 0
+ }
+}

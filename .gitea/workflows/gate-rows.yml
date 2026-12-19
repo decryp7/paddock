@@ -1,0 +1,108 @@
+# Remote gate rows (user decision 481a, 2026-12-16; docs/plans/remote-gate-rows.md): the host-test rows of a developer's push run here, as
+# one short job on an idle Linux runner, instead of queueing on the Mac. `./dev check --pre-push` pushes `gate/<branch>/<short sha>`,
+# dispatches this workflow on it through `./dev ci dispatch` (held by its dispatch id) and reads each row's verdict from this job's log
+# (`gate-row-verdict` lines, tools/paddock-dev/src/ci_runs/gate_job.rs). It is NOT part of ci.yml and never counts for a landing: the
+# driver writes the same slow-row record the local run writes (ER-49), and a row this job did not report is NOT MEASURED, never a pass.
+#
+# Gitea's `concurrency` (models/actions/run.go getConcurrencyEntriesToReplace, go-gitea/gitea main 255eee7, read 2026-12-17): with
+# `cancel-in-progress: false` a new run of the group CANCELS the older run that is still blocked (one running, one pending, as on GitHub).
+# So the driver never queues a second job: `remote_rows::decide` runs the rows on the Mac while another gate job is unfinished.
+#
+# How it never holds capacity a train needs (ER-43; the Linux runner's capacity is its own configuration, never a number here):
+#   1. At most one gate job at a time: the driver starts none while another is unfinished (`remote_rows::decide`), and `concurrency` below
+#      is the safety net for a race (a pending run is then cancelled by the next, and its driver sees `not measured`).
+#   2. The first step asks `./dev ci gate-yield`: while a train's or rule 54 throwaway's run, a landing on main or a scheduled run is
+#      unfinished, nothing is built and every row ends `not measured: yielded to run <id>`.
+#   3. While rows run, `./dev ci gate-run` asks again every `yield_poll_s` (docs/gate-rows.toml) and stops the running row through its own
+#      handle when one of them appears. A limit here is a hang detector, not a verdict (ER-12).
+# The refs `gate/*` are pruned by a prune workflow built apart (user decision 484); no agent or tool run by an agent deletes a remote ref.
+
+name: gate-rows
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+      sha:
+        description: "The commit the rows judge (the gate ref's tip); the job refuses a ref that is another commit."
+        required: true
+      rows:
+        description: "The rows, a JSON list of {id, workspace, filter} (gate_job::parse_rows)."
+        required: true
+
+concurrency:
+  group: gate-rows
+  cancel-in-progress: false
+
+env:
+  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rows:
+    name: rows
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    # 40 minutes = 4 x the longest row measured (`tests tools/paddock-dev`, 509 s on the Mac, 2026-12-16; the first Linux job took 95 s for a
+    # small package, docs/benchmarks.md "Remote gate rows, phase 1") plus 1 minute of setup. A hang detector, not a verdict (ER-12): a job cut
+    # here ends its rows not measured and the driver runs them on the Mac. Revisit with the first week's remote-rows.tsv.
+    timeout-minutes: 40
+    env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PLAN_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      # The step CI's own paddock-dev job runs before its tests (ci.yml, "Fetch the other tools' dependencies"): tests of tools/paddock-dev read
+      # `cargo metadata` of tools/throttle offline. Without it the first live run (10464) failed two tests the Mac passed (an environment
+      # difference, never a verdict on the change). Add a tool here when ci.yml's step lists one (gate_job's test reads both files).
+      - name: Fetch the other tools' dependencies
+        working-directory: tools
+        run: |
+          for t in throttle; do
+            (cd "$t" && cargo fetch --locked) || {
+              echo "::error::cargo fetch --locked failed in tools/$t, so the offline metadata tests cannot read it. Next step: run it on the runner to see why"; exit 1; }
+          done
+      - name: The checkout is the commit asked for
+        env:
+          WANT: ${{ github.event.inputs.sha }}
+        run: |
+          have=$(git rev-parse HEAD)
+          if [ "$have" != "$WANT" ]; then echo "::error::gate-rows: the ref is at $have, the dispatch asked for $WANT. Next step: dispatch again on the gate ref of that commit"; exit 1; fi
+      # Exit 0 go, 5 a run goes first, 6 the runs cannot be read (the rows then go on: one gate job at a time already leaves slots free).
+      - name: Yield to a train, a landing or the nightly
+        id: yield
+        run: |
+          set +e
+          ./dev ci gate-yield
+          code=$?
+          set -e
+          case "$code" in
+            0|6) echo "yield=" >> "$GITHUB_OUTPUT" ;;
+            5) echo "yield=1" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::gate-rows: ./dev ci gate-yield failed (exit $code). Next step: read the step's log"; exit "$code" ;;
+          esac
+      - name: Run the rows
+        id: run
+        env:
+          ROWS: ${{ github.event.inputs.rows }}
+          YIELDED: ${{ steps.yield.outputs.yield }}
+          GATE_DISPATCH_ID: ${{ github.event.inputs.dispatch_id }}
+        run: |
+          if [ -n "$YIELDED" ]; then ./dev ci gate-run --rows "$ROWS" --yielded "a train, a landing or the nightly (gate-yield step)"; exit 0; fi
+          ./dev ci gate-run --rows "$ROWS"

@@ -589,6 +589,145 @@ fn a_hunk_moved_inside_the_file_is_not_dropped() {
     assert!(!out.contains("[dropped-hunk]"), "{out}");
 }
 
+/// A `merge=lessons` file merged in a worktree with the union driver set (what `./dev hooks install` does): the worktree repository, a bare
+/// clone of it with no checkout and no configuration (the trial's clone), and the merge commit made with `message`.
+#[cfg(unix)]
+fn driver_merge(base: &str, main: &str, feature: &str, message: &str) -> (Repo, PathBuf, String) {
+    let file = "docs/benchmarks.md";
+    let r = Repo::new();
+    r.write(".gitattributes", &format!("/{file} merge=lessons\n"));
+    r.write(file, base);
+    r.write("other.txt", &lines(10, "o"));
+    r.commit("base");
+    r.git(&["checkout", "-q", "-b", "feature"]);
+    r.write(file, feature);
+    r.commit("feat: feature");
+    r.git(&["checkout", "-q", "main"]);
+    r.write(file, main);
+    r.write("other.txt", &format!("{}main other\n", lines(10, "o")));
+    r.commit("fix: main");
+    r.git(&[
+        "config",
+        "merge.lessons.driver",
+        &format!("{} merge lessons-driver %O %A %B", crate::dev_bin::PATH),
+    ]);
+    let merged = r
+        .cmd("git")
+        .args(["-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", message, "feature"])
+        .output()
+        .unwrap();
+    assert!(
+        merged.status.success(),
+        "the driver merges it: {}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+    let head = r.git(&["rev-parse", "HEAD"]);
+    let bare = r.owned_file("bare.git");
+    r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    (r, bare, head)
+}
+
+/// The answer of the worktree that made the merge and of a bare clone of it (the trial's), asked the same way.
+#[cfg(unix)]
+fn both_places(m: &(Repo, PathBuf, String)) -> ((i32, String), (i32, String)) {
+    (
+        m.0.check(&[&m.2, "--no-generators"]),
+        m.0.check_at(&m.1, &[&m.2, "--no-generators"]),
+    )
+}
+
+#[cfg(unix)]
+const BASE_SECTIONS: &str = "# B\n\n## X section\nfirst line of x\nsecond line of x\n\n## Z section\nlast line\n";
+
+/// Decisions 337 and 408, the tool-publish case: main reverted a section of `docs/benchmarks.md`, the branch edited it, and the union
+/// driver kept the branch's text. Git calls that merge clean, in the worktree and in the trial's clone alike (both read it through
+/// `git::merge_tree_args`), so only the lines decide: the section main removed is back, and both checks flag it.
+#[cfg(unix)]
+#[test]
+fn a_driver_merge_that_brings_back_a_section_main_reverted_is_flagged_in_the_worktree_and_in_the_bare_clone() {
+    let flagged = driver_merge(
+        BASE_SECTIONS,
+        "# B\n\n## Z section\nlast line\n",
+        "# B\n\n## X section\nfirst line of x\nsecond line of x edited\n\n## Z section\nlast line\n",
+        "Merge feature",
+    );
+    let (here, there) = both_places(&flagged);
+    assert_eq!((here.0, there.0), (5, 5), "worktree: {}\nbare clone: {}", here.1, there.1);
+    for text in [&here.1, &there.1] {
+        assert!(text.contains("[readded] docs/benchmarks.md"), "{text}");
+        assert!(
+            text.contains("Reverted: docs/benchmarks.md"),
+            "the finding names its answer: {text}"
+        );
+    }
+    // The integrator answers a real finding with a `Reverted:` line, as today.
+    let answered = driver_merge(
+        BASE_SECTIONS,
+        "# B\n\n## Z section\nlast line\n",
+        "# B\n\n## X section\nfirst line of x\nsecond line of x edited\n\n## Z section\nlast line\n",
+        "Merge feature\n\nReverted: docs/benchmarks.md: the section is meant to stay",
+    );
+    let (here, there) = both_places(&answered);
+    assert_eq!((here.0, there.0), (0, 0), "worktree: {}\nbare clone: {}", here.1, there.1);
+}
+
+/// A plain union append (both sides add lines, main removed none) and a truly clean merge pass in both places.
+#[cfg(unix)]
+#[test]
+fn a_union_append_and_a_clean_merge_pass_in_the_worktree_and_in_the_bare_clone() {
+    let base = "# B\n\nIntro.\n\n## Old\nold\n";
+    let appended = driver_merge(
+        base,
+        &format!("{base}\n## Main\nm1\nm2\n"),
+        &format!("{base}\n## Feature\nf1\nf2\n"),
+        "Merge feature",
+    );
+    let (here, there) = both_places(&appended);
+    assert_eq!((here.0, there.0), (0, 0), "worktree: {}\nbare clone: {}", here.1, there.1);
+    let clean = driver_merge(
+        base,
+        &base.replace("Intro.", "Intro one."),
+        &base.replace("old", "older"),
+        "Merge feature",
+    );
+    let (here, there) = both_places(&clean);
+    assert_eq!((here.0, there.0), (0, 0), "worktree: {}\nbare clone: {}", here.1, there.1);
+}
+
+/// The detector itself, on a plain history with no driver: lines a hand-made merge brings back from a section the target removed.
+#[test]
+fn lines_the_target_removed_that_a_merge_brings_back_are_flagged_and_lines_it_moves_are_not() {
+    let base = format!("{}keep one here\nkeep two here\nkeep three here\n", lines(30, "a"));
+    let target_removes = base.replace("keep one here\nkeep two here\nkeep three here\n", "");
+    let branch = format!("{base}branch tail one\n");
+    let make = |result: &str, message: &str| evil_file_merge("f.txt", &base, &target_removes, &branch, result, message);
+    let back = format!("{base}branch tail one\n");
+    let (code, out) = make(&back, "Merge").check(&["HEAD", "--no-generators"]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("[readded] f.txt"), "{out}");
+    // The control (ER-33): the result that keeps the removal is clean.
+    let (code, out) = make(&format!("{target_removes}branch tail one\n"), "Merge").check(&["HEAD", "--no-generators"]);
+    assert!(!out.contains("[readded]"), "{out}");
+    let _ = code;
+    // A `Reverted:` line answers it.
+    let (_, out) = make(&back, "Merge\n\nReverted: f.txt: kept on purpose").check(&["HEAD", "--no-generators"]);
+    assert!(!out.contains("[readded]"), "{out}");
+}
+
+/// The shape of train bm's merge d2262e848 (green.rs): a side's lines reappear one block deeper, so only their indentation changed. They are
+/// moved, not dropped, and need no `Hunks-dropped:` trailer; lines that are really gone still are flagged (the control, ER-33).
+#[test]
+fn lines_that_reappear_one_block_deeper_are_moved_not_dropped() {
+    let base = lines(30, "a");
+    let main = format!("let alpha = one();\nlet beta = two();\n{base}");
+    let branch = format!("{base}branch tail one\n");
+    let make = |top: &str| evil_file_merge("f.txt", &base, &main, &branch, &format!("{top}{base}branch tail one\n"), "Merge");
+    let (_, out) = make("if ready {\n    let alpha = one();\n    let beta = two();\n}\n").check(&["HEAD"]);
+    assert!(!out.contains("[dropped-hunk]"), "re-indented lines are not dropped: {out}");
+    let (_, out) = make("if ready {\n    let gamma = three();\n    let delta = four();\n}\n").check(&["HEAD"]);
+    assert!(out.contains("[dropped-hunk] f.txt"), "lines that are gone are still flagged: {out}");
+}
+
 #[test]
 fn a_folder_reason_needs_its_trailing_slash() {
     let base = lines(30, "a");
@@ -913,26 +1052,37 @@ fn a_file_found_only_by_the_moved_test_search_that_does_not_parse_is_skipped_not
 #[test]
 fn findings_print_one_line_each_and_json_keeps_them_structured() {
     let r = stale_tree_merge("Merge feature");
-    let (code, out) = r.check(&["HEAD"]);
-    assert_eq!(code, 5, "{out}");
-    let lines: Vec<&str> = out.lines().collect();
-    assert!(lines[0].starts_with("error: merge check: "), "{out}");
-    assert!(
-        lines
-            .iter()
-            .filter(|l| l.contains("[backwards]"))
-            .all(|l| l.starts_with("  [backwards] ")),
-        "{out}"
-    );
+    // The findings themselves, typed: their kind, subject and detail come from the structured answer.
     let (code, out) = r.check(&["HEAD", "--json"]);
     assert_eq!(code, 5, "{out}");
     let json = out.lines().find(|l| l.starts_with('{')).unwrap();
     let v: serde_json::Value = serde_json::from_str(json).unwrap();
     assert_eq!(v["ok"], false);
     assert_eq!(v["kind"], "findings");
-    assert_eq!(v["findings"][0]["kind"], "backwards");
-    assert_eq!(v["findings"][0]["subject"], "src/a.txt");
-    assert!(v["findings"][0]["detail"].as_str().is_some());
+    let found = v["findings"].as_array().unwrap();
+    assert_eq!(found[0]["kind"], "backwards");
+    assert_eq!(found[0]["subject"], "src/a.txt");
+    assert!(found[0]["detail"].as_str().is_some());
+    // The printed answer is only those findings formatted: one indented line each, and the same text in the one `::error::` line, which
+    // names kind, path and reason and not only a count (ER-27). Each expected line is built from the typed fields and compared whole.
+    let (code, out) = r.check(&["HEAD"]);
+    assert_eq!(code, 5, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("error: merge check: "), "{out}");
+    let error = lines.iter().find(|l| l.starts_with("::error::")).expect("an error line");
+    for f in found {
+        let cause = format!(
+            "[{}] {}: {}",
+            f["kind"].as_str().unwrap(),
+            f["subject"].as_str().unwrap(),
+            f["detail"].as_str().unwrap()
+        );
+        assert!(
+            lines.contains(&format!("  {cause}").as_str()),
+            "{cause} is printed as one indented line: {out}"
+        );
+        assert!(error.contains(&cause), "{cause} is in the error line: {out}");
+    }
 }
 
 #[test]
@@ -1636,6 +1786,70 @@ fn a_reland_by_revert_of_revert_does_not_warn() {
     let (code, text) = r.check(&["--branch", "member", "--target", "main", "--no-generators"]);
     assert_eq!(code, 0, "{text}");
     assert!(!text.contains(WARNING), "{text}");
+}
+
+/// main merges `feat/x` (M) and reverts it (R); `feat/x` then gets a new commit, as `feat/e2e-prod-build-all` did after train bp's
+/// revert 808b0186e. A plain merge of it brings only that new commit: the revert stays in force and the work is lost without a word.
+/// Returns the repository (on main) and R.
+fn own_merge_reverted() -> (Repo, String) {
+    let r = Repo::new();
+    r.write("base.txt", "base\n");
+    r.commit("base");
+    r.git(&["checkout", "-q", "-b", "feat/x"]);
+    r.write("x.txt", "x\n");
+    r.commit("feat: x");
+    r.git(&["checkout", "-q", "main"]);
+    r.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'feat/x'", "feat/x"]);
+    let m = r.git(&["rev-parse", "HEAD"]);
+    let revert = revert_merge(&r, &m);
+    r.git(&["checkout", "-q", "feat/x"]);
+    r.write("x2.txt", "x2\n");
+    r.commit("feat: x again");
+    r.git(&["checkout", "-q", "main"]);
+    (r, revert)
+}
+
+const OWN_ARGS: [&str; 5] = ["--branch", "feat/x", "--target", "main", "--no-generators"];
+
+#[test]
+fn a_member_whose_own_merge_the_target_reverted_is_refused_without_a_reland() {
+    let (r, revert) = own_merge_reverted();
+    let (code, text) = r.check(&OWN_ARGS);
+    assert_eq!(code, 5, "a plain merge would keep the revert in force: {text}");
+    let errors: Vec<&str> = text.lines().filter(|l| l.contains("::error::")).collect();
+    assert_eq!(errors.len(), 1, "{text}");
+    assert!(errors[0].contains(&revert[..9]), "names the revert: {text}");
+    assert!(
+        errors[0].contains("merge member") && errors[0].contains("--reland"),
+        "names the command: {text}"
+    );
+}
+
+#[test]
+fn a_member_that_re_applied_the_revert_passes() {
+    let (r, revert) = own_merge_reverted();
+    r.git(&["checkout", "-q", "feat/x"]);
+    r.write("reapply.txt", "x is back\n");
+    r.commit(&format!("revert: reapply x\n\nThis reverts commit {revert}.\n"));
+    r.git(&["checkout", "-q", "main"]);
+    let (code, text) = r.check(&OWN_ARGS);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("::error::"), "{text}");
+}
+
+#[test]
+fn a_train_merge_that_names_the_reland_passes_and_one_that_does_not_is_refused() {
+    let (r, revert) = own_merge_reverted();
+    r.git(&["merge", "-q", "--no-ff", "-m", "Merge feat/x into main", "feat/x"]);
+    let (code, text) = r.check(&["HEAD", "--no-generators"]);
+    assert_eq!(code, 5, "{text}");
+    assert!(text.contains("::error::") && text.contains(&revert[..9]), "{text}");
+    r.git(&["reset", "-q", "--hard", "HEAD^"]);
+    let msg = format!("Merge feat/x into main\n\nPaddock-Member: feat/x\nPaddock-Reland: {revert}\n");
+    r.git(&["merge", "-q", "--no-ff", "-m", &msg, "feat/x"]);
+    let (code, text) = r.check(&["HEAD", "--no-generators"]);
+    assert_eq!(code, 0, "named in the trailer, so the merge is accepted: {text}");
+    assert!(!text.contains("::error::"), "{text}");
 }
 
 #[test]
@@ -3158,6 +3372,48 @@ mod member_trial {
         assert_eq!(code, 0, "with the flat refs gone the sync goes through: {text}");
     }
 
+    /// Decision 357: a leftover flat `sync/<member>` checked out in another worktree (an earlier train's sync worktree) cannot go with
+    /// `git branch -D` (git refuses a branch a worktree has checked out): the error names the worktree drop instead.
+    #[test]
+    fn a_flat_sync_branch_left_in_another_worktree_is_named_with_the_worktree_drop() {
+        let r = pushed();
+        let owned = tempfile::tempdir().unwrap();
+        let old = owned.path().join("old-sync");
+        r.git(&["worktree", "add", "-q", "-b", "sync/feat/x", old.to_str().unwrap(), "HEAD"]);
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(
+            text.contains("flat ref sync/feat/x") && text.contains("./dev worktree drop") && text.contains("old-sync"),
+            "{text}"
+        );
+        assert!(!text.contains("git branch -D sync/feat/x"), "git refuses that delete: {text}");
+        assert!(!log.contains("ci dispatch"), "{log}");
+        // Control: the same branch outside a worktree is named with the plain delete.
+        r.git(&["worktree", "remove", old.to_str().unwrap()]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(text.contains("git branch -D sync/feat/x"), "{text}");
+    }
+
+    /// Decision 357: the leftover is named even when no trial is pushed (`--no-trial`, the usual sync), before the integrator's own
+    /// `sync/<member>/<sha>` branch or a fetch of the nested ref trips over it with git's "cannot lock ref".
+    #[test]
+    fn a_leftover_flat_sync_branch_is_named_even_when_the_trial_is_skipped() {
+        let r = pushed();
+        r.git(&["update-ref", "refs/heads/sync/feat/x", "HEAD"]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &["--no-trial", "fixture: batched"]);
+        assert_eq!(code, 0, "a warning, not a refusal: nothing this run does clashes: {text}");
+        assert!(
+            text.contains("::warning::") && text.contains("sync/feat/x") && text.contains("git branch -D sync/feat/x"),
+            "{text}"
+        );
+        // Control (ER-33): without the leftover there is no warning about it.
+        r.git(&["update-ref", "-d", "refs/heads/sync/feat/x"]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &["--no-trial", "fixture: batched"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(!text.contains("flat ref"), "{text}");
+    }
+
     /// The integrator's own checked-out `sync/<member>` is the working branch, not a leftover: it does not block.
     #[test]
     fn the_flat_branch_the_integrator_is_on_does_not_block_the_sync() {
@@ -3688,14 +3944,27 @@ fn a_fast_generator_still_runs_in_every_merge_check() {
 }
 
 /// `./dev merge member` (user decision 100, 2026-11-27): the train merge is made by the tool, with a fixed subject and trailers, and
-/// every reader reads the trailers first and the subject only as the fallback for a merge made by hand.
+/// every reader reads the trailers first and the subject only as the fallback for a merge made by hand. Unix only: the join rows answer
+/// through a `StandIn` (decision 333), and the command is OS-independent git work (ER-52: such tests run on Linux).
+#[cfg(unix)]
 mod merge_member {
     use super::*;
 
-    /// `(exit code, output)` of `dev merge member <args>` in `r`.
+    /// `(exit code, output)` of `dev merge member <args>` in `r`. The join rows (decision 333) answer through a stand-in that says
+    /// conformance passed: these tests are about the merge, not about conformance.
     fn member(r: &Repo, args: &[&str]) -> (i32, String) {
+        // Every member is pushed: the member's commit is origin's head (decision 364). The fixture's branches stand for pushed ones.
+        for b in r.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]).lines() {
+            r.git(&["update-ref", &format!("refs/remotes/origin/{b}"), &format!("refs/heads/{b}")]);
+        }
+        let rows = tempfile::tempdir().unwrap();
+        StandIn::new(rows.path(), "rows")
+            .answers(Actions::new().stdout(r#"{"ok":true,"gates":[{"id":"conformance","verdict":"passed"}]}"#))
+            .install()
+            .unwrap();
         let out = r
             .dev_cmd()
+            .env("PADDOCK_MERGE_CHECK_GATES", rows.path().join("rows"))
             .args(["merge", "member", "--root"])
             .arg(r.path())
             .args(args)

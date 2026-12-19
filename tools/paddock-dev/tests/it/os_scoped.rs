@@ -82,6 +82,7 @@ fn run_with(root: &Path, base_ref: Option<&str>) -> (Vec<(String, String)>, usiz
         today: "2026-11-22".into(),
         base_ref: base_ref.map(str::to_string),
         ci: Some(false),
+        main_run: false,
     };
     let r = run_checks(&opts, &registry()).unwrap();
     let probes = r.runs.iter().map(|x| x.record.probes).sum();
@@ -99,6 +100,7 @@ fn run_at(root: &Path, stage: paddock_approvals::Stage) -> Vec<(String, String, 
         today: "2026-11-22".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     };
     let r = paddock_dev::check::run_checks_at(&opts, &registry(), stage).unwrap();
     r.findings

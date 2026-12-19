@@ -29,6 +29,13 @@ disallowed-methods = [
     # holder of a pid name its new holder as their parent. List rows through paddock_proc::Listed::of and ask parent_of or
     # descendants, which follow a link only from an older process to a newer one.
     { path = "sysinfo::Process::parent", allow-invalid = true, reason = "a bare parent pid: build a table (paddock_proc::Listed::of, table_of_listing) and ask paddock_proc::parent_of or descendants (ADR 0033)" },
+    # User decision 747: a file lock is held only through paddock_env::held_lock::HeldLock, which unlocks before it closes. A lock
+    # released by its close stays held while a program being spawned holds a copy of the descriptor (CI runs 7230 and 10812).
+    { path = "std::fs::File::lock", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
+    { path = "std::fs::File::try_lock", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
+    { path = "std::fs::File::lock_shared", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
+    { path = "std::fs::File::try_lock_shared", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
+    { path = "std::fs::File::unlock", reason = "release a file lock through paddock_env::held_lock::HeldLock (release or drop) (user decision 747)" },
 ]
 
 allow-unwrap-in-tests = true

@@ -1,14 +1,11 @@
-// ci-runs-reader: escapes: the previous green nightly's commit and the nightly's own failed jobs; the monitor judges plans, not a release
-//! The edges of the escape monitor: the record a CI plan run saves and the nightly's `dev plan --escapes` (ADR 0117 WP-9). The
-//! judgement itself is [`crate::escape::judge`]; this file reads the tree, the run and the arguments.
+//! The record a CI plan run saves (ADR 0117 D13): what the plan selected and what the change could reach, with its scope line. The
+//! verdict reader finds the scope line there when the plan job's log is lost ([`crate::ci_runs::artifact::scope_of_run`]).
 
-use super::artifact::{ArtifactStore, FileSink};
-use crate::escape::{Failure, Record, Sel, WHOLE_JOB, register};
+use crate::ci_runs::artifact::FileSink;
+use crate::escape::{Record, Sel};
 use crate::plan::Request;
-use crate::plan_ci::LINUX;
-use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The record of a plan: what ran (`selected`: the graph's selection, what CI runs) and what the change could reach (the model's reach, the conservative one: every project when a file is
 /// unowned).
@@ -41,11 +38,19 @@ pub fn record_for(
     }
 }
 
+/// How a git command that did not succeed ended, with the last of its standard error (ER-27); `None` when it succeeded.
+fn git_failure(what: &str, status: std::process::ExitStatus, stderr: &[u8]) -> Option<String> {
+    (!status.success()).then(|| format!("{what} failed ({status}): {}", String::from_utf8_lossy(stderr).trim()))
+}
+
 /// The commit time of `rev`.
 fn commit_time(root: &Path, rev: &str) -> Result<i64, String> {
     let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(root).args(["log", "-1", "--format=%ct", rev, "--"]);
     let o = cmd.output().map_err(|e| format!("git log: {e}"))?;
+    if let Some(why) = git_failure("git log", o.status, &o.stderr) {
+        return Err(why);
+    }
     String::from_utf8_lossy(&o.stdout)
         .trim()
         .parse()
@@ -60,8 +65,8 @@ pub type ReachOf<'a> = dyn FnMut(&str) -> Result<(paddock_repo_graph::model::Rea
 pub const RECORD_FILE_ENV: &str = "PLAN_RECORD_FILE";
 
 /// What `dev plan --ci` does after planning in a workflow run: writes the selection record (`selected`, what this run's plan runs) with
-/// the model's reach to `PLAN_RECORD_FILE`. Never fails the plan: a record that is not saved makes the nightly `not measured` for that
-/// commit, which says so (ER-27); the cause is a `::warning::`. `reach` gives the model's reach (the graph planner has it already).
+/// the model's reach to `PLAN_RECORD_FILE`. Never fails the plan: a record that is not saved is a `::warning::` naming the cause (ER-27);
+/// if the plan job's log is lost too, the run's scope cannot be read and is not measured. `reach` gives the model's reach (the graph planner has it already).
 pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reach: &mut ReachOf, log: &mut dyn FnMut(&str)) {
     // Only a workflow run saves a record: a local `dev plan --ci` (and the golden harness, which removes GITHUB_*) writes no file, and a
     // workflow that names no file (every one but ci.yml) keeps none.
@@ -77,12 +82,18 @@ pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reac
             .arg(root)
             .args(["rev-parse", "--verify", &format!("{}^{{commit}}", req.head)]);
         let o = head.output().map_err(|e| format!("git rev-parse: {e}"))?;
+        if let Some(why) = git_failure("git rev-parse (head)", o.status, &o.stderr) {
+            return Err(why);
+        }
         let commit = String::from_utf8_lossy(&o.stdout).trim().to_string();
         let base = match &req.base {
             Some(b) => {
                 let mut c = crate::git_env::git();
                 c.arg("-C").arg(root).args(["rev-parse", "--verify", &format!("{b}^{{commit}}")]);
                 let o = c.output().map_err(|e| format!("git rev-parse: {e}"))?;
+                if let Some(why) = git_failure("git rev-parse (base)", o.status, &o.stderr) {
+                    return Err(why);
+                }
                 Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| crate::escape::valid_commit(s))
             }
             None => None,
@@ -102,246 +113,41 @@ pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reac
     match run() {
         Ok(c) => log(&format!("selection record saved for {}", &c[..c.len().min(9)])),
         Err(e) => log(&format!(
-            "::warning::the selection record of this plan was not saved ({e}); the next nightly counts this commit as not measured. Next: fix the cause above; nothing else is needed."
+            "::warning::the selection record of this plan was not saved ({e}); if this job's log is lost too, the run's scope cannot be read and is not measured. Next: fix the cause above; nothing else is needed."
         )),
     }
 }
 
-/// The failures of a nightly's run, from its failed jobs: a job names its project (the run's scope line, or the leg's app) and its OS. A failed
-/// job that cannot be mapped is returned as a line: not measured, never dropped.
-pub fn failures_of(plan: &crate::plan_since::SincePlan) -> (Vec<Failure>, Vec<String>) {
-    let (mut out, mut unmapped) = (Vec::new(), Vec::new());
-    for r in &plan.reruns {
-        let key = r.key.as_deref().unwrap_or("");
-        if key == "plan" {
-            continue;
-        }
-        let project = if key == "app" {
-            r.leg.app.as_ref().map(|a| format!("app:{a}"))
-        } else {
-            crate::run_scope::lookup_entry(&plan.expected, &r.name)
-                .and_then(|e| e.primary_project())
-                .map(str::to_string)
-        };
-        match (
-            project,
-            r.leg
-                .os
-                .clone()
-                .or_else(|| (key != "app" && key != "crate" && key != "paddock-dev").then(|| LINUX.to_string())),
-        ) {
-            (Some(project), Some(os)) => out.push(Failure {
-                project,
-                os,
-                target: WHOLE_JOB.to_string(),
-            }),
-            _ => unmapped.push(format!("job {:?} (key {key:?}) names no project or OS", r.name)),
-        }
+/// The key under which the plan job also keeps its scope line (`plan scope: {json}`) in the record: the log that holds it can be
+/// lost or cut short by the server (run 10253: 7.8 KB of the plan job's log), the artifact is not.
+pub const SCOPE_KEY: &str = "scope";
+
+/// `record` (the JSON [`save_ci`] wrote) with the scope `line` under [`SCOPE_KEY`]; every other field is kept, so [`crate::escape::Record::parse`]
+/// reads it as before.
+pub fn record_with_scope(record: &str, line: &str) -> Result<String, String> {
+    let mut v: serde_json::Value = serde_json::from_str(record).map_err(|e| format!("not JSON: {e}"))?;
+    v.as_object_mut().ok_or("not an object")?.insert(SCOPE_KEY.into(), line.into());
+    serde_json::to_string(&v).map_err(|e| e.to_string())
+}
+
+/// Adds the plan's scope line to the record [`save_ci`] wrote, so a reader that finds the plan job's log cut short reads the same
+/// declaration from the artifact ([`crate::ci_runs::artifact::scope_of_run`]). Never fails the plan: with no record file (not a workflow run, or
+/// the record was not saved) it does nothing, and a record that cannot be rewritten is a `::warning::` (the log line is the other copy).
+pub fn add_scope(line: &str, log: &mut dyn FnMut(&str)) {
+    if !std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true") {
+        return;
     }
-    out.sort();
-    out.dedup();
-    (out, unmapped)
-}
-
-/// A failures file: `[{"project": "ui", "os": "ubuntu-latest", "target": "*"}]` (the target may be left out for the whole job).
-pub fn read_failures(text: &str) -> Result<Vec<Failure>, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
-    v.as_array()
-        .ok_or("not a list")?
-        .iter()
-        .map(|f| {
-            let s = |k: &str| f[k].as_str().map(str::to_string);
-            Ok(Failure {
-                project: s("project").ok_or("a failure has no project")?,
-                os: s("os").ok_or("a failure has no os")?,
-                target: s("target").unwrap_or_else(|| WHOLE_JOB.to_string()),
-            })
-        })
-        .collect()
-}
-
-/// The commit of the newest finished, green run of the nightly workflow other than `current` (ADR 0117 §8: the span runs from the last
-/// green nightly, across a weekend and a paused night). `Err` says what to pass instead.
-pub fn previous_green(http: &mut dyn crate::http::Http, env: &dyn Fn(&str) -> Option<String>, current: u64) -> Result<String, String> {
-    let server = crate::ci_server::resolve(None, env)?;
-    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
-    let token = env("PLAN_TOKEN").unwrap_or_default();
-    let url = format!(
-        "{}/api/v1/repos/{repo}/actions/runs?event=schedule&limit=50",
-        server.trim_end_matches('/')
-    );
-    let body = http
-        .get_json(&url, &token)
-        .map_err(|e| format!("the nightly runs could not be read ({e}); pass --since <the previous green nightly's commit>"))?;
-    pick_green(&body, current)
-        .ok_or_else(|| "no earlier green nightly run was found in the last 50 scheduled runs; pass --since <commit>".to_string())
-}
-
-/// The head commit of the newest green nightly run in an API answer, apart from `current`.
-pub fn pick_green(body: &Value, current: u64) -> Option<String> {
-    body["workflow_runs"]
-        .as_array()?
-        .iter()
-        .filter(|r| r["path"].as_str().is_some_and(|p| p.split('@').next() == Some("nightly.yml")))
-        .filter(|r| r["conclusion"] == "success" && r["run_number"].as_u64() != Some(current) && r["id"].as_u64() != Some(current))
-        .find_map(|r| r["head_sha"].as_str().map(str::to_string))
-}
-
-/// `dev plan --escapes --head <sha> --since <sha> (--results <file> | --run <id>) [--bisect-cmd <script>] [--register <run> <date>]`.
-/// Returns what the run saw; [`report_of`] turns it into the exit code.
-pub fn command(
-    root: &Path,
-    args: &[String],
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Result<(Value, String, crate::locks_guard::Seen), String> {
-    let mut a = args.iter();
-    let (mut head, mut since, mut results, mut run, mut bisect) = (None, None, None, None, None);
-    let mut register_at: Option<(u64, String)> = None;
-    while let Some(k) = a.next() {
-        let mut val = || a.next().cloned().ok_or(format!("{k} needs a value"));
-        match k.as_str() {
-            "--head" => head = Some(val()?),
-            "--since" => since = Some(val()?),
-            "--results" => results = Some(PathBuf::from(val()?)),
-            "--run" => run = Some(val()?.parse::<u64>().map_err(|_| "--run needs a run number".to_string())?),
-            "--bisect-cmd" => bisect = Some(PathBuf::from(val()?)),
-            "--register" => {
-                let id = val()?.parse::<u64>().map_err(|_| "--register needs <run> <date>".to_string())?;
-                register_at = Some((id, val()?));
-            }
-            other => return Err(format!("dev plan --escapes: unknown argument {other:?}")),
-        }
-    }
-    let head = head.unwrap_or_else(|| "HEAD".to_string());
-    let since = match (since, run) {
-        (Some(s), _) => s,
-        (None, Some(id)) => {
-            let mut http = crate::wait::CurlHttp;
-            previous_green(&mut http, env, id)?
-        }
-        (None, None) => return Err("--since <the previous green nightly's commit> is needed".into()),
+    let Some(file) = std::env::var_os(RECORD_FILE_ENV).filter(|f| !f.is_empty()) else {
+        return;
     };
-    for c in [&head, &since] {
-        if c.starts_with('-') {
-            return Err(format!("{c:?} is not a revision"));
-        }
-    }
-    let rev = |r: &str| -> Result<String, String> {
-        let mut c = crate::git_env::git();
-        c.arg("-C").arg(root).args(["rev-parse", "--verify", &format!("{r}^{{commit}}")]);
-        let o = c.output().map_err(|e| format!("git rev-parse: {e}"))?;
-        let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        if o.status.success() && crate::escape::valid_commit(&t) {
-            Ok(t)
-        } else {
-            Err(format!("{r} is not a commit here"))
-        }
+    let file = std::path::PathBuf::from(file);
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return;
     };
-    let (head, since) = (rev(&head)?, rev(&since)?);
-    let (failures, unmapped) = match (&results, run) {
-        (Some(p), None) => (
-            read_failures(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?,
-            Vec::new(),
-        ),
-        (None, Some(id)) => failures_of(&crate::plan_cmd::read_run(root, env, id, true)?),
-        _ => return Err("exactly one of --results <file> and --run <id> is needed".into()),
-    };
-    let server = crate::ci_server::resolve(None, env)?;
-    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
-    let token = env("PLAN_TOKEN").unwrap_or_default();
-    let mut http = crate::wait::CurlHttp;
-    let store = ArtifactStore::new(crate::ci_runs::client::Client::new(&mut http, &server, &repo, &token));
-    let reached = |c: &str| {
-        c == since || {
-            let mut cmd = crate::git_env::git();
-            cmd.arg("-C").arg(root).args(["merge-base", "--is-ancestor", c, &since]);
-            cmd.status().is_ok_and(|s| s.success())
-        }
-    };
-    let commits = crate::escape::chain(&store, &head, &reached);
-    let mut runner: Box<dyn crate::escape::Runner> = match &bisect {
-        Some(p) => Box::new(crate::escape::CommandRunner { program: p, root }),
-        None => Box::new(crate::escape::NoRunner),
-    };
-    let mut judged = crate::escape::judge(&commits, &store, &failures, runner.as_mut());
-    for u in &unmapped {
-        judged.outcomes.push(crate::escape::Outcome::NotMeasured(
-            Failure {
-                project: "?".into(),
-                os: "?".into(),
-                target: WHOLE_JOB.into(),
-            },
-            u.clone(),
+    let rewritten = record_with_scope(&text, line).and_then(|t| std::fs::write(&file, t).map_err(|e| format!("{}: {e}", file.display())));
+    if let Err(e) = rewritten {
+        log(&format!(
+            "::warning::the plan's scope line was not added to its record ({e}); a reader that cannot read this job's log cannot read the scope either. Next: nothing; the log line is the other copy."
         ));
-    }
-    let mut lines = judged.lines();
-    lines.push(format!(
-        "escape monitor: {} commits judged, {} failures, {} escapes, {} not measured, {} records unreadable, {} bisect runs; {}",
-        commits.len(),
-        failures.len(),
-        judged.escapes().len(),
-        judged.not_measured(),
-        judged.unreadable.len(),
-        judged.runs_used,
-        if judged.clean() { "clean" } else { "NOT clean" }
-    ));
-    let row = register::Row {
-        run: register_at.as_ref().map_or(run.unwrap_or(0), |r| r.0),
-        date: register_at.as_ref().map_or_else(String::new, |r| r.1.clone()),
-        head: head.clone(),
-        commits: commits.len() as u64,
-        escapes: judged.escapes().len() as u64,
-        not_measured: judged.not_measured() as u64,
-        unreadable: judged.unreadable.len() as u64,
-    };
-    if register_at.is_some() {
-        register::append(root, &row)?;
-        lines.push(format!("recorded run {} in {}", row.run, register::FILE));
-    } else {
-        lines.push(format!("row for {}:{}", register::FILE, register::row_text(&row)));
-    }
-    let data = serde_json::json!({"commits": commits, "escapes": judged.escapes().len(), "notMeasured": judged.not_measured(),
-        "unreadable": judged.unreadable.len(), "clean": judged.clean(), "runsUsed": judged.runs_used});
-    Ok((data, lines.join("\n"), seen_of(&judged, commits.len())))
-}
-
-/// What a nightly's judgement saw, for the exit code ([`MODE`]`.exit`, rule 113): `commits` is how many records it
-/// had to read. It measured nothing when no record could be read or every failure is unmeasured; an escape is a finding. (Here, not in
-/// `escape`: that module is the repo layer and the exit rule lives in the host layer, `locks_guard`.)
-pub fn seen_of(judged: &crate::escape::Judged, commits: usize) -> crate::locks_guard::Seen {
-    let nothing_read = commits > 0 && judged.unreadable.len() >= commits;
-    let nothing_judged = !judged.outcomes.is_empty() && judged.not_measured() == judged.outcomes.len();
-    crate::locks_guard::Seen {
-        broken: false,
-        nothing_measured: nothing_read || nothing_judged,
-        part_not_measured: !judged.unreadable.is_empty() || judged.not_measured() > 0,
-        findings: !judged.escapes().is_empty(),
-    }
-}
-
-/// The mode of the escape monitor: report-only until its first green run on the real tree is recorded here by run id (ER-41), in the same
-/// change that sets it to [`Mode::Gate`]. Report-only means an escape is a `::warning::` and the exit stays 0; it never means green when the
-/// monitor is broken or measured nothing ([`Mode::exit`], rule 113, user decision 288).
-pub const MODE: crate::locks_guard::Mode = crate::locks_guard::Mode::ReportOnly;
-
-/// The report of a run of [`command`]: its exit comes from [`MODE`]`.exit`. An error of the command (the nightly's run or a record store could
-/// not be read, a bad argument) is a crash of the check: [`paddock_cli::Exit::CheckBroken`], never a pass.
-pub fn report_of(done: Result<(Value, String, crate::locks_guard::Seen), String>) -> Result<paddock_cli::Report, paddock_cli::CliError> {
-    match done {
-        Ok((data, text, seen)) => {
-            let text = if MODE == crate::locks_guard::Mode::ReportOnly {
-                text.replace("::error::escape:", "::warning::escape:")
-            } else {
-                text
-            };
-            Ok(paddock_cli::Report::new(data, text).with_exit(MODE.exit(seen)))
-        }
-        Err(e) => Err(paddock_cli::CliError::new(
-            MODE.exit(crate::locks_guard::Seen {
-                broken: true,
-                ..Default::default()
-            }),
-            e,
-        )),
     }
 }

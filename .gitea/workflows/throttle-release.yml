@@ -36,7 +36,7 @@ jobs:
       image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
     env:
       # A release job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # The garage image has only `stable`, which is a different name to rustup than the pinned version: this names the image's compiler
       # until setup-rust (the first step) settles the toolchain pinned in rust-toolchain.toml for every later step (the image's `stable`
@@ -53,7 +53,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (Linux keeps cargo's default).
+      # build-jobs logs the host's load; no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       - name: The tag says the package's version
@@ -70,7 +70,8 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         shell: bash
         run: |
-          sudo apt-get update -qq 2>/dev/null || apt-get update -qq
+          sudo apt-get update -qq 2>/dev/null || apt-get update -qq  # probe-quiet: the fallback after || runs the same command and reports its own failure
+          # probe-quiet: the fallback after || runs the same command and reports its own failure
           (sudo apt-get install -y -qq gcc-aarch64-linux-gnu 2>/dev/null || apt-get install -y -qq gcc-aarch64-linux-gnu)
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
@@ -107,7 +108,7 @@ jobs:
     # macOS and Windows run on the host runners.
     env:
       # A release job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     defaults:
       run:
@@ -123,7 +124,7 @@ jobs:
 
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows).
@@ -170,9 +171,33 @@ jobs:
         with:
           mode: release
 
+  # The strict dependency check (user decision 569): ci.yml's step for tools/throttle only warns on an advisory, so a tag runs the plain
+  # `cargo deny check` here, in the image and with the setup of that step, and `release` needs it (a failed, skipped or cancelled `deny`
+  # stops the release before anything is published; tests/it/deny_flags.rs).
+  deny:
+    name: deny (strict, tools/throttle)
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    defaults:
+      run:
+        shell: bash
+    env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.gitea/actions/build-jobs
+      - uses: ./.gitea/actions/setup-rust
+      - name: cargo deny check (every check, advisories included)
+        working-directory: tools/throttle
+        run: cargo deny check
+
   release:
     name: release (assets, SHA256SUMS)
-    needs: [build-linux, build-host]
+    needs: [build-linux, build-host, deny]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

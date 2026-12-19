@@ -16,6 +16,7 @@ fn options(root: &Path) -> RunOptions {
         today: "2026-12-06".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     }
 }
 
@@ -37,9 +38,9 @@ fn found(files: &[(&str, &str)]) -> (Vec<(String, usize)>, usize, usize) {
     (got, r.errors(), r.warnings())
 }
 
-/// Each flagged form, one fixture each: red, as a warning and never an error (report-only, ER-41).
+/// Each flagged form, one fixture each: red, as an error (blocking since its first green run on the real tree, 2026-12-16; ER-41).
 #[test]
-fn c191_flags_every_form_as_a_warning() {
+fn c191_flags_every_form_as_an_error() {
     let forms: [(&str, &str, usize); 9] = [
         ("scripts/a.sh", "if ! df /x 2>/dev/null; then :; fi\n", 1),
         ("scripts/a.sh", "free=\"$(df /x 2>/dev/null)\"\n", 1),
@@ -62,7 +63,7 @@ fn c191_flags_every_form_as_a_warning() {
     for (file, text, line) in forms {
         let (got, errors, warnings) = found(&[(file, text)]);
         assert_eq!(got, vec![(file.to_string(), line)], "{file}: {text}");
-        assert_eq!((errors, warnings), (0, 1), "{file}: {text}");
+        assert_eq!((errors, warnings), (1, 0), "{file}: {text}");
     }
 }
 
@@ -148,13 +149,14 @@ fn c191_without_a_file_to_read_is_not_measured() {
 /// A script that does not parse is reported as not read, never as clean.
 #[test]
 fn c191_a_script_the_parser_cannot_read_says_so() {
-    let (got, _, warnings) = found(&[("scripts/a.sh", "if df /x 2>/dev/null; then\n")]);
-    assert!(warnings >= 1 && !got.is_empty(), "{got:?}");
+    let (got, errors, warnings) = found(&[("scripts/a.sh", "if df /x 2>/dev/null; then\n")]);
+    assert!(errors + warnings >= 1 && !got.is_empty(), "{got:?}");
 }
 
-/// This working tree: the check runs over every file and never fails the run (report-only); the count is what the register records.
+/// This working tree: the check runs over every file and finds nothing (it blocks since 2026-12-16; the fixes and the reasoned `probe-quiet`
+/// waivers are in the sources).
 #[test]
-fn live_c191_the_real_tree_runs_and_blocks_nothing() {
+fn live_c191_the_real_tree_is_clean() {
     let root = repo_root();
     let r = paddock_testkit::guarded("the Rust C191 over the live tree", LIVE_STALL, {
         let root = root.clone();
@@ -163,5 +165,5 @@ fn live_c191_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert!(r.findings.is_empty(), "C191 blocks: {:?}", r.findings);
 }

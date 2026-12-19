@@ -9,6 +9,7 @@
 
 use crate::ci_tool::ToolCall;
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_BUILD_COMMIT, PADDOCK_BUILD_DATE};
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,7 +31,7 @@ pub fn build_env(env: &HashMap<String, String>, head: &dyn Fn() -> Option<String
         Some(s) if is_sha(&s) => s.to_ascii_lowercase().chars().take(12).collect(),
         _ => "unknown".to_string(),
     };
-    [("PADDOCK_BUILD_COMMIT", commit), ("PADDOCK_BUILD_DATE", utc_date(now))]
+    [(PADDOCK_BUILD_COMMIT.name, commit), (PADDOCK_BUILD_DATE.name, utc_date(now))]
 }
 
 /// `YYYY-MM-DD` of `t` in UTC (days since the epoch to a civil date, Howard Hinnant's algorithm).
@@ -48,11 +49,17 @@ pub fn utc_date(t: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// How long `git rev-parse HEAD` may run before it counts as hung. A hang detector, not a speed limit (ER-12): the old 5 s made a
+/// loaded Windows runner stamp `unknown` as a build's commit and made the script and this command disagree (runs 10212 and 10373,
+/// where the whole `build_env` test took 9 s). It is the same value as `GIT_HANG_LIMIT_MS` in `conformance/ci/build-env.mjs`, and
+/// `tests/it/build_env.rs` fails when the two differ. Measured: docs/benchmarks.md, "build-env git limit".
+pub const GIT_HANG_LIMIT: Duration = Duration::from_secs(120);
+
 fn git_head(env: &HashMap<String, String>) -> Option<String> {
     let mut sink = std::io::sink();
     let ran = ToolCall::new("git")
         .args(["rev-parse", "HEAD"])
-        .timeout(Duration::from_secs(5))
+        .timeout(GIT_HANG_LIMIT)
         .run(env, &mut sink)
         .ok()?;
     ran.success.then(|| ran.stdout.trim().to_string())

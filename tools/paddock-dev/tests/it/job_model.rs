@@ -118,7 +118,7 @@ fn the_plan_job_runs_the_check_on_every_run_and_the_member_gate_has_its_row() {
     );
     assert!(
         paddock_dev::gate_rows::row_set().contains(&"job-model"),
-        "the member gate's job-model row (pre_push/gates.rs)"
+        "the member gate's job-model row (pre_push/gates/job_model.rs)"
     );
 }
 
@@ -220,4 +220,18 @@ fn the_job_record_action_uploads_through_the_pinned_fork_and_calls_the_command_i
             "the action passes {flag}, which `ci job-record write` does not have:\n{help}"
         );
     }
+}
+
+/// User decision 362: on the real ci.yml every upload is declared, the diagnostic records are bounded and never fatal, the results stay fatal.
+#[test]
+fn every_upload_of_ci_yml_is_declared_and_keeps_the_convention_of_its_kind() {
+    let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
+    let uploads: Vec<_> = found.iter().filter(|f| f.part == paddock_dev::ci_job_model::Part::Upload).collect();
+    assert!(uploads.is_empty(), "{uploads:#?}");
+    // Positive control: the check sees the uploads of the real file at all (five of ci.yml's are declared).
+    let text = ci_text();
+    assert!(
+        text.matches("gitea-upload-artifact@").count() >= 5,
+        "ci.yml no longer has its uploads, or the scan cannot see them"
+    );
 }

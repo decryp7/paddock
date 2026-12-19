@@ -1,11 +1,15 @@
 //! A minimal synchronous DevTools-protocol client: one thread owns the WebSocket, callers send a command and wait
 //! for its reply; events go to a bounded log that callers wait on. Sessions and targets a caller watches are marked
 //! gone when the browser reports them detached, destroyed or crashed (the user closed the window), whatever the log
-//! has dropped since.
+//! has dropped since. Downloads the browser reported begun and not yet ended are kept too, whatever the log has dropped, so a
+//! close can end them first ([`Connection::downloads_in_progress`]).
 
 use crate::{Error, Result};
+use paddock_jobs::time::{Clock, SystemClock};
+use paddock_proc::Progress;
+use paddock_proc::hang::{HangWatch, Verdict};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -17,6 +21,9 @@ use tungstenite::protocol::WebSocketConfig;
 
 const MAX_MESSAGE: usize = 32 << 20;
 const MAX_EVENTS: usize = 1024;
+/// The most downloads in progress the connection keeps track of (a page that starts more is past any real use; the rest are
+/// logged and not tracked).
+const MAX_DOWNLOADS: usize = 1024;
 
 /// How [`Connection::wait_event_or_lost`] ended.
 #[derive(Debug, Clone)]
@@ -44,9 +51,29 @@ pub struct Event {
 struct Events {
     seq: u64,
     log: VecDeque<(u64, Event)>,
+    /// The guids of the downloads the browser reported begun (`Browser.downloadWillBegin`) and not yet ended
+    /// (`Browser.downloadProgress` with a state other than `inProgress`). Chrome sends both only when downloads were set up with
+    /// `eventsEnabled` (`Browser.setDownloadBehavior`). Under the same lock as the log, so its condition variable wakes a wait on it.
+    downloads: BTreeSet<String>,
+    /// How many downloads the browser reported begun so far.
+    begun: u64,
+    /// The `Browser.cancelDownload` commands not answered yet: command id to the download's guid ([`Connection::end_downloads`]).
+    cancels: HashMap<u64, String>,
+    /// The downloads in progress that were asked to end already, so none is cancelled twice.
+    asked: HashSet<String>,
 }
 
 struct Inner {
+    /// Every message the browser sent so far (answers and events, kept or not): the DevTools side of its progress.
+    received: AtomicU64,
+    /// How many times a watched wait looked at the browser's progress ([`Connection::call_watched`]; tests wait on it).
+    looks: AtomicU64,
+    /// How many waits for a download's end found it still in progress ([`Connection::wait_downloads_ended`]; tests wait on it).
+    download_waits: AtomicU64,
+    /// The time all bounded waits that ran out were allowed, in microseconds ([`Connection::expired_waits`]).
+    expired_us: AtomicU64,
+    /// What [`Connection::call_watched`] judges the browser by; [`Watch::default`] until the launcher sets it.
+    watch: Mutex<Watch>,
     pending: Mutex<HashMap<u64, Sender<std::result::Result<Value, String>>>>,
     events: Mutex<Events>,
     cv: Condvar,
@@ -65,6 +92,51 @@ const GONE_EVENTS: &[&str] = &[
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// What a command's answer is waited for with ([`Connection::call_watched`], user decision 763, on the shared hang machinery of
+/// decision 699): the browser's progress, the clock it is judged on, and the two limits of [`paddock_proc::hang`]. A command
+/// ends only when the browser made no progress (no answer, no DevTools message, no CPU time and no I/O of its process tree)
+/// for `stall`, or spun (CPU with no message and no I/O) for `spin`; a slow browser that works is never ended for being slow.
+#[derive(Clone)]
+pub struct Watch {
+    /// The browser's process tree, read at most once per sampling interval; `None`: not measured this time (never idle).
+    pub progress: Arc<dyn Fn() -> Option<Progress> + Send + Sync>,
+    /// The clock the stall is judged on (a fake clock in tests).
+    pub clock: Arc<dyn Clock>,
+    /// No progress for this long is a browser that stopped working ([`paddock_proc::STALL`]).
+    pub stall: Duration,
+    /// CPU alone for this long is a browser that spins ([`paddock_proc::SPIN`]).
+    pub spin: Duration,
+}
+
+impl Default for Watch {
+    /// A browser whose process this connection does not know (attached, not launched): only its DevTools messages show
+    /// progress, so a silent one is judged stalled after [`paddock_proc::STALL`] on the real clock.
+    fn default() -> Watch {
+        Watch {
+            progress: Arc::new(|| Some(Progress::default())),
+            clock: Arc::new(SystemClock),
+            stall: paddock_proc::STALL,
+            spin: paddock_proc::SPIN,
+        }
+    }
+}
+
+impl std::fmt::Debug for Watch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Watch")
+            .field("stall", &self.stall)
+            .field("spin", &self.spin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The longest real wait for an answer between two looks at the browser's progress (the answer itself ends it at once).
+const WATCH_SLICE: Duration = Duration::from_millis(100);
+
+/// A watched wait writes an info line when it has waited this long, and again each time the wait doubles: what it waits
+/// for, how long, and what moved meanwhile.
+const NOTE_AFTER: Duration = Duration::from_secs(5);
 
 /// One WebSocket connection to the browser endpoint. Dropping it ends the I/O thread.
 pub struct Connection {
@@ -90,6 +162,11 @@ impl Connection {
         let (ws, _) = tungstenite::client::client_with_config(req, stream, Some(cfg))
             .map_err(|e| Error::Connection(e.to_string()))?;
         let inner = Arc::new(Inner {
+            received: AtomicU64::new(0),
+            looks: AtomicU64::new(0),
+            download_waits: AtomicU64::new(0),
+            expired_us: AtomicU64::new(0),
+            watch: Mutex::new(Watch::default()),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(Events::default()),
             cv: Condvar::new(),
@@ -160,7 +237,144 @@ impl Connection {
     ) -> Result<Value> {
         self.send(session, method, params)?
             .wait(timeout)
-            .unwrap_or(Err(Error::Timeout("a command")))
+            .unwrap_or_else(|| {
+                self.ran_out(timeout);
+                Err(Error::Timeout("a command"))
+            })
+    }
+
+    /// Sets what [`Connection::call_watched`] judges the browser by (the launcher: its process tree and its clock).
+    pub fn set_watch(&self, watch: Watch) {
+        *lock(&self.inner.watch) = watch;
+    }
+
+    /// How many looks at the browser's progress the watched waits made so far (tests wait for one after moving the clock).
+    #[doc(hidden)]
+    pub fn looks(&self) -> u64 {
+        self.inner.looks.load(Ordering::Acquire)
+    }
+
+    /// How often a wait for a download's end found it in progress so far (tests let the download end only after one did).
+    #[doc(hidden)]
+    pub fn download_waits(&self) -> u64 {
+        self.inner.download_waits.load(Ordering::Acquire)
+    }
+
+    /// The time that bounded waits which ran out were allowed, added up: what a browser that answers nothing cost the caller. A
+    /// test checks a bound with it instead of a wall clock.
+    #[doc(hidden)]
+    pub fn expired_waits(&self) -> Duration {
+        Duration::from_micros(self.inner.expired_us.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn ran_out(&self, allowed: Duration) {
+        let us = u64::try_from(allowed.as_micros()).unwrap_or(u64::MAX);
+        self.inner.expired_us.fetch_add(us, Ordering::AcqRel);
+    }
+
+    /// Sends a command and waits for its reply for as long as the browser makes progress (user decision 763): no fixed
+    /// deadline. It ends with the reply, with [`Error::Closed`] once the connection ended, or with [`Error::Stalled`] when the
+    /// browser made no progress for the [`Watch`]'s stall window (or spun for its spin window). Every wait is logged at its
+    /// start and end with the command's id, and once it is long, with what moved meanwhile.
+    pub fn call_watched(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let watch = lock(&self.inner.watch).clone();
+        let pending = self.send(session, method, params)?;
+        let id = pending.id;
+        let began = watch.clock.monotonic();
+        let first_received = self.inner.received.load(Ordering::Acquire);
+        log::debug!(
+            "cdp.wait start id={id} method={method} stall_s={} spin_s={}",
+            watch.stall.as_secs(),
+            watch.spin.as_secs()
+        );
+        let mut hang = HangWatch::new(watch.stall, 0).spinning(watch.spin);
+        let mut not_measured = 0u64;
+        let mut note_at = NOTE_AFTER;
+        let mut last_progress: Option<Progress> = None;
+        let end = |outcome: &str, waited: Duration, received: u64| {
+            log::debug!(
+                "cdp.wait end id={id} method={method} outcome={outcome} waited_ms={} messages={}",
+                waited.as_millis(),
+                received.saturating_sub(first_received)
+            );
+        };
+        loop {
+            if let Some(reply) = pending.wait(WATCH_SLICE) {
+                let outcome = match &reply {
+                    Ok(_) => "answered",
+                    Err(Error::Closed) => "closed",
+                    Err(_) => "refused",
+                };
+                let waited = watch.clock.monotonic().saturating_sub(began);
+                end(outcome, waited, self.inner.received.load(Ordering::Acquire));
+                if waited >= NOTE_AFTER {
+                    log::info!(
+                        "The browser answered {method} (id {id}) after {:.1} s; it was working meanwhile",
+                        waited.as_secs_f64()
+                    );
+                }
+                return reply;
+            }
+            let waited = watch.clock.monotonic().saturating_sub(began);
+            let now_us = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+            let received = self.inner.received.load(Ordering::Acquire);
+            let verdict = hang.observe(now_us, received, || {
+                let p = (watch.progress)();
+                if p.is_some() {
+                    last_progress = p;
+                }
+                p
+            });
+            self.inner.looks.fetch_add(1, Ordering::AcqRel);
+            match verdict {
+                Verdict::Alive => {}
+                Verdict::NotMeasured => {
+                    not_measured += 1;
+                    if not_measured == 1 {
+                        log::info!(
+                            "The browser's progress could not be read while waiting for {method} (id {id}); not measured is never idle, the wait goes on"
+                        );
+                    }
+                }
+                Verdict::Hung(quiet) | Verdict::Spinning(quiet) => {
+                    let spinning = matches!(verdict, Verdict::Spinning(_));
+                    end(
+                        if spinning { "spinning" } else { "stalled" },
+                        waited,
+                        received,
+                    );
+                    log::warn!(
+                        "The browser {} for {:.1} s while {method} (id {id}) was owed: waited {:.1} s, {} DevTools messages meanwhile, last reading {last_progress:?}",
+                        if spinning {
+                            "used CPU but sent nothing and did no I/O"
+                        } else {
+                            "made no progress"
+                        },
+                        quiet.as_secs_f64(),
+                        waited.as_secs_f64(),
+                        received.saturating_sub(first_received)
+                    );
+                    return Err(Error::Stalled {
+                        method: method.to_string(),
+                        quiet,
+                        spinning,
+                    });
+                }
+            }
+            if waited >= note_at {
+                note_at = note_at.saturating_mul(2);
+                log::info!(
+                    "Still waiting for {method} (id {id}) after {:.1} s: the browser is working ({} DevTools messages meanwhile, last reading {last_progress:?}, not measured {not_measured} times)",
+                    waited.as_secs_f64(),
+                    received.saturating_sub(first_received)
+                );
+            }
+        }
     }
 
     /// Sends a command; its reply is waited for with [`Pending::wait`], for as long as the caller judges right.
@@ -196,6 +410,102 @@ impl Connection {
             .collect()
     }
 
+    /// The downloads the browser reported begun and not yet ended (their guids, in guid order). A browser asked to close
+    /// while one is in progress may never quit: Chrome on macOS holds its quit on a modal "download in progress" alert that nobody
+    /// answers (CI run 11032), so [`crate::Chromium::close_gracefully`] ends them first.
+    pub fn downloads_in_progress(&self) -> Vec<String> {
+        lock(&self.inner.events).downloads.iter().cloned().collect()
+    }
+
+    /// How many downloads the browser reported begun so far (tests wait for one to begin).
+    #[doc(hidden)]
+    pub fn downloads_begun(&self) -> u64 {
+        lock(&self.inner.events).begun
+    }
+
+    /// Waits, at most `timeout`, until the browser reported each of `guids` ended, the connection ended, or `given_up` (looked
+    /// at whenever the browser sent something); returns those still in progress.
+    pub fn wait_downloads_ended(
+        &self,
+        guids: &[String],
+        timeout: Duration,
+        given_up: impl Fn() -> bool,
+    ) -> Vec<String> {
+        let end = Instant::now() + timeout;
+        let mut g = lock(&self.inner.events);
+        loop {
+            let live: Vec<String> = guids
+                .iter()
+                .filter(|guid| g.downloads.contains(*guid))
+                .cloned()
+                .collect();
+            if live.is_empty() || self.is_closed() || given_up() {
+                return live;
+            }
+            let Some(left) = end.checked_duration_since(Instant::now()) else {
+                self.ran_out(timeout);
+                return live;
+            };
+            self.inner.download_waits.fetch_add(1, Ordering::AcqRel);
+            g = self
+                .inner
+                .cv
+                .wait_timeout(g, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Asks the browser to cancel every download in progress that was not asked to end yet, all together; waits for nothing.
+    pub fn cancel_downloads(&self) {
+        self.ask_cancels(&mut lock(&self.inner.events));
+    }
+
+    fn ask_cancels(&self, g: &mut Events) {
+        let fresh: Vec<String> = g
+            .downloads
+            .iter()
+            .filter(|guid| !g.asked.contains(*guid))
+            .cloned()
+            .collect();
+        // per-item: `Browser.cancelDownload` takes one guid and DevTools has no bulk form; nothing is waited for in between.
+        for guid in fresh {
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            let msg =
+                json!({"id": id, "method": "Browser.cancelDownload", "params": {"guid": guid}});
+            log::debug!("Cancelling the download {guid} (id {id})");
+            g.cancels.insert(id, guid.clone());
+            g.asked.insert(guid);
+            // A failure means the writer ended; it marks the connection closed, which ends every wait.
+            let _ = self.out.send(msg.to_string());
+        }
+    }
+
+    /// [`Connection::cancel_downloads`], for the ones that begin meanwhile too, and waits until none is left: at most `timeout` for
+    /// all of it, however many there are and whether or not the browser answers. Only the downloads' ends are waited for, never an
+    /// answer. Returns the downloads still in progress (each asked to end, even with no time left).
+    pub fn end_downloads(&self, timeout: Duration) -> Vec<String> {
+        let end = Instant::now() + timeout;
+        let mut g = lock(&self.inner.events);
+        loop {
+            if g.downloads.is_empty() || self.is_closed() {
+                return g.downloads.iter().cloned().collect();
+            }
+            self.ask_cancels(&mut g);
+            let Some(left) = end.checked_duration_since(Instant::now()) else {
+                self.ran_out(timeout);
+                return g.downloads.iter().cloned().collect();
+            };
+            self.inner.download_waits.fetch_add(1, Ordering::AcqRel);
+            g = self
+                .inner
+                .cv
+                .wait_timeout(g, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     /// [`Connection::wait_event`] that also ends, with [`Waited::Lost`], once events after `since` have left the bounded
     /// log, so the one awaited may be among them: a caller that cannot tell then decides what that means.
     pub fn wait_event_or_lost(
@@ -217,6 +527,7 @@ impl Connection {
                 return Waited::TimedOut;
             }
             let Some(left) = end.checked_duration_since(Instant::now()) else {
+                self.ran_out(timeout);
                 return Waited::TimedOut;
             };
             g = self
@@ -244,7 +555,10 @@ impl Connection {
             if self.is_closed() {
                 return None;
             }
-            let left = end.checked_duration_since(Instant::now())?;
+            let Some(left) = end.checked_duration_since(Instant::now()) else {
+                self.ran_out(timeout);
+                return None;
+            };
             g = self
                 .inner
                 .cv
@@ -300,7 +614,10 @@ type Ws = tungstenite::WebSocket<TcpStream>;
 fn read_loop(mut ws: Ws, inner: Arc<Inner>, socket: TcpStream) {
     let ended = loop {
         match ws.read() {
-            Ok(Message::Text(t)) => dispatch(&inner, t.as_str()),
+            Ok(Message::Text(t)) => {
+                inner.received.fetch_add(1, Ordering::AcqRel);
+                dispatch(&inner, t.as_str())
+            }
             Ok(Message::Close(_)) => break "the browser closed it".to_string(),
             Ok(_) => {}
             Err(e) => break format!("a read failed: {e}"),
@@ -325,8 +642,15 @@ fn end(inner: &Inner, socket: &TcpStream, why: &str) {
         log::info!("The DevTools connection ended: {why}");
     }
     lock(&inner.pending).clear();
-    inner.cv.notify_all();
+    wake(inner);
     let _ = socket.shutdown(std::net::Shutdown::Both);
+}
+
+/// Wakes every waiter on the events after a change made outside their lock. A waiter looks (is the connection closed?) and
+/// starts its wait under that lock, so taking it first means no waiter is between the two, where a wake-up would be lost.
+fn wake(inner: &Inner) {
+    drop(lock(&inner.events));
+    inner.cv.notify_all();
 }
 
 /// Whether an event goes into the bounded log. Network events are only wanted for documents (a failed load's trace,
@@ -351,12 +675,18 @@ fn dispatch(inner: &Inner, text: &str) {
                 None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
             };
             let _ = tx.send(r);
+        } else {
+            cancel_answered(inner, id, v.get("error"));
         }
     } else if let Some(m) = v.get("method").and_then(Value::as_str) {
         if GONE_EVENTS.contains(&m) {
             mark_gone(inner, v.get("params").unwrap_or(&Value::Null));
         }
+        let tracked = track_download(inner, m, v.get("params").unwrap_or(&Value::Null));
         if !kept(m, v.get("params")) {
+            if tracked {
+                inner.cv.notify_all();
+            }
             return;
         }
         let mut g = lock(&inner.events);
@@ -378,6 +708,57 @@ fn dispatch(inner: &Inner, text: &str) {
         }
         drop(g);
         inner.cv.notify_all();
+    }
+}
+
+/// The answer to a `Browser.cancelDownload`. Chrome refuses one with this message when it has no such download any more: the
+/// download ended, so it counts as ended although no event said so. Any other refusal leaves it in progress.
+fn cancel_answered(inner: &Inner, id: u64, error: Option<&Value>) {
+    let mut g = lock(&inner.events);
+    let Some(guid) = g.cancels.remove(&id) else {
+        return;
+    };
+    let Some(error) = error else { return };
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    log::info!("The browser refused to cancel the download {guid}: {message}");
+    if message.contains("No download item found") {
+        g.downloads.remove(&guid);
+        g.asked.remove(&guid);
+        drop(g);
+        inner.cv.notify_all();
+    }
+}
+
+/// Keeps [`Events::downloads`] current from a browser event; true when it changed.
+fn track_download(inner: &Inner, method: &str, params: &Value) -> bool {
+    let Some(guid) = params.get("guid").and_then(Value::as_str) else {
+        return false;
+    };
+    let mut g = lock(&inner.events);
+    match method {
+        "Browser.downloadWillBegin" if g.downloads.len() < MAX_DOWNLOADS => {
+            log::debug!("A download began: {guid}");
+            g.begun += 1;
+            g.downloads.insert(guid.to_string())
+        }
+        "Browser.downloadWillBegin" => {
+            log::warn!(
+                "A download began past the {MAX_DOWNLOADS} the connection tracks and is not tracked: {guid}"
+            );
+            false
+        }
+        "Browser.downloadProgress" => match params.get("state").and_then(Value::as_str) {
+            Some("inProgress") | None => false,
+            Some(state) => {
+                let ended = g.downloads.remove(guid);
+                g.asked.remove(guid);
+                if ended {
+                    log::debug!("A download ended ({state}): {guid}");
+                }
+                ended
+            }
+        },
+        _ => false,
     }
 }
 
@@ -487,6 +868,11 @@ mod tests {
 
     fn inner() -> Inner {
         Inner {
+            received: AtomicU64::new(0),
+            looks: AtomicU64::new(0),
+            download_waits: AtomicU64::new(0),
+            expired_us: AtomicU64::new(0),
+            watch: Mutex::new(Watch::default()),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(Events::default()),
             cv: Condvar::new(),
@@ -532,6 +918,90 @@ mod tests {
         let kept: Vec<&str> = g.log.iter().map(|(_, e)| e.method.as_str()).collect();
         assert_eq!(kept, ["Network.loadingFailed", "Page.frameNavigated"]);
         assert_eq!(g.log[0].1.params["type"], "Document");
+    }
+
+    /// Regression (review P2): a connection that ends while a waiter is between its look and its wait must not wake before the wait
+    /// starts. The waiter holds the events lock from one to the other (this test holds it), so the wake-up has to wait for it.
+    #[test]
+    fn the_wake_up_of_a_lost_connection_waits_for_a_waiter_that_is_about_to_wait() {
+        let i = Arc::new(inner());
+        let about_to_wait = lock(&i.events);
+        let (woke, seen) = channel();
+        let ending = std::thread::spawn({
+            let i = i.clone();
+            move || {
+                wake(&i);
+                let _ = woke.send(());
+            }
+        });
+        // conformance: expiry-under-test — the wake-up must not come while the lock is held
+        let early = seen.recv_timeout(Duration::from_millis(200));
+        assert!(
+            early.is_err(),
+            "the wake-up came before the wait and is lost"
+        );
+        drop(about_to_wait);
+        ending.join().unwrap();
+    }
+
+    /// A refused cancel ends the download only when the browser says that it has no such download.
+    #[test]
+    fn only_a_missing_download_item_makes_a_refused_cancel_an_end() {
+        for (message, left) in [
+            ("No download item found for the given GUID", 0),
+            ("Not allowed", 1),
+        ] {
+            let i = inner();
+            dispatch(
+                &i,
+                r#"{"method":"Browser.downloadWillBegin","params":{"guid":"G1"}}"#,
+            );
+            lock(&i.events).cancels.insert(7, "G1".into());
+            dispatch(
+                &i,
+                &json!({"id": 7, "error": {"code": -32602, "message": message}}).to_string(),
+            );
+            let g = lock(&i.events);
+            assert_eq!((g.downloads.len(), g.cancels.len()), (left, 0), "{message}");
+        }
+    }
+
+    /// A download is in progress from the browser's `Browser.downloadWillBegin` until a `Browser.downloadProgress` that is
+    /// not `inProgress`, whatever the bounded log has dropped meanwhile.
+    #[test]
+    fn a_download_is_in_progress_until_the_browser_reports_it_ended() {
+        let i = inner();
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadWillBegin","params":{"guid":"G1","url":"http://a.test/z.zip"}}"#,
+        );
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadWillBegin","params":{"guid":"G2","url":"http://a.test/y.zip"}}"#,
+        );
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadProgress","params":{"guid":"G1","state":"inProgress"}}"#,
+        );
+        for n in 0..MAX_EVENTS + 1 {
+            dispatch(
+                &i,
+                &format!(r#"{{"method":"Debug.event","params":{{"n":{n}}}}}"#),
+            );
+        }
+        assert_eq!(
+            lock(&i.events).downloads.iter().collect::<Vec<_>>(),
+            ["G1", "G2"]
+        );
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadProgress","params":{"guid":"G1","state":"canceled"}}"#,
+        );
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadProgress","params":{"guid":"G2","state":"completed"}}"#,
+        );
+        assert!(lock(&i.events).downloads.is_empty());
     }
 
     #[test]

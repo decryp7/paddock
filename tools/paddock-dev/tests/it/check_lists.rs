@@ -4,7 +4,7 @@
 //! round trip of the committed lists.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::check::repo_root;
-use paddock_dev::check::lists::{self, CONTRACT, README};
+use paddock_dev::check::lists::{self, CONTRACT, README, TOOLING};
 use paddock_dev::check::record::Precondition;
 use paddock_dev::check::{self, Check, CheckOutput, CheckScope, Control, Ctx, Mode, Origin, scan};
 use std::path::Path;
@@ -59,6 +59,27 @@ fn copy_of_the_lists() -> tempfile::TempDir {
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::copy(root.join(p), to).unwrap();
     }
+    // The allow-list of tooling files: one entry, for a file the copy has (the real entries name files of the whole repository).
+    std::fs::write(
+        d.path().join(TOOLING),
+        "{\n  \"review_by\": \"2026-12-26\",\n  \"allow\": [\n    {\n      \"path\": \"conformance/README.md\",\n      \"site\": \"tooling file\",\n      \"reason\": \"kept\"\n    }\n  ]\n}\n",
+    )
+    .unwrap();
+    // The module files whose `generated-mods` regions `check lists` keeps (tools/paddock-dev/src and tests/it/main.rs).
+    fn copy_rs(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let (p, t) = (e.path(), to.join(e.file_name()));
+            if p.is_dir() {
+                copy_rs(&p, &t);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                std::fs::copy(&p, &t).unwrap();
+            }
+        }
+    }
+    let dev = Path::new("tools/paddock-dev");
+    copy_rs(&root.join(dev).join("src"), &d.path().join(dev).join("src"));
+    copy_rs(&root.join(dev).join("tests/it"), &d.path().join(dev).join("tests/it"));
     let js = d.path().join(lists::JS_CHECKS);
     std::fs::create_dir_all(&js).unwrap();
     for id in lists::js_module_ids(&root).unwrap() {
@@ -89,7 +110,15 @@ fn a_new_check_file_reaches_the_registry_and_the_test_module_lines() {
     touch(&checks, "c999.rs");
     touch(&tests, "check_c999.rs");
     let after = scan::registry_source(&checks).unwrap();
-    assert!(after.contains("pub mod c999;") && after.contains("Box::new(c999::C999)"), "{after}");
+    assert!(
+        !before.contains("pub mod c"),
+        "the mod lines are committed in src/check/mod.rs, not generated: {before}"
+    );
+    assert!(
+        scan::mod_lines(&checks).unwrap().contains("pub mod c999;"),
+        "a new check file is a new mod line"
+    );
+    assert!(after.contains("Box::new(c999::C999)"), "{after}");
     assert!(
         after.contains("(c999::C999.id(), \"tools/paddock-dev/src/check/c999.rs\")"),
         "{after}"
@@ -98,9 +127,9 @@ fn a_new_check_file_reaches_the_registry_and_the_test_module_lines() {
     let at = |s: &str| after.find(&format!("Box::new({s}")).unwrap();
     assert!(at("c39::") < at("c120::") && at("c120::") < at("c999::"), "{after}");
     assert!(!after.contains("c53_liveness") && !after.contains("scan"), "{after}");
-    let mods = scan::test_mods_source(&tests).unwrap();
+    let mods = paddock_dev::cmd_scan::mods_source(&tests, "", &["main"]).unwrap();
     assert!(
-        mods.contains("mod check_c120;") && mods.contains("mod check_c999;") && !mods.contains("check_engine"),
+        mods.contains("mod check_c120;") && mods.contains("mod check_c999;") && !mods.contains("mod main;"),
         "{mods}"
     );
 }
@@ -121,7 +150,11 @@ fn a_new_check_declaration_reaches_conformance_rust_and_the_readme_table() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert_eq!(rust.last(), Some(&"C999"), "{rust:?}");
-    assert!(!rust.contains(&"C139"), "C139 has a JavaScript module: {rust:?}");
+    assert!(!rust.contains(&"C07"), "C07 has a JavaScript module: {rust:?}");
+    assert!(
+        rust.contains(&"C139"),
+        "C139 has had no JavaScript module since 2026-12-11: {rust:?}"
+    );
     let row = out[1]
         .1
         .lines()
@@ -200,7 +233,7 @@ fn writing_is_refused_in_ci_and_changes_nothing() {
 fn a_list_that_cannot_be_written_is_an_error_naming_the_file() {
     let e = lists::readme_text("no markers here\n", &[]).unwrap_err();
     assert!(e.contains(README) && e.contains("rust-checks:begin"), "{e}");
-    let e = lists::contract_text("{\"x\": 1}", &["C1"]).unwrap_err();
+    let e = lists::contract_text("{\"x\": 1}", &["C1"], &Default::default()).unwrap_err();
     assert!(e.contains(CONTRACT) && e.contains("conformance"), "{e}");
 }
 
@@ -216,4 +249,68 @@ fn no_check_is_born_in_rust_and_has_a_javascript_module() {
             c.id()
         );
     }
+}
+
+/// What a retired check leaves behind is written by `./dev check lists` and by nothing else (user decision 404, ER-40): the entry of
+/// the tooling allow-list for its file, its id in `conformance.skip`, its id in `conformance.strict`. A check that still runs keeps its
+/// entries, and the list never gains one.
+#[test]
+fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
+    let d = copy_of_the_lists();
+    let tooling = d.path().join(TOOLING);
+    let mut t: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&tooling).unwrap()).unwrap();
+    t["allow"].as_array_mut().unwrap().push(serde_json::json!({
+        "path": "conformance/src/checks/C998-gone.mjs", "site": "tooling file", "reason": "retired"
+    }));
+    std::fs::write(&tooling, serde_json::to_string_pretty(&t).unwrap() + "\n").unwrap();
+    let contract = d.path().join(CONTRACT);
+    let mut c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&contract).unwrap()).unwrap();
+    c["conformance"]["skip"]["C998"] = serde_json::json!("see docs/gates.toml [[not_gated]] C998");
+    c["conformance"]["strict"] = serde_json::json!(["C997", "C139"]);
+    std::fs::write(&contract, serde_json::to_string_pretty(&c).unwrap() + "\n").unwrap();
+    let out: std::collections::BTreeMap<_, _> = lists::generate(d.path(), &check::registry()).unwrap().into_iter().collect();
+    let tooling: serde_json::Value = serde_json::from_str(&out[TOOLING]).unwrap();
+    let paths: Vec<&str> = tooling["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        ["conformance/README.md"],
+        "the entry of a file that is gone is dropped, the other stays"
+    );
+    let contract: serde_json::Value = serde_json::from_str(&out[CONTRACT]).unwrap();
+    let skip = contract["conformance"]["skip"].as_object().unwrap();
+    assert!(!skip.contains_key("C998") && skip.contains_key("C07"), "{skip:?}");
+    assert_eq!(
+        contract["conformance"]["strict"],
+        serde_json::json!(["C139"]),
+        "a strict id no host runs is dropped, a Rust check stays"
+    );
+}
+
+/// Positive control (ER-33): a hand edit of a derived list is flagged by `--check` (`./dev gen check`), names the file and the command,
+/// and changes nothing; writing restores it.
+#[test]
+fn a_hand_edit_of_the_tooling_list_is_flagged() {
+    let d = copy_of_the_lists();
+    let root = Some(d.path().to_path_buf());
+    assert!(lists::command(root.clone(), true).is_ok(), "the copy is current");
+    let tooling = d.path().join(TOOLING);
+    let mut t: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&tooling).unwrap()).unwrap();
+    t["allow"].as_array_mut().unwrap().push(serde_json::json!({
+        "path": "conformance/src/checks/C998-gone.mjs", "site": "tooling file", "reason": "left by hand"
+    }));
+    let edited = serde_json::to_string_pretty(&t).unwrap() + "\n";
+    std::fs::write(&tooling, &edited).unwrap();
+    let said = lists::command(root.clone(), true)
+        .expect_err("a hand-edited list must fail --check")
+        .text();
+    assert!(said.contains(TOOLING) && said.contains("./dev check lists"), "{said}");
+    assert_eq!(std::fs::read_to_string(&tooling).unwrap(), edited, "--check changes nothing");
+    lists::command_with(root.clone(), false, false).unwrap();
+    assert!(!std::fs::read_to_string(&tooling).unwrap().contains("C998-gone"));
+    assert!(lists::command(root, true).is_ok());
 }

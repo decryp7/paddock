@@ -277,18 +277,16 @@ fn a_generated_map_saves_and_loads_back_the_same() {
     assert!(ratio < 1.10, "a loaded map holds {ratio:.3}x a live one (budget 1.10x)");
 }
 
-/// The budgets of the ADR on the million-node tree. They assert wall-clock time, which depends on the machine and its load, so the
-/// test is not part of the ordinary run (rule 12): run it by hand in release mode, on a quiet machine.
+/// The ADR's budgets on the million-node tree, recorded and not asserted: a wall-clock bound depends on the machine and its load
+/// (ER-12), so the times are printed beside their budgets and the verdict is read from the results block (docs/performance.md). Only
+/// the footprint, which does not depend on the clock, is asserted. Run it by hand in release mode, on a quiet machine.
 #[test]
-#[ignore = "asserts wall-clock budgets: run it by hand in release mode on a quiet machine"]
-fn the_budgets_hold_at_one_million_nodes() {
+#[ignore = "a measurement at 1M nodes: run it by hand in release mode (apps/dyno/docs/performance.md, a saved disk map of 1M and 5M nodes)"]
+fn a_map_at_one_million_nodes() {
     let (first_level, save, ratio, listing) = measure(1_000_000);
-    assert!(listing < 0.020, "the start-up listing took {listing:.4} s (budget 20 ms)");
-    assert!(
-        first_level < 0.300,
-        "the first level of a 1M-node saved map took {first_level:.3} s (budget 300 ms)"
+    println!(
+        "against the ADR's budgets: start-up listing {listing:.4} s (20 ms), first level {first_level:.3} s (300 ms), save {save:.3} s (2 s)"
     );
-    assert!(save < 2.0, "saving 1M nodes took {save:.3} s (budget 2 s)");
     assert!(ratio < 1.10, "a loaded map holds {ratio:.3}x a live one (budget 1.10x)");
 }
 

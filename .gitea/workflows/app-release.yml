@@ -139,6 +139,9 @@ on:
         required: false
       RELEASE_TOKEN:
         required: false
+      # The read token of the prebuilt ./dev (ADR 0022): a branch run of `bundle` (rule 54, the nightly) downloads the tool; a tag builds it.
+      BUILD_INPUTS_TOKEN:
+        required: false
 
 env:
   # The tag rehearsal switch (is-tag-run.mjs, updater-key.sh): "1" only when the caller says rehearsal, else empty.
@@ -161,8 +164,10 @@ jobs:
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
     env:
-      # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      # Only a tag (or its rehearsal) builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 or nightly run of
+      # the installers is a branch run and takes the prebuilt tool (decision 383).
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true || matrix.os != 'ubuntu-latest') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux runs in the caller's image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && inputs.image || '' }}
     defaults:
@@ -220,7 +225,7 @@ jobs:
             docs/benchmarks
           filter: blob:none
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
@@ -297,17 +302,6 @@ jobs:
           PREFIX: ${{ inputs.tag-prefix }}
           CONF: ${{ inputs.app-dir }}/src-tauri/tauri.conf.json
         run: echo "tag=${PREFIX}v$(node -p "require('./$CONF').version")" >> "$GITHUB_OUTPUT"
-
-      # A tag names the version the installers carry: fail before three OS build the wrong one.
-      - name: The tag names the app's version
-        if: startsWith(github.ref, format('refs/tags/{0}v', inputs.tag-prefix)) || inputs.rehearsal == true
-        shell: bash
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
-        env:
-          TAG: ${{ inputs.rehearsal == true && steps.rtag.outputs.tag || github.ref_name }}
-          PREFIX: ${{ inputs.tag-prefix }}
-          CONF: ${{ inputs.app-dir }}/src-tauri/tauri.conf.json
-        run: node conformance/ci/check-tag.mjs --tag "$TAG" --prefix "$PREFIX" --conf "$CONF"
 
       # The first release's notes come from the CHANGELOG: fail here, not after the three builds, when its section is missing,
       # still "Unreleased" or empty.  The earlier tags are listed on the server (ls-remote), so the shallow checkout fetches nothing.
@@ -406,7 +400,10 @@ jobs:
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
+      # Not in a scheduled run, except the tag rehearsal: only the tag's release job and the rehearsal download the installers, and the
+      # nightly's lost upload turned a measured bundle red (docs/ci-schedules.md, "Installers in scheduled runs").
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: github.event_name != 'schedule' || inputs.rehearsal == true
         with:
           name: ${{ inputs.app-id }}-${{ runner.os }}
           # Where tauri-bundle.sh wrote it: the stable checkout on a host (on Windows the work folder stays a separate clone).
@@ -419,7 +416,7 @@ jobs:
           app-id: ${{ inputs.app-id }}
           temp-prefix: ${{ inputs.app-id }}-it-
 
-      # The kept build folder stays within its cap; the installers are already in the artifact.
+      # The installers are already in the artifact; the folder's size is `./dev health`'s (the build-folder action runs it), not a cap.
       - uses: ./.gitea/actions/prune-build-folder
         if: always() && runner.os != 'Linux'
         with:

@@ -37,7 +37,7 @@ npx tauri dev          # the desktop app with hot reload
 
 Several agents and CI runners share the Macs. Be a good neighbour:
 
-- `CARGO_BUILD_JOBS=2` and a private `CARGO_TARGET_DIR` (for example `~/.spotter-target`; CI uses `.spotter-ci`).
+- A private `CARGO_TARGET_DIR` (for example `~/.spotter-target`; CI uses `.spotter-ci`).
 - Playwright runs with `--workers=1` on port **4370** (`PW_PORT=4370`), never the default 4200/4310.
 - Run targeted tests while working; run the full suites once per batch of merges.
 - Never leave dev servers, Chromium or `tauri dev` processes running; check `sysctl -n vm.loadavg` before measuring

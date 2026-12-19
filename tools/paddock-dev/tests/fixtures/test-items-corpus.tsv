@@ -1,6 +1,6 @@
 # name<TAB>source (\\n for a newline)<TAB>visible words<TAB>hidden words. Both twins of the test-item blanker must agree on every row:
 # `withoutTestItems` (conformance/src/util/rust-test-items.mjs, test conformance/test/rust-test-items.test.mjs) and `without_test_items`
-# (tools/paddock-dev/src/check/lex/rust.rs). Each source goes through the host's own Rust masker first. ASCII only.
+# (tools/paddock-dev/src/check/lex/rust.rs). Each source goes through the host's own Rust masker first. ASCII only; `\u{HEX}` stands for one character (both twins read it).
 a test module in the middle hides nothing below it	fn prod_a() {}\n#[cfg(test)]\nmod tests {\n    fn hid_b() { { } }\n}\nfn prod_c() {}\n	prod_a,prod_c	hid_b
 a test use hides only itself	#[cfg(test)] use hid_q;\nfn prod_d() {}\n	prod_d	hid_q
 further attributes on the item	#[cfg(test)]\n#[allow(dead_code)]\nfn hid_e() {}\nfn prod_f() {}\n	prod_f	hid_e
@@ -13,3 +13,4 @@ a test fn with a braced body	#[cfg(test)]\nfn hid_p() { let x = { 1 }; }\nfn pro
 a comment that mentions it	// #[cfg(test)]\nfn prod_r() {}\n	prod_r	
 spaces inside the attribute	#[ cfg ( test ) ]\nfn hid_s() {}\nfn prod_t() {}\n	prod_t	hid_s
 two test items, code between and after	#[cfg(test)]\nmod hid_u {}\nfn prod_v() {}\n#[cfg(all(test, unix))]\nfn hid_w() {}\nfn prod_x() {}\n	prod_v,prod_x	hid_u,hid_w
+an astral character before a test item keeps the offsets (UTF-16 against code points)	fn prod_y() {} \u{1F600}\n#[cfg(test)]\nmod hid_z {}\nfn prod_z() {}\n	prod_y,prod_z	hid_z

@@ -19,7 +19,7 @@ fn re(pattern: &str) -> Regex {
 }
 
 /// What one log shows.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Findings {
     /// Tests the runner marked flaky (nextest `FLAKY`/`FLKY-*`, or a retry that passed; Playwright's flaky list).
     pub flaky: BTreeSet<String>,
@@ -48,6 +48,18 @@ static VITEST_STARTED: LazyLock<Regex> =
     LazyLock::new(|| re(r"^\s*RUN\s+v\d|^\s+[✓❯↓×]\s+(?:\S+\s+)?\S+\.(?:spec|test)\.[cm]?[jt]sx?\s+\(\d+ tests?"));
 static VITEST_FILES: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Test Files\s+(?:(\d+) failed)?"));
 
+/// Whether `line` (already plain text) is one the Playwright or vitest readers of this file use: Playwright's `Running N tests`, its
+/// `N flaky|failed|interrupted` headers and the names listed under them, its final count, and vitest's `RUN` and `Test Files` lines.
+/// The recorder of replay fixtures ([`super::record::trim_log`]) keeps exactly these, so a recording is read as the whole log was.
+pub fn reads(line: &str) -> bool {
+    PW_RUNNING.is_match(line)
+        || PW_SECTION.is_match(line)
+        || PW_FINAL.is_match(line)
+        || VITEST_FILES.is_match(line)
+        || VITEST_STARTED.is_match(line)
+        || PW_ITEM.is_match(line)
+}
+
 /// A Playwright list being read: which list, how many names its header promised, how many were read.
 struct PwList {
     flaky: bool,
@@ -58,6 +70,14 @@ struct PwList {
 /// Reads a job log.
 pub fn read(log: &str) -> Findings {
     let mut f = Findings::default();
+    read_nextest(log, &mut f);
+    read_playwright(log, &mut f);
+    read_vitest(log, &mut f);
+    f
+}
+
+/// The nextest part of a log (the tool's own results file is [`super::results`]).
+pub fn read_nextest(log: &str, f: &mut Findings) {
     match nextest_log::read(log) {
         Ok(n) => {
             f.failed.extend(n.failed.into_iter().map(|(b, t)| format!("{b} {t}")));
@@ -68,12 +88,10 @@ pub fn read(log: &str) -> Findings {
             f.broken.get_or_insert(why);
         }
     }
-    read_playwright(log, &mut f);
-    read_vitest(log, &mut f);
-    f
 }
 
-fn read_playwright(log: &str, f: &mut Findings) {
+/// The Playwright part of a log.
+pub fn read_playwright(log: &str, f: &mut Findings) {
     let (mut running, mut finished) = (false, false);
     let mut pw: Option<PwList> = None;
     let close = |f: &mut Findings, pw: &mut Option<PwList>| {
@@ -126,7 +144,8 @@ fn read_playwright(log: &str, f: &mut Findings) {
     }
 }
 
-fn read_vitest(log: &str, f: &mut Findings) {
+/// The vitest part of a log.
+pub fn read_vitest(log: &str, f: &mut Findings) {
     let (mut started, mut files_line) = (false, None::<usize>);
     for raw in log.lines() {
         let l = plain(raw);

@@ -18,6 +18,7 @@
     (`apps/debrief/app/src-tauri/src/system.rs:120`) relaunches Debrief elevated with the user's environment, which
     `HKCU\Environment` lets the user set without elevation. That makes them an environment-variable UAC bypass (§1.3).
   - Fix in Debrief 1.2, WP-D first item; user chose no 1.1.x patch on 2026-11-09.
+- Amendment 2026-12-16 (user decisions 431, 432, 435, 436, 438, 447): the foundation phase builds demo apps per train and the product apps nightly: [amendments/rule-54-foundation-phase-2026-12-16.md](amendments/rule-54-foundation-phase-2026-12-16.md).
 - Date: 2026-11-09
 - Trigger: the independent review of Pitwall on 2026-11-09 found that its released sidecar `pitwall-server` ships a fake
   LLM engine behind a command-line flag. Dyno's ADR 0033 had fixed the same shape in Dyno alone the day before.

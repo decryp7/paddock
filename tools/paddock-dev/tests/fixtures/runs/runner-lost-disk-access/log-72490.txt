@@ -1,0 +1,6 @@
+2026-12-14T23:12:30.9922106Z Job: licences
+2026-12-14T23:18:10.2025467Z Success - Post npm download cache
+2026-12-14T23:18:10.2376925Z Success - Post ./.gitea/actions/node-caches
+2026-12-14T23:18:10.5025623Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:18:10.5027105Z Cleaning up container for job licences, notices + commits
+2026-12-14T23:18:12.3161708Z Job succeeded

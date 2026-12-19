@@ -4,6 +4,125 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-chromium`: a browser closed right after a download quits by itself
+- `Page::navigate` on an address that turns into a download returns its error only once the browser reported the denied download ended (within
+  the load's timeout, and at once when the tab or the connection goes). When the browser reported any download,
+  `Chromium::close_gracefully` cancels what is still downloading, all together, closes the tabs and cancels what began meanwhile, before it
+  sends `Browser.close` (a kept profile's open tabs may then not be offered for restoring). Chrome on macOS held a quit during a download on a modal alert nobody answers (CI
+  run 11032). New on `Connection`: `downloads_in_progress`, `wait_downloads_ended` and `end_downloads`.
+- The whole close now fits in the one `grace` its caller gives: the downloads get at most half, and the answer to `Browser.close` and the exit
+  share the rest (before, the answer's up to 2 s came on top). Known gap on macOS: a browser's very first download, begun between the look
+  and `Browser.close`, and, rarely (3 of 980 closes, cause open), a page that started many downloads can still hold the quit; the tree is
+  then ended when the grace is over.
+- The real-browser tests record "not measured" when no test browser is set, instead of passing (rule 109).
+
+### `paddock-chromium`: commands are waited for while the browser makes progress (user decision 763)
+- A command after the start (a page's commands, `Target.getTargets`, `Target.getTargetInfo`, a script, a snapshot) is no longer ended by a
+  fixed 10 s (`page.rs` CALL) or 5/10 s (`LATER_LIST`, `LATER_CALL`) deadline: `Connection::call_watched` waits while the browser makes
+  progress (an answer, any DevTools message, CPU time or I/O of its process tree) and ends with the new `Error::Stalled` after
+  `paddock_proc::STALL` without progress, or `SPIN` of CPU alone, on the browser's clock (`paddock_proc::hang`, decision 699). Waits a
+  caller bounds itself (navigation, readiness looks) keep their bound. Breaking (before v1): `LATER_LIST` and `LATER_CALL` are gone; match
+  `Error::Stalled`. Each wait logs its start and end (command id, method, outcome, time, messages), a note while it is long, and what
+  moved before a stall.
+
+### One command lands a green branch, and a queue of them (user decisions 758 and 759)
+- `./dev land <branch>... [--max <dur>] [--dry-run]` does what integrators did by hand, as one function over ports (`tools/paddock-dev/src/land`):
+  fetch; merge main into a branch that lacks it in a landing worktree of its own, the merge check, the push check with MAIN's tool binary, a
+  fast-forward push of the branch; reuse the exact head's green landing verdict, wait on a run still going, or dispatch one full `ci.yml` run;
+  one rerun of a red that is only infrastructure faults; rule 54 once, its gates decided first from what the counting run tested; `landing-held`;
+  a fast-forward push of main confirmed with `ls-remote`; the counting run's fix items; the landed worktrees dropped; the leftover remote refs
+  listed, never deleted. Several branches land in order, each merging the newest main; the first that does not land stops the queue. Every step
+  writes start and end CLEF events (one id, UTC) beside its own log under `<git common dir>/paddock-pre-push/land/<run id>/`.
+- `./dev land` follow-up (decisions 766 a and 772 b): the steps that read the merged tree's own registers (the push check's `gates-register`
+  and `goldens` rows, through the new `check --pre-push --tree-tool <bin>`; rule 54's plan and run; `landing-held`) run with the merged
+  tree's own tool (its `./dev --print-binary`), the rest with main's, and each step's end event names its tools and hashes; a conflict with
+  main skips only that branch (exit 4) and the queue goes on; no branch starts inside the quiet window (`git config paddock.landQuietWindow`,
+  UTC, default `20:15-22:30`); no failed-only round when only a merge of main changed the head; `ci rule54 --train origin/<b>` fetches the
+  branch before reading its tip.
+- After a red full run on any branch, the next full dispatch waits for a green failed-only round (the failed-first guard, no longer trains only);
+  `./dev land` runs that round itself before the full run, and `./dev ci dispatch --trial` makes the next trial after a red trial its
+  failed-only round. `ci fix-items --run <id>` judges a landing on its counting run alone.
+
+### One wait value in tests (user decision 711)
+- `HANG_GUARD` is defined once, in `paddock_env::hang_guard` (`paddock_testkit::HANG_GUARD` re-exports it), and is 300 s, set from the
+  slowest recorded wait (docs/benchmarks.md, "The one wait value"). Every wait in the tests of crates/ and tools/ uses it: the local
+  `Duration`s given to `recv_timeout`, condvar waits, polls, `*_within` helpers and socket timeouts, and the local timeout constants, are gone.
+- C71 refuses a new one with no baseline ("one wait value"): a `Duration` literal given to a test wait, a local `const X: Duration` given to
+  one or named as a bound. apps/ joins after its sweep.
+
+### `paddock-secrets`: one link rule on every OS
+- Windows: a secret file with a second name (hard link) is now refused, as on Unix (hardening). A secret replaced after it was
+  opened is read on every OS (its handle holds the whole earlier value).
+
+### Time limits are hang detectors only (user decisions 693, 699, 707; runs 10407, 10759, 10762)
+- Every test of every workspace has one guard, the same for all: nextest reports it SLOW at 60 s and stops it at 15 minutes
+  (`[profile.default]`, inherited by every profile). The ci profiles' 300 s, the per-test and per-class overrides (build, graph, tree, the real
+  browsers, the DuckDB suites, the Dyno agent's start, the deep model run) are gone; C114 refuses a number of a test's or profile's own.
+- `paddock_proc::tree_progress`: the CPU time and the bytes read and written of a whole process tree (Linux `rchar + wchar`, macOS
+  `proc_pid_rusage` disk bytes, Windows `GetProcessIoCounters`). The one hang detector, `HangWatch`, moved from paddock-throttle to
+  `paddock_proc::hang` and reads it: output, CPU or I/O is progress, memory is not; with `spinning`, CPU alone for the limit is a spin.
+  `throttle --stall` uses it.
+- `paddock_proc::run_bounded` takes `Limits::hang_guarded()` for an outside program: no wall clock, ended after 5 minutes with nothing moving
+  in its tree or 15 minutes of CPU with no output and no I/O. The release-isolation probes (`npm config get`, git) use it: their 10 s and 60 s
+  clocks failed healthy probes on a busy Windows runner (4.8, 19.4 and 52.6 s).
+
+### The job's test reports are read again (user decisions 398, 634, 677, 688; run 10753)
+- Every job makes its start marker `$RUNNER_TEMP/.job-start` in `ci build-jobs` (and its shell twin), and `ci test-results write` reads it through
+  `--since-job-start`: nextest's JUnit and vitest's JSON of a job were thrown away on every OS because only `job-tmpdir` made a marker. A job whose
+  every report is left out prints a `::warning::`. `@decryp7/paddock-e2e`: `resultsReporters()` writes Playwright's JSON below `RUNNER_TEMP`
+  (was `PADDOCK_JOB_TEMP`, set in no Linux job), and the writer reads the same folder (`--runner-reports`).
+- The job's own sccache server listens on a unix socket in its job folder (`SCCACHE_SERVER_UDS`; Windows keeps the slot's port); `./dev start-check`
+  asks the machine before a job (own network, results service). The machine's shared sccache server has one owner (user decision 723): gates, checks and every other command only use it and start it when it is absent, and a mismatch is one warning; `./dev sccache restart` is the only code that stops it, after it waits until nothing compiles.
+
+### No limits about a machine in our tooling (user decisions 605 to 607, 612, 613, 624, 625, 648, 652)
+- No job, thread or worker number is set by our tooling in any environment, local or CI: `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS`,
+  `RUST_TEST_THREADS` and the Vitest and Playwright worker variables are left to each tool's own default, the operating system shares
+  the machine, and the runner's own capacity is the only number of jobs. A variable the caller sets still reaches the command.
+- Gone: `docs/ci-fleet.toml`, `./dev ci fleet`, the arithmetic of `./dev ci build-jobs` and `conformance/ci/build-jobs.sh` (they log the
+  load and the memory available at the start of the job now; `sccache-stats` logs the same two and the job's own memory peak at the end, on every OS through throttle's reader), the runner variables
+  `PADDOCK_CI_JOBS_PER_HOST`, `PADDOCK_CI_RESERVED_*`, `PADDOCK_CI_RUSTC_MB`, `PADDOCK_CI_BUILD_JOBS`, `PADDOCK_CI_TEST_THREADS`,
+  `PADDOCK_CI_TEST_WORKERS`, `PADDOCK_CI_CORES`, `PADDOCK_CI_RAM_MB`, `PADDOCK_E2E_WORKERS` and `PADDOCK_HEAVY_AT_ONCE`, `gate::fixed_threads` and
+  `step_threads` of throttle, `e2eWorkers` of `@decryp7/paddock-e2e`, the `test-threads` lines of every nextest profile, `CARGO_BUILD_JOBS=2`
+  of the gate rows, the generators and the throttle build, the push gate's number of rows at once, and the `max-parallel: 2` of the fuzz and
+  mutation workflows, `CONFORMANCE_TEST_CONCURRENCY`, the parse workers of 4 and the disk jobs' clamp of 4. The nextest `ci` hang detector of every workspace is 300 s (60 s x 5) with its measured cause beside it (runs 9530 and 9532). To go back: revert this change.
+
+### C190 blocks; Dyno's by-hand measurements are probes (ER-41, decisions 446, 476 and 495)
+- C190 (a program is placed with `paddock_env::program_file::place`, never a bare `hard_link`) is a gate; the live tree has no finding.
+- Ten Dyno 1.1.1 `[[ignored]]` entries are gone. The thirteen by-hand benchmarks and measurements they listed are rows of `./dev probe list` (`dyno-bench-*`), run with `./dev probe run <name>` in release mode, and the three systemd unit checks of `bench_units.rs` stay in the `linux-units` job.
+
+### C172 and C189 block (ER-41; rules 101 and decision 270)
+- C172 (local gate code starts no VM or container) is a gate. Its four findings were name comparisons, not starts (`is_container_command`, the throttle `mask_args` tool match, the disk cleaner's protected-name list); each now carries its `conformance: no-local-vm` reason. C189 (an app test that reads outside its app declares it in `textAudits`) is a gate; it had no finding. C192 stays report-only (268 live-tree findings; user to decide).
+
+### Pitcrew: the Windows service checks the caller of every request (user decision 445; rule 77, ER-38)
+- pitcrew-v1.0.1's LocalSystem service authorised by its pipe ACL alone, which admitted every interactive user. Now every request passes
+  `caller::authorise`; the supervisor accepts only the `AuthorisedRequest` that function builds (decision 433, fail closed by type). A request that
+  changes what runs (`Request::requires_admin`) needs an elevated administrator read from the pipe client's token; any other change needs an
+  identified caller; a refusal is `PermissionDenied`, logged with the account and the request's name. Until the app asks for elevation itself,
+  changing runners on Windows needs Pitcrew started as administrator.
+- The pipe's ACL gives interactive users `0x12019b` (no `FILE_CREATE_PIPE_INSTANCE`); the app opens the pipe with the same mask at identification
+  level (`pitcrew_core::service_paths::open_pipe_options`). `paddock-ipc`: `identity::group_is_elevated` (the Administrators group must be enabled,
+  not only not deny-only) and `endpoint::raw_peer_of_pipe` (Windows) for a service that serves its own pipe.
+
+### Every e2e leg serves the production build; `./dev ci trace` fetches a failed try's trace (user decision 389)
+- `@decryp7/paddock-e2e`: `ngServeArgs()` gives `--configuration production --no-hmr --no-live-reload` on every run, Chromium too (decision 366 did it
+  for WebKit only); `WEBKIT_SERVE_ARGS` is now `SERVE_ARGS`, `isWebkitRun` is gone. Pitcrew's e2e config joins Dyno, Spotter and the ui reference apps
+  (Debrief and Pitwall already build and serve static files). No module is compiled on the first request any more.
+- New `./dev ci trace <run> <test> --out <folder>`: downloads the run's results artifacts (`<app>-<leg>-results-<n>`, `e2e-webkit-results`; read-only,
+  the token is never printed) and writes the trace and error context of the failed tries of the test whose title it names, with the
+  `npx playwright show-trace` line. An expired artifact, a run with no results artifact and a title no folder matches are said (exit 6).
+
+### C175 blocks (decision 373)
+- C175 (a `PADDOCK_` variable is named by its declaration in paddock-ci-config, never by a string literal in tools/paddock-dev) is a gate. The 187 literal names were migrated to `declared::PADDOCK_*.name` in five branches; `set_in_child` names a declared variable for a child process; `input_hash` takes the embedded hash from a file `build.rs` writes to OUT_DIR (`option_env!` takes only a literal). First green run: ci.yml trial run 10157 on trial/chore/c175-blocking (2026-12-12).
+
+### C188 blocks (rule 109)
+- C188 (a test that prints `NOT MEASURED` goes through `paddock_testkit::not_measured`) is a gate. Its one finding, the Debrief store-worker helper (`built_store_worker`), now records through `paddock_testkit::not_measured::record`. First green run: ci.yml trial run 10163 on trial/chore/c188-blocking (2026-12-12).
+
+### CI: Dyno's screenshots check is red when its harness broke (user decision 288, 2026-12-06; rule 113)
+- New `./dev ci playwright-exit --code <n> --report <json> --finding-project <p> --name <step>` reads Playwright's JSON report: a failed test of `screenshots-check` is a warning and exit 0; a failed regeneration, a global error, a missing report or an unexplained exit code is exit 7; no check test run is exit 6. dyno-screenshots.yml drops its job-level `continue-on-error`.
+
+### CI: C100 reads the exit-translation tools from `.gitea/exit-tools.toml` (user decision 352, ER-21; rule 113)
+- `cmd || code=$?` followed by `./dev ci <tool> --code "$code"` is a gate when the tool is declared in `.gitea/exit-tools.toml` (read with the toml parser, `gates::shell::ExitTools`); an undeclared tool in the same shape, or no register, still reads as report-only ("cannot fail the job"). A test holds the register to the real command line (`the_exit_tools_register_names_real_commands`) and a real-tree test reads Debrief's "Memory budget" step as gated.
+
 ### C187 blocks (rule 105)
 - C187 (a delete beside a bare-pid judgement, a lock file made by `create_new(true)`) is a gate: the four Debrief findings are fixed, its first green run is ci.yml trial run 9973, and its `[[report_only]]` entry is gone.
 
@@ -37,8 +156,8 @@ Conventional Commits; one semver tag for the whole repo.
 ### CI: Debrief's Memory budget step is red when nextest broke (user decision 288, 2026-12-06; rule 113)
 - New `./dev ci nextest-exit --code <n> --name <step>`: nextest exit 100 (a test failed) is a warning and exit 0, 4 (no test ran) is exit 6, any other code (build or set-up broke) is exit 7. debrief.yml's "Memory budget" drops `continue-on-error` and hands nextest's exit code to it.
 
-### CI: the escape monitor's exit comes from `Mode::exit` (user decision 288, 2026-12-06; rule 113)
-- `./dev plan --escapes` ends 0 for an escape (a `::warning::`, report-only), 6 when it read no record and 7 when the command broke (was exit 5 for every finding and exit 1 for a crash); nightly.yml's "Escape monitor" drops `continue-on-error`.
+### CI: the escape monitor is removed (user decisions 549 and 567, 2026-12-17)
+- `escape-monitor.yml`, `./dev plan --escapes`, the escape register and the judgement and bisect behind them are deleted: the monitor never found an escape and failed four times on its own faults. The plan record stays: the plan job still saves it as the run's `plan-record` artifact, and the verdict reader reads the plan's scope line from it when the job's log is lost.
 
 ### CI: Dyno's `linux-units` job skips itself without a systemd manager (user decisions 293 and 288, 2026-12-07)
 - New `./dev ci dyno-linux-units --probe` (`manager=true|false` to `$GITHUB_OUTPUT`); the plan job of dyno-release.yml runs it and `linux-units` runs only when it says `true`, so with none the job is skipped (it was a notice with exit 0). With a manager the tool ends 0 for failing tests (a `::warning::`) and 7 when cargo cannot run; a run by hand with no manager is exit 6. The job drops `continue-on-error`.
@@ -75,6 +194,15 @@ Conventional Commits; one semver tag for the whole repo.
 - No dispatch starts from 04:30 to 06:30 local (`QUIET_WINDOW`). The result is recorded per train tip in the state folder; `./dev ci landing-held`
   refuses while rule 54 is red and holds (exit 6) while it is missing, unfinished or not covering a reached app, for a train that reaches an app with a release workflow.
 - A tool, not a check: no report-only phase. The register's growth is read by hand in review until a check reads it (ER-46).
+
+### `paddock-env`: `file_time::set_modified`, a folder's or file's modification time on every OS (ER-21, ER-22)
+- New `paddock_env::file_time::set_modified(path, time) -> io::Result<()>`. On Windows a plain `File::open` cannot open a folder
+  (`CreateFileW` needs `FILE_FLAG_BACKUP_SEMANTICS`) nor set a time (`FILE_WRITE_ATTRIBUTES`), so it opens for attribute writes with that
+  flag; elsewhere it is a plain open. The error is returned for the caller to report. `paddock_testkit::file_time::set_folder_time`
+  delegates to it, and `paddock-dev`'s tool cache, dev-tool store and CI job isolation, Debrief's `app_dirs::set_folder_mtime`, Dyno's
+  helper-sweep test and Pitcrew's cache test use it. Before it, the tool cache's and the store's "used now" marks were silently lost on
+  Windows (the error was discarded). The report-only audit `folder_time_lint` now reads `tools/`, `crates/` and `apps/`, production and
+  test code, and follows a handle kept in a variable.
 
 ### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
 - `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side

@@ -4,10 +4,9 @@
 use paddock_ipc::endpoint::{self, Access, Listener, Stream, SystemConnectError};
 use paddock_ipc::identity::PeerSource;
 use paddock_ipc::{AccountId, Untrusted};
+use paddock_testkit::HANG_GUARD;
 use std::io::{Read, Write};
 use std::time::Duration;
-
-const T: Duration = Duration::from_secs(10);
 
 #[test]
 fn the_helper_access_list_names_system_as_owner_and_the_old_service_list_does_too() {
@@ -118,8 +117,8 @@ fn the_peer_facts_come_from_the_callers_own_token() {
 fn the_caller_is_identified_as_soon_as_it_has_connected() {
     let mut l = Listener::bind().unwrap();
     let name = l.name().to_string();
-    let c = std::thread::spawn(move || Stream::connect(&name, T));
-    let (server, _) = l.accept(T).unwrap();
+    let c = std::thread::spawn(move || Stream::connect(&name, HANG_GUARD));
+    let (server, _) = l.accept(HANG_GUARD).unwrap();
     let _client = c.join().unwrap().unwrap();
     let raw = server.raw_peer();
     assert!(
@@ -151,7 +150,7 @@ fn a_socket_in_a_folder_the_service_does_not_own_is_not_trusted() {
     let mut listener = Listener::bind_system(&name, &Access::system_for_all_users()).unwrap();
     // The folder is this account's, not root's: a client that expects root refuses before it connects (unless root runs this).
     if me != 0 {
-        let e = Stream::connect_system(&name, T).err().unwrap();
+        let e = Stream::connect_system(&name, HANG_GUARD).err().unwrap();
         assert!(
             matches!(e, SystemConnectError::Untrusted(Untrusted::FolderOwner { uid }) if uid == me),
             "{e}"
@@ -183,7 +182,7 @@ fn a_system_endpoint_in_a_missing_or_linked_folder_is_refused_with_the_cause() {
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let via = link.join("helper.sock").to_string_lossy().into_owned();
-    let e = Stream::connect_system(&via, T).err().unwrap();
+    let e = Stream::connect_system(&via, HANG_GUARD).err().unwrap();
     assert!(
         matches!(
             e,
@@ -192,7 +191,7 @@ fn a_system_endpoint_in_a_missing_or_linked_folder_is_refused_with_the_cause() {
         "{e}"
     );
     // A name without a folder part means the current folder, which is checked like any other.
-    assert!(Stream::connect_system("helper.sock", T).is_err());
+    assert!(Stream::connect_system("helper.sock", HANG_GUARD).is_err());
 }
 
 #[cfg(unix)]
@@ -206,7 +205,7 @@ fn a_client_finding_no_folder_or_no_socket_sees_nothing_listening_not_an_untrust
         .join("no/such/helper.sock")
         .to_string_lossy()
         .into_owned();
-    let e = Stream::connect_system(&missing, T).err().unwrap();
+    let e = Stream::connect_system(&missing, HANG_GUARD).err().unwrap();
     assert!(
         matches!(&e, SystemConnectError::Connect(io) if io.kind() == std::io::ErrorKind::NotFound),
         "{e}"
@@ -217,7 +216,7 @@ fn a_client_finding_no_folder_or_no_socket_sees_nothing_listening_not_an_untrust
     #[allow(unsafe_code)]
     let me = unsafe { libc::geteuid() };
     let own = dir.path().join("own.sock").to_string_lossy().into_owned();
-    let e = Stream::connect_system(&own, T).err().unwrap();
+    let e = Stream::connect_system(&own, HANG_GUARD).err().unwrap();
     if me != 0 {
         assert!(
             matches!(
@@ -246,7 +245,7 @@ fn a_pipe_not_owned_by_system_is_refused_before_anything_is_sent() {
             .err()
             .map(|e| e.kind())
     });
-    match Stream::connect_system(&name, T) {
+    match Stream::connect_system(&name, HANG_GUARD) {
         Err(e) => assert!(
             matches!(&e, SystemConnectError::Untrusted(Untrusted::PipeOwner { owner }) if owner != "S-1-5-18"),
             "{e}"
@@ -269,8 +268,8 @@ fn only_system_can_create_a_system_owned_pipe_and_the_first_instance_wins() {
         Err(e) => assert!(e.to_string().contains("1307"), "{e}"),
         // SYSTEM (the local VM runs this test as LocalSystem): the pipe is owned by SYSTEM, so a client trusts it.
         Ok(mut listener) => {
-            let server = std::thread::spawn(move || listener.accept(T).map(|_| ()));
-            let client = Stream::connect_system(&name, T);
+            let server = std::thread::spawn(move || listener.accept(HANG_GUARD).map(|_| ()));
+            let client = Stream::connect_system(&name, HANG_GUARD);
             assert!(client.is_ok(), "{:?}", client.err());
             server.join().unwrap().unwrap();
         }
@@ -330,30 +329,178 @@ fn a_second_instance_of_a_running_pipe_is_refused_to_an_account_with_only_the_in
 fn a_pipe_served_by_our_own_account_passes_the_server_check() {
     let mut l = Listener::bind().unwrap();
     let name = l.name().to_string();
-    let c = std::thread::spawn(move || Stream::connect(&name, T));
-    let (_server, _) = l.accept(T).unwrap();
+    let c = std::thread::spawn(move || Stream::connect(&name, HANG_GUARD));
+    let (_server, _) = l.accept(HANG_GUARD).unwrap();
     let client = c.join().unwrap().unwrap();
     client.check_server_is_me().unwrap();
 }
 
-/// The same check refuses a pipe served by another account. A harness (the local VM script that did it was removed 2026-11-24) serves, as a second
-/// account, a pipe every account may open (`paddock-ipc-test-child serve-open`), passes its name in `PADDOCK_OTHER_ACCOUNT_PIPE` and runs this test as the first account (never set in CI, so it returns at once there).
-/// Deleting the call in `Client::connect_on` makes it fail. Registered in docs/gates.toml.
+/// The trustees of the allow entries of `sddl` (the form `ConvertSecurityDescriptorToStringSecurityDescriptorW` gives, with the owner
+/// first: `O:<sid>D:P(A;;<rights>;;;<trustee>)...`) that are not the owner, SYSTEM or Administrators. Pure, so its positive control runs
+/// on every OS. A deny entry gives nothing away and is not counted; a trustee spelled as a SID is compared as written, so `S-1-1-0`
+/// (Everyone) is a finding as `WD` is.
+fn trustees_beyond_owner_system_and_administrators(sddl: &str) -> Vec<String> {
+    let owner = sddl
+        .strip_prefix("O:")
+        .and_then(|r| r.split(['G', 'D']).next())
+        .map(|o| o.trim_end_matches(':').to_string())
+        .unwrap_or_default();
+    let dacl = sddl.split_once("D:").map_or("", |(_, d)| d);
+    let dacl = dacl.split("S:").next().unwrap_or(dacl);
+    let mut found = Vec::new();
+    for ace in dacl.split('(').skip(1) {
+        let ace = ace.split(')').next().unwrap_or("");
+        let f: Vec<&str> = ace.split(';').collect();
+        let (kind, trustee) = (
+            f.first().copied().unwrap_or(""),
+            f.get(5).copied().unwrap_or(""),
+        );
+        let allowed =
+            ["OW", "CO", "SY", "BA"].contains(&trustee) || (!owner.is_empty() && trustee == owner);
+        if kind.starts_with('A') && !allowed {
+            found.push(trustee.to_string());
+        }
+    }
+    found
+}
+
+#[test]
+fn the_pipe_check_names_everyone_users_interactive_and_authenticated_users_and_passes_the_owner_system_and_administrators()
+ {
+    // The positive control (ER-33): a wide access list is a finding for each of the four, spelled as an alias or as a SID.
+    for wide in [
+        "WD",
+        "BU",
+        "IU",
+        "AU",
+        "S-1-1-0",
+        "S-1-5-32-545",
+        "S-1-5-4",
+        "S-1-5-11",
+    ] {
+        let sddl = format!("O:S-1-5-21-1-2-3-1001D:P(A;;GA;;;OW)(A;;GA;;;{wide})");
+        assert_eq!(
+            trustees_beyond_owner_system_and_administrators(&sddl),
+            [wide.to_string()],
+            "{sddl}"
+        );
+    }
+    // Good: the owner (as a SID, as OW or CO), SYSTEM and Administrators only; a deny entry for anyone is not a grant.
+    let good = "O:S-1-5-21-1-2-3-1001D:P(A;;0x12019b;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-21-1-2-3-1001)(D;;GA;;;WD)";
+    assert!(trustees_beyond_owner_system_and_administrators(good).is_empty());
+    // An empty list gives nothing away, but a text this reader cannot parse is not a pass: it has no owner to compare with.
+    assert_eq!(
+        trustees_beyond_owner_system_and_administrators("D:P(A;;GA;;;S-1-5-21-9)"),
+        ["S-1-5-21-9"]
+    );
+}
+
+/// The access list of the pipe that `Listener::bind` really creates, read back from Windows (`GetSecurityInfo` on a handle opened for
+/// READ_CONTROL only), as the string form of its security descriptor. ADR 0092 DF-3 stands on this: a pipe only its owner, SYSTEM and
+/// Administrators can reach is one no other account can serve or open, so the client's server check never meets another account.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn real_security_descriptor_of(pipe: &str) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+        SE_KERNEL_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL,
+    };
+    let wide: Vec<u16> = std::ffi::OsStr::new(pipe)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: a NUL-terminated name; READ_CONTROL only, so nothing is read from or written to the pipe; every pointer below is a local
+    // that outlives its call, the handle is closed and the two Windows allocations are freed.
+    unsafe {
+        let h = CreateFileW(
+            wide.as_ptr(),
+            READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            0,
+            null_mut(),
+        );
+        assert_ne!(
+            h,
+            INVALID_HANDLE_VALUE,
+            "the pipe could not be opened for READ_CONTROL: {}",
+            std::io::Error::last_os_error()
+        );
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let rc = GetSecurityInfo(
+            h,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut sd,
+        );
+        CloseHandle(h);
+        assert_eq!(rc, 0, "GetSecurityInfo failed with {rc}");
+        let mut text: *mut u16 = null_mut();
+        let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut text,
+            null_mut(),
+        );
+        assert_ne!(
+            ok,
+            0,
+            "the descriptor has no string form: {}",
+            std::io::Error::last_os_error()
+        );
+        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text.cast());
+        LocalFree(sd);
+        s
+    }
+}
+
+/// The real pipe of `Listener::bind`: only its owner, SYSTEM and Administrators have access; Everyone, Users, Interactive and
+/// Authenticated Users have none. Windows says so itself (the descriptor is read back from the pipe), not the string this crate set.
 #[cfg(windows)]
 #[test]
-fn a_pipe_served_by_another_account_is_refused_before_the_token_is_sent() {
-    let Ok(name) = std::env::var("PADDOCK_OTHER_ACCOUNT_PIPE") else {
-        return;
+fn the_real_pipe_of_bind_is_open_to_its_owner_system_and_administrators_only() {
+    let listener = Listener::bind().unwrap();
+    let sddl = real_security_descriptor_of(listener.name());
+    assert!(sddl.contains("(A;"), "no allow entry was read back: {sddl}");
+    assert_eq!(
+        trustees_beyond_owner_system_and_administrators(&sddl),
+        Vec::<String>::new(),
+        "{sddl}"
+    );
+}
+
+/// The positive control on the real OS (ER-33): a pipe made with Everyone full control reads back as a finding, so the check above
+/// can see the thing it guards.
+#[cfg(windows)]
+#[test]
+fn a_real_pipe_made_open_to_everyone_is_found_by_the_same_read_back() {
+    let name = format!(r"\\.\pipe\paddock-ipc-wide-{}", std::process::id());
+    let access = Access {
+        mode: 0o666,
+        sddl: "D:P(A;;GA;;;WD)".into(),
     };
-    let e = paddock_ipc::Client::connect(
-        &name,
-        &paddock_ipc::Token::random().unwrap(),
-        paddock_ipc::frame::FrameLimit::default(),
-        paddock_ipc::frame::ProtocolVersion::UNVERSIONED,
-    )
-    .unwrap_err();
+    let _listener = Listener::bind_fixed(&name, &access).unwrap();
+    let sddl = real_security_descriptor_of(&name);
+    let found = trustees_beyond_owner_system_and_administrators(&sddl);
     assert!(
-        matches!(e, paddock_ipc::IpcError::Auth(ref m) if m.contains("not served by your account")),
-        "{e:?}"
+        !found.is_empty(),
+        "an Everyone entry was not seen in {sddl}"
     );
 }

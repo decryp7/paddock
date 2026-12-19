@@ -4,8 +4,8 @@
 use crate::helpers::*;
 use paddock_throttle::config::Config;
 use paddock_throttle::gate::{
-    CHEAP_LANE, CHEAP_SECS, MAX_AUTO_SLOTS, MEMORY_PER_SLOT_MB, MEMORY_RESERVE_MB, Pressure,
-    allowed_slots, cheap_admitted,
+    CHEAP_LANE, CHEAP_SECS, LIGHT_LIMIT_SECS, MAX_AUTO_SLOTS, MEMORY_PER_SLOT_MB,
+    MEMORY_RESERVE_MB, Pressure, allowed_slots, cheap_admitted, light_over,
 };
 use paddock_throttle::history::{History, KEEP_PER_ROW, Line, MAX_LINES, trimmed};
 use paddock_throttle::lock::{Acquirer, Poll, Request};
@@ -21,6 +21,7 @@ fn quick(name: &str) -> Request {
     Request {
         expected_secs: Some(1.0),
         row: Some(format!("row {name}")),
+        light: false,
         ..req(name)
     }
 }
@@ -97,9 +98,11 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
         load15: Some(0.0),
         idle: Some(100.0),
         memory_mb,
+        idle_prev: Some(100.0),
+        recent_steps: 0,
     };
     assert_eq!(
-        allowed_slots(5, 14, &p(Some(64 * 1024)), false),
+        allowed_slots(5, 14, &p(Some(64 * 1024)), 0, false),
         MAX_AUTO_SLOTS
     );
     assert_eq!(
@@ -107,6 +110,7 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
             5,
             14,
             &p(Some(MEMORY_RESERVE_MB + 2 * MEMORY_PER_SLOT_MB)),
+            0,
             false
         ),
         2
@@ -116,16 +120,17 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
             5,
             14,
             &p(Some(MEMORY_RESERVE_MB + 2 * MEMORY_PER_SLOT_MB - 1)),
+            0,
             false
         ),
         1
     );
     assert_eq!(
-        allowed_slots(5, 14, &p(Some(0)), false),
+        allowed_slots(5, 14, &p(Some(0)), 0, false),
         1,
         "never below one: the first step runs"
     );
-    assert_eq!(allowed_slots(5, 14, &p(None), false), 1);
+    assert_eq!(allowed_slots(5, 14, &p(None), 0, false), 1);
     // A quick row needs a step's memory above the reserve and an idle CPU; the 15-minute load does not matter.
     assert!(cheap_admitted(14, &p(Some(64 * 1024)), false));
     assert!(!cheap_admitted(14, &p(Some(FEW)), false));
@@ -151,26 +156,34 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
 }
 
 #[test]
-fn two_quick_rows_run_together_beside_a_long_step_at_a_high_15_minute_load() {
-    // The load fills the cores (one full slot only), a long step holds it: the quick rows still go.
+fn the_quick_lane_takes_its_places_beside_a_long_step_at_a_high_15_minute_load() {
+    // The load fills the cores (one full slot only), a long step holds it: the quick rows still go, up to the lane's places.
     let (rig, cfg) = rig_with(5);
     rig.load.set(15.0);
-    let ags: Vec<_> = (41..46).map(|p| rig.agent_with(p, cfg.clone())).collect();
+    let n = CHEAP_LANE as usize;
+    let ags: Vec<_> = (0..n + 2)
+        .map(|i| rig.agent_with(41 + i as u32, cfg.clone()))
+        .collect();
     let mut l = Acquirer::new(&ags[0].h, long("L")).unwrap();
     assert_eq!(l.poll(), Poll::Held);
-    let mut q1 = Acquirer::new(&ags[1].h, quick("Q1")).unwrap();
-    let mut q2 = Acquirer::new(&ags[2].h, quick("Q2")).unwrap();
-    let mut q3 = Acquirer::new(&ags[3].h, quick("Q3")).unwrap();
-    assert_eq!(q1.poll(), Poll::Held);
-    assert_eq!(q2.poll(), Poll::Held, "two quick rows at once");
-    assert_eq!(rig.held("throttle-cheap"), CHEAP_LANE as usize);
+    let mut qs: Vec<_> = (1..=n + 1)
+        .map(|i| Acquirer::new(&ags[i].h, quick(&format!("Q{i}"))).unwrap())
+        .collect();
+    for q in qs.iter_mut().take(n) {
+        assert_eq!(
+            q.poll(),
+            Poll::Held,
+            "a quick row goes beside the long step"
+        );
+    }
+    assert_eq!(rig.held("throttle-cheap"), n);
     assert_eq!(
-        q3.poll(),
+        qs[n].poll(),
         Poll::Waiting,
         "the quick lane has {CHEAP_LANE} places"
     );
-    q1.release();
-    assert_eq!(q3.poll(), Poll::Held, "a place came free");
+    qs[0].release();
+    assert_eq!(qs[n].poll(), Poll::Held, "a place came free");
 
     // Control: the same rows with no history are not quick and wait for the one slot.
     let (rig, cfg) = rig_with(5);
@@ -185,6 +198,37 @@ fn two_quick_rows_run_together_beside_a_long_step_at_a_high_15_minute_load() {
         "control: without a history it waits"
     );
     assert_eq!(rig.held("throttle-cheap"), 0);
+}
+
+/// User decision 418: a command the caller declares light needs no history to take a place in the quick lane beside a long step; the
+/// same request undeclared waits for the one slot (the control), and a declared light container run never goes beside the others.
+#[test]
+fn a_declared_light_command_goes_beside_a_long_step_with_no_history() {
+    let (rig, cfg) = rig_with(5);
+    rig.load.set(15.0);
+    let ags: Vec<_> = (61..64).map(|p| rig.agent_with(p, cfg.clone())).collect();
+    let mut l = Acquirer::new(&ags[0].h, long("L")).unwrap();
+    assert_eq!(l.poll(), Poll::Held);
+    let light = Request {
+        light: true,
+        ..req("LIGHT")
+    };
+    assert!(light.is_quick());
+    let mut a = Acquirer::new(&ags[1].h, light).unwrap();
+    assert_eq!(a.poll(), Poll::Held, "declared light: no history needed");
+    assert_eq!(rig.held("throttle-cheap"), 1);
+    let mut c = Acquirer::new(&ags[2].h, req("PLAIN")).unwrap();
+    assert_eq!(
+        c.poll(),
+        Poll::Waiting,
+        "control: the same command undeclared waits for the slot"
+    );
+    let container = Request {
+        light: true,
+        cmdline: "docker run --rm x".into(),
+        ..req("CONTAINER")
+    };
+    assert!(!container.is_quick(), "a container run is never light");
 }
 
 #[test]
@@ -294,13 +338,16 @@ fn a_quick_row_never_starts_beside_a_container_run_and_a_container_run_waits_for
 fn no_waiter_holds_a_slot_not_even_a_quick_one() {
     let (rig, cfg) = rig_with(5);
     rig.load.set(15.0);
-    let ags: Vec<_> = (101..107).map(|p| rig.agent_with(p, cfg.clone())).collect();
+    let ags: Vec<_> = (101..)
+        .take(CHEAP_LANE as usize + 4)
+        .map(|p| rig.agent_with(p, cfg.clone()))
+        .collect();
     let mut l = Acquirer::new(&ags[0].h, long("L")).unwrap();
     assert_eq!(l.poll(), Poll::Held);
-    let mut qs: Vec<_> = (1..=4)
+    let mut qs: Vec<_> = (1..=CHEAP_LANE as usize + 2)
         .map(|i| Acquirer::new(&ags[i].h, quick(&format!("Q{i}"))).unwrap())
         .collect();
-    let mut long_waiter = Acquirer::new(&ags[5].h, long("W")).unwrap();
+    let mut long_waiter = Acquirer::new(&ags[CHEAP_LANE as usize + 3].h, long("W")).unwrap();
     let polls: Vec<_> = qs.iter_mut().map(Acquirer::poll).collect();
     assert_eq!(
         polls.iter().filter(|p| **p == Poll::Held).count(),
@@ -562,4 +609,42 @@ fn the_history_moves_with_the_lock_folder_and_reads_the_old_file_once() {
         None,
         "a folder named in the environment reads no old folder of the machine"
     );
+}
+
+/// User decision 418: a declared light command over its class limit is reported with the command and the next step; one under it, and
+/// an undeclared one of any length, say nothing (the control).
+#[test]
+fn a_light_command_over_its_class_limit_is_reported_and_one_under_it_is_not() {
+    let (rig, cfg) = rig_with(2);
+    let a = rig.agent_with(71, cfg);
+    let light = Request {
+        light: true,
+        cmdline: "npx tsc --noEmit".into(),
+        ..req("LIGHT")
+    };
+    assert!(
+        !paddock_throttle::runner::report_light_over(&a.h, &light, LIGHT_LIMIT_SECS),
+        "at the limit is within it"
+    );
+    assert!(
+        a.said().is_empty(),
+        "nothing said under the limit: {:?}",
+        a.said()
+    );
+    assert!(
+        !paddock_throttle::runner::report_light_over(&a.h, &req("PLAIN"), LIGHT_LIMIT_SECS * 10.0),
+        "control: undeclared is no light run"
+    );
+    assert!(a.said().is_empty());
+    assert!(paddock_throttle::runner::report_light_over(
+        &a.h,
+        &light,
+        LIGHT_LIMIT_SECS + 1.0
+    ));
+    let said = a.said();
+    assert!(
+        said.contains("::warning::") && said.contains("npx tsc --noEmit") && said.contains("Next:"),
+        "{said}"
+    );
+    assert!(light_over(true, 121.0) && !light_over(false, 121.0) && !light_over(true, 5.0));
 }

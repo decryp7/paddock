@@ -14,6 +14,7 @@ use super::{Step, folder_name};
 use crate::ci_isolation::home;
 use crate::safe_remove;
 use clap::Args as ClapArgs;
+use paddock_ci_config::settings::PADDOCK_WORKSPACE;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -99,7 +100,7 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, args: &Args, links
     }
     // The tree of a host job is the kept clone (PADDOCK_WORKSPACE); on Windows the work folder is only the bootstrap checkout.
     let Some(ws) = step
-        .var("PADDOCK_WORKSPACE")
+        .var(PADDOCK_WORKSPACE.name)
         .or_else(|| step.var("GITHUB_WORKSPACE"))
         .map(PathBuf::from)
     else {

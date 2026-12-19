@@ -4,6 +4,8 @@
 use crate::procutil::*;
 use paddock_proc::{ProcessId, ask};
 use paddock_testkit_start::Recorded;
+use paddock_throttle::lock::TICKET_PREFIX;
+use paddock_throttle::record::format_ticket;
 use std::fs;
 
 #[test]
@@ -108,6 +110,34 @@ fn usage_errors_exit_2() {
     assert_eq!(heavy_out(&w, &["run", "--wat", "X", "--", "true"], &[]).0, 64);
 }
 
+/// The moment after a take, held still: A's lock record is written and A's own ticket is not removed yet. The waits of these tests must
+/// not read it as "A has left the queue" or as "B has queued" (CI run 11053: A, C, B).
+#[test]
+fn the_holders_own_ticket_is_not_read_as_the_next_runs() {
+    let w = World::new();
+    let ticket = |us: u32, pid: u32| w.root().join(format!("{TICKET_PREFIX}{us:016}-{pid}"));
+    let body = |pid: u32, name: &str| format_ticket(pid, "", name, 1, false);
+    fs::write(w.lock_dir(), "101\nstart\nA\n1\n/w\nsh\n").unwrap();
+    fs::write(ticket(1, 101), body(101, "A")).unwrap();
+    assert!(!w.queued("B"), "only A's ticket is there");
+    assert!(!w.locked(), "A still has its ticket");
+    fs::write(format!("{}.tmp", ticket(2, 102).display()), body(102, "B")).unwrap();
+    assert!(!w.queued("B"), "a ticket being written is no place in the queue");
+    fs::write(ticket(2, 102), body(102, "B")).unwrap();
+    assert!(w.queued("B"));
+    fs::remove_file(ticket(1, 101)).unwrap();
+    assert!(w.locked(), "A left the queue; B's ticket does not hide that");
+}
+
+/// A ticket that is there and cannot be read (here: a folder with a ticket's name) ends the test; it is never "nobody has queued".
+#[test]
+#[should_panic(expected = "cannot read")]
+fn a_ticket_that_cannot_be_read_ends_the_test() {
+    let w = World::new();
+    fs::create_dir(w.root().join(format!("{TICKET_PREFIX}{:016}-101", 1))).unwrap();
+    w.queued("A");
+}
+
 #[test]
 fn contenders_are_served_in_queue_order_whatever_their_poll_rate() {
     let w = World::new();
@@ -116,9 +146,9 @@ fn contenders_are_served_in_queue_order_whatever_their_poll_rate() {
     let mut a = throttle(&w, &hold_args("A", flag, out));
     wait_until("A holds", || w.locked());
     let mut b = heavy_env(&w, &echo_args("B", out), &[("PLOCK_POLL", "1.5")]);
-    wait_until("B queued", || w.count("pitcrew-heavy.ticket.") >= 1);
+    wait_until("B queued", || w.queued("B"));
     let mut c = heavy_env(&w, &echo_args("C", out), &[("PLOCK_POLL", "0.1")]);
-    wait_until("C queued", || w.count("pitcrew-heavy.ticket.") >= 2);
+    wait_until("C queued", || w.queued("C"));
     w.release();
     for g in [&mut a, &mut b, &mut c] {
         assert!(g.finish().success());
@@ -135,7 +165,7 @@ fn high_goes_before_an_earlier_normal_waiter() {
         let mut a = throttle(&w, &hold_args("A", flag, out));
         wait_until("A holds", || w.locked());
         let mut b = heavy_env(&w, &echo_args("B", out), &[("PLOCK_POLL", "0.1")]);
-        wait_until("B queued", || w.count("pitcrew-heavy.ticket.") >= 1);
+        wait_until("B queued", || w.queued("B"));
         let mut args = echo_args("H", out);
         args.insert(1, "--high");
         let mut h = heavy_env(&w, &args, &[("PLOCK_POLL", "1.5")]);
@@ -311,7 +341,7 @@ fn a_queued_run_stopped_by_sigterm_leaves_no_ticket() {
     let mut a = throttle(&w, &hold_args("A", flag, out));
     wait_until("A holds", || w.locked());
     let mut b = throttle(&w, &echo_args("B", out));
-    wait_until("B queued", || w.count("pitcrew-heavy.ticket.") >= 1);
+    wait_until("B queued", || w.queued("B"));
     assert!(ask(ProcessId::of(b.pid()).expect("B runs")));
     assert_eq!(b.finish().code(), Some(143));
     assert_eq!(w.count("pitcrew-heavy.ticket."), 0);
@@ -647,10 +677,10 @@ fn the_binary_reads_the_rows_expected_time_from_the_history_and_logs_the_admissi
     );
 }
 
+/// With the queue on and one slot, a step is still given no thread or job number: tools use their own defaults and the caller's own
+/// variable passes through.
 #[test]
-fn the_step_gets_its_share_of_the_cores_unless_the_caller_set_one() {
-    // One slot (THROTTLE_SLOTS=1), so the share does not depend on this machine's load: the step gets every core's test thread and the
-    // family's build-job cap. The share for several slots is `share.rs`'s, on a fake load.
+fn a_queued_step_is_given_no_thread_or_job_number_and_the_callers_own_pass_through() {
     let w = World::new();
     let probe = [
         "run",
@@ -670,8 +700,7 @@ fn the_step_gets_its_share_of_the_cores_unless_the_caller_set_one() {
     ];
     let (code, o, e) = heavy_out(&w, &probe, &unset);
     assert_eq!(code, 0, "{e}");
-    assert!(o.contains("jobs=2 nextest=14 rust=14"), "{o}");
-    // The caller's own values win (ER-47).
+    assert!(o.contains("jobs=unset nextest=unset rust=unset"), "{o}");
     let (_c, o, _e) = heavy_out(
         &w,
         &probe,
@@ -683,7 +712,7 @@ fn the_step_gets_its_share_of_the_cores_unless_the_caller_set_one() {
             ("THROTTLE_SLOTS", "1"),
         ],
     );
-    assert!(o.contains("jobs=7 nextest=3 rust=14"), "{o}");
+    assert!(o.contains("jobs=7 nextest=3 rust=unset"), "{o}");
 }
 
 /// A throttle run inside a throttle run does not queue for the slot its own parent holds (ER-43; `./dev throttle -- ./dev gen check` held the
@@ -738,4 +767,23 @@ fn a_nested_run_runs_inside_the_held_slot_and_without_the_marker_it_would_wait()
         text.contains(&format!("inner-rc={}", paddock_throttle::exit::QUEUE_LIMIT)),
         "{text}\n{e}"
     );
+}
+
+#[test]
+fn a_silent_idle_command_is_ended_by_stall_and_the_line_names_its_class_limit_and_basis() {
+    let w = World::new();
+    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &[]);
+    assert_eq!(code, 81, "{e}");
+    assert!(
+        e.contains("hung: no output, CPU or I/O for 2 s (class other, default 1800 s, provisional"),
+        "the line names the class, the limit and the basis: {e}"
+    );
+}
+
+#[test]
+fn stall_zero_turns_the_detector_off_and_the_command_runs_to_its_end() {
+    let w = World::new();
+    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "--stall", "0", "H", "--", "sh", "-c", "exit 0"], &[]);
+    assert_eq!(code, 0, "{e}");
+    assert!(!e.contains("hung:"), "{e}");
 }

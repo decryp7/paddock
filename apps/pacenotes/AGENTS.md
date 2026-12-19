@@ -29,7 +29,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
    A FLAKY test (fails, then passes on its one retry) blocks a landing only when the change touches the test itself or the
    source it exercises (its feature or module); see rule 50 (k) (ER-12, user, 2026-11-19).
    A reviewer of a bug fix runs a mutation check on it (user, 2026-10-30), in their own worktree: for Rust,
-   `cargo mutants --in-diff <diff> -p <crate> --timeout-multiplier 3` with `CARGO_BUILD_JOBS=2` (install once with
+   `cargo mutants --in-diff <diff> -p <crate> --timeout-multiplier 3` (install once with
    `cargo install cargo-mutants --locked`); for TypeScript, revert the fix and run the new test. The review reports whether
    the new test fails without the fix; a test that still passes proves nothing and is sent back. (A `cargo mutants
    --in-diff` CI job on the shared crates comes after the releases; see
@@ -135,14 +135,11 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 ### Throughput (user, 2026-10-24)
 41. **Scale parallel work to the machine.** The coordinator watches load and free disk continuously and keeps the
     machine busy but not overloaded: start more agents when load stays low, hold or stop starting them when it stays
-    high (Mac mini, 14 cores: aim for a 1-minute load of about 6–16, at most ~5 heavy jobs, `CARGO_BUILD_JOBS=2` each),
+    high (log the load, free memory and disk; the operating system shares the machine, and no job or thread number is set by our tools, user decisions 624 and 651),
     use the shared build cache (`sccache`) and copy-on-write target folders, and never let tests crowd out a release.
-    Only one train's CI runs at a time on each shared runner class: `./dev ci dispatch` sends a train run at once and its first
-    job waits (`runner-wait`, on Linux) while an older run holds the Mac or Windows runner it needs; other dispatches wait in
-    the dispatcher. A run holds a class while it has an unfinished job on it; in a busy check, unknown counts as busy (a job
-    whose label is unresolved, empty or of no known class counts its run by its workflow file); only an unreadable API fails
-    open. At most the Linux slots less one (`conformance/ci/runner-slots.json`) train runs wait at once, so one Linux slot
-    stays free (ER-24; 2026-11-12, mechanism 2026-11-15; first live run: pending).
+    `./dev ci dispatch` waits for no run on a runner class (build decision 783, replacing the runner-busy guard of 2026-11-15 and the
+    `runner-wait` action): each runner queues its jobs by its own capacity, and the dispatch log names the other runs in flight on the
+    same class. The dispatcher and the cache lanes use no typed capacity (ER-24; no cap, user 2026-12-17).
 
 ### Sharing (user, 2026-10-24)
 42. **Share first.** Before building anything in an app, check Paddock's shared crates and packages (crates/README.md,
@@ -250,8 +247,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     agents has its own allowance of 30 min per push and is reported apart (ADR 0102 and its 2026-11-15 amendment). Lint and type-check of the touched
     TS files stay by hand until WP-3. Then dispatch with `./dev`
     and, at the same time, run the slower local checks in parallel: the affected tests on the dev OS, the same tests in the
-    `train3-linux-dev:1` container (CI limits, `ulimit -n 1024`) and timing-sensitive tests under load. Cap local builds
-    (`CARGO_BUILD_JOBS=2`) while CI runners share the machine. If a local check fails, cancel that run at once through the Gitea
+    `train3-linux-dev:1` container (CI limits, `ulimit -n 1024`) and timing-sensitive tests under load. Set no job or thread numbers: tools use their own defaults (user decision 652). If a local check fails, cancel that run at once through the Gitea
     API (`POST /api/v1/repos/{owner}/{repo}/actions/runs/{id}/cancel`), fix every failure and push once; this cancel needs no
     further approval. (a) and (b) still hold.
     (i) After a CI run fails, each fix round reruns only what failed in the last run: the failed jobs, and inside them only
@@ -407,10 +403,11 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (d) A copy whose delete-by tag is reached is reported as a warning; it no longer blocks a tag (user, 2026-11-11: the
     register is a to-do list). A delete-by date moves to a later release line (a higher major or minor version) only
     with the user's approval, with the reason in the commit body.
-    (e) Enforced by conformance check C58 (planned, ADR 0034 WP-1; not built yet). A register-only change is docs-only
-    and gets no CI run (rule 50), so the steward checks the register by hand before it lands. Once C58 exists, batches
-    run `copies --range <base>..HEAD` before pushing, and the steward runs `copies --tag <tag>` before creating a tag.
-    Until C58 exists, the reviewer and the steward check the register by hand.
+    (e) No check enforces it (the copies check of ADR 0034 WP-1 was never built and left the gate register on 2026-12-07, user
+    decision 299). What reads the register: the shape test `conformance/test/known-copies-register.test.mjs` (no repeated
+    mechanism id) and the `reland-rule` mechanism, whose two copies, `merge_check::reland` and `conformance/src/commit-lint.mjs`,
+    are tested against one case file. A register-only change is docs-only and gets no CI run (rule 50), so the reviewer and the
+    steward check the register by hand before it lands and before a tag.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
     driver sat in the one copy no app used, and the EBADF fix had to be made in two IPC endpoints.
@@ -698,7 +695,7 @@ Apply these deliberately. They are not decoration:
   passing tests alone is not enough.
 - One implementation per mechanism (rule 55): a mechanism listed in `docs/known-copies.toml` is fixed in its canonical
   implementation and every copy in the same change, each with a failing test first, or names the copy it skipped, and why, in the commit body; a freeze does not stop such a fix; a new copy needs its entry and a delete-by tag, an entry leaves
-  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); register check C58 (planned, ADR 0034 WP-1; not built yet, the steward checks the register by hand).
+  with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); no check enforces it, the reviewer and the steward check the register by hand (the `reland-rule` pair, merge_check::reland and commit-lint, and the register's shape are the only things tests read from it).
 - Slow means two questions (rule 13, merged with 14, 15 and 51): can more threads or workers run it (bounded by the kind of work), and can it be made
   cheaper (less work per item, no repeats, a cheaper algorithm or format, caching, batching, skipping)? Measure both;
   thread counts are Settings with an "Auto" default; a long or bulk operation's design has a "Parallelism and cost" section.

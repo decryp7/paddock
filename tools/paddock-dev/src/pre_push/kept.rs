@@ -11,9 +11,15 @@
 //! 3acc79c0c): a build running in it, another agent's push, is never pulled from under it. A busy folder is skipped and said so.
 
 use crate::ci_host::prune;
+#[cfg(all(test, unix))]
+use crate::env_health::folders::LOCK_FILES;
+use crate::env_health::folders::hold_locks;
 use crate::safe_remove;
+#[cfg(all(test, unix))]
+use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions, TryLockError};
+#[cfg(all(test, unix))]
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -26,9 +32,6 @@ pub const STALE: Duration = Duration::from_secs(3 * 24 * 3600);
 /// The cap of one kept folder, in GiB. The largest part that is not incremental state measured on 2026-11-19 was 6.7 GiB (Dyno:
 /// 17.8 GiB in all, 11.1 GiB incremental); 20 leaves about three times that, so the cap removes only runaway growth.
 pub const CAP_GB: u64 = 20;
-
-/// The cargo lock files cargo takes in a build folder.
-const LOCK_FILES: [&str; 2] = [".cargo-build-lock", ".cargo-lock"];
 
 /// The pass runs at most this often (the time of the last one is in [`STAMP`]): the folders grow by days, and a pass walks every
 /// incremental folder of every kept folder and takes their cargo locks, work that every push after a gate run would repeat for
@@ -122,47 +125,12 @@ pub fn prune_one(env: &HashMap<String, String>, ws: &Path, now: SystemTime, cap:
     }
 }
 
-/// Takes every cargo lock in `ws` exclusively, without waiting; the first one another process holds is the error.
-fn hold_locks(ws: &Path) -> Result<Vec<File>, PathBuf> {
-    let mut held = Vec::new();
-    for lock in lock_files(ws) {
-        let Ok(f) = OpenOptions::new().read(true).write(true).open(&lock) else {
-            // It went away (another prune) or cannot be opened: then it cannot be proved free.
-            return Err(lock);
-        };
-        match f.try_lock() {
-            Ok(()) => held.push(f),
-            Err(TryLockError::WouldBlock | TryLockError::Error(_)) => return Err(lock),
-        }
-    }
-    Ok(held)
-}
-
-/// The cargo lock files below `ws` (a profile folder is at most four levels down: `xwin/<target>/debug`), never through a link.
-fn lock_files(ws: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut stack = vec![(ws.to_path_buf(), 0usize)];
-    while let Some((d, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
-        for e in entries.flatten() {
-            let Ok(t) = e.file_type() else { continue };
-            let name = e.file_name();
-            if t.is_file() && LOCK_FILES.iter().any(|l| name == *l) {
-                found.push(e.path());
-            } else if t.is_dir() && depth < 4 && name != "incremental" && name != "build" && name != "deps" {
-                stack.push((e.path(), depth + 1));
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
 // Unix only: a folder's time is set through a handle to it, which Windows opens only with backup semantics (the lock and
 // prune code itself is the same on every OS).
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs::File;
 
     fn kb_env() -> HashMap<String, String> {
         [("PADDOCK_PRUNE_UNIT".to_string(), "kb".to_string())].into()
@@ -217,11 +185,11 @@ mod tests {
             .write(true)
             .open(ws.join("debug/.cargo-build-lock"))
             .unwrap();
-        build.lock().unwrap();
+        let build = HeldLock::lock(build, Mode::Exclusive).unwrap();
         let out = run(&ws, 0);
         assert!(old.exists(), "{out}");
         assert!(out.contains("is in use") && out.contains(".cargo-build-lock"), "{out}");
-        build.unlock().unwrap();
+        build.release().unwrap();
     }
 
     #[test]
@@ -229,11 +197,11 @@ mod tests {
         let (_d, ws) = kept();
         let old = crate_folder(&ws, "dyno_app-1111", STALE + Duration::from_secs(3600));
         let artifact = OpenOptions::new().read(true).open(ws.join("debug/.cargo-lock")).unwrap();
-        artifact.lock_shared().unwrap();
+        let artifact = HeldLock::lock(artifact, Mode::Shared).unwrap();
         let out = run(&ws, 0);
         assert!(old.exists(), "{out}");
         assert!(out.contains("is in use"), "{out}");
-        artifact.unlock().unwrap();
+        artifact.release().unwrap();
     }
 
     #[test]

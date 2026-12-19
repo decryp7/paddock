@@ -1,0 +1,6 @@
+2026-12-12T17:45:13.4933420Z Job: conformance
+2026-12-12T17:48:21.9938960Z [32;1m    Starting[0m [1m20[0m tests across [1m3[0m binaries ([1m4014[0m tests [33;1mskipped[0m)
+2026-12-12T17:48:23.3113890Z [32;1m     Summary[0m [   1.315s] [1m20[0m tests run: [1m20[0m [32;1mpassed[0m, [1m4014[0m [33;1mskipped[0m
+2026-12-12T17:50:13.4434526Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T17:50:13.4436737Z Cleaning up container for job conformance (checks, release scripts)
+2026-12-12T17:50:15.6820987Z Job succeeded

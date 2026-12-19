@@ -1,0 +1,12 @@
+2026-12-12T08:22:54.4566228Z Job: app
+2026-12-12T08:25:07.4214870Z Running 227 tests using 1 worker, shard 1 of 2
+2026-12-12T08:42:14.5948232Z   1 flaky
+2026-12-12T08:42:14.5948397Z     [chromium] › e2e/layout.spec.ts:271:7 › no button label wraps on the settings page at 900 px ───
+2026-12-12T08:42:14.5948465Z   2 skipped
+2026-12-12T08:42:14.5948494Z   224 passed (17.4m)
+2026-12-12T08:42:14.6444567Z ::error::command failed (exit 1): PW_PORT=$((4359 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=$E2E_SHARD (in apps/dyno/app) Next step: run `PW_PORT=$((4359 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=$E2E_SHARD` in apps/dyno/app to reproduce, or `./dev ci run dyno e2e`
+2026-12-12T08:42:14.6917920Z ##[error]Process completed with exit code 1.
+2026-12-12T08:42:14.7312781Z ##[error]Process completed with exit code 1.
+2026-12-12T08:42:17.7327903Z Success - Post ./.gitea/actions/node-caches
+2026-12-12T08:42:18.0494678Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T08:42:18.0496603Z Cleaning up container for job app dyno (ubuntu-latest, e2e-1)

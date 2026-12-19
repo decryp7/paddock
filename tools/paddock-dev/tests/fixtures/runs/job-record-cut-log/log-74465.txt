@@ -1,0 +1,6 @@
+2026-12-17T05:50:30.8406661Z Job: quick
+2026-12-17T05:52:14.7654586Z [32;1m    Starting[0m [1m60[0m tests across [1m2[0m binaries
+2026-12-17T05:52:25.5329284Z [32;1m     Summary[0m [  10.767s] [1m60[0m tests run: [1m60[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-17T05:52:29.5853682Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-17T05:52:29.5854593Z Cleaning up container for job quick checks (C99, audit, heavy tool)
+2026-12-17T05:52:31.9103606Z Job succeeded

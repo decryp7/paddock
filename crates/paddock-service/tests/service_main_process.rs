@@ -74,10 +74,7 @@ fn child_mode() {
     std::process::exit(code);
 }
 
-/// How long a child of these tests may live: the deadline of every wait (a hung child is ended, and the test fails).
-const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Ends `child` when `DEADLINE` passes before the returned guard is dropped (the wait is the channel, not a poll).
+/// Ends `child` when `paddock_testkit::HANG_GUARD` passes before the returned guard is dropped (the wait is the channel, not a poll).
 #[allow(dead_code, reason = "dropping it is what stops the watchdog")]
 struct Watchdog(std::sync::mpsc::Sender<()>);
 
@@ -85,7 +82,9 @@ fn watch(child: &std::process::Child) -> Watchdog {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let id = paddock_proc::ProcessId::of(child.id()).expect("the child runs");
     std::thread::spawn(move || {
-        if rx.recv_timeout(DEADLINE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        if rx.recv_timeout(paddock_testkit::HANG_GUARD)
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
             paddock_proc::end(id);
         }
     });

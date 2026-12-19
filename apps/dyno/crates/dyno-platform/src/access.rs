@@ -72,12 +72,10 @@ mod tests {
         assert!(matches!(e, dyno_core::ports::PlatformError::Unsupported(m) if m.contains("macOS")));
     }
 
+    /// A probe, not a test (ER-14): opens a system file of this machine (macOS) and reports. Only `./dev probe run dyno-full-disk-access` runs it.
     #[test]
+    #[ignore = "reads the real machine (Full Disk Access): ./dev probe run dyno-full-disk-access"]
     fn the_real_probe_answers_without_changing_anything() {
-        // Opens a system file of this machine (macOS) and reports; it does nothing unless the opt-in variable is set (ER-14).
-        if std::env::var_os("DYNO_REAL_MACHINE_TESTS").is_none() {
-            return;
-        }
         let missing = full_disk_access_missing();
         #[cfg(not(target_os = "macos"))]
         assert!(!missing);

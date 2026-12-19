@@ -3,6 +3,7 @@
   "releaseProof": {"gates": {"jobs": ["rust format + clippy", "rust tests", "frontend build, lint + unit tests"], "legs": ["end-to-end ("]}, "bundles": {"legs": ["bundle ("]}},
   "workflow": "debrief.yml",
   "cargo": ".",
+  "windowsClippy": true,
   "notices": {
     "name": "Debrief",
     "manifests": [

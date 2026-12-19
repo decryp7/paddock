@@ -1,6 +1,6 @@
 # 40. A Windows GUI test session as standard: auto-logon, an in-session runner, and vm-smoke's GUI steps on Windows
 
-- Status: Accepted (2026-11-03), by the user, who approved this redesign on 2026-11-03 (ER-21 redesigns, item 2)
+- Status: **Retired 2026-12-16 (ADR audit of 2026-12-16, D6: the status said Accepted although the harness is gone).** The harness it built was removed with the local VMs: commit `6c03e7eb5b` ("remove the retired local VM harness (vm-smoke, vm-win, member-gate-windows, harness register)"). Nothing below is work to do. History: Accepted (2026-11-03), by the user, who approved this redesign on 2026-11-03 (ER-21 redesigns, item 2)
   and decided its open points the same day (Decisions of the user), after the independent review approved it (round 1
   and a delta re-review, 2026-11-03).
 - Date: 2026-11-03

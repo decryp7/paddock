@@ -1,9 +1,10 @@
 import { expect, test } from './test';
+import { SHOT } from './shot-tag';
 import { mkdirSync } from 'node:fs';
 import { newPinnedContext } from '@decryp7/paddock-e2e';
 
 // The Power page in every designed state, light and dark, for the independent review (rule 22). Only on request:
-// `SCREENSHOTS=1 POWER_SHOTS_DIR=<dir> npx playwright test --project=screenshots e2e/screenshots-power.spec.ts`.
+// `SCREENSHOTS=1 POWER_SHOTS_DIR=<dir> npx playwright test --project=capture e2e/screenshots-power.spec.ts`.
 const OUT = process.env['POWER_SHOTS_DIR'] ?? '';
 
 const STATES: { name: string; query: string; act?: (page: import('@playwright/test').Page) => Promise<void>; tab?: 'Energy' | 'Sleep and shut down' }[] = [
@@ -40,8 +41,10 @@ const STATES: { name: string; query: string; act?: (page: import('@playwright/te
   },
 ];
 
-test.describe('Power page screenshots', () => {
-  test.skip(!OUT, 'set POWER_SHOTS_DIR');
+test.describe('Power page screenshots', { tag: SHOT }, () => {
+  test.beforeEach(() => {
+    if (!OUT) throw new Error('set POWER_SHOTS_DIR to a folder (the capture project: npm run shots)');
+  });
   for (const scheme of ['light', 'dark'] as const) {
     for (const s of STATES) {
       test(`${s.name} ${scheme}`, async ({ browser, baseURL }) => {

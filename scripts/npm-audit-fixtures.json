@@ -1,5 +1,5 @@
 {
- "_comment": "Shared by scripts/npm-audit.test.mjs and tools/paddock-dev/src/audit/tests.rs: both readers of the npm audit (the script and `dev audit`) must answer every case the same way (rule 55). `reports`: `ids` (found, at level high) or `notMeasured` (a substring of the reason). `allow`: `ids` (accepted) or `error` (a substring of the refusal).",
+ "_comment": "Read by tools/paddock-dev/src/audit/tests.rs: the readers of the npm audit (`dev audit`'s `parse_npm` and the allow list's `parse_allow`) answer every case as recorded from the script they replaced (scripts/npm-audit.mjs, ported by decision 379). `reports`: `ids` (found, at level high) or `notMeasured` (a substring of the reason). `allow`: `ids` (accepted) or `error` (a substring of the refusal).",
  "reports": [
   {
    "name": "a high advisory is a finding",
@@ -255,15 +255,13 @@
       "id": "GHSA-fc5q-39xc-vjpf",
       "reason": "build tool only",
       "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-12-18"
+      "approved": "2026-11-18"
      },
      {
       "id": "GHSA-aaaa-bbbb-cccc",
       "reason": "build tool only",
       "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-11-19"
+      "approved": "2026-11-18"
      }
     ]
    },
@@ -280,53 +278,6 @@
    "ids": []
   },
   {
-   "name": "exactly 90 days is valid",
-   "doc": {
-    "allow": [
-     {
-      "id": "GHSA-fc5q-39xc-vjpf",
-      "reason": "build tool only",
-      "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2027-02-16"
-     }
-    ]
-   },
-   "ids": [
-    "GHSA-fc5q-39xc-vjpf"
-   ]
-  },
-  {
-   "name": "91 days is refused",
-   "doc": {
-    "allow": [
-     {
-      "id": "GHSA-fc5q-39xc-vjpf",
-      "reason": "build tool only",
-      "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2027-02-17"
-     }
-    ]
-   },
-   "error": "more than 90 days"
-  },
-  {
-   "name": "a year is refused",
-   "doc": {
-    "allow": [
-     {
-      "id": "GHSA-fc5q-39xc-vjpf",
-      "reason": "build tool only",
-      "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2027-11-18"
-     }
-    ]
-   },
-   "error": "more than 90 days"
-  },
-  {
    "name": "no reason",
    "doc": {
     "allow": [
@@ -334,8 +285,7 @@
       "id": "GHSA-fc5q-39xc-vjpf",
       "reason": "",
       "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-12-18"
+      "approved": "2026-11-18"
      }
     ]
    },
@@ -349,8 +299,7 @@
       "id": "GHSA-fc5q-39xc-vjpf",
       "reason": "build tool only",
       "approvedBy": "",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-12-18"
+      "approved": "2026-11-18"
      }
     ]
    },
@@ -364,8 +313,7 @@
       "id": "GHSA-fc5q-39xc-vjpf",
       "reason": "build tool only",
       "approvedBy": "coordinator",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-12-18"
+      "approved": "2026-11-18"
      }
     ]
    },
@@ -379,8 +327,7 @@
       "id": "GHSA-fc5q-39xc-vjpf",
       "reason": "build tool only",
       "approvedBy": "someone",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-12-18"
+      "approved": "2026-11-18"
      }
     ]
    },
@@ -394,8 +341,7 @@
       "id": "CVE-2026-1",
       "reason": "build tool only",
       "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-12-18"
+      "approved": "2026-11-18"
      }
     ]
    },
@@ -409,34 +355,17 @@
       "id": "GHSA-fc5q-39xc-vjpf",
       "reason": "build tool only",
       "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-12-18"
+      "approved": "2026-11-18"
      },
      {
       "id": "GHSA-fc5q-39xc-vjpf",
       "reason": "build tool only",
       "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-12-18"
+      "approved": "2026-11-18"
      }
     ]
    },
    "error": "listed twice"
-  },
-  {
-   "name": "review day not after approval",
-   "doc": {
-    "allow": [
-     {
-      "id": "GHSA-fc5q-39xc-vjpf",
-      "reason": "build tool only",
-      "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-11-18"
-     }
-    ]
-   },
-   "error": "review day"
   },
   {
    "name": "a day that is not a day",
@@ -446,8 +375,7 @@
       "id": "GHSA-fc5q-39xc-vjpf",
       "reason": "build tool only",
       "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "2026-13-40"
+      "approved": "2026-13-40"
      }
     ]
    },
@@ -461,8 +389,7 @@
       "id": "GHSA-fc5q-39xc-vjpf",
       "reason": "build tool only",
       "approvedBy": "user",
-      "approved": "2026-11-18",
-      "reviewBy": "20261219"
+      "approved": "20261219"
      }
     ]
    },

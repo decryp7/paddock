@@ -4,7 +4,7 @@
 //! run 8225), on main and every train alike. As Dependabot, Renovate and a scheduled `cargo deny` do, two questions are kept apart:
 //!
 //! - `nightly`: does main have a finding? Every one is an `::error::` that names the advisory, the dependency path and the decision
-//!   step (an exception with a reason and a review date, which the user approves, or a fix).
+//!   step (an exception with a reason and no date, which the user approves, or a fix).
 //! - `compare`: does this change add one? The merge base's lockfiles are audited with the same tools ([`GitBase`]), and a finding
 //!   main has too is a `::warning::` (decided there). Only a finding the change adds fails. No list of accepted findings exists
 //!   (ER-46): main's own result is the reference, measured again each time.
@@ -14,19 +14,19 @@
 //! is `1`, which is set after the first green run of each job. The tools are `cargo deny` (every Cargo.lock that has a Cargo.toml
 //! and a deny.toml beside it) and `npm audit` (every package-lock.json).
 
-mod allow;
 mod judge;
 mod parse;
+pub mod plain;
 #[cfg(test)]
 mod tests;
 
 use crate::locks::program_for;
-pub use allow::{ALLOW_FILE, Exception, parse_allow};
+pub use crate::npm_allow::{self as allow, ALLOW_FILE, Exception, parse_allow};
 use clap::{Args, Subcommand};
 pub use judge::{Mode, Verdict, lines};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
-pub use parse::{Finding, Measure, NPM_LEVELS, parse_deny, parse_npm};
+pub use parse::{Finding, Fix, Measure, NPM_LEVELS, fix_of, parse_deny, parse_npm};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -43,6 +43,8 @@ pub enum AuditCommand {
     Nightly(AuditArgs),
     /// Audit this tree and the merge base with `--base`: only an advisory the change adds fails, one main has too warns.
     Compare(CompareArgs),
+    /// The apps' plain npm audit of production dependencies with the family's approved exceptions (run in an app folder).
+    Npm(plain::NpmArgs),
 }
 
 /// Arguments of both commands.
@@ -69,6 +71,13 @@ pub struct Npm {
     pub level: String,
     /// Dev dependencies are left out.
     pub omit_dev: bool,
+}
+
+impl Npm {
+    /// The rank of an npm severity (unknown ranks highest, so nothing is judged on it).
+    fn rank(level: &str) -> usize {
+        NPM_LEVELS.iter().position(|l| *l == level).unwrap_or(NPM_LEVELS.len())
+    }
 }
 
 impl AuditArgs {
@@ -285,11 +294,11 @@ pub fn judge_all(runner: &dyn Runner, root: &Path, targets: &[Target], npm: &Npm
 fn report(verdict: &Verdict, mode: Mode, enforce: bool, targets: usize) -> Report {
     let mut text: String = lines(verdict, mode, enforce).iter().map(|l| format!("{l}\n")).collect();
     text.push_str(&format!(
-        "audit: {targets} lockfile(s), {} new, {} already on main, {} allowed by an exception, {} exception(s) expired, {} not measured; {}\n",
+        "audit: {targets} lockfile(s), {} new, {} already on main, {} allowed by an exception, {} exception(s) ended, {} not measured; {}\n",
         verdict.new.len(),
         verdict.existing.len(),
         verdict.allowed.len(),
-        verdict.expired.len(),
+        verdict.ended.len(),
         verdict.not_measured.len(),
         if enforce {
             "enforced"
@@ -306,14 +315,14 @@ fn report(verdict: &Verdict, mode: Mode, enforce: bool, targets: usize) -> Repor
         "enforced": enforce,
         "new": f(&verdict.new),
         "existing": f(&verdict.existing),
-        "allowed": verdict.allowed.iter().map(|(f, e)| json!({"source": f.source, "id": f.id, "package": f.package, "path": f.path, "reviewBy": e.review_by})).collect::<Vec<_>>(),
-        "expired": verdict.expired.iter().map(|e| json!({"id": e.id, "reviewBy": e.review_by})).collect::<Vec<_>>(),
+        "allowed": verdict.allowed.iter().map(|(f, _)| json!({"source": f.source, "id": f.id, "package": f.package, "path": f.path})).collect::<Vec<_>>(),
+        "ended": verdict.ended.iter().map(|(e, why)| json!({"id": e.id, "why": why})).collect::<Vec<_>>(),
         "not_measured": verdict.not_measured.iter().map(|(s, w)| json!({"source": s, "why": w})).collect::<Vec<_>>(),
     });
     let r = Report::new(data, text);
     if !enforce || verdict.clean() {
         r
-    } else if verdict.new.is_empty() && verdict.expired.is_empty() {
+    } else if verdict.new.is_empty() && verdict.ended.is_empty() {
         r.with_exit(Exit::NotMeasured)
     } else {
         r.with_exit(Exit::Findings)
@@ -357,9 +366,38 @@ impl GitBase {
         }
     }
 
+    /// `git args` with `index` as the index file (`GIT_INDEX_FILE`), `input` on standard input.
+    fn git_with(&self, args: &[&str], index: &Path, input: Option<Vec<u8>>) -> Result<String, String> {
+        let mut cmd = crate::git_env::git();
+        cmd.arg("-C").arg(&self.root).args(args).env("GIT_INDEX_FILE", index);
+        let limits = Limits::new(Duration::from_secs(300)).max_output(1 << 26);
+        let run = match input {
+            Some(bytes) => paddock_proc::run_bounded_with_input(cmd, bytes, limits),
+            None => run_bounded(cmd, limits),
+        };
+        let out = run.map_err(|e| format!("git {}: {e}", args[0]))?;
+        if out.success() {
+            Ok(out.stdout_text())
+        } else {
+            Err(format!("git {} failed: {}", args[0], out.stderr_text().trim()))
+        }
+    }
+
     fn work(&self) -> PathBuf {
         self.root.join(BASE_DIR)
     }
+
+    /// Reads the merge base of `base` in the repository at `root` (the real runner's; a test builds one over a fixture).
+    pub fn new(root: PathBuf, base: String) -> GitBase {
+        GitBase { root, base }
+    }
+}
+
+/// The paths the audit reads out of the merge base: manifests, lockfiles and Rust sources (the pathspecs `git archive` took before).
+fn is_audit_input(path: &str) -> bool {
+    [".toml", ".lock", ".rs", "package.json", "package-lock.json"]
+        .iter()
+        .any(|s| path.ends_with(s))
 }
 
 impl Base for GitBase {
@@ -372,26 +410,22 @@ impl Base for GitBase {
         self.release();
         let work = self.work();
         std::fs::create_dir_all(&work).map_err(|e| format!("{} cannot be made: {e}", work.display()))?;
-        let tar = work.join("base.tar");
-        self.git(&[
-            "archive",
-            "--format=tar",
-            "-o",
-            &tar.display().to_string(),
-            sha,
-            "--",
-            "*.toml",
-            "*.lock",
-            "*.rs",
-            "*package.json",
-            "*package-lock.json",
-        ])?;
-        let mut cmd = proc_command("tar");
-        cmd.arg("-xf").arg(&tar).arg("-C").arg(&work);
-        let out = run_bounded(cmd, Limits::new(Duration::from_secs(300))).map_err(|e| format!("tar: {e}"))?;
-        if !out.success() {
-            return Err(format!("tar could not extract the merge base {sha}: {}", out.stderr_text().trim()));
+        // The files the audit reads, taken from a throw-away index of the merge base: `git archive` with pathspecs makes a partial clone
+        // fetch EVERY file of the commit (95 -> 416 MiB, and exit 128 when the server is out of reach), whereas this asks for the listed
+        // blobs only, which a `blob:none` clone has or `dev ci old-versions` brought; a missing one is git's own error, never a skip.
+        let index = work.join("base.index");
+        self.git_with(&["read-tree", sha], &index, None)?;
+        let listed = self.git_with(&["ls-files", "-z"], &index, None)?;
+        let wanted: Vec<&str> = listed.split('\0').filter(|p| is_audit_input(p)).collect();
+        if wanted.is_empty() {
+            return Err(format!(
+                "the merge base {sha} has no manifest the audit reads (a listing that is empty is not measured)"
+            ));
         }
+        let input = wanted.iter().flat_map(|p| p.bytes().chain(std::iter::once(0))).collect::<Vec<u8>>();
+        let prefix = format!("--prefix={}/", work.display());
+        self.git_with(&["checkout-index", &prefix, "-z", "--stdin"], &index, Some(input))?;
+        let _ = std::fs::remove_file(&index);
         Ok(work)
     }
 
@@ -411,10 +445,11 @@ fn root_of(given: Option<PathBuf>) -> Result<PathBuf, CliError> {
 /// `audit nightly` and `audit compare`.
 pub fn command(c: AuditCommand) -> Result<Report, CliError> {
     match c {
+        AuditCommand::Npm(a) => plain::command(a),
         AuditCommand::Nightly(a) => {
             let npm = a.npm();
             let root = root_of(a.root)?;
-            run(&Real, &root, &npm, &allow::today_utc(), a.enforce, None)
+            run(&Real, &root, &npm, a.enforce, None)
         }
         AuditCommand::Compare(a) => {
             let npm = a.common.npm();
@@ -423,7 +458,7 @@ pub fn command(c: AuditCommand) -> Result<Report, CliError> {
                 root: root.clone(),
                 base: a.base,
             };
-            run(&Real, &root, &npm, &allow::today_utc(), a.common.enforce, Some(&base))
+            run(&Real, &root, &npm, a.common.enforce, Some(&base))
         }
     }
 }
@@ -444,13 +479,13 @@ fn cannot_start(e: CliError, enforce: bool) -> Result<Report, CliError> {
         e.message.trim_end_matches('.')
     );
     Ok(Report::new(
-        json!({"enforced": false, "not_run": e.message, "new": [], "existing": [], "allowed": [], "expired": [], "not_measured": []}),
+        json!({"enforced": false, "not_run": e.message, "new": [], "existing": [], "allowed": [], "ended": [], "not_measured": []}),
         text,
     ))
 }
 
 /// Both commands, with the runner and the merge base given.
-pub fn run(runner: &dyn Runner, root: &Path, npm: &Npm, today: &str, enforce: bool, base: Option<&dyn Base>) -> Result<Report, CliError> {
+pub fn run(runner: &dyn Runner, root: &Path, npm: &Npm, enforce: bool, base: Option<&dyn Base>) -> Result<Report, CliError> {
     let targets = match tracked(root) {
         Ok(t) => plan(&t),
         Err(e) => return cannot_start(e, enforce),
@@ -466,13 +501,18 @@ pub fn run(runner: &dyn Runner, root: &Path, npm: &Npm, today: &str, enforce: bo
         Ok(a) => a,
         Err(e) => {
             return cannot_start(
-                CliError::failure(e).with_hint("Fix scripts/npm-audit-allow.json (id, reason, approvedBy, approved, reviewBy): it is the family's one list of npm audit exceptions."),
+                CliError::failure(e).with_hint("Fix scripts/npm-audit-allow.json (id, reason, approvedBy, approved; no dates): it is the family's one list of npm audit exceptions."),
                 enforce,
             );
         }
     };
     let mut verdict = judge_all(runner, root, &targets, npm, base);
-    verdict.apply_exceptions(&allow, today);
+    verdict.apply_exceptions(&allow);
+    // The nightly sees every finding of every lockfile, so only it can say that an advisory no longer applies anywhere; at the level
+    // `high` or below, which is what the family's exceptions are for (a higher level hides the advisories an entry names).
+    if base.is_none() && Npm::rank(&npm.level) <= Npm::rank("high") {
+        verdict.end_unused(&allow);
+    }
     Ok(report(
         &verdict,
         if base.is_some() { Mode::Compare } else { Mode::Nightly },

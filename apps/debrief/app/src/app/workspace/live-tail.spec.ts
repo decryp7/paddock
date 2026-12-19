@@ -233,6 +233,25 @@ describe('LiveTail', () => {
     void tinyBackend;
   });
 
+  // Found in the Linux WebKit stress run (rule54 10394, live-tail.e2e.ts:311): a file rotation landed between the click on Live and the
+  // answer of set_live(false); the effect above saw "on" with a new source count and told the engine "on" again, after the "off". The
+  // button showed off and the engine kept tailing. The mock's calls were [on, on, on, off, on].
+  it('does not ask the engine to watch again while it is being turned off', async () => {
+    const { backend, store, live } = await setup();
+    await live.set(true);
+    let answer!: () => void;
+    const setLive = vi.spyOn(backend, 'setLive').mockImplementation(() => new Promise<number>((resolve) => (answer = () => resolve(0))));
+    const off = live.set(false);
+    // A source appears while the engine has not answered yet.
+    await store.openPaths(['/more/rotated.log']);
+    await settle();
+    answer();
+    await off;
+    await settle();
+    expect(live.enabled()).toBe(false);
+    expect(setLive.mock.calls.map((c) => c[0]), 'the last thing the engine was told is off').toEqual([false]);
+  });
+
   it('routes reports to a connected sink instead of refreshing, until disconnected', async () => {
     const { backend, store, live } = await setup(new MockBackend({ latency: false, dataset: tinyDataset, liveMs: 100000 }));
     let notify!: (report: null) => void;

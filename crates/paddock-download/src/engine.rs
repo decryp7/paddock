@@ -422,6 +422,7 @@ impl Downloader {
         tick: &mut dyn FnMut() -> io::Result<()>,
     ) -> Result<Finished, DownloadError> {
         let mut saved = ctl.clock.monotonic();
+        let mut watch = Watch::new(ctl);
         loop {
             if let Some(done) = lock(&ctl.outcome).take() {
                 return Ok(done);
@@ -434,7 +435,7 @@ impl Downloader {
                 ctl.stop();
                 return Err(DownloadError::Cancelled(c.0));
             }
-            if ctl.idle() >= self.net.config.stall_timeout {
+            if watch.idle(ctl) >= self.net.config.stall_timeout {
                 ctl.stop();
                 let host = lock(&ctl.host).clone();
                 return Err(DownloadError::Stalled {
@@ -688,6 +689,17 @@ impl Ctl {
         self.last.store(self.now_ms(), Ordering::Release);
     }
 
+    /// Leaves `gap` (a span in which the process did not run) out of the idle time, never past now.
+    fn leave_out(&self, gap: Duration) {
+        let now = self.now_ms();
+        let gap = u64::try_from(gap.as_millis()).unwrap_or(u64::MAX);
+        let _ = self
+            .last
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+                Some(last.saturating_add(gap).min(now))
+            });
+    }
+
     fn idle(&self) -> Duration {
         Duration::from_millis(
             self.now_ms()
@@ -725,6 +737,38 @@ impl Ctl {
             }
             std::thread::sleep(left.min(TICK));
         }
+    }
+}
+
+/// A gap between two looks of the supervisor longer than this means the process (or the whole machine) did not run: the
+/// supervisor looks every [`TICK`], so it is a hundred missed looks. CI run 10938 saw a Windows runner stand still for about
+/// 11.6 s. A gap of scheduler delay under load stays well below it and still counts as silence.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// The supervisor's view of the stall clock: silence counts only while the supervisor watched it. A gap between two of its
+/// looks longer than [`PAUSE`] is a pause of the process (a paused VM, a machine asleep: Windows' QueryPerformanceCounter,
+/// which `Instant` reads, counts sleep and hibernate), in which no reader thread ran either, so it is no evidence that the
+/// host went quiet and is left out of the idle time.
+struct Watch {
+    looked: Duration,
+}
+
+impl Watch {
+    fn new(ctl: &Ctl) -> Self {
+        Watch {
+            looked: ctl.clock.monotonic(),
+        }
+    }
+
+    /// How long no byte has arrived while the supervisor was running.
+    fn idle(&mut self, ctl: &Ctl) -> Duration {
+        let now = ctl.clock.monotonic();
+        let gap = now.saturating_sub(self.looked);
+        self.looked = now;
+        if gap > PAUSE {
+            ctl.leave_out(gap);
+        }
+        ctl.idle()
     }
 }
 
@@ -1560,4 +1604,46 @@ impl Stream {
 enum StreamError {
     Transient(String),
     Fatal(DownloadError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_jobs::time::FakeClock;
+
+    fn ctl_on(clock: &FakeClock) -> Ctl {
+        let cancels = Cancels {
+            job: CancelToken::new(),
+            external: None,
+        };
+        Ctl::new(cancels, Arc::new(clock.clone()))
+    }
+
+    /// CI run 10938 (Windows): the whole runner stood still for about 11.6 s, and a download whose stall limit was 10 s
+    /// ended as `Stalled` though its host had sent every byte. A span in which the supervisor itself did not run is no
+    /// evidence that the network was silent; silence the supervisor watched still ends the download.
+    #[test]
+    fn a_pause_of_the_whole_process_is_not_a_stall_but_silence_while_watched_is() {
+        let clock = FakeClock::new();
+        let ctl = ctl_on(&clock);
+        let mut watch = Watch::new(&ctl);
+        ctl.touch();
+        // The process is paused (VM paused, machine asleep): no look, no byte, and the clock jumps.
+        clock.advance(Duration::from_secs(11));
+        let after_pause = watch.idle(&ctl);
+        assert!(
+            after_pause < Duration::from_secs(1),
+            "a pause of the process counted as {after_pause:?} without a byte"
+        );
+        // Then the supervisor looks every half second and still no byte arrives: that is a stall.
+        let mut idle = after_pause;
+        for _ in 0..20 {
+            clock.advance(Duration::from_millis(500));
+            idle = watch.idle(&ctl);
+        }
+        assert_eq!(idle, Duration::from_secs(10));
+        // A byte ends the silence.
+        ctl.touch();
+        assert_eq!(watch.idle(&ctl), Duration::ZERO);
+    }
 }

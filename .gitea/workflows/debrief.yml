@@ -7,7 +7,8 @@
 # merge-queue.md, and start no run) are the checks: Rust (Linux and macOS), plugin SDK, licences, frontend and the end-to-end tests in Chromium. A full run adds the real-app smoke tests on three OS, the installers and the end-to-end tests in WebKit
 # (Paddock rule 3: WebKit and the slow legs run on the combined result). Full runs are pushes to main, debrief-v* tags
 # (which also publish the Gitea release and the moving debrief-latest release the app's updater reads), the nightly run and
-# a manual run with `bundles: true` (the plan job's `full` output).
+# a manual run with `bundles: true` (the plan job's `full` output). A full run builds the installers only on a debrief-v* tag, a manual run
+# with `bundles: true`, or while Debrief is in release preparation (docs/ci-rule54.toml, user decisions 731 and 736; the plan's `installers`).
 #
 # Speed (Paddock lessons, "Test and build speed"): Linux jobs run in the paddock-ci image (Rust, nextest, Tauri's libraries,
 # Node, Playwright's browsers, Chrome for Testing and libduckdb baked in); every Rust job compiles through sccache on local
@@ -31,10 +32,12 @@ on:
   # Windows legs start after the Proxmox backup window (00:00 to 04:00 local) and are staggered; see docs/ci-schedules.md.
   # Weekly, Sunday 08:03 UTC+8 (user decision 193, 2026-11-30, ER-33): the one scheduled FULL run of Debrief, whatever docs/ci-active-apps.toml
   # says (a schedule event plans every app, active_apps::every_app). It starts after the Proxmox window and its 05:00 Windows margin, and
-  # after the nightly's longest run (05:03 + 123 min = 07:06); it still yields to a train. There is no daily run that ends with only its plan
+  # after the nightly's longest run (05:30 + 123 min = 07:33); it still yields to a train. There is no daily run that ends with only its plan
   # job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since 2026-11-26).
   schedule:
-    - cron: "3 0 * * 0" # Sunday 08:03 UTC+8, Windows leg
+    # Nightly again (user decision 431, 2026-12-16: the product apps' release builds run once a night on main during the foundation phase; it
+    # was weekly since decision 193). Same time of day, 08:03 UTC+8, after the nightly's longest run; `max-gap-hours` below follows.
+    - cron: "3 0 * * *" # 08:03 UTC+8, Windows leg
   workflow_dispatch:
     inputs:
       bundles:
@@ -99,6 +102,10 @@ jobs:
       host_filter_macos: ${{ steps.plan.outputs.host_filter_macos }}
       frontend_include: ${{ steps.plan.outputs.frontend_include }}
       e2e_shards: ${{ steps.plan.outputs.e2e_shards }}
+      # Whether this run builds the installers (user decisions 731 and 736): a full run that is Debrief's release tag, a run while Debrief
+      # is in release preparation (docs/ci-rule54.toml), or a manual run with `bundles: true`. A full run without them still runs the
+      # real-app smoke tests and WebKit.
+      installers: ${{ steps.installers.outputs.build }}
       full: ${{ github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/debrief-v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (inputs.bundles == true || github.event.inputs.bundles == 'true')) }}
     env:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
@@ -107,11 +114,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
-      # needs (./dev ci runner-wait); the queued run is what scheduled runs yield to. Other events: nothing.
-      - uses: ./.gitea/actions/runner-wait
-        with:
-          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
+      - uses: ./.gitea/actions/dev-tool-cache
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 
       # Exact-key lookup only: nothing is downloaded. The marker is saved by the nightly-mark job after a fully green run.
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -131,13 +138,13 @@ jobs:
           saved: n/a
 
       # A scheduled run ends early while a train's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
-      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a weekly workflow). It does not end for an
+      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a nightly workflow again since decision 431; it was weekly, 192 h, under decision 193). It does not end for an
       # inactive Debrief (user decision 193): the weekly run is what measures an inactive app.
       - id: train
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief.yml
-          max-gap-hours: "192"
+          max-gap-hours: "36"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the train's
@@ -213,6 +220,22 @@ jobs:
           if [ -n "$(sed -n 's/^host_packages_macos=//p' "$GITHUB_OUTPUT")" ]; then os_scoped=true; fi
           ./dev ci scope --workflow debrief.yml --app debrief --full "$PLAN_MODE_FULL" --run "$run" --since-run "$PLAN_SINCE_RUN" --os-scoped "$os_scoped" --full-engines chromium,webkit --legs "e2e_shards=$(sed -n 's/^e2e_shards=//p' "$GITHUB_OUTPUT" | tail -1)"
 
+      # The installers (user decisions 731 and 736): only on Debrief's release tag or while Debrief is in release preparation, read through
+      # the register's one reader (`./dev ci installers-plan`), or when a manual run asks with `bundles: true`. A push to main or a
+      # scheduled run of an app that is not preparing a release builds none.
+      - name: Installers of Debrief?
+        id: installers
+        shell: bash
+        env:
+          BUNDLES: ${{ github.event_name == 'workflow_dispatch' && (inputs.bundles == true || github.event.inputs.bundles == 'true') }}
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+        run: |
+          apps=$(./dev ci installers-plan --ref "$GITHUB_REF")
+          case "$apps" in *'"debrief"'*) build=true ;; *) build=$BUNDLES ;; esac
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "installers: build=$build (release preparation or tag: $apps; bundles input: $BUNDLES)"
+
       # ADR 0060 3.2: the lint-adoption ratchet of Debrief (docs/gates.toml [[ratchet]] C13) must be empty before the release it names
       # (debrief-v1.2.0) or a later one is tagged. A tag run refuses at once, before anything is built. Only the ratchets of this
       # tag's app can refuse it: no other C100 finding (a register date, another app's gap) blocks a Debrief release (ER-31).
@@ -227,6 +250,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/debrief-v')
         working-directory: .
         run: ./dev gates ratchet --release-tag "$GITHUB_REF_NAME"
+
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/debrief-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app debrief --root apps/debrief --only C07,C08 --paddock .
 
   # The checks run as parallel jobs; the installers and smoke tests (full runs only) wait for rust-lint. Each Rust job ends
   # with sccache-stats (the hit rate in its log).
@@ -323,6 +352,7 @@ jobs:
           # `[&]` and the quoted case pattern below keep this file free of YAML-anchor look-alikes, so the planner can split it
           # into jobs (a since_run rerun reads the job names from it; tools/paddock-dev/tests/it/tree.rs checks it).
           want=$(sed -n 's/.*PINNED_VERSION: [&]str = "\([^"]*\)".*/\1/p' app/src-tauri/src/browser/runtime.rs)
+          # probe-quiet: a browser that does not run answers empty, which is not the pinned version: the pin is installed next, with a notice
           have=$("${CHROMIUM_TEST_PATH:-/nonexistent}" --version 2>/dev/null | awk '{ print $NF }' || true)
           if [ -n "$want" ] && [ "$have" = "$want" ]; then
             echo "Chrome for Testing $have from the CI image: $CHROMIUM_TEST_PATH"
@@ -414,7 +444,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
@@ -617,7 +647,7 @@ jobs:
 
       - name: Third-party notices are up to date
         run: |
-          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-weight.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
+          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
           node scripts/ci/check-quarantine.mjs
           node scripts/ci/scan-fixtures.mjs
           node scripts/ci/check-icons.mjs
@@ -656,8 +686,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # VITEST_MAX_WORKERS: this job's share of the host's cores (ER-48). Without it Vitest starts cores - 1 workers, 29 on d-gtr9
-      # beside five other lanes, and the slowest specs ran past the 20 s test timeout (run 8753).
+      # Vitest uses its own default number of workers (user decision 652; run 8753 had 29 beside five other lanes and its slowest specs ran past
+      # the 20 s test timeout: the old share is gone, see docs/lessons.md).
       - uses: ./.gitea/actions/build-jobs
 
       # The job's own temp and socket folders (ER-14; on the host runners job-isolation's acquire makes the same): the tests
@@ -675,7 +705,7 @@ jobs:
         run: |
           (cd ../../.. && npm ci)
           # The family's npm audit with its approved exceptions (scripts/npm-audit-allow.json, ER-46).
-          node ../../../scripts/npm-audit.mjs
+          ../../../dev audit npm
 
       # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
       - name: Build the shared UI
@@ -701,15 +731,13 @@ jobs:
         if: needs.plan.outputs.frontend_include == ''
         run: npx ng build --stats-json
 
-      # Paddock rule 35: the JS the main window loads before first paint (static closure of main, bootstrap, app and
-      # app.config) stays under its budget (measured + 10%, docs/performance.md); pop-out and dialog are reported, the
-      # About dialog window is bounded too.
+      # Paddock rule 35: the JS each window loads before first paint (static closure of main, bootstrap, app and
+      # app.config) stays under its budget (measured + 10%, docs/performance.md). The windows and their budgets are
+      # `windowWeight` in apps/debrief/paddock.conformance.json, the one place (no number here: scripts/window-budgets.test.mjs
+      # fails on one); the pop-out window is reported and has no budget yet.
       - name: First-paint JS budget (main window)
         if: needs.plan.outputs.frontend_include == ''
-        run: |
-          node scripts/window-weight.mjs main --max 1355
-          node scripts/window-weight.mjs popout
-          node scripts/window-weight.mjs about --max 480
+        run: node ../../../conformance/bin/paddock-conformance.mjs window-weight --app debrief --root ..
 
       # No inline <style>/<script> (Tauri's CSP nonce would disable the app's styles) and the start-up splash is present.
       - name: Built index.html (no inline elements, splash present)
@@ -767,7 +795,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # PADDOCK_E2E_WORKERS: this shard's share of the host's cores (ER-48); e2eWorkers takes the smaller of it and the config's 2.
+      # Playwright's workers are the config's own count (2 in Debrief's config); no share of the host is computed.
       - uses: ./.gitea/actions/build-jobs
 
       - uses: ./.gitea/actions/node-caches
@@ -859,7 +887,7 @@ jobs:
           echo npm_config_audit=false>>"%GITHUB_ENV%"
           echo npm_config_fund=false>>"%GITHUB_ENV%"
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
@@ -1003,7 +1031,7 @@ jobs:
         if: failure() && runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
         run: |
-          for f in $(find e2e-tauri/.tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do
+          for f in $(find e2e-tauri/.tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: the folder may not exist when the run failed before it was made: the loop then has no log to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
           done
           tasklist //FI "IMAGENAME eq debrief-app.exe" || true
@@ -1026,9 +1054,10 @@ jobs:
       - name: Debrief logs of the failed smoke run (Linux)
         if: failure() && runner.os == 'Linux'
         run: |
-          for f in $(find /tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do
+          for f in $(find /tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: no such log is the answer after a run that failed early: the loop then has nothing to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
           done
+          # probe-quiet: dmesg is unreadable without privileges on most runners; this is context after a failure, never a verdict
           dmesg 2>/dev/null | tail -n 30 || true
 
       # Screenshots and page sources of failed smoke tests (wdio.conf.ts `afterTest`).
@@ -1089,12 +1118,12 @@ jobs:
         with:
           mode: release
 
-  # Installers only on full runs: debrief-v* tags, pushes to main, the nightly run and manual runs with `bundles: true`; never
-  # for branch or pull request runs. They are the slowest jobs and the Windows leg runs on a developer PC.
+  # Installers only on full runs that ask for them (the plan's `installers`): debrief-v* tags, manual runs with `bundles: true`, and pushes
+  # to main and the nightly only while Debrief is in release preparation (user decisions 731 and 736); never for branch or pull request runs. They are the slowest jobs and the Windows leg runs on a developer PC.
   bundle:
     name: bundle (${{ matrix.os }})
     needs: [plan, rust-lint]
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["bundle"]'), 'bundle')
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true' && needs.plan.outputs.installers == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["bundle"]'), 'bundle')
     strategy:
       fail-fast: false
       matrix:
@@ -1107,8 +1136,10 @@ jobs:
             bundles: dmg
     runs-on: ${{ matrix.os }}
     env:
-      # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      # Only a tag builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 run of the installers is a branch
+      # run and takes the prebuilt tool on Linux (decision 383); the macOS and Windows legs keep the shell path (run 10226: +122 s, +133 s).
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux legs run in the paddock-ci image; Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
     defaults:
@@ -1132,7 +1163,7 @@ jobs:
           echo npm_config_audit=false>>"%GITHUB_ENV%"
           echo npm_config_fund=false>>"%GITHUB_ENV%"
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
@@ -1362,7 +1393,10 @@ jobs:
           if [ -n "$stale" ]; then echo "::error::Installers from another version: $stale"; exit 1; fi
 
       # Gitea 28 lists only v4 artifacts: the Gitea fork of the v4 actions (docs/research/2026-11-ci-artifacts-v4.md).
+      # Not in a scheduled run, except the tag rehearsal: only the tag's release job and the rehearsal download the installers
+      # (docs/ci-schedules.md, "Installers in scheduled runs").
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: github.event_name != 'schedule' || inputs.rehearsal == true
         with:
           name: debrief-${{ runner.os }}
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/dist/*
@@ -1413,7 +1447,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
+      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
@@ -1487,11 +1521,12 @@ jobs:
 
   # Records a fully green scheduled run for this commit; `plan` skips the next scheduled run while main is unchanged.
   # Never runs when anything failed, so a red commit is retried every night.
-  # A run the plan skipped (main unchanged, or a train in CI) measured nothing and is never marked.
+  # A run the plan skipped (main unchanged, or a train in CI) measured nothing and is never marked. Not success(): the bundle job is skipped
+  # while Debrief is not in release preparation, so each need is read by its own result, and the bundle only when the plan asked for it.
   nightly-mark:
     name: nightly-mark
     needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, tauri-smoke, bundle]
-    if: github.event_name == 'schedule' && success() && needs.plan.outputs.run == 'true'
+    if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-lint.result == 'success' && needs.rust-test.result == 'success' && needs.rust-test-macos.result == 'success' && needs.plugin-sdk.result == 'success' && needs.licences.result == 'success' && needs.frontend.result == 'success' && needs.e2e.result == 'success' && needs.tauri-smoke.result == 'success' && (needs.bundle.result == 'success' || needs.plan.outputs.installers != 'true')
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -1499,6 +1534,15 @@ jobs:
       run:
         working-directory: .
     steps:
+      # The cache-report action below is read from the checkout (a job with no checkout fails "can't find 'action.yml'", debrief.yml 10245):
+      # only the actions and the report script it runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .gitea/actions
+            conformance/ci
+
       - name: Marker file
         run: |
           mkdir -p .nightly-green

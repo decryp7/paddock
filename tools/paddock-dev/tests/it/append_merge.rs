@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_testkit::TestCommand;
-use paddock_testkit::git_fixture::{copy_tree, lf_only, template};
+use paddock_testkit::git_fixture::{copy_tree, lf_only, template_with};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -47,35 +47,52 @@ fn ok(cwd: &Path, args: &[&str]) {
 
 /// The merge driver name the real repository's `.gitattributes` gives CHANGELOG.md (`unspecified` when it has none).
 fn real_driver() -> String {
+    real_driver_of(FILE)
+}
+
+/// The same for any path.
+fn real_driver_of(file: &str) -> String {
     let root = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let out = git(&root, &["check-attr", "merge", "--", FILE]);
+    let out = git(&root, &["check-attr", "merge", "--", file]);
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     text.rsplit(": ").next().unwrap().to_string()
 }
 
 /// A repository with `main` at `base` and branches `a` and `b`, one commit each from `main`, built once per machine for a case.
-fn template_for(case: &str, base: &str, a: &str, b: &str) -> PathBuf {
-    template(&format!("append-merge-{case}"), include_str!("append_merge.rs"), |build, _ready| {
-        git(build, &["init", "-q", "-b", "main"]);
-        lf_only(build);
-        std::fs::write(build.join(FILE), base).unwrap();
-        std::fs::write(build.join(".gitattributes"), format!("/{FILE} merge=append\n")).unwrap();
-        ok(build, &["add", "-A"]);
-        ok(build, &["commit", "-q", "-m", "base"]);
-        for (branch, text) in [("a", a), ("b", b)] {
-            ok(build, &["checkout", "-q", "-b", branch, "main"]);
-            std::fs::write(build.join(FILE), text).unwrap();
-            ok(build, &["commit", "-q", "-am", branch]);
-        }
-        ok(build, &["checkout", "-q", "main"]);
-    })
+fn template_of(file: &str, attr: &str, case: &str, base: &str, a: &str, b: &str) -> PathBuf {
+    // The file, the attribute and the three texts are outside the recipe (the real docs/rules.md among them): they key the template.
+    template_with(
+        &format!("append-merge-{case}"),
+        include_str!("append_merge.rs"),
+        &[file, attr, base, a, b],
+        |build, _ready, inputs| {
+            let [file, attr, base, a, b] = inputs else { unreachable!() };
+            std::fs::create_dir_all(build.join(file).parent().unwrap()).unwrap();
+            git(build, &["init", "-q", "-b", "main"]);
+            lf_only(build);
+            std::fs::write(build.join(file), base).unwrap();
+            std::fs::write(build.join(".gitattributes"), format!("/{file} merge={attr}\n")).unwrap();
+            ok(build, &["add", "-A"]);
+            ok(build, &["commit", "-q", "-m", "base"]);
+            for (branch, text) in [("a", a), ("b", b)] {
+                ok(build, &["checkout", "-q", "-b", branch, "main"]);
+                std::fs::write(build.join(file), text).unwrap();
+                ok(build, &["commit", "-q", "-am", branch]);
+            }
+            ok(build, &["checkout", "-q", "main"]);
+        },
+    )
 }
 
 /// Merges `a` then `b` into main in a private copy; the second merge's status and the file.
 fn merged(case: &str, base: &str, a: &str, b: &str, driver: bool) -> (bool, String) {
+    merged_of(FILE, "append", case, base, a, b, driver)
+}
+
+fn merged_of(file: &str, attr: &str, case: &str, base: &str, a: &str, b: &str, driver: bool) -> (bool, String) {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("repo");
-    copy_tree(&template_for(case, base, a, b), &root);
+    copy_tree(&template_of(file, attr, case, base, a, b), &root);
     if driver {
         // The driver is per clone configuration (`./dev hooks install` sets it); the binary is the one under test.
         let command = format!("{} merge append-driver %O %A %B %P", crate::dev_bin::PATH);
@@ -83,7 +100,7 @@ fn merged(case: &str, base: &str, a: &str, b: &str, driver: bool) -> (bool, Stri
     }
     ok(&root, &["merge", "-q", "--no-edit", "a"]);
     let second = git(&root, &["merge", "-q", "--no-edit", "b"]);
-    (second.status.success(), std::fs::read_to_string(root.join(FILE)).unwrap())
+    (second.status.success(), std::fs::read_to_string(root.join(file)).unwrap())
 }
 
 fn top(base: &str, entry: &str) -> String {
@@ -220,4 +237,110 @@ fn a_linked_worktree_sees_the_clones_driver_setting() {
     ok(&main, &["worktree", "add", "-q", "-b", "train", wt.to_str().unwrap()]);
     let out = git(&wt, &["config", "--get", "merge.append.driver"]);
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "./dev merge append-driver %O %A %B %P");
+}
+
+/// docs/rules.md: new rules are appended at the end as `## <heading>` sections whose rule is `NEW-<slug>.` until a train numbers it, by
+/// many branches at once (it conflicted in 20 of 915 merges in the two weeks to 2026-12-15). The append driver keeps both.
+const RULES: &str = "docs/rules.md";
+const RULES_BASE: &str = "# Rules\n\n## Old section\n1. **An old rule.** Status: in force.\n";
+
+#[test]
+fn the_real_gitattributes_gives_the_rules_file_the_append_driver() {
+    assert_eq!(
+        real_driver_of(RULES),
+        "append",
+        "{RULES} must be listed in .gitattributes with merge=append"
+    );
+}
+
+#[test]
+fn control_without_the_driver_two_new_rules_at_the_end_conflict() {
+    let (a, b) = (
+        format!("{RULES_BASE}\n## A\nNEW-a. **Rule a.**\n"),
+        format!("{RULES_BASE}\n## B\nNEW-b. **Rule b.**\n"),
+    );
+    let (clean, text) = merged_of(RULES, "append", "rules-control", RULES_BASE, &a, &b, false);
+    assert!(!clean && text.contains("<<<<<<<"), "{text}");
+}
+
+#[test]
+fn two_branches_that_each_append_a_new_rule_merge_clean_and_keep_both() {
+    let (a, b) = (
+        format!("{RULES_BASE}\n## A\nNEW-a. **Rule a.**\n"),
+        format!("{RULES_BASE}\n## B\nNEW-b. **Rule b.**\n"),
+    );
+    let (clean, text) = merged_of(RULES, "append", "rules-append", RULES_BASE, &a, &b, true);
+    assert!(clean, "the merge conflicted:\n{text}");
+    assert_eq!(
+        text,
+        format!("{RULES_BASE}\n## A\nNEW-a. **Rule a.**\n\n## B\nNEW-b. **Rule b.**\n")
+    );
+}
+
+#[test]
+fn an_edit_of_one_rule_on_both_sides_still_conflicts() {
+    let (a, b) = (
+        RULES_BASE.replace("An old rule.", "Edited by a."),
+        RULES_BASE.replace("An old rule.", "Edited by b."),
+    );
+    let (clean, text) = merged_of(RULES, "append", "rules-edit", RULES_BASE, &a, &b, true);
+    assert!(!clean && text.contains("Edited by a.") && text.contains("Edited by b."), "{text}");
+}
+
+/// The real file's shape: a `## <heading>` section, a numbered rule whose paragraph wraps over several lines, `Status: in force.` last.
+/// Two branches that each append such a section to the real docs/rules.md keep both, ours first, and the real text above is untouched.
+#[test]
+fn two_new_rules_in_the_shape_of_the_real_rules_file_merge_clean_on_the_real_text() {
+    let root = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let real = std::fs::read_to_string(root.join(RULES)).unwrap();
+    let section = |slug: &str| {
+        format!(
+            "\n## New rule {slug} (user decision 0, 2026-12-15)\nNEW-{slug}. **A rule that wraps over\ntwo lines.** Why: a reason that also\nwraps. Status: in force.\n"
+        )
+    };
+    let (a, b) = (format!("{real}{}", section("a")), format!("{real}{}", section("b")));
+    let (clean, text) = merged_of(RULES, "append", "rules-real", &real, &a, &b, true);
+    assert!(clean, "the merge conflicted:\n{}", &text[text.len().saturating_sub(600)..]);
+    assert_eq!(text, format!("{real}{}{}", section("a"), section("b")));
+    let (clean, _) = merged_of(RULES, "append", "rules-real-control", &real, &a, &b, false);
+    assert!(!clean, "without the driver the same merge must conflict");
+}
+
+/// tools/paddock-dev/layers.toml is a pure list of module names, one per line, sorted (user decision 417): two branches that add a
+/// module at the same place keep both under git's built-in union merge (`merge=union`), which is right for a file whose lines are only
+/// ever added or removed whole.
+const LAYERS: &str = "tools/paddock-dev/layers.toml";
+const LAYERS_BASE: &str = "[[layer]]\nname = \"core\"\nmodules = [\n    \"a\",\n    \"d\",\n]\n";
+
+#[test]
+fn the_real_gitattributes_gives_layers_toml_the_union_merge() {
+    assert_eq!(
+        real_driver_of(LAYERS),
+        "union",
+        "{LAYERS} must be listed in .gitattributes with merge=union"
+    );
+}
+
+#[test]
+fn control_without_the_union_two_modules_added_at_one_place_conflict() {
+    let (a, b) = (
+        LAYERS_BASE.replace("    \"d\",", "    \"b\",\n    \"d\","),
+        LAYERS_BASE.replace("    \"d\",", "    \"c\",\n    \"d\","),
+    );
+    let (clean, text) = merged_of(LAYERS, "text", "layers-control", LAYERS_BASE, &a, &b, false);
+    assert!(!clean && text.contains("<<<<<<<"), "{text}");
+}
+
+#[test]
+fn two_modules_added_at_one_place_of_layers_toml_keep_both() {
+    let (a, b) = (
+        LAYERS_BASE.replace("    \"d\",", "    \"b\",\n    \"d\","),
+        LAYERS_BASE.replace("    \"d\",", "    \"c\",\n    \"d\","),
+    );
+    let (clean, text) = merged_of(LAYERS, "union", "layers-union", LAYERS_BASE, &a, &b, false);
+    assert!(clean, "the merge conflicted:\n{text}");
+    assert!(
+        text.contains("    \"b\",\n") && text.contains("    \"c\",\n") && text.contains("    \"d\","),
+        "{text}"
+    );
 }

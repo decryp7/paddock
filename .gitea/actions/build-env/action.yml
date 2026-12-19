@@ -4,4 +4,7 @@ runs:
   using: composite
   steps:
     - shell: bash
+      # The commit is the run's own, never a git read of the checkout (the fallback is for local builds).
+      env:
+        GITHUB_SHA: ${{ github.sha }}
       run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" build-env

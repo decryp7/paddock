@@ -10,7 +10,7 @@ use crate::plan_since::GiteaRuns;
 use serde_json::Value;
 
 /// One run of the list (`GET .../actions/runs`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RunInfo {
     /// The run's id.
     pub id: u64,
@@ -224,6 +224,27 @@ pub struct ArtifactInfo {
     pub expired: bool,
 }
 
+/// One runner of the server (`GET /api/v1/admin/actions/runners`: the repository's own list is empty on this server, and the answer
+/// has no time of its last contact, only the status now).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerInfo {
+    /// The runner's id (a job's `runner_id`).
+    pub id: u64,
+    /// Its name.
+    pub name: String,
+    /// `online`, `offline`, `idle`, `active`... as the server says.
+    pub status: String,
+    /// The labels it serves (`windows-latest`).
+    pub labels: Vec<String>,
+}
+
+impl RunnerInfo {
+    /// Whether the server calls the runner offline now.
+    pub fn offline(&self) -> bool {
+        self.status.eq_ignore_ascii_case("offline")
+    }
+}
+
 /// The Gitea Actions API of one repository. The token travels in a header only (the [`Http`] contract).
 pub struct Client<'a> {
     http: &'a mut dyn Http,
@@ -308,7 +329,19 @@ impl<'a> Client<'a> {
 
     /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
     pub fn run_artifacts(&mut self, run: u64, name: &str) -> Result<Option<Vec<ArtifactInfo>>, String> {
-        let url = format!("{}/runs/{run}/artifacts?name={}", self.api(), encode_path(name));
+        self.artifact_list(run, Some(name))
+    }
+
+    /// Every artifact of a run (the server's first page); `Ok(None)` when the server has no such run (404).
+    pub fn all_run_artifacts(&mut self, run: u64) -> Result<Option<Vec<ArtifactInfo>>, String> {
+        self.artifact_list(run, None)
+    }
+
+    fn artifact_list(&mut self, run: u64, name: Option<&str>) -> Result<Option<Vec<ArtifactInfo>>, String> {
+        let url = match name {
+            Some(n) => format!("{}/runs/{run}/artifacts?name={}", self.api(), encode_path(n)),
+            None => format!("{}/runs/{run}/artifacts", self.api()),
+        };
         let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
         Ok(body.map(|b| {
             b["artifacts"]
@@ -363,6 +396,33 @@ impl<'a> Client<'a> {
             }
         }
         Ok(Some(jobs))
+    }
+
+    /// The server's runners, read-only (user decision 393). `Ok(None)` when the server does not list them (404); an `Err` (no right to read
+    /// them) is the caller's "not known": a runner that cannot be looked up is never taken as offline.
+    pub fn runners(&mut self) -> Result<Option<Vec<RunnerInfo>>, String> {
+        let url = format!("{}/api/v1/admin/actions/runners?limit=50", self.server.trim_end_matches('/'));
+        let Some(body) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            body["runners"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|r| RunnerInfo {
+                            id: r["id"].as_u64().unwrap_or(0),
+                            name: r["name"].as_str().unwrap_or("").to_string(),
+                            status: r["status"].as_str().unwrap_or("").to_string(),
+                            labels: r["labels"]
+                                .as_array()
+                                .map(|l| l.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
+                                .unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ))
     }
 
     /// A job's log (read through the planner's reader); `Ok(None)` when the server has none (404).
@@ -421,6 +481,29 @@ mod tests {
         fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
             (**self).get_json(url, token)
         }
+    }
+
+    /// The runners API lists runners with their status; a runner the server calls anything but `online` is offline.
+    #[test]
+    fn the_runners_list_names_each_runner_and_whether_it_is_offline() {
+        let mut f = Fake::default();
+        f.json(
+            "https://gitea.invalid/api/v1/admin/actions/runners?limit=50",
+            serde_json::json!({"runners": [
+                {"id": 31, "name": "linux", "status": "online", "labels": [{"name": "ubuntu-latest"}]},
+                {"id": 33, "name": "win", "status": "offline", "labels": [{"name": "windows-latest"}]},
+            ], "total_count": 2}),
+        );
+        let runners = Client::new(&mut f, "https://gitea.invalid", "o/r", "t").runners().unwrap().unwrap();
+        assert_eq!(runners.len(), 2);
+        assert!(!runners[0].offline() && runners[1].offline());
+        assert_eq!(
+            (runners[1].id, runners[1].name.as_str(), runners[1].labels.as_slice()),
+            (33, "win", ["windows-latest".to_string()].as_slice())
+        );
+        // A server that does not list them (404) is "not known", never "none offline".
+        let mut none = Fake::default();
+        assert_eq!(Client::new(&mut none, "https://gitea.invalid", "o/r", "t").runners().unwrap(), None);
     }
 
     /// The client has no retry loop of its own: a read is retried exactly by the shared layer's schedule, once per layer (ER-22).

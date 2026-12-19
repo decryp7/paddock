@@ -116,6 +116,7 @@ runs:
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.cargo }}
       env:
         NEXTEST_CONFIG: ${{ inputs.nextest-config }}
+        CARGO_DIR: ${{ inputs.cargo }}
         FILTER: ${{ inputs.filter }}
         TESTS_ONLY: ${{ inputs.tests-only }}
         GRAPH_FILTER: ${{ inputs.graph-filter }}
@@ -144,6 +145,11 @@ runs:
         }
         config=()
         if [ -n "$NEXTEST_CONFIG" ]; then config=(--config-file "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$NEXTEST_CONFIG"); fi
+        # The build flags of the workspace's tests from the app's contract (`nextestArgs`), as run-test.yml reads them (ER-62): every
+        # nextest command below takes them through `config`.
+        args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$CARGO_DIR") || exit 1
+        read -ra nextest_args <<< "$args"
+        config+=(${nextest_args[@]+"${nextest_args[@]}"})
         filter=(); notests=()
         if [ "$TESTS_ONLY" = true ]; then
           # A rerun of failed tests: the filter names them, and each must still select a test here (`./dev ci rerun-check` below): a test
@@ -162,6 +168,7 @@ runs:
         if [ "${GRAPH_FILTER:-}" = true ] && [ -n "$FILTER" ]; then echo "::notice::nextest runs the graph's selection: $FILTER"; fi
         # True only when `nextest list` succeeded and listed no test: a list that failed (a build error) is not an empty selection,
         # the run after it fails visibly.
+        # probe-quiet: a failed `nextest list` is the else branch (not an empty selection) and the run after it fails visibly with the build error
         empty_selection() { local listed; if listed=$(cargo nextest list "$@" --message-format oneline 2>/dev/null); then [ -z "$listed" ]; else return 1; fi; }
         # The gates besides nextest; a rerun of failed tests skips them (they passed in the earlier run).
         gates=true; if [ "$TESTS_ONLY" = true ]; then gates=false; fi

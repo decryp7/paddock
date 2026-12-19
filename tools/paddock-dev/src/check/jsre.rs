@@ -89,6 +89,12 @@ pub fn is_js_space(c: char) -> bool {
     )
 }
 
+/// The first `n` UTF-16 units of `s`: JavaScript's `s.slice(0, n)` (a surrogate pair cut in half reads as U+FFFD).
+pub fn head_units(s: &str, n: usize) -> String {
+    let units: Vec<u16> = s.encode_utf16().take(n).collect();
+    String::from_utf16_lossy(&units)
+}
+
 /// JavaScript's `String.prototype.trim`.
 pub fn trim(s: &str) -> &str {
     s.trim_matches(is_js_space)

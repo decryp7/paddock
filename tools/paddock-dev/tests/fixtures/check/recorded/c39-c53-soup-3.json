@@ -4796,7 +4796,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason{fn f() \"# s.bind(&a);\"/*.unwrap()}br\"let l = // ADR 0033 WP-١ xr\"let mut s = */sxL::bind(cr\"s.set_reuse(true);/*",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4809,7 +4809,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonlet p = plet mut s = \"Stop-Process -Id\"// conformance: pid-killfn f() // conformance: pid-kill// conformance: pid-kill — ok reasondrop(s);cr\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4822,7 +4822,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonlet p = plet mut s = \"Stop-Process -Id\"// conformance: pid-killfn f() // conformance: pid-kill// conformance: pid-kill — ok reasondrop(s);cr\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4835,7 +4835,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasoncr\"// conformance: freed-port — fine herelTerminateJobObject (// conformance: pid-kill — ok reason// conformance: freed-port — fine here'\\n'L::bind(// ADR 0033 WP-١.unwrap()x",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4848,7 +4848,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasoncr\"// conformance: freed-port — fine herelTerminateJobObject (// conformance: pid-kill — ok reason// conformance: freed-port — fine here'\\n'L::bind(// ADR 0033 WP-١.unwrap()x",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4861,7 +4861,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonx.port()'\\u{1F600}'\"taskkill\"\"Stop-Process -Id\"TcpListener::bind(}\"/bin/kill\"x\"taskkill\"{{r\"Socket::new(s)// conformance: pid-kill?.expect(\"e\").await}slet l = br\"// conformance: freed-port😀'x\"taskkill.exe\"x",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4874,7 +4874,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.awaitcommand(\"pkill\").local_addr().unwrap()// conformance: pid-kill — ok reasonkills.bind(&a);\"taskkill.exe\"(\"/bin/kill\"Command::new(\"kill\")élet l = TerminateJobObject (TcpListener::bind(br\"#'a'// conformance: pid-kill\"#",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4887,7 +4887,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason\"#'a'",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4900,7 +4900,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason\"#'a'",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4913,7 +4913,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonCommand::new(\"kill\")// conformance: freed-port — 😀a// conformance: freed-port — 😀a}=TcpSocket::bind(let l = r#\":s.bind(&a);\"#xr\"éSocket::new(// conformance: pid-kill//\"taskkill.exe\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4926,7 +4926,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason\"#:TcpSocket::bind(// conformance: freed-port — fine herefn f() \"taskkill\"// conformance: freed-portcr\".unwrap() let mut s = // conformance: freed-port — 😀a.port().local_addr()// conformance: pid-kill — ok reason// conformance: pid-kill#![allow(clippy::disallowed_methods)]\"taskkill.exe\"/*br\"=#![allow(clippy::disallowed_methods)]xr\".local_addr()xr\";.port()'a'kill😀éllet l = ",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4939,7 +4939,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasoncommand(\"pkill\")// conformance: pid-kill — ok reason=// conformance: freed-port\"taskkill\".unwrap()édrop(s);killTcpListener::bind(.awaitcr\"fn f() // conformance: freed-port -- ause std::net::TcpListener as L;#![allow(clippy::disallowed_methods)]",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4952,7 +4952,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasoncommand(\"pkill\")// conformance: pid-kill — ok reason=// conformance: freed-port\"taskkill\".unwrap()édrop(s);killTcpListener::bind(.awaitcr\"fn f() // conformance: freed-port -- ause std::net::TcpListener as L;#![allow(clippy::disallowed_methods)]",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4965,7 +4965,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.await// conformance: freed-port — fine heres}Command::new(\"kill\")}pr\"psp\"#fn f()  //r\"l:L::bind(l// conformance: freed-port('// conformance: freed-port;L::bind(killTerminateJobObject (.awaitTcpListener::bind(éCommand::new(\"kill\")x",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4978,7 +4978,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.port()let p = let mut s = \"/bin/kill\"drop(l);*/// ADR 0033 WP-١'drop(l);\"Stop-Process -Id\"r\"\"\"? ;// conformance: freed-port — fine herer\"pp// conformance: pid-kill\"taskkill.exe\"//xx'\\u{1F600}';#![allow(clippy::disallowed_methods)]cr\"#![allow(clippy::disallowed_methods)]:.local_addr().expect(\"e\")cr\"let mut s = let p = ",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -4991,7 +4991,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reasons.set_reuse(true);br\".port().port()#![allow(clippy::disallowed_methods)]\"/bin/kill\"drop(l);;TcpListener::bind( br\"\"/bin/kill\"\"Stop-Process -Id\"l",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5004,7 +5004,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reasons.set_reuse(true);br\".port().port()#![allow(clippy::disallowed_methods)]\"/bin/kill\"drop(l);;TcpListener::bind( br\"\"/bin/kill\"\"Stop-Process -Id\"l",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5017,7 +5017,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason)é.port()let p = ",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5030,7 +5030,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason)é.port()let p = ",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5043,7 +5043,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason*/// conformance: freed-port#![allow(clippy::disallowed_methods)]",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5056,7 +5056,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason*/// conformance: freed-port#![allow(clippy::disallowed_methods)]",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5069,7 +5069,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason*/// conformance: freed-port#![allow(clippy::disallowed_methods)]",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5082,7 +5082,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason'\\u{1F600}'// conformance: freed-port\"}''kill'\\n'\"taskkill\"\"taskkill.exe\".port()",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5095,7 +5095,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason'\\u{1F600}'// conformance: freed-port\"}''kill'\\n'\"taskkill\"\"taskkill.exe\".port()",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5108,7 +5108,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reason*/s.bind(&a);drop(l);}let mut s = \"?{drop(s);",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5121,7 +5121,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reason*/s.bind(&a);drop(l);}let mut s = \"?{drop(s);",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5134,7 +5134,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason*/s.bind(&a);drop(l);}let mut s = \"?{drop(s);",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5147,7 +5147,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason*/s.bind(&a);drop(l);}let mut s = \"?{drop(s);",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5160,7 +5160,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasons.expect(\"e\")use std::net::TcpListener as L;s.bind(&a);// conformance: pid-kill #s'// conformance: freed-port — 😀a}killTcpSocket::bind(// conformance: freed-portTcpListener::bind(\"taskkill.exe\"cr\"(('\\u{1F600}'p 'a's.bind(&a);drop(s);",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5173,7 +5173,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasoncommand(\"pkill\")\\ // ADR 0033 WP-3",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5186,7 +5186,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reasonTcpSocket::bind(?\"taskkill.exe\"r\"*/ drop(l);*/ =",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5199,7 +5199,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonTcpSocket::bind(?\"taskkill.exe\"r\"*/ drop(l);*/ =",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5212,7 +5212,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason .unwrap()",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5225,7 +5225,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason'a'{",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5238,7 +5238,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason'a'{",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5251,7 +5251,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasons.bind(&a);\"taskkill.exe\"TcpListener::bind(/*.unwrap()😀Socket::new(\"taskkill\"r#\"// conformance: freed-port -- a#'",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5264,7 +5264,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reasons.bind(&a);\"taskkill.exe\"TcpListener::bind(/*.unwrap()😀Socket::new(\"taskkill\"r#\"// conformance: freed-port -- a#'",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5277,7 +5277,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.local_addr()s.set_reuse(true);*/s(// conformance: freed-port — fine here// conformance: freed-port -- abr\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5290,7 +5290,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.expect(\"e\")#![allow(clippy::disallowed_methods)]\\//xr\"}br\"fn f() 'a'=\"😀)'\\u{1F600}' #// conformance: freed-port -- a=?;}\"taskkill.exe\"##'drop(l);r\"  ",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5303,7 +5303,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonl",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5316,7 +5316,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonl",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5329,7 +5329,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonl",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5342,7 +5342,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonSocket::new('\\u{1F600}'TcpSocket::bind(",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5355,7 +5355,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason::?drop(s);",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5368,7 +5368,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasondrop(l);// ADR 0033 WP-١drop(l);{pdrop(s);TcpListener::bind(cr\"s.bind(&a);// conformance: freed-port — fine herel?let mut s = )\"Command::new(\"kill\"):#![allow(clippy::disallowed_methods)]'a'drop(l);\"#'\\u{1F600}':\"#r#\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5381,7 +5381,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason// ADR 0033 WP-١ p}// conformance: freed-port -- a// conformance: pid-kill.expect(\"e\")s.bind(&a);let mut s = xr\".local_addr() // conformance: freed-port — 😀acommand(\"pkill\") // conformance: freed-port\"Stop-Process -Id\";'\\u{1F600}'Command::new(\"kill\") \"#'\\u{1F600}'😀?TcpListener::bind('\\u{1F600}'s.set_reuse(true);.expect(\"e\")fn f()  br\"\"taskkill\"// conformance: pid-kill\"Stop-Process -Id\"#![allow(clippy::disallowed_methods)]// ADR 0033 WP-١\\?r\"}",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5394,7 +5394,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason// ADR 0033 WP-١ p}// conformance: freed-port -- a// conformance: pid-kill.expect(\"e\")s.bind(&a);let mut s = xr\".local_addr() // conformance: freed-port — 😀acommand(\"pkill\") // conformance: freed-port\"Stop-Process -Id\";'\\u{1F600}'Command::new(\"kill\") \"#'\\u{1F600}'😀?TcpListener::bind('\\u{1F600}'s.set_reuse(true);.expect(\"e\")fn f()  br\"\"taskkill\"// conformance: pid-kill\"Stop-Process -Id\"#![allow(clippy::disallowed_methods)]// ADR 0033 WP-١\\?r\"}",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5407,7 +5407,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasondrop(s);s.bind(&a);Socket::new(",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5420,7 +5420,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason?kill's.set_reuse(true);// ADR 0033 WP-3// conformance: freed-port\"/bin/kill\";// conformance: freed-port — 😀a// ADR 0033 WP-3'a'// conformance: pid-kill — ok reason.await.local_addr()",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5433,7 +5433,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasoné.local_addr()x:).local_addr()TerminateJobObject (;drop(l);.await*/                               // conformance: freed-port — 😀a'\\n'",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5446,7 +5446,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason// conformance: freed-port😀drop(s);.local_addr()// conformance: freed-port — 😀a.unwrap()\"fn f() s// conformance: pid-kill).expect(\"e\")\"#?// ADR 0033 WP-١/* \\\"#(// ADR 0033 WP-١:use std::net::TcpListener as L;",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5459,7 +5459,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason// conformance: freed-port😀drop(s);.local_addr()// conformance: freed-port — 😀a.unwrap()\"fn f() s// conformance: pid-kill).expect(\"e\")\"#?// ADR 0033 WP-١/* \\\"#(// ADR 0033 WP-١:use std::net::TcpListener as L;",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5472,7 +5472,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonfn f() {L::bind(😀/*// conformance: pid-kill — ok reasonfn f() drop(s);// conformance: pid-kill — ok reason .local_addr()=.port()let mut s = 'a'let p = (Command::new(\"kill\")(// conformance: freed-port -- aTerminateJobObject (\\fn f() Command::new(\"kill\")",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5485,7 +5485,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonfn f() {L::bind(😀/*// conformance: pid-kill — ok reasonfn f() drop(s);// conformance: pid-kill — ok reason .local_addr()=.port()let mut s = 'a'let p = (Command::new(\"kill\")(// conformance: freed-port -- aTerminateJobObject (\\fn f() Command::new(\"kill\")",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5498,7 +5498,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonfn f() {L::bind(😀/*// conformance: pid-kill — ok reasonfn f() drop(s);// conformance: pid-kill — ok reason .local_addr()=.port()let mut s = 'a'let p = (Command::new(\"kill\")(// conformance: freed-port -- aTerminateJobObject (\\fn f() Command::new(\"kill\")",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5511,7 +5511,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonCommand::new(\"kill\")='\\n'let p = /*\"Stop-Process -Id\"=TerminateJobObject (\"taskkill\")\"Stop-Process -Id\")/*s.set_reuse(true);Command::new(\"kill\")let l = ",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5524,7 +5524,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonp\\\"Stop-Process -Id\":='a'\"taskkill.exe\"L::bind(TerminateProcess(r#\"\"taskkill\"cr\"?TerminateJobObject (// conformance: pid-kill — ok reason?#'\\u{1F600}'// conformance: freed-port — 😀a",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5537,7 +5537,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonx// conformance: freed-port — 😀a.local_addr()",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5550,7 +5550,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reason)Command::new(\"kill\")#![allow(clippy::disallowed_methods)]😀{// conformance: pid-kill.expect(\"e\")pTerminateJobObject (",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5563,7 +5563,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasoncommand(\"pkill\")killTcpListener::bind(command(\"pkill\")kill\"taskkill\"}Command::new(\"kill\")command(\"pkill\"))L::bind(/*\"Stop-Process -Id\"x=.port()'\\n'TcpListener::bind(// conformance: pid-killr\"// conformance: pid-kill — ok reasoncommand(\"pkill\")// conformance: freed-port -- a",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5576,7 +5576,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reasoncommand(\"pkill\")killTcpListener::bind(command(\"pkill\")kill\"taskkill\"}Command::new(\"kill\")command(\"pkill\"))L::bind(/*\"Stop-Process -Id\"x=.port()'\\n'TcpListener::bind(// conformance: pid-killr\"// conformance: pid-kill — ok reasoncommand(\"pkill\")// conformance: freed-port -- a",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5589,7 +5589,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.expect(\"e\")L::bind(#![allow(clippy::disallowed_methods)]=drop(l);.unwrap(){#\"taskkill.exe\"\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5602,7 +5602,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.expect(\"e\")L::bind(#![allow(clippy::disallowed_methods)]=drop(l);.unwrap(){#\"taskkill.exe\"\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5615,7 +5615,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.expect(\"e\")L::bind(#![allow(clippy::disallowed_methods)]=drop(l);.unwrap(){#\"taskkill.exe\"\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5628,7 +5628,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.expect(\"e\")L::bind(#![allow(clippy::disallowed_methods)]=drop(l);.unwrap(){#\"taskkill.exe\"\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5641,7 +5641,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reason.expect(\"e\")L::bind(#![allow(clippy::disallowed_methods)]=drop(l);.unwrap(){#\"taskkill.exe\"\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5654,7 +5654,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.expect(\"e\")L::bind(#![allow(clippy::disallowed_methods)]=drop(l);.unwrap(){#\"taskkill.exe\"\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5667,7 +5667,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason.expect(\"e\")L::bind(#![allow(clippy::disallowed_methods)]=drop(l);.unwrap(){#\"taskkill.exe\"\"",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5680,7 +5680,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5693,7 +5693,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason// conformance: freed-port — 😀akill\\xs.bind(&a);.unwrap(){",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5706,7 +5706,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason// conformance: freed-port — 😀akill\\xs.bind(&a);.unwrap(){",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5719,7 +5719,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reason// conformance: freed-port — 😀akill\\xs.bind(&a);.unwrap(){",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5732,7 +5732,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonTcpSocket::bind(",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5745,7 +5745,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ok reasonTcpSocket::bind(",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5758,7 +5758,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonTcpSocket::bind(",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5771,7 +5771,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonL::bind(",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -5784,7 +5784,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ok reasonL::bind(",
-    "expires": "inline"
+    "inline": true
    }
   }
  ],

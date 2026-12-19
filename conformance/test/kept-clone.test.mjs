@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { parseSteps } from '../src/util/workflows.mjs';
-import { PADDOCK } from './helpers.mjs';
+import { PADDOCK, testLimitClass } from './helpers.mjs';
 
 const read = (p) => readFileSync(p, 'utf8');
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'kept-clone.sh');
@@ -340,9 +340,10 @@ test('kept-clone: a phase that hangs does not fail the job (the doc says it neve
   const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) exec sleep 30;; esac\nexec '${real}' "$@"\n`);
   chmodSync(join(bin, 'git'), 0o755);
-  const r = job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: '1' } }); // only the hanging phase has the short limit: a slow clone under load meets none
+  const limit = testLimitClass('script-phase').ms / 1000;
+  const r = job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: String(limit) } }); // only the hanging phase has this limit; it is the register's class "script-phase" (decision 392)
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within 1 s/);
+  assert.match(r.out, new RegExp(`::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within ${limit} s`));
   assert.match(r.out, /::warning::kept-clone: [^\n]*building from the work folder/);
   assert.ok(!lstatSync(r.ws).isSymbolicLink());
   assert.doesNotMatch(r.out, /::error::/);
@@ -420,7 +421,7 @@ test('checkout profiles: every exclusion names tracked files, every bootstrap fo
     if (d.kind === 'exclude') assert.ok(files.some((f) => toRe(d.parts[1].replace(/\/$/, '')).test(f)), `exclude ${d.parts[1]}: no tracked file below it (stale entry)`);
     if (d.kind === 'bootstrap') assert.ok(files.some((f) => f.startsWith(`${d.parts[0]}/`)), `bootstrap ${d.parts[0]}: nothing tracked below it`);
     if (d.kind === 'mention') assert.ok(files.some((f) => f === d.parts[0] || (d.parts[0].endsWith('/') && f.startsWith(d.parts[0]))), `mention ${d.parts[0]}: no such file (stale entry)`);
-    assert.ok(['bootstrap', 'exclude', 'mention'].includes(d.kind), `unknown kind in: ${d.line}`);
+    assert.ok(['bootstrap', 'exclude', 'mention', 'reads'].includes(d.kind), `unknown kind in: ${d.line}`);
   }
 });
 
@@ -431,17 +432,6 @@ test('checkout profiles: the bootstrap covers the inputs of paddock-dev, which j
   const covered = (i) => boot.some((b) => i === b || i.startsWith(`${b}/`) || (!i.slice(i.indexOf('/') + 1).includes('/') && i.includes('/') && b.startsWith(`${i.slice(0, i.indexOf('/'))}/`)));
   for (const i of inputs) assert.ok(covered(i), `inputs.txt names ${i}: the bootstrap must contain it`);
   for (const need of ['.gitea', 'conformance', 'tools']) assert.ok(boot.includes(need), `${need}: the actions, their scripts and ./dev`);
-});
-
-// Runs 9530 to 9533 (Windows, macOS): the build-jobs step runs in the bootstrap checkout, before the kept clone exists, and reads
-// docs/ci-fleet.toml there. Cone mode checks out the files directly in every parent folder of a listed folder, so some bootstrap
-// folder must sit below docs/ (the layout file is not in any other bootstrap folder).
-test('checkout profiles: the bootstrap checkout holds docs/ci-fleet.toml, which the build-jobs step reads before the kept clone exists', () => {
-  const boot = declared().filter((d) => d.kind === 'bootstrap').map((d) => d.parts[0]);
-  const file = 'docs/ci-fleet.toml';
-  const dir = file.slice(0, file.lastIndexOf('/'));
-  const held = boot.some((b) => b === dir || b.startsWith(`${dir}/`) || file.startsWith(`${b}/`));
-  assert.ok(held, `${file} is read by \`./dev ci build-jobs\` in the bootstrap checkout: list a small folder below docs/ as \`bootstrap\` (cone mode then brings the files of docs/ itself)`);
 });
 
 // Run 7816 (macOS): cargo loads every path dependency's manifest, dev-dependencies included (paddock-testkit), to build paddock-dev.
@@ -603,7 +593,7 @@ test('the profile cross-check flags a bundle profile that leaves out a path the 
 function assertBundleJob(text) {
   const job = jobBlock(text, 'bundle');
   const steps = parseSteps(job);
-  assert.match(job, /PADDOCK_DEV_DOWNLOAD: "0"/, 'a release job builds the tool from source (ADR 0022)');
+  assert.match(job, /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}/, 'a tag (or its rehearsal) builds the tool from source (ADR 0022), and so does every macOS or Windows leg; a rule-54 run of the Linux leg does not (decision 383)');
   assert.ok(!/actions\/stable-workspace/.test(job), 'the kept clone replaces stable-workspace');
   assert.ok(!/path: \.paddock|repository: decryp7\/paddock|\.paddock\//.test(job), 'no second checkout of the tree under .paddock: the kit is this commit');
   const checkouts = steps.filter((s) => /uses: actions\/checkout@[0-9a-f]{40}( # v[0-9.]+)?/.test(s.text));
@@ -630,10 +620,6 @@ function assertBundleJob(text) {
   // The work folder is only the bootstrap on Windows: every read of the tree goes through PADDOCK_WORKSPACE.
   const bare = job.split('\n').filter((l) => /github\.workspace/.test(l) && !/PADDOCK_WORKSPACE \|\| github\.workspace/.test(l) && !/^\s*#/.test(l));
   assert.deepEqual(bare, [], 'github.workspace without PADDOCK_WORKSPACE would read the bootstrap tree on Windows');
-  for (const name of ['The tag names the app\'s version']) {
-    const s = steps.find((st) => st.text.includes(name));
-    assert.match(s.text, /working-directory: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}/, `${name}: reads the app's files from the kept clone`);
-  }
   const notes = steps.find((st) => st.text.includes("The first release's CHANGELOG section is ready"));
   assert.match(notes.text, /runner\.os == 'Linux'/, "the CHANGELOG check lists the server's tags with the checkout's credentials, which the kept clone never keeps: Linux only (the release job checks again)");
 }
@@ -650,7 +636,7 @@ test('the bundle job check rejects a full actions/checkout of the hosts, a .padd
     'stable-workspace instead of the clone': good.replace('./.gitea/actions/kept-clone', './.gitea/actions/stable-workspace'),
     'the lean profile': good.replace('profile: bundle', 'profile: lean'),
     'no profile name': good.replace('profile: bundle', 'profile: full'),
-    'a download allowed': good.replace(/PADDOCK_DEV_DOWNLOAD: "0"/, 'PADDOCK_DEV_DOWNLOAD: ""'),
+    'a download allowed on a tag': good.replace(/PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith[^\n]*/, 'PADDOCK_DEV_DOWNLOAD: ""'),
   };
   for (const [what, text] of Object.entries(mutations)) {
     assert.notEqual(text, good, `the mutation "${what}" changed the workflow`);

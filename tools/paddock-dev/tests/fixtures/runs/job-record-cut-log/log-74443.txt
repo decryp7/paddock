@@ -1,0 +1,2 @@
+2026-12-17T05:30:55.3023262Z Job: paddock-dev
+2026-12-17T05:33:04.1309652Z [32;1m    Starting[0m [1m1414[0m tests across [1m3[0m binaries ([1m3003[0m tests [33;1mskipped[0m, including [1m115[0m tests via [1mprofile.ci.default-filter[0m)

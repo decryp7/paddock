@@ -56,9 +56,11 @@ if grep -qi 'unreleased' <<<"$heading"; then
 fi
 
 # Diagnostics on stderr (ER-27): what the section was read with, from which file, so a repeat failure explains itself.
+# probe-quiet: a diagnostic for the message below: no version string is a shorter message, not a different verdict
 awk_out=$( (awk -W version 2>/dev/null || awk --version 2>/dev/null) || true)
 awk_id=${awk_out%%$'\n'*}
 bytes=$(wc -c < "$changelog" | tr -d ' ')
+# probe-quiet: a diagnostic for the message below: no checksum is a shorter message, not a different verdict
 sha=$( (sha256sum "$changelog" 2>/dev/null || shasum -a 256 "$changelog" 2>/dev/null) | cut -d' ' -f1 || true)
 heading_line=$(grep -n -m1 -F "## [$version]" "$changelog" | cut -d: -f1 || true)
 echo "first-release-notes: awk='${awk_id:-unknown}' changelog=$changelog bytes=$bytes sha256=${sha:-unknown} heading_line=${heading_line:-?}" >&2

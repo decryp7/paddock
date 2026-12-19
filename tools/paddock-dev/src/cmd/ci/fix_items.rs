@@ -1,0 +1,206 @@
+// ci-runs-reader: ci fix-items: the command over the runs client, moved from ci_runs/mod.rs
+use crate::ci_runs::client::Client;
+use crate::ci_runs::{SERVER, fix_items, nightly_hold, nightly_of, token, verdict};
+use crate::cmd::{Flow, Io};
+use crate::wait::CurlHttp;
+use paddock_cli::{CliError, Exit, Report};
+/// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
+#[allow(dead_code)]
+pub const ORDER: u32 = 400;
+
+/// Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in
+/// docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an
+/// integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured.
+/// With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error.
+#[derive(clap::Args)]
+pub(crate) struct Args {
+    /// The workflow file whose runs are read (`ci.yml`).
+    #[arg(long, required_unless_present = "nightly", conflicts_with = "nightly")]
+    workflow: Option<String>,
+    /// The full 40-hex commit id that landed.
+    #[arg(long, required_unless_present = "nightly", conflicts_with = "nightly")]
+    sha: Option<String>,
+    /// File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job.
+    #[arg(long)]
+    nightly: bool,
+    /// With `--nightly`: this nightly run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer
+    /// run of the same commit, such as the push to main, never stands in its way; user decision 758).
+    #[arg(long)]
+    run: Option<u64>,
+    /// The checkout whose docs/lessons.md is written (default: the current folder).
+    #[arg(long)]
+    root: Option<std::path::PathBuf>,
+    /// The repository.
+    #[arg(long, default_value = crate::ci_server::REPO)]
+    repo: String,
+    /// The Gitea server.
+    #[arg(long, default_value = SERVER)]
+    server: String,
+}
+
+pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
+    Flow::Report(execute(&args))
+}
+
+/// `ci fix-items`: records the fix items of the landing verdict ([`verdict::verdict_landing_at`], the reader `ci landing-held` and the
+/// queue use: a landed commit is decided by a landing run, never a complete one) on `--sha` in `docs/lessons.md` ([`fix_items::record`]). It writes
+/// those fix items and nothing else (user decision 406). A plain green has none; a red or partial verdict or one that is not measured is
+/// reported with its exit code and writes nothing.
+fn execute(a: &Args) -> Result<Report, CliError> {
+    if a.nightly {
+        return nightly_fix_items(a);
+    }
+    let (Some(workflow), Some(sha)) = (a.workflow.as_deref(), a.sha.as_deref()) else {
+        return Err(CliError::usage("--workflow and --sha are needed (or --nightly)."));
+    };
+    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(CliError::usage(format!("--sha {sha:?} is not a full 40-hex commit id."))
+            .with_hint("Pass the whole sha (`git rev-parse HEAD`)."));
+    }
+    let root = a
+        .root
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+    let v = match token() {
+        Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
+        Ok(token) => {
+            let mut http = CurlHttp;
+            let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
+            match a.run {
+                Some(run) => verdict::verdict_landing_of_run(&mut client, workflow, sha, run, &root),
+                None => verdict::verdict_landing_at(&mut client, workflow, sha, &root),
+            }
+        }
+    };
+    record_landing(&root, workflow, sha, v)
+}
+
+/// What `ci fix-items` records for the landing verdict `v` of `sha`, in the checkout at `root`: the fix items of a green one with fix
+/// items, and nothing else (the register has no review dates any more, user decision 526; ER-45).
+fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict::Verdict) -> Result<Report, CliError> {
+    match v {
+        verdict::Verdict::GreenWithFixItems { run, items } => {
+            let done = fix_items::record(root, workflow, run, sha, &items).map_err(|e| {
+                CliError::failure(format!("the fix items of run {run} could not be recorded: {e}"))
+                    .with_hint("Run it in a checkout of the repository (--root).")
+            })?;
+            let text = match done {
+                fix_items::Recorded::Added => format!("{} fix item(s) of run {run} added to {}", items.len(), crate::registers::LESSONS),
+                fix_items::Recorded::Already => {
+                    format!(
+                        "the {} fix item(s) of run {run} are in {} already",
+                        items.len(),
+                        crate::registers::LESSONS
+                    )
+                }
+            };
+            Ok(Report::new(
+                serde_json::json!({"run": run, "items": items.len(), "recorded": done == fix_items::Recorded::Added}),
+                text,
+            ))
+        }
+        verdict::Verdict::Green { run } => Ok(Report::new(
+            serde_json::json!({"run": run, "items": 0}),
+            format!("run {run} is plain green: no fix items"),
+        )),
+        verdict::Verdict::Red { reason, .. } => {
+            Ok(Report::new(serde_json::json!({"verdict": "red"}), format!("not recorded: {reason}")).with_exit(Exit::Findings))
+        }
+        verdict::Verdict::NotMeasured(why) => {
+            Ok(Report::new(serde_json::json!({"verdict": "not_measured"}), format!("not recorded: {why}")).with_exit(Exit::NotMeasured))
+        }
+    }
+}
+
+/// `ci fix-items --nightly`: one fix item per red job of the nightly, with its first error, in the lessons file, once per run and job.
+fn nightly_fix_items(a: &Args) -> Result<Report, CliError> {
+    let root = a
+        .root
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+    let n = match nightly_of(a.run, &a.server, &a.repo) {
+        Ok(n) => n,
+        Err(r) => return Ok(r),
+    };
+    if n.red.is_empty() {
+        return Ok(Report::new(
+            serde_json::json!({"run": n.run, "items": 0}),
+            format!("nightly run {} is green: no fix items", n.run),
+        ));
+    }
+    let file = root.join(crate::registers::LESSONS);
+    let text = std::fs::read_to_string(&file).map_err(|e| {
+        CliError::failure(format!("{} cannot be read: {e}", file.display())).with_hint("Run it in a checkout of the repository (--root).")
+    })?;
+    let added = match nightly_hold::add_to_lessons(&text, &n) {
+        Some(updated) => {
+            std::fs::write(&file, updated).map_err(|e| CliError::failure(format!("{} cannot be written: {e}", file.display())))?;
+            true
+        }
+        None => false,
+    };
+    let lines: Vec<String> = n.red.iter().map(|j| format!("  {}: {}", j.job, j.error)).collect();
+    Ok(Report::new(
+        serde_json::json!({"run": n.run, "items": n.red.len(), "recorded": added}),
+        format!(
+            "{} fix item(s) of nightly run {} {} {}:\n{}",
+            n.red.len(),
+            n.run,
+            if added { "added to" } else { "are in" },
+            crate::registers::LESSONS,
+            lines.join("\n")
+        ),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ci_runs::{green, verdict};
+
+    /// `ci fix-items` records only the FLAKY fix items of a green landing (ER-45), and nothing for a red or not-measured verdict.
+    #[test]
+    fn fix_items_writes_only_the_fix_items_of_a_green_landing() {
+        let sha = "b3c254a2d0000000000000000000000000000000";
+        let checkout = || {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+            std::fs::write(dir.path().join(crate::registers::LESSONS), "# Lessons\n").unwrap();
+            dir
+        };
+        let lessons = |dir: &tempfile::TempDir| std::fs::read_to_string(dir.path().join(crate::registers::LESSONS)).unwrap();
+        for v in [
+            verdict::Verdict::Red {
+                run: Some(10272),
+                reason: "job x failed".into(),
+            },
+            verdict::Verdict::NotMeasured("the run list cannot be read".into()),
+            verdict::Verdict::Green { run: 10272 },
+        ] {
+            let dir = checkout();
+            let shown = format!("{v:?}");
+            record_landing(dir.path(), "ci.yml", sha, v).unwrap();
+            assert_eq!(lessons(&dir), "# Lessons\n", "{shown} wrote to the lessons file");
+        }
+        // Positive control: a green landing with fix items records them, and only them.
+        let dir = checkout();
+        let item = green::FixItem {
+            job: "crate (windows-latest)".into(),
+            job_id: 44761,
+            test: "paddock-chromium::it real_browser::a_test".into(),
+            url: "https://gitea.invalid/example/paddock/actions/runs/10272/jobs/44761".into(),
+        };
+        record_landing(
+            dir.path(),
+            "ci.yml",
+            sha,
+            verdict::Verdict::GreenWithFixItems {
+                run: 10272,
+                items: vec![item],
+            },
+        )
+        .unwrap();
+        let text = lessons(&dir);
+        assert!(text.contains("real_browser::a_test"), "the fix item is recorded: {text}");
+    }
+}

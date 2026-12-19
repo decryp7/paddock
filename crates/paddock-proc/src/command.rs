@@ -64,6 +64,14 @@ pub fn lower_priority(cmd: &mut Command) {
     let _: &mut Command = cmd;
 }
 
+/// Lowers the priority of a child that was just started (Unix: nice 10, never raising a lower one; children it starts later inherit
+/// it; Windows lowered it with [`lower_priority`] on the command, so this does nothing there). For a caller that spawns with
+/// `std::process::Command` and keeps the child unreaped, as [`Supervised::lower_priority`] does for the held child. True when the
+/// child is at that level or lower afterwards.
+pub fn lower_spawned(child: &std::process::Child) -> bool {
+    crate::sys::lower_child(child)
+}
+
 /// Starts `cmd`, trying again for a bounded time when the OS answers `ETXTBSY` ("text file busy"): the program was written or
 /// ended a moment ago and something (a child another thread forked in the middle of the write, a dying process's address
 /// space) still holds it. Every start of this crate goes through here, so a plugin or helper installed a moment ago is not
@@ -80,6 +88,24 @@ pub(crate) fn spawn_retrying(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `lower_spawned` (what `throttle run --low` does after the start) lowers a child that was just started, read back from the OS; a
+    /// parent already below the target keeps its level. `sleep` is on every runner.
+    #[cfg(unix)]
+    #[test]
+    fn lower_spawned_lowers_a_started_child_to_nice_10_and_reads_back() {
+        let mut c = command("sleep");
+        c.arg("30");
+        let mut child = spawn_retrying(&mut c).unwrap();
+        // SAFETY: getpriority takes two integers; the child is unreaped, so the pid is its own.
+        let nice = |pid: u32| unsafe { libc::getpriority(libc::PRIO_PROCESS, pid as libc::id_t) };
+        let own = crate::sys::own_niceness();
+        assert_eq!(nice(child.id()), own, "starts at the parent's priority");
+        assert!(lower_spawned(&child));
+        assert_eq!(nice(child.id()), own.max(crate::sys::LOWERED_NICE));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 
     #[test]
     fn the_environment_is_cleared_to_the_allow_list() {

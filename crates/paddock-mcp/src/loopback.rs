@@ -30,8 +30,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// and key refusals together. Not tied to the number of places: a client that reconnects at once after a refusal is refused
 /// again before the drain of its previous connection has run on a loaded machine, and with no drain place left its key line
 /// is left unread, which resets the connection (CI run 7761). A drain is a thread in a read for at most
-/// [`REFUSAL_DRAIN_TIME`] (ADR 0072 §7). Beyond this bound a refused connection is closed at once and its drain line says
-/// `poolFull`.
+/// [`REFUSAL_DRAIN_TIME`] (ADR 0072 §7). Beyond this bound a refusal waits for a place to be given back ([`DrainPool`]); only
+/// when none comes within [`REFUSAL_DRAIN_TIME`] is the connection closed undrained, and its drain line says `poolFull`
+/// (`stopped` when the listener stops meanwhile).
 const DRAIN_PLACES: usize = 16;
 /// How long one blocking read waits before the connection looks at the stop flag again. Shutting a socket down wakes a
 /// blocked read on Linux and macOS, but not on Windows, where only the system's own connection timeout (about two minutes)
@@ -281,15 +282,98 @@ impl Drop for Place {
     }
 }
 
+/// The pool of [`DRAIN_PLACES`] refusal drains. A refusal that finds every place taken waits for one to be given back
+/// instead of closing its connection undrained: a drain whose thread has not run yet holds its place although its client
+/// has already left, and on a loaded runner the next refusals came before those threads ran, so closing at once reset
+/// connections with their key line unread (CI run 10915, Windows, os error 10053; run 7761, macOS, before the pool).
+#[derive(Default)]
+struct DrainPool {
+    /// How many drains hold a place now.
+    taken: Mutex<usize>,
+    /// Notified each time a place is given back.
+    freed: std::sync::Condvar,
+}
+
+/// A place of the [`DrainPool`], given back (and a waiting refusal woken) when it is dropped.
+struct DrainPlace(Arc<DrainPool>);
+
+/// Why a refusal got no drain place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoPlace {
+    /// Every place stayed taken for the whole wait.
+    Full,
+    /// The listener stopped.
+    Stopped,
+}
+
+impl NoPlace {
+    /// The drain's end for the log: a refused connection closed undrained.
+    fn drain_end(self) -> DrainEnd {
+        match self {
+            NoPlace::Full => DrainEnd::PoolFull,
+            NoPlace::Stopped => DrainEnd::Stopped,
+        }
+    }
+}
+
+impl DrainPool {
+    /// Takes a place, waiting for one to be given back for at most `wait` and only while `stop` is unset. The wait looks at
+    /// `stop` before each try and at least once a [`STOP_SLICE`], so a stop is not held up by it.
+    fn take_within(
+        pool: &Arc<DrainPool>,
+        wait: Duration,
+        stop: &AtomicBool,
+    ) -> Result<DrainPlace, NoPlace> {
+        let until = Instant::now() + wait;
+        let mut taken = pool
+            .taken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return Err(NoPlace::Stopped);
+            }
+            if *taken < DRAIN_PLACES {
+                *taken += 1;
+                return Ok(DrainPlace(pool.clone()));
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(NoPlace::Full);
+            }
+            taken = pool
+                .freed
+                .wait_timeout(taken, left.min(STOP_SLICE))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+impl Drop for DrainPlace {
+    fn drop(&mut self) {
+        *self
+            .0
+            .taken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+        self.0.freed.notify_all();
+    }
+}
+
 /// The bounds of one listener (ADR 0072 §7, ADR 0076 D4) and its pool of [`DRAIN_PLACES`] refusal drains. Tests shorten
 /// or lengthen the times.
 struct Bounds {
-    /// How many drains run now.
-    drain_places: Arc<AtomicUsize>,
+    /// The refusal drains that run now.
+    drains: Arc<DrainPool>,
     /// How long a client has to send its key line ([`HANDSHAKE_TIMEOUT`] when serving).
     handshake: Duration,
     /// How long a refusal's drain waits for the client's end ([`REFUSAL_DRAIN_TIME`] when serving).
     drain_time: Duration,
+    /// How long a refusal waits for a drain place when every one is taken ([`REFUSAL_DRAIN_TIME`] when serving: a drain
+    /// that runs gives its place back within its drain time, so only drains that have not run for that long leave a
+    /// refused connection undrained).
+    drain_place_wait: Duration,
     /// How long a stop waits for the listener's threads ([`STOP_BOUND`] when serving).
     stop: Duration,
     /// The test-only act gate ([`ActGate`]; none when serving).
@@ -306,9 +390,10 @@ pub type ActGate = Arc<dyn Fn(&TcpStream) + Send + Sync>;
 impl Bounds {
     fn serving() -> Bounds {
         Bounds {
-            drain_places: Arc::default(),
+            drains: Arc::default(),
             handshake: HANDSHAKE_TIMEOUT,
             drain_time: REFUSAL_DRAIN_TIME,
+            drain_place_wait: REFUSAL_DRAIN_TIME,
             stop: STOP_BOUND,
             #[cfg(any(test, feature = "test-support"))]
             act_gate: None,
@@ -582,7 +667,7 @@ fn log_drain(r: Refusing, (read, end): (usize, DrainEnd)) {
     match end {
         DrainEnd::Eof => log::info!("{line}"),
         DrainEnd::PoolFull => log::warn!(
-            "{line}; all {DRAIN_PLACES} drains are busy, so it closed without reading what the client sent (the client may see a reset)"
+            "{line}; all {DRAIN_PLACES} drains are busy and none was given back within the wait for a place, so it closed without reading what the client sent (the client may see a reset)"
         ),
         _ => log::warn!("{line}; the client may see a reset"),
     }
@@ -723,19 +808,24 @@ fn serve_connection(
                 code: end,
                 sent,
             };
-            // The place goes back before the client can see the end; the drain holds a drain place instead.
-            let draining = Place::take(&bounds.drain_places, DRAIN_PLACES);
+            // The place goes back before the client can see the end; the drain holds a drain place instead, waiting for one
+            // when every one is taken (`DrainPool`).
             drop(place);
+            let draining = DrainPool::take_within(
+                &bounds.drains,
+                bounds.drain_place_wait,
+                &reader.get_ref().stop,
+            );
             let _ = stream.shutdown(Shutdown::Write);
             match draining {
-                Some(draining) => {
+                Ok(draining) => {
                     log_drain(
                         refusing,
                         drain(&mut reader, Instant::now() + bounds.drain_time),
                     );
                     drop(draining);
                 }
-                None => log_drain(refusing, (0, DrainEnd::PoolFull)),
+                Err(none) => log_drain(refusing, (0, none.drain_end())),
             }
             return;
         }
@@ -1102,11 +1192,18 @@ impl Accepting {
             };
             // The client sees the refusal and then the end at once, but the socket is closed only once the client's input is
             // drained: a socket closed with unread data is reset, and the reset can reach the client before the refusal
-            // (2026-11-07). The drain has its own thread, at most [`DRAIN_PLACES`] at a time.
-            let drain = Place::take(&self.bounds.drain_places, DRAIN_PLACES);
+            // (2026-11-07). The drain has its own thread, at most [`DRAIN_PLACES`] at a time; with every place taken the
+            // accept waits for one (`DrainPool`), so drains that have not run yet slow the next accept instead of resetting
+            // this client. The stop's lock is not needed by a drain, so holding the list here cannot keep a place from
+            // coming back, and the wait sees the stop within a slice.
+            let drain = DrainPool::take_within(
+                &self.bounds.drains,
+                self.bounds.drain_place_wait,
+                &self.stop,
+            );
             let _ = stream.shutdown(Shutdown::Write);
             match drain {
-                Some(draining) => {
+                Ok(draining) => {
                     let stream = Arc::new(stream);
                     let kept = Arc::downgrade(&stream);
                     let bounds = self.bounds.clone();
@@ -1121,7 +1218,7 @@ impl Accepting {
                         },
                     );
                 }
-                None => log_drain(refusing, (0, DrainEnd::PoolFull)),
+                Err(none) => log_drain(refusing, (0, none.drain_end())),
             }
             return;
         };
@@ -1389,21 +1486,21 @@ mod tests {
 
     use crate::test_log::{LOGGED, install as capture_logs, wait_for_line};
 
-    /// The hang guard of a wait for something that must come (a log line, a stop): never a pause.
-    const GUARD: Duration = Duration::from_secs(20);
-
     /// Waits for the line about connection `id` that holds `text`.
     fn wait_logged(id: u64, text: &str) -> String {
         let prefix = format!("paddock_mcp: connection a{id} ");
-        wait_for_line(|l| l.starts_with(&prefix) && l.contains(text), GUARD)
-            .unwrap_or_else(|| panic!("no line for connection a{id} with {text:?}"))
+        wait_for_line(
+            |l| l.starts_with(&prefix) && l.contains(text),
+            paddock_testkit::HANG_GUARD,
+        )
+        .unwrap_or_else(|| panic!("no line for connection a{id} with {text:?}"))
     }
 
     /// The id the listener gave the connection whose client end is `client`, from its "accepted" or "refused" line (logged
     /// before the client can read anything).
     fn id_by_port(client: &TcpStream) -> u64 {
         let needle = format!(" from port {} ", client.local_addr().unwrap().port());
-        let line = wait_for_line(|l| l.contains(&needle), GUARD).unwrap();
+        let line = wait_for_line(|l| l.contains(&needle), paddock_testkit::HANG_GUARD).unwrap();
         line["paddock_mcp: connection a".len()..]
             .split(' ')
             .next()
@@ -1414,7 +1511,8 @@ mod tests {
 
     /// A key-refused or busy client's view: everything until the end, which must be one whole refusal line with `code`.
     fn read_refusal_then_end(s: &mut TcpStream, code: &str) {
-        s.set_read_timeout(Some(GUARD)).unwrap();
+        s.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+            .unwrap();
         let mut received = Vec::new();
         let end = s.read_to_end(&mut received);
         let text = String::from_utf8_lossy(&received);
@@ -1454,7 +1552,8 @@ mod tests {
         let gone = io::Error::from(io::ErrorKind::InvalidInput);
         drain_unread(refusing, Err(Setup::Gone(gone)), &Bounds::serving());
         let needle = format!("connection ended id=a{id} ");
-        let line = wait_for_line(|l| l.contains(&needle), GUARD).expect("an end line");
+        let line = wait_for_line(|l| l.contains(&needle), paddock_testkit::HANG_GUARD)
+            .expect("an end line");
         assert!(
             line.contains("code=busy") && line.contains("reason=sent"),
             "{line}"
@@ -1466,7 +1565,8 @@ mod tests {
         let none = io::Error::from(io::ErrorKind::OutOfMemory);
         drain_unread(refusing, Err(Setup::Failed(none)), &Bounds::serving());
         let needle = format!("connection ended id=a{id} ");
-        let line = wait_for_line(|l| l.contains(&needle), GUARD).expect("an end line");
+        let line = wait_for_line(|l| l.contains(&needle), paddock_testkit::HANG_GUARD)
+            .expect("an end line");
         assert!(line.contains("drain=failed"), "{line}");
     }
 
@@ -1479,9 +1579,11 @@ mod tests {
         reset_on_close(&client);
         drop(client);
         let stop = Arc::new(AtomicBool::new(false));
-        paddock_testkit::wait_until_within("the reset to reach the socket", GUARD, || {
-            matches!(read_half(&server_end, stop.clone()), Err(Setup::Gone(_)))
-        });
+        paddock_testkit::wait_until_within(
+            "the reset to reach the socket",
+            paddock_testkit::HANG_GUARD,
+            || matches!(read_half(&server_end, stop.clone()), Err(Setup::Gone(_))),
+        );
     }
 
     /// A listener whose one place is held by a paired client, so the next client is refused `busy`.
@@ -1763,13 +1865,17 @@ mod tests {
         capture_logs();
         let keys = Arc::new(crate::keys::KeyStore::new());
         let (_, key) = keys.issue("holder", 1).unwrap();
-        // Drains far longer than the test, so the silent clients below hold every drain place however slow the machine is.
+        // Drains far longer than the test, so the silent clients below hold every drain place however slow the machine is,
+        // and no wait for a place, so the next refusal finds none.
         let serving = serve_with(
             test_server(),
             keys,
             TcpListener::bind("127.0.0.1:0").unwrap(),
             1,
-            bounds(HANDSHAKE_TIMEOUT, Duration::from_secs(600)),
+            Bounds {
+                drain_place_wait: Duration::ZERO,
+                ..bounds(HANDSHAKE_TIMEOUT, Duration::from_secs(600))
+            },
         )
         .unwrap();
         let mut holder = TcpStream::connect(serving.addr()).unwrap();
@@ -1807,6 +1913,100 @@ mod tests {
         drop(serving);
     }
 
+    /// Regression (CI run 10915, Windows, `transports::a_client_turned_down_for_lack_of_places_reads_the_refusal_not_a_reset`
+    /// failed at attempt 48 with os error 10053 before the refusal): every busy refusal starts a drain thread, and on a loaded
+    /// runner those threads had not run yet when the next refusals came, so with every drain place taken the next connection
+    /// was closed at once with its key line unread, an abortive close that discarded the refusal. Drains that have not run are
+    /// silent refused clients here, which hold the places the same way. The act gate holds the listener until the late
+    /// client's key line has arrived, so the old close is always one with unread data. A refusal that finds every drain place
+    /// taken waits for one (the place wait is far beyond the test's guard, so a freed place is the only way on).
+    #[test]
+    fn a_refused_client_that_finds_every_drain_taken_reads_the_refusal_then_the_end() {
+        capture_logs();
+        let armed = Arc::new(AtomicBool::new(false));
+        let gate_armed = armed.clone();
+        let gate: ActGate = Arc::new(move |s: &TcpStream| {
+            if gate_armed.load(Ordering::SeqCst) {
+                s.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+                    .unwrap();
+                let _ = s.peek(&mut [0u8; 1]);
+            }
+        });
+        let (serving, _holder) = busy_listener(Bounds {
+            drain_time: Duration::from_secs(600),
+            drain_place_wait: Duration::from_secs(600),
+            act_gate: Some(gate),
+            ..Bounds::serving()
+        });
+        let mut pending: Vec<TcpStream> = (0..DRAIN_PLACES)
+            .map(|_| {
+                let mut s = TcpStream::connect(serving.addr()).unwrap();
+                read_refusal_then_end(&mut s, "busy");
+                s
+            })
+            .collect();
+        armed.store(true, Ordering::SeqCst);
+        let mut late = TcpStream::connect(serving.addr()).unwrap();
+        late.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+            .unwrap();
+        late.write_all(b"{\"key\":\"pmk_late\"}\n").unwrap();
+        id_by_port(&late);
+        armed.store(false, Ordering::SeqCst);
+        // One of the earlier clients leaves: its drain ends and gives its place to the late client's.
+        drop(pending.pop());
+        // The listener is done with the late client once it has refused the next one: the old close (and its reset) has
+        // happened before the late client reads anything.
+        let next = TcpStream::connect(serving.addr()).unwrap();
+        id_by_port(&next);
+        let mut reader = BufReader::new(late);
+        let mut line = String::new();
+        let read = std::io::BufRead::read_line(&mut reader, &mut line);
+        assert!(read.is_ok(), "the refusal was lost: {read:?}");
+        assert!(line.contains("\"code\":\"busy\""), "{line}");
+        line.clear();
+        let end = std::io::BufRead::read_line(&mut reader, &mut line);
+        assert!(matches!(end, Ok(0)), "then the end, not {end:?} ({line:?})");
+        drop(pending);
+        drop(next);
+        drop(serving);
+    }
+
+    /// A refusal waiting for a drain place does not hold up a stop (ADR 0076: every owned thread ends within a bound): the
+    /// wait sees the stop, the connection is closed undrained and its drain line says `stopped`, not `poolFull`. The place
+    /// wait and the drains are far beyond the test's guard, so only the stop can end the wait.
+    #[test]
+    fn a_refusal_waiting_for_a_drain_place_ends_at_the_stop() {
+        capture_logs();
+        let (serving, _holder) = busy_listener(Bounds {
+            drain_time: Duration::from_secs(600),
+            drain_place_wait: Duration::from_secs(600),
+            ..Bounds::serving()
+        });
+        let pending: Vec<TcpStream> = (0..DRAIN_PLACES)
+            .map(|_| {
+                let mut s = TcpStream::connect(serving.addr()).unwrap();
+                read_refusal_then_end(&mut s, "busy");
+                s
+            })
+            .collect();
+        let late = TcpStream::connect(serving.addr()).unwrap();
+        // Logged before the refusal is written and the accept waits for a place.
+        let id = id_by_port(&late);
+        let (stopped, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            serving.stop();
+            let _ = stopped.send(());
+        });
+        assert!(
+            returned.recv_timeout(paddock_testkit::HANG_GUARD).is_ok(),
+            "the stop waited for the place"
+        );
+        let line = wait_logged(id, "drained");
+        assert!(line.contains("drain stopped after "), "{line}");
+        drop(pending);
+        drop(late);
+    }
+
     /// Regression (CI run 7761, macOS, under load): a client reconnecting at once after its refusal was refused again while
     /// the drain of its previous connection had not yet run, so with the one drain place taken the new connection was closed
     /// with its key line unread, and the client read a reset after the refusal instead of the end. A drain that has not run
@@ -1840,7 +2040,8 @@ mod tests {
         assert!(first.contains("\"code\":\"busy\""), "{first}");
         for attempt in 0..20 {
             let mut s = TcpStream::connect(serving.addr()).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            s.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+                .unwrap();
             s.write_all(hello.as_bytes()).unwrap();
             let mut reader = BufReader::new(s);
             let mut line = String::new();
@@ -1980,12 +2181,16 @@ mod tests {
         )
         .unwrap();
         serving.stop.store(true, Ordering::SeqCst);
-        paddock_testkit::wait_until_within("the accept thread to end by itself", GUARD, || {
-            serving
-                .accept
-                .as_ref()
-                .is_some_and(|m| m.handle.is_finished())
-        });
+        paddock_testkit::wait_until_within(
+            "the accept thread to end by itself",
+            paddock_testkit::HANG_GUARD,
+            || {
+                serving
+                    .accept
+                    .as_ref()
+                    .is_some_and(|m| m.handle.is_finished())
+            },
+        );
         serving.shutdown();
     }
 
@@ -2021,7 +2226,7 @@ mod tests {
             serving.stop();
             let _ = done.send(());
         });
-        let returned = stopped.recv_timeout(GUARD);
+        let returned = stopped.recv_timeout(paddock_testkit::HANG_GUARD);
         drop(release);
         assert!(
             returned.is_ok(),
@@ -2029,7 +2234,7 @@ mod tests {
         );
         let line = wait_for_line(
             |l| l.contains(&format!("listener on port {port} stopped")),
-            GUARD,
+            paddock_testkit::HANG_GUARD,
         )
         .expect("a line for the stop");
         assert!(
@@ -2106,7 +2311,9 @@ mod tests {
             serving.conns.lock().unwrap().is_empty(),
             "a thread was started for a connection accepted during the stop"
         );
-        client.set_read_timeout(Some(GUARD)).unwrap();
+        client
+            .set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+            .unwrap();
         let mut rest = Vec::new();
         let end = client.read_to_end(&mut rest);
         assert!(
@@ -2120,7 +2327,7 @@ mod tests {
                     "from port {port} closed: the listener is stopping"
                 ))
             },
-            GUARD,
+            paddock_testkit::HANG_GUARD,
         )
         .expect("a line for the connection closed during the stop");
         drop(serving);
@@ -2146,7 +2353,9 @@ mod tests {
         let (stop, conns) = (serving.stop.clone(), serving.conns.clone());
         let (release, stuck) = std::sync::mpsc::channel::<()>();
         let stand_in = Member::spawn("the accept thread".into(), Weak::new(), move || {
-            paddock_testkit::wait_until_within("the stop", GUARD, || stop.load(Ordering::SeqCst));
+            paddock_testkit::wait_until_within("the stop", paddock_testkit::HANG_GUARD, || {
+                stop.load(Ordering::SeqCst)
+            });
             spawn_member(
                 &mut conns.lock().unwrap(),
                 "a connection accepted during the stop".into(),
@@ -2161,10 +2370,10 @@ mod tests {
         serving.stop();
         drop(release);
         // The real accept thread sees the stop at its backstop.
-        let _ = real.end_within(Instant::now() + GUARD);
+        let _ = real.end_within(Instant::now() + paddock_testkit::HANG_GUARD);
         let line = wait_for_line(
             |l| l.contains(&format!("listener on port {port} stopped")),
-            GUARD,
+            paddock_testkit::HANG_GUARD,
         )
         .expect("a line for the stop");
         assert!(
@@ -2202,12 +2411,12 @@ mod tests {
             let _ = done.send(());
         });
         assert!(
-            stopped.recv_timeout(GUARD).is_ok(),
+            stopped.recv_timeout(paddock_testkit::HANG_GUARD).is_ok(),
             "the stop waited for a member that had panicked (its bound is 600 s)"
         );
         let line = wait_for_line(
             |l| l.contains(&format!("listener on port {port} stopped")),
-            GUARD,
+            paddock_testkit::HANG_GUARD,
         )
         .expect("a line for the stop");
         assert!(line.contains("1 panicked"), "{line}");
@@ -2236,7 +2445,7 @@ mod tests {
             let _ = done.send(());
         });
         assert!(
-            stopped.recv_timeout(GUARD).is_ok(),
+            stopped.recv_timeout(paddock_testkit::HANG_GUARD).is_ok(),
             "stop did not return without a wake connection"
         );
     }

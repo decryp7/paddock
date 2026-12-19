@@ -1,0 +1,15 @@
+2026-12-13T03:45:44.1058655Z Job: app
+2026-12-13T03:47:36.6495310Z [32;1m    Starting[0m [1m327[0m tests across [1m1[0m binary
+2026-12-13T03:47:36.9547213Z [32;1m     Summary[0m [   0.305s] [1m327[0m tests run: [1m327[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-13T03:47:59.3339542Z [32;1m    Starting[0m [1m605[0m tests across [1m5[0m binaries
+2026-12-13T03:48:04.0471792Z [32;1m     Summary[0m [   4.713s] [1m605[0m tests run: [1m605[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-13T03:48:52.6981334Z [32;1m    Starting[0m [1m670[0m tests across [1m10[0m binaries
+2026-12-13T03:49:00.9188456Z [32;1m     Summary[0m [   8.221s] [1m670[0m tests run: [1m670[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-13T03:49:35.8762213Z [32;1m    Starting[0m [1m242[0m tests across [1m4[0m binaries
+2026-12-13T03:49:40.9850698Z [32;1m     Summary[0m [   5.109s] [1m242[0m tests run: [1m242[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-13T03:51:01.5348119Z Success - Post Angular build cache
+2026-12-13T03:51:01.9396472Z Success - Post npm download cache
+2026-12-13T03:51:01.9998137Z Success - Post ./.gitea/actions/node-caches
+2026-12-13T03:51:02.4128611Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T03:51:02.4130451Z Cleaning up container for job app pitwall (ubuntu-latest)
+2026-12-13T03:51:05.0463987Z Job succeeded

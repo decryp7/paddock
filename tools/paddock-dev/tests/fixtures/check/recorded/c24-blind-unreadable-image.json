@@ -1,0 +1,20 @@
+{
+  "reason": "An image that is listed but cannot be read: the JavaScript check threw while hashing it; the port says not measured.",
+  "js": {
+    "app": "fixture",
+    "checks": [
+      "C24"
+    ],
+    "findings": [
+      {
+        "check": "C24",
+        "severity": "error",
+        "file": "",
+        "line": 1,
+        "message": "the check crashed: EACCES: permission denied, open '/private/tmp/claude-501/-Volumes-vault-dev-dev-decryptology-net-paddock/bda94591-8095-4a5a-bad2-cc1767a63f00/scratchpad/wp-impl-r54/js-old/tmphknnn1l2/docs/screenshots/dark/a.png'"
+      }
+    ],
+    "errors": 1,
+    "warnings": 0
+  }
+}

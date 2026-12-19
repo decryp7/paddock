@@ -1,0 +1,6 @@
+2026-12-11T15:55:36.1131145Z Job: app
+2026-12-11T15:57:03.1176564Z [32;1m    Starting[0m [1m663[0m tests across [1m10[0m binaries
+2026-12-11T15:57:34.5117500Z [32;1m     Summary[0m [  31.395s] [1m663[0m tests run: [1m663[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-11T15:58:07.1638986Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T15:58:07.1638986Z Cleaning up container for job app pitwall (windows-latest)
+2026-12-11T15:58:13.0444924Z Job succeeded

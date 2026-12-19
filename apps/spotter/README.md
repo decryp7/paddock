@@ -50,7 +50,7 @@ cargo test --workspace                 # engine tests
 PW_PORT=4370 npx playwright test --workers=1   # browser flows (Spotter uses port 4370, not the default)
 ```
 
-Use `CARGO_BUILD_JOBS=2` and a private `CARGO_TARGET_DIR` on a shared machine. Full instructions, quality gates and
+Use a private `CARGO_TARGET_DIR` on a shared machine (no job count: cargo's own default). Full instructions, quality gates and
 load rules are in [docs/development.md](docs/development.md); releases in [docs/releasing.md](docs/releasing.md).
 
 ## Screenshots

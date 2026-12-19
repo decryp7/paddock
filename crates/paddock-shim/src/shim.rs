@@ -4,11 +4,10 @@ use crate::event::{RunEvent, Sinks};
 use crate::project::{self, Project};
 use crate::resolve::{Own, find_real};
 use crate::sinks::{RunLogSink, StallReport};
-use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_cpu_time};
+use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_progress};
 use paddock_throttle::boot::{self, env_get};
 use paddock_throttle::clock::{Clock, SystemClock};
 use paddock_throttle::exit::{self, describe_exit};
-use paddock_throttle::gate::step_env;
 use paddock_throttle::hang::{HangWatch, Verdict};
 use paddock_throttle::lock::{Request, Throttle, WaitNote};
 use paddock_throttle::procs::OsProcs;
@@ -169,6 +168,7 @@ fn supervised(
         high: train,
         expected_secs: None,
         row: None,
+        light: false,
     };
     let opts = RunOpts {
         gate: true,
@@ -204,7 +204,6 @@ fn supervised(
         Arc::clone(&h.log),
     )));
 
-    let share = admitted.as_ref().map_or(1, |a| a.acq.share());
     let mut cmd = command(real);
     cmd.args(args);
     cmd.env("DEVKIT_RUN_ID", &run_id);
@@ -212,10 +211,7 @@ fn supervised(
         let held = format!("{run_id}:{}", h.pid);
         cmd.env(HELD_VAR, &held).env("HEAVY_HELD", &held);
     }
-    // ER-48: the tool's threads are its share of the cores; a variable the caller set wins (ER-47).
-    cmd.envs(step_env(h.cfg.cpus, share, &|k| {
-        std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
-    }));
+    // No thread or job number is set: the tool uses its own default and the caller's variables reach it unchanged (ER-47).
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -281,10 +277,8 @@ fn supervised(
             && let (Some(w), Some(id)) = (watch.as_mut(), id)
         {
             let now = since();
-            // Nothing is piped, so the byte count stays 0: only the CPU time of the tool's tree can show life.
-            if let Verdict::Hung(quiet) = w.observe(now, 0, || {
-                tree_cpu_time(id).map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
-            }) {
+            // Nothing is piped, so the byte count stays 0: only the CPU time and I/O of the tool's tree can show life.
+            if let Verdict::Hung(quiet) = w.observe(now, 0, || tree_progress(id)) {
                 #[expect(
                     clippy::disallowed_methods,
                     reason = "a production read after the event that settles it: the hang verdict means the whole stall window passed with no CPU, and a stop lasts until the tool is resumed, so the read follows the window instead of racing a change; it only excuses a paused tool (App Tamer) and any other state ends it, as before"

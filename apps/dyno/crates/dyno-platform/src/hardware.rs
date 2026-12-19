@@ -18,6 +18,24 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a test waits for a tool (a stand-in program), by the same rule as the product's limit: a hang detector with a wide margin.
+/// Measured (docs/benchmarks.md, 2026-12-12, "hang-detector limits"): one stall of the Windows runner host of about 12 s ended four
+/// healthy tests at the product's 10 s (CI run 10218); the same tests take 0.3 to 0.7 s, the slowest stand-in test 2.3 s.
+#[cfg(test)]
+const TEST_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The time a tool run may take: the product's limit, and in a test the measured limit of its class.
+fn tool_timeout() -> Duration {
+    #[cfg(test)]
+    {
+        TEST_TOOL_TIMEOUT
+    }
+    #[cfg(not(test))]
+    {
+        TOOL_TIMEOUT
+    }
+}
 use dyno_core::hardware::NO_BATTERY;
 
 /// The reader of the OS's CPU speed limit for this OS.
@@ -88,7 +106,7 @@ pub fn locate_smartctl(own_tools: &Path) -> Option<PathBuf> {
 pub fn smartctl_version(program: &Path) -> Option<String> {
     let mut cmd = crate::process::command(program);
     cmd.arg("--version");
-    crate::process::output_text(cmd, TOOL_TIMEOUT)
+    crate::process::output_text(cmd, tool_timeout())
         .ok()
         .and_then(|t| crate::parse::hardware::parse_smartctl_version(&t))
 }
@@ -170,7 +188,7 @@ impl ThrottleSignals for PmsetTherm {
     fn read(&mut self) -> Reading<OsThrottle> {
         let mut cmd = crate::process::command("/usr/bin/pmset");
         cmd.args(["-g", "therm"]);
-        match crate::process::output_text(cmd, TOOL_TIMEOUT) {
+        match crate::process::output_text(cmd, tool_timeout()) {
             Ok(text) => match crate::parse::hardware::parse_pmset_therm(&text) {
                 Some(t) => Reading::Available(t),
                 None => Reading::unavailable("macOS did not say whether it limits the CPU's speed."),
@@ -333,7 +351,7 @@ impl SmartctlWear {
         cmd.args(args);
         let started = std::time::Instant::now();
         // smartctl's exit status is a bit mask of findings, not a failure flag: judge the JSON.
-        let out = crate::process::run_with_timeout(cmd, TOOL_TIMEOUT).map_err(|e| e.to_string())?;
+        let out = crate::process::run_with_timeout(cmd, tool_timeout()).map_err(|e| e.to_string())?;
         Ok(Run {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             code: out.status.code(),
@@ -469,7 +487,7 @@ impl BatteryCapacitySource for MacBattery {
     fn read(&mut self) -> Reading<BatteryCapacity> {
         let mut cmd = crate::process::command("/usr/sbin/ioreg");
         cmd.args(["-rn", "AppleSmartBattery"]);
-        match crate::process::output_text(cmd, TOOL_TIMEOUT) {
+        match crate::process::output_text(cmd, tool_timeout()) {
             Ok(text) => {
                 crate::parse::hardware::parse_mac_battery(&text).map_or_else(|| Reading::unavailable(NO_BATTERY), Reading::Available)
             }
@@ -612,7 +630,7 @@ impl BatteryCapacitySource for WindowsBattery {
         let run = |file: &Path| {
             let mut cmd = crate::process::command(&powercfg);
             cmd.arg("/batteryreport").arg("/xml").arg("/output").arg(file);
-            crate::process::run_with_timeout(cmd, TOOL_TIMEOUT)
+            crate::process::run_with_timeout(cmd, tool_timeout())
         };
         match with_report(&std::env::temp_dir(), run) {
             Err(_) => Reading::unavailable("Dyno could not create a temporary folder for the battery report."),
@@ -897,6 +915,21 @@ mod tests {
             .unwrap()
             .program()
             .to_path_buf()
+    }
+
+    /// The product waits 10 s for a tool; a test that starts a stand-in program waits for the measured limit of its own class.
+    #[test]
+    fn a_test_waits_for_a_stand_in_longer_than_a_stalled_host_takes_and_the_product_keeps_its_limit() {
+        assert_eq!(
+            TOOL_TIMEOUT,
+            Duration::from_secs(10),
+            "the product's limit is not changed for tests"
+        );
+        assert_eq!(tool_timeout(), TEST_TOOL_TIMEOUT);
+        assert!(
+            TEST_TOOL_TIMEOUT >= Duration::from_secs(30),
+            "a 12 s stall of a Windows host (run 10218) must not end a read"
+        );
     }
 
     #[test]

@@ -21,6 +21,9 @@ pub const MAX_AGE: Duration = Duration::from_secs(14 * 86_400);
 pub const MAX_LOG_BYTES: u64 = 128 * 1024 * 1024;
 /// The most entries one eviction looks at (a folder filled by something else cannot keep a run busy).
 const MAX_SCAN: usize = 4096;
+/// The variable that names a file for the run's end record (the caller owns the file): a caller that must know how a run ended
+/// reads it through [`read_end_of`], never a line of the log text (ER-42).
+pub const END_FILE_VAR: &str = "THROTTLE_END_FILE";
 /// The environment variable that names the dev-targets folder (docs/dev-setup.md).
 pub const DEV_TARGETS_ENV: &str = "PADDOCK_DEV_TARGETS";
 
@@ -156,6 +159,112 @@ pub fn prune(runs: &Path, agent: &str, keep: usize, max_age: Duration, now: Syst
     out
 }
 
+/// The `throttle` key and value of the final record.
+const END_KIND: &str = "run-end";
+/// The record's schema version.
+const END_VERSION: u64 = 1;
+/// The first line of every run log from this version on: it says the log ends with a [`RunEnd`] record, so a reader can tell such a log
+/// from one an older throttle wrote (which never gets one) at once, instead of waiting for a record that will not come.
+pub const LOG_HEADER: &str = "throttle: run-log v1; the last line is the run's end record";
+
+/// Whether the log whose first bytes are `head` was written by a throttle that writes the end record: `None` while the log is empty (it
+/// cannot be told yet), `Some(true)` with the header as its first line, `Some(false)` with anything else first.
+pub fn writes_end_record(head: &str) -> Option<bool> {
+    let first = head.lines().next()?;
+    Some(first.trim_end() == LOG_HEADER)
+}
+
+/// How much of a log's end [`read_end`] needs: the record is one short line, the last of the file.
+pub const END_TAIL_BYTES: u64 = 4096;
+
+/// How a throttled command ended: the final record of its run log (user decision 422). One JSON line, written once, last, so a waiter
+/// reads it through [`read_end`] and never matches the queue lines above it (ER-42).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunEnd {
+    /// The command's exit code.
+    pub exit: i32,
+    /// Seconds the command ran (not the time queued).
+    pub seconds: f64,
+    /// Whether the hang detector ended it.
+    pub hung: bool,
+    /// The command's class ([`crate::quiet::Class::name`]); `None` in a record written before the measure.
+    pub class: Option<String>,
+    /// The longest stretch, in seconds, with no output and no CPU change (decision 411); `None` when it was not measured.
+    pub quiet_max_secs: Option<f64>,
+}
+
+impl RunEnd {
+    /// The record line for the log at `log`: it names that log, so a record copied into another log (a nested run's output) is never
+    /// taken for that log's own end.
+    pub fn record(&self, log: &Path) -> String {
+        serde_json::json!({
+            "throttle": END_KIND,
+            "v": END_VERSION,
+            "exit": self.exit,
+            "seconds": self.seconds,
+            "state": if self.hung { "hung" } else { "ran" },
+            "class": self.class,
+            "quiet_max_secs": self.quiet_max_secs,
+            "log": log.to_string_lossy(),
+        })
+        .to_string()
+    }
+}
+
+/// Writes the end record to the caller's own file `path` (it names that file as its log, so [`read_end_of`] reads it back). Best
+/// effort: a file that cannot be written leaves the caller with "not measured", never a failed run.
+pub fn write_end_file(path: &Path, end: &RunEnd) {
+    let _ = std::fs::write(path, format!("{}\n", end.record(path)));
+}
+
+/// The end of the run whose log is `log`, read from `tail` (the last [`END_TAIL_BYTES`] of its text, or all of it). Only the last
+/// non-empty line counts, and only when it is a version-1 `run-end` record that names this very log; anything else (queue lines, a
+/// line that merely looks like an ending, another run's record) is `None`: the run has not ended as far as the log says.
+pub fn read_end(tail: &str, log: &Path) -> Option<RunEnd> {
+    let last = tail.lines().rev().find(|l| !l.trim().is_empty())?;
+    let v: serde_json::Value = serde_json::from_str(last.trim()).ok()?;
+    if v["throttle"] != END_KIND
+        || v["v"] != END_VERSION
+        || v["log"].as_str() != Some(&log.to_string_lossy())
+    {
+        return None;
+    }
+    let state = v["state"].as_str()?;
+    Some(RunEnd {
+        exit: i32::try_from(v["exit"].as_i64()?).ok()?,
+        seconds: v["seconds"].as_f64()?,
+        hung: match state {
+            "hung" => true,
+            "ran" => false,
+            _ => return None,
+        },
+        class: v["class"].as_str().map(String::from),
+        quiet_max_secs: v["quiet_max_secs"].as_f64(),
+    })
+}
+
+/// The end record of the run log at `path`, read from its last [`END_TAIL_BYTES`].
+pub fn read_end_of(path: &Path) -> Option<RunEnd> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(END_TAIL_BYTES)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    if let Some(end) = read_end(&text, path) {
+        return Some(end);
+    }
+    // The record names the log by the path it was written under; the same folder reached by another spelling (a link) is the same log.
+    let recorded = text.lines().rev().find(|l| !l.trim().is_empty())?;
+    let recorded: serde_json::Value = serde_json::from_str(recorded.trim()).ok()?;
+    let recorded = Path::new(recorded["log"].as_str()?);
+    (recorded.file_name() == path.file_name())
+        .then(|| read_end(&text, recorded))
+        .flatten()
+}
+
 /// An open run log. Shared by the output pumps; writes past [`MAX_LOG_BYTES`] are dropped after one note.
 #[derive(Debug)]
 pub struct RunLog {
@@ -185,7 +294,9 @@ impl RunLog {
             };
             let path = dir.join(name);
             match File::options().write(true).create_new(true).open(&path) {
-                Ok(file) => {
+                Ok(mut file) => {
+                    // The header is the log's first line (not counted against `max`: a log is never empty of it).
+                    let _ = writeln!(file, "{LOG_HEADER}");
                     return Ok(RunLog {
                         path,
                         file: Mutex::new(file),
@@ -225,6 +336,11 @@ impl RunLog {
         }
     }
 
+    /// Appends the run's one final record ([`RunEnd`], user decision 422): the last line of the log, written once when the command ends.
+    pub fn finish(&self, end: &RunEnd) {
+        self.note(&end.record(&self.path));
+    }
+
     /// Appends throttle's own closing line.
     pub fn note(&self, line: &str) {
         if let Ok(mut f) = self.file.lock() {
@@ -237,6 +353,137 @@ impl RunLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn log_path() -> PathBuf {
+        paddock_testkit::path::abs([
+            "srv",
+            "runs",
+            "agent",
+            "20261215T000000.000Z-cargo-test.log",
+        ])
+    }
+
+    /// The lines a queued run prints that look like an ending (user decision 422): none of them is the record.
+    const CHATTER: &str = "throttle: pre-push summary: exit 0, 20.9 s, ran; log /x.log\n\
+        throttle: pre-push done rc=0 at 02:26:34Z, ran 21s (held 21s, waited 1515s), releasing\n\
+        throttle: pre-push timing queued 1515.3 s, ran 20.9 s\n";
+
+    #[test]
+    fn the_class_and_the_quiet_gap_are_read_back_from_the_log_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let log = RunLog::create(d.path(), "A", "20261125T072833.123Z", "cargo", 1000).unwrap();
+        log.write(b"output\n");
+        log.finish(&RunEnd {
+            exit: 0,
+            seconds: 4.0,
+            hung: false,
+            class: Some("cargo-test".into()),
+            quiet_max_secs: Some(2.5),
+        });
+        let end = read_end_of(log.path()).expect("the record");
+        assert_eq!(
+            (end.class.as_deref(), end.quiet_max_secs),
+            (Some("cargo-test"), Some(2.5))
+        );
+        // A log with no record (an older throttle, or a run still going) has no end.
+        std::fs::write(d.path().join("20261125T072833.123Z-x.log"), "just output\n").unwrap();
+        assert_eq!(
+            read_end_of(&d.path().join("20261125T072833.123Z-x.log")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_final_record_is_read_back_and_only_when_it_is_the_last_line_of_its_own_log() {
+        let end = RunEnd {
+            exit: 3,
+            seconds: 12.5,
+            hung: false,
+            class: None,
+            quiet_max_secs: None,
+        };
+        let line = end.record(&log_path());
+        assert_eq!(
+            read_end(&format!("{CHATTER}{line}\n"), &log_path()),
+            Some(end.clone())
+        );
+        // Positive control: the same record with the hung state.
+        let hung = RunEnd {
+            hung: true,
+            ..end.clone()
+        };
+        assert_eq!(read_end(&hung.record(&log_path()), &log_path()), Some(hung));
+        // Queue chatter that looks like an ending is never the end.
+        assert_eq!(read_end(CHATTER, &log_path()), None);
+        // The record above other output is not the last line: the run is still writing.
+        assert_eq!(
+            read_end(&format!("{line}\nmore output\n"), &log_path()),
+            None
+        );
+        // A record naming another log (a nested run's, copied into this log) is not this log's end.
+        let other = paddock_testkit::path::abs(["srv", "runs", "agent", "other.log"]);
+        assert_eq!(read_end(&end.record(&other), &log_path()), None);
+        // A broken or unknown record is not an end (ER-33).
+        for bad in [
+            r#"{"throttle":"run-end","v":2,"exit":0,"seconds":1.0,"state":"ran"}"#,
+            "{not json",
+            "",
+        ] {
+            assert_eq!(read_end(bad, &log_path()), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_header_tells_a_log_with_end_records_from_an_older_one() {
+        assert_eq!(
+            writes_end_record(""),
+            None,
+            "an empty log cannot be told yet"
+        );
+        assert_eq!(
+            writes_end_record(&format!("{LOG_HEADER}\nmore\n")),
+            Some(true)
+        );
+        assert_eq!(writes_end_record("cargo: compiling\n"), Some(false));
+        assert_eq!(
+            writes_end_record("throttle: pre-push waiting 62s\n"),
+            Some(false)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let log =
+            RunLog::create(dir.path(), "agent", "20261215T000000.000Z", "h", 1 << 20).unwrap();
+        assert_eq!(
+            writes_end_record(&std::fs::read_to_string(log.path()).unwrap()),
+            Some(true),
+            "a new log has the header from its creation"
+        );
+    }
+
+    #[test]
+    fn a_run_log_ends_with_its_record_after_throttles_own_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let log =
+            RunLog::create(dir.path(), "agent", "20261215T000000.000Z", "t", 1 << 20).unwrap();
+        log.write(b"output\n");
+        log.note("throttle: agent summary: exit 0, 1.0 s, ran");
+        let end = RunEnd {
+            exit: 0,
+            seconds: 1.0,
+            hung: false,
+            class: None,
+            quiet_max_secs: None,
+        };
+        assert_eq!(
+            read_end(&std::fs::read_to_string(log.path()).unwrap(), log.path()),
+            None,
+            "not ended yet"
+        );
+        log.finish(&end);
+        assert_eq!(
+            read_end(&std::fs::read_to_string(log.path()).unwrap(), log.path()),
+            Some(end)
+        );
+    }
 
     /// An invented absolute folder of this OS as the text the function reads (`/srv/dt` is not absolute on Windows, so no literal).
     fn abs_text(parts: &[&str]) -> String {
@@ -308,7 +555,9 @@ mod tests {
         log.write(b"more");
         let text = std::fs::read_to_string(log.path()).unwrap();
         assert!(
-            text.starts_with("0123456789\n[throttle: this log stops at 10 bytes"),
+            text.starts_with(&format!(
+                "{LOG_HEADER}\n0123456789\n[throttle: this log stops at 10 bytes"
+            )),
             "{text}"
         );
         assert!(!text.contains("abc") && !text.contains("more"));

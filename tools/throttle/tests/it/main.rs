@@ -4,6 +4,7 @@
 mod capture;
 mod filelock;
 mod leak;
+mod no_queue;
 mod places;
 mod procutil;
 mod real;

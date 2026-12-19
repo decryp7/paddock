@@ -14,6 +14,7 @@ use super::store::{FsStore, Lookup, Record, Store};
 use super::{Candidate, Decision, decide, read_allowed, write_allowed};
 use crate::git::git_text;
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_JOB_NAME, PADDOCK_RUN_ATTEMPT};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, run_bounded};
 use paddock_repo_graph::GitHistory;
@@ -154,7 +155,7 @@ fn blind_sites(root: &Path, workspace: &str) -> Result<Report, CliError> {
         text.extend(list.iter().map(|s| format!("    {s}")));
     }
     // A declaration with a problem and no blind site of its own is a finding as well.
-    for (dir, d) in &w.world.test_reads {
+    for (dir, d) in w.world.test_reads.iter() {
         if in_workspace(dir) && !all.contains_key(dir) && !d.problems().is_empty() {
             text.push(format!(
                 "{dir}: its `test-reads` declaration does not hold ({}); it stays Never",
@@ -620,9 +621,14 @@ fn nextest(
     if let Some(c) = &a.nextest_config {
         cmd.args(["--config-file", c]);
     }
-    if a.workspace == "crates" {
-        cmd.arg("--all-features");
-    }
+    // The workspace's build flags from its contract (`nextestArgs`: every feature in `crates`), the ones CI's leg and run-test build with (ER-62).
+    let flags = crate::ci_run::contract::nextest_args(root, &a.workspace, false).map_err(|why| {
+        fail(format!(
+            "::error::ci test-cache: the build flags of {} cannot be read: {why}. Next step: fix its paddock.ci.json `nextestArgs`.",
+            a.workspace
+        ))
+    })?;
+    cmd.args(&flags);
     let packages = (!whole).then(|| asked.iter().map(|p| format!("package(={p})")).collect::<Vec<_>>().join(" | "));
     let filter = match (a.filter.as_deref().filter(|f| !f.trim().is_empty()), packages) {
         (Some(user), Some(pk)) => Some(format!("({user}) & ({pk})")),
@@ -826,8 +832,8 @@ fn record(
         run: env_get("GITHUB_RUN_ID").unwrap_or_else(|| format!("local-{}", std::process::id())),
         // The job's display name and the run's attempt, which the CI step passes from its matrix (the reader finds the job by them,
         // trust.rs). Without them the record is untrusted in CI: fail closed.
-        job: env_get("PADDOCK_JOB_NAME").unwrap_or_default().trim().to_string(),
-        attempt: env_get("PADDOCK_RUN_ATTEMPT").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+        job: env_get(PADDOCK_JOB_NAME.name).unwrap_or_default().trim().to_string(),
+        attempt: env_get(PADDOCK_RUN_ATTEMPT.name).and_then(|v| v.trim().parse().ok()).unwrap_or(0),
         git_ref: env_get("GITHUB_REF").unwrap_or_default(),
         commit: git_text(root, &["rev-parse", "HEAD"]).unwrap_or_default().trim().to_string(),
         at: now(),
@@ -916,7 +922,7 @@ fn leg_filters(root: &Path, w: &World, workspace: &str, class: &RunnerClass) -> 
     } else {
         crate::plan_cmd::PADDOCK_DEV_CONTRACT
     };
-    let host = crate::plan_cmd::read_host_tests(root, contract, &w.graph.derived(workspace))?;
+    let host = crate::plan_cmd::read_host_tests(root, contract, &w.graph.derived(workspace).map_err(|e| e.to_string())?)?;
     let mut out = vec![String::new()];
     for leg in crate::plan_ci::workspace_legs(&crate::plan_ci::os_legs(), host.as_ref(), "", None) {
         if super::plan::class_of_runner(leg["os"].as_str().unwrap_or("")) == class.0 {
@@ -1051,9 +1057,12 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
         Ok(None) => return not_measured(format!("run {id} does not exist")),
         Err(e) => return not_measured(format!("run {id} could not be read: {e}")),
     };
-    if run.workflow() != "ci.yml" || !run.git_ref().starts_with("refs/heads/train/") || run.conclusion != "success" {
+    if run.workflow() != "ci.yml"
+        || crate::ci_runs::role::of_run(&run) != crate::ci_runs::role::Role::Landing
+        || run.conclusion != "success"
+    {
         return not_measured(format!(
-            "run {id} is not a green ci.yml run on a train ({} on {}, {})",
+            "run {id} is not a green ci.yml landing run ({} on {}, {})",
             run.workflow(),
             run.git_ref(),
             run.conclusion

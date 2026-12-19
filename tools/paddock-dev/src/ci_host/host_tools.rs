@@ -14,6 +14,7 @@ use crate::ci_isolation::home;
 use crate::ci_tool::{NETWORK_ENV, ToolCall};
 use crate::pathfind::on_path;
 use crate::safe_remove;
+use paddock_ci_config::settings::{PADDOCK_OUT, PADDOCK_ZIP};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
@@ -189,21 +190,25 @@ fn install_in(step: &mut Step<'_>, pin: &Pin, asset: &Asset, dest: &Path, work: 
     let file = work.join(archive);
     let mut log = Vec::new();
     let curl = ToolCall::new("curl")
-        .args(["-fsSL", "--retry", "3", "-o", &file.display().to_string(), url])
+        .args(["-fsSL"])
         .pass(NETWORK_ENV.iter().copied())
         .timeout(TOOL_TIMEOUT);
-    let ran = curl.run(step.env, &mut log);
+    let ran = crate::download::fetch(step.env, &curl, url, &file, &mut crate::wait::SystemClock::new(), &mut log);
     step.out.write_all(&log).ok();
     match ran {
-        Ok(r) if r.success => {}
-        Ok(r) => {
+        Ok(()) => {}
+        Err(crate::download::Failed::Tries { how, stderr, tries }) => {
             return fail(
                 step,
-                format!("cargo-nextest {} download failed ({}): {}", pin.version, r.how, r.stderr.trim()),
+                format!(
+                    "cargo-nextest {} download failed ({how}, after {tries} try(ies)): {}",
+                    pin.version,
+                    stderr.trim()
+                ),
                 "check the runner's network access to github.com, then re-run the job.",
             );
         }
-        Err(e) => {
+        Err(crate::download::Failed::Start(e)) => {
             return fail(
                 step,
                 format!("cargo-nextest {} download failed: {e}", pin.version),
@@ -284,8 +289,8 @@ fn unzip_call(env: &HashMap<String, String>, file: &Path, into: &Path) -> ToolCa
             "-Command",
             "Expand-Archive -Path $env:PADDOCK_ZIP -DestinationPath $env:PADDOCK_OUT",
         ])
-        .env("PADDOCK_ZIP", home::native(&file.display().to_string()))
-        .env("PADDOCK_OUT", home::native(&into.display().to_string()))
+        .env(PADDOCK_ZIP.name, home::native(&file.display().to_string()))
+        .env(PADDOCK_OUT.name, home::native(&into.display().to_string()))
         .timeout(TOOL_TIMEOUT)
 }
 
@@ -522,8 +527,8 @@ mod tests {
     fn a_failed_download_is_one_error_line_with_its_next_step() {
         let sc = scene("macOS");
         StandIn::new(&sc.d.path().join("bin"), "curl")
-            .stderr("curl: (6) could not resolve host")
-            .exit(6)
+            .stderr("curl: (22) The requested URL returned error: 404")
+            .exit(22)
             .install()
             .unwrap();
         let (code, out) = go(&sc, &PIN);
@@ -531,11 +536,11 @@ mod tests {
         let errors: Vec<&str> = out.lines().filter(|l| l.starts_with("::error::")).collect();
         assert_eq!(errors.len(), 1, "{out}");
         assert!(
-            errors[0].contains("download failed (exit 6): curl: (6) could not resolve host"),
+            errors[0].contains("download failed (exit 22, after 1 try(ies)): curl: (22) The requested URL returned error: 404"),
             "{}",
             errors[0]
         );
-        assert!(out.contains("run: curl -fsSL --retry 3 -o"), "the exact command is logged: {out}");
+        assert!(out.contains("run: curl -fsSL -w"), "the exact command is logged: {out}");
     }
 
     #[test]

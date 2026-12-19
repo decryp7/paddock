@@ -56,7 +56,11 @@ pub fn is_cfg_test(line: &str) -> bool {
 
 /// The crate a Rust file belongs to: its path up to the `tests/` or `src/` folder (the whole path when it has neither).
 pub fn crate_of(path: &str) -> &str {
-    ["/tests/", "/src/"].iter().filter_map(|d| path.find(d)).min().map_or(path, |i| &path[..i])
+    ["/tests/", "/src/"]
+        .iter()
+        .filter_map(|d| path.find(d))
+        .min()
+        .map_or(path, |i| &path[..i])
 }
 
 /// `text` without its line comments (`//` outside a string to the end of the line), so a word in a comment does not count.
@@ -171,9 +175,10 @@ pub fn spawn_sites(text: &str, path: &str, exported: &[String]) -> Vec<Site> {
         starts.push(off);
         off += l.len() + 1;
     }
-    let cfg = lines.iter().position(|l| is_cfg_test(l));
+    // A test item is judged where it is (rule 131); the code after a `#[cfg(test)] mod tests;` or a test helper is production.
+    let production = super::lex::rust::production_lines(text);
     let whole = TEST_PATH.is_match(path);
-    let in_test = |i: usize| whole || cfg.is_some_and(|c| i >= c);
+    let in_test = |i: usize| whole || (production.get(i).is_some_and(String::is_empty) && !lines[i].trim().is_empty());
     let waiver = |i: usize| -> Option<String> {
         let near = format!("{}\n{}", if i > 0 { lines[i - 1] } else { "" }, lines[i]);
         if let Some(w) = WAIVER.captures(&near) {
@@ -371,6 +376,12 @@ mod tests {
     }
 
     #[test]
+    fn production_code_below_a_test_item_is_not_judged_as_test_code() {
+        let text = "#[cfg(test)]\nmod tests;\nfn run() {\n    Command::new(\"cargo\");\n}\n#[cfg(test)]\nfn helper() {\n    Command::new(\"node\");\n}\nfn more() {\n    Command::new(\"cargo\");\n}\n";
+        assert_eq!(lines(text, "crates/a/src/lib.rs"), vec![8]);
+    }
+
+    #[test]
     fn production_code_is_not_judged_until_its_test_module() {
         let text = "fn run() {\n    Command::new(\"cargo\");\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        Command::new(\"cargo\");\n    }\n}\n";
         assert_eq!(lines(text, "crates/a/src/lib.rs"), vec![7]);
@@ -391,8 +402,7 @@ mod tests {
             lines("fn t() {\n    Command::new(env!(\"CARGO_BIN_EXE_throttle\")).output();\n}\n", t),
             vec![2]
         );
-        let bound =
-            "pub const BIN: &str = env!(\"CARGO_BIN_EXE_throttle\");\nfn t() {\n    let mut c = command(BIN);\n    Command::new(&BIN);\n}\n";
+        let bound = "pub const BIN: &str = env!(\"CARGO_BIN_EXE_throttle\");\nfn t() {\n    let mut c = command(BIN);\n    Command::new(&BIN);\n}\n";
         assert_eq!(lines(bound, t), vec![3, 4]);
         let handed = "fn t() {\n    let s = SpawnSpec::new(env!(\"CARGO_BIN_EXE_child\"), \"x\");\n}\n";
         assert!(lines(handed, t).is_empty());
@@ -436,13 +446,22 @@ mod tests {
     fn any_cfg_naming_test_opens_the_test_part_and_not_test_does_not() {
         let t = "fn run() {\n    Command::new(\"cargo\");\n}\n#[cfg(all(test, unix))]\nmod tests {\n    fn t() {\n        Command::new(\"cargo\");\n    }\n}\n";
         assert_eq!(lines(t, "crates/a/src/lib.rs"), vec![7]);
-        assert!(lines("#[cfg(not(test))]\nfn run() {\n    Command::new(\"cargo\");\n}\n", "crates/a/src/lib.rs").is_empty());
+        assert!(
+            lines(
+                "#[cfg(not(test))]\nfn run() {\n    Command::new(\"cargo\");\n}\n",
+                "crates/a/src/lib.rs"
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn a_waiver_needs_a_reason() {
         let w = "fn t() {\n    // conformance: test-env — a probe of the shell\n    Command::new(\"cargo\");\n}\n";
-        assert_eq!(spawn_sites(w, "a/tests/x.rs", &[])[0].waived.as_deref(), Some("a probe of the shell"));
+        assert_eq!(
+            spawn_sites(w, "a/tests/x.rs", &[])[0].waived.as_deref(),
+            Some("a probe of the shell")
+        );
         let bare = "fn t() {\n    // conformance: test-env\n    Command::new(\"cargo\");\n}\n";
         assert_eq!(spawn_sites(bare, "a/tests/x.rs", &[])[0].waived.as_deref(), Some(""));
     }

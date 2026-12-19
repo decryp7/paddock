@@ -4,26 +4,29 @@
 //!
 //! Rules this module keeps (each has a test):
 //! - the lock belongs to the open file description: it is **not inherited** by a child (`std` opens every file close-on-exec on Unix and
-//!   non-inheritable on Windows), so a command that outlives its `throttle` never keeps the slot;
+//!   non-inheritable on Windows), so a command that outlives its `throttle` never keeps the slot; a program being spawned holds a copy
+//!   until it execs, so the lock is unlocked before the file closes ([`paddock_env::held_lock::HeldLock`], user decision 747);
 //! - a held slot is never probed by taking it: [`is_held`] asks with a *shared* try-lock and lets go at once, so a probe never makes a
 //!   real holder out of the prober, and two probes never exclude each other;
 //! - nothing here reads or writes the holder's description: that is the sidecar file of [`crate::lock`] (a mandatory byte-range lock on
 //!   Windows would also stop other handles from reading the locked file itself).
 
-use std::fs::{File, OpenOptions, TryLockError};
+use paddock_env::held_lock::{HeldLock, Mode};
+use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
 
-/// An exclusive lock on a slot file, held by this handle. Dropping it (or the process ending, however it ends) frees the slot.
+/// An exclusive lock on a slot file, held by this handle. Dropping it (or the process ending, however it ends) frees the slot: the
+/// lock is unlocked before the file closes ([`HeldLock`]), so a program being spawned at that moment cannot keep it held.
 #[derive(Debug)]
 pub struct Held {
-    file: File,
+    lock: HeldLock,
 }
 
 impl Held {
     /// Gives the slot back now (dropping does the same; this names the intent and the failure).
     pub fn release(self) -> io::Result<()> {
-        self.file.unlock()
+        self.lock.release()
     }
 }
 
@@ -36,11 +39,7 @@ pub fn take(path: &Path) -> io::Result<Option<Held>> {
         .create(true)
         .truncate(false)
         .open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(Held { file })),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(e)) => Err(e),
-    }
+    Ok(HeldLock::try_lock(file, Mode::Exclusive)?.map(|lock| Held { lock }))
 }
 
 /// Whether some handle holds the slot file `path` now. A missing file is free. The probe takes a shared lock for an instant and
@@ -51,14 +50,7 @@ pub fn is_held(path: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
-    match file.try_lock_shared() {
-        Ok(()) => {
-            let _ = file.unlock();
-            Ok(false)
-        }
-        Err(TryLockError::WouldBlock) => Ok(true),
-        Err(TryLockError::Error(e)) => Err(e),
-    }
+    paddock_env::held_lock::is_held(file, Mode::Shared)
 }
 
 #[cfg(test)]
@@ -101,5 +93,49 @@ mod tests {
             take(&p).expect("take").is_some(),
             "probing left nothing behind"
         );
+    }
+
+    /// User decision 747 (CI runs 7230 and 10812): a program being spawned holds a copy of every descriptor until it execs, and a
+    /// slot dropped by its close alone stayed held by that copy, so the next taker found it busy. Several threads spawn programs while
+    /// this one takes and drops the slot; every single take (no second look, no pace) must find it free.
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_slot_is_free_at_once_while_programs_are_being_spawned() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        const MIN_SPAWNS: usize = 200;
+        const MIN_ROUNDS: usize = 2000;
+        let d = tempfile::tempdir().expect("tempdir");
+        let p = d.path().join("slot.lock");
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let (stop, spawned) = (stop.clone(), spawned.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        let _ = paddock_proc::command("true").status();
+                        spawned.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        let mut round = 0;
+        let mut failed = None;
+        while round < MIN_ROUNDS || spawned.load(Ordering::SeqCst) < MIN_SPAWNS {
+            round += 1;
+            match take(&p).expect("take") {
+                Some(held) => drop(held),
+                None => {
+                    failed = Some(round);
+                    break;
+                }
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        for s in spawners {
+            s.join().expect("spawner");
+        }
+        assert_eq!(failed, None, "a dropped slot was still held at this round");
     }
 }

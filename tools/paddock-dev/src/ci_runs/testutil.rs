@@ -18,7 +18,7 @@ pub struct Fake {
 
 impl Fake {
     /// The replies recorded in a folder: `runs-1.json` (page 1 of the run list), `run-<id>.json` (one run), `jobs-<run>.json` (page 1 of a run's jobs) and
-    /// `log-<job>.txt`, `attempt-<run>-<n>.json` (the jobs of an earlier attempt) and `commit-<sha>.json` (a commit's parents), for `repo` on
+    /// `log-<job>.txt`, `runners.json` (the server's runners), `attempt-<run>-<n>.json` (the jobs of an earlier attempt) and `commit-<sha>.json` (a commit's parents), for `repo` on
     /// `https://gitea.invalid`. Anything else is a 404.
     pub fn from_dir(dir: &std::path::Path, repo: &str) -> Fake {
         let api = format!("https://gitea.invalid/api/v1/repos/{repo}/actions");
@@ -85,6 +85,12 @@ impl Fake {
             } else if let Some(id) = n.strip_prefix("artifact-").and_then(|r| r.strip_suffix(".zip.hex")) {
                 let zip = crate::ci_runs::record::unhex(&std::fs::read_to_string(&path).unwrap()).unwrap();
                 f.bytes.insert(format!("{api}/artifacts/{id}/zip"), zip);
+            } else if n == "runners.json" {
+                // The server's runners (`GET /api/v1/admin/actions/runners`), for a shape that has a runner go away.
+                f.json(
+                    "https://gitea.invalid/api/v1/admin/actions/runners?limit=50",
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
+                );
             } else if let Some(id) = n.strip_prefix("log-").and_then(|r| r.strip_suffix(".txt")) {
                 f.log(id.parse().unwrap(), &std::fs::read_to_string(&path).unwrap());
             }
@@ -115,6 +121,11 @@ impl Fake {
     /// Answer the log of `job` with `text`.
     pub fn log(&mut self, job: u64, text: &str) {
         self.logs.insert(job, Ok(text.to_string()));
+    }
+
+    /// Forget the log of `job` (the server has none: a 404).
+    pub fn forget_log(&mut self, job: u64) {
+        self.logs.remove(&job);
     }
 
     /// Fail the log of `job` with `error`.
@@ -209,6 +220,17 @@ pub fn serve_record(f: &mut Fake, api: &str, id: u64, record: &crate::ci_runs::j
         &format!("{api}/artifacts/{id}/zip"),
         zip_of(RECORD_FILE, serde_json::to_string(&record.to_json()).unwrap().as_bytes(), true),
     );
+}
+
+/// Serves `text` as the `results.jsonl` artifact of job `job` in attempt 1 of `run` (id `id`) under `api`.
+pub fn serve_results(f: &mut Fake, api: &str, run: u64, job: &str, id: u64, text: &str) {
+    use crate::ci_runs::results::{RESULTS_FILE, artifact_name};
+    let name = artifact_name(job, 1);
+    f.json(
+        &format!("{api}/runs/{run}/artifacts?name={name}"),
+        serde_json::json!({"total_count": 1, "artifacts": [{"id": id, "name": name, "expired": false}]}),
+    );
+    f.zip(&format!("{api}/artifacts/{id}/zip"), zip_of(RESULTS_FILE, text.as_bytes(), true));
 }
 
 impl Http for Fake {

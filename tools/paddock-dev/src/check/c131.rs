@@ -221,7 +221,13 @@ mod tests {
 
     #[test]
     fn golden_folders_and_files_only() {
-        for f in ["tools/x/tests/golden/a.json", "golden/a.txt", "crates/c/tests/goldens/b.plist", "a/b.golden", "a/b.snap"] {
+        for f in [
+            "tools/x/tests/golden/a.json",
+            "golden/a.txt",
+            "crates/c/tests/goldens/b.plist",
+            "a/b.golden",
+            "a/b.snap",
+        ] {
             assert!(is_golden(f), "{f}");
         }
         for f in ["tools/x/tests/golden/a.png", "src/golden.rs", "docs/goldenrod/a.md", ALLOW] {

@@ -10,7 +10,7 @@ DENY = ("Blocked: don't wait with pgrep -f (it matches its own command line). Wa
 # The guard before the scanner, kept for a command too large to scan (shellscan.TooBig).
 OLD = re.compile(r"(while|until)[^;]*pgrep[ \t\n]+(-[A-Za-z0-9]*[ \t\n]+)*-[A-Za-z0-9]*f")
 GREPS = {"grep", "egrep", "fgrep", "zgrep", "rg"}
-TARGETS = ("--file", "--pid", "--ci-run", "--plock")
+TARGETS = ("--file", "--pid", "--ci-run", "--plock", "--run")
 PS_TIMEOUT = 3
 
 

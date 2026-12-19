@@ -2,6 +2,7 @@
 
 use super::table::Layout;
 use super::{Ctx, R, Sinks, Stop};
+use paddock_ci_config::settings::{PADDOCK_CI_HOME, PADDOCK_CI_SLOT};
 use paddock_env::{Os, winpath};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -55,7 +56,7 @@ pub fn is_linux(ctx: &Ctx) -> R<bool> {
 
 /// The job's slot: `PADDOCK_CI_SLOT`, or `s1` in a Linux container.
 pub fn slot(ctx: &Ctx) -> R<String> {
-    let mut s = ctx.get("PADDOCK_CI_SLOT").unwrap_or("").to_string();
+    let mut s = ctx.get(PADDOCK_CI_SLOT.name).unwrap_or("").to_string();
     if s.is_empty() && is_linux(ctx)? {
         s = "s1".to_string();
     }
@@ -69,7 +70,7 @@ pub fn slot(ctx: &Ctx) -> R<String> {
 
 /// The CI home (`ci-home.sh`): `PADDOCK_CI_HOME` (absolute, must exist) or `~/.paddock-ci` (created); canonical, no trailing slash.
 pub fn ci_home(ctx: &Ctx) -> R<String> {
-    let dir: PathBuf = if let Some(h) = ctx.get("PADDOCK_CI_HOME") {
+    let dir: PathBuf = if let Some(h) = ctx.get(PADDOCK_CI_HOME.name) {
         let h = winpath::from_git_bash(h, os_of(ctx.windows));
         if !(h.starts_with('/') || is_drive_path(&h)) {
             return Err(Stop::line(1, format!("::error::PADDOCK_CI_HOME ({h}) is not an absolute path.")));
@@ -144,21 +145,14 @@ fn record_owner(ctx: &Ctx, dir: &Path) {
     let _ = write(dir, &r);
 }
 
-/// Sets a folder's time stamp to now (the orphan sweep removes only folders no job asked for in the last days). Failures are ignored.
+/// Sets a folder's time stamp to now (the orphan sweep removes only folders no job asked for in the last days). A failure is printed
+/// with its cause: the sweep then ages the folder out.
 fn touch(dir: &Path) {
-    #[cfg(not(windows))]
-    {
-        if let Ok(f) = std::fs::File::open(dir) {
-            let _ = f.set_modified(std::time::SystemTime::now());
-        }
-    }
-    #[cfg(windows)]
-    {
-        // A folder cannot be opened like a file here: making and removing an entry renews its time stamp.
-        let mark = dir.join(".paddock-touch");
-        if std::fs::write(&mark, b"").is_ok() {
-            let _ = std::fs::remove_file(&mark);
-        }
+    if let Err(e) = paddock_env::file_time::set_modified(dir, std::time::SystemTime::now()) {
+        eprintln!(
+            "::warning::job-isolation: cannot mark {} as used ({e}); the orphan sweep may remove it. Next step: check the folder's permissions",
+            dir.display()
+        );
     }
 }
 

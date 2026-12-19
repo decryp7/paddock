@@ -9,6 +9,7 @@
   `report-only` (a new value of `blocks_tag`: listed, counted, refuses no tag; each such row names its `app`, and that app's release run prints one `::warning::` per row). ADR 0072's trim of 2026-11-11 deferred their
   endings (M1 to M4) but left them blocking, so the Dyno tag was refused by faults the trim had decided not to fix. The
   Pitcrew entries and the harness are unchanged. Earlier text is history.
+- Amendment 2026-12-16 (user decisions 431, 432, 435, 436, 438, 447): the foundation phase builds demo apps per train and the product apps nightly: [amendments/rule-54-foundation-phase-2026-12-16.md](amendments/rule-54-foundation-phase-2026-12-16.md).
 - Date: 2026-11-09
 - Related: ER-21 / rule 40 (recurring bugs mean a missing design rule), ER-27 (logs explain every failure), ER-28 (a cause
   is confirmed only by measurement), ER-33 / rule 71 (a check counts only if its probe can see the thing), rule 5 / ER-11

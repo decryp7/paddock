@@ -15,7 +15,7 @@
 //!
 //! The cache is `<dev-targets>/cache/npm/` (ER-51):
 //!  - owner: this tool; `owner.json` there says so, with the cap and the eviction rule;
-//!  - one kernel file lock per key (`<name>.lock`, `std::fs::File::lock`) held for the whole use: exclusive while an entry is
+//!  - one kernel file lock per key (`<name>.lock`, `paddock_env::held_lock::HeldLock`) held for the whole use: exclusive while an entry is
 //!    built, stored and cloned, shared while one is only cloned out, so a build is never cloned half made and an eviction never
 //!    removes an entry being cloned. A second builder of the same key waits for the lock (bounded, ER-32), then hits;
 //!  - an entry is `<name>/entry.json` plus `<name>/payload/<repo-relative folders>`, made in a staging folder and renamed into
@@ -30,11 +30,13 @@
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
 use crate::safe_remove::remove_under;
 use clap::{Args, Subcommand};
+use paddock_ci_config::settings::PADDOCK_DEPS_CACHE_MAX_GIB;
 use paddock_cli::{CliError, Report};
+use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -43,7 +45,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// about a week of changes before the least recently used go.
 pub const DEFAULT_CAP_GIB: u64 = 10;
 /// The variable that overrides [`DEFAULT_CAP_GIB`].
-pub const CAP_ENV: &str = "PADDOCK_DEPS_CACHE_MAX_GIB";
+pub const CAP_ENV: &str = PADDOCK_DEPS_CACHE_MAX_GIB.name;
 
 /// How long `npm ci` may run: a hang detector (ER-12), set from the measurement in docs/benchmarks.md with a wide margin.
 const NPM_CI_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -147,7 +149,7 @@ impl Cache {
     }
 
     /// Opens (creating) the lock file of `name` and takes it, exclusive or shared, waiting at most `self.wait`.
-    fn lock(&self, name: &str, exclusive: bool) -> Result<File, String> {
+    fn lock(&self, name: &str, exclusive: bool) -> Result<HeldLock, String> {
         let path = self.lock_path(name);
         let file = OpenOptions::new()
             .read(true)
@@ -157,19 +159,23 @@ impl Cache {
             .open(&path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         let deadline = Instant::now() + self.wait;
+        let mode = if exclusive { Mode::Exclusive } else { Mode::Shared };
+        let mut file = file;
         loop {
-            let got = if exclusive { file.try_lock() } else { file.try_lock_shared() };
-            match got {
-                Ok(()) => return Ok(file),
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(LOCK_POLL),
-                Err(TryLockError::WouldBlock) => {
+            match HeldLock::attempt(file, mode) {
+                Ok(Attempt::Held(held)) => return Ok(held),
+                Ok(Attempt::Busy(back)) if Instant::now() < deadline => {
+                    file = back;
+                    std::thread::sleep(LOCK_POLL);
+                }
+                Ok(Attempt::Busy(_)) => {
                     return Err(format!(
                         "another run holds the lock {} and did not finish within {} s. Next: wait for it, or look for a stuck `./dev deps` (its pid is in `./dev worktree list` agents' runs)",
                         path.display(),
                         self.wait.as_secs()
                     ));
                 }
-                Err(TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", path.display())),
+                Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
             }
         }
     }
@@ -209,9 +215,9 @@ impl Cache {
             Ok(f) => f,
             Err(_) => return Ok(false),
         };
-        if file.try_lock_shared().is_err() {
+        let Ok(Some(_shared)) = HeldLock::try_lock(file, Mode::Shared) else {
             return Ok(false);
-        }
+        };
         let Some(roots) = self.valid(name, markers) else { return Ok(false) };
         self.clone_out(name, &roots, tree)?;
         Ok(true)
@@ -233,7 +239,6 @@ impl Cache {
             return Ok(Fetched::Hit);
         }
         // The upgrade is not atomic: release, take it exclusively and look again (another builder may have finished meanwhile).
-        let _ = shared.unlock();
         drop(shared);
         let _exclusive = self.lock(name, true)?;
         if let Some(roots) = self.valid(name, markers) {
@@ -349,9 +354,9 @@ impl Cache {
             else {
                 continue;
             };
-            if lock.try_lock().is_err() {
+            let Ok(Some(_held)) = HeldLock::try_lock(lock, Mode::Exclusive) else {
                 continue; // someone is using it: not now
-            }
+            };
             remove_entry(&self.root, &self.entry_dir(&name))?;
             let _ = remove_entry(&self.root, &self.lock_path(&name));
             eprintln!(

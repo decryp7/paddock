@@ -202,7 +202,12 @@ fn built_store_worker() -> Option<std::path::PathBuf> {
     let require = std::env::var_os(REQUIRE_VAR).is_some_and(|v| !v.is_empty() && v != "0");
     match worker_precondition(&profile_dir, duckdb_lib_dir().as_deref(), require) {
         Precondition::NotMeasured(why) => {
-            eprintln!("NOT MEASURED: the real store worker test measured nothing: {why}");
+            // A helper cannot `return;` from its caller's test, so it records through the kit's function and returns `None`.
+            paddock_testkit::not_measured::record(
+                env!("CARGO_PKG_NAME"),
+                &format!("the real store worker test measured nothing: {why}"),
+                paddock_testkit::not_measured::DEFAULT_NEXT,
+            );
             return None;
         }
         Precondition::Ready | Precondition::BuildFirst => {}

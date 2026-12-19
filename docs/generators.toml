@@ -432,11 +432,11 @@ requires = ["node_modules/.package-lock.json"]   # the modules are imported to c
 
 [[generator]]
 id = "rust-check-lists"
-what = "`conformance.rust` of conformance/paddock.ci.json (the registry's checks that have no JavaScript module) and the table of Rust checks in conformance/README.md (between its `rust-checks:` markers), from each check's own `impl Check` in tools/paddock-dev/src/check/c<n>.rs (user decision 2026-11-28: a check declares itself once); a new, removed or retitled check leaves them stale. The registry and the test module lines are written by build.rs into OUT_DIR and can never be stale"
+what = "`conformance.rust` of conformance/paddock.ci.json (the registry's checks that have no JavaScript module) and the table of Rust checks in conformance/README.md (between its `rust-checks:` markers), from each check's own `impl Check` in tools/paddock-dev/src/check/c<n>.rs (user decision 2026-11-28: a check declares itself once); a new, removed or retitled check leaves them stale. Since user decision 404 it also writes conformance/tooling-files.json (entries of a file that is gone), the `skip` and `strict` lists of conformance/paddock.ci.json (ids with no check or no host) and, through conformance/bin/paddock-check-lists.mjs, conformance/src/checks/index.mjs, `conformance.only` and the README table of JavaScript checks; the `lists` merge driver (.gitattributes, `./dev merge lists-driver`) settles a conflict in them. The registry (`check_registry.rs`) and each command group's enum are written by build.rs into OUT_DIR and can never be stale; the `mod` lines are not: they are committed between `generated-mods` markers in tools/paddock-dev/src/lib.rs, tests/it/main.rs, src/check/mod.rs and every src/cmd/**/mod.rs (user decision 417: rustfmt follows `mod` declarations, never an `include!`d file), and a new module, check or command file leaves them stale"
 check = ["./dev", "check", "lists", "--check"]
 regenerate = "./dev check lists   # then commit what it rewrites (it prints each changed line)"
-paths = ["tools/paddock-dev/src/check/c*.rs", "tools/paddock-dev/src/check/lists.rs", "tools/paddock-dev/src/check/scan.rs", "tools/paddock-dev/build.rs", "conformance/paddock.ci.json", "conformance/README.md", "conformance/src/checks/*"]
-outputs = ["conformance/paddock.ci.json", "conformance/README.md"]   # in part: `conformance.rust` and the README's table of Rust checks
+paths = ["tools/paddock-dev/src/check/c*.rs", "tools/paddock-dev/src/check/lists.rs", "tools/paddock-dev/src/check/scan.rs", "tools/paddock-dev/src/cmd_scan.rs", "tools/paddock-dev/build.rs", "tools/paddock-dev/src/lib.rs", "tools/paddock-dev/src/check/mod.rs", "tools/paddock-dev/src/cmd/**/*.rs", "tools/paddock-dev/src/cmd/*.rs", "tools/paddock-dev/src/*.rs", "tools/paddock-dev/tests/it/*.rs", "tools/paddock-dev/src/lists_driver.rs", "conformance/paddock.ci.json", "conformance/tooling-files.json", "conformance/README.md", "conformance/src/checks/*"]
+outputs = ["conformance/paddock.ci.json", "conformance/tooling-files.json", "conformance/README.md", "tools/paddock-dev/src/lib.rs", "tools/paddock-dev/src/check/mod.rs", "tools/paddock-dev/src/cmd/mod.rs", "tools/paddock-dev/src/cmd/*/mod.rs", "tools/paddock-dev/src/cmd/*/*/mod.rs", "tools/paddock-dev/tests/it/main.rs"]   # in part: `conformance.rust` and the README's table of Rust checks
 cost = "fast"
 
 [[generator]]
@@ -485,17 +485,16 @@ drift_marker = ["test result: FAILED"]
 
 [[generator]]
 id = "ci-host-golden"
-what = "the literal answers of `dev ci build-jobs` and the host steps of `dev ci` (tools/paddock-dev/tests/it/build_jobs_golden.rs and host_steps_golden.rs, the Windows twins of the parity tests); a change to the code of either leaves a literal stale"
-check = ["cargo", "test", "--test", "it", "build_jobs_golden", "--", "host_steps_golden::"]
+what = "the literal answers of the host steps of `dev ci` (tools/paddock-dev/tests/it/host_steps_golden.rs, the Windows twin of the parity tests); a change to the code of either leaves a literal stale"
+check = ["cargo", "test", "--test", "it", "host_steps_golden"]
 build = ["cargo", "test", "--no-run", "--test", "it"]
-regenerate = "none: the answers are literals in the two test files; read the diff of the failing case and edit the literal when the new answer is the intended one (the parity cases in build_jobs.rs and host_steps.rs show the script's answer)"
+regenerate = "none: the answers are literals in the two test files; read the diff of the failing case and edit the literal when the new answer is the intended one (the parity cases in host_steps.rs show the script's answer)"
 cwd = "tools/paddock-dev"
 golden = true
 paths = [
   "tools/paddock-dev/src/ci_build_jobs.rs",
   "tools/paddock-dev/src/ci_build_env.rs",
   "tools/paddock-dev/src/ci_host/**",
-  "tools/paddock-dev/tests/it/build_jobs_golden.rs",
   "tools/paddock-dev/tests/it/host_steps_golden.rs",
 ]
 outputs = []

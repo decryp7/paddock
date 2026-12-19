@@ -60,6 +60,11 @@ pub const PASS: &[&str] = &[
     "DOCKER*",
     "PADDOCK_*",
     "HEAVY_*",
+    // The marker of the `throttle` slot this process runs in: a row's own `throttle run` runs inside it instead of queueing behind
+    // its parent (ER-43, decision 418). It reached rows only through the legacy `HEAVY_HELD` before.
+    "THROTTLE_HELD",
+    // The queue switch (user decision 584): a row's own `throttle run` follows the caller's setting, on or off.
+    "THROTTLE_QUEUE",
     "XWIN_*",
     "SCCACHE_*",
     "NODE_*",
@@ -72,3 +77,24 @@ pub const PASS: &[&str] = &[
     "NPM_CONFIG_*",
     "npm_config_*",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::PASS;
+    use crate::ci_tool::ToolCall;
+    use std::collections::HashMap;
+
+    /// The queue switch reaches a row's own `throttle run` (user decision 584); another `THROTTLE_` variable of the caller does not.
+    #[test]
+    fn the_queue_switch_passes_to_a_child_and_an_unlisted_throttle_variable_does_not() {
+        let parent: HashMap<String, String> = [("THROTTLE_QUEUE", "1"), ("THROTTLE_SLOTS", "9")]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into();
+        let child = ToolCall::new("x").pass(PASS.iter().copied()).child_env(&parent);
+        assert!(child.contains(&("THROTTLE_QUEUE".to_string(), "1".to_string())), "{child:?}");
+        assert!(
+            !child.iter().any(|(k, _)| k == "THROTTLE_SLOTS"),
+            "control: an unlisted variable stays out: {child:?}"
+        );
+    }
+}

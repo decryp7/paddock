@@ -192,7 +192,7 @@ fn a_shim_killed_with_sigkill_frees_its_slot_at_once_while_the_tool_still_runs()
         paddock_throttle::slotfile::is_held(&r.slot_lock()).unwrap_or(false)
     });
     g.child.kill().expect("SIGKILL");
-    g.wait(DEADLINE).expect("the shim is gone");
+    g.wait(HANG_GUARD).expect("the shim is gone");
     paddock_testkit::lock::await_free("the kernel freed the lock, the tool did not keep it", || {
         paddock_throttle::slotfile::is_held(&r.slot_lock()).unwrap()
     });
@@ -299,6 +299,8 @@ fn a_shim_that_waits_for_a_slot_says_so_in_its_own_words() {
     let r = rig();
     let (flag, out) = (r.w.flag(), r.w.path("out"));
     let hold = heavy_env(&r.w, &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()), &[]);
+    // The note this test reads is "held by H", which needs H out of the queue: `locked` waits for both. Before that the shim truly is
+    // "queued, position 2 of 2, behind H" (a local pre-push run on 2026-12-18 failed with that line).
     wait_until("H holds the slot", || r.w.locked());
     let mut g = r.start(&["build"], &[]);
     let stderr = g.child.stderr.take().unwrap();
@@ -308,7 +310,7 @@ fn a_shim_that_waits_for_a_slot_says_so_in_its_own_words() {
             let _ = tx.send(l);
         }
     });
-    let line = rx.recv_timeout(DEADLINE).expect("the shim says that it waits");
+    let line = rx.recv_timeout(HANG_GUARD).expect("the shim says that it waits");
     assert!(line.starts_with("paddock-shim: cargo is waiting for a slot ("), "{line}");
     assert!(line.contains("held by H"), "the cause comes from the note: {line}");
     r.w.release();
@@ -337,4 +339,25 @@ fn control_the_slot_probe_sees_a_slot_that_is_held_and_one_that_is_not() {
     paddock_testkit::lock::await_free("a released lock reads as free", || {
         paddock_throttle::slotfile::is_held(&lock).unwrap()
     });
+}
+
+/// Without a queue (user decision 584) the shim starts the tool at once, sets no thread number and gives the held marker; it takes no slot.
+#[test]
+fn without_a_queue_the_shim_starts_the_tool_at_once_with_no_thread_number_and_no_slot() {
+    let r = rig();
+    exe(
+        &r.w.path("real").join("cargo"),
+        "#!/bin/sh\necho \"jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset} held=${THROTTLE_HELD:+set}\"\n",
+    );
+    let mut c = r.command(&[], &[("THROTTLE_CPUS", "14"), ("THROTTLE_QUEUE", "0")]);
+    c.env_remove("CARGO_BUILD_JOBS")
+        .env_remove("NEXTEST_TEST_THREADS")
+        .env_remove("RUST_TEST_THREADS");
+    let out = c.output().expect("run the shim");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("jobs=unset nextest=unset rust=unset held=set"), "{text}");
+    assert!(
+        !r.slot_lock().exists() || std::fs::metadata(r.slot_lock()).map_or(true, |m| m.len() == 0),
+        "no slot is taken"
+    );
 }

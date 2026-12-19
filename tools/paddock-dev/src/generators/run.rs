@@ -3,6 +3,7 @@
 //! entry requires, a timeout.
 
 use super::registry::{Cost, Generator};
+use paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR;
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
 use paddock_proc::{Limits, command, run_bounded};
 use std::collections::HashMap;
@@ -30,8 +31,6 @@ const BUILD_LIMIT: Duration = Duration::from_secs(BUILD_LIMIT_SECS);
 const BUILD_LIMIT_SECS: u64 = 3600;
 /// Where the build bound's measurement is recorded (rule 48).
 pub const BUILD_LIMIT_SOURCE: &str = "docs/benchmarks.md, \"gen check: cold build of a generator's test binary\"";
-/// Fast checks that run at once: scripts over files, not builds.
-const PARALLEL: usize = 4;
 
 /// What a started command did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +77,8 @@ pub struct Spec<'a> {
 
 /// Starts programs; faked in tests.
 pub trait Runner: Sync {
-    /// Runs `argv` in `dir`, ending it after `limit` (the wait for the slot counts).
+    /// Runs `argv` in `dir`, ending it after `limit` of run time: a heavy one's wait for the slot does not count (it is bounded by the
+    /// queue's own stall limit), except through a slot wrapper that is not our `throttle`, which cannot tell its wait from its run.
     fn run(&self, dir: &Path, argv: &[String], limit: Duration, spec: &Spec) -> Ran;
     /// Whether `path` exists (the `requires` of an entry).
     fn exists(&self, path: &Path) -> bool;
@@ -98,11 +98,11 @@ fn resolve(program: &str) -> String {
 
 /// The command a generator's program runs as: the whole environment as the runner has it (the process's, in production; the
 /// program is looked up on its PATH), cleared through the one clearing function, which keeps the restricting variables as the map has
-/// them (ER-47), then set, with `CARGO_BUILD_JOBS`.
-fn base_command(program: impl AsRef<std::ffi::OsStr>, env: &HashMap<String, String>, dir: &Path, jobs: String) -> std::process::Command {
+/// them (ER-47), then set. No job number is added: the caller's own `CARGO_BUILD_JOBS` is in the map, and cargo's default applies otherwise.
+fn base_command(program: impl AsRef<std::ffi::OsStr>, env: &HashMap<String, String>, dir: &Path) -> std::process::Command {
     let mut cmd = command(program);
     paddock_env::clear_env_from(&mut cmd, &[], |k| env.get(k).map(std::ffi::OsString::from));
-    cmd.envs(env).current_dir(dir).env("CARGO_BUILD_JOBS", jobs);
+    cmd.envs(env).current_dir(dir);
     // The prompt policy last (ER-47, named: paddock_env::command::no_prompts): no standard input, no toolchain auto-install.
     paddock_env::command::no_prompts(&mut cmd);
     cmd
@@ -118,22 +118,18 @@ mod command_tests {
         env.insert("PATH".into(), "/bin".into());
         env.insert("PADDOCK_DEV_DOWNLOAD".into(), "0".into());
         env.insert("RUSTUP_AUTO_INSTALL".into(), "0".into());
-        let cmd = base_command("x", &env, Path::new("."), "2".into());
+        let cmd = base_command("x", &env, Path::new("."));
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
             .collect();
-        for (k, v) in [
-            ("PADDOCK_DEV_DOWNLOAD", "0"),
-            ("RUSTUP_AUTO_INSTALL", "0"),
-            ("CARGO_BUILD_JOBS", "2"),
-        ] {
+        for (k, v) in [("PADDOCK_DEV_DOWNLOAD", "0"), ("RUSTUP_AUTO_INSTALL", "0")] {
             assert!(got.contains(&(k.to_string(), v.to_string())), "{k}: {got:?}");
         }
         // The prompt policy: standard input closed, the install ban pinned even where the map says otherwise.
         let mut loose = env.clone();
         loose.insert("RUSTUP_AUTO_INSTALL".into(), "1".into());
-        let cmd = base_command("x", &loose, Path::new("."), "2".into());
+        let cmd = base_command("x", &loose, Path::new("."));
         assert!(
             cmd.get_envs()
                 .any(|(k, v)| k == "RUSTUP_AUTO_INSTALL" && v == Some(std::ffi::OsStr::new("0"))),
@@ -144,7 +140,7 @@ mod command_tests {
     }
 }
 
-/// The real runner: bounded and started through `paddock-proc`. Every check runs with `CARGO_BUILD_JOBS` (the caller's, else 2)
+/// The real runner: bounded and started through `paddock-proc`. Every check runs with no job number of ours (the caller's own `CARGO_BUILD_JOBS` passes through)
 /// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root; a heavy one is queued through `throttle`.
 pub struct Real {
     root: PathBuf,
@@ -218,7 +214,11 @@ impl Real {
     /// The root the kept build folders live under: `PADDOCK_DEV_TARGET_DIR`, else the first of `./dev disk`'s configured roots that
     /// exists; refused under `$HOME` (ER-14).
     fn build_root(&self) -> Result<PathBuf, String> {
-        let configured = self.env.get("PADDOCK_DEV_TARGET_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+        let configured = self
+            .env
+            .get(PADDOCK_DEV_TARGET_DIR.name)
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
         let base = configured
             .or_else(|| self.default_roots.iter().find(|r| r.is_dir()).cloned())
             .ok_or("there is no build-folder root: set PADDOCK_DEV_TARGET_DIR (generator builds never go inside the worktree or under ~, and not onto a disk that is not configured)")?;
@@ -243,6 +243,15 @@ pub(super) fn ran_from(o: &paddock_proc::Output, heavy: bool) -> Ran {
     let text = format!("{}\n{}", o.stderr_text(), o.stdout_text());
     match o.outcome {
         paddock_proc::Outcome::Exited(status) => {
+            if heavy && status.code() == Some(paddock_throttle::exit::RUN_LIMIT) && text.contains("run limit: ") {
+                return Ran::TimedOut;
+            }
+            if heavy
+                && status.code() == Some(paddock_throttle::exit::QUEUE_LIMIT)
+                && let Some(who) = crate::throttle::stall_line_holder(&text)
+            {
+                return Ran::SlotWait(format!("the queue made no progress, held by {who}"));
+            }
             if heavy && matches!(status.code(), Some(75 | 78)) && text.contains("throttle ") {
                 return Ran::Unavailable(format!(
                     "throttle gave no slot (status {}): {}",
@@ -271,11 +280,13 @@ impl Runner for Real {
             Err(why) => return Ran::Unavailable(why),
         };
         let mut full: Vec<String> = Vec::new();
+        // The outer bound of the process: the run's guard, plus the wait for the slot when our `throttle` bounds the two apart.
+        let mut outer = limit;
         if spec.heavy {
             // The same resolver as the push gate; a heavy built from the tree goes into the configured root, not the checkout.
             let mut env = self.env.clone();
             if let Ok(root) = self.build_root() {
-                env.entry("PADDOCK_DEV_TARGET_DIR".into())
+                env.entry(PADDOCK_DEV_TARGET_DIR.name.into())
                     .or_insert_with(|| root.display().to_string());
             }
             match crate::heavy_tool::throttle_command_for(
@@ -285,6 +296,22 @@ impl Runner for Real {
                 &self.built_throttle,
                 limit,
             ) {
+                // Our `throttle` gets the guard as its run limit (`--run-max`, counted from the slot taken) and bounds the wait apart
+                // (`--queue-stall`: a queue that makes no progress), as the push gate does: the guard is a hang detector for run time
+                // only (ER-12, ER-43). Counted from the start of the wait, it ended generators that queued past it and never ran
+                // (feat/charts-round-10: publish-dry-run waited 1850 s for the slot, then ran in 9 s). The process bound is then only
+                // the backstop of the wait ([`crate::throttle::WAIT_BACKSTOP`]). Another wrapper takes none of these flags: the guard
+                // bounds it from its start, as before.
+                Ok(prefix) if crate::throttle::is_ours(&prefix) => {
+                    full.extend(crate::throttle::with_throttle_flags(
+                        &prefix,
+                        self.priority.is_train(),
+                        crate::throttle::queue_stall(&self.env),
+                        limit,
+                        None,
+                    ));
+                    outer = limit + crate::throttle::WAIT_BACKSTOP + Duration::from_secs(60);
+                }
                 Ok(prefix) => full.extend(crate::throttle::with_priority(&prefix, self.priority.is_train())),
                 Err(why) => return Ran::Unavailable(format!("no machine-wide heavy slot: {why}")),
             }
@@ -305,13 +332,7 @@ impl Runner for Real {
         let Some((program, args)) = full.split_first() else {
             return Ran::Unavailable("the entry names no command".into());
         };
-        let jobs = self
-            .env
-            .get("CARGO_BUILD_JOBS")
-            .filter(|j| !j.is_empty())
-            .cloned()
-            .unwrap_or_else(|| "2".into());
-        let mut cmd = base_command(resolve(program), &self.env, dir, jobs);
+        let mut cmd = base_command(resolve(program), &self.env, dir);
         // A cargo call got its build folder as configuration above (sccache hashes `CARGO_TARGET_DIR`: crate::cargo_target) and
         // compiles through the local sccache; a program that starts cargo itself (a script, `npm`) keeps the variable, as there is no
         // argument to put it in.
@@ -324,7 +345,7 @@ impl Runner for Real {
         } else {
             cmd.env("CARGO_TARGET_DIR", &target);
         }
-        match run_bounded(cmd, Limits::new(limit).max_output(1 << 22).stop_on_cap()) {
+        match run_bounded(cmd, Limits::new(outer).max_output(1 << 22).stop_on_cap()) {
             Ok(o) => ran_from(&o, spec.heavy),
             Err(e) => Ran::Unavailable(e.to_string()),
         }
@@ -348,7 +369,13 @@ fn tail(text: &str) -> String {
 /// What a tool says when it could not run at all (a missing module, command, subcommand or test target, a build that does not
 /// compile), which is not drift: the check did not look.
 pub fn broken_tool(text: &str) -> Option<&'static str> {
+    // Ordered: the first sign found wins. A missing prerequisite comes before "could not compile", because cargo prints both when the
+    // link of a crate fails for want of it (decision 356: ts-debrief-wire said "does not compile" when libduckdb was missing).
     const SIGNS: [(&str, &str); 11] = [
+        (
+            "library 'duckdb' not found",
+            "libduckdb is not set up; run `./dev worktree ready --needs libduckdb`",
+        ),
         ("ERR_MODULE_NOT_FOUND", "a Node module is missing; run `npm ci`"),
         ("Cannot find module", "a Node module is missing; run `npm ci`"),
         ("command not found", "a program is not installed"),
@@ -358,10 +385,6 @@ pub fn broken_tool(text: &str) -> Option<&'static str> {
         ("could not compile", "the code does not compile"),
         ("no test target named", "the test target does not exist"),
         ("did not match any packages", "the package does not exist"),
-        (
-            "library 'duckdb' not found",
-            "libduckdb is not set up; run `./dev worktree ready --needs libduckdb`",
-        ),
         ("error: unexpected argument", "the command line is wrong"),
     ];
     SIGNS.iter().find(|(sign, _)| text.contains(sign)).map(|(_, why)| *why)
@@ -394,7 +417,7 @@ pub struct Checked {
     pub needs: Vec<String>,
 }
 
-/// Runs the checks of `due` in `root`: the fast ones up to [`PARALLEL`] at a time, then the heavy ones one by one. Results are
+/// Runs the checks of `due` in `root`: every fast one at once, then the heavy ones one by one. Results are
 /// in the order of `due`. `log` gets one line when a check starts and one when it ends.
 pub fn execute(root: &Path, due: &[&Generator], runner: &dyn Runner, log: &(dyn Fn(&str) + Sync)) -> Vec<Checked> {
     let subject = runner.subject(root);
@@ -402,7 +425,7 @@ pub fn execute(root: &Path, due: &[&Generator], runner: &dyn Runner, log: &(dyn 
     let fast: Vec<usize> = (0..due.len()).filter(|&i| due[i].cost == Cost::Fast).collect();
     let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
-        for _ in 0..PARALLEL.min(fast.len()) {
+        for _ in 0..crate::fan_out::one_per_item(fast.len()) {
             s.spawn(|| {
                 loop {
                     let k = next.fetch_add(1, Ordering::SeqCst);
@@ -548,8 +571,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
                 Ran::Exited { code, tail, text } => classify_failure(g, code, &tail, &text),
                 Ran::Unavailable(why) => not(why),
                 Ran::SlotWait(who) => not(format!(
-                    "it waited {} s, the hang guard, for the machine-wide heavy slot and never started ({who}); run it again when the machine is quieter",
-                    limit(g.cost).as_secs()
+                    "it never got the machine-wide heavy slot ({who}); run it again when the machine is quieter"
                 )),
                 Ran::TimedOut => not(format!("it did not finish within {} s and was ended", limit(g.cost).as_secs())),
                 Ran::OutputCap => not("it wrote more output than the cap (4 MiB) and was ended".into()),
@@ -576,8 +598,7 @@ fn build_failed(ran: Ran) -> Option<String> {
         )),
         Ran::Unavailable(why) => Some(format!("the build phase could not start: {why}")),
         Ran::SlotWait(who) => Some(format!(
-            "the build phase waited {} s, its hang guard, for the machine-wide heavy slot and never started ({who}); run it again when the machine is quieter",
-            build_limit().as_secs()
+            "the build phase never got the machine-wide heavy slot ({who}); run it again when the machine is quieter"
         )),
         Ran::TimedOut => Some(format!(
             "the build phase did not finish within {} s, its own bound, and was ended. Next: build it once by hand to see why",
@@ -599,6 +620,17 @@ mod tests {
         assert!(broken_tool("error: no test target named `shell`").is_some());
         assert!(broken_tool("error: no such command: `hakari`").is_some());
         assert_eq!(broken_tool("messages.xlf is stale"), None);
+    }
+
+    /// Decision 356: a link that fails for a missing libduckdb also prints `could not compile`; the answer names the prerequisite and the
+    /// command that makes it, never "the code does not compile" (seen: ts-debrief-wire in a worktree without libduckdb).
+    #[test]
+    fn a_missing_libduckdb_is_named_as_the_prerequisite_even_when_cargo_says_it_could_not_compile() {
+        let cargo = "  = note: ld: library 'duckdb' not found\nerror: could not compile `debrief-store` (lib) due to 1 previous error";
+        assert_eq!(
+            broken_tool(cargo),
+            Some("libduckdb is not set up; run `./dev worktree ready --needs libduckdb`")
+        );
     }
 
     #[test]

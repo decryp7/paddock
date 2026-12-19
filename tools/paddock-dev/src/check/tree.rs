@@ -132,6 +132,18 @@ impl Tree {
         }
     }
 
+    /// The file's bytes (an image, a binary), or `None` when it cannot be read. Not cached: a caller hashes or scans it once.
+    pub fn read_bytes(&self, rel: &str) -> Option<Vec<u8>> {
+        let bytes = match &self.memory {
+            Some(m) => m.get(rel).map(|t| t.as_bytes().to_vec()),
+            None => std::fs::read(self.root.join(rel)).ok(),
+        };
+        if bytes.is_some() {
+            self.progressed();
+        }
+        bytes
+    }
+
     /// The file's text (invalid UTF-8 becomes U+FFFD, as Node does), or `None` when it cannot be read.
     pub fn read(&self, rel: &str) -> Option<Rc<String>> {
         if let Some(hit) = self.cache.borrow().get(rel) {

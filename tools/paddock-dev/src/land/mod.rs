@@ -1,0 +1,1699 @@
+//! `./dev land <branch>...`: one command lands a green branch, and lands a queue of green branches back to back (user decision 758).
+//!
+//! It does what integrators did by hand, as ONE function ([`land_queue`], ER-22), over ports ([`Ports`]) so each decision is tested from
+//! fakes; [`real`] is the adapter over git, the Gitea API and main's own tool binary. For each branch, in the order given:
+//!
+//! 1. Fetch (bounded, prompts off) and read `origin/main` and `origin/<branch>`.
+//! 2. When the branch lacks main: merge it in a landing worktree of its own (a merge commit), run the merge check against both parents
+//!    and the push check with MAIN's tool binary (never the branch's own `./dev`; its self-check rows with the merged tree's own tool,
+//!    decision 766 a), and push the branch (a fast-forward of it). A conflict skips only this branch (decision 772 b).
+//! 3. Reuse the landing verdict of the exact head when it is green; wait on a run of the head that is still going; otherwise dispatch ONE
+//!    full `ci.yml` run and wait on it (one bounded wait). A red run whose failed jobs are all infrastructure faults
+//!    ([`crate::ci_runs::infra`], the one classifier) has its failed jobs rerun once; any other red stops the landing with its job, first
+//!    error and log link.
+//! 4. Rule 54 once, with the gates setting `landing-held` will hold, decided before it starts: gates off only for apps the counting run
+//!    tested (the reading of [`crate::pre_push::landing_held::landing_from`], decision 382).
+//! 5. `landing-held` on the head; on yes, main is fetched again (a main that moved sends the branch back to step 2, at most
+//!    [`MAX_ROUNDS`] times), main is pushed as a fast-forward to the head, and `git ls-remote` confirms it.
+//! 6. The fix items of the COUNTING run, the landed worktrees dropped (`worktree clean --landed`), and the remote refs the branch left
+//!    listed for the user's delete script (never deleted here).
+//!
+//! **Overlap (decision 788 a).** With more than one branch queued, the branch after the one being landed is prepared while that one is in
+//! CI: once the head of the branch being landed is final, a second world ([`Ports::fork`]: its own landing worktree and logs) merges THAT
+//! head (the tip main will have if it lands) into the next branch, runs the merge check and the push check ([`Overlap`], [`prepare_job`]).
+//! It pushes nothing and dispatches nothing. When the branch before has landed, the preparation is used only if main is exactly the head it
+//! merged and the next branch is still where it started ([`usable`]); otherwise (the branch before was red or skipped, main moved some
+//! other way, the branch was pushed again) the next branch is merged again onto the real main, as before. The next branch's push and its
+//! CI dispatch come after, so its counting run is on its exact final merged commit and only one branch is pushed to main at a time (ER-8).
+//!
+//! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests are shown as
+//! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
+//!
+//! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
+//! queue and touches nothing more. `--dry-run` prints the plan and changes nothing on origin or in a worktree. Every step writes a
+//! start and an end event with one id and UTC times ([`events`], ER-27).
+
+pub mod events;
+pub mod real;
+#[cfg(test)]
+mod tests;
+
+use events::{Events, Outcome};
+
+/// The arguments of `./dev ci dispatch` for the landing run of `branch` (`since`: the failed-only round of that run, ER-10). Both carry
+/// `--landing`, which declares the run's role in its dispatch token (`ci_runs::role`): without it the run writes no test-cache records,
+/// publishes no tool, switches no app on and yields to nobody. A pure function so a test sees both.
+pub fn dispatch_args(branch: &str, max: &str, since: Option<u64>) -> Vec<String> {
+    let mut args: Vec<String> = ["ci", "dispatch", "ci.yml", "--ref", branch, "--landing"].map(String::from).into();
+    if let Some(run) = since {
+        args.extend(["--input".to_string(), format!("since_run={run}")]);
+    }
+    args.extend(["--max".to_string(), max.to_string()]);
+    args
+}
+use std::fmt;
+
+/// How many times a branch is merged with a main that moved while it was tested, before the landing stops (a busy main is reported,
+/// never chased for ever).
+pub const MAX_ROUNDS: usize = 3;
+
+/// How many times one round reads the CI state of a head (dispatch, wait, one rerun, wait): a bound on the loop, far above its need.
+pub const MAX_CI_LOOKS: usize = 8;
+
+/// The quiet window when `git config paddock.landQuietWindow` names none: `HH:MM-HH:MM` in UTC (ER-62: the same answer on any machine),
+/// 04:15 to 06:30 at UTC+8, around the nightly's cron (`3 21 * * *` UTC; a test keeps the cron inside it).
+pub const DEFAULT_QUIET_WINDOW_UTC: &str = "20:15-22:30";
+
+/// The git configuration key of the quiet window (machine configuration, ER-62).
+pub const QUIET_WINDOW_KEY: &str = "paddock.landQuietWindow";
+
+/// The quiet window `HH:MM-HH:MM` (UTC) as minutes of the day, start included and end excluded; it may wrap midnight.
+pub fn parse_window(text: &str) -> Result<(u32, u32), String> {
+    let clock = |t: &str| -> Option<u32> {
+        let (h, m) = t.trim().split_once(':')?;
+        let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+        (h < 24 && m < 60).then_some(h * 60 + m)
+    };
+    let bad = || format!("{QUIET_WINDOW_KEY} is {text:?}: give HH:MM-HH:MM in UTC, for example {DEFAULT_QUIET_WINDOW_UTC}");
+    let (from, to) = text.trim().split_once('-').ok_or_else(bad)?;
+    let (from, to) = (clock(from).ok_or_else(bad)?, clock(to).ok_or_else(bad)?);
+    if from == to {
+        return Err(bad());
+    }
+    Ok((from, to))
+}
+
+fn hhmm(m: u32) -> String {
+    format!("{:02}:{:02}", m / 60 % 24, m % 60)
+}
+
+/// Why nothing starts at UTC minute-of-day `now` in `window`, or `None` outside it.
+pub fn window_refusal((from, to): (u32, u32), now: u32) -> Option<String> {
+    let inside = if from < to {
+        now >= from && now < to
+    } else {
+        now >= from || now < to
+    };
+    inside.then(|| {
+        format!(
+            "it is {} UTC, inside the quiet window {} to {} UTC ({QUIET_WINDOW_KEY}): no CI dispatch starts now",
+            hhmm(now),
+            hhmm(from),
+            hhmm(to)
+        )
+    })
+}
+
+/// The steps, in the order a landing takes them: the name each event carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// `git fetch origin`, bounded.
+    Fetch,
+    /// The branch's head and whether it holds main.
+    Head,
+    /// The landing worktree at the head.
+    Prepare,
+    /// The merge of main into the branch.
+    MergeMain,
+    /// The merge check against both parents.
+    MergeCheck,
+    /// The numbering of the `NEW-` rules of the merged tree (one commit, when there is any).
+    NumberRules,
+    /// The push check with main's tool binary.
+    PushCheck,
+    /// The push of the merged branch (a fast-forward).
+    PushBranch,
+    /// The next branch prepared in the background while this one is in CI (decision 788 a).
+    Overlap,
+    /// The landing verdict of the head.
+    Verdict,
+    /// The failed-only round before the full run, after a red one (user decision 759).
+    Round,
+    /// The one full `ci.yml` dispatch.
+    Dispatch,
+    /// The one wait on a run.
+    Wait,
+    /// The one rerun of failed jobs that are all infrastructure faults.
+    Rerun,
+    /// Which gates rule 54 runs with.
+    Rule54Gates,
+    /// Rule 54.
+    Rule54,
+    /// The quiet window, asked before a branch starts.
+    QuietWindow,
+    /// `ci landing-held`.
+    LandingHeld,
+    /// The push of main to the head.
+    PushMain,
+    /// `git ls-remote` of main.
+    Confirm,
+    /// The fix items of the counting run.
+    FixItems,
+    /// `worktree clean --landed`.
+    Clean,
+    /// The remote refs the branch left.
+    Leftovers,
+}
+
+impl Step {
+    /// The step's name in events and lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            Step::Fetch => "fetch",
+            Step::Head => "head",
+            Step::Prepare => "prepare",
+            Step::MergeMain => "merge-main",
+            Step::MergeCheck => "merge-check",
+            Step::NumberRules => "number-rules",
+            Step::PushCheck => "push-check",
+            Step::PushBranch => "push-branch",
+            Step::Overlap => "overlap",
+            Step::Verdict => "verdict",
+            Step::Round => "failed-only-round",
+            Step::Dispatch => "dispatch",
+            Step::Wait => "wait",
+            Step::Rerun => "rerun",
+            Step::Rule54Gates => "rule54-gates",
+            Step::Rule54 => "rule54",
+            Step::QuietWindow => "quiet-window",
+            Step::LandingHeld => "landing-held",
+            Step::PushMain => "push-main",
+            Step::Confirm => "confirm",
+            Step::FixItems => "fix-items",
+            Step::Clean => "clean",
+            Step::Leftovers => "leftovers",
+        }
+    }
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// What CI says about a head, read through the one landing reader ([`crate::ci_runs::verdict::verdict_landing_at`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CiState {
+    /// A counting run is green (or green with fix items: FLAKY tests outside the change, which land and are filed).
+    Green {
+        /// The counting run.
+        run: u64,
+    },
+    /// The counting run is red.
+    Red {
+        /// The red run.
+        run: u64,
+        /// Why, as the reader says it.
+        reason: String,
+    },
+    /// A run of the head is still going: it is waited on, never dispatched again.
+    Running {
+        /// The run.
+        run: u64,
+    },
+    /// No run of the head counts yet: one full run is dispatched.
+    NoRun(String),
+    /// The runs cannot be read: the landing stops (ER-33).
+    NotMeasured(String),
+}
+
+/// Why a red run failed, from its failed jobs ([`crate::ci_runs::rule54::read_run`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Faults {
+    /// Every failed job is an infrastructure fault: what was seen, one per job.
+    Infra(Vec<String>),
+    /// A real failure: the first failed job, its first error and its log link.
+    Real {
+        /// The job.
+        job: String,
+        /// Its first error.
+        error: String,
+        /// The job's page.
+        url: String,
+    },
+    /// The jobs could not be read.
+    Unreadable(String),
+}
+
+/// What `ci landing-held` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// May land.
+    Landable,
+    /// May not land (exit 5): why.
+    Refused(String),
+    /// Not held (exit 6): why.
+    NotHeld(String),
+}
+
+/// The gates of rule 54's release runs, decided before it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gates {
+    /// The gates on: held whatever the counting run tested.
+    On,
+    /// Bundles only: every app it builds was tested by the counting run, so `landing-held` holds the record.
+    Off,
+}
+
+/// What rule 54 said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rule54 {
+    /// Every app green, accepted or skipped (the lines).
+    Held(String),
+    /// A red app (the lines).
+    Red(String),
+    /// Not measured (why).
+    NotMeasured(String),
+}
+
+/// A failed-only round that is due: the red run it reruns, and the commit the branch's last full red run tested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    /// The red run the round reruns (`since_run`).
+    pub run: u64,
+    /// The commit of the last full red run.
+    pub head: String,
+}
+
+/// What the merge of main into a branch made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Merge {
+    /// The merge commit (the new head).
+    Made(String),
+    /// Main conflicts with the branch in these files; the merge was undone and the landing worktree is clean, with no merge in progress.
+    Conflict(String),
+}
+
+/// What numbering the `NEW-` rules of the merged tree made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Numbering {
+    /// The head after the numbering commit (the head given, when nothing was numbered).
+    pub head: String,
+    /// Each placeholder that got its number: `(slug, number)`.
+    pub assigned: Vec<(String, u32)>,
+}
+
+/// The world a landing acts on. Every method is one step; an `Err` is a step that could not run, and stops the landing (ER-33).
+pub trait Ports {
+    /// Fetches origin (bounded, prompts off) and returns `origin/main`'s commit.
+    fn fetch(&mut self) -> Result<String, String>;
+    /// `origin/<branch>`'s commit.
+    fn head(&mut self, branch: &str) -> Result<String, String>;
+    /// Whether `main` is an ancestor of (or is) `head`.
+    fn holds(&mut self, head: &str, main: &str) -> Result<bool, String>;
+    /// Makes (or finds) the landing worktree of `branch` at `head`.
+    fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String>;
+    /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
+    /// could not run or the worktree could not be left clean.
+    fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
+    /// The merge check of `head` against both parents. `Err` with the finding.
+    fn merge_check(&mut self, head: &str) -> Result<(), String>;
+    /// Numbers the `NEW-<slug>` rules of the merged tree at `head` with [`crate::rules_number::number_tree`] and commits the change on top
+    /// of it (`head` itself when there is none). `Err` when the numbers could not be read or written, with the tree left as it was.
+    fn number_rules(&mut self, branch: &str, head: &str) -> Result<Numbering, String>;
+    /// The push check of `head` with main's tool binary (the fast rows; the host tests are left to the landing CI run and said so):
+    /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
+    fn push_check(&mut self, head: &str) -> Result<String, String>;
+    /// Pushes `head` to `branch` (a fast-forward, never forced).
+    fn push_branch(&mut self, branch: &str, head: &str) -> Result<(), String>;
+    /// The landing verdict of `head`, and any run of it still going.
+    fn ci_state(&mut self, head: &str) -> CiState;
+    /// Dispatches one full `ci.yml` run on `branch` (at `head`): the run id.
+    fn dispatch(&mut self, branch: &str, head: &str) -> Result<u64, String>;
+    /// Waits for `run` to end (one bounded wait).
+    fn wait(&mut self, run: u64) -> Result<(), String>;
+    /// The red run a failed-only round must rerun before the next full run of `branch` (the failed-first guard's own reading, user
+    /// decision 759), `None` when no round is due.
+    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String>;
+    /// Whether it is now inside the quiet window (`Some`: why); `Err` when the setting cannot be read.
+    fn quiet_window(&mut self) -> Result<Option<String>, String>;
+    /// Whether `to` differs from `from` only by merges of main (`from` is `to`, or on its first-parent line past merges of main only):
+    /// the walk rule 54's member records use ([`crate::ci_runs::rule54::member::chain`]).
+    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String>;
+    /// Dispatches the failed-only round of `branch` (`since_run` = `since`): the run id.
+    fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, String>;
+    /// Whether finished `run` ended green.
+    fn run_green(&mut self, run: u64) -> Result<bool, String>;
+    /// Why `run` failed.
+    fn faults(&mut self, run: u64) -> Faults;
+    /// Reruns the failed jobs of `run` once.
+    fn rerun(&mut self, run: u64) -> Result<(), String>;
+    /// The gates rule 54 must run with so that `landing-held` holds its record, from the apps it builds and what `run` tested.
+    fn rule54_gates(&mut self, branch: &str, head: &str, run: u64) -> Result<Gates, String>;
+    /// Runs rule 54 on `branch` at `head`.
+    fn rule54(&mut self, branch: &str, head: &str, gates: Gates) -> Rule54;
+    /// `ci landing-held --sha <head>`.
+    fn landing_held(&mut self, head: &str) -> Held;
+    /// Pushes `head` to main (a fast-forward from `old_main`, never forced).
+    fn push_main(&mut self, head: &str, old_main: &str) -> Result<(), String>;
+    /// main on origin, read with `git ls-remote`.
+    fn remote_main(&mut self) -> Result<String, String>;
+    /// Files the fix items of the counting `run` of `head`: what was done.
+    fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String>;
+    /// Drops the landed worktrees: what was dropped and kept.
+    fn clean(&mut self, branch: &str) -> Result<String, String>;
+    /// The remote refs `branch` left (the branch, its trial and throwaway refs).
+    fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String>;
+    /// The tool binaries the steps since the last call ran (each with its hash and whose it is: main's, or the merged tree's own,
+    /// decision 766 a), for the step's end event; the list is emptied.
+    fn take_tools(&mut self) -> Vec<String>;
+    /// The hash of the tool's own inputs (`tools/paddock-dev`) at `rev`: which tool a push check at that tree would run with. Two worlds
+    /// that hash alike checked with the same tool. A world with no tool of its own answers the same for every rev.
+    fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
+        let _ = rev;
+        Ok(String::new())
+    }
+    /// The landing worktree this world made, for a report that names what is left behind (`None`: none was made).
+    fn leftover_worktree(&mut self) -> Option<String> {
+        None
+    }
+    /// A second world for the preparation of the next branch (decision 788 a): its own landing worktree, step counter and log folder
+    /// (`label`), the same repository, server and tools. Not every world can be forked: the queue then goes one branch after another.
+    fn fork(&mut self, label: &str) -> Result<Box<dyn Ports + Send>, String> {
+        let _ = label;
+        Err("this world cannot be forked".into())
+    }
+}
+
+/// How one branch ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// Main is at `sha`.
+    Landed {
+        /// The branch.
+        branch: String,
+        /// The landed commit, main's new tip.
+        sha: String,
+        /// The counting run.
+        run: u64,
+        /// Whether this landing merged main into the branch.
+        merged: bool,
+        /// After-landing notes (fix items, clean-up); a failure there is a warning, the landing stands.
+        notes: Vec<String>,
+        /// The remote refs left for the user's delete script.
+        leftovers: Vec<String>,
+    },
+    /// The landing stopped at `step` and touched nothing more.
+    Stopped {
+        /// The branch.
+        branch: String,
+        /// The step.
+        step: Step,
+        /// Red, refused, or not measured.
+        kind: StopKind,
+        /// The cause, as seen.
+        why: String,
+        /// The next step for a person.
+        next: String,
+    },
+    /// The branch conflicts with main (user decision 772 b): only it is skipped, the landing worktree is left clean, and the queue goes on.
+    Skipped {
+        /// The branch.
+        branch: String,
+        /// The step.
+        step: Step,
+        /// The cause, as seen.
+        why: String,
+        /// The next step for a person.
+        next: String,
+    },
+    /// The branch's head is already in main (it landed earlier): nothing to do, and the queue goes on.
+    AlreadyLanded {
+        /// The branch.
+        branch: String,
+        /// Its head, an ancestor of (or equal to) main.
+        sha: String,
+    },
+    /// A dry run: the plan.
+    Planned {
+        /// The branch.
+        branch: String,
+        /// One line per step it would take.
+        lines: Vec<String>,
+    },
+}
+
+/// Why a landing stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopKind {
+    /// A red: CI, a check, rule 54, a conflict.
+    Red,
+    /// A refusal of a guard (landing-held, a push the server or hook refused).
+    Refused,
+    /// Nothing could be measured.
+    NotMeasured,
+    /// Only this branch is set aside (a conflict with main, user decision 772 b): the queue goes on.
+    Skipped,
+    /// The queue waits for a time it may run (the quiet window): nothing was started for this branch.
+    Held,
+}
+
+impl StopKind {
+    /// The word in lines and events.
+    pub fn word(self) -> &'static str {
+        match self {
+            StopKind::Red => "red",
+            StopKind::Refused => "refused",
+            StopKind::NotMeasured => "not measured",
+            StopKind::Skipped => "skipped",
+            StopKind::Held => "held",
+        }
+    }
+}
+
+struct Stop {
+    step: Step,
+    kind: StopKind,
+    why: String,
+    next: String,
+}
+
+fn stop(step: Step, kind: StopKind, why: impl Into<String>, next: impl Into<String>) -> Stop {
+    Stop {
+        step,
+        kind,
+        why: why.into(),
+        next: next.into(),
+    }
+}
+
+fn short(sha: &str) -> &str {
+    sha.get(..10).unwrap_or(sha)
+}
+
+/// Runs `f` as `step`: a start event, then an end event with the outcome and the detail `f` returns (`Ok`) or the stop (`Err`).
+fn traced<T>(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    step: Step,
+    branch: &str,
+    what: &str,
+    f: impl FnOnce(&mut dyn Ports) -> Result<(T, String), Stop>,
+) -> Result<T, Stop> {
+    // A tool a step outside this helper started (the fix items, the clean-up) is logged on its own, never charged to this step.
+    let earlier = ports.take_tools();
+    if !earlier.is_empty() {
+        ev.note(&format!("tools used before {step}: {}", earlier.join("; ")));
+    }
+    let span = ev.start(step, branch, what);
+    let r = f(ports);
+    let tools = ports.take_tools();
+    match r {
+        Ok((v, detail)) => {
+            ev.end_with_tools(span, Outcome::Ok, &detail, &tools);
+            Ok(v)
+        }
+        Err(s) => {
+            let outcome = match s.kind {
+                StopKind::NotMeasured => Outcome::NotMeasured,
+                StopKind::Skipped | StopKind::Held => Outcome::Skipped,
+                StopKind::Red | StopKind::Refused => Outcome::Failed,
+            };
+            ev.end_with_tools(span, outcome, &format!("{}: {}; next: {}", s.kind.word(), s.why, s.next), &tools);
+            Err(s)
+        }
+    }
+}
+
+/// The first two queued branches whose names make the same worktree name (`fix/a-b` and `fix-a/b` are both `land-fix-a-b`).
+pub fn slug_clash(branches: &[String]) -> Option<(&str, &str)> {
+    branches.iter().enumerate().find_map(|(i, a)| {
+        branches[..i]
+            .iter()
+            .find(|b| real::slug(b) == real::slug(a))
+            .map(|b| (b.as_str(), a.as_str()))
+    })
+}
+
+/// Lands `branches` one by one, in the given order, each merging the newest main. A branch that conflicts with main is skipped and the
+/// queue goes on (user decision 772 b); the first branch that stops (a red, a refusal, not measured) ends the queue, and the branches
+/// after it are not touched (they are reported as not started).
+pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], dry_run: bool) -> Vec<Ended> {
+    let mut out = Vec::new();
+    if let Some((first, second)) = slug_clash(branches) {
+        // Both would use the one landing worktree `land-<slug>`: the second's preparation would check out its commit inside the first's.
+        let why = format!(
+            "{first} and {second} give the same landing worktree name ({}): the second would be checked out inside the first's worktree",
+            real::slug(first)
+        );
+        ev.note(&format!("refusing the queue: {why}"));
+        return vec![Ended::Stopped {
+            branch: second.to_string(),
+            step: Step::Prepare,
+            kind: StopKind::Refused,
+            why,
+            next: format!("land {first} and {second} in separate runs, or rename one of them; nothing was started"),
+        }];
+    }
+    ev.note(&format!(
+        "landing {} branch(es) in this order: {}{}",
+        branches.len(),
+        branches.join(", "),
+        if dry_run { " (dry run: nothing is written)" } else { "" }
+    ));
+    // The next branch, made ready while the one before it was in CI (decision 788 a), handed on only when that one landed.
+    let mut prepared: Option<Prepared> = None;
+    for (i, branch) in branches.iter().enumerate() {
+        let ended = if dry_run {
+            plan_one(ports, ev, branch, i)
+        } else {
+            // Between branches, never in the middle of one: inside the quiet window the queue stops here.
+            match traced(
+                ports,
+                ev,
+                Step::QuietWindow,
+                branch,
+                "is it inside the quiet window?",
+                |p| match p.quiet_window() {
+                    Ok(None) => Ok(((), "outside: the branch may start".into())),
+                    Ok(Some(why)) => Err(stop(
+                        Step::QuietWindow,
+                        StopKind::Held,
+                        why,
+                        format!(
+                            "run `./dev land {}` again after the window ends; nothing of {branch} was started",
+                            branches[i..].join(" ")
+                        ),
+                    )),
+                    Err(e) => Err(stop(
+                        Step::QuietWindow,
+                        StopKind::NotMeasured,
+                        e,
+                        format!(
+                            "fix `git config {QUIET_WINDOW_KEY}` (HH:MM-HH:MM in UTC) or unset it for the default {DEFAULT_QUIET_WINDOW_UTC}"
+                        ),
+                    )),
+                },
+            ) {
+                Ok(()) => {
+                    let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
+                    let ended = land_one_with(ports, ev, branch, prepared.take(), &mut ov);
+                    prepared = ov.finish(ev, &ended);
+                    ended
+                }
+                Err(s) => {
+                    if let Some(p) = prepared.take() {
+                        ev.note(&format!(
+                            "overlap: the preparation of {branch} (merge {}) is dropped, the queue stops before it; its landing worktree land-{} stays clean and is reused when it is landed (`./dev worktree drop` removes it)",
+                            short(&p.head),
+                            real::slug(branch)
+                        ));
+                    }
+                    Ended::Stopped {
+                        branch: branch.clone(),
+                        step: s.step,
+                        kind: s.kind,
+                        why: s.why,
+                        next: s.next,
+                    }
+                }
+            }
+        };
+        let stopped = matches!(ended, Ended::Stopped { .. });
+        if let Ended::Skipped { why, .. } = &ended {
+            ev.note(&format!("{branch} is skipped ({why}); the queue goes on"));
+        }
+        out.push(ended);
+        if stopped {
+            let rest: Vec<&str> = branches[i + 1..].iter().map(String::as_str).collect();
+            if !rest.is_empty() {
+                ev.note(&format!("the queue stops here; not started: {}", rest.join(", ")));
+            }
+            break;
+        }
+    }
+    out
+}
+
+/// Lands one branch (steps 1 to 6 of the module docs).
+pub fn land_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Ended {
+    land_one_with(ports, ev, branch, None, &mut Overlap::off())
+}
+
+/// [`land_one`] with the preparation made for this branch while the one before it was tested (`prepared`), and the overlap of the branch
+/// after it (`ov`).
+pub fn land_one_with(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Option<Prepared>, ov: &mut Overlap) -> Ended {
+    match land_inner(ports, ev, branch, prepared, ov) {
+        Ok(done) => done,
+        Err(s) if s.kind == StopKind::Skipped => Ended::Skipped {
+            branch: branch.to_string(),
+            step: s.step,
+            why: s.why,
+            next: s.next,
+        },
+        Err(s) => Ended::Stopped {
+            branch: branch.to_string(),
+            step: s.step,
+            kind: s.kind,
+            why: s.why,
+            next: s.next,
+        },
+    }
+}
+
+fn not_measured(step: Step) -> impl Fn(String) -> Stop {
+    move |e| {
+        stop(
+            step,
+            StopKind::NotMeasured,
+            e,
+            format!("fix the cause above, then run `./dev land` again (step {step} is safe to repeat)"),
+        )
+    }
+}
+
+fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Option<Prepared>, ov: &mut Overlap) -> Result<Ended, Stop> {
+    let mut merged_any = false;
+    // Only the first round may use a preparation: a round after a moved main merges the newest main again.
+    let mut prepared = prepared;
+    for round in 1..=MAX_ROUNDS {
+        let main = traced(ports, ev, Step::Fetch, branch, "git fetch origin (bounded, prompts off)", |p| {
+            p.fetch()
+                .map(|m| (m.clone(), format!("origin/main {}", short(&m))))
+                .map_err(not_measured(Step::Fetch))
+        })?;
+        let (head, holds) = traced(
+            ports,
+            ev,
+            Step::Head,
+            branch,
+            &format!("origin/{branch} and whether it holds main"),
+            |p| {
+                let head = p.head(branch).map_err(not_measured(Step::Head))?;
+                let holds = p.holds(&head, &main).map_err(not_measured(Step::Head))?;
+                let detail = format!(
+                    "head {} {} main {}",
+                    short(&head),
+                    if holds { "holds" } else { "lacks" },
+                    short(&main)
+                );
+                Ok(((head, holds), detail))
+            },
+        )?;
+        if ports.holds(&main, &head).map_err(not_measured(Step::Head))? {
+            ev.note(&format!(
+                "{branch} at {} is already in main {}: nothing to land",
+                short(&head),
+                short(&main)
+            ));
+            return Ok(Ended::AlreadyLanded {
+                branch: branch.to_string(),
+                sha: head,
+            });
+        }
+        let ready = match prepared.take() {
+            Some(p) if holds => {
+                ev.note(&format!(
+                    "overlap: {branch} already holds main {}: the preparation against {} is not needed",
+                    short(&main),
+                    short(&p.main)
+                ));
+                None
+            }
+            Some(p) => match usable(&p, branch, &main, &head) {
+                Ok(()) => Some(p),
+                Err(why) => {
+                    ev.note(&format!(
+                        "overlap: the preparation of {branch} is not used ({why}): merging the real main {}",
+                        short(&main)
+                    ));
+                    None
+                }
+            },
+            None => None,
+        };
+        let at = ready.as_ref().map_or(&head, |p| &p.head).clone();
+        traced(ports, ev, Step::Prepare, branch, "the landing worktree at the head", |p| {
+            p.prepare(branch, &at)
+                .map(|()| ((), String::new()))
+                .map_err(not_measured(Step::Prepare))
+        })?;
+        let head = if holds {
+            // No merge, but the NEW- rules are numbered all the same; a numbering commit is checked and pushed like a merge is.
+            let numbered = number_rules(ports, ev, branch, &head)?;
+            if numbered != head {
+                publish(ports, ev, branch, &numbered)?;
+            }
+            numbered
+        } else if let Some(p) = ready {
+            ev.note(&format!(
+                "overlap: using the merge prepared while the branch before it was tested: {} merged into {branch} at {} (main is exactly {}); merge check, rule numbering and push check were done then",
+                short(&p.main),
+                short(&p.head),
+                short(&main)
+            ));
+            push_branch(ports, ev, branch, &p.head)?;
+            p.head
+        } else {
+            merge(ports, ev, branch, &main)?
+        };
+        merged_any |= !holds;
+        // The head is final: the branch after this one is prepared on it while this one is in CI.
+        ov.start(ports, ev, &head);
+        let run = counting_run(ports, ev, branch, &head)?;
+        rule54(ports, ev, branch, &head, run)?;
+        traced(
+            ports,
+            ev,
+            Step::LandingHeld,
+            branch,
+            &format!("ci landing-held --sha {head}"),
+            |p| match p.landing_held(&head) {
+                Held::Landable => Ok(((), "landable".into())),
+                Held::Refused(why) => Err(stop(
+                    Step::LandingHeld,
+                    StopKind::Refused,
+                    why,
+                    "landing-held refused it: fix what it names; nothing was pushed to main",
+                )),
+                Held::NotHeld(why) => Err(stop(
+                    Step::LandingHeld,
+                    StopKind::NotMeasured,
+                    why,
+                    "landing-held does not hold it yet: read why, then run `./dev land` again",
+                )),
+            },
+        )?;
+        // Main again, right before the push: a main that moved while this branch was tested is merged and tested again.
+        let now = traced(ports, ev, Step::Fetch, branch, "main again before the push", |p| {
+            p.fetch()
+                .map(|m| (m.clone(), format!("origin/main {}", short(&m))))
+                .map_err(not_measured(Step::Fetch))
+        })?;
+        if now != main {
+            let held_now = ports.holds(&head, &now).map_err(not_measured(Step::Fetch))?;
+            if !held_now {
+                ev.note(&format!(
+                    "main moved from {} to {} while {branch} was tested (round {round} of {MAX_ROUNDS}): merging the newest main and testing again",
+                    short(&main),
+                    short(&now)
+                ));
+                continue;
+            }
+        }
+        traced(
+            ports,
+            ev,
+            Step::PushMain,
+            branch,
+            &format!("push {} to main (fast-forward)", short(&head)),
+            |p| {
+                p.push_main(&head, &now).map(|()| ((), String::new())).map_err(|e| {
+                stop(
+                    Step::PushMain,
+                    StopKind::Refused,
+                    e,
+                    "the push to main was refused (by the hook or the server): read its lines; main is unchanged unless ls-remote shows otherwise",
+                )
+            })
+            },
+        )?;
+        traced(ports, ev, Step::Confirm, branch, "git ls-remote origin refs/heads/main", |p| {
+            let remote = p.remote_main().map_err(not_measured(Step::Confirm))?;
+            if remote == head {
+                Ok(((), format!("main is {}", short(&head))))
+            } else {
+                Err(stop(
+                    Step::Confirm,
+                    StopKind::NotMeasured,
+                    format!("origin's main is {} after the push, not {}", short(&remote), short(&head)),
+                    "read origin's main by hand before doing anything else",
+                ))
+            }
+        })?;
+        let mut notes = Vec::new();
+        // After the landing: each step is a warning when it fails; the landing stands.
+        let span = ev.start(Step::FixItems, branch, &format!("ci fix-items --sha {head} --run {run}"));
+        match ports.fix_items(&head, run) {
+            Ok(t) => {
+                ev.end(span, Outcome::Ok, &t);
+                notes.push(format!("fix items: {t}"));
+            }
+            Err(e) => {
+                ev.end(span, Outcome::Failed, &e);
+                notes.push(format!("::warning::fix items of run {run} not filed: {e}. Next: `./dev ci fix-items --workflow ci.yml --sha {head} --run {run}`"));
+            }
+        }
+        let span = ev.start(Step::Clean, branch, &format!("worktree clean --landed {branch}"));
+        match ports.clean(branch) {
+            Ok(t) => {
+                ev.end(span, Outcome::Ok, &t);
+                notes.push(format!("worktrees: {t}"));
+            }
+            Err(e) => {
+                ev.end(span, Outcome::Failed, &e);
+                notes.push(format!("::warning::the landed worktrees were not dropped: {e}. Next: `./dev worktree clean --landed {branch} --member {branch}`"));
+            }
+        }
+        let span = ev.start(Step::Leftovers, branch, "the remote refs the branch left");
+        let leftovers = match ports.leftovers(branch) {
+            Ok(l) => {
+                ev.end(span, Outcome::Ok, &format!("{} ref(s)", l.len()));
+                l
+            }
+            Err(e) => {
+                ev.end(span, Outcome::Failed, &e);
+                notes.push(format!("::warning::the leftover refs could not be listed: {e}"));
+                Vec::new()
+            }
+        };
+        return Ok(Ended::Landed {
+            branch: branch.to_string(),
+            sha: head,
+            run,
+            merged: merged_any,
+            notes,
+            leftovers,
+        });
+    }
+    Err(stop(
+        Step::Fetch,
+        StopKind::NotMeasured,
+        format!("main moved {MAX_ROUNDS} times while {branch} was tested"),
+        "land it when main is quiet, or land the other branches first",
+    ))
+}
+
+/// Step 2: main merged into the branch, checked with main's tool, and the branch pushed.
+fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
+    let head = merge_checked(ports, ev, branch, main)?;
+    push_branch(ports, ev, branch, &head)?;
+    Ok(head)
+}
+
+/// Step 2 without the push: main merged into the branch, the merge check, the push check with main's tool. What the preparation does
+/// while the branch before it is tested ([`prepare_job`]); the push waits until that branch has landed.
+fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
+    let head = traced(
+        ports,
+        ev,
+        Step::MergeMain,
+        branch,
+        &format!("merge origin/main {} into {branch}", short(main)),
+        |p| match p.merge_main(branch, main) {
+            Ok(Merge::Made(h)) => Ok((h.clone(), format!("merge commit {}", short(&h)))),
+            Ok(Merge::Conflict(files)) => Err(stop(
+                Step::MergeMain,
+                StopKind::Skipped,
+                format!("main {} conflicts with it in: {files}", short(main)),
+                format!(
+                    "merge origin/main in its own worktree, resolve the conflict, run its gates, push it, then name {branch} to `./dev land` again; the landing worktree was left clean and nothing was pushed"
+                ),
+            )),
+            Err(e) => Err(stop(
+                Step::MergeMain,
+                StopKind::Red,
+                e,
+                "the merge could not be made: read the step log; nothing was pushed",
+            )),
+        },
+    )?;
+    traced(
+        ports,
+        ev,
+        Step::MergeCheck,
+        branch,
+        &format!("merge check {} against both parents", short(&head)),
+        |p| {
+            p.merge_check(&head).map(|()| ((), "clean".into())).map_err(|e| {
+                stop(
+                    Step::MergeCheck,
+                    StopKind::Red,
+                    e,
+                    "the merge check found a dropped hunk, test or revert: the branch's author answers it; nothing was pushed",
+                )
+            })
+        },
+    )?;
+    // The NEW- rules are numbered on the merged tree before the push check, so the checked head is the one that lands.
+    let head = number_rules(ports, ev, branch, &head)?;
+    push_check(ports, ev, branch, &head)?;
+    Ok(head)
+}
+
+/// Numbers the `NEW-<slug>` rules of the landing tree at `head` (a merged tree, or a branch that already holds main): the new head, which
+/// is `head` itself when there is no placeholder (no commit). Run in every case, so a placeholder never reaches main (C31 refuses it there).
+fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<String, Stop> {
+    // The rules the branch wrote as `NEW-<slug>` get their numbers on the merged tree, with main's rules in it and the open branches'
+    // numbers read, so the placeholder never reaches main (C31 refuses it there).
+    let numbering = traced(
+        ports,
+        ev,
+        Step::NumberRules,
+        branch,
+        &format!("number the NEW- rules of {}", short(head)),
+        |p| {
+            p.number_rules(branch, head)
+                .map(|n| {
+                    let detail = if n.assigned.is_empty() {
+                        "no NEW- rule".to_string()
+                    } else {
+                        format!(
+                            "{}; commit {}",
+                            n.assigned.iter().map(|(s, n)| format!("NEW-{s} -> {n}")).collect::<Vec<_>>().join(", "),
+                            short(&n.head)
+                        )
+                    };
+                    (n, detail)
+                })
+                .map_err(|e| {
+                    stop(
+                        Step::NumberRules,
+                        StopKind::Red,
+                        e,
+                        "the NEW- rules could not be numbered: fix what it names or run `./dev rules number` on the branch; nothing was pushed",
+                    )
+                })
+        },
+    )?;
+    for (slug, number) in &numbering.assigned {
+        ev.assignment(branch, slug, *number);
+    }
+    Ok(numbering.head)
+}
+
+/// The push check of `head` with main's tool, then the push of the branch (a fast-forward).
+fn publish(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
+    push_check(ports, ev, branch, head)?;
+    push_branch(ports, ev, branch, head)
+}
+
+/// The push check of `head` with main's tool: the fast rows; the host tests are the landing run's (decision 788 b).
+fn push_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
+    traced(
+        ports,
+        ev,
+        Step::PushCheck,
+        branch,
+        &format!(
+            "push check of {} with main's tool (fast rows; the host tests are the landing run's)",
+            short(head)
+        ),
+        |p| {
+            p.push_check(head).map(|detail| ((), detail)).map_err(|e| {
+                stop(
+                    Step::PushCheck,
+                    StopKind::Red,
+                    e,
+                    "the push check failed on the merged tree: the branch's author fixes it; nothing was pushed",
+                )
+            })
+        },
+    )
+}
+
+/// The push of the merged branch (a fast-forward, never forced).
+fn push_branch(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
+    traced(
+        ports,
+        ev,
+        Step::PushBranch,
+        branch,
+        &format!("push {} to {branch} (fast-forward)", short(head)),
+        |p| {
+            p.push_branch(branch, head).map(|()| ((), String::new())).map_err(|e| {
+                stop(
+                    Step::PushBranch,
+                    StopKind::Refused,
+                    e,
+                    "the branch push was refused: someone pushed to the branch meanwhile; run `./dev land` again",
+                )
+            })
+        },
+    )
+}
+
+/// A branch made ready while the one before it is tested: `main` (the tip main will have if that one lands) merged into `from` (the
+/// branch as it was), giving `head`, with the merge check and the push check passed. Nothing of it is pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The branch.
+    pub branch: String,
+    /// `origin/<branch>` as the preparation started from it.
+    pub from: String,
+    /// The main it merged: the head of the branch being landed.
+    pub main: String,
+    /// The merge commit.
+    pub head: String,
+    /// The hash of main's tool when the push check ran (origin/main as it was then).
+    pub tool_main: String,
+    /// The hash of the tool at the head of the branch being landed, which is main's tool once that one has landed.
+    pub tool_head: String,
+}
+
+/// Why a preparation may not be used for `branch` now that main is `main` and `origin/<branch>` is `head`; `Ok` when it may (decision 788 a):
+/// main is exactly the head it merged, and the branch has not moved since it started.
+pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str) -> Result<(), String> {
+    if p.branch != branch {
+        return Err(format!("it was made for {}", p.branch));
+    }
+    if p.main != main {
+        return Err(format!(
+            "main is {}, not {} that it merged: the branch before it did not land at that commit, or main moved another way",
+            short(main),
+            short(&p.main)
+        ));
+    }
+    if p.from != head {
+        return Err(format!(
+            "{branch} was pushed again ({} now, {} when it started)",
+            short(head),
+            short(&p.from)
+        ));
+    }
+    if p.tool_main != p.tool_head {
+        return Err(format!(
+            "the branch before it changes the tool: the push check ran with main's tool {} and main's tool is now {}",
+            short(&p.tool_main),
+            short(&p.tool_head)
+        ));
+    }
+    Ok(())
+}
+
+/// The work of the overlap, in a world of its own: the merge of `main` into `branch`, the merge check and the push check. `Ok(None)`: the
+/// branch already holds `main` (or is in it), so there is nothing to prepare. Nothing is pushed and nothing dispatched.
+fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<Option<Prepared>, Stop> {
+    let from = ports.head(branch).map_err(not_measured(Step::Head))?;
+    if ports.holds(&from, main).map_err(not_measured(Step::Head))? || ports.holds(main, &from).map_err(not_measured(Step::Head))? {
+        return Ok(None);
+    }
+    // Main's tool runs the push check below: the one of origin/main now, and the one main will have once the branch before it has landed.
+    let tool_main = ports.tool_hash_at("origin/main").map_err(not_measured(Step::PushCheck))?;
+    let tool_head = ports.tool_hash_at(main).map_err(not_measured(Step::PushCheck))?;
+    traced(
+        ports,
+        ev,
+        Step::Prepare,
+        branch,
+        "the landing worktree at the head (overlap)",
+        |p| {
+            p.prepare(branch, &from)
+                .map(|()| ((), String::new()))
+                .map_err(not_measured(Step::Prepare))
+        },
+    )?;
+    let head = merge_checked(ports, ev, branch, main)?;
+    Ok(Some(Prepared {
+        branch: branch.to_string(),
+        from,
+        main: main.to_string(),
+        head,
+        tool_main,
+        tool_head,
+    }))
+}
+
+/// What the preparation thread hands back: its result and the landing worktree its world made.
+type PrepDone = (Result<Option<Prepared>, Stop>, Option<String>);
+
+struct Running {
+    branch: String,
+    main: String,
+    span: events::Span,
+    handle: std::thread::JoinHandle<PrepDone>,
+}
+
+/// The preparation of the branch queued after the one being landed (decision 788 a): started once, when that branch's head is final, and
+/// joined when it has ended (landed, stopped or skipped), so no thread outlives the queue.
+pub struct Overlap {
+    next: Option<String>,
+    started: bool,
+    running: Option<Running>,
+}
+
+impl Overlap {
+    /// No overlap (the last branch of the queue, a dry run).
+    pub fn off() -> Overlap {
+        Overlap {
+            next: None,
+            started: false,
+            running: None,
+        }
+    }
+
+    /// The overlap that prepares `next`, when there is one.
+    pub fn for_next(next: Option<&str>) -> Overlap {
+        Overlap {
+            next: next.map(String::from),
+            started: false,
+            running: None,
+        }
+    }
+
+    /// Starts preparing the next branch against `head`, the tip main will have if the branch being landed lands. Once only.
+    fn start(&mut self, ports: &mut dyn Ports, ev: &mut Events, head: &str) {
+        let Some(next) = self.next.clone() else { return };
+        if std::mem::replace(&mut self.started, true) {
+            return;
+        }
+        let mut world = match ports.fork(&format!("overlap-{}", real::slug(&next))) {
+            Ok(w) => w,
+            Err(e) => {
+                ev.note(&format!(
+                    "overlap: {next} is not prepared in the background ({e}): it is merged and checked when its turn comes"
+                ));
+                return;
+            }
+        };
+        let span = ev.start(
+            Step::Overlap,
+            &next,
+            &format!(
+                "prepare {next} on {}, the tip main will have if the branch before it lands, while that branch is tested",
+                short(head)
+            ),
+        );
+        let (mut ev2, b, m) = (ev.clone(), next.clone(), head.to_string());
+        match std::thread::Builder::new().name(format!("land-overlap-{next}")).spawn(move || {
+            let r = prepare_job(&mut *world, &mut ev2, &b, &m);
+            let left = world.leftover_worktree();
+            (r, left)
+        }) {
+            Ok(handle) => {
+                self.running = Some(Running {
+                    branch: next,
+                    main: head.to_string(),
+                    span,
+                    handle,
+                });
+            }
+            Err(e) => ev.end(
+                span,
+                Outcome::NotMeasured,
+                &format!("the thread could not start ({e}): {next} is prepared when its turn comes"),
+            ),
+        }
+    }
+
+    /// Waits for the preparation (if one runs) and returns it when the branch before it landed exactly at the commit it merged. Anything
+    /// else drops it, with the reason in an event: the next branch is then merged again onto the real main.
+    pub fn finish(&mut self, ev: &mut Events, ended: &Ended) -> Option<Prepared> {
+        let r = self.running.take()?;
+        ev.note(&format!("overlap: waiting for the preparation of {} to end", r.branch));
+        let (res, left) = match r.handle.join() {
+            Ok(done) => done,
+            Err(_) => {
+                ev.end(
+                    r.span,
+                    Outcome::NotMeasured,
+                    "the preparation thread panicked: dropped; the branch is merged when its turn comes",
+                );
+                return None;
+            }
+        };
+        // What a dropped preparation leaves: its landing worktree, clean, reused by the branch's next landing.
+        let left = left.map_or(String::new(), |w| {
+            format!("; its landing worktree {w} stays (clean, reused when the branch is landed; remove it with `./dev worktree drop {w}`)")
+        });
+        match res {
+            Err(s) => {
+                let outcome = match s.kind {
+                    StopKind::NotMeasured => Outcome::NotMeasured,
+                    StopKind::Skipped | StopKind::Held => Outcome::Skipped,
+                    StopKind::Red | StopKind::Refused => Outcome::Failed,
+                };
+                ev.end(
+                    r.span,
+                    outcome,
+                    &format!(
+                        "{} at {}: {}; dropped, the branch is merged and checked again when its turn comes{left}",
+                        s.kind.word(),
+                        s.step,
+                        s.why
+                    ),
+                );
+                None
+            }
+            Ok(None) => {
+                ev.end(
+                    r.span,
+                    Outcome::Ok,
+                    &format!("nothing to prepare: {} already holds {} or is in it", r.branch, short(&r.main)),
+                );
+                None
+            }
+            Ok(Some(p)) => match ended {
+                Ended::Landed { sha, .. } if *sha == p.main => {
+                    ev.end(
+                        r.span,
+                        Outcome::Ok,
+                        &format!(
+                            "ready: {} merged into {} gives {}; the branch before landed at {}",
+                            short(&p.main),
+                            r.branch,
+                            short(&p.head),
+                            short(sha)
+                        ),
+                    );
+                    Some(p)
+                }
+                Ended::Landed { sha, .. } => {
+                    ev.end(
+                        r.span,
+                        Outcome::Skipped,
+                        &format!(
+                            "dropped: the branch before landed {}, not the {} it merged; {} is merged again onto the real main{left}",
+                            short(sha),
+                            short(&p.main),
+                            r.branch
+                        ),
+                    );
+                    None
+                }
+                other => {
+                    let why = match other {
+                        Ended::Stopped { kind, .. } => format!("was stopped ({})", kind.word()),
+                        Ended::Skipped { .. } => "was skipped".to_string(),
+                        _ => "did not land".to_string(),
+                    };
+                    ev.end(
+                        r.span,
+                        Outcome::Skipped,
+                        &format!(
+                            "dropped: the branch before it {why}, so main did not move to {}; {} is merged again onto the real main{left}",
+                            short(&p.main),
+                            r.branch
+                        ),
+                    );
+                    None
+                }
+            },
+        }
+    }
+}
+
+/// A queue that ends early (a stop, a panic) never leaves the preparation running: its thread is joined (nothing it made is pushed).
+impl Drop for Overlap {
+    fn drop(&mut self) {
+        if let Some(r) = self.running.take() {
+            // silent: the queue is already ending; the join only keeps the thread from outliving it
+            let _ = r.handle.join();
+        }
+    }
+}
+
+/// Step 3: the counting run of `head`, reused, waited on or dispatched once, with one rerun of infrastructure faults.
+fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<u64, Stop> {
+    let mut dispatched: Option<u64> = None;
+    let mut reran = false;
+    let mut waited: Vec<u64> = Vec::new();
+    for _ in 0..MAX_CI_LOOKS {
+        let state = traced(
+            ports,
+            ev,
+            Step::Verdict,
+            branch,
+            &format!("the landing verdict of {}", short(head)),
+            |p| {
+                let s = p.ci_state(head);
+                let detail = format!("{s:?}");
+                Ok((s, detail))
+            },
+        )?;
+        match state {
+            CiState::Green { run } => {
+                if dispatched.is_none() && waited.is_empty() {
+                    ev.note(&format!(
+                        "reusing run {run}: it is the counting green run of {} (no new run)",
+                        short(head)
+                    ));
+                }
+                return Ok(run);
+            }
+            CiState::Running { run } => {
+                if waited.contains(&run) && !reran {
+                    return Err(stop(
+                        Step::Wait,
+                        StopKind::NotMeasured,
+                        format!("run {run} still reads as running after its wait ended"),
+                        format!("read run {run} by hand"),
+                    ));
+                }
+                wait(ports, ev, branch, run)?;
+                waited.push(run);
+            }
+            CiState::NoRun(why) => {
+                if let Some(run) = dispatched {
+                    return Err(stop(
+                        Step::Verdict,
+                        StopKind::NotMeasured,
+                        format!("run {run} was dispatched and waited on, but the reader still finds no counting run: {why}"),
+                        format!("read run {run} by hand; do not dispatch again"),
+                    ));
+                }
+                failed_only_round(ports, ev, branch, head)?;
+                window_note(ports, ev, branch);
+                ev.note(&format!(
+                    "no counting run of {} ({why}): dispatching one full ci.yml run",
+                    short(head)
+                ));
+                let run = traced(
+                    ports,
+                    ev,
+                    Step::Dispatch,
+                    branch,
+                    &format!("ci dispatch ci.yml --ref {branch}"),
+                    |p| {
+                        p.dispatch(branch, head)
+                            .map(|r| (r, format!("run {r}")))
+                            .map_err(not_measured(Step::Dispatch))
+                    },
+                )?;
+                dispatched = Some(run);
+                wait(ports, ev, branch, run)?;
+                waited.push(run);
+            }
+            CiState::Red { run, reason } => match ports.faults(run) {
+                Faults::Infra(seen) if !reran => {
+                    ev.note(&format!(
+                        "run {run} is red only on infrastructure faults ({}): rerunning its failed jobs once",
+                        seen.join("; ")
+                    ));
+                    traced(
+                        ports,
+                        ev,
+                        Step::Rerun,
+                        branch,
+                        &format!("rerun the failed jobs of run {run}"),
+                        |p| p.rerun(run).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun)),
+                    )?;
+                    reran = true;
+                    wait(ports, ev, branch, run)?;
+                    waited.push(run);
+                }
+                Faults::Infra(seen) => {
+                    return Err(stop(
+                        Step::Rerun,
+                        StopKind::Red,
+                        format!(
+                            "run {run} is red again after its one rerun, on infrastructure faults: {}",
+                            seen.join("; ")
+                        ),
+                        "report the infrastructure fault (ER-21); no second rerun",
+                    ));
+                }
+                Faults::Real { job, error, url } => {
+                    return Err(stop(
+                        Step::Verdict,
+                        StopKind::Red,
+                        format!("run {run} is red: {job}: {error} ({url})"),
+                        "the branch's author fixes it locally and pushes once; nothing was pushed to main",
+                    ));
+                }
+                Faults::Unreadable(e) => {
+                    return Err(stop(
+                        Step::Verdict,
+                        StopKind::NotMeasured,
+                        format!("run {run} is red ({reason}) and its failed jobs could not be read: {e}"),
+                        format!("read run {run} by hand"),
+                    ));
+                }
+            },
+            CiState::NotMeasured(why) => {
+                return Err(stop(
+                    Step::Verdict,
+                    StopKind::NotMeasured,
+                    why,
+                    "the runs could not be read: fix the cause, then run `./dev land` again",
+                ));
+            }
+        }
+    }
+    Err(stop(
+        Step::Verdict,
+        StopKind::NotMeasured,
+        format!("no verdict after {MAX_CI_LOOKS} looks"),
+        "read the runs of the head by hand",
+    ))
+}
+
+/// User decision 759: when the branch's last full run is red, the new head's failed-only round goes first; only a green round lets the
+/// full run go (ER-8: it stays required). A red round stops with its first error; one whose failed jobs are all infrastructure faults is
+/// rerun once, as a full run is. No round when the head differs from the red run's commit only by merges of main: nothing of the branch's
+/// own changed, so the full run goes at once (ER-10's failed-first is for a fix).
+fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
+    let due = traced(
+        ports,
+        ev,
+        Step::Round,
+        branch,
+        "is a failed-only round due (the last full run red)?",
+        |p| {
+            p.failed_first(branch, head)
+                .map(|d| {
+                    let detail = d.as_ref().map_or("no: the last full run is green, or there is none".into(), |r| {
+                        format!("yes: run {} is red (the full red run tested {})", r.run, short(&r.head))
+                    });
+                    (d, detail)
+                })
+                .map_err(not_measured(Step::Round))
+        },
+    )?;
+    let Some(due) = due else { return Ok(()) };
+    let only_main = traced(
+        ports,
+        ev,
+        Step::Round,
+        branch,
+        &format!("does {} differ from {} only by merges of main?", short(head), short(&due.head)),
+        |p| {
+            p.only_main_merges(&due.head, head)
+                .map(|b| {
+                    (
+                        b,
+                        if b {
+                            "yes".into()
+                        } else {
+                            "no: the branch changed something of its own".into()
+                        },
+                    )
+                })
+                .map_err(not_measured(Step::Round))
+        },
+    )?;
+    if only_main {
+        ev.note(&format!(
+            "{} differs from {} (red run {}) only by merges of main: no failed-only round, the full run goes at once",
+            short(head),
+            short(&due.head),
+            due.run
+        ));
+        return Ok(());
+    }
+    let red = due.run;
+    window_note(ports, ev, branch);
+    let round = traced(
+        ports,
+        ev,
+        Step::Round,
+        branch,
+        &format!("ci dispatch ci.yml --ref {branch} --input since_run={red}"),
+        |p| {
+            p.dispatch_round(branch, head, red)
+                .map(|r| (r, format!("round {r}")))
+                .map_err(not_measured(Step::Round))
+        },
+    )?;
+    let mut reran = false;
+    loop {
+        wait(ports, ev, branch, round)?;
+        if ports.run_green(round).map_err(not_measured(Step::Round))? {
+            ev.note(&format!("failed-only round {round} is green: the full run follows"));
+            return Ok(());
+        }
+        match ports.faults(round) {
+            Faults::Infra(seen) if !reran => {
+                ev.note(&format!(
+                    "round {round} is red only on infrastructure faults ({}): rerunning once",
+                    seen.join("; ")
+                ));
+                traced(
+                    ports,
+                    ev,
+                    Step::Rerun,
+                    branch,
+                    &format!("rerun the failed jobs of round {round}"),
+                    |p| p.rerun(round).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun)),
+                )?;
+                reran = true;
+            }
+            Faults::Infra(seen) => {
+                return Err(stop(
+                    Step::Round,
+                    StopKind::Red,
+                    format!(
+                        "round {round} is red again after its one rerun, on infrastructure faults: {}",
+                        seen.join("; ")
+                    ),
+                    "report the infrastructure fault (ER-21); no second rerun",
+                ));
+            }
+            Faults::Real { job, error, url } => {
+                return Err(stop(
+                    Step::Round,
+                    StopKind::Red,
+                    format!("failed-only round {round} (of red run {red}) is red: {job}: {error} ({url})"),
+                    "the fix did not hold: the branch's author fixes it locally and pushes once; no full run was dispatched",
+                ));
+            }
+            Faults::Unreadable(e) => {
+                return Err(stop(
+                    Step::Round,
+                    StopKind::NotMeasured,
+                    format!("round {round} is not green and its failed jobs could not be read: {e}"),
+                    format!("read run {round} by hand"),
+                ));
+            }
+        }
+    }
+}
+
+/// Before a dispatch in the middle of a landing: the window is asked and logged, and the landing goes on (it stops only between branches).
+fn window_note(ports: &mut dyn Ports, ev: &mut Events, branch: &str) {
+    match ports.quiet_window() {
+        Ok(None) => {}
+        Ok(Some(why)) => ev.note(&format!(
+            "{branch}: {why}; this dispatch is mid-landing, so the landing goes on (the queue stops before the next branch)"
+        )),
+        Err(e) => ev.note(&format!(
+            "{branch}: the quiet window could not be read before a dispatch ({e}); the landing goes on"
+        )),
+    }
+}
+
+fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
+    traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
+        p.wait(run)
+            .map(|()| ((), format!("run {run} ended")))
+            .map_err(not_measured(Step::Wait))
+    })
+}
+
+/// Step 4: rule 54 once, with its gates decided first.
+fn rule54(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str, run: u64) -> Result<(), Stop> {
+    let gates = traced(
+        ports,
+        ev,
+        Step::Rule54Gates,
+        branch,
+        &format!("rule 54's gates from what run {run} tested"),
+        |p| {
+            p.rule54_gates(branch, head, run)
+                .map(|g| (g, format!("{g:?}")))
+                .map_err(not_measured(Step::Rule54Gates))
+        },
+    )?;
+    traced(
+        ports,
+        ev,
+        Step::Rule54,
+        branch,
+        &format!("ci rule54 --train {branch} (gates {gates:?})"),
+        |p| match p.rule54(branch, head, gates) {
+            Rule54::Held(lines) => Ok(((), lines)),
+            Rule54::Red(lines) => Err(stop(
+                Step::Rule54,
+                StopKind::Red,
+                lines,
+                "a release run is red: the branch's author fixes it; nothing was pushed to main",
+            )),
+            Rule54::NotMeasured(why) => Err(stop(
+                Step::Rule54,
+                StopKind::NotMeasured,
+                why,
+                "rule 54 measured nothing: read why, then run `./dev land` again (its record is kept per tip)",
+            )),
+        },
+    )
+}
+
+/// A dry run of one branch: read-only steps only, and the plan of the rest.
+pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usize) -> Ended {
+    let mut lines = Vec::new();
+    let main = match ports.fetch() {
+        Ok(m) => m,
+        Err(e) => {
+            lines.push(format!("fetch: not measured: {e}"));
+            return Ended::Planned {
+                branch: branch.into(),
+                lines,
+            };
+        }
+    };
+    let head = match ports.head(branch) {
+        Ok(h) => h,
+        Err(e) => {
+            lines.push(format!("head: not measured: {e}"));
+            return Ended::Planned {
+                branch: branch.into(),
+                lines,
+            };
+        }
+    };
+    match ports.quiet_window() {
+        Ok(None) => {}
+        Ok(Some(why)) => lines.push(format!("quiet window: {why}: a real run would stop before this branch")),
+        Err(e) => lines.push(format!("quiet window: not measured: {e}")),
+    }
+    if place > 0 {
+        lines.push(format!(
+            "after the {place} branch(es) before it land, main moves: while the one before it is tested it is prepared on that tip (merge, merge check, fast push check; nothing pushed, overlap, decision 788 a); once that one has landed at that exact commit the prepared merge is pushed and the branch gets its run, otherwise it merges the real main again"
+        ));
+    }
+    if ports.holds(&main, &head) == Ok(true) {
+        lines.push(format!(
+            "head {} is already in main {}: nothing to land",
+            short(&head),
+            short(&main)
+        ));
+        return Ended::Planned {
+            branch: branch.into(),
+            lines,
+        };
+    }
+    match ports.holds(&head, &main) {
+        Ok(true) => {
+            lines.push(format!("head {} holds main {}: no merge", short(&head), short(&main)));
+            lines.push(match ports.ci_state(&head) {
+                CiState::Green { run } => format!("verdict: reuse run {run} (green on the exact head)"),
+                CiState::Running { run } => format!("verdict: wait on run {run}, still going"),
+                CiState::Red { run, reason } => {
+                    format!("verdict: run {run} is red ({reason}): it would stop here, or rerun once if only infra")
+                }
+                CiState::NoRun(why) => match ports.failed_first(branch, &head) {
+                    Ok(Some(due)) if ports.only_main_merges(&due.head, &head) == Ok(true) => format!(
+                        "verdict: none ({why}); the last full run {} is red but the head differs from it only by merges of main: one full ci.yml run, no failed-only round",
+                        due.run
+                    ),
+                    Ok(Some(due)) => format!(
+                        "verdict: none ({why}); the last full run {} is red: a failed-only round (since_run={}) first, then one full ci.yml run",
+                        due.run, due.run
+                    ),
+                    _ => format!("verdict: none ({why}): dispatch one full ci.yml run and wait"),
+                },
+                CiState::NotMeasured(why) => format!("verdict: not measured ({why})"),
+            });
+        }
+        Ok(false) => {
+            lines.push(format!(
+                "head {} lacks main {}: merge it, merge check, push check with main's tool (the fast rows: the host tests are left to the landing CI run, ER-8), push the branch",
+                short(&head),
+                short(&main)
+            ));
+            lines.push("verdict: the merge is a new head: dispatch one full ci.yml run and wait".into());
+        }
+        Err(e) => lines.push(format!("holds main: not measured: {e}")),
+    }
+    lines.push("rule 54: gates decided from the counting run's tested apps, then one run".into());
+    lines.push("landing-held, then a fast-forward push of main, confirmed with ls-remote".into());
+    lines.push("then: fix items of the counting run, worktree clean --landed, the leftover refs listed".into());
+    for l in &lines {
+        ev.note(&format!("plan {branch}: {l}"));
+    }
+    Ended::Planned {
+        branch: branch.into(),
+        lines,
+    }
+}

@@ -70,6 +70,9 @@ pub enum Untouched {
     ReleaseReach,
 }
 
+/// The words every [`NotHere::LandingCi`] reason starts with: the one thing `./dev land` reads back from the table to name the rows left out.
+pub const LANDING_CI_PREFIX: &str = "left to the landing CI run";
+
 /// A row this gate does not run in this shape of run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotHere {
@@ -85,8 +88,14 @@ pub enum NotHere {
     CiCoversDependents(Vec<String>),
     /// A push to a scratch ref leaves the slow rows to the train.
     ScratchPush,
-    /// A developer's push leaves the slow rows to the detached run it starts on the pushed commit (user decision 323, 2026-12-08).
+    /// `./dev land`'s own push check (`--set land`) leaves the host tests to the landing CI run, which runs them once on the exact commit.
+    LandingCi,
+    /// The landing check's own pass record (`--set land`, the record id) says this row passed on this exact commit.
+    LandingRecord(String),
+    /// A developer's push leaves the slow rows (the host tests) to CI on the landing commit (user decision 550); no detached run is started.
     DeveloperPush,
+    /// A push to main leaves out the rows CI runs on the landing commit.
+    CiRunsIt,
     /// The member's own slow-row record (a finished green run of the host tests on its head, `--slow-held-by`) already holds this row.
     SlowHeld(String),
     /// `--only` names a known row kind this change plans no row for.
@@ -99,6 +108,8 @@ pub enum NotHere {
     TauriOnly,
     /// The `rule54` row is asked only of a developer's push and of `merge ready-check`.
     Rule54Elsewhere,
+    /// A cheap static row (the named one) is red: no heavy row starts after it (speed lever 4, 2026-12-17).
+    StaticRed(String),
 }
 
 /// Why a row was skipped. Closed: a new cause is a new variant, mapped here once.
@@ -154,12 +165,16 @@ impl SkipReason {
                     names.join(", ")
                 ),
                 NotHere::ScratchPush => "a push to a scratch ref (sync/*, trial/sync/*) leaves the slow rows to the train's member gate, which runs them on the merged tree, and to the full green run landing needs (user decision 171, 2026-11-29; ER-49)".into(),
-                NotHere::DeveloperPush => "a developer's push runs only the fast rows; the slow rows (the host tests) run detached on the pushed commit and record their result for it, which the member gate and landing read (user decision 323, 2026-12-08; ER-33)".into(),
+                NotHere::LandingCi => format!("{LANDING_CI_PREFIX}: the host tests run once, in the landing CI run on this exact commit (ER-8: a check runs once per input; `./dev land`'s push check runs the fast rows only); not passed here, run them by hand with `./dev check --pre-push --set slow`"),
+                NotHere::CiRunsIt => "a push to main runs only the rows CI does not run for their reach (`text-audits`, `goldens`, `member-audits` when paddock-dev is not planned, `tests tools/throttle`); this row ran on the branch and the train, and CI runs it on the landing commit (user decision 550)".into(),
+                NotHere::LandingRecord(id) => format!("`./dev land`'s push check passed this row on this exact commit (pass record {id}, scope land, measured from main's old tip or older): a check runs once per input (ER-8)"),
+                NotHere::DeveloperPush => "a developer's push runs only the fast rows; CI runs the host tests (`tests <ws>`) on the landing commit and landing reads only that run (user decision 550; ER-33): run them now with `./dev check --pre-push --set slow`".into(),
                 NotHere::SlowHeld(sha) => format!("a finished green slow-row run is recorded for the member's head {}: the host tests of its own change already passed (decision 323); `overlap-tests` still runs on the combined tree", sha.get(..9).unwrap_or(sha)),
                 NotHere::NoRowPlanned(w) => format!("this change plans no `{w}` row: nothing it touches reaches one"),
                 NotHere::NothingToWarm => "no Cargo workspace to warm".into(),
                 NotHere::NoWindowsLint(ws) => gates::windows_skip_reason(ws),
                 NotHere::TauriOnly => "only Tauri crates are left in this workspace: the container cannot lint them and CI's Linux legs do".into(),
+                NotHere::StaticRed(row) => format!("{row} is red: no heavy row starts while a cheap static row has failed (fix {row} first; the heavy rows run on the next push)"),
                 NotHere::Rule54Elsewhere => "only a developer's push and `merge ready-check` ask whether a branch that reaches a release app holds its apps-on trial; the member gate and `merge sync-member` read it for a train member (decision 306), and a landing or scratch push has no branch trial to read".into(),
             },
             SkipReason::Held(what) => what.clone(),

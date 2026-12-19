@@ -125,6 +125,8 @@ test('two jobs on one host get different slots from the OS-lock holder, and each
   assert.match(h.log(), new RegExp(`^ci slot acquire --max 4 --owner ${a.temp} --root ${h.ci}$`, 'm'), 'the holder watches the runner\'s job folder; the slots live in the CI home');
   assert.equal(a.exported().TMPDIR, a.temp, 'TMPDIR is the runner\'s per-job folder');
   assert.equal(b.exported().PADDOCK_JOB_TEMP, b.temp);
+  // The job's start marker (decision 398): the job-record action reads only test reports newer than it, never an earlier job's.
+  assert.ok(!existsSync(join(a.temp, '.job-start')) && !existsSync(join(b.temp, '.job-start')), 'job-tmpdir.sh setup makes no start marker: the one is `ci build-jobs`, at $RUNNER_TEMP/.job-start (nobody read this copy since)');
   const sock = a.exported().PADDOCK_SOCKET_BASE;
   assert.ok(sock && sock.startsWith(join(h.root, 'sockets', 'pd-')) && existsSync(sock), 'a short socket folder of the job (job-tmpdir.sh)');
   assert.notEqual(sock, b.exported().PADDOCK_SOCKET_BASE, 'one per job');
@@ -706,4 +708,83 @@ test('the job-isolation action, once it runs the Rust path, releases with the pi
   assert.equal(wiringProblems('run: ./dev ci isolation "$MODE"').length, 3);
   assert.equal(wiringProblems('run: |\n  tools="$(./dev ci isolation path tools)"\n  PADDOCK_DEV_HOME="$tools/paddock-dev" PADDOCK_DEV_TARGET_DIR="$tools/target" "$PADDOCK_DEV" ci isolation release').length, 0);
   assert.deepEqual(wiringProblems('run: bash conformance/ci/job-isolation.sh "$MODE"'), [], 'the shell path is not checked');
+});
+
+// The macOS volume access check of `acquire` (user decision 419): the Mac runner lost its access to the external work volume mid-job
+// ("Operation not permitted", also in the runner's own teardown; rule 54 run 10353), a macOS privacy control, not code. `acquire`, a
+// job's first step, reads and writes the work folder, the job temp folder and the CI home and fails at once with one ::error:: naming the
+// cause and the next step. A fake unreadable folder stands for the volume. Both implementations run these cases (ISOLATION_CMD).
+const ROOT = process.getuid?.() === 0;
+function volumeMachine(runnerOs = 'macOS') {
+  const root = mkdtempSync(join(tmpdir(), 'paddock-volume-access-'));
+  for (const d of ['work', 'tmp', 'home', 'cihome']) mkdirSync(join(root, d));
+  const githubEnv = join(root, 'github-env');
+  writeFileSync(githubEnv, '');
+  const run = (env = {}) => {
+    const full = {
+      PATH: '/usr/bin:/bin',
+      HOME: join(root, 'home'),
+      GITHUB_WORKSPACE: join(root, 'work'),
+      GITHUB_ENV: githubEnv,
+      RUNNER_TEMP: join(root, 'tmp'),
+      RUNNER_OS: runnerOs,
+      PADDOCK_CI_HOME: join(root, 'cihome'),
+      PADDOCK_CI_SLOTS: '1',
+      PADDOCK_DEV: '/nonexistent/dev',
+      PADDOCK_CI_TABLES: join(PADDOCK, 'conformance', 'ci'),
+      ...env,
+    };
+    return isolation(['acquire'], full);
+  };
+  return { root, run };
+}
+
+const errors = (r) => (r.stdout + r.stderr).split('\n').filter((l) => l.startsWith('::error::'));
+
+test('macOS: an unreadable work folder fails acquire at once with one ::error:: naming the cause, the folder and the next step', { skip: ROOT }, () => {
+  const m = volumeMachine();
+  const work = join(m.root, 'work');
+  chmodSync(work, 0o000);
+  try {
+    const r = m.run();
+    assert.notEqual(r.status, 0);
+    const e = errors(r);
+    assert.equal(e.length, 1, `one error line: ${r.stdout}${r.stderr}`);
+    assert.match(e[0], /Removable Volumes access lost for the runner/);
+    assert.match(e[0], /System Settings > Privacy & Security/);
+    assert.match(e[0], /rerun/);
+    assert.ok(e[0].includes(work), 'names the folder');
+  } finally {
+    chmodSync(work, 0o755);
+  }
+});
+
+test('macOS: a CI home that can be read but not written fails the same way', { skip: ROOT }, () => {
+  const m = volumeMachine();
+  const home = join(m.root, 'cihome');
+  chmodSync(home, 0o555);
+  try {
+    const r = m.run();
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout + r.stderr, /::error::.*Removable Volumes access lost.*cihome/);
+  } finally {
+    chmodSync(home, 0o755);
+  }
+});
+
+test('positive control: the same unreadable folder on another OS is not checked, and a readable macOS job leaves no probe file', { skip: ROOT }, () => {
+  const linux = volumeMachine('Windows');
+  chmodSync(join(linux.root, 'work'), 0o000);
+  try {
+    const r = linux.run();
+    assert.ok(!errors(r).some((l) => /Removable Volumes/.test(l)), `${r.stdout}${r.stderr}`);
+  } finally {
+    chmodSync(join(linux.root, 'work'), 0o755);
+  }
+  const m = volumeMachine();
+  m.run();
+  for (const d of ['work', 'tmp', 'cihome']) {
+    assert.ok(!readdirSync(join(m.root, d)).some((f) => f.startsWith('.paddock-volume-access')), `${d} keeps no probe file`);
+  }
+  assert.ok(existsSync(join(m.root, 'cihome')));
 });

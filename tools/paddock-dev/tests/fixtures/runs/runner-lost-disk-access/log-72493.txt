@@ -1,0 +1,24 @@
+2026-12-14T23:43:59.0073940Z Job: tauri-smoke
+2026-12-14T23:46:24.1133940Z ::error::job-isolation: cannot read /Volumes/disk/ci/home/user/debrief-tauri-smoke-macOS-s1/conformance/ci/kept-folders.txt: Operation not permitted (os error 1). Pass --tables <folder with kept-folders.txt and ports.txt>.
+2026-12-14T23:46:24.1159920Z ##[error]Process completed with exit code 1.
+2026-12-14T23:46:24.1162510Z ##[error]Process completed with exit code 1.
+2026-12-14T23:46:24.1165980Z Failure - Post ./.gitea/actions/job-isolation
+2026-12-14T23:46:24.1166060Z ##[error]open /Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/act/workflow/outputcmd.txt: operation not permitted
+2026-12-14T23:46:24.1167820Z Failure - Post ./.gitea/actions/sccache-stats
+2026-12-14T23:46:24.1167860Z ##[error]open /Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/act/workflow/outputcmd.txt: operation not permitted
+2026-12-14T23:46:24.1170520Z Failure - Post ./.gitea/actions/node-caches
+2026-12-14T23:46:24.1170560Z ##[error]open /Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/act/workflow/outputcmd.txt: operation not permitted
+2026-12-14T23:46:24.1175090Z Failure - Post ./.gitea/actions/build-folder
+2026-12-14T23:46:24.1175140Z ##[error]open /Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/act/workflow/outputcmd.txt: operation not permitted
+2026-12-14T23:46:24.1178760Z Failure - Post ./.gitea/actions/setup-rust
+2026-12-14T23:46:24.1178820Z ##[error]open /Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/act/workflow/outputcmd.txt: operation not permitted
+2026-12-14T23:46:24.1181130Z Failure - Post ./.gitea/actions/stable-workspace
+2026-12-14T23:46:24.1181210Z ##[error]open /Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/act/workflow/outputcmd.txt: operation not permitted
+2026-12-14T23:46:24.1182570Z Failure - Post ./.gitea/actions/job-isolation
+2026-12-14T23:46:24.1182600Z ##[error]open /Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/act/workflow/outputcmd.txt: operation not permitted
+2026-12-14T23:46:24.1183860Z Failure - Post ./.gitea/actions/build-jobs
+2026-12-14T23:46:24.1183890Z ##[error]open /Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/act/workflow/outputcmd.txt: operation not permitted
+2026-12-14T23:46:24.1185390Z Failure - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:46:24.1185440Z ##[error]open /Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/act/workflow/outputcmd.txt: operation not permitted
+2026-12-14T23:46:24.1202510Z Cleaning up container for job real-app smoke (macos-latest)
+2026-12-14T23:46:24.1833510Z Job failed

@@ -163,6 +163,7 @@ fn detects_a_handler_that_waits_for_its_job() {
     assert_eq!(assert_nonblocking(&pool, || 5).unwrap(), 5);
     // A handler that joins its job cannot return while the pool is held: whatever the guard, it is reported.
     let reg = JobRegistry::new(Collect::new());
+    // conformance: expiry-under-test — the handler joins its job and cannot return: the guard must report it
     let blocked = assert_nonblocking_within(&pool, Duration::from_millis(1), || {
         pool.spawn_job(reg.register("a", "A", None), |_| Ok(7))
             .unwrap()

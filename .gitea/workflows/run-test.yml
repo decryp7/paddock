@@ -1,0 +1,179 @@
+# One test run N times on one OS's runner (user decision 753): `./dev ci run-test --os <os> --workspace <ws> --filter <filterset>
+# --stress <N> --ref <branch> --max <duration>` dispatches this workflow through the runner-busy guard of `ci dispatch` and reads its
+# log (tools/paddock-dev/src/ci_runs/run_test.rs). Dispatch only: it is no gate, no landing reads it, and the tool refuses main and
+# train/* (a run on them is what a landing reads). The job builds only the named workspace's test binaries and runs
+# `cargo nextest run --workspace <flags> --profile ci --retries 0 --stress-count N -E <filter>`, its flags (features, nextest config)
+# printed by `./dev ci nextest-args` from the workspace's contract, as for CI's leg of the workspace (ER-62). The workspace's `ci` profile
+# is the hang guard (its slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's
+# `run_test::INPUTS` (tests/it/run_test_workflow.rs holds the two equal); every input reaches a shell only through `env:`, checked first.
+name: run-test
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "The runner's OS: linux, macos or windows."
+        required: true
+        type: choice
+        options: [linux, macos, windows]
+      workspace:
+        description: "The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>)."
+        required: true
+      filter:
+        description: "The nextest filterset of the test(s), for example test(=module::tests::name)."
+        required: true
+      stress:
+        description: "How many times nextest runs the selection (--stress-count), 1 to 1000."
+        required: true
+        default: "3"
+      dispatch_id:
+        description: "Set by ./dev ci run-test: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+
+env:
+  # The fallback switch of conformance/ci/kit.sh, as in ci.yml: the shared actions call kit.sh.
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  run-test:
+    name: run-test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # One leg: the runner of the chosen OS. The value is computed from the input, so the dispatch guard counts this workflow on every
+        # single-machine runner (a planned matrix stands for every runner the planner can emit: fail closed, ci_runs/dispatch.rs classes_of).
+        os: ["${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'macos' && 'macos-latest' || 'ubuntu-latest' }}"]
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
+    # A hang backstop only, never a speed limit (ER-12): the nextest `ci` profile stops each hung test; N iterations of a slow test may
+    # take hours, and --max of the command bounds the wait.
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The tag rule for ./dev (job-isolation runs it): a tag run never downloads a stored tool binary.
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      CARGO_TERM_COLOR: never
+      WORKSPACE: ${{ inputs.workspace }}
+      FILTER: ${{ inputs.filter }}
+      STRESS: ${{ inputs.stress }}
+    steps:
+      # Linux: the whole tree in the container. Hosts: only the bootstrap folders as a partial clone; the kept-clone step below brings
+      # the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: runner.os == 'Linux'
+        with:
+          persist-credentials: false
+          filter: blob:none
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: runner.os != 'Linux'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs/benchmarks
+          filter: blob:none
+
+      - name: Git bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      # The same checks as the tool's (run_test::parse), before anything uses an input: a run started by hand from the web page too.
+      - name: Check the inputs
+        run: |
+          case "$WORKSPACE" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) echo "::error::workspace '$WORKSPACE' is not a relative folder of plain names. Next: pass e.g. crates or apps/dyno"; exit 1;; esac
+          case "$STRESS" in ''|*[!0-9]*) echo "::error::stress must be a whole number, got '$STRESS'. Next: pass 1 to 1000"; exit 1;; esac
+          if [ "$STRESS" -lt 1 ] || [ "$STRESS" -gt 1000 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 1000"; exit 1; fi
+          if [ -z "$FILTER" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
+
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
+      - uses: ./.gitea/actions/build-jobs
+
+      # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
+      - uses: ./.gitea/actions/job-isolation
+
+      - uses: ./.gitea/actions/kept-clone
+        if: runner.os != 'Linux'
+        with:
+          name: paddock-checkout-${{ runner.os }}
+          profile: lean
+
+      - uses: ./.gitea/actions/build-folder
+        with:
+          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
+          name: run-test
+
+      - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      - uses: ./.gitea/actions/host-tools
+
+      # success(): never after a failed input check (a bad workspace must not reach working-directory).
+      - name: Tests (stress)
+        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
+        run: |
+          [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/run-test-results"
+          # The workspace's build flags and nextest configuration from its contract (`nextestArgs`, `nextestConfig`), the ones CI's leg of
+          # the workspace builds with (ER-62: run 10955 built crates without --all-features); a selection over the whole workspace, as CI's.
+          args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$WORKSPACE" --with-config) || exit 1
+          read -ra nextest_args <<< "$args"
+          echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
+          set -o pipefail
+          # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
+          # tests do not see the credential `./dev` downloads with (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+
+      # The JUnit report of the run (the profile's `junit` path under the build folder), beside the log, for the artifact.
+      - name: Collect the results
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/run-test-results"
+          junit="${PADDOCK_BUILD_FOLDER:-}/nextest/ci/junit.xml"
+          if [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && [ -f "$junit" ]; then cp "$junit" "$RUNNER_TEMP/run-test-results/junit.xml"
+          else echo "::notice::no JUnit report at '$junit' (the profile writes none, or the tests did not run)"; fi
+
+      - id: save-results
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: run-test-results
+          path: ${{ runner.temp }}/run-test-results
+          retention-days: 14
+          if-no-files-found: warn
+      - if: ${{ always() && steps.save-results.outcome == 'failure' }}
+        run: echo "::warning::run-test-results not uploaded (the artifact service failed or timed out); the job log still holds the run."
+
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
+
+      # The slot goes back last: the prune and the sccache server's stop act on this slot's folders and port.
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release

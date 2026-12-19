@@ -33,14 +33,16 @@ fn clip(line: &str) -> String {
     }
 }
 
-/// The lines `diff` (parent to result) removes from a file and does not add back in it, with their counts.
+/// The lines `diff` (parent to result) removes from a file and does not add back in it, with their counts. Lines are compared by their
+/// trimmed text: a line that reappears one block deeper or shallower (train bm's merge d2262e848 moved a field into a match arm) is
+/// moved, not dropped.
 fn gone(file: &FileDiff) -> HashMap<&str, usize> {
     let mut m: HashMap<&str, usize> = HashMap::new();
     for l in file.hunks.iter().flat_map(|h| h.removed.iter()) {
-        *m.entry(l.as_str()).or_insert(0) += 1;
+        *m.entry(l.trim()).or_insert(0) += 1;
     }
     for l in file.hunks.iter().flat_map(|h| h.added.iter()) {
-        if let Some(n) = m.get_mut(l.as_str()) {
+        if let Some(n) = m.get_mut(l.trim()) {
             *n = n.saturating_sub(1);
         }
     }
@@ -85,7 +87,7 @@ pub fn check(cx: &Ctx, index: usize, base: &str, to_result: &[FileDiff]) -> Resu
         let mut left = gone(change);
         let mut back: HashMap<&str, usize> = HashMap::new();
         for l in change.hunks.iter().flat_map(|h| h.added.iter()) {
-            *back.entry(l.as_str()).or_insert(0) += 1;
+            *back.entry(l.trim()).or_insert(0) += 1;
         }
         let (mut lost, mut worst) = (0usize, 0usize);
         let mut excerpts = Vec::new();
@@ -97,13 +99,13 @@ pub fn check(cx: &Ctx, index: usize, base: &str, to_result: &[FileDiff]) -> Resu
                     continue;
                 }
                 // The small-hunk rule: the added line is gone and every non-blank line the hunk removed is back in the result.
-                let undone = left.get(h[0].as_str()).is_some_and(|n| *n > 0)
+                let undone = left.get(h[0].trim()).is_some_and(|n| *n > 0)
                     && removed
                         .iter()
                         .filter(|l| !l.trim().is_empty())
-                        .all(|l| back.get(l.as_str()).is_some_and(|n| *n > 0));
+                        .all(|l| back.get(l.trim()).is_some_and(|n| *n > 0));
                 if undone {
-                    if let Some(n) = left.get_mut(h[0].as_str()) {
+                    if let Some(n) = left.get_mut(h[0].trim()) {
                         *n -= 1;
                     }
                     lost += 1;
@@ -120,7 +122,7 @@ pub fn check(cx: &Ctx, index: usize, base: &str, to_result: &[FileDiff]) -> Resu
             }
             let mut missing_lines: Vec<&str> = Vec::new();
             for l in h {
-                match left.get_mut(l.as_str()) {
+                match left.get_mut(l.trim()) {
                     Some(n) if *n > 0 => {
                         *n -= 1;
                         missing_lines.push(l.trim());

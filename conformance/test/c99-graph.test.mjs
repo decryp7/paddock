@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { parseArgs } from '../src/cli.mjs';
 import { crateBinaries, crateSources, graphFindings, MACOS_TARGETS, probeWorkspace, readGraph, series, sourceScan } from '../src/util/keychain-graph.mjs';
 import { runChecks } from '../src/runner.mjs';
-import { findingsOf, makeApp } from './helpers.mjs';
+import { findingsOf, makeApp, STAND_IN } from './helpers.mjs';
 
 // A probe result: `crates` is { name: { deps: [names], features: 'a,b', version } }; the first is the workspace member. The
 // tree is the text of `cargo tree --prefix depth --format "{p}|{f}"` (a repeated package is printed once with "(*)").
@@ -147,7 +147,7 @@ const make = (t, files) => {
   return root;
 };
 const probeOf = (crates, scan) => ({ options: { probe: () => probe(crates), readSources: ctrl(scan?.readSources), listBinaries: () => [] } });
-const waiver = (path) => `[[waiver]]\ncheck = "C99"\npath = "${path}"\nreason = "moves to files in its work package"\nexpires = "2099-01-01"\n`;
+const waiver = (path) => `[[waiver]]\ncheck = "C99"\npath = "${path}"\nreason = "moves to files in its work package"\n`;
 
 test('C99 through the runner: every graph finding has its own path and a clean graph passes', async (t) => {
   const bad = await findingsOf('C99', make(t, {}), probeOf({ app: { deps: ['mid'] }, mid: { deps: ['keyring'] }, keyring: {} }, { readSources: () => [{ file: 'src/lib.rs', text: 'SecItemAdd();' }] }));
@@ -296,10 +296,10 @@ test('C99 --scope reads the UI the app ships (ui/projects/<app>, paddock-ui) but
   const all = await findingsOf('C99', waived, { options: { graph: 'off' } });
   assert.equal(all.filter((f) => f.check === 'W003').length, 2, 'unscoped: both are reported');
   // The skip is for C99 waivers only: another check's unused waiver is still reported under a scope.
-  const other = makeApp({ ...files, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C57"\npath = "apps/other/x"\nreason = "r"\nexpires = "2099-01-01"\n' });
+  const other = makeApp({ ...files, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C998"\npath = "apps/other/x"\nreason = "r"\n' });
   t.after(() => rmSync(other, { recursive: true, force: true }));
-  const o = await runChecks({ root: other, app: 'demo', only: ['C57'], options: { scope: 'apps/mine' } });
-  assert.equal(o.findings.filter((f) => f.check === 'W003').length, 1, 'C57 waiver still reported');
+  const o = await runChecks({ root: other, app: 'demo', only: ['C998'], options: { scope: 'apps/mine' }, registry: [STAND_IN] });
+  assert.equal(o.findings.filter((f) => f.check === 'W003').length, 1, 'the other check\'s waiver is still reported');
 });
 
 test('C99 fails closed: with no security-framework in any probed graph the control never ran, and that is a broken check no waiver covers', async (t) => {

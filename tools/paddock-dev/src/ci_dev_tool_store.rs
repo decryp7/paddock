@@ -21,7 +21,9 @@
 
 use crate::safe_remove;
 use clap::{Args, Subcommand};
-use std::fs::{self, File};
+use paddock_ci_config::settings::PADDOCK_DEV_TOOL_STORE;
+use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -122,13 +124,18 @@ fn size_of(dir: &Path) -> std::io::Result<u64> {
 }
 
 fn touch(dir: &Path) {
-    // A hint only (the eviction order): a failure costs a rebuild later, never a wrong binary.
-    let _ = File::open(dir).and_then(|f| f.set_modified(SystemTime::now()));
+    // The eviction order reads this time: a failure costs a rebuild later, never a wrong binary, but it is printed with its cause.
+    if let Err(e) = paddock_env::file_time::set_modified(dir, SystemTime::now()) {
+        eprintln!(
+            "::warning::dev-tool-store: cannot mark {} as used ({e}); it may be evicted early. Next step: check the folder's permissions",
+            dir.display()
+        );
+    }
 }
 
 /// The writer lock: the kernel's file lock on `<store>/.lock` plus an owner note beside it. Released when dropped.
 struct WriterLock {
-    file: File,
+    _lock: HeldLock,
 }
 
 impl WriterLock {
@@ -141,10 +148,12 @@ impl WriterLock {
             .open(&path)
             .map_err(|e| format!("cannot open the store lock {}: {e}", path.display()))?;
         let t0 = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => break,
-                Err(fs::TryLockError::WouldBlock) => {
+        let mut file = file;
+        let lock = loop {
+            match HeldLock::attempt(file, Mode::Exclusive) {
+                Ok(Attempt::Held(held)) => break held,
+                Ok(Attempt::Busy(back)) => {
+                    file = back;
                     if t0.elapsed() >= wait {
                         return Err(format!(
                             "another writer held the store lock {} for {} s",
@@ -154,18 +163,12 @@ impl WriterLock {
                     }
                     std::thread::sleep(Duration::from_millis(250));
                 }
-                Err(fs::TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", path.display())),
+                Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
             }
-        }
+        };
         // The owner note is information for a person who asks who holds the store; the lock itself is the kernel's.
         let _ = fs::write(store.join(".lock-owner"), owner);
-        Ok(WriterLock { file })
-    }
-}
-
-impl Drop for WriterLock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
+        Ok(WriterLock { _lock: lock })
     }
 }
 
@@ -279,7 +282,7 @@ pub fn run(a: &StoreArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
             let store = p
                 .store
                 .clone()
-                .or_else(|| env("PADDOCK_DEV_TOOL_STORE").filter(|s| !s.is_empty()).map(PathBuf::from))
+                .or_else(|| env(PADDOCK_DEV_TOOL_STORE.name).filter(|s| !s.is_empty()).map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_STORE));
             let owner = format!(
                 "pid {} run {} job {} unix {}\n",
@@ -332,10 +335,7 @@ mod tests {
     use super::*;
 
     const H1: &str = "1111111111111111111111111111111111111111";
-    // Only the Unix-only eviction tests below use these two.
-    #[cfg(unix)]
     const H2: &str = "2222222222222222222222222222222222222222";
-    #[cfg(unix)]
     const H3: &str = "3333333333333333333333333333333333333333";
 
     fn tool(dir: &Path, bytes: &[u8]) -> PathBuf {
@@ -418,9 +418,6 @@ mod tests {
         assert!(!store.join(H1).exists(), "a refused entry leaves nothing");
     }
 
-    // Unix only: the test ages a folder with `set_modified` through `File::open`'s handle, which has no write-attributes access, so
-    // Windows refuses it with Access denied (trial run 9230); the store itself runs on the Linux runners only (the module docs).
-    #[cfg(unix)]
     #[test]
     fn the_least_recently_used_entry_beyond_the_limit_is_evicted_and_the_new_one_never() {
         let t = tempfile::tempdir().unwrap();
@@ -430,7 +427,7 @@ mod tests {
         publish(&store, H2, &from, false, lim(), "o").unwrap();
         // H1 is the older use.
         let old = SystemTime::now() - Duration::from_secs(3600);
-        File::open(store.join(H1)).unwrap().set_modified(old).unwrap();
+        paddock_testkit::file_time::set_folder_time(&store.join(H1), old);
         let Published::Written(ev) = publish(&store, H3, &from, false, lim(), "o").unwrap() else {
             panic!("written")
         };
@@ -443,9 +440,6 @@ mod tests {
         assert!(store.join(H1).exists() && store.join(H2).exists() && store.join(H3).exists());
     }
 
-    // Unix only: the test ages a folder with `set_modified` through `File::open`'s handle, which has no write-attributes access, so
-    // Windows refuses it with Access denied (trial run 9230); the store itself runs on the Linux runners only (the module docs).
-    #[cfg(unix)]
     #[test]
     fn the_byte_limit_evicts_too_but_keeps_the_new_entry_even_when_it_alone_is_over() {
         let t = tempfile::tempdir().unwrap();
@@ -457,10 +451,7 @@ mod tests {
             ..lim()
         };
         publish(&store, H1, &from, false, tight, "o").unwrap();
-        File::open(store.join(H1))
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(60))
-            .unwrap();
+        paddock_testkit::file_time::set_folder_time(&store.join(H1), SystemTime::now() - Duration::from_secs(60));
         let Published::Written(ev) = publish(&store, H2, &from, false, tight, "o").unwrap() else {
             panic!("written")
         };
@@ -468,9 +459,6 @@ mod tests {
         assert!(store.join(H2).exists());
     }
 
-    // Unix only: the test ages a folder with `set_modified` through `File::open`'s handle, which has no write-attributes access, so
-    // Windows refuses it with Access denied (trial run 9230); the store itself runs on the Linux runners only (the module docs).
-    #[cfg(unix)]
     #[test]
     fn only_hash_named_folders_and_the_commands_own_temp_names_are_ever_removed() {
         let t = tempfile::tempdir().unwrap();
@@ -479,10 +467,10 @@ mod tests {
         publish(&store, H1, &from, false, lim(), "o").unwrap();
         fs::create_dir(store.join("someone-elses-folder")).unwrap();
         fs::create_dir(store.join(format!(".tmp-{H2}-1"))).unwrap();
-        File::open(store.join(format!(".tmp-{H2}-1")))
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(2 * 24 * 3600))
-            .unwrap();
+        paddock_testkit::file_time::set_folder_time(
+            &store.join(format!(".tmp-{H2}-1")),
+            SystemTime::now() - Duration::from_secs(2 * 24 * 3600),
+        );
         fs::create_dir(store.join(format!(".tmp-{H3}-1"))).unwrap();
         publish(&store, H2, &from, false, lim(), "o").unwrap();
         assert!(
@@ -491,6 +479,24 @@ mod tests {
         );
         assert!(!store.join(format!(".tmp-{H2}-1")).exists(), "a day-old temp folder goes");
         assert!(store.join(format!(".tmp-{H3}-1")).exists(), "a young temp folder stays");
+    }
+
+    /// The mark the eviction order reads: a publish of a present entry renews its folder's time, on every OS (on Windows a plain
+    /// `File::open` cannot open a folder, so the mark was silently lost).
+    #[test]
+    fn publishing_a_present_entry_marks_its_folder_as_used_now() {
+        let t = tempfile::tempdir().unwrap();
+        let store = t.path().join("tools");
+        let from = tool(t.path(), b"binary");
+        publish(&store, H1, &from, false, lim(), "o").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        paddock_testkit::file_time::set_folder_time(&store.join(H1), old);
+        assert!(matches!(publish(&store, H1, &from, false, lim(), "o").unwrap(), Published::Present));
+        let renewed = fs::metadata(store.join(H1)).unwrap().modified().unwrap();
+        assert!(
+            renewed > old + Duration::from_secs(1800),
+            "the folder keeps its old time: {renewed:?}"
+        );
     }
 
     #[test]

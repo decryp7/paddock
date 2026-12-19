@@ -4,11 +4,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { FIRST_MS, LAST_MS, Reaper, TOKEN_VAR, choose, nextPause, processTable, sameLevel, waitProgressing } from './test-kit.mjs';
+import { createServer } from 'node:http';
+import { FIRST_MS, HANG_GUARD_MS, LAST_MS, Reaper, TOKEN_VAR, choose, httpGet, nextPause, processTable, sameLevel, waitProgressing } from './test-kit.mjs';
 
 const unix = process.platform === 'win32' ? { skip: 'the reaper and the process table are Unix only (ps); not measured on Windows' } : {};
 
@@ -195,4 +196,41 @@ setInterval(() => {}, 1000);`;
   await exited;
   await waitProgressing('the reaper\'s child to end with the test\'s group', () => !runningAs(sleep), { noProgressMs: 30_000 }).catch(() => {});
   assert.ok(!runningAs(sleep), `the reaper's child ${pid} outlived a runner that killed the test's group`);
+});
+
+test('the hang guard is the one value of Rust\'s paddock_env::hang_guard::HANG_GUARD (user decision 711)', () => {
+  const rust = readFileSync(new URL('../crates/paddock-env/src/hang_guard.rs', import.meta.url), 'utf8');
+  const secs = Number(/pub const HANG_GUARD: Duration = Duration::from_secs\((\d+)\)/.exec(rust)?.[1]);
+  assert.ok(secs > 0, 'HANG_GUARD found in hang_guard.rs');
+  assert.equal(HANG_GUARD_MS, secs * 1000);
+});
+
+test('httpGet reads status, headers and body, and logs each step under one id', async () => {
+  const server = createServer((q, r) => { r.setHeader('x-probe', 'yes'); r.end(`hello ${q.url}`); }).listen(0);
+  await once(server, 'listening');
+  const lines = [];
+  try {
+    const res = await httpGet(`http://localhost:${server.address().port}/a`, { log: (l) => lines.push(l) });
+    assert.deepEqual([res.status, res.headers['x-probe'], res.body], [200, 'yes', 'hello /a']);
+    const id = / (get-\d+-\d+) get\.start /.exec(lines[0])?.[1];
+    assert.ok(id, lines.join('|'));
+    for (const step of ['get.start', 'get.connect', 'get.response', 'get.end outcome=ok']) assert.ok(lines.some((l) => l.includes(`${id} ${step}`)), `${step}: ${lines.join('|')}`);
+  } finally {
+    server.close();
+  }
+});
+
+test('positive control: httpGet ends a request that makes no progress at its guard, naming it', async () => {
+  const held = [];
+  const server = createServer((q, r) => held.push(r)).listen(0); // never answers
+  await once(server, 'listening');
+  const lines = [];
+  try {
+    // A small guard for a limit test (ADR 0103): the shared one would hold this test 300 s.
+    await assert.rejects(httpGet(`http://localhost:${server.address().port}/`, { guardMs: 200, log: (l) => lines.push(l) }), /made no progress for 200 ms \(the shared hang guard\)/);
+    assert.ok(lines.some((l) => l.includes('get.end outcome=error')), lines.join('|'));
+  } finally {
+    for (const r of held) r.destroy();
+    server.close();
+  }
 });

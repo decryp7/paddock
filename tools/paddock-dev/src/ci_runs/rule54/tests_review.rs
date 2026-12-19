@@ -3,13 +3,11 @@
 //! Findings are numbered as the review numbered them; decision 307 (what a pass must show) and 306 (a member's trial with the apps on)
 //! are named where they apply.
 
-use super::tests::{TIP, checkout, git_in, no_history, read_shape, real_target, register, repo_root, required, row, template};
+use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, repo_root, required, row, template};
 use super::*;
 use crate::ci_runs::testutil::Fake;
 use crate::queue::real::GitTrain;
 use std::path::Path;
-
-const TODAY: &str = "2026-12-07";
 
 // ---- 1. an accepted red is the nextest step's alone ----
 
@@ -20,7 +18,7 @@ fn the_act_gate_test_alone_in_its_nextest_step_is_still_accepted() {
     assert!(read.failed[0].sole_nextest, "{:?}", read.failed);
     assert!(!read.failed[0].flaky);
     assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &register(), TODAY),
+        judge(&read, &real_target("pitcrew"), true, &register()),
         Verdict::Accepted(_)
     ));
 }
@@ -42,7 +40,7 @@ fn the_act_gate_test_beside_a_c13_failure_is_red_never_accepted() {
     );
     assert!(!read.failed[0].sole_nextest, "{:?}", read.failed);
     assert!(
-        matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
+        matches!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Red { .. }),
         "{:?}",
         read.failed
     );
@@ -60,7 +58,7 @@ fn the_act_gate_test_beside_a_flaky_test_is_red_never_accepted() {
     );
     assert!(read.failed[0].flaky, "{:?}", read.failed);
     assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &register(), TODAY),
+        judge(&read, &real_target("pitcrew"), true, &register()),
         Verdict::Red { .. }
     ));
 }
@@ -88,10 +86,13 @@ fn target_named(app: &str) -> Target {
 #[test]
 fn no_gates_is_refused_for_every_app_the_tips_active_set_does_not_name() {
     let targets = vec![target_named("dyno"), target_named("pitcrew")];
-    assert_eq!(no_gates_refused(&targets, &required(&["dyno"])), ["pitcrew"]);
-    assert_eq!(no_gates_refused(&targets, &required(&["dyno", "pitcrew"])), Vec::<String>::new());
+    assert_eq!(no_gates_refused(&targets, &required(&["dyno"]), &required(&[])), ["pitcrew"]);
     assert_eq!(
-        no_gates_refused(&targets, &required(&[])),
+        no_gates_refused(&targets, &required(&["dyno", "pitcrew"]), &required(&[])),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        no_gates_refused(&targets, &required(&[]), &required(&[])),
         ["dyno", "pitcrew"],
         "the repository's set is empty"
     );
@@ -200,9 +201,9 @@ fn a_row_knows_whether_its_gates_were_on_and_a_workflow_without_a_gates_input_al
         &[t(true), t(false)],
         "throwaway/x",
         false,
+        MAX,
         &mut s,
         &register(),
-        TODAY,
         &mut Vec::new(),
     );
     assert_eq!(
@@ -278,10 +279,39 @@ fn a_rerun_is_refused_in_the_window_and_posts_nothing() {
         root: Path::new("."),
         max: std::time::Duration::from_secs(5),
         expected: 24 * 60, // a day-long run always meets the window: the refusal does not depend on the clock
+        now: || 12 * 60,
+        started: std::time::Instant::now(),
+        record: None,
     };
-    let e = ports.rerun_failed(77, 1).unwrap_err();
+    let e = ports.rerun_failed(77, 1, None).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("quiet window"), "{e}");
     assert!(fake.posted().is_empty(), "nothing was posted: {:?}", fake.posted());
+}
+
+/// Nightly 10023 started the rerun test at 21:08 UTC and the window refused it: the clock is a port, so the same call at 21:08 is
+/// refused and posts nothing, and at 22:30 (the end is excluded) with a short run it posts.
+#[test]
+fn a_rerun_asks_the_injected_clock_not_the_real_one() {
+    use crate::ci_runs::rule54::real::HttpPorts;
+    let mut fake = Fake::default();
+    let mut ports = HttpPorts {
+        http: &mut fake,
+        server: "https://gitea.invalid",
+        repo: "example/paddock",
+        token: "t",
+        root: Path::new("."),
+        max: std::time::Duration::from_secs(5),
+        expected: 1,
+        now: || 21 * 60 + 8,
+        started: std::time::Instant::now(),
+        record: None,
+    };
+    let e = ports.rerun_failed(77, 1, None).unwrap_err();
+    assert!(e.contains("not rerun") && e.contains("21:08 UTC"), "{e}");
+    assert!(ports.window(1).unwrap().is_some_and(|w| w.contains("21:08 UTC")));
+    ports.now = || 22 * 60 + 30;
+    assert_eq!(ports.window(1).unwrap(), None);
+    assert!(fake.posted().is_empty(), "{:?}", fake.posted());
 }
 
 // ---- 4. what a pass must show (decision 307) ----
@@ -306,7 +336,7 @@ fn read_with(conclusion: &str, names: &[&str]) -> RunRead {
 fn a_green_run_is_green_only_when_the_gates_and_an_installer_show_in_its_passed_jobs() {
     let t = real_target("dyno");
     let full = ["plan", "gates", "app dyno (ubuntu-latest)", "bundle (macos-latest)", "installers"];
-    assert_eq!(judge(&read_with("success", &full), &t, true, &register(), TODAY), Verdict::Green);
+    assert_eq!(judge(&read_with("success", &full), &t, true, &register()), Verdict::Green);
     // Each part missing is not measured, naming it (ER-33).
     for (without, word) in [
         ("gates", "`gates` job"),
@@ -314,20 +344,31 @@ fn a_green_run_is_green_only_when_the_gates_and_an_installer_show_in_its_passed_
         ("bundle (macos-latest)", "no installer"),
     ] {
         let names: Vec<&str> = full.iter().copied().filter(|n| *n != without).collect();
-        match judge(&read_with("success", &names), &t, true, &register(), TODAY) {
+        match judge(&read_with("success", &names), &t, true, &register()) {
             Verdict::NotMeasured(why) => assert!(why.contains(word), "{without}: {why}"),
             other => panic!("{without}: {other:?}"),
         }
     }
     // With the gates off (an active app's run, rule 54 (a3)) only the installers are asked.
     assert_eq!(
-        judge(&read_with("success", &["bundle (macos-latest)"]), &t, false, &register(), TODAY),
+        judge(&read_with("success", &["bundle (macos-latest)"]), &t, false, &register()),
         Verdict::Green
     );
-    // An app with no `gates` input always runs them, so they are always asked.
-    let demo = real_target("shell-demo");
+    // Since decision 509 the demos take `gates`: gates off asks only the installers.
+    assert_eq!(
+        judge(
+            &read_with("success", &["bundle (macos-latest)"]),
+            &real_target("shell-demo"),
+            false,
+            &register()
+        ),
+        Verdict::Green
+    );
+    // An app with no `gates` input always runs them, so they are always asked (the demo's proof on a workflow without the input).
+    let mut demo = real_target("shell-demo");
+    demo.takes_gates = false;
     assert!(matches!(
-        judge(&read_with("success", &["bundle (macos-latest)"]), &demo, false, &register(), TODAY),
+        judge(&read_with("success", &["bundle (macos-latest)"]), &demo, false, &register()),
         Verdict::NotMeasured(_)
     ));
     assert_eq!(
@@ -336,7 +377,6 @@ fn a_green_run_is_green_only_when_the_gates_and_an_installer_show_in_its_passed_
             &demo,
             false,
             &register(),
-            TODAY
         ),
         Verdict::Green
     );
@@ -348,32 +388,32 @@ fn an_accepted_red_needs_the_gates_legs_and_the_installers_too() {
     let (mut read, _) = read_shape("accepted-red", 7007);
     let t = real_target("pitcrew");
     assert!(
-        matches!(judge(&read, &t, true, &register(), TODAY), Verdict::Accepted(_)),
+        matches!(judge(&read, &t, true, &register()), Verdict::Accepted(_)),
         "{:?}",
         read.passed
     );
     // No installer was built: not measured, not accepted.
     read.passed.retain(|n| !n.starts_with("bundle ("));
-    assert!(matches!(judge(&read, &t, true, &register(), TODAY), Verdict::NotMeasured(w) if w.contains("no installer")));
+    assert!(matches!(judge(&read, &t, true, &register()), Verdict::NotMeasured(w) if w.contains("no installer")));
     // No leg of the app's own gates passed.
     let (mut read, _) = read_shape("accepted-red", 7007);
     read.passed.retain(|n| !n.starts_with("app pitcrew ("));
-    assert!(matches!(judge(&read, &t, true, &register(), TODAY), Verdict::NotMeasured(w) if w.contains("app pitcrew (")));
+    assert!(matches!(judge(&read, &t, true, &register()), Verdict::NotMeasured(w) if w.contains("app pitcrew (")));
     // A job that did not settle.
     let (mut read, _) = read_shape("accepted-red", 7007);
     read.unsettled.push("app pitcrew (ubuntu-latest) (cancelled)".into());
-    assert!(matches!(judge(&read, &t, true, &register(), TODAY), Verdict::NotMeasured(w) if w.contains("did not settle")));
+    assert!(matches!(judge(&read, &t, true, &register()), Verdict::NotMeasured(w) if w.contains("did not settle")));
 }
 
 #[test]
 fn a_recorded_green_run_with_the_declared_jobs_is_green_and_one_that_skipped_its_gates_is_not() {
     let (read, _) = read_shape("green", 7001);
     assert!(read.passed.iter().any(|n| n == "gates") && read.passed.iter().any(|n| n.starts_with("app pitcrew (")));
-    assert_eq!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Green);
+    assert_eq!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Green);
     // The same run asked for gates it never ran (7005 is a green plan with a skipped bundle).
     let (read, _) = read_shape("green-without-bundle", 7005);
     assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &register(), TODAY),
+        judge(&read, &real_target("pitcrew"), true, &register()),
         Verdict::NotMeasured(_)
     ));
 }
@@ -639,12 +679,12 @@ fn the_release_verdict_after_an_infra_failed_bundle_job_follows_the_infra_fault_
         &[real_target("dyno")],
         "throwaway/x",
         true,
+        MAX,
         &mut s,
         &register(),
-        TODAY,
         &mut Vec::new(),
     );
-    assert_eq!(s.reruns, [(9859, 1)]);
+    assert_eq!(s.reruns, [(9859, 1, None)]);
     assert!(rows[0].reran.is_some(), "{}", rows[0].line());
 }
 
@@ -716,7 +756,9 @@ fn an_earlier_tips_pass_is_kept_for_an_app_the_change_since_does_not_reach_and_f
     record::finish(dir.path(), &tip, &[row("pitcrew", Verdict::Green)]).unwrap();
     let hist = |between: &'static (dyn Fn(&str, &str) -> Result<serde_json::Value, String> + 'static)| History {
         earlier: vec![early.clone()],
+        tested: BTreeSet::new(),
         between,
+        ..no_history()
     };
     let none_reached: &'static dyn Fn(&str, &str) -> Result<serde_json::Value, String> =
         &|_, _| Ok(json!({"all": false, "crates": false, "apps": ["pitcrew"]}));

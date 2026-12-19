@@ -6,6 +6,7 @@
 //!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed train, user decision 235);
 //! - [`build_dir`]: `build-dir`, the recorded build folder of the worktree you are in;
 //! - [`owners`]: the owner map `<git-common-dir>/paddock/owners.json`, which the guard hook (RT-7) reuses;
+//! - [`expiry`]: when a lock's owner is proven gone and `clean` may release it (user decision 380);
 //! - [`note`], [`git`], [`procs`]: the lock note and UTC time, git and the repository, and the folders processes are in.
 //!
 //! The engine reads no Paddock path: the base ref is the default of
@@ -15,8 +16,10 @@
 pub const REMOTE_MAIN: &str = "origin/main";
 
 pub mod build_dir;
+pub mod expiry;
 pub mod git;
 pub mod inventory;
+pub mod kept_in;
 pub mod note;
 pub mod ops;
 pub mod overlap;
@@ -41,8 +44,8 @@ pub enum WorktreeCommand {
     /// Unlock a worktree and forget its owner (its owner, or the coordinator).
     Release(PathArgs),
     /// Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and
-    /// uncommitted changes.
-    Drop(PathArgs),
+    /// uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan.
+    Drop(DropArgs),
     /// Every worktree: branch, lock note, owner, lock age, merged, dirty and in use.
     List(ListArgs),
     /// Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build
@@ -112,6 +115,11 @@ pub struct AddArgs {
     /// The tool refuses a path inside the primary checkout or another worktree.
     #[arg(long)]
     root: Option<PathBuf>,
+    /// The pid of the long-lived agent process that owns the worktree; its identity (pid and start time) goes into the lock note, and
+    /// once that process is gone `clean` may release the lock of pushed, clean work. Default: PADDOCK_SESSION_PID (`none` records no
+    /// session), else the nearest `claude` ancestor of this command, else no session (such a lock is released only after 7 days).
+    #[arg(long)]
+    session_pid: Option<u32>,
     #[command(flatten)]
     common: Common,
 }
@@ -121,6 +129,22 @@ pub struct AddArgs {
 pub struct PathArgs {
     /// The worktree.
     path: PathBuf,
+    #[command(flatten)]
+    common: Common,
+}
+
+/// `drop`'s arguments.
+#[derive(Args)]
+pub struct DropArgs {
+    /// The worktree.
+    path: PathBuf,
+    /// A git bundle that holds the commits no remote has (checked with `git bundle verify`; the worktree's HEAD must be in it).
+    /// Every other refusal stays.
+    #[arg(long, value_name = "BUNDLE")]
+    kept_in: Option<PathBuf>,
+    /// Check everything and say what would be removed; remove nothing.
+    #[arg(long)]
+    dry_run: bool,
     #[command(flatten)]
     common: Common,
 }
@@ -191,9 +215,8 @@ fn repo_of(repo: Option<&PathBuf>) -> Result<git::Repo, CliError> {
 pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
     let (common, ..) = match &c {
         WorktreeCommand::Add(a) => (&a.common, ()),
-        WorktreeCommand::Claim(a) | WorktreeCommand::Reassign(a) | WorktreeCommand::Release(a) | WorktreeCommand::Drop(a) => {
-            (&a.common, ())
-        }
+        WorktreeCommand::Claim(a) | WorktreeCommand::Reassign(a) | WorktreeCommand::Release(a) => (&a.common, ()),
+        WorktreeCommand::Drop(a) => (&a.common, ()),
         WorktreeCommand::List(a) => (&a.common, ()),
         WorktreeCommand::Clean(a) => (&a.common, ()),
         WorktreeCommand::BuildDir(a) => (&a.common, ()),
@@ -208,6 +231,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                 Profile::Gates => {}
             }
             let root = ops::resolve_root(&repo, a.root.as_deref(), &env)?;
+            let session = expiry::resolve_session(a.session_pid, &env)?;
             ops::add(
                 &repo,
                 &caller,
@@ -222,13 +246,22 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                     base: &a.base,
                     owner: &a.owner,
                     sparse: &a.sparse,
+                    session,
                 },
             )
         }
         WorktreeCommand::Claim(a) => ops::claim(&repo, &caller, &a.path),
         WorktreeCommand::Reassign(a) => ops::reassign(&repo, &caller, &a.path),
         WorktreeCommand::Release(a) => ops::release(&repo, &caller, &a.path),
-        WorktreeCommand::Drop(a) => ops::drop_own(&repo, &caller, &a.path),
+        WorktreeCommand::Drop(a) => ops::drop_own(
+            &repo,
+            &caller,
+            &a.path,
+            &ops::DropOptions {
+                kept_in: a.kept_in.as_deref(),
+                dry_run: a.dry_run,
+            },
+        ),
         WorktreeCommand::List(a) => inventory::list(&repo, &a.base),
         WorktreeCommand::Clean(a) => {
             let landed = a.landed.map(|train| inventory::Landed { train, members: a.members });

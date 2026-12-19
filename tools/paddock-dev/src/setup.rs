@@ -23,6 +23,7 @@ use crate::ci_server;
 use crate::http::Http;
 use crate::local_sccache::{FILE_SETTINGS, env_file};
 use clap::Args;
+use paddock_ci_config::settings::PADDOCK_SCCACHE_ENV_FILE;
 use paddock_ci_config::settings::declared::{Scope, declaration};
 use paddock_cli::{CliError, Exit, Report};
 use serde_json::json;
@@ -476,7 +477,7 @@ pub fn run(o: &Options, env: &HashMap<String, String>, m: &mut dyn Machine) -> R
 
     // 5. Verification: what the local tools will do on this machine.
     let mut probe_env = env.clone();
-    probe_env.insert("PADDOCK_SCCACHE_ENV_FILE".to_string(), file.display().to_string());
+    probe_env.insert(PADDOCK_SCCACHE_ENV_FILE.name.to_string(), file.display().to_string());
     let verdict = |name: &'static str, r: Result<String, String>, next: &str| match r {
         Ok(d) => item(name, State::Already, d),
         Err(e) => missing(name, next, e),

@@ -15,9 +15,10 @@
 //! `failOnFlakyTests`).
 
 use super::client::{Client, RunInfo, TimedJob};
-use super::logfind;
-use super::time::{date_of, parse_ms};
+use super::results;
+use super::time::date_of;
 use crate::job_outcome::JobOutcome;
+use crate::rfc3339::parse_ms;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The most pages of the run list read (50 runs a page); a window that needs more is reported incomplete.
@@ -416,7 +417,9 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
                     }
                 };
                 report.logs_read += 1;
-                let f = logfind::read(&text);
+                // The job's results file first, its log for a tool with none (user decision 398); attempt `k + 1` names the artifact.
+                // per-item: one named artifact lookup per failed job (the server has no bulk call by job).
+                let f = results::of_job(client, run.id, k as u64 + 1, &job.name, &text).findings;
                 if let Some(why) = &f.broken {
                     report.not_measured.push(NotMeasured {
                         run: run.id,
@@ -695,6 +698,21 @@ mod tests {
         assert!(row(&r, ALWAYS).kinds.contains(&Kind::Failed));
         // Run 111 (retries = 1, flaky-result = "pass") is the only other source of `flaky`; ALWAYS never is.
         assert!(!row(&r, ALWAYS).kinds.contains(&Kind::Flaky), "{:?}", row(&r, ALWAYS).kinds);
+    }
+
+    /// User decision 398: the history reads a failed job's results file; the log is the fallback for a job with none. Here run 101's
+    /// log shows nothing (it was cut), and its results file names one flaky and one failed test the log never had.
+    #[test]
+    fn a_failed_jobs_results_file_counts_in_the_history_whatever_its_log_shows() {
+        let lines = "{\"v\":1,\"kind\":\"test\",\"tool\":\"nextest\",\"id\":\"nxresults t::flaky_from_file\",\"outcome\":\"flaky\"}\n\
+                     {\"v\":1,\"kind\":\"test\",\"tool\":\"nextest\",\"id\":\"nxresults t::failed_from_file\",\"outcome\":\"failed\"}\n\
+                     {\"v\":1,\"kind\":\"end\",\"tool\":\"nextest\",\"tests\":2}\n";
+        let mut f = scenario();
+        f.log(1011, "Job: test (macos)\nthe log was cut here\n");
+        crate::ci_runs::testutil::serve_results(&mut f, API, 101, "test (macos)", 992, lines);
+        let r = measure(&mut f);
+        assert_eq!(row(&r, "nxresults t::flaky_from_file").kinds, [Kind::Flaky].into());
+        assert_eq!(row(&r, "nxresults t::failed_from_file").kinds, [Kind::Failed].into());
     }
 
     #[test]

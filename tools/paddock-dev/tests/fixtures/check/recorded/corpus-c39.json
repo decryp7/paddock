@@ -33,7 +33,7 @@
     "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
     "waiver": {
      "reason": "a child retries on a taken port",
-     "expires": "inline"
+     "inline": true
     }
    }
   ]
@@ -72,7 +72,7 @@
     "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
     "waiver": {
      "reason": "a child retries on a taken port",
-     "expires": "inline"
+     "inline": true
     }
    }
   ]
@@ -111,7 +111,7 @@
     "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
     "waiver": {
      "reason": "a child retries on a taken port",
-     "expires": "inline"
+     "inline": true
     }
    }
   ]
@@ -150,7 +150,7 @@
     "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
     "waiver": {
      "reason": "a child retries on a taken port",
-     "expires": "inline"
+     "inline": true
     }
    }
   ]
@@ -189,7 +189,7 @@
     "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
     "waiver": {
      "reason": "a child retries on a taken port",
-     "expires": "inline"
+     "inline": true
     }
    }
   ]
@@ -262,7 +262,7 @@
     "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
     "waiver": {
      "reason": "a child retries on a taken port",
-     "expires": "inline"
+     "inline": true
     }
    }
   ]
@@ -301,7 +301,7 @@
     "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
     "waiver": {
      "reason": "a child retries on a taken port",
-     "expires": "inline"
+     "inline": true
     }
    }
   ]
@@ -340,7 +340,7 @@
     "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
     "waiver": {
      "reason": "a child retries on a taken port",
-     "expires": "inline"
+     "inline": true
     }
    }
   ]

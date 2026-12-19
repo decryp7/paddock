@@ -73,19 +73,25 @@ impl Manager {
     ) -> Result<bool, ServiceError> {
         let result = self.resume_inner(cancel, say);
         // A resume that was done (the service is back, or left alone on purpose) clears the "stopped on request" marker; one
-        // that failed keeps it, so the next start tries again.
-        if result.is_ok() {
-            self.clear_resume_pending();
+        // that failed keeps it, so the next start tries again. The marker is what says the resume is not done: one that cannot be
+        // cleared (the record cannot be written) leaves the resume undone, so it is an error and the next start resumes again
+        // (found by the crash model at `StopRequested;Resume@WritesFail(3)`).
+        match result {
+            Ok(held) => self.clear_resume_pending().map(|()| held),
+            Err(e) => Err(e),
         }
-        result
     }
 
-    fn clear_resume_pending(&self) {
-        if self.record.resume_pending().is_some()
-            && let Err(e) = self.record.set_resume_pending(None)
-        {
-            log::warn!(error:% = e; "the stop marker could not be cleared");
+    fn clear_resume_pending(&self) -> Result<(), ServiceError> {
+        if self.record.resume_pending().is_some() {
+            self.record.set_resume_pending(None).map_err(|e| {
+                log::warn!(error:% = e; "the stop marker could not be cleared");
+                ServiceError::Failed(format!(
+                    "The background service is back, but the stop marker could not be cleared: {e}. It is resumed again at the next start."
+                ))
+            })?;
         }
+        Ok(())
     }
 
     fn resume_inner(
@@ -100,7 +106,6 @@ impl Manager {
             say(
                 "the user's switch is off or unknown (or a removal was begun); the service stays as it is",
             );
-            self.clear_resume_pending();
             return Ok(false);
         }
         if !self.backend.capabilities().automatic {
@@ -282,7 +287,9 @@ impl Manager {
             // start's plan decides what the registration needs.
             let answers = (self.answers)();
             let up = self.proves_ours(&inspection, answers);
-            if up && here {
+            // A job that lingers with no registration (a replace crashed after the removal) is not a registration to remember:
+            // the start's plan puts the registration back.
+            if up && here && inspection.registration != crate::backend::Registration::Absent {
                 self.remember();
             }
             return Ok(if up {

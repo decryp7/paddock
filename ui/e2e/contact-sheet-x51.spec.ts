@@ -34,7 +34,6 @@ interface Shot {
 }
 
 test.describe('contact sheet: pd-view', () => {
-  test.skip(!process.env['CONTACT_SHEET'], 'set CONTACT_SHEET=1 to rewrite docs/review/x51-view/review-5');
   test.describe.configure({ timeout: 300_000 });
   test.use({ viewport: { width: 1100, height: 900 }, deviceScaleFactor: 2 });
 

@@ -14,6 +14,7 @@
   recorded by train head, and the user flipped it on the audit's evidence instead (report-only since 2026-11-13). The same cut
   removed ci.yml's `train-gates` job: the member gate runs its rows (gate register, conformance, lockfiles, workspace hack,
   generators with the publish dry run) on every merge.
+- Amendment 2026-12-16 (user decisions 431, 432, 435, 436, 438, 447): the foundation phase builds demo apps per train and the product apps nightly: [amendments/rule-54-foundation-phase-2026-12-16.md](amendments/rule-54-foundation-phase-2026-12-16.md).
 - Date: 2026-11-13
 - Related: ER-8 (checks that fail only on combined code run at merge time), ER-9 / rule 50 (h), ER-10 (failed-only fix
   rounds), ER-21 / rule 40, ER-24 (machine load; one train's CI per runner class), ER-37 / rule 76, ER-41 (a new check starts

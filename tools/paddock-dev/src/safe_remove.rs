@@ -8,7 +8,9 @@
 //! - no process has its current folder at or below it;
 //! - every git repository or worktree at any depth below it (a `.git` file or folder) is clean (no modified or untracked
 //!   files), has no stash, has a remote, and has no commit that is on no remote; a linked worktree is also not locked and not
-//!   claimed by an agent.
+//!   claimed by an agent. The one exception: inside a worktree's test temp folder (owner record
+//!   [`crate::kept_folders::TEST_TMP_OWNER`]), a repository the test kit marked as a fixture (`paddock_env::test_fixture`) is the
+//!   kit's scratch, rebuilt from its recipe, and needs no git proof (landings kept those folders with "N commits that are on no remote").
 //!
 //! [`remove_under`] (in `safe_remove/guard.rs`) is the lighter entry the CI host steps use for paths that are not recorded folders
 //! (a file, a link, a cache folder): strictly under an explicit root that is not a home folder, a drive root or a top-level
@@ -64,17 +66,20 @@ pub fn check_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> 
 /// [`check_with`] with the walk's limits given.
 pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, limit: Duration, entries: u64) -> Result<Proof, Refusal> {
     let real = under_root(path, roots, home_dir().as_deref())?;
-    match record::read(path) {
-        Ok(Some(_)) => {}
+    let test_tmp = match record::read(path) {
+        Ok(Some(r)) => r.owner == crate::kept_folders::TEST_TMP_OWNER,
         Ok(None) => return Err("it has no owner record".into()),
         Err(e) => return Err(format!("its owner record is unreadable ({e})")),
-    }
+    };
     let folders = processes.map_err(|e| format!("the process list cannot be read ({e}), so whether something uses it is not known"))?;
     if procs::any_inside(&folders, path) || procs::any_inside(&folders, &real) {
         return Err("a process has its current folder inside".into());
     }
     let repos = find_repos(&real, limit, entries)?;
     for r in &repos {
+        if test_tmp && paddock_env::test_fixture::is_marked(r) {
+            continue;
+        }
         repo_proof(r, &real)?;
     }
     let linked_worktree = std::fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_file());
@@ -423,15 +428,12 @@ mod tests {
         assert!(forget_owner(d.path(), "/some/worktree").is_none());
     }
 
-    /// Lines of a source file's TEST code (from its `#[cfg(test)]` on) that call the real process scan: `real_process_folders`, or
+    /// Lines of a source file's TEST code (its `#[cfg(test)]` items, read item by item) that call the real process scan: `real_process_folders`, or
     /// `lsof` as a program, without a `// conformance: real-scan — <reason>` comment on the line or the one before. Only the line numbers.
     /// The scan is `lsof` on macOS and took 60 s and more under load (train 16), so a test uses the seam ([`crate::worktree::procs`]) or says why not.
     fn real_scan_lines(text: &str) -> Vec<usize> {
-        let Some(from) = text.find("#[cfg(test)]\nmod ") else {
-            return Vec::new();
-        };
-        let first = text[..from].lines().count();
-        let lines: Vec<&str> = text[from..].lines().collect();
+        let tests = crate::check::lex::rust::only_test_items(text);
+        let lines: Vec<&str> = tests.lines().collect();
         let needle = [concat!("real_", "process_folders("), concat!("\"l", "sof\"")];
         (0..lines.len())
             .filter(|&i| needle.iter().any(|n| lines[i].contains(n)))
@@ -440,7 +442,7 @@ mod tests {
                 let exempt = |l: &str| l.contains("conformance: real-scan") && l.contains('—');
                 !(exempt(lines[i]) || i > 0 && exempt(lines[i - 1]))
             })
-            .map(|i| first + i + 1)
+            .map(|i| i + 1)
             .collect()
     }
 

@@ -1,10 +1,10 @@
-// ci-runs-reader: tests of the escape monitor's CI edges: scripted Actions API answers (runs, artifacts) and the runs list for pick_green, no verdict of any run
-//! The tests of the escape monitor's CI edges: the artifact store and the `ci.yml` side of the record, and the nightly command's readers.
+// ci-runs-reader: tests of the plan record's CI edges: scripted Actions API answers (runs, artifacts), no verdict of any run
+//! The tests of the plan record's CI edges: the artifact store and the `ci.yml` side of the record.
 
-use super::artifact::{ARTIFACT_NAME, ArtifactStore, FileSink, RECORD_FILE, unzip_one};
+use crate::ci_runs::artifact::{ARTIFACT_NAME, ArtifactStore, FileSink, RECORD_FILE, unzip_one};
 use crate::ci_runs::client::Client;
-use crate::escape::testutil::{c, fail_ui, rec};
-use crate::escape::{Load, NoRunner, Outcome, RETENTION_DAYS, Record, Store, WHOLE_JOB, judge, save};
+use crate::escape::testutil::{c, rec};
+use crate::escape::{Load, RETENTION_DAYS, Record, Store, save};
 use crate::http::Http;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -113,6 +113,41 @@ fn record_zip(r: &Record) -> Vec<u8> {
 }
 
 #[test]
+fn a_record_keeps_the_plans_scope_line_and_is_read_as_before() {
+    // The plan job adds its scope line to the record (the log that holds it can be cut short, run 10253); the nightly's reader still
+    // parses the record, and the trial reader finds the line in the artifact.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("plan-record").join(RECORD_FILE);
+    save(&FileSink { path: file.clone() }, &rec(4, true)).unwrap();
+    let line = "plan scope: {\"v\":3}";
+    let with = crate::escape_ci::cmd::record_with_scope(&std::fs::read_to_string(&file).unwrap(), line).unwrap();
+    assert_eq!(
+        Record::parse(&with).unwrap(),
+        rec(4, true),
+        "an extra key changes nothing the nightly reads"
+    );
+    assert!(
+        crate::escape_ci::cmd::record_with_scope("[1]", line).is_err() && crate::escape_ci::cmd::record_with_scope("no", line).is_err()
+    );
+    let mut api = Api::default();
+    serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
+    api.zips
+        .insert(format!("{API}/artifacts/9/zip"), zip_of(RECORD_FILE, with.as_bytes(), true));
+    let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
+    assert_eq!(crate::ci_runs::artifact::scope_of_run(&mut client, 7), Ok(Some(line.to_string())));
+    // A record from before the line was kept, and a run with no artifact: no scope, not an error.
+    let mut api = Api::default();
+    serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
+    api.zips.insert(format!("{API}/artifacts/9/zip"), record_zip(&rec(4, true)));
+    let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
+    assert_eq!(crate::ci_runs::artifact::scope_of_run(&mut client, 7), Ok(None));
+    let mut api = Api::default();
+    serve_artifacts(&mut api, 7, vec![]);
+    let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
+    assert_eq!(crate::ci_runs::artifact::scope_of_run(&mut client, 7), Ok(None));
+}
+
+#[test]
 fn a_record_round_trips_through_the_artifact_store() {
     // The writer: the plan job's file, exactly what the upload step sends.
     let dir = tempfile::tempdir().unwrap();
@@ -127,9 +162,6 @@ fn a_record_round_trips_through_the_artifact_store() {
         .insert(format!("{API}/artifacts/9/zip"), zip_of(RECORD_FILE, &written, true));
     let s = store(&mut api);
     assert_eq!(s.get(&c(4)), Load::Ok(Box::new(rec(4, true))));
-    // And judge reads it through the same seam.
-    let j = judge(&[c(4)], &s, &[fail_ui()], &mut NoRunner);
-    assert_eq!(j.outcomes, vec![Outcome::Covered(fail_ui())], "{j:?}");
 }
 
 #[test]
@@ -148,13 +180,6 @@ fn a_commit_with_no_artifact_is_not_measured_never_clean() {
     for n in 1..=4 {
         assert_eq!(s.get(&c(n)), Load::Missing, "commit {n}");
     }
-    let j = judge(&[c(1), c(2)], &s, &[], &mut NoRunner);
-    assert_eq!(j.unreadable.len(), 2, "{j:?}");
-    assert!(!j.clean(), "no failures, and still not clean: the commits could not be judged");
-    assert!(j.lines().join("\n").contains("no record was saved"));
-    // With a failure the answer is not measured, never covered and never an escape.
-    let j = judge(&[c(2)], &s, &[fail_ui()], &mut NoRunner);
-    assert!(j.escapes().is_empty() && !j.clean(), "{j:?}");
 }
 
 #[test]
@@ -319,153 +344,4 @@ fn the_plan_job_uploads_the_record_as_the_runs_artifact_for_the_retention() {
         .expect("the plan step names PLAN_RECORD_FILE");
     assert!(plan_step_env.ends_with(&format!("/plan-record/{RECORD_FILE}")), "{plan_step_env}");
     assert!(path.contains("plan-record"), "{path}");
-}
-
-#[test]
-fn a_failed_job_maps_to_its_project_and_an_unknown_one_is_unmapped() {
-    use crate::plan_since::{Leg, Rerun, Scope, SincePlan};
-    let job = |key: &str, leg: Leg| Rerun {
-        id: 1,
-        name: format!("job {key}"),
-        key: Some(key.into()),
-        leg,
-        scope: Scope::Job("test".into()),
-        vitest: vec![],
-    };
-    let plan = SincePlan {
-        run: 1,
-        workflow: "nightly.yml".into(),
-        head: c(1),
-        reruns: vec![
-            job("ui", Leg::default()),
-            job(
-                "app",
-                Leg {
-                    os: Some("macos-14".into()),
-                    app: Some("debrief".into()),
-                    ..Leg::default()
-                },
-            ),
-            job("mystery", Leg::default()),
-            job("plan", Leg::default()),
-        ],
-        not_rerun: 0,
-        everything: None,
-        full_ran: false,
-        expected: ["ui", "plan"]
-            .iter()
-            .map(|n| {
-                let projects = if *n == "ui" {
-                    ["ui", "eslint", "icons"].map(String::from).into()
-                } else {
-                    ["everything".to_string()].into()
-                };
-                (
-                    format!("job {n}"),
-                    crate::run_scope::Expected {
-                        job: n.to_string(),
-                        projects,
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect(),
-    };
-    let (f, un) = super::cmd::failures_of(&plan);
-    assert!(
-        f.iter()
-            .any(|x| x.project == "ui" && x.os == "ubuntu-latest" && x.target == WHOLE_JOB)
-    );
-    assert!(f.iter().any(|x| x.project == "app:debrief" && x.os == "macos-14"));
-    assert_eq!(un.len(), 1, "{un:?}");
-    assert_eq!(f.len(), 2, "the plan job is no failure of a project");
-}
-
-#[test]
-fn a_failures_file_is_parsed_and_a_bad_one_refused() {
-    let f =
-        super::cmd::read_failures(r#"[{"project":"ui","os":"ubuntu-latest"},{"project":"crates","os":"x","target":"nextest:a"}]"#).unwrap();
-    assert_eq!(f[0].target, WHOLE_JOB);
-    assert!(super::cmd::read_failures(r#"[{"os":"x"}]"#).is_err() && super::cmd::read_failures("{}").is_err());
-}
-
-#[test]
-fn the_previous_green_nightly_is_the_newest_green_run_of_the_workflow_but_not_this_one() {
-    let body = serde_json::json!({"workflow_runs": [
-        {"id": 9, "run_number": 9, "path": "nightly.yml@refs/heads/main", "conclusion": "success", "head_sha": "cur"},
-        {"id": 8, "run_number": 8, "path": "nightly.yml@refs/heads/main", "conclusion": "failure", "head_sha": "red"},
-        {"id": 7, "run_number": 7, "path": "ci.yml@refs/heads/main", "conclusion": "success", "head_sha": "other-workflow"},
-        {"id": 6, "run_number": 6, "path": "nightly.yml@refs/heads/main", "conclusion": "success", "head_sha": "green"},
-    ]});
-    assert_eq!(super::cmd::pick_green(&body, 9).as_deref(), Some("green"));
-    assert_eq!(super::cmd::pick_green(&serde_json::json!({"workflow_runs": []}), 9), None);
-}
-
-// Rule 113 (user decision 288): the monitor's exit comes from `Mode::exit`, so a finding is green with a warning, a
-// broken or crashed monitor is red (7), and one that could read nothing is not measured (6).
-mod exit_codes {
-    use super::super::cmd::{report_of, seen_of};
-    use crate::escape::testutil::{c, fail_ui};
-    use crate::escape::{Escape, Judged, Outcome};
-    use crate::locks_guard::Mode;
-    use paddock_cli::Exit;
-
-    fn judged(outcomes: Vec<Outcome>, unreadable: &[usize]) -> Judged {
-        Judged {
-            outcomes,
-            unreadable: unreadable.iter().map(|n| (c(*n), "no record was saved".to_string())).collect(),
-            runs_used: 0,
-        }
-    }
-
-    fn escape() -> Outcome {
-        Outcome::Escape(Escape {
-            commit: c(2),
-            failure: fail_ui(),
-            reason: "npm ui: a dependency changed".into(),
-            bisected: false,
-        })
-    }
-
-    #[test]
-    fn an_escape_is_a_finding_the_report_only_monitor_does_not_fail_on() {
-        let j = judged(vec![escape()], &[]);
-        assert_eq!(Mode::ReportOnly.exit(seen_of(&j, 3)), Exit::Ok);
-        assert_eq!(Mode::Gate.exit(seen_of(&j, 3)), Exit::Findings);
-    }
-
-    #[test]
-    fn a_monitor_that_could_read_no_record_is_not_measured_never_green() {
-        let j = judged(vec![Outcome::NotMeasured(fail_ui(), "no readable record".into())], &[1, 2]);
-        assert_eq!(Mode::ReportOnly.exit(seen_of(&j, 2)), Exit::NotMeasured, "{j:?}");
-    }
-
-    #[test]
-    fn one_unreadable_record_among_readable_ones_stays_a_warning_report_only() {
-        let j = judged(vec![], &[2]);
-        assert_eq!(Mode::ReportOnly.exit(seen_of(&j, 2)), Exit::Ok);
-        assert_eq!(Mode::Gate.exit(seen_of(&j, 2)), Exit::NotMeasured);
-    }
-
-    #[test]
-    fn a_clean_run_is_ok_in_both_modes() {
-        let j = judged(vec![Outcome::Covered(fail_ui())], &[]);
-        assert_eq!(Mode::ReportOnly.exit(seen_of(&j, 1)), Exit::Ok);
-        assert_eq!(Mode::Gate.exit(seen_of(&j, 1)), Exit::Ok);
-    }
-
-    #[test]
-    fn a_crashed_monitor_is_check_broken() {
-        // The command's own error (the nightly's run could not be read, a bad revision) is a crash, not a finding.
-        let r = report_of(Err("the nightly runs could not be read".to_string()));
-        assert_eq!(r.unwrap_err().exit, Exit::CheckBroken);
-    }
-
-    #[test]
-    fn the_report_of_a_finding_is_a_warning_with_exit_0() {
-        let seen = seen_of(&judged(vec![escape()], &[]), 3);
-        let r = report_of(Ok((serde_json::json!({}), "::error::escape: commit abc".to_string(), seen))).unwrap();
-        assert_eq!(r.exit, Exit::Ok);
-        assert!(r.text.starts_with("::warning::escape:"), "{}", r.text);
-    }
 }

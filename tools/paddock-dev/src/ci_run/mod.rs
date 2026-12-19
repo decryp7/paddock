@@ -23,6 +23,7 @@ pub mod select;
 
 use crate::log_text::{describe_status, error_line};
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
 use paddock_proc::{Outcome, Sink, run_waited_cancellable};
 use std::collections::HashMap;
 use std::io::Write;
@@ -207,13 +208,13 @@ pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<Atomic
     if args.project == "conformance" && contract.get("conformance").is_some() {
         match contract::conformance_args(&contract) {
             Ok(a) => {
-                child_env.insert("PADDOCK_CONFORMANCE_ARGS".into(), a[1..].join(" "));
+                child_env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
             }
             Err(e) => return fail(out, e, "fix the `conformance` object in conformance/paddock.ci.json"),
         }
         match contract::conformance_rust_args(&contract) {
             Ok(a) => {
-                child_env.insert("PADDOCK_CONFORMANCE_RUST_ARGS".into(), a.join(" "));
+                child_env.insert(PADDOCK_CONFORMANCE_RUST_ARGS.name.into(), a.join(" "));
             }
             Err(e) => return fail(out, e, "fix the `conformance.rust` list in conformance/paddock.ci.json"),
         }
@@ -325,7 +326,7 @@ fn execute(
 
 /// The credentials a CI job has that its test and gate commands never get: the download credential of `./dev` itself, which does not
 /// reach the programs a contract runs.
-pub const JOB_ENV_DROPPED: [&str; 2] = ["PADDOCK_DEV_TOKEN", "BUILD_INPUTS_TOKEN"];
+pub const JOB_ENV_DROPPED: [&str; 2] = [PADDOCK_DEV_TOKEN.name, "BUILD_INPUTS_TOKEN"];
 
 /// The environment CI gives a job's commands: the job's whole environment as the runner and the step's `env:` give it (the account,
 /// HOME, TMPDIR, the toolchain, the job's settings), less [`JOB_ENV_DROPPED`]. The one definition: `ci run` runs every contract line
@@ -340,7 +341,7 @@ pub fn job_env(env: &HashMap<String, String>) -> HashMap<String, String> {
 
 /// The variable through which the push gate hands the executor the build folder of the `cargo nextest run` line of a phase. Not a
 /// `CARGO_*` name: sccache hashes those into its cache key, so the folder goes in as `--config build.target-dir=...` instead.
-pub const GATE_TARGET_DIR: &str = "PADDOCK_GATE_TARGET_DIR";
+pub const GATE_TARGET_DIR: &str = PADDOCK_GATE_TARGET_DIR.name;
 
 /// `line` with the build folder as cargo configuration after `cargo nextest run`, when it is such a line that names no folder
 /// itself (the one accessor of the configuration is [`crate::cargo_target::config_value`]).
@@ -360,7 +361,8 @@ pub fn with_build_folder(line: &str, folder: &str) -> String {
 /// `env` is the whole environment; the one clearing function keeps its restricting variables as the job has them (ER-47) before
 /// the rest is set.
 fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>, heavy: &[String]) -> std::process::Command {
-    let mut argv: Vec<String> = heavy.to_vec();
+    // A line that only probes for a tool is declared light (`crate::light`, decision 418): it does not queue behind a build.
+    let mut argv: Vec<String> = crate::throttle::with_light(heavy, crate::light::is_light_line(text));
     argv.extend(["bash", "-euo", "pipefail", "-c", text].map(String::from));
     let mut cmd = paddock_proc::command(&argv[0]);
     cmd.args(&argv[1..]).current_dir(dir);
@@ -383,9 +385,10 @@ fn run_line(
 ) -> (i32, String) {
     let _ = writeln!(out, "::group::{text}");
     let _ = out.flush();
-    let cmd = line_command(text, dir, env, heavy);
+    let (heavy, limit) = crate::throttle::run_time_only(heavy, Duration::from_secs(max_secs));
+    let cmd = line_command(text, dir, env, &heavy);
     let start = Instant::now();
-    let result = run_waited_cancellable(cmd, Duration::from_secs(max_secs), Sink::Inherit, stop);
+    let result = run_waited_cancellable(cmd, limit, Sink::Inherit, stop);
     let secs = start.elapsed().as_secs_f64();
     let (code, how) = match result {
         Ok((Outcome::Exited(s), _)) => (s.code().unwrap_or(1), describe_status(s)),
@@ -404,6 +407,31 @@ mod tests;
 #[cfg(test)]
 mod line_command_tests {
     use super::*;
+
+    /// Decision 418: a probe line goes through the quick lane; a build line (the control) and a prefix that is not our `throttle` do not.
+    #[test]
+    fn a_probe_line_gets_the_light_flag_and_a_build_line_does_not() {
+        let env: HashMap<String, String> = HashMap::new();
+        let ours: Vec<String> = ["/t/throttle", "run", "pre-push", "--"].map(String::from).to_vec();
+        let argv = |text: &str, heavy: &[String]| -> Vec<String> {
+            let c = line_command(text, Path::new("."), &env, heavy);
+            std::iter::once(c.get_program().to_string_lossy().into_owned())
+                .chain(c.get_args().map(|a| a.to_string_lossy().into_owned()))
+                .collect()
+        };
+        assert_eq!(
+            argv("command -v cargo-about >/dev/null", &ours)[..4],
+            ["/t/throttle", "run", "--light", "pre-push"]
+        );
+        assert!(
+            !argv("cargo build", &ours).iter().any(|a| a == "--light"),
+            "control: a build line queues as before"
+        );
+        assert!(
+            !argv("command -v x", &[]).iter().any(|a| a == "--light"),
+            "no throttle prefix, no flag"
+        );
+    }
 
     #[test]
     fn a_restricting_variable_in_the_map_reaches_the_built_command() {

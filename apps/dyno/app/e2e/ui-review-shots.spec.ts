@@ -1,11 +1,12 @@
 import { expect, test } from './test';
+import { SHOT } from './shot-tag';
 import { pressMod } from '@decryp7/paddock-e2e';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
  * Review screenshots at 150% for the independent review (rule 22): the disk-map settings button and the dashboard's Health widget, dark and
- * light. Set UI_REVIEW_SHOTS to a folder to write them; without it the tests skip.
+ * light. Set UI_REVIEW_SHOTS to a folder to write them (`SCREENSHOTS=1 npx playwright test ui-review-shots --project=capture`); the tests are tagged `@shot`, so only the capture project runs them.
  */
 const SHOTS = process.env['UI_REVIEW_SHOTS'];
 const LABEL = process.env['UI_REVIEW_LABEL'] ?? 'after';
@@ -13,8 +14,8 @@ const LABEL = process.env['UI_REVIEW_LABEL'] ?? 'after';
 test.use({ deviceScaleFactor: 1.5 });
 
 for (const theme of ['dark', 'light'] as const) {
-  test(`review shots: button label and Health widget (${theme})`, async ({ page }) => {
-    test.skip(!SHOTS, 'set UI_REVIEW_SHOTS to a folder');
+  test(`review shots: button label and Health widget (${theme})`, { tag: SHOT }, async ({ page }) => {
+    if (!SHOTS) throw new Error('set UI_REVIEW_SHOTS to a folder (the capture project: npm run shots)');
     mkdirSync(SHOTS!, { recursive: true });
     await page.emulateMedia({ colorScheme: theme });
     await page.setViewportSize({ width: 900, height: 900 });

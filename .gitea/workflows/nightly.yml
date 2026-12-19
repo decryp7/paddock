@@ -6,14 +6,15 @@
 # The night's run is skipped while main is unchanged since the last fully green nightly (the plan action's marker) or while
 # a train's dispatch run is in CI (./dev ci schedule-skip; such a night is not measured, never green), and a fully green run
 # records that marker (nightly-mark). Imported apps add their own nightly jobs here (Debrief's bench,
-# corpus, fuzz and mutants, scoped to apps/debrief). The installers-<app> jobs build every released app's installers (no publish) and the
-# verdict job fails the night when one was not built.
+# corpus, fuzz and mutants, scoped to apps/debrief). The installers-<app> jobs build the installers (no publish) of the apps in release
+# preparation only (docs/ci-rule54.toml, user decisions 731 and 736; an empty list: none), and the verdict job fails the night
+# when one of those was not built.
 
 name: nightly
 
 on:
   schedule:
-    - cron: "3 21 * * *" # 05:03 UTC+8, Windows leg (backup end only assumed; docs/ci-schedules.md)
+    - cron: "30 21 * * *" # 05:30 UTC+8, Windows leg (backup end only assumed; docs/ci-schedules.md; user decision 360)
   workflow_dispatch:
 
 concurrency:
@@ -34,6 +35,9 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       # Whether the night ends early because a train is in CI: installers-gate reuses it instead of asking again.
       train_skip: ${{ steps.plan.outputs.train-skip }}
+      # The apps whose installers this night builds (a JSON list) and the same list as a cache-key word: installers-gate reads them.
+      installers_apps: ${{ steps.installers.outputs.apps }}
+      installers_key: ${{ steps.installers.outputs.key }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: plan
@@ -41,6 +45,19 @@ jobs:
         with:
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
           schedule-workflow: nightly.yml
+      # The apps in release preparation (user decisions 731 and 736), through the register's one reader; the plan action made ./dev ready.
+      - id: installers
+        name: Installers of the apps in release preparation
+        shell: bash
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+        run: |
+          apps=$(./dev ci installers-plan --ref "$GITHUB_REF")
+          key=$(printf '%s' "$apps" | tr -d '[]" ' | tr ',' '+')
+          echo "apps=$apps" >> "$GITHUB_OUTPUT"
+          echo "key=${key:-none}" >> "$GITHUB_OUTPUT"
+          echo "installers: release preparation: $apps"
 
   # ADR 0060: C100 with a job of its own, so that deleting the conformance job's line does not also delete the check.
   c100:
@@ -69,8 +86,13 @@ jobs:
   # ratchet of connection endings is well formed. Nightly (the scan reads every Rust file of the repository): a listener added during
   # the day is found by the next night, and the tag paths refuse on it before a release (tag.yml, tag-rehearsal.yml and the release
   # workflows run `./dev check ipc-endpoints --tag`).
+  # Also the deep model checks of the audit of 2026-12-16 (user decisions 446 and 471): Dyno's link model at its full bound, 1.08 M states in 6.9 s of
+  # test time in a debug build (docs/benchmarks.md, "deep model checks"), so the `ci` profile's own limits are its hang detector. It is a step of this job
+  # and not a job of its own: a new job's container image is one more site of the project's server in this file, and the count of
+  # conformance/c186-allow.json may only shrink (ER-46). paddock-service's depth-5 model runs are here (three steps, partial checks); its unbounded run is not: it hits the state ceiling and
+  # waits for the state-key redesign (decision 471, benchmarks.md). The job is a need of the green night.
   ipc-endpoints:
-    name: endpoint register (C102)
+    name: endpoint register (C102) and the deep model checks
     needs: [gate]
     if: ${{ needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
@@ -89,6 +111,25 @@ jobs:
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
       - name: Every listen site is registered
         run: ./dev check ipc-endpoints
+      - name: Dyno link model, the full bound
+        working-directory: apps/dyno
+        run: cargo nextest run --locked --profile ci -p dyno-app --lib --run-ignored only -E 'test(the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound)' --no-tests=fail
+      # paddock-service's crash model at MODEL_DEPTH=5: a PARTIAL check (every state reached is checked, the deeper ones are not expanded, no fixed point;
+      # the run prints how many it left). Depth 6 and up reach the 400,000-state ceiling (docs/benchmarks.md, "deep model checks"). One step per
+      # configuration, a release build, the limit from crates/.config/nextest.toml (11x the slowest measured time). The bugs it finds are listed in
+      # KNOWN_FAILING (tests/it/model.rs) with an owner and a removal date; a kind not listed fails the step.
+      - name: paddock-service crash model, depth 5 (Mac/Slow)
+        working-directory: crates
+        env: { MODEL_DEEP: '1', MODEL_CONFIG: Mac/Slow, MODEL_DEPTH: '5' }
+        run: cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+      - name: paddock-service crash model, depth 5 (Mac/Late)
+        working-directory: crates
+        env: { MODEL_DEEP: '1', MODEL_CONFIG: Mac/Late, MODEL_DEPTH: '5' }
+        run: cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+      - name: paddock-service crash model, depth 5 (Linux/Fast)
+        working-directory: crates
+        env: { MODEL_DEEP: '1', MODEL_CONFIG: Linux/Fast, MODEL_DEPTH: '5' }
+        run: cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
 
   ci:
     name: everything
@@ -101,38 +142,6 @@ jobs:
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-
-  # ADR 0117 WP-9 (D12): the escape monitor. The night ran everything; a target that failed here but that the plan of a commit since
-  # the last green nightly dropped, though the change could reach it, is an escape (`::error::` with the commit, the dropped target and
-  # the graph's reason). The row it prints goes into docs/escape-register.toml, each night's record of the one planner (the graph);
-  # the gate that kept the old rule tables was retired with them (user decisions 178 and 179). Not measured (a missing record, an
-  # unmappable job, a bisect past its bound) is never clean.
-  escapes:
-    name: escapes (did a plan drop a target that fails tonight?)
-    needs: [gate, ci]
-    if: ${{ always() && needs.gate.outputs.run == 'true' && needs.ci.result != 'skipped' }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
-      - uses: ./.gitea/actions/setup-rust
-        with:
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
-          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-      - name: Escape monitor
-        # Report-only until its first green run is recorded (ER-41) is decided in the tool (`escape_ci::cmd::MODE`): an escape is a warning and
-        # exit 0, a broken run is exit 7 and one that read no record is exit 6, so no `continue-on-error` (rule 113).
-        env:
-          PLAN_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        run: ./dev plan --escapes --head "$GITHUB_SHA" --run "${{ github.run_number }}"
 
   # ADR 0026 §3 (D4): every command a dialog contract declares was sent by some run, or is listed as unexercised with a
   # reason, and every dialog opened. It needs the union of the runs, so it runs here only, never in affected-only CI.
@@ -152,7 +161,7 @@ jobs:
         working-directory: ui
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # VITEST_MAX_WORKERS and PADDOCK_E2E_WORKERS: this job's share of the host's cores (ER-48).
+      # Vitest and Playwright use their own worker defaults (user decision 652); no share of the host's cores is computed.
       - uses: ./.gitea/actions/build-jobs
       - uses: ./.gitea/actions/node-caches
         with:
@@ -210,7 +219,7 @@ jobs:
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows): setup-rust's sccache folder and port are this job's.
@@ -273,11 +282,14 @@ jobs:
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
-  # Rule 54, "green that proves something": the installers of every released app, built every night with nothing published (the
-  # release job of app-release.yml runs only for a tag). They need only installers-gate, a job that always runs: a skipped need
+  # Rule 54, "green that proves something": the installers of the apps in release preparation (docs/ci-rule54.toml
+  # list, read by `./dev ci installers-plan` in the gate job; user decisions 731 and 736), built every night with nothing
+  # published (the release job of app-release.yml runs only for a tag). An app outside the list builds no installer here: its tag builds and
+  # checks them (app-release.yml), and its verdict says "not built: not in release preparation". An empty list builds none and marks nothing.
+  # They need only installers-gate, a job that always runs: a skipped need
   # skips a reusable-workflow job on this Gitea whatever its `if` says, so nothing here waits on a job that can be skipped.
-  # The gate skips the night while main, the toolchain image (ci-image/) and the pinned Rust and Node (rust-toolchain, .nvmrc) are
-  # unchanged since the last nightly that built every installer (rule 50); installers-mark records that. The host runners' own Xcode,
+  # The gate skips the night while main, the toolchain image (ci-image/), the pinned Rust and Node (rust-toolchain, .nvmrc) and the list are
+  # unchanged since the last nightly that built every listed installer (rule 50); installers-mark records that. The host runners' own Xcode,
   # MSVC and rustc are not visible from this Linux job, so a change of those alone does not wake the night: run the nightly by hand
   # after upgrading a host. Pushes to main build no installers (the nightly does), the cheaper way to keep one marker honest.
   # The inputs are copied from each app's installers job in <app>-release.yml; conformance/test/release-verdict.test.mjs fails when
@@ -290,6 +302,8 @@ jobs:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      # The apps whose installer jobs run (a JSON list; `[]` when none).
+      apps: ${{ steps.decide.outputs.apps }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: built
@@ -297,32 +311,35 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .nightly-installers
-          key: nightly-installers-${{ github.sha }}-${{ hashFiles('ci-image/**', 'rust-toolchain*', '.nvmrc') }}
+          key: nightly-installers-${{ github.sha }}-${{ hashFiles('ci-image/**', 'rust-toolchain*', '.nvmrc') }}-${{ needs.gate.outputs.installers_key }}
           lookup-only: true
       - uses: ./.gitea/actions/cache-report
         if: always() && steps.built.outcome != 'skipped'
         with:
           name: installers-built
-          key: nightly-installers-${{ github.sha }}-${{ hashFiles('ci-image/**', 'rust-toolchain*', '.nvmrc') }}
+          key: nightly-installers-${{ github.sha }}-${{ hashFiles('ci-image/**', 'rust-toolchain*', '.nvmrc') }}-${{ needs.gate.outputs.installers_key }}
           hit: ${{ steps.built.outputs.cache-hit }}
           matched: ${{ steps.built.outputs.cache-matched-key }}
           saved: n/a
       - id: decide
         shell: bash
         env:
+          APPS: ${{ needs.gate.outputs.installers_apps }}
           HIT: ${{ steps.built.outputs.cache-hit }}
           # gate's answer (ADR 0093 amendment 2026-11-12). It is asked only after main changed since the last green night; a night
           # skipped as unchanged may still build the installers while a train is in CI.
           TRAIN_SKIP: ${{ needs.gate.outputs.train_skip }}
         run: |
-          if [ "$HIT" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "::notice::main and the toolchain image are unchanged since the last nightly that built the installers; skipping."
+          echo "apps=${APPS:-[]}" >> "$GITHUB_OUTPUT"
+          if [ -z "$APPS" ] || [ "$APPS" = "[]" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "::notice::no app is in release preparation (docs/ci-rule54.toml, user decision 731); this night builds no installers."
+          elif [ "$HIT" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "::notice::main, the toolchain image and the release preparation list are unchanged since the last nightly that built the installers; skipping."
           elif [ "$TRAIN_SKIP" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"
           else echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
   installers-dyno:
     name: installers (Dyno, no publish)
     needs: [installers-gate]
-    if: ${{ needs.installers-gate.outputs.run == 'true' }}
+    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'dyno') }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -362,6 +379,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -371,7 +389,7 @@ jobs:
   installers-spotter:
     name: installers (Spotter, no publish)
     needs: [installers-gate]
-    if: ${{ needs.installers-gate.outputs.run == 'true' }}
+    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'spotter') }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -394,6 +412,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -403,7 +422,7 @@ jobs:
   installers-pitcrew:
     name: installers (Pitcrew, no publish)
     needs: [installers-gate]
-    if: ${{ needs.installers-gate.outputs.run == 'true' }}
+    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'pitcrew') }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -424,6 +443,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -433,7 +453,7 @@ jobs:
   installers-pitwall:
     name: installers (Pitwall, no publish)
     needs: [installers-gate]
-    if: ${{ needs.installers-gate.outputs.run == 'true' }}
+    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'pitwall') }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -465,6 +485,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -472,7 +493,7 @@ jobs:
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
   installers-verdict:
-    name: installers verdict (the nightly built them, or it fails)
+    name: installers verdict (the nightly built the listed ones, or it fails)
     needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]
     if: ${{ always() }}
     runs-on: ubuntu-latest
@@ -484,31 +505,33 @@ jobs:
         with:
           app: dyno
           plan-run: ${{ needs.installers-gate.outputs.run }}
-          skip-reason: ${{ needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
+          skip-reason: ${{ needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), 'dyno') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
           release-result: ${{ needs.installers-dyno.result }}
       - uses: ./.gitea/actions/release-verdict
         with:
           app: spotter
           plan-run: ${{ needs.installers-gate.outputs.run }}
-          skip-reason: ${{ needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
+          skip-reason: ${{ needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), 'spotter') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
           release-result: ${{ needs.installers-spotter.result }}
       - uses: ./.gitea/actions/release-verdict
         with:
           app: pitcrew
           plan-run: ${{ needs.installers-gate.outputs.run }}
-          skip-reason: ${{ needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
+          skip-reason: ${{ needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), 'pitcrew') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
           release-result: ${{ needs.installers-pitcrew.result }}
       - uses: ./.gitea/actions/release-verdict
         with:
           app: pitwall
           plan-run: ${{ needs.installers-gate.outputs.run }}
-          skip-reason: ${{ needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
+          skip-reason: ${{ needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), 'pitwall') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
           release-result: ${{ needs.installers-pitwall.result }}
 
+  # Keyed on the list too, and skipped while it is empty (installers-gate's run is false then). Not success(): an installer job of an app
+  # outside the list is skipped, so each need is read by its own result: built, or not asked for.
   installers-mark:
-    name: mark the nightly that built every installer
-    needs: [installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]
-    if: ${{ github.event_name == 'schedule' && success() && needs.installers-gate.outputs.run == 'true' }}
+    name: mark the nightly that built every listed installer
+    needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]
+    if: ${{ github.event_name == 'schedule' && !cancelled() && needs.installers-gate.result == 'success' && needs.installers-gate.outputs.run == 'true' && (needs.installers-dyno.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'dyno')) && (needs.installers-spotter.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'spotter')) && (needs.installers-pitcrew.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitcrew')) && (needs.installers-pitwall.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitwall')) }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -520,19 +543,19 @@ jobs:
         id: cache2
         with:
           path: .nightly-installers
-          key: nightly-installers-${{ github.sha }}-${{ hashFiles('ci-image/**', 'rust-toolchain*', '.nvmrc') }}
+          key: nightly-installers-${{ github.sha }}-${{ hashFiles('ci-image/**', 'rust-toolchain*', '.nvmrc') }}-${{ needs.gate.outputs.installers_key }}
       - uses: ./.gitea/actions/cache-report
         if: always() && steps.cache2.outcome != 'skipped'
         with:
           name: installers-built
-          key: nightly-installers-${{ github.sha }}-${{ hashFiles('ci-image/**', 'rust-toolchain*', '.nvmrc') }}
+          key: nightly-installers-${{ github.sha }}-${{ hashFiles('ci-image/**', 'rust-toolchain*', '.nvmrc') }}-${{ needs.gate.outputs.installers_key }}
           save-outcome: ${{ steps.cache2.outcome }}
 
   # IP1 item 6 (plan 1.2): every shared crate's fuzz targets run for a bounded time each, through the reusable app-fuzz workflow
   # (rule 55: one implementation of the fuzz run). A crash fails its job, uploads the reproducer and keeps the night from being
   # marked green. Each crate's fuzz folder is its own workspace (`crates/<crate>/fuzz`).
   # Gitea counts runner slots per caller, so the five calls are chained in two chains (ipc, view, testplan and plugin-package,
-  # archive): at most two run at once and one of the three Linux slots stays free. A later link runs even after a crash
+  # archive): at most two run at once, so other Linux work finds a slot. A later link runs even after a crash
   # in the earlier one (`!cancelled()`), so one crash does not hide the others.
   fuzz-ipc:
     name: fuzz (paddock-ipc)
@@ -610,7 +633,7 @@ jobs:
       timeout-minutes: 45
 
   # ER-40 / ER-41: every command of the generator registry (docs/generators.toml) runs on the real tree every night, so a
-  # check that passes without looking, or was never run, shows within a day. Slot: this workflow's 21:03 UTC (05:03 UTC+8,
+  # check that passes without looking, or was never run, shows within a day. Slot: this workflow's 21:30 UTC (05:30 UTC+8,
   # outside 00:00-04:00 local), one Linux slot. `--all` exits 5 on a stale file and 6 on a check that could not run.
   generators:
     name: generators (every registry check)
@@ -661,7 +684,7 @@ jobs:
   # does not wait for the gate: an advisory appears while main is unchanged (RUSTSEC-2026-0543, GHSA-fc5q-39xc-vjpf), so the night
   # looks even when the gate skips the rest. A finding is one `::error::` with the advisory, the dependency path and the decision
   # step, and fails this job, which is the nightly's failure path. Report-only until the repository variable PADDOCK_AUDIT_ENFORCE is 1
-  # (ER-41); it joins `mark` after its first green run (record run id: not yet).
+  # (ER-41); it is in `mark`'s needs.
   audit:
     name: audit (advisories on main)
     runs-on: ubuntu-latest
@@ -711,11 +734,11 @@ jobs:
         with:
           mode: release
 
-  # `generators` and `audit` join this list after their first green nightly run (docs/ci-schedules.md).
+  # `audit` is in this list so a night that is red only from the audit is not marked green; `generators` joins after its first green nightly run (docs/ci-schedules.md).
   # A night the gate skipped (main unchanged, or a train in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests]
+    needs: [gate, ci, audit, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:

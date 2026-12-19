@@ -1,0 +1,14 @@
+2026-12-17T05:52:35.4258385Z Job: crate
+2026-12-17T05:54:04.0985458Z [32;1m    Starting[0m [1m1141[0m tests across [1m28[0m binaries
+2026-12-17T05:54:29.9013241Z [32;1m     Summary[0m [  25.806s] [1m1141[0m tests run: [1m1141[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-17T05:54:48.7758872Z [32;1m    Starting[0m [1m147[0m tests across [1m4[0m binaries
+2026-12-17T05:54:56.8785506Z [32;1m     Summary[0m [   8.103s] [1m147[0m tests run: [1m147[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-17T05:55:00.0195218Z [32;1m    Starting[0m [1m199[0m tests across [1m7[0m binaries
+2026-12-17T05:55:01.9922847Z [32;1m     Summary[0m [   1.973s] [1m199[0m tests run: [1m199[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-17T05:55:04.2886511Z [32;1m    Starting[0m [1m119[0m tests across [1m2[0m binaries
+2026-12-17T05:55:05.9636412Z [32;1m     Summary[0m [   1.675s] [1m119[0m tests run: [1m119[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-17T05:55:08.8549309Z [32;1m    Starting[0m [1m129[0m tests across [1m2[0m binaries
+2026-12-17T05:55:09.0054627Z [32;1m     Summary[0m [   0.151s] [1m129[0m tests run: [1m129[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-17T05:55:11.7431425Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-17T05:55:11.7432603Z Cleaning up container for job crate (ubuntu-latest, 1/3)
+2026-12-17T05:55:13.4167054Z Job succeeded

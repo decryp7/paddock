@@ -6,7 +6,10 @@
 // source that holds PINNED_VERSION / BASE / a table of ("platform", "sha256") pairs.
 //
 //   node install-test-browser.mjs --catalogue chromium.toml|--pin app/chromium-pin.json|--rust-source runtime.rs
-//        [--dir <folder>] [--env-prefix DEBRIEF]
+//        [--dir <folder>] [--env-prefix DEBRIEF] [--zip-out <file>]
+//
+// `--zip-out` also writes the verified archive itself to <file> (a test that extracts the pinned archive on its own, as Spotter's
+// `the_real_pinned_archive_extracts_and_runs`, reads the zip, not the folder); the download then happens even when the folder is current.
 //
 // Prints `CHROMIUM_TEST_PATH=<executable>`; with $GITHUB_ENV set it appends that line and `<PREFIX>_REQUIRE_TEST_BROWSER=1`
 // (a missing browser then fails the tests instead of skipping them).
@@ -69,19 +72,19 @@ export async function install({ pin, dir, id = platformId(), fetchBytes = defaul
 /**
  * Installs the build a `paddock-runtime` catalogue pins for `key` (this machine's by default) into `dir`. Returns the executable.
  */
-export async function installFromCatalogue({ text, dir, key = platformKey(), fetchBytes = defaultFetch, extract = defaultExtract, grant = defaultGrant, sign = defaultSign }) {
+export async function installFromCatalogue({ text, dir, key = platformKey(), fetchBytes = defaultFetch, extract = defaultExtract, grant = defaultGrant, sign = defaultSign, zipOut }) {
   const cat = readCatalogue(text);
   const e = entryFor(cat, key);
   const id = CFT_PLATFORMS[key];
   if (!id) throw new Error(`Chrome for Testing has no build for ${key}`);
   if (!/^[0-9a-f]{64}$/.test(e.sha256 ?? '')) throw new Error(`the checksum for ${key} is not a SHA-256`);
-  return installBuild({ version: cat.version, url: e.url, sha: e.sha256, id, dir, fetchBytes, extract, grant, sign });
+  return installBuild({ version: cat.version, url: e.url, sha: e.sha256, id, dir, fetchBytes, extract, grant, sign, zipOut });
 }
 
-async function installBuild({ version, url, sha, id, dir, fetchBytes, extract, grant, sign }) {
+async function installBuild({ version, url, sha, id, dir, fetchBytes, extract, grant, sign, zipOut }) {
   const exe = executableIn(dir, id);
   const stamp = join(dir, '.pinned-version');
-  if (existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === version && existsSync(exe)) {
+  if (!zipOut && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === version && existsSync(exe)) {
     grant(dir);
     sign(exe);
     return exe;
@@ -89,6 +92,10 @@ async function installBuild({ version, url, sha, id, dir, fetchBytes, extract, g
   const bytes = await fetchBytes(url);
   const got = createHash('sha256').update(bytes).digest('hex');
   if (got !== sha) throw new Error(`checksum mismatch for ${url}: ${got}`);
+  if (zipOut) {
+    mkdirSync(dirname(zipOut), { recursive: true });
+    writeFileSync(zipOut, bytes);
+  }
   const work = mkdtempSync(join(tmpdir(), 'paddock-cft-'));
   try {
     const zip = join(work, 'cft.zip');
@@ -192,10 +199,11 @@ export function parseArgs(argv) {
   const o = {};
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
-    if (!['--catalogue', '--pin', '--rust-source', '--dir', '--env-prefix'].includes(k)) throw new Error(`unknown option ${k}`);
+    if (!['--catalogue', '--pin', '--rust-source', '--dir', '--env-prefix', '--zip-out'].includes(k)) throw new Error(`unknown option ${k}`);
     if (argv[i + 1] === undefined) throw new Error(`${k} needs a value`);
     o[k.slice(2)] = argv[++i];
   }
+  if (o['zip-out'] && !o.catalogue) throw new Error('--zip-out needs --catalogue');
   if ([o.catalogue, o.pin, o['rust-source']].filter(Boolean).length !== 1) throw new Error('give exactly one of --catalogue <toml>, --pin <json> and --rust-source <file>');
   if (o['env-prefix'] && !/^[A-Z][A-Z0-9_]*$/.test(o['env-prefix'])) throw new Error('--env-prefix must be upper-case letters, digits and underscores');
   return o;
@@ -205,7 +213,7 @@ async function main(argv, env = process.env) {
   const o = parseArgs(argv);
   const dir = o.dir ?? env.PADDOCK_TEST_BROWSER_DIR ?? join(homedir(), '.cache', 'paddock-test-browser');
   const exe = o.catalogue
-    ? await installFromCatalogue({ text: readFileSync(o.catalogue, 'utf8'), dir })
+    ? await installFromCatalogue({ text: readFileSync(o.catalogue, 'utf8'), dir, zipOut: o['zip-out'] })
     : await install({ pin: checkPin(o.pin ? JSON.parse(readFileSync(o.pin, 'utf8')) : parseRustPin(readFileSync(o['rust-source'], 'utf8'))), dir });
   const lines = [`CHROMIUM_TEST_PATH=${exe}`, ...(o['env-prefix'] ? [`${o['env-prefix']}_REQUIRE_TEST_BROWSER=1`] : [])];
   console.log(lines.join('\n'));

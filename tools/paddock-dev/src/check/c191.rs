@@ -30,8 +30,9 @@
 //! function; an `.output()` passed whole to a helper; a receiver that is not `std::process::Command` but has an `.output()` method; a script
 //! run through a here-document or `eval`. A finding is a place to read, not a proof.
 //!
-//! **Report-only (warnings, mode report-only; ER-41)** until its first green run on the real tree, recorded in docs/gates.toml
-//! (`[[report_only]]` C191), review 2026-12-20. Lists only shrink (ER-46): no baseline; the waivers are in the source, with their reasons.
+//! **Blocking (mode gate; ER-41)** since its first green run on the real tree (first green run: the CI run of the train that lands this, recorded at landing), branch chore/gates-review-deadline-c: 64 sites
+//! (decision 291 landed it with 69 warnings) fixed or waived with a reason; `./dev conformance --only C191` found none. It was report-only
+//! until then (register entry removed from docs/gates.toml). Lists only shrink (ER-46): no baseline; the waivers are in the source, with their reasons.
 //! Rust host only.
 
 use super::finding::Finding;
@@ -79,7 +80,7 @@ struct Waiver {
     alone: bool,
 }
 
-fn text_of<'a>(n: Node, src: &'a str) -> &'a str {
+pub(super) fn text_of<'a>(n: Node, src: &'a str) -> &'a str {
     &src[n.start_byte()..n.end_byte()]
 }
 
@@ -104,13 +105,13 @@ fn discards_stderr(redirect: Node, src: &str) -> bool {
 }
 
 /// The statement a redirect belongs to: its `command`, or the `redirected_statement` around a compound one.
-fn host_of(redirect: Node) -> Option<Node> {
+pub(super) fn host_of(redirect: Node) -> Option<Node> {
     let p = redirect.parent()?;
     matches!(p.kind(), "command" | "redirected_statement").then_some(p)
 }
 
 /// The command a host runs (its body for a `redirected_statement`).
-fn command_of(host: Node) -> Node {
+pub(super) fn command_of(host: Node) -> Node {
     if host.kind() == "redirected_statement"
         && let Some(b) = host.child_by_field_name("body")
     {
@@ -205,7 +206,7 @@ fn in_probe_function(node: Node, src: &str) -> bool {
     false
 }
 
-fn walk<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
+pub(super) fn walk<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
     if node.kind() == "file_redirect" || node.kind() == "comment" {
         out.push(node);
     }
@@ -624,7 +625,7 @@ impl Check for C191 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -694,7 +695,7 @@ impl Check for C191 {
                             shell_findings(f, &s.text, s.first_line, &mut findings);
                         }
                     }
-                    None => findings.push(Finding::warn(
+                    None => findings.push(Finding::error(
                         "C191",
                         RULE,
                         f,
@@ -712,10 +713,10 @@ impl Check for C191 {
                             } else {
                                 (RUST_MESSAGE, RUST_FIX)
                             };
-                            findings.push(Finding::warn("C191", RULE, f, line, msg, fix));
+                            findings.push(Finding::error("C191", RULE, f, line, msg, fix));
                         }
                     }
-                    Err(e) => findings.push(Finding::warn(
+                    Err(e) => findings.push(Finding::error(
                         "C191",
                         RULE,
                         f,
@@ -754,10 +755,10 @@ fn shell_findings(file: &str, text: &str, first: usize, out: &mut Vec<Finding>) 
         } else {
             (SHELL_MESSAGE, SHELL_FIX)
         };
-        out.push(Finding::warn("C191", RULE, file, at(l), msg, fix));
+        out.push(Finding::error("C191", RULE, file, at(l), msg, fix));
     }
     if scan.unparsed {
-        out.push(Finding::warn(
+        out.push(Finding::error(
             "C191",
             RULE,
             file,

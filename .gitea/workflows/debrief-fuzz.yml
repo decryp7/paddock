@@ -69,8 +69,6 @@ jobs:
       RUSTUP_TOOLCHAIN: nightly-2026-10-01
     strategy:
       fail-fast: false
-      # Two shards at a time: of the three Linux runner slots one stays free for release and branch runs.
-      max-parallel: 2
       matrix:
         include:
           - shard: 1
@@ -88,7 +86,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
+      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       # A dated nightly (RUSTUP_TOOLCHAIN) instead of the moving one: the build, and the cache keyed on it, change

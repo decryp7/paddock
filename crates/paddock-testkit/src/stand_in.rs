@@ -1131,14 +1131,17 @@ fn check_prebuilt(bin: &Path) -> Result<(), String> {
         .output()
         .map_err(|e| format!("cannot run {STAND_IN_ENV} ({}): {e}", bin.display()))?;
     let said = String::from_utf8_lossy(&out.stdout);
+    let ended = out.status;
     if said.trim() == source_hash() {
         Ok(())
     } else {
         Err(format!(
-            "{STAND_IN_ENV} ({}) is not built from these sources (it says `{}`, the kit's is `{}`): rebuild it from this commit",
+            "{STAND_IN_ENV} ({}) is not built from these sources (it says `{}`, the kit's is `{}`; it ended {}, standard error `{}`): rebuild it from this commit",
             bin.display(),
             said.trim(),
-            source_hash()
+            source_hash(),
+            ended,
+            String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
 }

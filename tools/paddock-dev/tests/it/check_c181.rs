@@ -17,6 +17,7 @@ fn options(root: &Path, app: &str) -> RunOptions {
         today: "2026-11-28".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     }
 }
 
@@ -58,7 +59,11 @@ fn c181_reports_a_read_right_after_a_lock_guard_is_dropped() {
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
     assert_eq!(
         got,
-        vec![("crates/x/tests/it/red.rs", 5), ("crates/x/tests/it/red.rs", 12), ("crates/x/tests/it/red.rs", 19)],
+        vec![
+            ("crates/x/tests/it/red.rs", 5),
+            ("crates/x/tests/it/red.rs", 12),
+            ("crates/x/tests/it/red.rs", 19)
+        ],
         "{:?}",
         r.findings
     );

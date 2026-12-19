@@ -7,7 +7,6 @@ import { test } from 'node:test';
 import { PADDOCK } from './helpers.mjs';
 
 const GATED = [
-  ['canary.yml', 'app'],
   ['debrief-fuzz.yml', 'fuzz'],
   ['dev-tool.yml', 'publish'],
   ['dev-tool.yml', 'publish-macos'],

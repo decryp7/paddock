@@ -1,0 +1,20 @@
+{
+  "reason": "A crate manifest that cannot be read: the JavaScript check took it for an empty one (crate not found, a warning); the port says not measured.",
+  "js": {
+    "app": "fixture",
+    "checks": [
+      "C34"
+    ],
+    "findings": [
+      {
+        "check": "C34",
+        "severity": "warn",
+        "file": "app/src-tauri/tauri.conf.json",
+        "line": 1,
+        "message": "cannot find the crate that builds svc, so its --self-test is unchecked"
+      }
+    ],
+    "errors": 0,
+    "warnings": 1
+  }
+}

@@ -6,8 +6,7 @@
 //! replaced, an operator swapped) and runs the package's tests: a mutant no test fails on is MISSED, and the function it names is a
 //! finding. Timeouts and unviable mutants are counted apart and never read as caught (ER-33).
 //!
-//! It starts report-only (ER-41): [`MODE`] makes every finding a `::warning::` and the exit 0; the review date of that phase is 2026-12-11 (ER-41: flip
-//! [`MODE`] to Gate or delete the job). Whatever the mode, a thing that could not be measured (the pinned tool is
+//! It starts report-only (ER-41): [`MODE`] makes every finding a `::warning::` and the exit 0; it has no deadline (user decision 526). Whatever the mode, a thing that could not be measured (the pinned tool is
 //! not installed, the unmutated tree fails its tests, the run was cut short) is printed as `not measured` and counted, never as a
 //! clean run. The exit is [`crate::locks_guard::Mode::exit`]'s (rule 113): a failed positive control exits
 //! `CheckBroken` and a run that measured nothing `NotMeasured` in either mode; as a gate a part not measured is `NotMeasured` too.
@@ -31,8 +30,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Whether a finding fails the run. Report-only (ER-41) until the first green run of mutants.yml on the real tree is
-/// recorded here, by run id, in the same change that sets this to [`Mode::Gate`]. Review date
-/// 2026-12-11: flip it, or delete the job.
+/// recorded here, by run id, in the same change that sets this to [`Mode::Gate`]. It has no deadline (user decision 526).
 pub const MODE: Mode = Mode::ReportOnly;
 
 /// The one cargo-mutants version the row runs (ER-26: an upgrade is one deliberate change plus a full run). It is not installed from

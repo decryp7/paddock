@@ -1,0 +1,4 @@
+2026-12-14T23:43:59.5469395Z Job: tauri-smoke
+2026-12-14T23:51:52.2423443Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:51:52.2423972Z Cleaning up container for job real-app smoke (windows-latest)
+2026-12-14T23:52:02.2059914Z Job succeeded

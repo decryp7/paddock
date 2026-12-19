@@ -117,6 +117,18 @@ cmd_setup() {
   echo "job-tmpdir: temp folders in $t; sockets in $base" >&2
 }
 
+# Stops the sccache server that listens on the socket a job left in its socket folder (user decision 677) before the folder is deleted: a
+# server whose socket is gone keeps running and cannot be reached again. Best effort; the pinned copy of the tool cache first, else PATH.
+stop_sccache_in() {
+  local sock="$1/paddock-sccache.sock" bin=sccache f
+  [ -e "$sock" ] || return 0
+  # The first pinned copy in the tool cache (whatever version it is: this script holds no version of its own), else the one on PATH.
+  for f in "${RUNNER_TOOL_CACHE:-/nonexistent}"/sccache/*/sccache; do
+    if [ -x "$f" ]; then bin="$f"; break; fi
+  done
+  SCCACHE_SERVER_UDS="$sock" "$bin" --stop-server >/dev/null 2>&1 || true
+}
+
 cmd_remove() {
   [ "${RUNNER_OS:-}" != Windows ] || return 0
   local base="${PADDOCK_SOCKET_BASE:-}" j="${PADDOCK_JOB_TEMP:-}" iroot
@@ -132,6 +144,7 @@ cmd_remove() {
     echo "::error::job-tmpdir: will not remove $base: not a folder of this job (a real folder of this user under $root, named pd-*)" >&2
     exit 1
   fi
+  stop_sccache_in "$base"
   rm -rf "$base"
 }
 
@@ -154,6 +167,7 @@ cmd_sweep() {
     [ -f "$b/.owner" ] || continue
     owner="$(head -n 1 "$b/.owner")"
     if [ -n "$owner" ] && [ ! -e "$owner" ]; then
+      stop_sccache_in "$b"
       rm -rf "$b"
       echo "job-tmpdir: removed $b (the job folder $owner is gone)" >&2
     fi

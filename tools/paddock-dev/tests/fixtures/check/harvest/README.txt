@@ -13,3 +13,13 @@ repository's node_modules linked in:
 
 The answers in `result` can be re-recorded from the Rust host with PADDOCK_GOLDEN_BLESS=1 (refused in CI): a reviewed edit, never by hand.
 These scripts are kept so the inputs can be re-harvested; they are not run by any gate.
+
+After a port (user decisions 379 and 399: a port deletes its twin), in the port's branch, once the JavaScript modules and tests are deleted and
+the golden is written, run once before the push:
+
+  ./dev port retire <check id or old file>... [--golden <golden>]... [--list]
+
+It drops the retired files' entries from conformance/tooling-files.json (C173 calls a kept one stale) and the conformance/c*-allow.json lists, adds
+the conformance/ci/checkout-profiles.txt `mention` a golden needs when its text names a path the lean checkout leaves out
+(conformance/test/kept-clone.test.mjs fails without it), lists every known-copies, kept-folders, other TOML register, CI contract, golden and
+doc that still names them, and drops the port's claim on origin. tests/it/port_retire.rs holds one test per register.

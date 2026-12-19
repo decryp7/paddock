@@ -1,0 +1,6 @@
+2026-12-09T22:14:58.8137166Z Job: escapes
+2026-12-09T22:16:01.1583955Z error: the nightly runs could not be read (curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {"message":"token does not have at least one of required scope(s), required=[read:repository], token scope=read:package","url":"https://gitea.invalid/api/swagger"}); pass --since <the previous green nightly's commit>
+2026-12-09T22:16:01.1832300Z ##[error]Process completed with exit code 7.
+2026-12-09T22:16:01.3578966Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T22:16:01.3579646Z Cleaning up container for job escapes (did a plan drop a target that fails tonight?)
+2026-12-09T22:16:02.0443412Z Job failed

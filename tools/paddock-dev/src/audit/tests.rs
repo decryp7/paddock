@@ -29,7 +29,7 @@ fn deny_json(advisory: Option<&str>) -> String {
 fn npm_json(severity: &str) -> String {
     format!(
         r#"{{"auditReportVersion":2,"vulnerabilities":{{
-        "picomatch":{{"name":"picomatch","severity":"{severity}","isDirect":false,"via":[{{"source":1,"name":"picomatch","dependency":"picomatch","title":"picomatch vulnerable to ReDoS","url":"https://github.com/advisories/GHSA-fc5q-39xc-vjpf","severity":"{severity}","range":"<=4.0.7"}}],"effects":["@angular-devkit/core"]}},
+        "picomatch":{{"name":"picomatch","severity":"{severity}","isDirect":false,"via":[{{"source":1,"name":"picomatch","dependency":"picomatch","title":"picomatch vulnerable to ReDoS","url":"https://github.com/advisories/GHSA-fc5q-39xc-vjpf","severity":"{severity}","range":"<=4.0.7"}}],"effects":["@angular-devkit/core"],"fixAvailable":false}},
         "@angular-devkit/core":{{"name":"@angular-devkit/core","severity":"{severity}","isDirect":false,"via":["picomatch"],"effects":["@angular/cli"]}},
         "@angular/cli":{{"name":"@angular/cli","severity":"{severity}","isDirect":true,"via":["@angular-devkit/core"],"effects":[]}}
         }},"metadata":{{}}}}"#
@@ -44,6 +44,7 @@ fn finding(id: &str, package: &str) -> Finding {
         version: "1.0.0".into(),
         path: format!("app 0.1.0 > {package} 1.0.0"),
         title: "a title".into(),
+        fix: Fix::NotInRange,
     }
 }
 
@@ -167,9 +168,34 @@ fn an_advisory_main_has_too_is_a_warning_naming_main() {
 }
 
 #[test]
-fn the_same_advisory_on_another_version_is_still_main_s_and_on_another_dependency_is_new() {
-    let mut on_base = finding("RUSTSEC-2026-0543", "chrono");
-    on_base.version = "0.4.1".into();
+fn a_cargo_update_to_another_vulnerable_version_is_new_but_an_npm_range_is_not_a_version() {
+    // The lettre case (decision 569): main has the advisory on 0.11.22; the change moves to 0.11.23, which has it too.
+    let mut on_base = finding("RUSTSEC-2026-0665", "lettre");
+    on_base.version = "0.11.22".into();
+    let mut head_f = finding("RUSTSEC-2026-0665", "lettre");
+    head_f.version = "0.11.23".into();
+    let v = Verdict::compare("cargo crates/Cargo.lock", &found(vec![head_f.clone()]), &mut || {
+        found(vec![on_base.clone()])
+    });
+    assert_eq!(v.new.len(), 1, "another version of a cargo dependency is red at once");
+    // Positive control: the same version on both sides is main's own, a warning.
+    let v = Verdict::compare("cargo crates/Cargo.lock", &found(vec![on_base.clone()]), &mut || {
+        found(vec![on_base.clone()])
+    });
+    assert!(v.new.is_empty() && v.existing.len() == 1);
+    // An npm finding's version is the affected range: another range text is still the same decision.
+    let (mut n_base, mut n_head) = (finding("GHSA-x", "left-pad"), finding("GHSA-x", "left-pad"));
+    n_base.source = "npm package-lock.json".into();
+    n_head.source = "npm package-lock.json".into();
+    n_base.version = "<1.0.0".into();
+    n_head.version = "<1.0.1".into();
+    let v = Verdict::compare("npm package-lock.json", &found(vec![n_head]), &mut || found(vec![n_base.clone()]));
+    assert!(v.new.is_empty() && v.existing.len() == 1);
+}
+
+#[test]
+fn the_same_advisory_on_another_dependency_is_new() {
+    let on_base = finding("RUSTSEC-2026-0543", "chrono");
     let head = found(vec![
         finding("RUSTSEC-2026-0543", "chrono"),
         finding("RUSTSEC-2026-0543", "chrono-tz"),
@@ -218,7 +244,7 @@ fn nightly_makes_every_finding_new_and_names_the_advisory_path_and_decision() {
         "::error::",
         "RUSTSEC-2026-0543",
         "app 0.1.0 > chrono 1.0.0",
-        "reason and a review date",
+        "reason and no date",
         "crates/deny.toml",
         "cargo update -p chrono",
     ] {
@@ -230,7 +256,7 @@ fn nightly_makes_every_finding_new_and_names_the_advisory_path_and_decision() {
     };
     let t = lines(&Verdict::nightly("n", &found(vec![npm])), Mode::Nightly, true);
     assert!(
-        t[0].contains("scripts/npm-audit-allow.json") && t[0].contains("reviewBy"),
+        t[0].contains("scripts/npm-audit-allow.json") && t[0].contains("no date"),
         "{}",
         t[0]
     );
@@ -506,55 +532,71 @@ fn npm_finding() -> Finding {
     }
 }
 
-fn exception(review_by: &str) -> Exception {
+fn exception() -> Exception {
     Exception {
         id: "GHSA-fc5q-39xc-vjpf".into(),
         reason: "build-time glob".into(),
         approved_by: "user".into(),
         approved: "2026-11-18".into(),
-        review_by: review_by.into(),
     }
 }
 
+fn fixable(mut f: Finding, fix: Fix) -> Finding {
+    f.fix = fix;
+    f
+}
+
 #[test]
-fn an_approved_exception_warns_with_its_review_date_and_does_not_fail() {
+fn an_approved_exception_warns_while_no_fix_exists_and_does_not_fail() {
     let mut v = Verdict::nightly("npm package-lock.json", &found(vec![npm_finding()]));
-    v.apply_exceptions(&[exception("2026-12-18")], "2026-11-20");
+    v.apply_exceptions(&[exception()]);
     assert!(v.clean() && v.new.is_empty() && v.allowed.len() == 1);
     let text = lines(&v, Mode::Nightly, true);
     assert_eq!(text.len(), 1);
     assert!(
-        text[0].starts_with("::warning::") && text[0].contains("allowed until 2026-12-18") && text[0].contains("approved by user"),
+        text[0].starts_with("::warning::") && text[0].contains("while no fix is available") && text[0].contains("approved by user"),
         "{}",
         text[0]
     );
 }
 
+/// User decision 526, positive control: the exception has no date; it ends the moment npm shows a fix inside the allowed range, however
+/// old it is, and hiding that signal (a major bump only) turns it back to allowed.
 #[test]
-fn an_expired_exception_counts_as_a_finding_again_and_says_it_expired() {
-    // The review day itself no longer counts, as in npm-audit.mjs.
-    for today in ["2026-12-18", "2027-01-01"] {
-        let mut v = Verdict::nightly("npm package-lock.json", &found(vec![npm_finding()]));
-        v.apply_exceptions(&[exception("2026-12-18")], today);
-        assert!(!v.clean() && v.allowed.is_empty() && v.new.len() == 1, "{today}");
-        let text = lines(&v, Mode::Nightly, true);
-        assert!(
-            text.iter()
-                .any(|l| l.starts_with("::error::") && l.contains("expired on 2026-12-18")),
-            "{text:?}"
-        );
-    }
+fn an_exception_ends_when_a_fix_is_available_in_range_and_not_otherwise() {
+    let mut v = Verdict::nightly("npm package-lock.json", &found(vec![fixable(npm_finding(), Fix::InRange)]));
+    v.apply_exceptions(&[exception()]);
+    assert!(!v.clean() && v.allowed.is_empty() && v.new.len() == 1 && v.ended.len() == 1);
+    let text = lines(&v, Mode::Nightly, true);
+    assert!(
+        text.iter()
+            .any(|l| l.starts_with("::error::") && l.contains("has ended") && l.contains("inside the allowed range")),
+        "{text:?}"
+    );
+    // The signal hidden: the fix needs a major bump (outside the range), so the exception stands.
+    let mut hidden = Verdict::nightly("npm package-lock.json", &found(vec![fixable(npm_finding(), Fix::NotInRange)]));
+    hidden.apply_exceptions(&[exception()]);
+    assert!(hidden.clean() && hidden.ended.is_empty());
+}
+
+/// An unreadable `fixAvailable` is not measured, never a pass (ER-33).
+#[test]
+fn an_unreadable_fix_condition_is_not_measured_and_never_a_pass() {
+    let mut v = Verdict::nightly("npm package-lock.json", &found(vec![fixable(npm_finding(), Fix::Unknown)]));
+    v.apply_exceptions(&[exception()]);
+    assert!(!v.clean() && v.allowed.is_empty() && v.not_measured.len() == 1, "{v:?}");
+    assert!(v.not_measured[0].1.contains("fixAvailable"));
 }
 
 #[test]
-fn an_expired_exception_for_a_finding_main_has_too_is_an_error_and_fails_an_enforced_run() {
-    let mut v = Verdict::compare("n", &found(vec![npm_finding()]), &mut || found(vec![npm_finding()]));
-    v.apply_exceptions(&[exception("2026-12-18")], "2026-12-18");
-    assert!(v.new.is_empty() && v.existing.len() == 1 && v.expired.len() == 1);
+fn an_ended_exception_for_a_finding_main_has_too_is_an_error_and_fails_an_enforced_run() {
+    let f = || found(vec![fixable(npm_finding(), Fix::InRange)]);
+    let mut v = Verdict::compare("n", &f(), &mut || f());
+    v.apply_exceptions(&[exception()]);
+    assert!(v.new.is_empty() && v.existing.len() == 1 && v.ended.len() == 1);
     let text = lines(&v, Mode::Compare, true);
     assert!(
-        text.iter()
-            .any(|l| l.starts_with("::error::") && l.contains("expired on 2026-12-18")),
+        text.iter().any(|l| l.starts_with("::error::") && l.contains("has ended")),
         "{text:?}"
     );
     assert!(!v.clean());
@@ -565,10 +607,27 @@ fn an_expired_exception_for_a_finding_main_has_too_is_an_error_and_fails_an_enfo
             .iter()
             .any(|l| l.starts_with("::warning::report-only, would fail: the exception"))
     );
-    // The control: the same finding before the review day is allowed and the run is clean.
-    let mut live = Verdict::compare("n", &found(vec![npm_finding()]), &mut || found(vec![npm_finding()]));
-    live.apply_exceptions(&[exception("2026-12-18")], "2026-12-17");
-    assert!(live.clean() && live.expired.is_empty());
+}
+
+/// The nightly's second condition: an exception no lockfile uses any more has ended (the advisory no longer applies); hiding the
+/// signal (a lockfile that still reports it) keeps it; an unmeasured lockfile claims nothing.
+#[test]
+fn an_exception_no_lockfile_uses_any_more_ends_in_the_nightly_only_when_everything_was_measured() {
+    let mut gone = Verdict::nightly("npm package-lock.json", &found(vec![]));
+    gone.apply_exceptions(&[exception()]);
+    gone.end_unused(&[exception()]);
+    assert!(!gone.clean() && gone.ended.len() == 1 && gone.ended[0].1.contains("no longer applies"));
+    let mut used = Verdict::nightly("npm package-lock.json", &found(vec![npm_finding()]));
+    used.apply_exceptions(&[exception()]);
+    used.end_unused(&[exception()]);
+    assert!(used.clean(), "the advisory is still reported: {used:?}");
+    let mut blind = Verdict::nightly("npm package-lock.json", &Measure::NotMeasured("offline".into()));
+    blind.apply_exceptions(&[exception()]);
+    blind.end_unused(&[exception()]);
+    assert!(
+        blind.ended.is_empty() && !blind.not_measured.is_empty(),
+        "not measured claims nothing, and never passes"
+    );
 }
 
 #[test]
@@ -580,7 +639,7 @@ fn an_exception_covers_only_its_advisory_and_only_npm_findings() {
         ..finding("x", "y")
     };
     let mut v = Verdict::nightly("s", &found(vec![other, cargo]));
-    v.apply_exceptions(&[exception("2026-12-18")], "2026-11-20");
+    v.apply_exceptions(&[exception()]);
     assert_eq!(v.new.len(), 2);
     assert!(v.allowed.is_empty());
 }
@@ -588,18 +647,11 @@ fn an_exception_covers_only_its_advisory_and_only_npm_findings() {
 #[test]
 fn an_exception_also_covers_a_finding_main_has() {
     let mut v = Verdict::compare("n", &found(vec![npm_finding()]), &mut || found(vec![npm_finding()]));
-    v.apply_exceptions(&[exception("2026-12-18")], "2026-11-20");
+    v.apply_exceptions(&[exception()]);
     assert!(v.existing.is_empty() && v.allowed.len() == 1);
 }
 
-#[test]
-fn today_is_read_as_a_utc_day() {
-    assert_eq!(allow::day_of(0), "1970-01-01");
-    assert_eq!(allow::day_of(20_775), "2026-11-18");
-    assert_eq!(allow::day_of(11_016), "2000-02-29");
-}
-
-/// The cases both readers answer (scripts/npm-audit-fixtures.json: the script's own test reads the same file, rule 55).
+/// The cases the readers answer (scripts/npm-audit-fixtures.json, the report and list cases recorded from the script `dev audit npm` replaced).
 fn fixtures() -> Value {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/npm-audit-fixtures.json");
     serde_json::from_str(&std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{} cannot be read: {e}", file.display()))).unwrap()
@@ -623,7 +675,7 @@ fn cases(kind: &str) -> Vec<Value> {
 }
 
 #[test]
-fn every_shared_report_fixture_is_read_as_the_script_reads_it() {
+fn every_shared_report_fixture_is_is_read_as_recorded() {
     for c in cases("reports") {
         let name = c["name"].as_str().unwrap();
         let m = parse_npm("n", &text_of(&c), "high");
@@ -645,7 +697,7 @@ fn every_shared_report_fixture_is_read_as_the_script_reads_it() {
 }
 
 #[test]
-fn every_shared_allow_fixture_is_read_as_the_script_reads_it() {
+fn every_shared_allow_fixture_is_is_read_as_recorded() {
     for c in cases("allow") {
         let name = c["name"].as_str().unwrap();
         let got = parse_allow(&text_of(&c));
@@ -666,67 +718,24 @@ fn every_shared_allow_fixture_is_read_as_the_script_reads_it() {
     }
 }
 
+/// User decision 526: the allow list refuses a `reviewBy`, so a date cannot creep back; the entry without one is accepted.
 #[test]
-fn an_exception_may_run_at_most_90_days_and_days_are_real_days() {
-    assert_eq!(allow::MAX_DAYS, 90);
-    assert_eq!(allow::day_number("2026-11-18").map(allow::day_of), Some("2026-11-18".to_string()));
-    for bad in ["2026-02-29", "2026-13-01", "2026-00-10", "2026-04-31", "2026-1-01", "20260101"] {
-        assert_eq!(allow::day_number(bad), None, "{bad}");
-    }
-    assert!(allow::day_number("2028-02-29").is_some(), "a leap day");
-}
-
-/// Runs the script's own `parseAllow` on a text: `Some(Ok(ids))` or `Some(Err)` when it throws, `None` (said out loud) without node.
-fn script_reads(text: &str) -> Option<Result<Vec<String>, String>> {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/npm-audit.mjs");
-    // The script and the text go in the environment, never in argv: the script runs its own `main` when `process.argv[1]` is its path
-    // (`isMain`), and read the text as an unknown argument: both tests of this reader ended "node did not run" (exit 2) and passed unmeasured.
-    let code = "import(require('node:url').pathToFileURL(process.env.NPM_AUDIT_SCRIPT).href).then((m) => { try { console.log(JSON.stringify(m.parseAllow(process.env.NPM_AUDIT_TEXT).map((e) => e.id))); } catch (e) { console.log('THROWS ' + e.message); } });";
-    // conformance: test-env — node is found through the caller's PATH and runs a read-only script of the repository on its environment
-    let mut cmd = paddock_proc::command("node");
-    cmd.args(["-e", code]);
-    cmd.env("NPM_AUDIT_SCRIPT", script.display().to_string())
-        .env("NPM_AUDIT_TEXT", text);
-    let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60))) {
-        Ok(o) if o.success() => o,
-        other => {
-            paddock_testkit::not_measured::record(
-                env!("CARGO_PKG_NAME"),
-                &format!(
-                    "node did not run ({other:?}), so the script's own reader was not compared; the shared fixtures above still hold for both readers"
-                ),
-                "run the tests where node works",
-            );
-            return None;
-        }
+fn an_allow_entry_has_no_date_and_one_with_a_review_by_is_refused() {
+    let entry = |extra: &str| {
+        format!(r#"{{"allow":[{{"id":"GHSA-fc5q-39xc-vjpf","reason":"r","approvedBy":"user","approved":"2026-11-18"{extra}}}]}}"#)
     };
-    let o = out.stdout_text();
-    Some(match o.trim().strip_prefix("THROWS ") {
-        Some(why) => Err(why.to_string()),
-        None => Ok(serde_json::from_str(o.trim()).expect("ids")),
-    })
+    assert_eq!(parse_allow(&entry("")).unwrap().len(), 1);
+    let e = parse_allow(&entry(r#","reviewBy":"2027-01-01""#)).unwrap_err();
+    assert!(e.contains("reviewBy") && e.contains("decision 526"), "{e}");
 }
 
 #[test]
-fn the_rust_reader_and_the_script_agree_on_every_shared_allow_fixture_when_node_runs() {
-    for c in cases("allow") {
-        let text = text_of(&c);
-        let Some(js) = script_reads(&text) else { return };
-        let rust = parse_allow(&text).map(|v| v.into_iter().map(|e| e.id).collect::<Vec<_>>());
-        assert_eq!(rust.is_ok(), js.is_ok(), "{}: rust {rust:?}, script {js:?}", c["name"]);
-    }
-}
-
-#[test]
-fn the_families_real_list_is_read_by_the_accessor_and_by_the_script_whatever_it_holds() {
+fn the_families_real_list_is_read_by_the_accessor_whatever_it_holds() {
+    // No entry is required (removing the last exception is the aim): the list on disk is a list the accessor accepts.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join(ALLOW_FILE)).unwrap();
-    let from_file = allow::load(&root).unwrap();
-    // No entry is required (removing the last exception is the aim): the two readers agree on whatever is there.
-    let ids: Vec<String> = from_file.iter().map(|e| e.id.clone()).collect();
-    if let Some(js) = script_reads(&text) {
-        assert_eq!(Ok(ids), js);
-    }
+    let ids: Vec<String> = parse_allow(&text).unwrap().into_iter().map(|e| e.id).collect();
+    assert_eq!(allow::load(&root).unwrap().into_iter().map(|e| e.id).collect::<Vec<_>>(), ids);
 }
 
 #[test]
@@ -760,28 +769,27 @@ fn report_only_a_broken_allow_file_and_an_unlistable_repository_do_not_turn_the_
         ran_in: Mutex::new(vec![]),
     };
     let gone = dir.path().join("no-such-folder");
-    let r = run(&none, &gone, &npm(), "2026-11-20", false, None).unwrap();
+    let r = run(&none, &gone, &npm(), false, None).unwrap();
     assert_eq!(r.exit.code(), Exit::Ok.code());
     assert!(
         r.text.starts_with("::warning::report-only, would fail: audit did not run"),
         "{}",
         r.text
     );
-    assert!(run(&none, &gone, &npm(), "2026-11-20", true, None).is_err());
+    assert!(run(&none, &gone, &npm(), true, None).is_err());
 }
 
 #[test]
-fn the_json_report_lists_the_allowed_and_the_expired() {
+fn the_json_report_lists_the_allowed_and_the_ended() {
     let mut v = Verdict::nightly("npm package-lock.json", &found(vec![npm_finding()]));
-    v.apply_exceptions(&[exception("2026-12-18")], "2026-11-20");
+    v.apply_exceptions(&[exception()]);
     let data = super::report(&v, Mode::Nightly, true, 1).data;
     assert_eq!(data["allowed"][0]["id"], "GHSA-fc5q-39xc-vjpf");
-    assert_eq!(data["allowed"][0]["reviewBy"], "2026-12-18");
-    assert_eq!(data["expired"], json!([]));
-    let mut late = Verdict::nightly("npm package-lock.json", &found(vec![npm_finding()]));
-    late.apply_exceptions(&[exception("2026-12-18")], "2026-12-18");
+    assert_eq!(data["ended"], json!([]));
+    let mut late = Verdict::nightly("npm package-lock.json", &found(vec![fixable(npm_finding(), Fix::InRange)]));
+    late.apply_exceptions(&[exception()]);
     let data = super::report(&late, Mode::Nightly, true, 1).data;
-    assert_eq!(data["expired"][0]["id"], "GHSA-fc5q-39xc-vjpf");
+    assert_eq!(data["ended"][0]["id"], "GHSA-fc5q-39xc-vjpf");
     assert_eq!(data["allowed"], json!([]));
 }
 

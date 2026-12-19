@@ -16,6 +16,7 @@ fn options(root: &Path) -> RunOptions {
         today: "2026-12-05".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     }
 }
 
@@ -41,12 +42,12 @@ const TEST_READ: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn reads_sh
 const CRATE: (&str, &str) = ("apps/a/crates/c/Cargo.toml", "");
 const LIB: &str = "apps/a/crates/c/src/lib.rs";
 
-/// The failing shape: Pitwall's test reads `crates/..` text and nothing declares it. Report-only: a warning, never an error.
+/// The failing shape: Pitwall's test reads `crates/..` text and nothing declares it. Blocking: an error.
 #[test]
 fn c189_flags_an_undeclared_outside_read_and_the_declaration_clears_it() {
     let (got, errors, warnings) = found(&[CRATE, (LIB, TEST_READ)]);
     assert_eq!(got, vec![(LIB.to_string(), 5)]);
-    assert_eq!((errors, warnings), (0, 1));
+    assert_eq!((errors, warnings), (1, 0));
     // The declaration removed is the red above; the declaration back is green (a glob covers it).
     let contract = "{\"textAudits\": [{\"package\": \"c\", \"test\": \"tests::reads_shared\", \"reads\": [\"crates/z/**/*.rs\"]}]}";
     let (got, _, _) = found(&[CRATE, (LIB, TEST_READ), ("apps/a/paddock.ci.json", contract)]);
@@ -112,7 +113,7 @@ fn c189_is_registered_reserved_and_listed() {
     );
 }
 
-/// This working tree: the check runs over every app and blocks nothing (report-only). It must report no undeclared read: the real list
+/// This working tree: the check runs over every app and finds nothing. It must report no undeclared read: the real list
 /// of tests that read outside their app is declared in the contracts (ER-33: a list that cannot be seen is not a pass).
 #[test]
 fn live_c189_the_real_tree_declares_every_outside_read() {
@@ -127,8 +128,12 @@ fn live_c189_the_real_tree_declares_every_outside_read() {
     for f in &r.findings {
         println!("C189 {}:{}: {}", f.file, f.line, f.message);
     }
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
-    assert_eq!(r.warnings(), 0, "every outside read is declared: {:?}", r.findings);
+    assert_eq!(
+        (r.errors(), r.warnings()),
+        (0, 0),
+        "every outside read is declared: {:?}",
+        r.findings
+    );
 }
 
 /// The scanner on single files.

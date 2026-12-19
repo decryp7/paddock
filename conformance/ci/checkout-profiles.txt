@@ -4,6 +4,10 @@
 #                                    of actions/checkout in ci.yml, kept equal to this list by a conformance test; it must
 #                                    cover the inputs of tools/paddock-dev, which job-isolation builds)
 #   exclude <profile> <path> <why>   a path (a folder; `*` is one folder name) the profile leaves out of the working tree
+#   reads <job> <path> <why>         a Linux job of ci.yml that reads an excluded path from the working tree (a picture, a design sheet): it
+#                                    keeps a full checkout (its `filter: blob:none` only) and is never given the sparse `lean` lines. A job
+#                                    that sets `sparse-checkout-cone-mode: false` in ci.yml has exactly the `lean` exclusions (one list, here)
+#                                    and no `reads` line (tools/paddock-dev/tests/it/lean_checkout.rs holds both ways)
 #   mention <path> <why>             a tracked file (or, with a trailing `/`, a folder) outside every excluded path that names
 #                                    an excluded path but is not read by a job that uses the profile (a writer, a comment, a
 #                                    job on Linux with its own full checkout). A new mention outside this list fails
@@ -18,8 +22,8 @@ bootstrap conformance
 bootstrap scripts
 bootstrap tools
 bootstrap crates
-# Cone mode also brings the files directly in docs/, which holds docs/ci-fleet.toml: the build-jobs step reads it in this checkout,
-# before the kept clone exists (runs 9530 to 9533). docs/benchmarks is the one smallest folder below docs/ (1 file); the files of docs/ are 1.6 MiB.
+# docs/benchmarks once held a layout file for the build-jobs step (runs 9530 to 9533). That file is gone; the folder stays only because workflows
+# owned by other branches list it in their sparse set (conformance/test/kept-clone.test.mjs holds the two equal): drop it with them.
 bootstrap docs/benchmarks
 
 exclude lean ui/docs/review review contact sheets (103 MiB), written by ui/e2e specs on Linux
@@ -46,6 +50,30 @@ exclude bundle apps/*/docs/screenshots each app's documentation screenshots, reg
 exclude bundle apps/*/docs/images each app's diagrams and posters
 exclude bundle apps/*/docs/design each app's design sheets
 
+# Linux jobs that keep every picture folder (ci.yml). A job not named here and not sparse is one nobody has judged yet: plan and test cache
+# (they read file versions at commits), crate and app legs on the hosts are lean through kept-clone, not through this file.
+reads conformance ui/docs/screenshots C24 (JavaScript and the Rust host) hashes every image of `screenshotDirs` and reads REVIEWED.md beside them
+reads conformance apps/*/docs/screenshots C24 reads apps/dyno/docs/screenshots (paddock.conformance.json `screenshotDirs`)
+reads ui ui/docs/screenshots the reviewed screenshots are compared by the ui job's specs
+reads ui ui/docs/review the ui specs write the review contact sheets there
+reads ui icons/screenshots the icons steps of the ui job read and write the icon review sheets
+reads e2e ui/docs/review the e2e specs write the review contact sheets there
+reads e2e-webkit ui/docs/review the e2e specs write the review contact sheets there
+reads tools apps/*/docs/images the svg-drift check compares the committed SVG of apps/sighter/docs/diagrams (apps/sighter/docs/images/diagrams/svg) with a fresh export
+reads paddock-dev ui/docs/screenshots the live-tree test of C24 (tests/it/check_c24.rs `live_tree_sound`) hashes the real images of `screenshotDirs`
+reads paddock-dev apps/*/docs/screenshots the same test reads apps/dyno/docs/screenshots
+reads gitleaks ui/docs/review the secret scan reads every file of the tree, pictures included
+reads gitleaks ui/docs/screenshots the secret scan reads every file of the tree, pictures included
+reads gitleaks icons/archive the secret scan reads every file of the tree, pictures included
+reads gitleaks icons/screenshots the secret scan reads every file of the tree, pictures included
+reads gitleaks icons/alternative the secret scan reads every file of the tree, pictures included
+reads gitleaks docs/design the secret scan reads every file of the tree, pictures included
+reads gitleaks apps/*/docs/screenshots the secret scan reads every file of the tree, pictures included
+reads gitleaks apps/*/docs/images the secret scan reads every file of the tree, pictures included
+reads gitleaks apps/*/docs/design the secret scan reads every file of the tree, pictures included
+
+mention .gitea/workflows/ci.yml the sparse patterns of the lean Linux jobs (quick, crates, crate, app) name every excluded folder: tools/paddock-dev/tests/it/lean_checkout.rs holds them equal to the `exclude lean` lines
+mention tools/paddock-dev/tests/it/lean_checkout.rs fixture strings of the lean checkout test (profile lines and patterns it checks), and the excluded paths its workspace-member test compares
 mention conformance/src/ C24 and its context read the screenshot folders in the conformance job (Linux, full checkout)
 mention docs/generators.toml the icons entry names docs/images paths its check reads (the icons generator's own outputs; its check needs a full checkout and runs locally, not on a lean clone)
 mention tools/paddock-dev/src/check/config.rs the conformance run's default `screenshotDirs`, the same default as conformance/src/context.mjs (a string in the Rust host, read from no folder; the host runs in the conformance job on Linux)
@@ -62,11 +90,14 @@ mention apps/pitcrew/app/ the screenshots project writes the folder (SCREENSHOTS
 mention apps/pitwall/app/e2e/screenshots/ the screenshot capture, run by hand
 mention apps/spotter/app/ the screenshots project writes the folder (SCREENSHOTS=1, by hand)
 mention apps/sighter/docs/diagrams/ the diagram script, run by hand
-mention conformance/test/c24-reviewed-images.test.mjs fixture strings of the C24 test (the conformance job, Linux)
 mention docs/images/src/ the diagram generators, run by hand
-mention scripts/svg-drift.mjs the SVG drift check names docs/images as the committed export of the two family drawings; it runs in the tools job (Linux, full checkout)
-mention scripts/svg-drift.test.mjs fixture strings of the drift check's test (the tools job, Linux)
+mention tools/paddock-dev/src/svg_drift.rs the SVG drift check names docs/images as the committed export of the two family drawings; it runs in the tools job (Linux, full checkout)
+mention tools/paddock-dev/tests/it/svg_drift.rs fixture strings of the drift check's test (the paddock-dev job, Linux)
+mention tools/paddock-dev/tests/golden/svg-drift/cases.json fixture strings recorded from the drift check (the paddock-dev job, Linux)
 mention docs/gates.toml a glob in the register's docs.exclude list; the register is read as text, the review folder itself is not needed
 mention conformance/test/kept-clone.test.mjs fixture strings of this test
 mention tools/paddock-dev/src/trailers.rs doc comment and test strings: docs/images/ is an example trailer path, nothing reads the folder
 mention tools/paddock-dev/tests/it/merge_check.rs test strings: a fixture repository of its own with a docs/images file, not the real folder
+mention tools/paddock-dev/src/check/c24.rs the C24 check reads the screenshot folders of the tree it is given (the conformance job, Linux, full checkout); the names are strings and doc comments
+mention tools/paddock-dev/tests/it/check_c24.rs fixture trees of its own with docs/screenshots files, not the real folder
+mention tools/paddock-dev/tests/fixtures/check/recorded/ the recorded answers of C24 on those fixture trees quote their docs/screenshots and docs/images paths, nothing reads the real folders

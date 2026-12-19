@@ -33,6 +33,9 @@ they are used.
    Gaps). When a result shows RSS, label it RSS.
 7. **Record the run** with the [results template](#results-template) in the app's `docs/performance.md`, newest first.
    Do this even when the run first appears in an ADR, a research note or a pull request.
+8. **A before/after record names the commit it measured.** Before writing "after", check
+   `git merge-base --is-ancestor <change> <run head>` for the run you read: a run on a head that does not contain the change measures
+   something else (ER-33; the WP-C record of 2026-12-12 first read train bk's runs as "after" while they carried none of the change).
 
 ## Results template
 
@@ -57,6 +60,20 @@ that quotes a result links to the block instead of carrying the only copy.
 - **Memory measure:** footprint | PSS | private working set | RSS (only for an older harness, say so)
 - **Notes:** noise, anomalies, what is not measured, where the raw output is kept
 ```
+
+## build-env git limit
+
+### 2026-12-15, `git rev-parse HEAD` limit of `build-env` (fix/build-env-test-no-git-race)
+
+- **What:** the time `dev ci build-env` and `conformance/ci/build-env.mjs` give `git rev-parse HEAD` when `GITHUB_SHA` is not a sha.
+- **Before:** 5 s in both. On a loaded Windows runner one side answered and the other timed out: the two printed different commits
+  (a sha against `unknown`) in run 10212 and run 10373 (`build_env::the_rust_command_and_the_script_append_and_print_the_same`; the whole
+  test took 9 s in run 10212, two git starts and two node/dev starts).
+- **Measured here (macOS, idle host):** `git rev-parse HEAD` under 10 ms, five runs. The Windows runner's git start time under load is
+  **not measured here** (no Windows host, CI cannot be dispatched while the NAS is down); the only Windows figure is the 9 s above.
+- **Limit set:** 120 s, more than 10 times the largest figure seen, as a hang detector (ER-12). A real hang still ends the step; a slow
+  git no longer makes a build stamp `unknown`. The release workflows pass `GITHUB_SHA` to the step explicitly, so the fallback is for local builds.
+- **Test:** `tests/it/build_env.rs`: a git stand-in that answers after 6 s gives the commit in both; the two constants are equal.
 
 ## Timing benchmarks on a busy host
 
@@ -83,6 +100,114 @@ uses it, results in
   (`pre_push/exec.rs`).
 
 ## Results of shared tooling
+
+### 2026-12-17, static rows decide before any heavy row of a push starts (perf/no-heavy-after-static-red, speed lever 4)
+
+- **Commit:** see the branch tip; base 02b19d11d5
+- **Machine:** Mac mini, shared; the 1-minute load was 30 to 48 while the tests ran (the throttle held them at its load gate)
+- **Build:** debug test build of `tools/paddock-dev`; the numbers below are recorded gate logs, not a new timing run
+- **Command:** `./dev check --pre-push` (its `.git/paddock-pre-push/logs/<run>/phases.log` and `row-timings.tsv`, and `step-history.jsonl`, 3,000 rows)
+- **Runs:** 3 kept pushes with a red static row (the only ones among the 221 kept gate logs), and the red shares of the last 3,000 rows
+- **Numbers:**
+
+  | Measure | Before | After | Source |
+  |---|---|---|---|
+  | push `1827f`: `fmt tools/paddock-dev` red at 8.9 s | `conformance-tests` (heavy) started at once and ran 31.2 s until the user stopped the push | not started: `skipped: fmt tools/paddock-dev is red` | measured, phases.log |
+  | push `182e0`: `fmt tools/paddock-dev` red at 10.0 s | `conformance-tests` ran 35.5 s (concurrent_heavy 1) | not started | measured, row-timings.tsv |
+  | push `15fa2`: `conformance` red at 50.1 s | no heavy row had run | unchanged | measured |
+  | red share of the static rows | conformance 12.2 %, fmt 8.6 %, gates-register 4.7 % | same | measured, step-history |
+  | median run of the static rows | conformance 47.0 s, gates-register 10.7 s, fmt 3.2 s, lockfile 1.2 s | same | measured |
+  | heavy run-seconds a red push no longer starts | a plan with clippy, tests and goldens runs about 25 + 24 + 333 + 17 + 77 + 108 s | 0 | estimate (medians of step-history) |
+  | cost on a green push | none | the heavy rows wait for the slowest static row (`conformance`, 47 s median) | estimate; the heavy rows often queue behind `throttle` for longer than that |
+
+- **Notes:** the three recorded reds are a small sample, and two were stopped by the user, so their heavy seconds are lower
+  bounds (a `conformance-tests` row runs 108 s at the median). No kept log has a red push whose heavy rows ran to the end, so
+  the saving on a whole red push (run-seconds and the queue they hold) is an estimate until the first live pushes after landing
+  (ER-20); record them here then. About one gate in five carries a static red (Q).
+
+### 2026-12-16, deep model checks (chore/gates-review-deadline-b, user decisions 446 and 471)
+
+- **Commit:** 296d70ebe6 (the measured tests are unchanged by it)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2
+- **Load:** 1-minute load 5.7 to 20 (other agents' builds and tests)
+- **Build:** Dyno: debug (`cargo nextest run`, the `default` profile); paddock-service: release (`--release`, profile with a 300 s period, 12 periods), Rust as pinned by rust-toolchain.toml
+- **Command (Dyno):** `cd apps/dyno && cargo nextest run --locked -p dyno-app --lib --run-ignored only -E 'test(the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound)' --no-capture`
+- **Command (paddock-service):** `cd crates && MODEL_DEEP=1 MODEL_CONFIG=<Caps>/<Resp> MODEL_DEPTH=<n> cargo nextest run --release -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-capture`
+- **Runs:** one run each; wall time of the test itself (nextest), not CPU time
+- **Numbers:**
+
+  | Check | Bound | States | Result | Test time |
+  |---|---|---|---|---|
+  | Dyno link model | the full bound | 1,078,606 | passes | 6.9 s |
+  | paddock-service `Mac/Slow` | `MODEL_DEPTH=5` | 332,541 (227,534 left unexpanded) | two violation kinds | 32.5 s |
+  | paddock-service `Mac/Slow` | `MODEL_DEPTH=6` | 400,000 | state ceiling reached, not finished | 89.6 s |
+  | paddock-service `Mac/Slow` | `MODEL_DEPTH=7`, `8`, `10` | 400,000 | state ceiling reached, not finished | 102.6 s, 106.0 s, 106.0 s |
+  | paddock-service `Mac/Late` | `MODEL_DEPTH=5` | 284,437 (193,090 left unexpanded) | two violation kinds | 27.7 s |
+  | paddock-service `Linux/Fast` | `MODEL_DEPTH=5` | 176,291 (116,920 left unexpanded) | one violation kind | 14.3 s |
+
+- **Read:** Dyno's full bound is cheap, so the nightly runs it under the `ci` profile's own limits (about 9 times the measured time). paddock-service's long run
+  reaches the model's 400,000-state ceiling from depth 6 on (it never reaches a fixed point), and at depth 5, a partial check, the configurations find
+  two violation kinds ("a resume completed and its marker is still pending" on all three; "the record says this version is registered but the OS holds another
+  registration" on `Slow` and `Late`). The nightly's `ipc-endpoints` job runs the three depth-5 configurations as steps (`Mac/Slow`, `Mac/Late`, `Linux/Fast`;
+  `MODEL_DEEP=1 MODEL_DEPTH=5`, `--release`, the `ci` profile). The limit is an override in `crates/.config/nextest.toml`: 30 s periods, stopped after 12 (360 s), 11 times the slowest measured
+  time (32.5 s) and a hang detector, not a speed limit (ER-12). Both kinds are in `KNOWN_FAILING` with an owner and a removal date (2026-12-23); a run after that date fails. The run prints
+  `PARTIAL: <states> states explored, <n> left unexpanded` and never "finished", and a partial run cannot judge an entry fixed. The `[[ignored]]` entry of `docs/gates.toml` is gone: the full run (to a fixed
+  point) waits for the state-key redesign (decision 471).
+
+
+### 2026-12-12, Dyno's Chromium e2e leg on the dev server and on the production build (feat/e2e-prod-build-all, user decision 389)
+
+- **Commit:** 69bf9e835 plus the change (A/B: `ngServeArgs()` empty, the dev server, against `--configuration production --no-hmr --no-live-reload`; the dev side by a temporary local switch, reverted before the commit)
+- **Machine:** Mac mini M4 Pro, 14 cores, 64 GB, macOS 27.2
+- **Load:** 1-minute load 12.9 to 28.3 at the start of the four runs (A 14.5, B 28.3, dev 19.0, prod 12.9); the machine was shared (agents and CI), so the CPU time is the load-independent figure
+- **Build:** Angular 21 `ng serve` with the app's `development` (default) and `production` configurations; Playwright Chromium, the version the repository pins
+- **Corpus:** Dyno's mock backend (`?mock=`), the 248 specs of shard 1 of 2, 242 passed and 6 skipped in every run
+- **Command:** `cd apps/dyno/app && PW_PORT=4361 npx playwright test --project=chromium --workers=1 --fully-parallel --shard=1/2` (the `e2e` row of `apps/dyno/paddock.ci.json`), through `./dev throttle`; the second pair under `/usr/bin/time -l`
+- **Runs:** 2 pairs, prod then dev then dev then prod (A/B/B/A order, never rebuilt between runs); the leg's wall time and, for the second pair, user plus system CPU of the whole process tree
+- **Numbers:**
+
+  | Measure | Dev server | Production build | Change |
+  |---|---|---|---|
+  | Playwright test time, pair 1 | 10.4 min | 8.2 min | 21% less |
+  | Playwright test time, pair 2 | 10.2 min | 8.2 min | 20% less |
+  | Wall time of the command, pair 2 | 612 s | 492 s | 20% less |
+  | CPU time (user + sys), pair 2 | 916 s (788.6 + 127.7) | 614 s (525.8 + 88.4) | 33% less |
+
+- **CI reference (before only):** run 10161, job 68019 (`app dyno (ubuntu-latest, e2e-1)`, the same shard, the dev server), the Playwright phase 20:50:32 to 21:03:52, 13 min 20 s; one test (`flows.spec.ts:54`, the tray route) took 8.6 s on its first try and 0.5 s on its retry. The CI figure after needs a trial, which waits for train bk (the runners are the bottleneck).
+- **Notes:** the production build is compiled as a whole, where the dev server compiles a route's modules when a test first asks for it (the first-request wait the flake showed; this measurement shows the leg-level effect, not the per-request one). The e2e server printed \"ready after 4.9 s\" in both modes, so that line is not the build time. One server start per run is included in both columns. Not measured: Spotter, Pitcrew and the ui reference apps, the WebKit legs (decision 366's own numbers are in the rule 120), a Linux runner.
+
+### 2026-12-12, hang-detector limits of the vitest specs and of the dyno-platform stand-in tests (chore/shared-vitest-limits, user decision 392)
+
+- **Question:** what limit does a healthy test never reach and a hung one reaches soon (ER-12), per test-cost class: the jsdom unit specs of
+  the seven Angular unit-test targets, and the four dyno-platform tests that start a stand-in `smartctl`.
+- **Method:** read the logs of CI trial 10210 (Linux runner, one vitest job per app, job ids 69210 dyno, 69214 pitwall, 69211 pitcrew,
+  69217 spotter; verbose reporter, tests listed with their time) and the failed run 10207 (dyno and pitwall specs under load) and run 10218
+  (job 69479, `crate (windows-latest)` of dyno). Nothing was re-run for this; the numbers are the runs' own.
+- **`unit-spec` (vitest, jsdom, mock backend):** the slowest single test with coverage off is 0.63 s (spotter), 1.46 s (pitwall), 1.25 to
+  1.44 s (dyno), 1.85 s (pitcrew); the median test is 0.2 to 0.4 s. In the coverage pass (dyno 69141, pitwall 69145) the slowest tests are
+  1.7 s (dyno) and 4.9 s (pitwall, a settings-page test that mounts the whole page). On a busy runner (run 10207) five healthy dyno and
+  pitwall tests took 5.05 to 5.83 s and were stopped by vitest's default 5 s. Debrief's own 20 s (its `vitest-base.config.mts`, written for
+  multi-step store tests with coverage on small runners) is replaced by the shared value; its specs were not in these runs (not measured).
+- **Value:** `UNIT_SPEC_LIMIT_MS` = 30 000 in `ui/vitest-preset.mts` (the measurement is in the comment beside it): six times the slowest
+  test measured, five times the slowest loaded one; a real hang still ends in half a minute. `hookTimeout` is the same value. Every target
+  names `vitest-base.config.mts` as its `runnerConfig`; `ui/test/limits/vitest-limits.spec.ts` fails when one does not.
+  Probe: a spec that waits 6.5 s passes under `ng test paddock-ui` with the preset (the 5 s default stopped such a test before).
+- **`stand-in` (Rust, dyno-platform, a stand-in `smartctl` started through `crate::process`):** on the Windows runner (run 10218) the four
+  tests `an_unreadable_usb_drive_...`, `a_copy_installed_after_...`, `a_drive_that_prints_nothing_...` and `apple_silicon_scan_...` all ended
+  at 11.87 to 11.92 s on their first try (the product's 10 s `TOOL_TIMEOUT` plus the kill), at the same moment as `fakes_answer_what_they_
+  were_given` (11.8 s, passed): one stall of the host of about 12 s, not four slow tests. The retry of each took 0.26, 0.32, 0.42 and 0.69 s;
+  the slowest other stand-in test of the run took 2.3 s.
+- **Value:** `TEST_TOOL_TIMEOUT` = 30 s in `dyno-platform::hardware` (compiled only for tests; the product's `TOOL_TIMEOUT` stays 10 s and a
+  test asserts both): 2.5 times the 12 s stall seen, 13 times the slowest normal run.
+- **`script-phase` (conformance, `stable-workspace.sh` under a fake `mv` that never returns):** the test set `PADDOCK_STABLE_WORKSPACE_TIMEOUT` to
+  2 s, which bounds every phase, not only the hung one; the phases before it logged `done in 0 s` and `1 s` (whole seconds, so up to just
+  under 2 s) in three local runs on the loaded Mac, and a busy runner ended one of them first (train bl). The limit is now 20 s from the
+  register, ten times the slowest healthy phase seen; the test no longer asserts elapsed time (the one `::error::` line naming the
+  phase proves the step ended by its limit).
+- **Register:** `docs/test-time-limits.json` lists the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
+  the measurement and where it is read; `ui/vitest-preset.mts` and the conformance test read it, and a spec fails when a class lacks its
+  value or basis. The next limit adds a class there with its measurement here.
+- **Not measured:** Debrief's vitest times; a Windows run of the four tests with the new value (Windows tests are CI's; this change's trial shows whether the stall repeats).
 
 ### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
 
@@ -178,6 +303,37 @@ uses it, results in
   ratio is a measurement of one busy afternoon, not a constant. The earlier pid-named scratch worktrees (every run cold) took 3 h 30 min for
   13 branches (one `debrief-app` generator build alone ran 40 minutes cold). Not measured: a warm run when `main` has moved (the lane resets
   to the new base; folders are kept, so only what changed rebuilds).
+
+### 2026-12-12, ready-check lane build folders, cold against warm (`./dev merge ready-check`, user decision 368)
+
+- **Commit:** `fix/ready-check-warm-scratch` (its tip is in the hand-off), base origin/main 161cc4ea6; the tool ran from that worktree's `./dev`,
+  so the cap and the lane hold were live.
+- **Sizes (the cap):** `du -sh` of each lane's folders on the Mac mini, read-only, 2026-12-12, before the run: in-tree `crates/target` 9.3, 20, 9.3
+  and 15 GiB (lanes 0 to 3); `tools/paddock-dev/target` 12, 15, 11 and 11 GiB; `tools/throttle/target` 0.6 to 1.0 GiB; lane 3 also `apps/debrief`
+  2.5, `apps/dyno` 7.3, `apps/pitcrew` 1.2 GiB; lane 3's gen-check folder 23 GiB in all; after the runs below lane 0's gen-check
+  `tools-paddock-dev` folder is 2.8 GiB. 20 GiB per workspace (`scratch::CAP_BYTES`, the push gates' `kept::CAP_GB`) is above every workspace
+  folder but the largest `crates` (20 GiB, at the cap), so it removes runaway growth, incremental caches first.
+- **What ran:** `./dev merge ready-check chore/agents-md-slim --base origin/main` twice in a row; one branch, so one lane (lane 0). Cold: lane 0's
+  in-tree build folders were moved aside first and it had no gen-check folder (none existed for lanes 0 to 2), so every build folder of the lane
+  started empty (sccache's machine-wide cache was on in both runs). Warm: the folders the cold run left. Lane 0's moved-aside folders were put
+  back afterwards.
+- **Machine:** the shared Mac mini (Apple M4 Pro, 14 cores, 64 GiB), other agents' gates in the same throttle queue throughout. 1-minute load:
+  23.4 at the cold start, 32.5 at its end; 10.1 at the warm start, 17.1 at its end.
+- **Result (one run each; the row table, `row-timings.tsv` of each run):**
+
+  | row | cold: queued s | cold: run s | warm: queued s | warm: run s |
+  |---|---|---|---|---|
+  | goldens (builds in the lane's gen-check folder) | 1873.6 | 130.0 | 1044.5 | 60.0 |
+  | conformance | - | 49.4 | - | 0.0 (pass record) |
+  | gates-register | - | 15.2 | - | 0.0 (pass record) |
+  | clippy, clippy-windows tools/paddock-dev | - | 0.0 (pass record) | - | 0.0 (pass record) |
+
+  Wall clock: cold 2093 s, warm 1129 s; both `ok`, exit 0.
+- **Reading it:** the build that ran, goldens, took 2.2 times less in a warm lane (130.0 s against 60.0 s). The wall clock is mostly time queued in
+  throttle behind other agents' steps (89% cold, 93% warm), so it says little about the folders. Not measured: Clippy in a cold against a warm
+  in-tree folder (the branch's tree on this base already had pass records from its author's push, so both runs reused them; a branch with
+  no record would build them), and a warm run after `main` has moved (the lane resets to the new base and only what changed rebuilds). One
+  run each on a busy machine: a guide, not a claim (ER-28).
 
 ### 2026-12-04, `incremental = false` for the test builds of `crates` (perf/fseventsd-churn, WP-3 of docs/research/fseventsd-growth-2026-11-30.md, user decision 185)
 
@@ -657,7 +813,7 @@ on an idle machine.
 ### 2026-11-27, trials yield to train runs; planned legs count as Mac and Windows (fix/trials-yield-to-trains)
 
 - **Commit:** origin/main 7da64dedb plus this branch's change. Not a new run: the saving is read from the recorded timeline of train run 9248 against trial run 9247 (CI replay of the two runs), so it is an expected figure.
-- **Machine:** the CI runners: d-gtr9 (6 Linux slots, `conformance/ci/runner-slots.json`) and the Windows runner (3 slots).
+- **Machine:** the CI runners: d-gtr9 (6 Linux slots when measured) and the Windows runner (3 slots).
 - **Method:** trial 9247 (a member trial of `ci.yml`) was dispatched while train run 9248 of the same workflow was queued. The run lists and job timestamps of both runs were read. `classes_of` found no Mac or Windows class in `ci.yml` (a planned matrix is not a literal value), so neither `ci dispatch` nor `runner-wait` guarded those slots.
 - **Numbers:**
 
@@ -4211,6 +4367,24 @@ one run each, wall time, not interleaved, so a guide and not a claim (ER-28). Th
 - A change that touches no declared read file skips the row (no process, no build). Pitwall's shell tests (`pitwall-app`) are in the same row when their file changes; they build the Tauri shell and are the dear case (not measured here: no change to `.gitea/workflows/pitwall-release.yml` or `crates/paddock-shell/permissions/window-classes.toml` was made in the run).
 Added to the gates: one row, planned only for an inactive app's declared audit, and one report-only check (ER-41). No gate is removed; the row replaces the rule-54 run as the first place the change is seen (decision 270).
 
+## gen-check cap (2026-12-11, fix/worktree-lock-expiry, decision 380)
+Why 200 GiB and what the pass costs. Method: `du -sk` of each folder directly under `<dev-targets>/gen-check` on the Mac mini (Vault disk 88% used),
+read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a claim (ER-28). Results:
+- 59 per-worktree folders, 653.9 GiB in all. Median 5.5 GiB, 90th percentile 26.8 GiB, largest 51.3 GiB (`charts-round-10`); the two
+  `ready-check-lane-*` folders are 39.3 and 46.6 GiB and are held while a ready-check runs.
+- Cap chosen: 200 GiB for the whole container (`kept_folders::gen_check::CAP_BYTES`): about 36 median folders or the four largest, a third of what
+  had piled up. The cap removes runaway growth; a folder removed is rebuilt by its worktree's next `gen check` (a cold build of the largest
+  workspace set took 40 minutes for a ready-check lane, `merge_check/ready_check/scratch.rs`), which is why the least recently used goes first
+  and a worktree with a live owner or a process inside is never touched.
+- The pass runs only inside `./dev disk clean` (weekly, or when the disk is above 70% used), so its cost is one size walk of each folder.
+- Applied live, dry run (`./dev disk clean --dry-run`, 2026-12-11, load 11 to 15, one run, wall time, not interleaved): 351.7 s in all (47.7 s user,
+  291.4 s system, almost all of it `lsof` for the per-folder process scans `disk clean` already did before this change). The new parts: the lock
+  release listed 76 locked worktrees of this repository once and would release 10 (owner gone or unknown 7+ days, pushed, clean) and keep 66 with their
+  reason (51 with commits on no remote, 15 with uncommitted changes); `./dev worktree clean --dry-run` alone is 70.4 s wall. The cap found
+  453.1 GiB in the container (the weekly clean had already trimmed it from 654 GiB) and would remove 10 folders, 178.0 GiB, least recently used
+  first; the container stays over its 200 GiB cap (275 GiB) because the rest belong to worktrees locked by a live owner or in use, which is said
+  with a `::warning::` and the next step. Nothing was removed (dry run).
+
 ## Kept-clone history fetch for origin/main (2026-12-02, ci/kept-clone-has-main)
 
 - **Why measured:** the macOS and Windows kept clone is fetched at depth 1 for speed (ADR 0025); the fix adds a second fetch of commits only
@@ -4237,3 +4411,481 @@ Added to the gates: one row, planned only for an inactive app's declared audit, 
   | `git merge-base <sha> origin/main` | fails (no parent) | the fork point |
 
 - **Notes:** a tag run (`fresh: true`) and a clone remade over `PADDOCK_KEPT_CLONE_MAX_MIB` pay the first-job cost again (1 to 2 s, 4.4 MiB, growing about 0.4 MiB per 1 000 commits). Not measured: the transfer on the runner's network to Gitea, and the Windows runner. The run's own `fetch <sha>` phase line in the job log carries the real figure and now includes this fetch.
+
+### 2026-12-08, the Windows Clippy of Pitcrew and Debrief in a push (chore/windows-clippy-all-apps, user decision 321)
+
+- **Commit:** this branch, base 92545a8a2. `windowsClippy` is now set in `apps/pitcrew/paddock.ci.json` and `apps/debrief/paddock.ci.json` (Dyno and Pitwall already had it), so the `clippy-windows <app>` row (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked -- -D warnings`) runs for them whenever a push reaches the app, tests included. Run 9846 (Windows E0433 in a test import) is what it would have caught.
+- **Machine:** Mac mini M4 Pro, 14 cores, macOS 27.2, 1-minute load 14 to 60 (other agents), so an indication only; debug build through sccache, warm Windows SDK cache.
+- **Command:** `./dev check --pre-push --no-reuse --files <one core lib.rs of the app> --only clippy-windows` (one comment line appended, reverted after each run). Run 1 is a cold xwin build folder (first run in this worktree), run 2 the same row after a one-line change.
+- **Runs:** 1 cold and 1 warm per app, single.
+- **Numbers (row run time, seconds; the queue wait is not run time):**
+
+  | App | Cold build folder | Warm, one line changed |
+  |---|---|---|
+  | Pitcrew | 103.4 | 3.0 |
+  | Debrief | 177.2 | 12.7 |
+
+- **Notes:** Dyno's earlier cold run was 139.9 s (2026-12-02 entry above). Both rows are heavy rows that run beside the others (rank 3), so a push adds about the warm figure, and the cold figure once per worktree. Findings raised by the first Clippy of all four apps with all targets on the current tree: none (exit 0 for Pitcrew, Dyno, Debrief and Pitwall).
+
+### 2026-12-13, hang-detector limit of the Playwright expect (chore/e2e-expect-limit, user decision 392)
+
+- **Question:** what limit does a healthy `expect` wait never reach and a hung one reaches soon (ER-12), for every Playwright config?
+- **Method:** read the logs of CI run 10269 (Debrief's end-to-end shards 1 to 4, Linux runner, verbose list reporter, one run) and train bl's
+  Debrief rule-54 run, where `context-actions.e2e.ts:33` was FLAKY (`expect.poll` of the event total after a drop step, 40420 against 40418,
+  Playwright's default `expect` timeout of 5 s, passed on the retry). Nothing was re-run for this; the numbers are the runs' own.
+- **Result:** the whole of that test took 12.3 s (Chromium) and 16.5 s (WebKit) in the passing runs of 10269; the slowest whole test of the four
+  shards took 50.6 s (`dock-panels.e2e.ts:33`, WebKit), the median 5.4 s. The reporter prints a test's total, not one assertion's wait, so the
+  recount after the drop step was **not measured** on its own: all that is known is that it needed more than 5 s on a loaded runner once.
+- **Value:** `E2E_EXPECT_LIMIT_MS` = 15 000 in `ui/projects/paddock-e2e/src/limits.ts` (the measurement is in the comment beside it): three times
+  the default that was too short, as long as the dialog waits already in `dialog-fits.ts`, and a hang still ends in 15 s while the test's own 60 s
+  holds three such waits. Every config takes it (`expect: { timeout: E2E_EXPECT_LIMIT_MS }`), `paddockConfig` sets it and refuses another one
+  from `extend`, and `ui/projects/paddock-e2e/src/limits.test.ts` fails when a config does not. Register class: `e2e-expect`.
+- **The poll:** `context-actions.e2e.ts:33` reads `before` once the total matches a number and then polls `before - removed`. In the failing read the
+  total was still 40420 (`before`), which is the value of the first read, and the expected 40418 is `before - removed`: the number did not
+  change by 2 between reads, the recount after "Add drop step" had not finished within 5 s. No race in the comparison is shown, so no test change.
+- **Not measured:** the duration of the recount alone; a re-measurement belongs with the next run that has a per-assertion trace (the retained
+  traces of a FLAKY test hold it).
+
+## Rule 54's `./dev` step: before and after WP-C (2026-12-12, decision 383)
+
+Measured from the Actions job logs and step timings through the runs API (`/usr/bin/python3 -I`; the token is read from the environment
+and printed nowhere). The step is "Run ./.gitea/actions/build-jobs": it runs `dev-tool-cache`, then `kit.sh`, which gets `./dev` for the job
+(a composite step, so its time includes making the tool). Runner `d-gtr9` (Linux), the Mac and Windows runners.
+
+**The train bk measurement (median 195 s over 21 Linux jobs, no gain over the old 175 s) was taken on code without WP-C.**
+`ci/rule54-not-a-release` (299d15ea8, d1d7dc01e) was moved to train bl and is not in `origin/main` (a9648be8e; `git merge-base
+--is-ancestor` says no), so the seven rule-54 runs of bk (10189, 10194, 10201, 10209, 10217, 10219, 10220, tree = bk's tip plus the
+activation commit) ran the pre-WP-C workflows. 26 of the 32 Linux jobs that run the step (all but Debrief's six non-bundle jobs) log
+`kit: shell (PADDOCK_DEV_DOWNLOAD=0 (a release or rule 54 run))` and `dev-tool-cache: this job builds ./dev from source (PADDOCK_DEV_DOWNLOAD=0 ...)`,
+and the compile cache was off: `sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run)`, sccache stats of
+the bundle, quick-check and app jobs 0 to 2 hits in 643 to 1494 compile requests (0.00 to 0.31 %).
+
+**What the prebuilt tool does and does not do.** A rule-54 run tests a train tip before it lands, and `paddock-dev` is published to the main
+store only from `main` after a landing. For a train tip the store answers `HTTP 404` (`paddock-dev-x86_64-unknown-linux-gnu.sha256`, also for
+macOS and Windows), so the tool is never fetched in a rule-54 run; the gain comes from the runner's compile cache of the self-build
+(`/sccache/paddock-dev-build-cache`) and the runner's tool store, not from a download.
+
+Same-run evidence of that path in bk's Debrief run 10189 (its non-bundle jobs were not forced to `0`): `dev: built paddock-dev ... in 25 s (not
+downloaded)` with `compile cache of the self-build: 325 hits, 0 misses`, then the other jobs of the run 9 to 15 s; the step 10 to 41 s. In an
+ordinary ci.yml run (10164, the train's own full run) the step is 0 to 3 s because `dev-tool-cache` restores the tool.
+
+**After: one dispatch of `workbench-demo-release.yml` on `ci/rule54-not-a-release` itself (run 10226, green, 16 min)**, not a throwaway ref and not a
+train tip (the branch's base is older: rustc 1.99.1 where main has 1.100.0), against the same workflow in bk's run 10219:
+
+| job | step before (10219) | step after (10226) | whole job before | whole job after |
+|---|---|---|---|---|
+| gates (Linux, first job of the run) | 179 s | 87 s (built in 84 s, 6 hits, 319 misses: another compiler than the cache holds) | 450 s | 363 s |
+| bundle (Linux) | 147 s | 9 s (built in 7 s, 325 hits, 0 misses) | 463 s | 352 s |
+| bundle (macOS) | 0 s | 70 s (built in 68 s) | 287 s | 409 s |
+| bundle (Windows) | 4 s | 177 s (built in 163 s) | 485 s | 618 s |
+
+So WP-C does take effect: the Linux jobs stop building the tool from source (-90 to -110 s a job here; 195 s to about 10 s once the cache has
+the compiler's objects, 80 s when it has not). **But it makes the macOS and Windows installer jobs slower**: their `build-jobs` step was 0 and 4 s
+because the shell path never made `./dev` there, and now builds it (68 s, 163 s) on the two single-machine runners that rule 54 waits for
+(12.5 h in bk, almost all of it waiting for runners). Whole job +122 s and +133 s. One run each; no repeat, so these are single readings (load not
+controlled; nothing else ran on those runners in 10226).
+
+**After 2: the same workflow on the take-over branch (run 10233, green, 16 min; head 075ebd160, which contains 299d15ea8 and d1d7dc01e: checked with
+`git merge-base --is-ancestor`; base merged with origin/main a9648be8e, so rustc 1.100.0 like the runners' compile cache).** The macOS and Windows
+bundle legs keep `PADDOCK_DEV_DOWNLOAD: '0'` (`matrix.os != 'ubuntu-latest'`; their logs say `kit: shell (PADDOCK_DEV_DOWNLOAD=0 ...)`), only Linux drops it:
+
+| job | step before WP-C (10219) | step, WP-C for all legs (10226) | step, WP-C Linux only (10233) | whole job before / 10226 / 10233 |
+|---|---|---|---|---|
+| gates (Linux) | 179 s | 87 s | 52 s | 450 / 363 / 367 s |
+| bundle (Linux) | 147 s | 9 s | 11 s | 463 / 352 / 332 s |
+| bundle (macOS) | 0 s | 70 s | 59 s | 287 / 409 / 329 s |
+| bundle (Windows) | 4 s | 177 s | 158 s | 485 / 618 / 593 s |
+
+Linux keeps the gain (-95 to -127 s a job in the step) with a matching compiler. **The shell path no longer gives 0 s on macOS and Windows, and this is not
+WP-C.** In 10233 the macOS step's 59 s sit between `build-jobs: this host: ...` and `build-jobs: CARGO_BUILD_JOBS=...` (0.4 s in 10219). That gap is
+`fleet_load` in `conformance/ci/build-jobs.sh`, which runs `bash ./dev ci fleet` with stderr hidden: on a runner without a built tool it builds `./dev`
+from source before the layout is read. `fleet_load` came with main's 529dac3a6 and 3ed9a4716 (the shell build-jobs route), after train bk's runs. So on main
+a release or tag run pays about 60 s (macOS) and 160 s (Windows) too; the old 0 s and 4 s cannot come back by keeping `'0'`. One run each; load not controlled.
+
+Not measured: a rule-54 dispatch of a train tip with WP-C (`./dev ci rule54 --member ...`), and the macOS and Windows cost over repeats. Next step (outside this
+branch): let the shell route read the fleet layout without building the tool (a plain file read of docs/ci-fleet.toml, or the prebuilt tool), or cache the build.
+
+## The build-jobs step on the Mac and Windows release legs: `fleet_load` no longer builds `./dev` (2026-12-13)
+
+Found while measuring rule 54's `./dev` step ("Rule 54's `./dev` step: before and after WP-C", on `ci/rule54-not-a-release`): the shell route of
+`conformance/ci/build-jobs.sh` read the fleet layout with `bash ./dev ci fleet` and its error stream discarded, which builds the tool from source on a host
+that has none (the Mac and Windows legs on the shell path): 59 s on the Mac and 158 s on Windows in run 10233, with no log line.
+Fix: `fleet_read` in the same script reads `docs/ci-fleet.toml` directly, logs what it read and how long it took, and names the cause when it cannot;
+`tests/it/ci_fleet.rs` holds it equal to `dev ci fleet` for every class.
+
+Measured by one dispatch of `workbench-demo-release.yml` on `fix/fleet-load-no-build` (run 10241, green; head 9f2b787bd; ancestry checked with
+`git merge-base --is-ancestor 9f2b787bd origin/fix/fleet-load-no-build`: the change is in the run's head). The step is "Run ./.gitea/actions/build-jobs",
+from the runs API; the run before the change is 10233 (head 075ebd160, which carries `fleet_load` as it was):
+
+| leg | step before (10233) | step after (10241) | log line of the read |
+|---|---|---|---|
+| bundle (macOS) | 59 s | 0 s | `fleet layout of class macOS read from ... in 0 s (not through ./dev ...)`, then `CARGO_BUILD_JOBS=3` |
+| bundle (Windows) | 158 s | 2 s | `fleet layout of class Windows read ... in 0 s`, then `CARGO_BUILD_JOBS=5` |
+| bundle (Linux) | 11 s | 0 s | |
+| gates (Linux) | 52 s | 0 s | |
+
+Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over branch (only Linux drops the shell path there), 10241 on main's base (every
+bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
+not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
+
+## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
+
+What: `throttle run` used to have the hang detector (`--stall`) off because no measurement said how long a healthy step can be silent and
+idle. Every run now measures its longest stretch with no output and no CPU change (`HangWatch::measuring`; CPU read at most once a second
+while the output is quiet; "not measured" when it cannot be read) and writes it with its class into the end record of its log
+(`quiet_max_secs`, `class`). `throttle quiet-report` prints the longest per class. The default limit of a class is read from one table,
+`DEFAULT_SECS` in `crates/paddock-throttle/src/quiet.rs`. `THROTTLE_STALL=0` or `--stall 0` turns the detector off.
+
+Existing run logs hold no per-line times and no `row-timings.tsv` exists under `<dev-targets>/runs`, so a quiet gap could not be read
+from them; the measure is new and these are its first figures.
+
+Result, **provisional** (16 runs of 8 commands, 2 rounds, a debug build of the throttle binary, taken on 2026-12-15 on the shared Mac
+mini under its normal agent load, warm build folder; reproduce with the commands below):
+
+| class | runs | longest quiet gap | default limit |
+| --- | --- | --- | --- |
+| cargo-build (`cargo check`, `cargo metadata`) | 4 | 0.5 s | 1800 s |
+| cargo-test (`cargo nextest run`) | 2 | 1.0 s | 1800 s |
+| cargo (`cargo --version`) | 2 | 0.0 s | 1800 s |
+| npm (`npm ls`) | 2 | 1.0 s | 1800 s |
+| playwright | 0 | not measured | 1800 s |
+| git (`git status`, `git fetch`) | 4 | 0.2 s | 1800 s |
+| other (`./dev plan`) | 2 | 1.0 s | 1800 s |
+
+The sample is small and the builds were warm, so it understates the worst gap (a cold compile behind sccache, a build-folder lock wait,
+a test waiting on a container). The limits are therefore not 10 times these figures but the floor: **10 times the measured maximum, at
+least 30 minutes (1800 s), for every class**, labelled provisional in `quiet.rs` (`PROVISIONAL`, `BASIS`) and in the line of a run the
+detector ends. They are tightened from `throttle quiet-report` once the logs of real pre-push and train runs have filled it; at that
+point `PROVISIONAL` goes and the table gets its own figures. Commands (from a worktree, with `PADDOCK_DEV_TARGETS` pointing at an empty
+folder): `throttle run --no-gate M -- cargo check ...`, `... cargo nextest run -p paddock-throttle`, `... cargo metadata --no-deps`,
+`... git fetch origin`, `... npm ls --depth 0`, `... ./dev plan origin/main`, then `throttle quiet-report`.
+
+## Throttle: nested `./dev` entries and the light lane (2026-12-14, feat/throttle-light-lane, decision 418)
+
+Two questions from the 40 to 60 minute queue waits of 2026-12-14: do light commands (config loads, `playwright test --list`, one project's `tsc --noEmit`,
+an eslint of touched files, a `command -v` probe) have to queue behind builds, and does a command started under a `throttle` slot take a second slot for a
+`./dev` entry that queues its own rows (ER-43)? Machine: the 14-core Mac, shared with the other agents' gates, 1-minute load 9 to 40 during these runs.
+
+### Cost of each light kind (declared in `tools/paddock-dev/src/light.rs`)
+
+`/usr/bin/time -p`, three runs each in `ui/` of a worktree with `node_modules` (the first run of the day reads cold files). CPU is user plus sys, the number
+that does not move with the load; the class limit is 120 s of wall time, about a CPU-minute for a command that uses one core.
+
+| kind | command | wall s (3 runs) | CPU s (3 runs) |
+|---|---|---|---|
+| playwright-list | `npx playwright test --list` | 1.64, 0.75, 0.88 | 2.04, 0.83, 0.85 |
+| tsc-no-emit | `npx tsc --noEmit -p projects/paddock-ui/tsconfig.spec.json` | 3.15 (one run) | 5.89 |
+| tsc-no-emit | `npx tsc --noEmit -p projects/gallery/tsconfig.app.json`, `apps/dyno/app/tsconfig.app.json` | 1.06 to 1.10, 1.40 to 1.49 | 2.2 to 2.3, 2.9 to 3.1 |
+| eslint-files | `npx eslint` of the 3 files of `paddock-ui/chart` | 0.61, 0.35, 0.30 | 0.39, 0.32, 0.32 |
+| command-v | `sh -c 'command -v cargo-about'` | under 0.01 | under 0.01 |
+
+Not measured: a `tsc --noEmit` that type-checks a whole app with `ui/dist` built (the worktree had none, so the projects above stop at their first errors, which is the
+cheap end); a cold file cache. A kind whose cost grows past the class limit is reported by throttle on its own run, which is how a wrong declaration shows.
+
+### Queue wait of a light command, before and after
+
+The built `throttle` of this tree, a private lock folder (`THROTTLE_DIR`), `THROTTLE_SLOTS=2` as on the Mac (auto is at most 2), one long step holding the only slot
+the load allows (`sleep 45`), then a one-second command with and without `--light`, `--queue-max 20`:
+
+| command | result |
+|---|---|
+| `throttle run --light` (twice) | admitted to the quick lane after 5 s and 6 s (the first poll has no CPU-idle reading yet, so the lane waits one poll), ran |
+| `throttle run` (the control) | no slot in 20 s, exit 79 (the holder had 45 s) |
+
+`THROTTLE_SLOTS=1` has no quick lane by design (one step at a time). Under the 1-minute load limit of twice the cores the lane is closed too: a light command
+waits like any other then (ER-33), it does not run beside an overloaded machine. One run each.
+
+### A command started under a slot takes no second slot for a `./dev` entry (ER-43)
+
+Design choice: jobserver-style inheritance, which throttle already had. `throttle run` sets `THROTTLE_HELD=<run id>:<pid>` (and the legacy `HEAVY_HELD`) for its
+command; a `throttle run` below it that finds the marker with a live holder runs inside that slot (`runner::run_nested`: no ticket, no queue, no load gate), as
+GNU make's children share the parent's job tokens. It could work for the gate, and it does: the push gate's rows are `throttle run` children, and the gate
+bounds its own heavy rows by its workers (`heavy_limit`), so a nested gate does not run unbounded. The alternative (refuse to wrap such a `./dev` entry with one
+`::error::`) would make every agent re-type a command that works.
+
+Measured on this tree (`THROTTLE_DIR` private for the outer run, the rows use the shared queue with 6 other gates waiting in it):
+
+| run | result |
+|---|---|
+| `throttle run exp1 -- ./dev check --pre-push --base origin/main` (docs-only change, 6 rows passed) | the gate ended after 105.7 s; its 2 heavy rows (`conformance` paddock tests and the member audits) logged `nested run inside a held slot` with `HeldBy` the outer run and did not queue; the other rows take no slot |
+| control, outer then a `throttle run` row with `unset THROTTLE_HELD HEAVY_HELD`, `--queue-max 15` | the row waits for the slot its parent holds: exit 79 after 16 s (it would wait until the parent ended) |
+| the same with the marker | the row ran at once, the outer ended after under 1 s |
+
+So the waiting-parent case is closed for the gate and for `./dev ci run`. What was open: the marker reached the gate's rows only through the legacy `HEAVY_*` pattern of
+`child_env::PASS`, which goes when the `HEAVY_*` aliases are retired; `PASS` names `THROTTLE_HELD` now, and a test (`a_rows_child_sees_the_marker_of_the_slot_its_gate_runs_in`)
+fails without it. Not the cause of today's long waits: the shared queue had 1 slot busy and 1 free while 5 to 6 steps queued (5-minute load 16 to 20 against the
+11.9 limit of a second slot), so the waits are the load rule and the cost of the steps in front, which the light lane takes the light ones out of.
+
+### The second slot follows the 5-minute load: how long rows waited with the machine idle (2026-12-14)
+
+Source: the throttle log of the day (`throttle.2026-12-14.log`, UTC), every `throttle.admit` event of the slot lane (761 admissions) and every "waiting: the lock is held" line. The rule in tools/throttle/README.md, "Slots follow the load" (`gate::allowed_slots`): a second slot needs the **5-minute** load under 0.85 of the cores (11.9 on 14 cores) and memory for it; the 15-minute load is not read by the slot rule (it is read by nothing in admission; only the quick lane reads the 1-minute load). So the lag that holds rows is the 5-minute average, not the 15-minute one.
+
+| measure | value |
+|---|---|
+| slot admissions that day | 761, 665,839 s of queue wait in all |
+| admitted while only 1 of the 2 slots was allowed | 561 admissions, 551,727 s (83 % of all queue time) |
+| of those, 1-minute load under 8 and CPU idle at least 50 % when admitted | 86 admissions, 92,152 s waited; the longest 3,783 s (1-minute load 7.5, 5-minute 12.7, CPU idle 85 %, 57 GiB available) |
+| admissions that waited 10 minutes or more | 330; 201 of them with a 1-minute load under 12 |
+| wait lines that said "1 running, 1 of at most 2 allowed" | 1,605; in 1,073 (67 %) the CPU was at least 50 % idle with over 20 GiB available (5-minute load under 16 in 379, 16 to 30 in 605, 30 and over in 89) |
+
+Reading: most of the day the second slot was closed by the 5-minute average while the CPU was half idle and the memory free; the queue then ran one step at a time. Caveats: the figures are read at admission or at a wait line, not integrated over time; the 5-minute load includes the steps throttle itself admitted and short bursts of the other agents' non-throttle work (tests that spawn their own workers), which is what the limit is meant to see; whether two steps would have finished the day faster is not measured here (the README measured that three at once finished fewer rows than two).
+
+### Proposal (not changed): admit by free cores and memory now, not by the lagging average
+
+ER-24 says to start agents from the 15-minute load, idle CPU and free memory, never one reading; the same document says a step is admitted by the rule above. A smaller rule that reads what is free now, with the lag handled by counting instead of measuring:
+
+1. `allowed = 1 + floor(free_cores / CORES_PER_SLOT)`, capped at the setting, where `free_cores = cores * idle_now - cores_reserved_by_steps_admitted_in_the_last_ramp_seconds`. A step just admitted has not loaded the CPU yet (the lag of a load average is the same effect), so it is counted at its share (`step_threads`) until a measurement older than its start shows it.
+2. Memory as now (available after the reserve, 3 GiB a step).
+3. Keep the 5-minute load only as a brake against oscillation: a second slot that was refused is not granted on one idle sample, but on two samples a poll apart (hysteresis), and the 1-minute load over twice the cores closes it, as for the quick lane.
+4. Measure before changing: replay the day's log (the admit events carry load, idle, memory and waited seconds) against the new rule to count the slot-seconds it would have opened, then one interleaved A/B day on rows per hour (ER-28), since the README's own measurement is that a third slot lowered throughput.
+
+Common practice: make and ninja admit by a load brake (`-l`) with a job count that does not move; Bazel `--local_resources` by a resource budget. Both are budgets, not a trailing average, which matches the counting in item 1. Cost: about 1 agent-day for the rule and its model tests, 1 for the replay and the A/B day. Risk: two builds at 8 cores each while a test run of another agent is just starting; the hysteresis and the reservation are what keep that bounded.
+
+## Free-core admission: replay of 2026-12-14 (feat/throttle-free-core-admission, decision 420)
+
+Rule built (`gate::allowed_slots`, README "Slots follow the load"): the steps running keep their slots; one more opens per `cpus / 2`
+free cores (`cpus x idle`, minus `cpus / 2` for each step admitted less than `RAMP_SECS` = 20 s ago); idle is the lower of two readings a
+poll apart (a first poll opens nothing); a 5-minute load of `LOAD5_BRAKE_SHARE` (2.0) x cores or more opens nothing; memory unchanged;
+unknown readings open nothing and evict nothing. **Deviation from the approved formula `1 + floor(free_cores / CORES_PER_SLOT)`:** the
+step size is `cpus / MAX_AUTO_SLOTS` (7 of 14), not `CORES_PER_SLOT` (2.0). The count is capped at 2 and each of two steps gets 7 threads
+(ER-48), so a second step needs the half of the machine it will use; with 2.0, 2 free cores would open it. The replay compares both.
+
+Tool: `cargo run -p paddock-throttle --example replay -- <log>` (`replay.rs`: the shipped `allowed_slots_with` over the "the lock is held"
+wait lines; tests in the module). Source: `throttle.2026-12-14.log` (copied about 15:20 UTC), 900 runs admitted to a full slot, 552 with
+head-of-queue wait lines.
+
+| step size | runs waited >= 60 s | recorded wait | predicted wait | runs let in earlier | longest |
+|---|---|---|---|---|---|
+| `CORES_PER_SLOT` 2.0 | 649 | 728,016 s | 679,616 s (-6.6%) | 208 | 6,413 s to 5,882 s |
+| `cpus / 2` (7.0, shipped) | 649 | 728,016 s | 688,693 s (-5.4%) | 153 | 6,413 s to 5,946 s |
+
+Reading it: this is a floor, not the gain. A wait line is written once a minute and only while the run is the head of the queue, so a
+run is let in at its second quiet look at the earliest; runs behind others show no looks while they queue; and a run let in earlier frees
+nobody else's queue in the replay (nothing is simulated). Part of the day had a 5-minute load above the brake of 28 (the 1-minute load
+reached 170 while many agents built), where the rule keeps one step by design. So the log supports at least 5 to 7% of the recorded
+queue time; the real effect is measured by the next step.
+
+**Next step: the interleaved A/B day after this lands** (old rule against new, alternating by hour on the same machine, ER-28): queue wait
+per admitted run, rows waiting with idle >= 50% and load1 < 8, longest wait; recorded here.
+
+Tests (`tests/it/share.rs`, pure; `tests/it/slots.rs` through `Acquirer` with the fake clock): the brake, the hysteresis (two quiet
+samples), a reservation that blocks two big starts, memory and unknown readings. Red against the old rule: they do not compile against
+it, which has no `running` or `idle_prev` input (ER-11: the old rule's behaviour is the replay's "recorded" column).
+
+## Remote gate rows, phase 1: first live runs (2026-12-16, feat/remote-gate-rows, decision 481a)
+
+What was measured: the host tests of one small package (`tests crates`, filter `package(=paddock-env)`) on the exact tree `cb294d984c`, once
+on this Mac through `./dev throttle -- ./dev ci test-cache run`, once as `gate-rows.yml` on the Linux runner (dispatched by `./dev ci dispatch`
+on `gate/feat/remote-gate-rows/cb294d984c59`, read by `./dev wait --ci-run`). One run each, so the figures are a first sample, not a
+distribution (ER-28: the first-week log `<state>/remote-rows.tsv` is the measurement).
+
+| where | run | queued | ran | verdict |
+|---|---|---|---|---|
+| Mac, quiet moment | throttle log 17:21Z | 89 s | 216 s | passed |
+| Linux, no run goes first | 10462 | 0 s (no unfinished run on the runner) | 95 s whole job: checkout 28 s, setup-rust 9 s, yield check 1 s, rows 48 s | passed |
+| Linux, train 10452 and rule 54 runs busy | 10453 | about 17 min in the Linux queue, then | 3 s (gate-yield saw 10455 and ended the row) | not measured: yielded |
+| Linux, rule 54 run 10458 started mid-job | 10457 | about 8 min | 62 s, the in-job watcher stopped the row | not measured: yielded to 10458 |
+
+The two verdicts match for the tree that could be compared (both passed). The Mac figure was taken at a quiet moment; the same session's
+other Mac runs (same throttle, same day) queued 1,352 s to 1,831 s for a nextest step of this branch and 1,243 s for `conformance-tests`
+of a push, which is the "10 to 15 minutes lost per gate run" this change targets. So the first sample says the job costs about 1.5 minutes
+of runner time against 3.5 to 30 minutes on the Mac, and that a train or rule 54 run in CI makes the gate job wait or yield, as designed (it
+never holds a slot a train needs). Not measured: many rows at once, a large workspace (`tests crates` whole, `tests tools/paddock-dev`),
+the Linux idle share across a day. A yield is not a pass: the driver then runs the row on the Mac.
+
+Recorded: run 10457 as the replay shape `gate-rows-yielded` (`ci_runs/replay.rs`); a passing gate job leaves no log in a recording (the
+recorder keeps failed jobs' logs), so the pass line is a unit test. Positive controls: an empty runner list, a run that never appears and a
+log with no line for a row are each not measured (`remote_driver` tests); the yield was seen live twice.
+
+## Remote gate rows, live proof through the shipped path (2026-12-17, feat/remote-gate-rows, review round)
+
+What was measured: a real `git push` of the branch `proof/rgr-live` (a copy of this branch with `remote = true`, and for the last run one comment line in
+`crates/paddock-names`), so the hook, the detached slow run, `RealPorts::push_ref` (the nested push of `gate/proof/rgr-live/<sha12>` through the hook as a
+started-run gate push), `dispatch_held` with its inputs, the wait, the job-log read and `settle` ran as shipped. Local figures: the same package through
+`./dev ci test-cache run --workspace crates --filter 'package(=paddock-names)'` on this Mac (3.0 s in nextest, queue time apart).
+
+| run | rows | where | verdict | time |
+|---|---|---|---|---|
+| 10464 | `tests tools/paddock-dev` | Linux | failed: 2 golden tests (stale for `--dispatch-id`, failed on the Mac too) and 2 tests that read `tools/throttle` offline (the job lacked CI's `cargo fetch --locked` step) | 140 s run |
+| 10465 | `tests tools/paddock-dev` | Linux | not measured: 11 tests record "not measured" (they make an unreadable file, which root cannot be denied); the Mac ran the row whole and a FLAKY `lsof` test of the Mac failed it | 594 s |
+| 10466 | `tests crates` (`package(=paddock-names)`) | Linux | passed; the Mac's own run of the package passed | 94 s whole row |
+
+Two faults were the job's, not the change's, and are fixed (the fetch step; the goldens). The third is not: **a gate job that runs as root cannot measure the 11
+"unreadable" tests of paddock-dev**, so `tests tools/paddock-dev` is never a remote pass and costs the runner about 10 minutes before the Mac runs the row. That
+needs a decision (run the job as a non-root user, or leave the workspace off the remote list); it is open. Not measured: a workspace with OS-specific packages split
+between both halves; the Linux idle share across a day.
+
+### 2026-12-17, whole-tree test classes left out of a developer's push (perf/gate-cut-450, user decision 450)
+
+- **Commit:** 5bb0b039fe (base 117f81032b); the narrowing is `pre_push/gates/whole_tree.rs`.
+- **Machine:** Mac mini, macOS 27.2 (this host); other agents' gates ran beside it (1-minute load about 15), so wall time is noisy: the CPU
+  columns carry the claim (ER-28).
+- **Command:** `./dev throttle -- cargo nextest run --profile ci --manifest-path tools/paddock-dev/Cargo.toml --locked --no-fail-fast -E <filter>`;
+  A is `package(=paddock-dev)`, B adds `& not (test(/(^|::)graph_[^:]*$/) | test(/(^|::)tree_[^:]*$/))` (`test_cost::Class::filter`, the one definition).
+- **Runs:** 2 pairs, interleaved A B A B. The real push row (`tests tools/paddock-dev` in `./dev check --pre-push`) ran once on the
+  narrowed change: 138.2 s then 117.0 s run.
+
+  | Measure | A, every test (run 1 / 2) | B, classes left out (run 1 / 2) | Change |
+  |---|---|---|---|
+  | Tests run | 4238 | 4138 | -100 |
+  | Run time (nextest summary) | 394.5 s / 330.8 s | 179.1 s / 209.6 s | -55% / -37% |
+  | Queued (throttle) | 63.6 s / 16.0 s | 10.5 s / 47.8 s | host load, not the change |
+  | Wall (`time`) | 459.6 s / 348.3 s | 190.9 s / 258.7 s | -58% / -26% |
+  | CPU, user | 1794.8 s / 1767.0 s | 318.4 s / 330.9 s | -82% |
+  | CPU, sys | 492.1 s / 490.6 s | 365.0 s / 380.8 s | -25% |
+
+- **Notes:** the member gate keeps the classes (unchanged). Raw logs are in the builder's scratchpad, not the repository. The classes
+  come back in a push that touches a planner, graph or manifest input (`reaches_whole_tree`).
+
+### 2026-12-17, merges with the one driver function (fix/one-merge-path, user decision 513)
+
+- **Commit:** this branch on base 397be9cfa9; `tools/paddock-dev/src/merge_drivers.rs` is the one definition of the drivers.
+- **Machine:** Mac mini, macOS 27.2 (this host); counts, not times, so load does not matter.
+- **Method:** the 1,045 merges on origin/main since 2026-12-01 of the bottleneck study (scripts `an*.py`, `replay2.sh`, `replay*.tsv` in its scratch folder) were
+  replayed with `git merge-tree --write-tree` in a scratch bare repository, attributes of `02b19d11d5` (train bt), the drivers passed as `-c merge.<name>.driver`
+  by the `-c` pairs of `merge_drivers::config_args` (identical text to what `replay2.sh` passes; the binary is this branch's build).
+  Ready-check conflicts: the `conflict:` lines of the ready-check logs of trains bn to bt (39 branch verdicts).
+
+  | Measure | Count |
+  |---|---|
+  | Merges that conflicted with no driver | 150 of 1,045 |
+  | Merges that conflict with the one function (today's attributes) | 78 (72 removed, 48% of the 150) |
+  | Of the 78: removed by the one function beyond the study's "drivers live" figure | 0 (the study's 78 already assumed every driver configured) |
+  | Ready-check verdicts of bn to bt naming a driver-covered file in `conflict:` | 6 of 39 (`conformance/paddock.ci.json` 12 mentions in 39 verdicts counted per path, `README.md` 7, `tooling-files.json` 6, `index.mjs` 6) |
+  | Those verdicts with no other conflicted file | 0 of 39 |
+
+- **Notes:** the gain of the change is that ready-check, `merge member` and the queue now merge as the replay does, instead of as a clone that never ran
+  `./dev hooks install`; the 78 left are real code and registration lists (B3 to B5 of the study). Not measured: ready-check itself over the 39 branches
+  (the branches are gone or moved); the claim that the missing driver caused `append_merge` red in trains bt and bu (see the commit body).
+
+### 2026-12-18, The one wait value (test/one-wait-value, user decision 711)
+
+- **Question:** how long may one wait in a test take on the busiest machine before it is a hang, so one value bounds every wait
+  (`paddock_env::hang_guard::HANG_GUARD`, re-exported as `paddock_testkit::HANG_GUARD`)?
+- **Source:** recorded runs, not a new measurement: CI run 10812, job 76232 (crate job, windows-latest, the busiest runner): the storage
+  adapter test waited 30 s of its own for a job's event and failed with `Timeout` after 52.5 s, every test of the binary took about
+  52 s in that job, and the retry passed in 17.6 s (commit 11c15271ae). Runs 10407 and 10762: healthy tests at 4 to 11 times their quiet
+  time on a busy runner (commit 5dd22cafa0).
+- **Value:** 300 s, more than five times the slowest whole test of that job (so more than five times any wait inside it), and under half
+  of nextest's 15-minute stop (60 s x 15, C114), so two chained waits that both hang still fail with the wait's own message. A wait in a
+  passing test ends when its condition holds: the value costs time only on a real hang.
+- **Not measured:** the slowest single wait over a whole nightly (no per-wait record exists; the bound is set from a whole test, which is
+  an upper bound of each wait in it).
+
+## `./dev land`: slim push check and overlap (2026-12-19, perf/land-overlap, decision 788 a and b)
+
+Measured on the Mac mini (shared; `uptime` not recorded per run), tools/paddock-dev at the branch head, `--no-reuse` so no row was reused.
+Recorded flows are the `events.clef` files of the earlier `./dev land` runs under `paddock-pre-push/land/`.
+
+| what | before | after |
+|---|---|---|
+| push check on this tree, wall (`./dev check --pre-push --no-reuse` against `--set land --no-reuse`) | 480 s (`tests tools/paddock-dev` 367 s, `goldens` 104 s) | 180 s (the host tests listed as `skip`, reason "left to the landing CI run") |
+| push-check step in seven earlier land runs | 145 s to 794 s, mean about 450 s | the same rows without the host tests: about 180 to 205 s on this tree |
+
+Two-branch queue, modelled from the recorded steps of one typical branch (run land-20261219041639: merge 5 s, merge check 94 s,
+push check 718 s, push branch 2 s, dispatch 15 s, wait 736 s, rule 54 663 s, the rest 168 s; total 2401 s). Not a live two-branch
+landing: the dry run and the fakes cannot produce wall time.
+
+| queue of 2 | wall |
+|---|---|
+| before: one after the other, full push check | 4802 s |
+| (b) only: slim push check (about 300 s of merge, checks and branch push per branch instead of 819 s) | about 3766 s, 22% less |
+| (a) and (b): the second branch's merge, merge check and slim push check (about 300 s) run during the first branch's CI and rule 54 (1414 s) | about 3475 s, 28% less (MODELLED, unproven) |
+| (a) only: full push check hidden behind CI | about 3993 s, 17% less |
+
+The overlap hides at most the second branch's preparation, so its gain after (b) is the 300 s that is left of it. A release branch
+with rule 54 gates on (about 1250 s) hides the same 300 s. Not measured live: the effect of the preparation's heavy rows on the CI
+run's own speed when both use the same machine; the next real two-branch `./dev land` shows it in `events.clef` (the `overlap` step).
+
+**The 28% is modelled from recorded step times, not measured.** It stays unproven until the first live two-branch `./dev land` records the `overlap` step and both branches' step durations in `events.clef`; replace the figure with that run's.
+
+### 2026-12-19, Dispatch wait before the runner-busy guard was removed (perf/remove-dispatch-guard, build decision 783)
+
+- **Question:** how long did `./dev ci dispatch` wait for another run on a runner class (the guard of user decision 2026-11-15, D-1),
+  and what does removing it save?
+- **Source:** every `dispatch: dispatched <workflow> on <ref> after waiting <t>` line in `<dev-targets>/runs/*` on the Mac (92 lines; the
+  landing logs and agents' own dispatch logs, not only landings). `grep -rhoE 'dispatch: dispatched [^ ]+ on [^ ]+ after waiting [^ ]+'`.
+- **Before:** median 2 s, mean 299 s, p90 776 s, max 5,560 s (1 h 33 min); 31 of 92 waited a minute or more; 459 minutes in all. The
+  wait included the trains-first wait (decision 390), which stays.
+- **After:** the runner-busy wait is zero by construction (`dispatch_does_not_wait_for_another_run_on_its_runner_class`), and the log gains
+  `dispatch: <workflow>: N other run(s) in flight on <class>: ...; not waiting`. Not yet measured from a land log: no landing has run the
+  new tool. Re-read the same `grep` after the first landing and record it here.
+- **Not measured:** what the runners' own queues add (a job that waits for the Mac runner instead of the dispatcher), the point of
+  decision 783; its cost shows in job start times of the first landing runs.
+
+## `./dev land`: the push check's pass record is reused by the hook (2026-12-19, perf/land-push-reuse)
+
+Run land-20261219101537-92530 (fix/hook-launcher), steps 13 to 26 of `paddock-pre-push/land/`: the slim push check took 313 s, then the
+pre-push hook of `push-branch` re-ran the fast rows for the same commit (conformance 55 s, conformance-tests 96 s, goldens 53 s,
+gates-register 14 s: 164 s) and the hook of `push-main` ran `goldens` again (65 s; 87 s in all), because `--set land` left no pass record.
+
+| what | before | after |
+|---|---|---|
+| hook of `push-branch`, same commit as the land check | 164 s | 0.63 s wall (`known commit ... by this tool's own pass record`), measured by feeding the hook's stdin to `./dev check --pre-push --refs-from-stdin` on a commit the land check had passed |
+| hook of `push-main` | 87 s (`goldens` 65 s) | the rows the land record passed are skipped with its id; not measured live (the main guard refuses a commit that is not landing-held), covered by `a_push_to_main_skips_the_rows_a_landing_record_passed` |
+
+The record has scope `land` (`known::Scope`): it stands for a developer push of that commit and gives a push to main the rows it passed;
+a full-set push, `has_record` and the base chain read only full records (ER-33). Not measured: a real landing end to end.
+
+### 2026-12-19, Blobless plan checkout and incremental builds on kept build folders (perf/ci-setup-speed, build decisions 792a and 792b)
+
+- **Question:** what do a blobless checkout of the plan and test-cache jobs, and cargo's incremental builds on the legs that keep their
+  build folder (macOS, Windows), save in `ci.yml`?
+- **Source:** job logs of landing runs 10974 and 10982 (before) and trial runs 10991, 10992, 10993, 10997, 11017 and 11018 of
+  `perf/ci-setup-speed` on the same runners (after); Windows and macOS compile lines are cargo's `Finished` lines of the Clippy and
+  nextest build steps of the `paddock-dev` leg; the incremental folder size is `du` of the kept build folder of macOS slot 1.
+- **Plan job (a):** 164 s and 162 s before; 101 s after with the tool rebuilt (run 10991), 35 to 41 s when the tool hash was already
+  built (runs 10992, 10993). Checkout 91 to 94 s before, about 25 s after; the planner's prefetch of 145 to 163 older file versions took
+  0.3 to 0.4 s. Test-cache shadow job: 182 s and 141 s before, 58 to 61 s after. The tool build (57 to 63 s) is unchanged: the hash is
+  new whenever the tool's inputs change, so the stores miss correctly (`tools/paddock-dev/tests/` is part of the hash; narrowing is
+  decision 803).
+- **Incremental (b):** cargo switches incremental builds off when `CI` is set (`CI=true` gives no `-C incremental`, `CARGO_INCREMENTAL=1`
+  does), so the first two trials (runs 10997 to 11016) with the pin merely removed measured no gain (Windows Clippy 106 s, test build
+  141 s). With `CARGO_INCREMENTAL=1` and `SCCACHE_ALLOW_INCREMENTAL=1` and a source change between two runs (run 11018 after 11017):
+
+  | Leg | Clippy before | Clippy after | Test build before | Test build after |
+  |---|---|---|---|---|
+  | Windows `paddock-dev` | 80 s (58 s) | 39 s | 147 s (106 s) | 56 s |
+  | macOS `paddock-dev` | 20 to 22 s | 7 s | 31 s | 12.5 s |
+
+  (Before: run 10974, in brackets run 10982.) Windows compile 227 s before, 96 s after. Whole `paddock-dev` Windows job 506 s and 385 s
+  before, 450 s in run 11018 (a slow test phase, 222 s of nextest against 160 s).
+- **Folder size:** the incremental caches of macOS slot 1 are 2.2 to 2.3 GiB on a 19.7 GiB folder, 22 GiB in all, over the 20 GiB cap of
+  `prune-build-folder`; slots 2 to 4 had not run the leg and hold none. Windows folder size: not measured.
+- **Not measured:** Windows incremental cache size and Defender effect; the `crate` legs (their trials rebuilt nothing); a landing run.
+
+### 2026-12-20, a plan reads its revision in process, places OS code on demand and keeps what it parsed (perf/plan-process-starts)
+
+- **Question:** where does the time of one plan and of one `read_graph` go, and what does each cut save?
+- **Commit:** d6f0b522f7 against 12905f3ae3 (main 95dca8df6e plus one commit that changes tests and a comment)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.3; 1-minute load 18 to 31 for the release runs and the first debug round, up to
+  69 in the second debug round (an indication, not a quiet run)
+- **Command:** prebuilt binaries, run in turn (before, after), one at a time: `paddock-dev plan origin/main` on d6f0b522f7, and the test binary with
+  `--exact golden::<test> --nocapture`; memory is "peak memory footprint" of `/usr/bin/time -l`
+- **Counts before** (this repository, about 17,000 files): one plan of `origin/main..HEAD` made 3,964 round trips to `git cat-file` and read
+  3,960 files, 48 MB, each time; `read_graph` started `cargo metadata` 24 times (0.5 s) and read 4,286 Rust files, 54 MB, for the OS
+  placement: 92% of its time, for an answer only the CI matrix, the narrowed legs, the test cache and the push gate ask for.
+- **Counts after:** 2 round trips per plan (base and head to commit ids); the placement is derived at the first question, once per graph;
+  a second plan on one graph parses only the blobs it has not seen (two plans of one tree: 0 Rust sources and 0 scripts).
+
+  | What | Release before | Release after | Debug before | Debug after |
+  |---|---|---|---|---|
+  | `plan origin/main` (3 runs) | 2.86 to 2.89 s | 1.72 to 2.32 s | 9.74 to 9.88 s | 3.54 to 4.63 s |
+  | `read_graph` (4 runs release, 2 debug) | 1.0 to 1.8 s | 0.4 s | 6.6 to 7.0 s | 0.5 s |
+  | `graph_guard_edits_mark_conformance` (4 plans) | 8.2 to 9.2 s | 2.7 s | 23.7 s | 6.8 s |
+  | `graph_workflow_action_and_script_edits_narrow_the_plan` (19 plans) | 19.1 to 19.2 s | 5.2 s | 36.7 s | 10.2 s |
+
+  The debug columns of the last three rows are the first round; in the second, at a load that rose to 69, the two tests took 48.3 and
+  55.1 s before, 12.2 and 19.0 s after. A later plan on the same graph took 0.2 to 0.3 s (release) against 1.7 s.
+- **Answers:** old and new binary (12905f3ae3 and 4232264c09) gave the same standard output, error output and exit code for the last 100 first-parent
+  commits of main (`plan <parent> <commit> --explain`, the files of 95dca8df6e on disk; 5 ranges delete files, 2 rename), and for 26 runs of
+  `plan --ci` over 13 of those commits, each checked out, with the parent as base (outputs, summary and plan record too). The 100 ranges
+  planned on one graph in one process gave the plans of the 100 separate runs. The recorded goldens are unchanged.
+- **Memory:** the kept answers are 3.4 MB after one plan and 3.5 MB after a plan over 40 commits. The whole plan process peaks at 181 to 199 MB
+  (release; 161 to 187 MB before), mostly the object cache of gix (16 MB for each reader) and the trees kept by it. The workflow test,
+  four plans at once, peaks at 690 to 714 MB (539 to 559 MB before).
+- **Not cut:** the 24 `cargo metadata` starts (0.5 s of the Mac's time one after another; more on Windows, where the split is not measured).
+- **Windows** (debug, one iteration each, the two tests side by side): run 11074 (before) took 408 s for the guard test and 425 s for the workflow
+  test; run 11082 (3ae6ad60b8) took 22.2 s and 25.3 s: copy 5.9 s, `read_graph` 2.6 s, the first plan 7.6 s, each later one 1.4 to 2.1 s.
+  In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
+- **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).

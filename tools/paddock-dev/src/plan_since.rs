@@ -69,7 +69,7 @@ pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
         &["Coverage (>= 90 % lines; 99 % security target report-only)"],
         false,
         StepFilter::Whole {
-            after: &["node ../scripts/coverage-gate.mjs"],
+            after: &["../dev coverage-gate"],
         },
     ),
     (
@@ -762,7 +762,8 @@ pub fn failure_is_tests(workflow: &str, key: &str, failed_steps: &[String], log:
     {
         return Ok(());
     }
-    static RUNNER: LazyLock<Regex> = LazyLock::new(|| re(r"^failed \(exit \d+\): (?:\S+ )*?(?:cargo nextest run |playwright test|vitest)"));
+    static RUNNER: LazyLock<Regex> =
+        LazyLock::new(|| re(r"^(?:command )?failed \(exit \d+\): (?:\S+ )*?(?:cargo nextest run |playwright test|vitest)"));
     let errs = composite_annotations(log).map_err(StepProblem::Unknown)?;
     match errs.iter().find(|e| !RUNNER.is_match(e)) {
         Some(e) => Err(StepProblem::Other(e.chars().take(120).collect())),
@@ -1234,21 +1235,9 @@ pub fn since_run(
     workflow_text: &dyn Fn(&str) -> Option<String>,
     log: &mut dyn FnMut(&str),
 ) -> Result<SincePlan, String> {
-    since_run_with(runs, id, workflow_text, log, false)
-}
-
-/// [`since_run`], and with `running` a run still going is read too: the escape monitor's job runs inside the nightly it judges, after
-/// the jobs it needs, whose conclusions are final (a job that is not finished is not a failure and is never listed as one).
-pub fn since_run_with(
-    runs: &mut GiteaRuns,
-    id: u64,
-    workflow_text: &dyn Fn(&str) -> Option<String>,
-    log: &mut dyn FnMut(&str),
-    running: bool,
-) -> Result<SincePlan, String> {
     let run = runs.run(id).map_err(|e| format!("run {id} could not be read: {e}"))?;
     let status = run["status"].as_str().unwrap_or("unknown");
-    if !running && !matches!(status, "completed" | "success" | "failure" | "cancelled" | "skipped") {
+    if !matches!(status, "completed" | "success" | "failure" | "cancelled" | "skipped") {
         return Err(format!(
             "run {id} is {status}: wait until it finishes (`./dev wait --ci-run {id} --max 2h`), then plan its rerun"
         ));
@@ -1258,8 +1247,9 @@ pub fn since_run_with(
     let file = path.split('@').next().unwrap_or("");
     let text = workflow_text(file);
     let templates = text.as_deref().map(name_templates).unwrap_or_default();
+    let all = jobs.len();
     let failed = jobs.iter().filter(|j| j.reruns()).count();
-    log(&format!("run {id} ({path}): {} jobs, {failed} failed", jobs.len()));
+    log(&format!("run {id} ({path}): {all} jobs, {failed} failed"));
     let started = std::time::Instant::now();
     let plan = SincePlan::new(&run, &jobs, &templates, &mut |job| {
         let text = runs.log(job);
@@ -1585,14 +1575,12 @@ mod tests {
         assert_eq!(job.failed_steps, vec![COVERAGE.to_string()]);
         // The floor never ran after the FLAKY test (the executor stopped at nextest's exit 100): not measured, naming it.
         assert!(
-            matches!(failure_is_tests("ci.yml", "crates", &job.failed_steps, log), Err(StepProblem::Unknown(ref w)) if w.contains("coverage-gate.mjs")),
+            matches!(failure_is_tests("ci.yml", "crates", &job.failed_steps, log), Err(StepProblem::Unknown(ref w)) if w.contains("coverage-gate")),
             "{:?}",
             failure_is_tests("ci.yml", "crates", &job.failed_steps, log)
         );
         // With the floor's line after the summary the failure is test-only; a failed floor is red.
-        let floor = |exit: u32| {
-            format!("{log}2026-11-24T17:53:44.0000000Z ran: node ../scripts/coverage-gate.mjs lcov.info 90 (exit {exit}, 0.4 s)\n")
-        };
+        let floor = |exit: u32| format!("{log}2026-11-24T17:53:44.0000000Z ran: ../dev coverage-gate lcov.info 90 (exit {exit}, 0.4 s)\n");
         assert_eq!(failure_is_tests("ci.yml", "crates", &job.failed_steps, &floor(0)), Ok(()));
         assert!(matches!(
             failure_is_tests("ci.yml", "crates", &job.failed_steps, &floor(1)),
@@ -1601,7 +1589,7 @@ mod tests {
         // Before the summary it does not count.
         let early = log.replacen(
             "     Summary",
-            "ran: node ../scripts/coverage-gate.mjs lcov.info 90 (exit 0, 0.4 s)\n     Summary",
+            "ran: ../dev coverage-gate lcov.info 90 (exit 0, 0.4 s)\n     Summary",
             1,
         );
         assert!(matches!(
@@ -1665,6 +1653,34 @@ mod tests {
             classify(&job(33271), Ok(CRATE_MACOS), "debrief.yml", &fixture_expected()).scope,
             Scope::Job(_)
         ));
+    }
+
+    #[test]
+    fn a_playwright_command_the_tool_names_with_command_failed_is_a_test_runner() {
+        // Run 10212: `./dev ci run dyno e2e` annotates `::error::command failed (exit 1): <command> (in <dir>) Next step: ...`, the
+        // shell action's own composite `::error::failed (exit N): <command>`; both name a test runner, a lint is none.
+        let steps = vec!["Run ./.gitea/actions/app-gates".to_string()];
+        let log = |annotation: &str| {
+            format!(
+                "2026-12-12T08:42:14.6444567Z ::error::{annotation}\n2026-12-12T08:42:14.6917920Z ##[error]Process completed with exit code 1.\n2026-12-12T08:42:14.7312781Z ##[error]Process completed with exit code 1.\n"
+            )
+        };
+        for ok in [
+            "command failed (exit 1): PW_PORT=$((4359 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 (in apps/dyno/app) Next step: run it",
+            "failed (exit 1): npx playwright test --project=chromium",
+            "command failed (exit 101): cargo nextest run --workspace (in apps/dyno) Next step: run it",
+        ] {
+            assert_eq!(failure_is_tests("ci.yml", "app", &steps, &log(ok)), Ok(()), "{ok}");
+        }
+        for other in [
+            "command failed (exit 1): npx eslint . (in apps/dyno/app) Next step: run it",
+            "failed (exit 101): cargo test --workspace --doc",
+        ] {
+            assert!(
+                matches!(failure_is_tests("ci.yml", "app", &steps, &log(other)), Err(StepProblem::Other(_))),
+                "{other}"
+            );
+        }
     }
 
     #[test]
@@ -2367,6 +2383,20 @@ mod tests {
                 .find(|(u, _)| url.ends_with(u.as_str()))
                 .map_or(Err(format!("no answer for {url}")), |(_, a)| a.clone())
         }
+    }
+
+    /// A run Gitea says is `in_progress` is refused, with the word the server really uses, and its jobs are never read.
+    #[test]
+    fn a_run_in_progress_is_refused_and_its_jobs_are_never_read() {
+        let mut http = Fake {
+            answers: vec![("/runs/7".into(), Ok(json!({"id": 7, "status": "in_progress"})))],
+            texts: vec![],
+            urls: vec![],
+        };
+        let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
+        let e = since_run(&mut runs, 7, &|_| None, &mut |_| {}).unwrap_err();
+        assert!(e.contains("run 7 is in_progress: wait until it finishes"), "{e}");
+        assert!(http.urls.iter().all(|u| !u.contains("/jobs")), "{:?}", http.urls);
     }
 
     #[test]

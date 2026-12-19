@@ -7,6 +7,8 @@
 //! 2. hunks a parent added since the merge base that the result lacks ([`hunks`]); answered by `Hunks-dropped: <path>: <reason>`;
 //! 3. tests a parent has that the result lacks, three-way ([`lost_tests`]); answered by `Tests-removed: <name>: <reason>`;
 //! 4. files taken whole from one parent although the other changed them too ([`whole_file`]); answered by `Hunks-dropped`;
+//!    and lines the target removed since the merge base that the result brings back ([`readded`], decision 408: a merge driver
+//!    that kept a section the target reverted); answered by `Reverted: <path>: <reason>`;
 //!    (and, report-only, a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge; the push gate's
 //!    same look at each merge of the pushed range, [`merged_intake`]);
 //! 5. a stale workspace-hack, which no merge message can excuse ([`hakari`]): the fix is `cargo hakari generate` (the check compares the
@@ -37,28 +39,44 @@
 //! shared process runner closes standard input).
 
 mod backwards;
+pub mod branches_open;
+mod command;
 mod gates;
 mod generated;
 pub mod generator_step;
 mod hakari;
 mod hunks;
+pub mod join_rows;
 mod lost_tests;
 pub mod member;
+pub mod member_commit;
 pub mod member_rule54;
 pub mod member_slow;
 mod member_trial;
 pub mod merged_intake;
+mod readded;
 pub mod ready_check;
 mod reland;
+pub mod reland_branch;
+mod report;
+mod request;
 pub(crate) mod reverted_base;
 mod stale_base;
 mod static_rows;
+mod steps;
 pub mod sync_member;
 mod testnames;
+pub mod tool_merge;
 pub mod trial_dispatch;
 mod whole_file;
+pub use command::{command, command_json};
+use report::{clean_report, findings_text, not_measured};
+pub use request::{answer_lines, check_synthetic};
+use request::{resolve, write_reverted_step};
+use steps::check;
 
 use crate::git::{AutoMerge, Git, short};
+use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_CARGO;
 use paddock_cli::outcome::{Sha, TreeId};
 use paddock_cli::{CheckId, CliError, Exit, Outcome, Reason, Report, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
 use serde_json::json;
@@ -73,6 +91,8 @@ pub enum Kind {
     DroppedHunk,
     /// A parent's test is missing from the result.
     LostTest,
+    /// The result brings back lines the first parent (the target) removed since the merge base.
+    Readded,
     /// The result is one parent's version of a file the other parent changed too.
     WholeFile,
     /// `crates/paddock-workspace-hack` is not what `cargo hakari generate` writes for the result.
@@ -85,6 +105,7 @@ impl Kind {
             Kind::Backwards => "backwards",
             Kind::DroppedHunk => "dropped-hunk",
             Kind::LostTest => "lost-test",
+            Kind::Readded => "readded",
             Kind::WholeFile => "whole-file",
             Kind::WorkspaceHack => "workspace-hack",
         }
@@ -296,6 +317,9 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
             auto: &auto,
         };
         out.extend(whole_file::check(&merge.parents, i, &listings, &merge.message, &generated));
+        if i == 0 {
+            out.extend(readded::check(&cx, base, &diffs[0])?);
+        }
         if i > 0 {
             out.extend(backwards::check(&cx, parent, base, &diffs[0])?);
         }
@@ -321,7 +345,7 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
 
 /// The program that runs `hakari`: `cargo`, or `PADDOCK_MERGE_CHECK_CARGO` (tests point it at a stand-in).
 fn hakari_program() -> String {
-    std::env::var("PADDOCK_MERGE_CHECK_CARGO").unwrap_or_else(|_| "cargo".into())
+    std::env::var(PADDOCK_MERGE_CHECK_CARGO.name).unwrap_or_else(|_| "cargo".into())
 }
 
 fn diff_of(git: &Git, from: &str, to: &str) -> Result<Vec<crate::git_diff::FileDiff>, String> {
@@ -362,219 +386,6 @@ pub struct Request {
     /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push
     /// hook and the train-audits guard will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
     pub gates_base: Option<String>,
-}
-
-/// The `Reverted:` lines the merge commit `commit` of the repository at `root` needs, found as `--write-reverted` finds them
-/// ([`reland::lines`], the one generator). Tools that write a synthetic merge (the trial's) put them in its message, so the check
-/// judges the merge as a train merge by `merge member` would be judged (rule 114, decision 322).
-pub fn answer_lines(root: &std::path::Path, commit: &str) -> Result<Vec<String>, String> {
-    let git = Git::new(root);
-    let req = Request {
-        root: Some(root.to_path_buf()),
-        commit: Some(commit.to_string()),
-        branch: None,
-        target: None,
-        generators: false,
-        heavy_generators: false,
-        gates: false,
-        write_reverted: None,
-        old_base_anyway: None,
-        no_trial: None,
-        no_rule54: None,
-        gates_base: None,
-    };
-    let merge = resolve(&git, &req).map_err(|e| e.message)?;
-    reland::lines(&git, &merge, &analyze(&git, &merge).found)
-}
-
-/// The merge check of a tool's synthetic merge (the trial's), as `./dev merge check <commit>` runs it in the repository at `root`
-/// without generators or the member gate (the trial runs no code of the branch); the findings' text is the error.
-pub fn check_synthetic(root: &std::path::Path, commit: &str) -> Result<(), String> {
-    command(&Request {
-        root: Some(root.to_path_buf()),
-        commit: Some(commit.to_string()),
-        branch: None,
-        target: None,
-        generators: false,
-        heavy_generators: false,
-        gates: false,
-        write_reverted: None,
-        old_base_anyway: None,
-        no_trial: None,
-        no_rule54: None,
-        gates_base: None,
-    })
-    .map(|_| ())
-    .map_err(|e| e.message)
-}
-
-/// The step for `--write-reverted`: the lines a re-land explains, written with the message to `file`; says plainly when it tied none.
-fn write_reverted_step(git: &Git, merge: &Merge, found: &[Finding], file: &std::path::Path) -> generator_step::Step {
-    let step = |text: Vec<String>, data: serde_json::Value, exit| generator_step::Step { text, data, exit };
-    let lines = match reland::lines(git, merge, found) {
-        Ok(l) => l,
-        Err(why) => {
-            return step(
-                vec![format!(
-                    "::warning::--write-reverted could not read the history: {why}. Next step: write the `Reverted:` lines by hand."
-                )],
-                json!({"outcome": "not measured", "why": why}),
-                Exit::Ok,
-            );
-        }
-    };
-    if lines.is_empty() {
-        return step(
-            vec![format!(
-                "--write-reverted: no finding ties to a re-land of this member (a commit `revert: reapply ...` or `Reapply \"...\"` that undoes a revert of the target and changes the file); nothing written to {}.",
-                file.display()
-            )],
-            json!({"outcome": "none", "lines": []}),
-            Exit::Ok,
-        );
-    }
-    let head = if merge.commit.is_some() {
-        merge.message.trim_end().to_string()
-    } else {
-        format!("Merge branch '{}' into {}", merge.member_name, merge.target_name)
-    };
-    // The lines join the message's trailer block when it has one (a message from `merge member` ends in its `Paddock-*` trailers):
-    // a blank line between would end that block, and git would no longer read them as trailers.
-    let gap = if merge.trailers.trim().is_empty() { "\n\n" } else { "\n" };
-    let text = format!("{head}{gap}{}\n", lines.join("\n"));
-    if let Err(e) = std::fs::write(file, &text) {
-        return step(
-            vec![format!(
-                "::error::--write-reverted could not write {}: {e}. Next step: choose a folder you can write to.",
-                file.display()
-            )],
-            json!({"outcome": "not measured", "why": e.to_string()}),
-            Exit::NotMeasured,
-        );
-    }
-    let left = found.len() - lines.len().min(found.len());
-    let mut out = vec![format!(
-        "--write-reverted: {} of {} finding(s) are the re-land's own; message with their `Reverted:` lines written to {} (use it with `git commit --amend -F` or `git merge -F`, then run the check again; the other {left} need a person):",
-        lines.len(),
-        found.len(),
-        file.display()
-    )];
-    out.extend(lines.iter().map(|l| format!("  {l}")));
-    step(
-        out,
-        json!({"outcome": "written", "file": file.display().to_string(), "lines": lines}),
-        Exit::Ok,
-    )
-}
-
-fn resolve(git: &Git, req: &Request) -> Result<Merge, CliError> {
-    let gap = |e: String| CliError::new(Exit::NotMeasured, not_measured(&e));
-    match (&req.commit, &req.branch, &req.target) {
-        (Some(c), None, None) => {
-            let line = git.text(&["rev-list", "--parents", "-n", "1", c]).map_err(|e| gap(e.to_string()))?;
-            let ids: Vec<String> = line.split_whitespace().skip(1).map(str::to_string).collect();
-            if ids.len() < 2 {
-                let shallow = git
-                    .text(&["rev-parse", "--is-shallow-repository"])
-                    .map_err(|e| gap(e.to_string()))?;
-                if shallow.trim() == "true" {
-                    return Err(gap(format!(
-                        "{c} shows no parents because this clone is shallow (run `git fetch --unshallow`)"
-                    )));
-                }
-                return Err(CliError::usage(format!("{c} is not a merge commit."))
-                    .with_hint("Give a merge commit, or --branch <b> --target <t> before merging."));
-            }
-            let tree = git
-                .text(&["rev-parse", &format!("{c}^{{tree}}")])
-                .map_err(|e| gap(e.to_string()))?
-                .trim()
-                .to_string();
-            // The message and git's reading of its trailers, in one call.
-            let shown = git
-                .text(&["show", "-s", &format!("--format=%B%x00{}", crate::trailers::TRAILERS_FORMAT), c])
-                .map_err(|e| gap(e.to_string()))?;
-            let (message, trailer_block) = shown.split_once('\0').unwrap_or((shown.as_str(), ""));
-            let (message, trailer_block) = (message.to_string(), trailer_block.to_string());
-            let commit = git
-                .text(&["rev-parse", &format!("{c}^{{commit}}")])
-                .ok()
-                .map(|t| t.trim().to_string());
-            Ok(Merge::new(ids, tree, format!("merge {}", short(c)))
-                .with_message(message)
-                .with_trailers(trailer_block)
-                .with_commit(commit))
-        }
-        (None, Some(b), Some(t)) => {
-            let first = git
-                .text(&["rev-parse", "--verify", &format!("{t}^{{commit}}")])
-                .map_err(|e| gap(e.to_string()))?
-                .trim()
-                .to_string();
-            let second = git
-                .text(&["rev-parse", "--verify", &format!("{b}^{{commit}}")])
-                .map_err(|e| gap(e.to_string()))?
-                .trim()
-                .to_string();
-            let tree = git
-                .text(&["merge-tree", "--write-tree", "--no-messages", &first, &second])
-                .map_err(|e| {
-                    let mut err = gap(format!("{b} does not merge cleanly into {t}, so there is no result to check: {e}"));
-                    // The usual cause is a member built on a merge the target reverted: say so (report-only warnings).
-                    let names = reverted_base::Names {
-                        target: t,
-                        member: b,
-                        merged: false,
-                    };
-                    if let Some(step) = reverted_base::of_refs(git, &format!("{b} into {t}"), &first, &second, &names) {
-                        err.message.push('\n');
-                        err.message.push_str(&step.text.join("\n"));
-                    }
-                    err
-                })?;
-            let tree = tree.lines().next().unwrap_or("").trim().to_string();
-            Ok(Merge::new(vec![first, second], tree, format!("{b} into {t}")).with_names(t.clone(), b.clone()))
-        }
-        _ => Err(CliError::usage("Give one merge commit, or --branch and --target together.")
-            .with_hint("`./dev merge check <merge-commit>` or `./dev merge check --branch <b> --target <t>`.")),
-    }
-}
-
-/// The `::error::` line for a check that could not look (ER-27, ADR 0089).
-fn not_measured(why: &str) -> String {
-    format!(
-        "::error::merge check NOT MEASURED: {why}. Next step: fix what is named, then run it again; a merge that was not measured is not a merge that passed."
-    )
-}
-
-/// The findings as text: a header, one line per finding in one format, and the `::error::` line with the next step.
-fn findings_text(label: &str, found: &[Finding]) -> String {
-    let mut lines = vec![format!("merge check: {label}: {} finding(s)", found.len())];
-    for f in found {
-        lines.push(format!("  [{}] {}: {}", f.kind.name(), f.subject, f.detail));
-        lines.extend(f.excerpts.iter().map(|e| format!("      {e}")));
-    }
-    let hack = found.iter().filter(|f| f.kind == Kind::WorkspaceHack).count();
-    let mut next = Vec::new();
-    if hack < found.len() {
-        next.push("restore what was dropped, or if it was meant, say so in the merge message with `Hunks-dropped: <path>: <reason>`, `Reverted: <path>: <reason>` or `Tests-removed: <name>: <reason>`".to_string());
-    }
-    if hack > 0 {
-        next.push("run `cargo hakari generate` in crates/ and refresh the lockfiles that list a changed crate (a merge message cannot excuse a stale workspace-hack; if cargo-hakari could not run, install it with `cargo install --locked cargo-hakari` and run `cargo hakari generate --diff` yourself)".to_string());
-    }
-    lines.push(format!(
-        "::error::{label}: {} finding(s). Next step: {}, then run it again.",
-        found.len(),
-        next.join("; and ")
-    ));
-    lines.join("\n")
-}
-
-fn clean_report(label: &str, result: &serde_json::Value) -> Report {
-    Report::new(
-        json!({"outcome": "clean", "merge": label, "result": result}),
-        format!("merge check: {label}: nothing a parent added is missing from the result."),
-    )
 }
 
 /// The steps after the detectors (the generator checks, the member gate), each under its own key of the JSON.
@@ -622,318 +433,10 @@ fn both<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + 
     })
 }
 
-fn check(req: &Request) -> Result<Checked, CliError> {
-    if req.old_base_anyway.as_deref().is_some_and(|r| r.trim().is_empty()) {
-        return Err(CliError::usage("--old-base-anyway needs a reason.")
-            .with_hint("Say why, for example --old-base-anyway \"hotfix, the newer main work is unrelated\"."));
-    }
-    if req.no_trial.as_deref().is_some_and(|r| r.trim().is_empty()) {
-        return Err(CliError::usage("--no-trial needs a reason.")
-            .with_hint("Say why, for example --no-trial \"docs-only member, no job of its own to run\"."));
-    }
-    if req.no_rule54.as_deref().is_some_and(|r| r.trim().is_empty()) {
-        return Err(CliError::usage("--no-rule54 needs a reason.")
-            .with_hint("Say why, for example --no-rule54 \"docs-only member, it reaches no release app\"."));
-    }
-    let root = crate::repo_root::repo_root(req.root.as_deref())?;
-    let git = Git::new(&root);
-    let merge = resolve(&git, req)?;
-    let analysis = analyze(&git, &merge);
-    let result = analysis.outcome.json();
-    match analysis.outcome {
-        Outcome::NotMeasured(why) => Err(CliError::new(Exit::NotMeasured, not_measured(why.as_str()))),
-        Outcome::CheckBroken(why) => Err(CliError::new(Exit::CheckBroken, not_measured(why.as_str()))),
-        // Nothing here makes a known commit or a not-applicable result: a merge is always measured by `measure` above.
-        Outcome::KnownCommit(_) | Outcome::NotApplicable(_) => Err(CliError::new(
-            Exit::NotMeasured,
-            not_measured("the merge check returned a result it does not make"),
-        )),
-        Outcome::Clean(_) | Outcome::Findings(_) => {
-            let found = analysis.found;
-            // The generated files are checked in the checkout, so only a merge that exists as a commit has one to check.
-            // The generated-file check (`./dev gen check`) and the member gate read the merge's checkout and neither writes it, so with
-            // `--gates` on a merge commit they run at the same time, not one after the other (user, 2026-11-26): the integrator waits
-            // for the longer of the two instead of their sum ([`both`]).
-            // (Each closure has its own `Git`: its answer caches are not shared between threads.)
-            let gen_step = || {
-                let git = Git::new(&root);
-                generator_step::run(
-                    &root,
-                    &git,
-                    &merge,
-                    req.heavy_generators,
-                    &crate::generators::run::Real::new(&root).with_priority(crate::priority::Priority::Train),
-                    &|l| crate::log_text::eline(l),
-                )
-            };
-            let gates_step = || {
-                let git = Git::new(&root);
-                let slow = member_slow::for_merge(&root, &merge.parents, &member_slow::Real);
-                gates::run(&root, &git, &merge, &gates::Real, gates::ENFORCED, req.gates_base.as_deref(), &slow)
-            };
-            let (mut pre_gen, mut pre_gates) = (None, None);
-            if req.generators && req.gates && req.commit.is_some() {
-                let (g, ga) = both(gen_step, gates_step);
-                (pre_gen, pre_gates) = (Some(g), Some(ga));
-            }
-            let step = if let Some(s) = pre_gen.take() {
-                s
-            } else if !req.generators {
-                Some(generator_step::not_run("--no-generators"))
-            } else if req.commit.is_none() {
-                Some(generator_step::not_run(
-                    "a branch is checked before it is merged, so there is no checkout of the result; run `./dev merge check <merge-commit>` after merging",
-                ))
-            } else {
-                gen_step()
-            };
-            let mut steps = Steps::default();
-            steps.push("generators", step);
-            // Report-only (ER-41): a member built on a merge the target reverted; never a finding, never an exit code.
-            steps.push("reverted-base", reverted_base::run(&git, &merge));
-            // A member that lacks the train's base is refused (stale_base::ENFORCED, user 2026-11-25) unless --old-base-anyway names a
-            // reason; a train with no declared base is only noticed.
-            if let [train, member] = merge.parents.as_slice() {
-                match stale_base::problem(&git, train, member, &merge.target_name, &merge.member_name) {
-                    Ok(Some(text)) => match (&req.old_base_anyway, stale_base::ENFORCED) {
-                        (Some(reason), true) => steps.push(
-                            "stale-base",
-                            Some(generator_step::Step {
-                                text: vec![stale_base::overridden(&text, reason)],
-                                data: json!({"outcome": "overridden", "reason": reason}),
-                                exit: Exit::Ok,
-                            }),
-                        ),
-                        (None, true) => return Err(CliError::new(Exit::Findings, text)),
-                        (_, false) => steps.push(
-                            "stale-base",
-                            Some(generator_step::Step {
-                                text: vec![text],
-                                data: json!({"outcome": "warning"}),
-                                exit: Exit::Ok,
-                            }),
-                        ),
-                    },
-                    Ok(None) => {}
-                    Err(why) => steps.push(
-                        "stale-base",
-                        Some(generator_step::Step {
-                            text: vec![format!(
-                                "::warning::stale-base check NOT MEASURED: {why}. Next step: run it again; this check is report-only."
-                            )],
-                            data: json!({"outcome": "not measured", "why": why}),
-                            exit: Exit::Ok,
-                        }),
-                    ),
-                }
-            }
-            if let Some(Ok(Some(notice))) = merge.parents.first().map(|t| stale_base::unknown(&git, t, &merge.target_name)) {
-                steps.push(
-                    "stale-base",
-                    Some(generator_step::Step {
-                        text: vec![notice],
-                        data: json!({"outcome": "not run"}),
-                        exit: Exit::Ok,
-                    }),
-                );
-            }
-            if let (Some(file), false) = (&req.write_reverted, found.is_empty()) {
-                steps.push("write-reverted", Some(write_reverted_step(&git, &merge, &found, file)));
-            }
-            if req.gates {
-                steps.push(
-                    "gates",
-                    Some(if req.commit.is_none() {
-                        gates::not_run("a branch is checked before it is merged, so there is no checkout of the result; run `./dev merge check --gates <merge-commit>` after merging")
-                    } else {
-                        pre_gates.take().unwrap_or_else(gates_step)
-                    }),
-                );
-                steps.push(
-                    "trial",
-                    Some(if req.commit.is_none() {
-                        member_trial::not_run(
-                            "a branch is checked before it is merged; run `./dev merge check --gates <merge-commit>` after merging",
-                        )
-                    } else {
-                        trial_step(&root, &merge, req.no_trial.as_deref(), &member_trial::Real)
-                    }),
-                );
-                steps.push(
-                    "rule54",
-                    Some(match merge.parents.as_slice() {
-                        _ if req.commit.is_none() => member_rule54::not_run("a branch is checked before it is merged"),
-                        [train, member] => member_rule54::step(
-                            &root,
-                            &member_branch(&root, &merge, member),
-                            member,
-                            synced_ref(&root, &merge, member).as_deref(),
-                            &["origin/main".to_string(), train.clone()],
-                            req.no_rule54.as_deref(),
-                            &member_rule54::Real,
-                        ),
-                        _ => member_rule54::not_run("the merge does not have two parents"),
-                    }),
-                );
-            }
-            Ok((merge.label, found, steps, result))
-        }
-    }
-}
-
-/// The ref sync-member pushed for the member's head, `sync/<member>/<short sha of the second parent>`, found from the first source that has it
-/// (see [`trial_step`]); `None` when no source names it.
-fn synced_ref(root: &std::path::Path, merge: &Merge, member: &str) -> Option<String> {
-    // The trial of this head is of the ref sync-member pushed for it, `sync/<member>/<short sha of the second parent>`. Its name comes
-    // from the first source that has it: the merge's `Paddock-Sync-Ref` trailer (else, for a merge made by hand, `synced as <ref>` in
-    // its subject: both are [`crate::trailers::merge_member`]'s), a sync ref of origin that points at the member's head, the second parent's
-    // own subject (`Merge <train> into sync/<member>`), then the member the trailers (or the subject) name.
-    let short_member = short(member);
-    let subject = merge.message.lines().next().unwrap_or("");
-    let said = crate::trailers::merge_member(subject, &merge.trailers);
-    let named_in_message = said
-        .sync_ref
-        .clone()
-        .filter(|r| crate::trailers::split_sync_ref(r).is_some_and(|(_, sha)| member.starts_with(sha)));
-    let pointing = || -> Option<String> {
-        let out = Git::new(root)
-            .text(&[
-                "for-each-ref",
-                "--points-at",
-                member,
-                "--format=%(refname)",
-                "refs/remotes/origin/sync/",
-                "refs/heads/sync/",
-            ])
-            .ok()?;
-        out.lines()
-            .filter_map(|l| l.strip_prefix("refs/remotes/origin/").or_else(|| l.strip_prefix("refs/heads/")))
-            .find(|r| crate::trailers::split_sync_ref(r).is_some_and(|(_, sha)| member.starts_with(sha)))
-            .map(str::to_string)
-    };
-    let from_parent = || -> Option<String> {
-        let sub = Git::new(root).text(&["show", "-s", "--format=%s", member]).ok()?;
-        let m = sub.trim().rsplit_once(" into sync/")?.1.trim();
-        (!m.is_empty() && !m.contains(char::is_whitespace)).then(|| crate::trailers::sync_ref(m, member))
-    };
-    let from_message = || -> Option<String> {
-        let named = [merge.member_name.clone(), said.branch.clone()]
-            .into_iter()
-            .find(|n| !n.is_empty() && n != short_member && !n.contains(char::is_whitespace))?;
-        let branch = named.strip_prefix("origin/").unwrap_or(&named);
-        // (a member merged as its sync ref, `sync/<member>/<short sha>`, already is that name).
-        Some(
-            if crate::trailers::split_sync_ref(branch).is_some_and(|(_, sha)| member.starts_with(sha)) {
-                branch.to_string()
-            } else {
-                crate::trailers::sync_ref(branch, member)
-            },
-        )
-    };
-    named_in_message.or_else(pointing).or_else(from_parent).or_else(from_message)
-}
-
-/// The member's branch name for a message to a person: the one its sync ref names (`sync/<member>/<sha>`), else the merge's own reading, else
-/// the sha.
-fn member_branch(root: &std::path::Path, merge: &Merge, member: &str) -> String {
-    synced_ref(root, merge, member)
-        .and_then(|r| crate::trailers::split_sync_ref(&r).map(|(m, _)| m.to_string()))
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| merge.member_name.clone())
-}
-
-/// The member's own CI trial (`merge sync-member` dispatched it): what the one reader says about the member's head, the second parent.
-fn trial_step(root: &std::path::Path, merge: &Merge, no_trial: Option<&str>, reader: &dyn member_trial::Reader) -> generator_step::Step {
-    if let Some(reason) = no_trial {
-        return member_trial::skipped(reason.trim());
-    }
-    let [_, member] = merge.parents.as_slice() else {
-        return member_trial::not_run("the merge does not have two parents");
-    };
-    let Some(synced) = synced_ref(root, merge, member) else {
-        return member_trial::not_run(
-            "neither the merge message, a sync ref nor the member's own subject names its sync ref, so there is no trial ref to read",
-        );
-    };
-    member_trial::interpret(reader.read(root, &synced, member, &[]), &synced)
-}
-
-/// `./dev merge check`. Detector findings are an error (exit 5), so the text goes to standard error like every other failure.
-/// A stale generated file is exit 5 and a generator check that could not look is exit 6, both with their `::error::` lines; the
-/// member gate (`--gates`) adds its own rows and, once enforced, the same two exits.
-pub fn command(req: &Request) -> Result<Report, CliError> {
-    let (label, found, steps, result) = check(req)?;
-    let lines = steps.text();
-    let exit = steps.exit();
-    if !found.is_empty() {
-        let mut text = findings_text(&label, &found);
-        if let Some(l) = lines {
-            text.push('\n');
-            text.push_str(&l);
-        }
-        return Err(CliError::new(Exit::Findings, text));
-    }
-    let mut report = clean_report(&label, &result);
-    if let Some(l) = lines {
-        report.text.push('\n');
-        report.text.push_str(&l);
-    }
-    for (k, v) in steps.data() {
-        report.data[k] = v;
-    }
-    Ok(if exit == Exit::Ok { report } else { report.with_exit(exit) })
-}
-
-/// `./dev merge check --json`: one object on standard output. Findings are `"ok": false, "kind": "findings"` with the
-/// structured list (`kind`, `subject`, `detail`), and the text goes to standard error as without `--json`. `"generators"` holds
-/// the generator checks' results when they ran, `"gates"` the member gate's.
-pub fn command_json(req: &Request, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
-    match check(req) {
-        Err(e) => paddock_cli::finish(paddock_cli::Format::Json, Err(e), out, err).code(),
-        Ok((label, found, steps, result)) if found.is_empty() => {
-            let exit = steps.exit();
-            let mut report = clean_report(&label, &result);
-            if let Some(l) = steps.text() {
-                report.text.push('\n');
-                report.text.push_str(&l);
-            }
-            for (k, v) in steps.data() {
-                report.data[k] = v;
-            }
-            let report = if exit == Exit::Ok { report } else { report.with_exit(exit) };
-            paddock_cli::finish(paddock_cli::Format::Json, Ok(report), out, err).code()
-        }
-        Ok((label, found, steps, result)) => {
-            let mut text = findings_text(&label, &found);
-            if let Some(l) = steps.text() {
-                text.push('\n');
-                text.push_str(&l);
-            }
-            let mut object = json!({
-                "ok": false,
-                "kind": "findings",
-                "exit": Exit::Findings.code(),
-                "merge": label,
-                "result": result,
-                "error": text,
-                "findings": found.iter().map(|f| json!({"kind": f.kind.name(), "subject": f.subject, "detail": f.detail, "excerpts": f.excerpts})).collect::<Vec<_>>(),
-                "generators": serde_json::Value::Null,
-            });
-            for (k, v) in steps.data() {
-                object[k] = v;
-            }
-            let _ = writeln!(out, "{object}");
-            let _ = writeln!(err, "error: {text}");
-            Exit::Findings.code()
-        }
-    }
-}
-
 #[cfg(test)]
 mod merge_tests {
-    use super::{Merge, both};
+    use super::{Finding, Kind, Merge, both, findings_text};
     use std::sync::{Condvar, Mutex};
-    use std::time::Duration;
 
     /// The member gate and the generated-file check run at the same time (user, 2026-11-26): each closure announces that it started and
     /// waits (bounded only as a hang detector, ER-12) until the other has started too. A serial `both` would never let the second start
@@ -946,7 +449,7 @@ mod merge_tests {
             let mut n = started.0.lock().unwrap();
             *n += 1;
             started.1.notify_all();
-            let (n, timeout) = started.1.wait_timeout_while(n, Duration::from_secs(60), |n| *n < 2).unwrap();
+            let (n, timeout) = started.1.wait_timeout_while(n, paddock_testkit::HANG_GUARD, |n| *n < 2).unwrap();
             (me, *n, timeout.timed_out())
         };
         let (a, b) = both(|| meet("generators"), || meet("gates"));
@@ -981,5 +484,36 @@ mod merge_tests {
         assert_eq!((m.message.as_str(), m.commit.as_deref()), ("msg", Some("c")));
         assert_eq!((m.target_name.as_str(), m.member_name.as_str()), ("main", "feat/x"));
         assert_eq!(m.parents, ["a", "b"]);
+    }
+
+    /// ER-27: the `::error::` line, the one an annotation or a log filter keeps, names each finding (kind, path, reason) and not only
+    /// their count, so a refusal of the trial or of a train merge says its cause without the lines above it.
+    #[test]
+    fn the_error_line_names_each_finding_with_its_kind_path_and_reason() {
+        let finding = |kind, subject: &str, detail: &str| Finding {
+            kind,
+            subject: subject.into(),
+            detail: detail.into(),
+            excerpts: Vec::new(),
+            commit: None,
+        };
+        let found = vec![
+            finding(Kind::WholeFile, "docs/benchmarks.md", "taken whole from parent 2"),
+            finding(Kind::DroppedHunk, "src/a.rs", "2 hunks missing"),
+        ];
+        let text = findings_text("trial", &found);
+        let error = text.lines().find(|l| l.starts_with("::error::")).expect("an error line");
+        for want in [
+            "[whole-file] docs/benchmarks.md: taken whole from parent 2",
+            "[dropped-hunk] src/a.rs: 2 hunks missing",
+            "2 finding(s)",
+        ] {
+            assert!(error.contains(want), "{want} is missing from the error line: {error}");
+        }
+        assert_eq!(
+            text.lines().filter(|l| l.starts_with("::error::")).count(),
+            1,
+            "one error line: {text}"
+        );
     }
 }

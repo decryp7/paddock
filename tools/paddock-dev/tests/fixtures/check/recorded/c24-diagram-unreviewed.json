@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C24"
+ ],
+ "findings": [
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/images/REVIEWED.md",
+   "line": 1,
+   "message": "missing: 1 image(s) in docs/images have no review record",
+   "fix": "Create REVIEWED.md with a row per image: | image | sha256 | reviewer | date |."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

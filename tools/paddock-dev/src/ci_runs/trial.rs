@@ -43,38 +43,10 @@ pub fn valid_branch(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
 }
 
-/// The arguments of the trial's `git merge-tree`. The tool's clone has no checkout and no configuration, so git would read no
-/// `.gitattributes` and know no merge driver, and a file whose two sides each appended a section (`docs/benchmarks.md`,
-/// `docs/lessons.md`; CHANGELOG.md's entries for the append driver) would conflict although a merge in a worktree keeps both. `--attr-source` reads the attributes from the tree the
-/// branch is merged onto (the branch cannot choose its own drivers), and `-c merge.lessons.driver` names the tool's own driver
-/// (`exe merge lessons-driver`, and `exe merge append-driver` for `merge=append`, the ones `./dev hooks install` sets in a worktree) for
-/// the names the attributes use. Without a known
-/// `exe` the driver is left out: the file conflicts, loud, never a silent drop.
+/// The arguments of the trial's `git merge-tree`: [`crate::git::merge_tree_args`], the one definition the merge check reads git's own
+/// merge through too (so the trial and the check judge one merge, decisions 337 and 408).
 pub fn merge_tree_args(exe: Option<&str>, target_sha: &str, branch_sha: &str) -> Vec<String> {
-    let mut args: Vec<String> = Vec::new();
-    if let Some(exe) = exe {
-        let quoted = format!("'{}'", exe.replace('\'', "'\\''"));
-        args.extend([
-            "-c".to_string(),
-            format!("{}={quoted} merge lessons-driver %O %A %B", crate::hook::install::LESSONS_DRIVER.0),
-            "-c".to_string(),
-            format!("{}={quoted} merge append-driver %O %A %B %P", crate::hook::install::APPEND_DRIVER.0),
-        ]);
-    }
-    args.extend(
-        [
-            "--attr-source",
-            target_sha,
-            "merge-tree",
-            "--write-tree",
-            "--name-only",
-            "--no-messages",
-            target_sha,
-            branch_sha,
-        ]
-        .map(String::from),
-    );
-    args
+    crate::git::merge_tree_args(exe, target_sha, branch_sha, &["--write-tree", "--name-only", "--no-messages"])
 }
 
 fn git(g: &GitTrain, kind: Child, args: &[&str]) -> Result<String, String> {
@@ -109,39 +81,78 @@ pub fn open_train(g: &GitTrain) -> Result<Option<String>, String> {
 }
 
 /// What reads a merge commit made in the clone (its root and the commit) and returns lines for its message.
-pub type Answers<'a> = dyn Fn(&Path, &str) -> Result<Vec<String>, String> + 'a;
+pub use crate::merge_check::tool_merge::Answers;
+
+/// The merge check of the trial: the clone is its root; the findings' text is the error.
+pub type Check<'a> = dyn Fn(&Path, &str) -> Result<(), String> + 'a;
+
+/// What a trial merges and how ([`prepare_with`]).
+pub struct Trial<'a> {
+    /// The member branch (on origin).
+    pub branch: &'a str,
+    /// The target (`origin/train/x`) instead of the open train.
+    pub onto: Option<&'a str>,
+    /// The target's revert commits whose work the member re-lands (any name git resolves in the clone; each must be an ancestor of the
+    /// target).
+    pub relands: &'a [String],
+    /// Apps the trial's tree switches on in `docs/ci-active-apps.toml`.
+    pub activate: &'a [String],
+    /// Reads the merge as made for the lines its message needs ([`crate::merge_check::answer_lines`]).
+    pub answers: &'a Answers<'a>,
+    /// The merge check on the trial commit.
+    pub check: &'a Check<'a>,
+}
+
+impl<'a> Trial<'a> {
+    /// A trial of `branch` onto the open train with no re-lands, no apps switched on and no answers read.
+    pub fn new(branch: &'a str, check: &'a Check<'a>) -> Trial<'a> {
+        Trial {
+            branch,
+            onto: None,
+            relands: &[],
+            activate: &[],
+            answers: &no_answers,
+            check,
+        }
+    }
+}
+
+fn no_answers(_: &Path, _: &str) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
 
 /// Fetches, merges and pushes. `check` is the merge check on the trial commit (the clone is its root); it returns the findings'
 /// text as an error. `onto` names the target (`origin/train/x`) instead of the open train.
-pub fn prepare(
-    g: &GitTrain,
-    branch: &str,
-    onto: Option<&str>,
-    check: &dyn Fn(&Path, &str) -> Result<(), String>,
-) -> Result<Outcome, String> {
-    prepare_with(g, branch, onto, &[], &[], &|_, _| Ok(Vec::new()), check)
+pub fn prepare(g: &GitTrain, branch: &str, onto: Option<&str>, check: &Check) -> Result<Outcome, String> {
+    prepare_with(
+        g,
+        &Trial {
+            onto,
+            ..Trial::new(branch, check)
+        },
+    )
 }
 
-/// [`prepare`] for a member that re-lands work the target reverted: `relands` are the target's revert commits (any name git resolves
-/// in the clone; each must be an ancestor of the target) whose work the member re-applies. The trial's merge message then carries a
-/// `Reverted: <path>: ...` line for every file such a revert changed, which is how the merge check accepts the re-add (the
-/// integrator's real merge carries the same lines, `merge check --write-reverted`). `activate` are apps the trial's tree has switched
-/// on in `docs/ci-active-apps.toml` ([`crate::ci_runs::rule54::active_tree`]; user decision 306): the member reaches them through a shared
-/// crate or their own build inputs, and one `ci.yml` trial with their legs on is what lets it join a train. The merge keeps its two
-/// parents (so the trial reader finds it as any trial) and names the apps in a `Paddock-Trial-Activate` trailer.
+/// [`prepare`] with every option of [`Trial`]. `relands`: for a member that re-lands work the target reverted, the target's revert
+/// commits whose work the member re-applies; the trial's merge message then carries a `Reverted: <path>: ...` line for every file
+/// such a revert changed, which is how the merge check accepts the re-add (the integrator's real merge carries the same lines, `merge
+/// check --write-reverted`). `activate` are apps the trial's tree has switched on in `docs/ci-active-apps.toml`
+/// ([`crate::ci_runs::rule54::active_tree`]; user decision 306): the member reaches them through a shared crate or their own build
+/// inputs, and one `ci.yml` trial with their legs on is what lets it join a train. The merge keeps its two parents (so the trial reader
+/// finds it as any trial) and names the apps in a `Paddock-Trial-Activate` trailer.
 ///
-/// `answers` reads the merge commit made first (the clone is its root) and returns the `Reverted:` lines the merge check would ask
-/// for and the member's own commits explain ([`crate::merge_check::answer_lines`], the generator `merge member` uses); they join the
-/// message, so the check judges the trial's merge as it would judge the train's (decision 322).
-pub fn prepare_with(
-    g: &GitTrain,
-    branch: &str,
-    onto: Option<&str>,
-    relands: &[String],
-    activate: &[String],
-    answers: &Answers,
-    check: &dyn Fn(&Path, &str) -> Result<(), String>,
-) -> Result<Outcome, String> {
+/// The message, the answers `answers` reads from the merge as made and the check are the one entry's
+/// ([`crate::merge_check::tool_merge::merge`]; decisions 322 and 337), so the check judges the trial's merge as it would judge the
+/// train's.
+pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
+    let Trial {
+        branch,
+        onto,
+        relands,
+        activate,
+        answers,
+        check,
+    } = *t;
     if !valid_branch(branch) {
         return Err(format!(
             "`{branch}` is not a branch name this command accepts (letters, digits, . _ - and /)"
@@ -189,8 +200,8 @@ pub fn prepare_with(
     .to_string();
     // Git's own merge, in memory: exit 1 is a conflict and lists the files.
     // This program as a child may start it (`tool_cache::self_exe`: its own hold, never a test program); none known: no driver, a loud conflict.
-    let exe = crate::tool_cache::self_exe().ok();
-    let args = merge_tree_args(exe.as_deref().and_then(Path::to_str), &target_sha, &branch_sha);
+    let exe = crate::git::driver_exe();
+    let args = merge_tree_args(exe.as_deref(), &target_sha, &branch_sha);
     let (clean, out) = g.run_git(Child::Local, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
     if !clean {
         let files: Vec<String> = out
@@ -245,38 +256,46 @@ pub fn prepare_with(
         reverted.extend(crate::trailers::reland_lines(&revert, &files));
         relanded.push(revert);
     }
-    let mut lines = crate::trailers::member_lines(&crate::trailers::named(branch), &branch_sha, &relanded);
-    lines.extend(reverted);
+    let mut extra = Vec::new();
     if !activate.is_empty() {
-        lines.push(format!("Paddock-Trial-Activate: {}", activate.join(",")));
+        extra.push(format!("Paddock-Trial-Activate: {}", activate.join(",")));
     }
-    let subject = format!(
-        "Merge {branch} ({}) into trial of {target}",
-        branch_sha.get(..9).unwrap_or(&branch_sha)
-    );
-    let commit_with = |lines: &[String]| -> Result<String, String> {
-        let message = crate::trailers::with_block(&subject, lines);
-        Ok(git(
-            g,
-            Child::Local,
-            &["commit-tree", &tree, "-p", &target_sha, "-p", &branch_sha, "-m", &message],
-        )?
-        .trim()
-        .to_string())
+    let spec = crate::merge_check::tool_merge::Spec {
+        what: "trial",
+        subject: format!(
+            "Merge {branch} ({}) into trial of {target}",
+            branch_sha.get(..9).unwrap_or(&branch_sha)
+        ),
+        member: branch,
+        member_sha: &branch_sha,
+        relands: &relanded,
+        known: reverted,
+        extra,
     };
-    let mut head = commit_with(&lines)?;
-    // What the member's own commits explain (a file it deletes lines from on purpose) is read from the merge as made, then written
-    // into the message of the merge that is checked and pushed: the same lines a train merge of the member carries.
-    let mut own = answers(&g.root, &head).map_err(|e| format!("the trial's merge could not be read for answers: {e}"))?;
-    own.retain(|l| !lines.contains(l));
-    if !own.is_empty() {
-        lines.extend(own);
-        head = commit_with(&lines)?;
-    }
-    if let Err(findings) = check(&g.root, &head) {
-        delete(g, &format!("trial/{branch}"))?;
-        return Ok(Outcome::Findings(findings));
-    }
+    use crate::merge_check::tool_merge::{Merged, Ran, TreeMaker, merge};
+    let mut maker = TreeMaker {
+        git: |args: &[&str]| {
+            g.run_git(Child::Local, args).map(|(ok, out)| Ran {
+                ok,
+                out,
+                err: String::new(),
+            })
+        },
+        tree,
+        first: target_sha.clone(),
+        second: branch_sha.clone(),
+    };
+    let head = match merge(&mut maker, &g.root, &spec, answers, &mut |root, head| check(root, head))? {
+        Merged::Made { head, checked: Ok(()), .. } => head,
+        Merged::Made {
+            checked: Err(findings), ..
+        } => {
+            delete(g, &format!("trial/{branch}"))?;
+            return Ok(Outcome::Findings(findings));
+        }
+        Merged::Refused(ran) => return Err(format!("git commit-tree failed: {}", ran.out.trim())),
+        Merged::Unchanged(head) => return Err(format!("git commit-tree made no new commit ({head})")),
+    };
     let trial_ref = format!("trial/{branch}");
     // A scratch ref of this command alone: the next trial of the branch replaces it, so the push is forced.
     git(
@@ -836,12 +855,10 @@ mod tests {
         };
         let Outcome::Ready { .. } = prepare_with(
             &g,
-            "feat/r",
-            None,
-            std::slice::from_ref(&revert),
-            &[],
-            &|_, _| Ok(Vec::new()),
-            &record,
+            &Trial {
+                relands: std::slice::from_ref(&revert),
+                ..Trial::new("feat/r", &record)
+            },
         )
         .unwrap() else {
             panic!()
@@ -854,9 +871,15 @@ mod tests {
         // Not a commit of the target: refused, and no trial ref is left from this call.
         let main_sha = git_in(&w.origin, &["rev-parse", "refs/heads/main"]);
         let loose = git_in(&w.work, &["commit-tree", "-m", "x", &format!("{main_sha}^{{tree}}")]);
-        let e = prepare_with(&g, "feat/r", None, std::slice::from_ref(&loose), &[], &|_, _| Ok(Vec::new()), &ok)
-            .err()
-            .unwrap_or_default();
+        let e = prepare_with(
+            &g,
+            &Trial {
+                relands: std::slice::from_ref(&loose),
+                ..Trial::new("feat/r", &ok)
+            },
+        )
+        .err()
+        .unwrap_or_default();
         assert!(e.contains("--reland"), "{e}");
     }
 
@@ -886,12 +909,11 @@ mod tests {
         let none = |_: &Path, _: &str| Ok(Vec::new());
         let refused = prepare_with(
             &g,
-            member,
-            Some("origin/main"),
-            &[],
-            &[],
-            &none,
-            &crate::merge_check::check_synthetic,
+            &Trial {
+                onto: Some("origin/main"),
+                answers: &none,
+                ..Trial::new(member, &crate::merge_check::check_synthetic)
+            },
         )
         .unwrap();
         let Outcome::Findings(text) = refused else { panic!("{refused:?}") };
@@ -902,7 +924,15 @@ mod tests {
             *seen.borrow_mut() = git_in(root, &["show", "-s", "--format=%B", head]);
             crate::merge_check::check_synthetic(root, head)
         };
-        let out = prepare_with(&g, member, Some("origin/main"), &[], &[], &crate::merge_check::answer_lines, &check).unwrap();
+        let out = prepare_with(
+            &g,
+            &Trial {
+                onto: Some("origin/main"),
+                answers: &crate::merge_check::answer_lines,
+                ..Trial::new(member, &check)
+            },
+        )
+        .unwrap();
         assert!(matches!(out, Outcome::Ready { .. }), "{out:?}");
         let message = seen.borrow().clone();
         assert!(
@@ -975,7 +1005,15 @@ mod tests {
         commit(&w, "feat/a", "a.txt", "a", "main");
         let g = open(&w);
         let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
-        let plain = match prepare_with(&g, "feat/a", Some("origin/main"), &[], &[], &|_, _| Ok(Vec::new()), &ok).unwrap() {
+        let plain = match prepare_with(
+            &g,
+            &Trial {
+                onto: Some("origin/main"),
+                ..Trial::new("feat/a", &ok)
+            },
+        )
+        .unwrap()
+        {
             Outcome::Ready { head, .. } => head,
             other => panic!("{other:?}"),
         };
@@ -986,9 +1024,15 @@ mod tests {
             Default::default(),
             "a plain trial leaves the set as the tree has it"
         );
-        let Outcome::Ready { head, target_sha, .. } =
-            prepare_with(&g, "feat/a", Some("origin/main"), &[], &apps, &|_, _| Ok(Vec::new()), &ok).unwrap()
-        else {
+        let Outcome::Ready { head, target_sha, .. } = prepare_with(
+            &g,
+            &Trial {
+                onto: Some("origin/main"),
+                activate: &apps,
+                ..Trial::new("feat/a", &ok)
+            },
+        )
+        .unwrap() else {
             panic!()
         };
         let body = git_in(&w.origin, &["show", &format!("{head}:docs/ci-active-apps.toml")]);
@@ -1015,9 +1059,16 @@ mod tests {
         assert!(message.contains("Paddock-Trial-Activate: dyno,pitcrew"), "{message}");
         // A tree with no such file cannot be activated, and nothing is pushed for it (the error names the file).
         commit(&w, "feat/b", "b.txt", "b", "train/open");
-        let e = prepare_with(&g, "feat/b", Some("origin/train/open"), &[], &apps, &|_, _| Ok(Vec::new()), &ok)
-            .err()
-            .unwrap_or_default();
+        let e = prepare_with(
+            &g,
+            &Trial {
+                onto: Some("origin/train/open"),
+                activate: &apps,
+                ..Trial::new("feat/b", &ok)
+            },
+        )
+        .err()
+        .unwrap_or_default();
         assert!(e.contains("ci-active-apps") || e.contains("git cat-file"), "{e}");
     }
 
@@ -1053,9 +1104,15 @@ mod tests {
         commit(&w, "feat/a", "a.txt", "a", "main");
         let g = open(&w);
         let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
-        let Outcome::Ready { head, .. } =
-            prepare_with(&g, "feat/a", Some("origin/main"), &[], &apps, &|_, _| Ok(Vec::new()), &real_check).unwrap()
-        else {
+        let Outcome::Ready { head, .. } = prepare_with(
+            &g,
+            &Trial {
+                onto: Some("origin/main"),
+                activate: &apps,
+                ..Trial::new("feat/a", &real_check)
+            },
+        )
+        .unwrap() else {
             panic!("the real merge check refused the activated trial")
         };
         // Variants of the same commit: the tree and parents of `head`, another message.

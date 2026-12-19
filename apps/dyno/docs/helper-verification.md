@@ -2,7 +2,7 @@
 
 What was run against the real operating system, as opposed to the fakes in `cargo test`. Local virtual machines only (ER-14, never CI,
 never a developer's machine). Each run records the OS build, whether the system's prompt was seen, the states the agent showed, and
-the helper's log lines. The harness is `crates/dyno-agent/tests/helper_vm.rs` (`PADDOCK_VM=1`, `--ignored`, `HELPER_ACTION=turnOn|repair|update|turnOff`):
+the helper's log lines. The harness is `crates/dyno-agent/tests/helper_vm.rs` (`./dev probe run dyno-helper-state --test-machine`, with `HELPER_ACTION=turnOn|repair|update|turnOff`):
 it builds the agent's `HelperCentre` for the machine, prints the state, runs the action as the agent's job (printing each phase) and prints the state again.
 
 ## Windows 11 (2026-11-03): done
@@ -142,14 +142,29 @@ the data folder, the kept connection) were not run again in the Windows VM in th
 6. **Scheduled wake through the installed helper (ADR 0032 section 5).** With the helper turned on from the card: add a schedule on the Power
    page's Schedule tab; `pmset -g sched` (macOS) or `systemctl list-timers 'dyno-wake-*'` (Linux) must show exactly Dyno's tagged event, an event
    Dyno did not make must be left alone, and Cancel (or turning Scheduled wake off in Settings) must remove only Dyno's. Checked so far: the macOS
-   adapter alone, as root in a Tart clone (`crates/dyno-platform/tests/pmset_wakes_vm.rs`, `PADDOCK_VM=1 --ignored`); not through the helper's
+   adapter alone, as root in a Tart clone (`crates/dyno-platform/tests/pmset_wakes_vm.rs`, `./dev probe run dyno-pmset-wake --test-machine`); not through the helper's
    request path, not on Linux, and not the computer actually waking at the time.
 7. **Windows: the agent's wake timer** (`crates/dyno-platform/src/windows/wake_timer.rs`): a schedule a few minutes ahead wakes the computer from
    sleep with "Allow wake timers" on, and does nothing with it off; on a Modern Standby image the result is recorded (the tab says Dyno cannot tell).
-   Checked so far (Fusion Windows 11 Arm test VM, as `paddock-admin`, `crates/dyno-platform/tests/windows_wake_timer_vm.rs`, `PADDOCK_VM=1 --ignored`):
+   Checked so far (Fusion Windows 11 Arm test VM, as `paddock-admin`, `crates/dyno-platform/tests/windows_wake_timer_vm.rs`, `./dev probe run dyno-windows-wake-timer --test-machine`):
    the timer is created with the resume flag, a 20 s timer fires after 20.0 s, Cancel clears it. That VM has no sleep state at all (`powercfg /a`: no S1 to S3,
    no hibernation, no Modern Standby), so `powercfg /waketimers` lists nothing and the computer cannot be woken from sleep there: the registration
    and the real wake still need a machine or image with S3 or Modern Standby.
+
+## Elevated, not measured (rule 117 (3), user decision 446, 2026-12-16)
+
+These properties need a test machine, an administrator or the OS's own prompt, so no CI job and no developer's run measures them. They are not
+claimed as covered. Each is a probe of `./dev probe list` (kind `elevated-vm`); run it by hand on that machine with
+`./dev probe run <name> --test-machine`, and record the run here. The code is the `#[ignore]`d test the probe names; nothing else runs it.
+
+| Probe | What it proves | Needs |
+|---|---|---|
+| `dyno-helper-state` | the helper's state and one action (`HELPER_ACTION=turnOn\|repair\|update\|turnOff`) end to end (`crates/dyno-agent/tests/helper_vm.rs`) | a test machine; the OS's permission prompt, answered by a person |
+| `dyno-helper-readers` | every reader through the real helper (`helper_vm.rs`) | a test machine with the helper turned on |
+| `dyno-pmset-wake` | Dyno's tagged `pmset` wake is the only one listed and cancelled, a foreign one is left alone (`crates/dyno-platform/tests/pmset_wakes_vm.rs`) | the macOS test VM, as root |
+| `dyno-windows-wake-timer` | a wake timer is registered, cancelled and fires (`crates/dyno-platform/tests/windows_wake_timer_vm.rs`) | the Windows test VM, as an administrator |
+
+The firewall reads (`crates/dyno-platform/tests/windows_firewall.rs`) need no administrator: they are ordinary tests of the Windows leg.
 
 ## Settings card, every state (mock backend, independent review)
 

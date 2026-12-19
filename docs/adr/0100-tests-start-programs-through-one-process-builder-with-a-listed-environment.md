@@ -4,6 +4,7 @@
   merged train 11 at its head `49e1a97cc` (2026-11-15) and ADR 0103's `feat/test-timing-redesign` at `031a11c3d`. Nothing else is
   open except the follow-up in D3. Re-landed on `feat/test-env-builder-v2` on train 13 (2026-11-17, after train 12 merged and reverted
   the first branch six times and train 13 moved the tools and shared crates onto `paddock_proc::command`; see the next section).
+- Amendment 2026-12-16 (user decisions 439 to 441): finish the process work fail-closed (17.5 to 19.5 agent-days), salvage the 0112 branch, `leak-timeout` measure then fail: [amendments/0119-0112-0100-0103-process-fail-closed-2026-12-16.md](amendments/0119-0112-0100-0103-process-fail-closed-2026-12-16.md).
 - Date: 2026-11-13
 - Related: ER-14 (tests never touch the user's machine), ER-21 / rule 40 (a recurring class gets a redesign), ER-22 / rule 42
   (share first), ER-24 (heavy slots), ER-37 / rule 76 (common practice), ER-41 (new checks start report-only); ADR 0077

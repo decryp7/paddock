@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { appBuildGuard, reuseServer } from '../../../../../ui/projects/paddock-e2e/src/build-guard.ts';
 import { paddockServers } from '../../../../../ui/projects/paddock-e2e/src/servers.ts';
 import { e2ePortOrCiDefault } from '../../../../../ui/projects/paddock-e2e/src/env.ts';
+import { E2E_EXPECT_LIMIT_MS } from '../../../../../ui/projects/paddock-e2e/src/limits.ts';
 
 // Fails fast, before any server starts, when what the app consumes of ui (ui/dist, the css) is stale (build-guard.ts).
 appBuildGuard(resolve(__dirname, '../../'), resolve(__dirname, '../../../../../ui'));
@@ -16,6 +17,8 @@ export default defineConfig({
   testMatch: 'capture.ts',
   workers: 1,
   timeout: 900_000,
+  // The shared hang-detector limit of every expect (ui/projects/paddock-e2e/src/limits.ts).
+  expect: { timeout: E2E_EXPECT_LIMIT_MS },
   reporter: [['list']],
   use: {
     ...devices['Desktop Chrome'],

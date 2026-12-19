@@ -4,7 +4,9 @@
 //! - `<state>/rule54/<train tip sha>.json`: one record per tip, **merged per app**: each app's last finished verdict, run and whether
 //!   its gates were on. A later run of other apps (`--apps`) adds to it and never replaces what it holds (user decision 305).
 //! - `<state>/rule54/<sha>.running.json`: a run has begun and not ended. It is a file of its own, so a run that starts never overwrites a
-//!   finished record; a run that dies leaves it behind and the record is then read as running, never as a pass.
+//!   finished record. It names its owner (pid and start time, rule 53) and each run it dispatched. A run that dies leaves it behind: while
+//!   its owner runs (or cannot be looked at) it is read as running, never as a pass; once its owner is proven gone it is read as stopped,
+//!   and a landing reads the dispatched runs' own results from the server (user decision 738). It is never deleted by a reader.
 //! - `<state>/rule54/<sha>.lock`: the one lock of the tip, held for the whole run ([`lock`], ER-51): two runs on one tip would write one
 //!   record and push one throwaway.
 //!
@@ -12,6 +14,7 @@
 //! with its gates off is "not held" (ER-33), never a pass.
 
 use super::Row;
+use paddock_proc::{Presence, ProcessId, StartTime};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -70,7 +73,7 @@ fn write(p: &Path, value: &Value) -> Result<(), String> {
 /// The lock of tip `sha`, held while this value lives.
 #[derive(Debug)]
 pub struct Held {
-    _file: File,
+    _lock: paddock_env::held_lock::HeldLock,
 }
 
 /// Takes the lock of tip `sha` without waiting: a second run on the same tip is refused at once, naming the lock.
@@ -84,19 +87,79 @@ pub fn lock(state: &Path, sha: &str) -> Result<Held, String> {
         .write(true)
         .open(&p)
         .map_err(|e| format!("{}: {e}", p.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Held { _file: file }),
-        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+    match paddock_env::held_lock::HeldLock::try_lock(file, paddock_env::held_lock::Mode::Exclusive) {
+        Ok(Some(lock)) => Ok(Held { _lock: lock }),
+        Ok(None) => Err(format!(
             "another `ci rule54` run holds the lock of {sha} ({}): wait for it to end; two runs on one tip would write one record and one throwaway",
             p.display()
         )),
-        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", p.display())),
+        Err(e) => Err(format!("{}: {e}", p.display())),
     }
 }
 
-/// A run on `sha` for `apps` has begun: the running file says so until [`finish`] removes it. The finished record is not touched.
+/// A run on `sha` for `apps` has begun, owned by this process: the running file says so until [`finish`] removes it. The finished record
+/// is not touched.
 pub fn start(state: &Path, sha: &str, apps: &[String]) -> Result<(), String> {
-    write(&running_path(state, sha), &json!({ "sha": sha, "apps": apps }))
+    let me = ProcessId::of(std::process::id())
+        .ok_or("this process's start time cannot be read, so its rule 54 run could not be told from a stopped one")?;
+    start_owned(state, sha, apps, me)
+}
+
+/// [`start`] with the owner given (tests name a gone one).
+pub fn start_owned(state: &Path, sha: &str, apps: &[String], owner: ProcessId) -> Result<(), String> {
+    write(
+        &running_path(state, sha),
+        &json!({ "sha": sha, "apps": apps, "owner": { "pid": owner.pid(), "start": owner.started().as_micros() }, "runs": {} }),
+    )
+}
+
+/// The running run of `sha` dispatched `run` for `app` (gates on or off): added to the running file, so a landing can read that run's
+/// result from the server when the owner is gone. Called by the run that holds the tip's [`lock`], its one writer.
+pub fn dispatched(state: &Path, sha: &str, app: &str, run: u64, gates: bool) -> Result<(), String> {
+    let p = running_path(state, sha);
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let mut v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    if !v["runs"].is_object() {
+        v["runs"] = json!({});
+    }
+    v["runs"][app] = json!({ "run": run, "gates": gates });
+    write(&p, &v)
+}
+
+/// What the running file of a tip says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    /// The process that runs it; `None` in a file of an older format (then it counts as running, never as stopped).
+    pub owner: Option<ProcessId>,
+    /// Each dispatched run: app, run id, gates on.
+    pub runs: Vec<(String, u64, bool)>,
+}
+
+impl Running {
+    /// Whether the run is still going: its owner is not proven gone (rule 53: pid and start time; a process that cannot be looked at
+    /// counts as running).
+    pub fn going(&self, presence: &dyn Fn(ProcessId) -> Presence) -> bool {
+        self.owner.is_none_or(|id| presence(id) != Presence::Gone)
+    }
+}
+
+/// The running file of `sha`, if there is one (`Some` with no owner and no runs when it cannot be parsed: it counts as running).
+pub fn running(state: &Path, sha: &str) -> Option<Running> {
+    let text = std::fs::read_to_string(running_path(state, sha)).ok()?;
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let owner = match (v["owner"]["pid"].as_u64(), v["owner"]["start"].as_u64()) {
+        (Some(pid), Some(start)) => u32::try_from(pid)
+            .ok()
+            .map(|pid| ProcessId::new(pid, StartTime::from_micros(start))),
+        _ => None,
+    };
+    let runs = v["runs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(app, r)| Some((app.clone(), r["run"].as_u64()?, r["gates"].as_bool().unwrap_or(false))))
+        .collect();
+    Some(Running { owner, runs })
 }
 
 fn entries_of(text: &str, sha: &str) -> Result<BTreeMap<String, Entry>, String> {
@@ -159,7 +222,7 @@ pub fn finish(state: &Path, sha: &str, rows: &[Row]) -> Result<(), String> {
 
 /// Reads the record of `sha`; `required` are the apps with a release workflow that the train reaches (each must be in it).
 pub fn read(state: &Path, sha: &str, required: &BTreeSet<String>) -> Rule54State {
-    let running = running_path(state, sha).is_file();
+    let running = running(state, sha).is_some_and(|r| r.going(&ProcessId::presence));
     match entries(state, sha) {
         Ok(Some(all)) => judge(&all, required, running, sha),
         Ok(None) if running => Rule54State::NotHeld(format!("the rule 54 run on {sha} has not finished (interrupted, or still going)")),
@@ -200,7 +263,7 @@ pub fn judge(all: &BTreeMap<String, Entry>, required: &BTreeSet<String>, running
         .collect();
     if !no_gates.is_empty() {
         return Rule54State::NotHeld(format!(
-            "the rule 54 run of {} had its gates off: only a run with the gates on is held (run it without --no-gates)",
+            "the rule 54 run of {} had its gates off and the counting ci.yml run of this commit did not test them (not green yet, or no leg in its scope): wait for that run, or run rule 54 with --gates",
             no_gates.join(", ")
         ));
     }

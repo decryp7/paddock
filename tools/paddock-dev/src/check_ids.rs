@@ -270,7 +270,7 @@ pub fn scan(exec: &dyn Exec, root: &Path) -> Result<Scan, CliError> {
 }
 
 /// The remote whose branches every parallel branch is pushed to.
-const REMOTE: &str = "origin";
+pub(crate) const REMOTE: &str = "origin";
 /// Where a reservation lives on [`REMOTE`]: one ref `refs/paddock/check-ids/C<n>` per id, pointing at a blob that says who took it.
 /// A push that creates a ref fails when the ref exists, so the server decides atomically who gets an id, at once, before any branch
 /// is pushed.
@@ -293,30 +293,47 @@ fn remote_reservations(exec: &dyn Exec, root: &Path) -> Result<Vec<u32>, CliErro
         .collect())
 }
 
-/// Takes the lowest free id above `max` on the remote: pushes a blob to `refs/paddock/check-ids/C<n>` (refused when the ref
-/// exists, i.e. someone else took it first; one holding this very blob is ours) and moves on to the next number until a push is accepted. Returns the id taken.
+/// How a push that creates one reservation ref ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RefTaken {
+    /// The ref is ours: created by this push, or already holding this very blob (an earlier push of this call whose reply was lost).
+    Ours,
+    /// The ref exists with another blob: someone else took it first.
+    Held,
+}
+
+/// Creates the ref `refname` on [`REMOTE`] pointing at a blob of `text`. A push that creates a ref fails when it exists, so the
+/// server decides atomically which of several callers gets it. The one mechanism of `check new-id --reserve` and `port claim`
+/// (ER-22). A refusal with no ref behind it (network, rights) is an error and takes nothing.
+pub fn take_ref(exec: &dyn Exec, root: &Path, refname: &str, text: &str) -> Result<RefTaken, CliError> {
+    let blob = git(exec, root, &["hash-object", "-w", "--stdin"], Some(text.as_bytes()))?;
+    let spec = format!("{}:{refname}", blob.trim());
+    match git(exec, root, &["push", "--quiet", REMOTE, &spec], None) {
+        Ok(_) => Ok(RefTaken::Ours),
+        Err(e) => {
+            let existing = git(exec, root, &["ls-remote", REMOTE, refname], None)?;
+            if existing.split_whitespace().next() == Some(blob.trim()) {
+                return Ok(RefTaken::Ours);
+            }
+            if existing.trim().is_empty() {
+                return Err(
+                    CliError::failure(format!("::error::the reservation {refname} could not be pushed to {REMOTE}: {e}"))
+                        .with_hint("Check the network and your push rights on origin, then run it again; no id was taken."),
+                );
+            }
+            Ok(RefTaken::Held)
+        }
+    }
+}
+
+/// Takes the lowest free id above `max` on the remote: [`take_ref`] on `refs/paddock/check-ids/C<n>`, moving on to the next
+/// number while the ref is held. Returns the id taken.
 fn claim_on_remote(exec: &dyn Exec, root: &Path, mut max: u32, text_for: &dyn Fn(u32) -> String) -> Result<u32, CliError> {
     for _ in 0..MAX_ATTEMPTS {
         let id = max + 1;
-        let blob = git(exec, root, &["hash-object", "-w", "--stdin"], Some(text_for(id).as_bytes()))?;
-        let spec = format!("{}:{RESERVATION_REFS}/C{id}", blob.trim());
-        match git(exec, root, &["push", "--quiet", REMOTE, &spec], None) {
-            Ok(_) => return Ok(id),
-            Err(e) => {
-                // Refused because the ref exists: take the next number. Anything else (network, rights) is an error.
-                let existing = git(exec, root, &["ls-remote", REMOTE, &format!("{RESERVATION_REFS}/C{id}")], None)?;
-                // The ref holds the blob this call hashed: an earlier push of this call whose reply was lost, so it is ours.
-                if existing.split_whitespace().next() == Some(blob.trim()) {
-                    return Ok(id);
-                }
-                if existing.trim().is_empty() {
-                    return Err(CliError::failure(format!(
-                        "::error::check new-id: the reservation C{id} could not be pushed to {REMOTE} ({RESERVATION_REFS}/C{id}): {e}"
-                    ))
-                    .with_hint("Check the network and your push rights on origin, then run it again; no id was taken."));
-                }
-                max = id;
-            }
+        match take_ref(exec, root, &format!("{RESERVATION_REFS}/C{id}"), &text_for(id))? {
+            RefTaken::Ours => return Ok(id),
+            RefTaken::Held => max = id,
         }
     }
     Err(CliError::failure(format!(
@@ -327,7 +344,7 @@ fn claim_on_remote(exec: &dyn Exec, root: &Path, mut max: u32, text_for: &dyn Fn
 
 /// The branches of [`REMOTE`] as the remote has them now: `(sha, branch name)` from one `git ls-remote --heads`. A failure is an
 /// error: the cached `origin/*` refs may miss a branch pushed since the last fetch, and a scan without it could hand out its id.
-fn remote_branches(exec: &dyn Exec, root: &Path) -> Result<Vec<(String, String)>, CliError> {
+pub(crate) fn remote_branches(exec: &dyn Exec, root: &Path) -> Result<Vec<(String, String)>, CliError> {
     let out = git(exec, root, &["ls-remote", "--heads", REMOTE], None).map_err(|e| {
         CliError::failure(format!(
             "::error::check new-id: the branches of {REMOTE} could not be read live (git ls-remote --heads {REMOTE}): {e}"
@@ -345,7 +362,7 @@ fn remote_branches(exec: &dyn Exec, root: &Path) -> Result<Vec<(String, String)>
 
 /// Fetches the remote tips this clone does not have yet (one `git cat-file --batch-check`, then at most one `git fetch` into
 /// their `origin/*` refs), so `ls-tree` can read them. A tip that is still missing afterwards fails the `ls-tree` that follows.
-fn fetch_missing(exec: &dyn Exec, root: &Path, tips: &BTreeMap<String, String>) -> Result<(), CliError> {
+pub(crate) fn fetch_missing(exec: &dyn Exec, root: &Path, tips: &BTreeMap<String, String>) -> Result<(), CliError> {
     let prefix = format!("{REMOTE}/");
     let remote: Vec<(&String, &str)> = tips.iter().filter_map(|(sha, n)| Some((sha, n.strip_prefix(&prefix)?))).collect();
     if remote.is_empty() {
@@ -382,7 +399,7 @@ fn fetch_missing(exec: &dyn Exec, root: &Path, tips: &BTreeMap<String, String>) 
 }
 
 /// The text of each blob, by one `git cat-file --batch`.
-fn read_blobs(exec: &dyn Exec, root: &Path, blobs: &[&String]) -> Result<BTreeMap<String, String>, CliError> {
+pub(crate) fn read_blobs(exec: &dyn Exec, root: &Path, blobs: &[&String]) -> Result<BTreeMap<String, String>, CliError> {
     let mut texts = BTreeMap::new();
     if blobs.is_empty() {
         return Ok(texts);

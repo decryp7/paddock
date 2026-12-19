@@ -60,6 +60,7 @@ export const BASE_REF_VAR = 'PADDOCK_' + 'BASE_REF';
 export const isCi = (env = process.env) => ['CI', 'GITEA_ACTIONS', 'GITHUB_ACTIONS'].some((k) => env[k] && !/^(?:false|0)$/i.test(env[k]));
 
 const FETCH_FIX = 'Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with.';
+const UNREADABLE_FIX = 'The clone lacks the file version at the merge base (a blob:none checkout): run `./dev ci old-versions --base <the base>` after the checkout, or use a clone with full history.';
 const PARSE_FIX = 'The list at the base is in an older format (an entry without a `site`), so growth cannot be measured against it; nothing to fix here: it is measured once the new format is on the base branch.';
 
 /**
@@ -69,8 +70,9 @@ const PARSE_FIX = 'The list at the base is in an older format (an entry without 
  * `ctx.options.ci` overrides the environment (tests).
  */
 export function unmeasuredFinding(ctx, { id, rule, file, line = 1, what = 'the baseline', g }) {
-  if (g.kind === 'no-base' && (ctx.options?.ci ?? isCi())) {
-    return unwaivable(error(id, rule, file, line, `not measured: ${what}'s shrink-only rule cannot be checked, the target ref is not usable: ${g.reason}`, `${FETCH_FIX} A gate that cannot see its target does not pass (ADR 0089).`), 'not-measured');
+  if ((g.kind === 'no-base' || g.kind === 'unreadable') && (ctx.options?.ci ?? isCi())) {
+    const cause = g.kind === 'no-base' ? 'the target ref is not usable' : 'the baseline at the merge base cannot be read from this clone';
+    return unwaivable(error(id, rule, file, line, `not measured: ${what}'s shrink-only rule cannot be checked, ${cause}: ${g.reason}`, `${g.kind === 'no-base' ? FETCH_FIX : UNREADABLE_FIX} A gate that cannot see its target does not pass (ADR 0089).`), 'not-measured');
   }
   return warn(id, rule, file, line, `${what}'s shrink-only rule is not enforced here: ${g.reason}`, g.kind === 'unparsed' ? PARSE_FIX : FETCH_FIX);
 }

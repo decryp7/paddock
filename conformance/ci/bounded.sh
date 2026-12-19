@@ -13,6 +13,7 @@ kill_tree() {
   local p="$1" c kids=''
   if command -v pgrep >/dev/null 2>&1; then kids="$(pgrep -P "$p" 2>/dev/null || true)"; fi
   if [ "${RUNNER_OS:-}" = Windows ] && command -v taskkill >/dev/null 2>&1; then
+    # probe-quiet: a process that has already ended has no row in ps; taskkill is best effort and ends in || true
     taskkill //F //T //PID "$(ps -p "$p" 2>/dev/null | awk 'NR == 2 { print $4 }')" >/dev/null 2>&1 || true
   fi
   kill -9 "$p" 2>/dev/null || true
@@ -28,6 +29,7 @@ bounded() {
   echo "$tool: $label ..."
   "$fn" > "$scratch/out" 2> "$scratch/err" &
   pid=$!
+  # probe-quiet: kill -0 only asks whether the process lives: its status is the whole answer
   while kill -0 "$pid" 2>/dev/null; do
     # The clock starts again at the mark, and from then on the phase's own limit bounds it.
     if [ "$marked" = 0 ] && [ -e "$clock_mark" ]; then marked=1 start=$SECONDS bound="$limit"; fi

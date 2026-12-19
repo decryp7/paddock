@@ -5,7 +5,7 @@ use super::checks::{self, Check, Kind};
 use super::ci::{self, Level, Sources};
 use super::docs::{self, Known};
 use super::gating::{self, AppFacts, Env, Gating};
-use super::register::{self, Date, Entry, Gate, Register, Version};
+use super::register::{self, Entry, Gate, Register, Version};
 use super::tree::{Tree, any_glob, glob_regex};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,13 +39,40 @@ fn approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage
             id: "register".to_string(),
             message,
             fix,
-            sunset: false,
         };
         match j.severity {
             Severity::Error => out.findings.push(f),
             Severity::Warning => out.warnings.push(f),
         }
     }
+}
+
+/// One row of the probe table (`probe::PROBES`, user decision 476), as C100 reads it: a probe runs one test of the tree by hand, so that test
+/// needs no `[[ignored]]` entry. Handed in by the command, because this module never imports `probe` (which imports the scanners here).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeRow {
+    /// The probe's name (`./dev probe run <name>`).
+    pub name: String,
+    /// The file of the test.
+    pub file: String,
+    /// The test function.
+    pub test: String,
+    /// The caller-environment variables the test may be gated on (for a test that returns without one instead of being `#[ignore]`d).
+    pub vars: Vec<String>,
+}
+
+/// The probe that runs `check`, if one does: its file and test, and (for an env-gated test) a variable it names.
+fn probe_of<'p>(probes: &'p [ProbeRow], check: &Check) -> Option<&'p ProbeRow> {
+    let (file, name) = check.id.split_once("::")?;
+    probes.iter().find(|p| {
+        p.file == file
+            && p.test == name
+            && match check.kind {
+                Kind::IgnoredTest => true,
+                Kind::EnvGatedTest => check.detail.as_ref().is_some_and(|d| p.vars.contains(d)),
+                _ => false,
+            }
+    })
 }
 
 /// Everything C100 reads.
@@ -62,12 +89,12 @@ pub struct Input<'a> {
     pub dev_commands: BTreeSet<String>,
     /// `docs/gates.toml`, if it exists.
     pub register_text: Option<String>,
+    /// The probe table: every row covers its test with no register entry, and a row that names no such test is a finding.
+    pub probes: Vec<ProbeRow>,
     /// The register at the base (`origin/main`), if known.
     pub base_register_text: Option<String>,
     /// The register's history, oldest first.
     pub history: Vec<Version>,
-    /// Today.
-    pub today: Date,
     /// A release tag about to be made (`debrief-v1.3.0`).
     pub release_tag: Option<String>,
     /// The planner, for the "runs when planned" obligation (ADR 0060 section 2.4).
@@ -80,6 +107,9 @@ pub struct Input<'a> {
     pub shallow: bool,
     /// Where the check runs: what a missing approval counts as ([`paddock_approvals::severity`]).
     pub stage: paddock_approvals::Stage,
+    /// What the checks of the register's NEW `[[report_only]]` entries find on the real tree ([`register::new_report_only_ids`], counted by
+    /// [`edge::new_entry_findings`]): the input of rule 118.
+    pub new_entry_findings: BTreeMap<String, register::Count>,
 }
 
 /// One finding.
@@ -95,9 +125,6 @@ pub struct Finding {
     pub message: String,
     /// The next step.
     pub fix: String,
-    /// It is the sunset rule's (ER-41's time rule): an overdue or near report-only entry. A reader tells these from the register's other
-    /// findings by this, never by the message (ER-42).
-    pub sunset: bool,
 }
 
 impl Finding {
@@ -133,7 +160,7 @@ pub struct Row {
 pub struct Outcome {
     /// Findings.
     pub findings: Vec<Finding>,
-    /// Warnings: the sunset rule's reminders and its overdue entries that this change does not touch (they never fail the run).
+    /// Warnings (they never fail the run).
     pub warnings: Vec<Finding>,
     /// One row per check.
     pub rows: Vec<Row>,
@@ -172,8 +199,8 @@ fn entry<'a>(list: &'a [Entry], check: &Check) -> Option<&'a Entry> {
 const REGISTER: &str = "docs/gates.toml";
 
 /// A `[[report_only]]` id that names a CI test step rather than a check: `step:<project>/<phase>`, the phase of a project's
-/// `paddock.ci.json` that a workflow runs as `./dev ci run <project> <phase>` with `continue-on-error`. It has the same
-/// `review_by` limit as a check, so the flip to blocking is enforced by the date (ER-41).
+/// `paddock.ci.json` that a workflow runs as `./dev ci run <project> <phase>` with `continue-on-error`. It has no deadline
+/// (user decision 526).
 const STEP_PREFIX: &str = "step:";
 
 /// What is wrong with a `step:<project>/<phase>` entry, with the next step: the step is gone, or it already blocks.
@@ -235,7 +262,6 @@ pub fn evaluate(input: &Input) -> Outcome {
             id: id.to_string(),
             message,
             fix: fix.to_string(),
-            sunset: false,
         });
     };
 
@@ -260,55 +286,18 @@ pub fn evaluate(input: &Input) -> Outcome {
     if let Some(t) = &input.register_text {
         approvals(t, input.base_register_text.as_deref(), input.stage, &mut out);
     }
-    let mut problems = register::check_dates(&reg, input.today);
-    problems.extend(register::date_history(&input.history));
-    // The sunset rule (user, 2026-11-24; ER-41's time rule): an overdue report-only entry blocks a release tag of an app it concerns
-    // and a change that touches the entry (or a run whose base register cannot be read: not measured never passes, ER-33); on any
-    // other push it is a warning, as is the reminder before the date.
-    let base_reg = input.base_register_text.as_deref().map(|t| register::parse(t).0);
-    problems.extend(register::sunset_limits(&reg, base_reg.as_ref(), input.today, &input.history));
-    let tag_app = input
-        .release_tag
-        .as_deref()
-        .map(|t| t.rsplit_once("-v").map(|(a, _)| a.to_string()));
-    for due in register::sunset(&reg, input.today) {
-        let touched = base_reg
-            .as_ref()
-            .is_none_or(|b| b.report_only.iter().find(|e| e.id == due.entry.id) != Some(&due.entry));
-        let tagged = tag_app.as_ref().is_some_and(|app| due.concerns(app.as_deref()));
-        let f = Finding {
-            file: Some(REGISTER.to_string()),
-            line: None,
-            id: "register".to_string(),
-            message: due.message(),
-            fix: due.fix().to_string(),
-            sunset: true,
-        };
-        if due.overdue && (touched || tagged) {
-            out.findings.push(f);
-        } else {
-            out.warnings.push(f);
-        }
-    }
-    // User decision 298: a date of any other kind warns a week ahead, naming the entry, its date and the next step; on and after the
-    // date it blocks as before (`check_dates`). The same warning on every push gate and in the nightly (the one C100 call).
-    for a in register::review_ahead(&reg, input.today) {
-        out.warnings.push(Finding {
-            file: Some(REGISTER.to_string()),
-            line: None,
-            id: "register".to_string(),
-            message: a.message(),
-            fix: a.fix().to_string(),
-            sunset: true,
-        });
-    }
+    let mut problems = register::ratchet_history(&input.history);
+    // Nothing in the register expires (user decision 526): no date is judged here. An old entry that still has one is refused by
+    // `register::parse`; the lists only shrink (ER-46, `check_ratchets` below and the approvals above).
+    let base_reg = input.base_register_text.as_deref().map(|t| register::parse_base(t).0);
+    problems.extend(register::land_at_zero(&reg, base_reg.as_ref(), &input.new_entry_findings));
     if let Some(why) = &input.history_error {
         finding(
             &mut out,
             Some(REGISTER),
             None,
             "register",
-            format!("not measured: the register's history could not be read ({why}), so moved dates are unchecked"),
+            format!("not measured: the register's history could not be read ({why}), so moved ratchets are unchecked"),
             "Run `git log -- docs/gates.toml` and fix what it reports.",
         );
     }
@@ -318,7 +307,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             Some(REGISTER),
             None,
             "register",
-            "not measured: the checkout is shallow, so the date history of the register and the ratchet base cannot be read".into(),
+            "not measured: the checkout is shallow, so the ratchet history of the register and the ratchet base cannot be read".into(),
             "Check out with fetch-depth: 0 (git fetch --unshallow).",
         );
     }
@@ -440,6 +429,12 @@ pub fn evaluate(input: &Input) -> Outcome {
         .filter_map(|p| input.tree.read(p))
         .collect::<Vec<_>>()
         .join("\n");
+    // The tests a probe row may name, kept for the fail-closed check of the table after `all` is consumed.
+    let probe_tests: Vec<Check> = all
+        .iter()
+        .filter(|c| matches!(c.kind, Kind::IgnoredTest | Kind::EnvGatedTest))
+        .cloned()
+        .collect();
     for check in all {
         let g = gating::gating(&check, &env);
         let want = required(&check, &reg);
@@ -549,7 +544,25 @@ pub fn evaluate(input: &Input) -> Outcome {
         }
         if matches!(check.kind, Kind::IgnoredTest | Kind::EnvGatedTest) {
             let (file, name) = check.id.split_once("::").unwrap_or((&check.id, ""));
-            if let Some(e) = reg
+            if let Some(row) = probe_of(&input.probes, &check) {
+                // User decision 476: a probe proves itself (`./dev probe run`), so its test needs no entry; an entry that still names it
+                // is stale (the register only shrinks, ER-46).
+                covered = true;
+                state = "probe";
+                if reg.ignored.iter().any(|e| e.path == file && e.tests.iter().any(|t| t == name)) {
+                    finding(
+                        &mut out,
+                        Some(REGISTER),
+                        None,
+                        &check.id,
+                        format!(
+                            "[[ignored]] {file} lists {name}, which the probe `{}` covers (tools/paddock-dev/src/probe.rs PROBES)",
+                            row.name
+                        ),
+                        "Remove the test from the entry.",
+                    );
+                }
+            } else if let Some(e) = reg
                 .ignored
                 .iter()
                 .find(|e| e.path == file && (e.tests.iter().any(|t| t == name) || e.tests.iter().any(|t| t == "*")))
@@ -649,7 +662,7 @@ pub fn evaluate(input: &Input) -> Outcome {
                         "check broken: the CI model cannot resolve {} (a line that would run it), so it cannot say the check is gated",
                         g.unresolved.join(", ")
                     ),
-                    "Make the line resolvable (a literal command, a declared input), or register the check under [[not_gated]] in docs/gates.toml with a reason, owner and review_by.",
+                    "Make the line resolvable (a literal command, a declared input), or register the check under [[not_gated]] in docs/gates.toml with a reason and an owner.",
                 );
             } else {
                 let how = if !g.missing_apps.is_empty() {
@@ -679,7 +692,7 @@ pub fn evaluate(input: &Input) -> Outcome {
                     line,
                     &label,
                     how,
-                    "Add the CI line that runs it, or register it under the right [[...]] table of docs/gates.toml with a reason, owner and review_by.",
+                    "Add the CI line that runs it, or register it under the right [[...]] table of docs/gates.toml with a reason and an owner.",
                 );
                 state = if !g.conditional.is_empty() {
                     "conditional"
@@ -693,6 +706,30 @@ pub fn evaluate(input: &Input) -> Outcome {
         out.rows.push(Row { check, gating: g, state });
     }
 
+    // A probe row that names no such test covers nothing: it fails closed (user decision 476, ER-33).
+    for row in &input.probes {
+        let seen = probe_tests.iter().any(|c| probe_of(std::slice::from_ref(row), c).is_some());
+        if !seen {
+            finding(
+                &mut out,
+                Some("tools/paddock-dev/src/probe.rs"),
+                None,
+                &format!("{}::{}", row.file, row.test),
+                format!(
+                    "the probe `{}` names {}::{}, which is no `#[ignore]`d test (nor a test that returns without {}) of the tree",
+                    row.name,
+                    row.file,
+                    row.test,
+                    if row.vars.is_empty() {
+                        "a variable it names".to_string()
+                    } else {
+                        row.vars.join(" or ")
+                    }
+                ),
+                "Fix the PROBES row, or restore the test.",
+            );
+        }
+    }
     // Stale entries.
     for e in &reg.not_gated {
         if !ids.contains(&e.id) {
@@ -784,7 +821,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             None,
             "defect",
             "says KNOWN DEFECT in a lint allowance but has no [[defect]] entry".into(),
-            "Add a [[defect]] entry (reason, owner, since, review_by) to docs/gates.toml, or fix the defect.",
+            "Add a [[defect]] entry (reason, owner, since) to docs/gates.toml, or fix the defect.",
         );
     }
     for d in reg.defects.iter().filter(|d| !marked.contains(&d.path)) {
@@ -881,6 +918,16 @@ mod tests {
     }
 
     fn run_with(register: Option<&str>, files: &[(&str, &str)], contracts: &[(&str, &str)], planner: &dyn gating::Planner) -> Outcome {
+        run_probes(register, files, contracts, planner, Vec::new())
+    }
+
+    fn run_probes(
+        register: Option<&str>,
+        files: &[(&str, &str)],
+        contracts: &[(&str, &str)],
+        planner: &dyn gating::Planner,
+        probes: Vec<ProbeRow>,
+    ) -> Outcome {
         let tree = MemTree::new(files);
         let mut sources = Sources::default();
         sources.workflows.insert(".gitea/workflows/ci.yml".into(), CI.into());
@@ -896,13 +943,14 @@ mod tests {
             register_text: register.map(str::to_string),
             base_register_text: None,
             history: Vec::new(),
-            today: Date::parse("2026-11-10").unwrap(),
             release_tag: None,
             planner,
             history_error: None,
             warn: false,
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
+            probes,
         })
     }
 
@@ -951,21 +999,22 @@ mod tests {
             register_text: Some(register.to_string()),
             base_register_text: None,
             history: Vec::new(),
-            today: Date::parse("2026-11-10").unwrap(),
             release_tag: None,
             planner: &AllMarks,
             history_error: None,
             warn: false,
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
+            probes: Vec::new(),
         })
     }
 
     const STEP_CI: &str = "on:\n  pull_request:\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev ci run tools hooks\n        continue-on-error: true\n";
     const STEP_CONTRACT: &str = r#"{"hooks": ["bash .claude/hooks/run-tests.sh"]}"#;
-    fn step_register(review_by: &str) -> String {
+    fn step_register() -> String {
         format!(
-            "{REG_HEAD}\n[[report_only]]\nid = \"step:tools/hooks\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = {review_by}\napproved = \"coordinator\"\n"
+            "{REG_HEAD}\n[[report_only]]\nid = \"step:tools/hooks\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\napproved = \"coordinator\"\n"
         )
     }
 
@@ -986,13 +1035,14 @@ mod tests {
             register_text: Some(REG_HEAD.to_string()),
             base_register_text: None,
             history: Vec::new(),
-            today: Date::parse("2026-11-10").unwrap(),
             release_tag: None,
             planner: &AllMarks,
             history_error: None,
             warn: false,
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
+            probes: Vec::new(),
         });
         let m = messages(&o);
         assert!(
@@ -1012,49 +1062,21 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // a continue-on-error step with an entry: no finding about the entry
-        assert!(step(&run_step(&step_register("2026-12-06"), STEP_CI, Some(STEP_CONTRACT))).is_empty());
-        // the entry's review_by passes: the same finding as for a check
-        let m = step(&run_step(&step_register("2026-11-09"), STEP_CI, Some(STEP_CONTRACT)));
-        assert!(m.iter().any(|x| x.contains("review_by 2026-11-09 has passed")), "{m:?}");
+        assert!(step(&run_step(&step_register(), STEP_CI, Some(STEP_CONTRACT))).is_empty());
         // the step blocks (continue-on-error removed): the entry is stale
         let blocking = STEP_CI.replace("        continue-on-error: true\n", "");
-        let m = step(&run_step(&step_register("2026-12-06"), &blocking, Some(STEP_CONTRACT)));
+        let m = step(&run_step(&step_register(), &blocking, Some(STEP_CONTRACT)));
         assert!(m.iter().any(|x| x.contains("is stale: the step blocks now")), "{m:?}");
         // no workflow runs it, or the phase is gone
         let none = "on:\n  pull_request:\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n";
-        let m = step(&run_step(&step_register("2026-12-06"), none, Some(STEP_CONTRACT)));
+        let m = step(&run_step(&step_register(), none, Some(STEP_CONTRACT)));
         assert!(m.iter().any(|x| x.contains("no workflow runs")), "{m:?}");
-        let m = step(&run_step(&step_register("2026-12-06"), STEP_CI, Some(r#"{"tests": []}"#)));
+        let m = step(&run_step(&step_register(), STEP_CI, Some(r#"{"tests": []}"#)));
         assert!(m.iter().any(|x| x.contains("no longer exists")), "{m:?}");
         // a malformed id
-        let bad = step_register("2026-12-06").replace("step:tools/hooks", "step:tools");
+        let bad = step_register().replace("step:tools/hooks", "step:tools");
         let m = messages(&run_step(&bad, STEP_CI, Some(STEP_CONTRACT)));
         assert!(m.iter().any(|x| x.contains("is not `step:<project>/<phase>`")), "{m:?}");
-    }
-
-    /// C100 over the wired `step:tools/hooks` entry with an expiry date, on `today`, against `base` and for `tag`.
-    fn run_sunset(register: &str, base: Option<&str>, today: &str, tag: Option<&str>) -> Outcome {
-        let tree = MemTree::new(&[]);
-        let mut sources = Sources::default();
-        sources.workflows.insert(".gitea/workflows/ci.yml".into(), STEP_CI.into());
-        sources.root_contracts.insert("tools".into(), STEP_CONTRACT.into());
-        evaluate(&Input {
-            tree: &tree,
-            sources: &sources,
-            conformance_list: Ok(LIST.into()),
-            conformance_commands: Some(r#"["list","commands"]"#.into()),
-            dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
-            register_text: Some(register.to_string()),
-            base_register_text: base.map(str::to_string),
-            history: Vec::new(),
-            today: Date::parse(today).unwrap(),
-            release_tag: tag.map(str::to_string),
-            planner: &AllMarks,
-            history_error: None,
-            warn: false,
-            shallow: false,
-            stage: paddock_approvals::Stage::Landing,
-        })
     }
 
     /// C100 over a register with the wired `step:tools/hooks` entry, against `base`, at `stage`.
@@ -1072,13 +1094,14 @@ mod tests {
             register_text: Some(register.to_string()),
             base_register_text: base.map(str::to_string),
             history: Vec::new(),
-            today: Date::parse("2026-11-10").unwrap(),
             release_tag: None,
             planner: &AllMarks,
             history_error: None,
             warn: false,
             shallow: false,
             stage,
+            new_entry_findings: Default::default(),
+            probes: Vec::new(),
         })
     }
 
@@ -1087,7 +1110,7 @@ mod tests {
     #[test]
     fn a_report_only_entry_the_branch_adds_without_approval_warns_at_a_push_and_fails_the_member_gate() {
         use paddock_approvals::Stage;
-        let with = step_register("2026-12-06");
+        let with = step_register();
         let without = with.replace("approved = \"coordinator\"\n", "");
         let lacks = |o: &Outcome| messages(o).iter().any(|m| m.contains("step:tools/hooks") && m.contains("approved"));
         let warned = |o: &Outcome| {
@@ -1110,74 +1133,24 @@ mod tests {
         assert!(lacks(&run_approvals(&bad, base, Stage::BranchPush)));
     }
 
-    /// The sunset rule in C100 (ER-41's time rule), with its positive controls: an overdue report-only entry is a warning on a push
-    /// that does not touch it, and a finding when the push touches it, when the base register cannot be read and on a release tag;
-    /// the week before the date is a reminder warning; before that, nothing.
+    /// User decision 526, positive controls: a report-only entry open since 2025 neither blocks (landing, tag) nor warns, an entry that
+    /// still has a `review_by` is a finding, and the same register without the date is clean.
     #[test]
-    fn an_overdue_report_only_entry_blocks_only_its_own_change_and_a_tag() {
-        let reg = step_register("2026-12-08");
-        let sunset = |o: &Outcome| {
-            o.findings
-                .iter()
-                .filter(|f| f.sunset)
-                .map(|f| format!("{} {}", f.id, f.message))
-                .collect::<Vec<_>>()
-        };
-        let warned = |o: &Outcome| o.warnings.iter().filter(|w| w.sunset).count();
-        // before the reminder: nothing
-        let o = run_sunset(&reg, Some(&reg), "2026-11-30", None);
-        assert!(sunset(&o).is_empty() && warned(&o) == 0, "{:?}", o.warnings);
-        // the reminder week: a warning only
-        let o = run_sunset(&reg, Some(&reg), "2026-12-02", None);
-        assert!(sunset(&o).is_empty() && warned(&o) == 1, "{:?}", o.warnings);
-        assert!(o.warnings[0].message.contains("is near"), "{:?}", o.warnings);
-        assert!(
-            o.warnings[0]
-                .warning()
-                .starts_with("::warning file=docs/gates.toml::C100 register "),
-            "{:?}",
-            o.warnings
-        );
-        // overdue, untouched: a warning, never a finding on an unrelated push
-        let o = run_sunset(&reg, Some(&reg), "2026-12-09", None);
-        assert!(sunset(&o).is_empty() && warned(&o) == 1, "{:?} {:?}", messages(&o), o.warnings);
-        // overdue and touched by this change (the entry differs from the base's): a finding
-        let touched = reg.replace("reason = \"x\"", "reason = \"x, reworded\"");
-        let m = sunset(&run_sunset(&touched, Some(&reg), "2026-12-09", None));
-        assert!(m.iter().any(|x| x.contains("review_by 2026-12-08 has passed")), "{m:?}");
-        // overdue, the base register unreadable: not measured never passes
-        assert_eq!(sunset(&run_sunset(&reg, None, "2026-12-09", None)).len(), 1);
-        // overdue, a release tag: a finding
-        assert_eq!(sunset(&run_sunset(&reg, Some(&reg), "2026-12-09", Some("dyno-v1.2.0"))).len(), 1);
-    }
-
-    /// User decision 298: a `[[not_gated]]` date within a week is a warning naming the entry, its date and the next step; eight days
-    /// ahead nothing; on the date still a warning; the day after it blocks as before. `today` is injected.
-    #[test]
-    fn a_not_gated_review_date_warns_a_week_ahead_and_blocks_after_the_date() {
-        let reg = format!(
-            "{REG_HEAD}\n[[not_gated]]\nid = \"C06\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = 2026-12-08\napproved = \"coordinator\"\n"
-        );
-        let near = |o: &Outcome| o.warnings.iter().filter(|w| w.sunset).count();
-        let o = run_sunset(&reg, Some(&reg), "2026-11-30", None);
-        assert_eq!(near(&o), 0, "eight days ahead: {:?}", o.warnings);
-        for day in ["2026-12-01", "2026-12-07", "2026-12-08"] {
-            let o = run_sunset(&reg, Some(&reg), day, None);
-            assert_eq!(near(&o), 1, "{day}: {:?}", o.warnings);
-            let w = o.warnings.iter().find(|w| w.sunset).unwrap();
-            assert!(w.message.contains("2026-12-08") && w.fix.contains("Gates-date:"), "{w:?}");
-            assert!(w.warning().starts_with("::warning file=docs/gates.toml::C100 register "), "{w:?}");
-            assert!(!messages(&o).iter().any(|m| m.contains("has passed")), "{day}: {:?}", messages(&o));
+    fn a_long_open_entry_blocks_nothing_and_a_dated_entry_is_refused() {
+        use paddock_approvals::Stage;
+        let old = step_register().replace("since = 2026-11-08", "since = 2025-01-01");
+        for stage in [Stage::BranchPush, Stage::MemberGate, Stage::Landing] {
+            let o = run_approvals(&old, Some(&old), stage);
+            assert!(
+                !messages(&o).iter().any(|m| m.contains("step:tools/hooks")),
+                "{stage:?}: {:?}",
+                messages(&o)
+            );
+            assert!(o.warnings.is_empty(), "{stage:?}: {:?}", o.warnings);
         }
-        let o = run_sunset(&reg, Some(&reg), "2026-12-09", None);
-        assert!(
-            messages(&o)
-                .iter()
-                .any(|m| m.contains("[[not_gated]] C06: review_by 2026-12-08 has passed")),
-            "{:?}",
-            messages(&o)
-        );
-        assert_eq!(near(&o), 0);
+        let dated = old.replace("approved", "review_by = 2025-02-01\napproved");
+        let m = messages(&run_approvals(&dated, Some(&old), Stage::Landing));
+        assert!(m.iter().any(|x| x.contains("review_by") && x.contains("decision 526")), "{m:?}");
     }
 
     #[test]
@@ -1210,7 +1183,7 @@ mod tests {
         assert!(o.findings[0].annotation().contains(" Fix: "));
         // registered: no finding
         let reg = format!(
-            "{REG_HEAD}\n[[not_gated]]\nid = \"C13\"\napps = [\"dyno\"]\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = 2026-12-06\napproved = \"coordinator\"\n"
+            "{REG_HEAD}\n[[not_gated]]\nid = \"C13\"\napps = [\"dyno\"]\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\napproved = \"coordinator\"\n"
         );
         assert!(run(Some(&reg), &[], &[("dyno", RUST_APP)]).findings.is_empty());
     }
@@ -1219,23 +1192,17 @@ mod tests {
     fn the_register_cannot_go_stale() {
         // the entry still lists an app that is no longer a gap (pitcrew has no Rust, so it is not applicable)
         let reg = format!(
-            "{REG_HEAD}\n[[not_gated]]\nid = \"C13\"\napps = [\"dyno\", \"pitcrew\"]\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = 2026-12-06\napproved = \"coordinator\"\n"
+            "{REG_HEAD}\n[[not_gated]]\nid = \"C13\"\napps = [\"dyno\", \"pitcrew\"]\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\napproved = \"coordinator\"\n"
         );
         let m = messages(&run(Some(&reg), &[], &[("dyno", RUST_APP), ("pitcrew", "{}")]));
         assert!(m.iter().any(|x| x.contains("lists pitcrew which is now gated")), "{m:?}");
         // an entry for a check that is gated, and one that does not exist
         let reg = format!(
-            "{REG_HEAD}\n[[not_gated]]\nid = \"C06\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = 2026-12-06\napproved = \"coordinator\"\n\n[[not_gated]]\nid = \"C99\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = 2026-12-06\napproved = \"coordinator\"\n"
+            "{REG_HEAD}\n[[not_gated]]\nid = \"C06\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\napproved = \"coordinator\"\n\n[[not_gated]]\nid = \"C99\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-08\napproved = \"coordinator\"\n"
         );
         let m = messages(&run(Some(&reg), &[], &[]));
         assert!(m.iter().any(|x| x.contains("C06") && x.contains("stale")), "{m:?}");
         assert!(m.iter().any(|x| x.contains("C99") && x.contains("no longer exists")), "{m:?}");
-        // an expired entry
-        let reg = format!(
-            "{REG_HEAD}\n[[not_gated]]\nid = \"C13\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-10-01\nreview_by = 2026-10-20\napproved = \"coordinator\"\n"
-        );
-        let m = messages(&run(Some(&reg), &[], &[]));
-        assert!(m.iter().any(|x| x.contains("has passed")), "{m:?}");
     }
 
     #[test]
@@ -1266,7 +1233,7 @@ mod tests {
         assert_eq!(m.iter().filter(|x| x.starts_with("ignored-test")).count(), 2, "{m:?}");
         // good: one entry not-gated, one measurement that a results block records
         let reg = format!(
-            "{REG_HEAD}\n[[ignored]]\npath = \"crates/a/tests/it.rs\"\ntests = [\"vm_one\"]\ngate = \"not-gated\"\nreason = \"vm\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = 2026-12-06\napproved = \"coordinator\"\n\n[[ignored]]\npath = \"crates/a/tests/it.rs\"\ntests = [\"bench_one\"]\ngate = \"measurement\"\nreason = \"bench\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = 2026-12-06\napproved = \"coordinator\"\n"
+            "{REG_HEAD}\n[[ignored]]\npath = \"crates/a/tests/it.rs\"\ntests = [\"vm_one\"]\ngate = \"not-gated\"\nreason = \"vm\"\nowner = \"o\"\nsince = 2026-11-08\napproved = \"coordinator\"\n\n[[ignored]]\npath = \"crates/a/tests/it.rs\"\ntests = [\"bench_one\"]\ngate = \"measurement\"\nreason = \"bench\"\nowner = \"o\"\nsince = 2026-11-08\napproved = \"coordinator\"\n"
         );
         let mut with_bench = files.to_vec();
         with_bench.push(("notes/bench.txt", "results: crates/a/tests/it.rs bench_one 12 ms"));
@@ -1280,13 +1247,92 @@ mod tests {
         assert!(m.iter().any(|x| x.contains("vm_gone")), "{m:?}");
     }
 
+    fn probe_row(file: &str, test: &str, vars: &[&str]) -> ProbeRow {
+        ProbeRow {
+            name: "p".into(),
+            file: file.into(),
+            test: test.into(),
+            vars: vars.iter().map(|v| v.to_string()).collect(),
+        }
+    }
+
+    /// User decision 476, with its positive control (ER-33): a probe row covers its `#[ignore]`d test with no register entry; hide the row
+    /// and the register goes red for that test; an entry that still lists a covered test, a row naming a test that is gone or not ignored are findings.
+    #[test]
+    fn a_probe_row_covers_its_ignored_test_and_hiding_the_row_turns_it_red() {
+        let files = [
+            ("crates/a/Cargo.toml", "[workspace]\n"),
+            (
+                "crates/a/tests/it.rs",
+                "#[test]\n#[ignore = \"reads the machine\"]\nfn real_one() {}\n#[test]\nfn plain() {}\n",
+            ),
+        ];
+        let row = probe_row("crates/a/tests/it.rs", "real_one", &[]);
+        // covered: no entry, no finding
+        let o = run_probes(Some(REG_HEAD), &files, &[], &AllMarks, vec![row.clone()]);
+        assert!(o.findings.is_empty(), "{:?}", messages(&o));
+        assert!(o.rows.iter().any(|r| r.check.id.ends_with("::real_one") && r.state == "probe"));
+        // positive control: the same tree with the row hidden is red for that test
+        let m = messages(&run_probes(Some(REG_HEAD), &files, &[], &AllMarks, Vec::new()));
+        assert!(m.iter().any(|x| x.starts_with("ignored-test") && x.contains("real_one")), "{m:?}");
+        // an entry that still lists the covered test is stale
+        let reg = format!(
+            "{REG_HEAD}\n[[ignored]]\npath = \"crates/a/tests/it.rs\"\ntests = [\"real_one\"]\ngate = \"not-gated\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-08\napproved = \"coordinator\"\n"
+        );
+        let m = messages(&run_probes(Some(&reg), &files, &[], &AllMarks, vec![row]));
+        assert!(m.iter().any(|x| x.contains("which the probe `p` covers")), "{m:?}");
+        // a row naming a test that is gone, or one that is not ignored, fails closed
+        for test in ["gone", "plain"] {
+            let m = messages(&run_probes(
+                Some(REG_HEAD),
+                &files,
+                &[],
+                &AllMarks,
+                vec![probe_row("crates/a/tests/it.rs", test, &[])],
+            ));
+            assert!(
+                m.iter()
+                    .any(|x| x.contains(&format!("the probe `p` names crates/a/tests/it.rs::{test}"))),
+                "{test}: {m:?}"
+            );
+        }
+        // an ignored test with neither a row nor an entry is still a finding
+        let m = messages(&run_probes(
+            Some(REG_HEAD),
+            &files,
+            &[],
+            &AllMarks,
+            vec![probe_row("crates/a/tests/it.rs", "gone", &[])],
+        ));
+        assert!(m.iter().any(|x| x.starts_with("ignored-test") && x.contains("real_one")), "{m:?}");
+    }
+
+    /// A test that returns at once without the probe's own variable is covered by the row that names that variable, and by no other row.
+    #[test]
+    fn a_probe_row_covers_an_env_gated_test_only_for_its_own_variable() {
+        let files = [
+            ("crates/a/Cargo.toml", "[workspace]\n"),
+            (
+                "crates/a/tests/it.rs",
+                "#[test]\nfn replay() {\n    let Ok(spec) = std::env::var(\"MODEL_REPLAY\") else {\n        return;\n    };\n    let _ = spec;\n}\n",
+            ),
+        ];
+        let ok = probe_row("crates/a/tests/it.rs", "replay", &["MODEL_REPLAY"]);
+        let o = run_probes(Some(REG_HEAD), &files, &[], &AllMarks, vec![ok]);
+        assert!(o.findings.is_empty(), "{:?}", messages(&o));
+        let other = probe_row("crates/a/tests/it.rs", "replay", &["SOMETHING_ELSE"]);
+        let m = messages(&run_probes(Some(REG_HEAD), &files, &[], &AllMarks, vec![other]));
+        assert!(m.iter().any(|x| x.contains("the probe `p` names")), "{m:?}");
+        assert!(m.iter().any(|x| x.starts_with("env-gated-test")), "{m:?}");
+    }
+
     #[test]
     fn docs_naming_a_missing_check_fail_unless_planned() {
         let files = [("AGENTS.md", "register check C58 and C06\n")];
         let m = messages(&run(Some(REG_HEAD), &files, &[]));
         assert!(m.iter().any(|x| x.starts_with("docs names check C58")), "{m:?}");
         let reg = format!(
-            "{REG_HEAD}\n[[planned]]\nid = \"C58\"\nadr = \"0034\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = 2026-12-06\napproved = \"coordinator\"\n"
+            "{REG_HEAD}\n[[planned]]\nid = \"C58\"\nadr = \"0034\"\nowner = \"o\"\nsince = 2026-11-08\napproved = \"coordinator\"\n"
         );
         assert!(run(Some(&reg), &files, &[]).findings.is_empty());
     }
@@ -1316,7 +1362,7 @@ mod tests {
             "{m:?}"
         );
         let reg = format!(
-            "{REG_HEAD}\n[[defect]]\npath = \"apps/dyno/crates/a/src/paths.rs\"\nreason = \"shared /tmp folder\"\nowner = \"Dyno security fix (fix/dyno-no-shared-tmp-fallback)\"\nsince = 2026-11-08\nreview_by = 2026-12-06\napproved = \"coordinator\"\n"
+            "{REG_HEAD}\n[[defect]]\npath = \"apps/dyno/crates/a/src/paths.rs\"\nreason = \"shared /tmp folder\"\nowner = \"Dyno security fix (fix/dyno-no-shared-tmp-fallback)\"\nsince = 2026-11-08\napproved = \"coordinator\"\n"
         );
         assert!(run(Some(&reg), &files, &[]).findings.is_empty());
         // the defect is fixed (the marker is gone) but the entry stays

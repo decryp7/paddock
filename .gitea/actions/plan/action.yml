@@ -22,9 +22,6 @@ inputs:
   schedule-workflow:
     description: "The calling workflow's file (nightly.yml): a scheduled run of it ends early while a train is in CI (./dev ci schedule-skip). Empty: no such check."
     default: ""
-  release:
-    description: "'true' in a release workflow (a rule 54 dispatch counts as a release): ./dev never downloads its tool, whatever the ref (ADR 0022 section 3.3)."
-    default: "false"
   full:
     description: "'true' when this run tests everything its plan can reach (a tag, a gates dispatch), the scope of the `plan scope:` line `./dev ci verdict` reads (run_scope, ADR 0113). Default 'false': never full."
     default: "false"
@@ -54,7 +51,7 @@ runs:
         producer: "true"
       env:
         PADDOCK_DEV_TOKEN: ${{ inputs.dev-token }}
-        PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == 'true' || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+        PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     # The caller checks out with fetch-depth 1 on pushes to main (only `git ls-remote` is used: credentials and remote URL).
     # Exact-key lookup only: nothing is downloaded. The marker is saved by nightly-mark after a fully green run.
     - id: green
@@ -87,7 +84,7 @@ runs:
         TAG_PATTERN: ${{ inputs.tag-pattern }}
         PLAN_TOKEN: ${{ inputs.token }}
         PADDOCK_DEV_TOKEN: ${{ inputs.dev-token }}
-        PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == 'true' || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+        PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       run: |
         TAGS=""
         if [ "$EVENT" = push ] && [ "$REF" = "$MAIN_REF" ]; then

@@ -227,6 +227,7 @@ mod tests {
     fn hard_links_share_an_identity() {
         let t = paddock_testkit::private_tempdir().unwrap();
         std::fs::write(t.path().join("a"), b"hello").unwrap();
+        // conformance: not-a-program — a data file of a test of file identity, never run
         std::fs::hard_link(t.path().join("a"), t.path().join("b")).unwrap();
         let (a, b) = (
             OsDirSource.stat(&t.path().join("a")).unwrap(),

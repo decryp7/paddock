@@ -1,0 +1,8 @@
+2026-12-09T21:03:11.1477740Z Job: temp-sweep
+2026-12-09T21:03:50.5054180Z Success - Post ./.gitea/actions/job-isolation
+2026-12-09T21:03:50.5059870Z Success - Post ./.gitea/actions/job-isolation
+2026-12-09T21:03:50.5066270Z Success - Post ./dev tool cache
+2026-12-09T21:03:50.5067820Z Success - Post ./.gitea/actions/build-jobs
+2026-12-09T21:03:50.8599040Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:03:50.8602240Z Cleaning up container for job temp sweep (the host's temp folder, our leftovers)
+2026-12-09T21:03:51.4555580Z Job succeeded

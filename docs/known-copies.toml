@@ -12,7 +12,7 @@
 #            the literal). Without symbols, any counted change to a matching file touches the member. Only non-test source
 #            files count (no tests, fixtures, manifests, lockfiles, docs or generated files).
 #
-# Check C58 (ADR 0034 §3, follow-up WP-1):
+# The copies check (ADR 0034 §3, follow-up WP-1; never built, its gate-register entry was deleted 2026-12-07, user decision 299). It would:
 #   - a change that touches one member of a mechanism touches every other copy and a built canonical, or waives a member
 #     in a commit that touches the mechanism:  Copies-waived: <mechanism-id> <member-path>: <reason>
 #     (`*` for the member path only when the mechanism has at most two members besides wiring)
@@ -206,13 +206,13 @@ adr = "0030"
   paths = ["apps/spotter/crates/spotter-render/src/**"]
   owner = "spotter"
   delete_by = "spotter-v1.1.0"
-  note = "Has --disable-field-trial-config, not the NetworkServiceSandbox switch the canonical has. The fixed 20 s START_LIMIT start is fixed with StartWatch on spotter/run-state 3a83731eb and lands with the Spotter 1.0 batch (waived in fix/chromium-start-judge). Consolidation ADR right after the Spotter tag. answer.rs ported from 8d8424805 (the judged wait for the commands that open a page). wait_ready bounds each look by the page's remaining time (fix/spotter-dyno-ci-flakes, CI run 8060), as the canonical now does."
+  note = "Has --disable-field-trial-config, not the NetworkServiceSandbox switch the canonical has. The fixed 20 s START_LIMIT start is fixed with StartWatch on spotter/run-state 3a83731eb and lands with the Spotter 1.0 batch (waived in fix/chromium-start-judge). Consolidation ADR right after the Spotter tag. answer.rs ported from 8d8424805 (the judged wait for the commands that open a page). wait_ready bounds each look by the page's remaining time (fix/spotter-dyno-ci-flakes, CI run 8060), as the canonical now does. Missing here: the canonical's end of a denied download before the close (fix/chromium-cancelled-load, CI run 11032): Page::navigate returns on the answer while Chrome still has the download in progress, and Chrome on macOS then holds Browser.close on a modal alert until the tree is ended."
 
   [[mechanism.copy]]
   paths = ["apps/debrief/crates/chromium-driver/src/**"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
-  note = "The start is judged by paddock-proc's StartWatch like the canonical's (fix/chromium-start-judge, the real_browser flake of CI 7213/7250), and so are its first answers (answer.rs, ported from 8d8424805 and 2dd883b47 on fix/debrief-train5-waits after CI 7963). It also has Answers::Judged, the test form that judges every answer and page load until the kit's hang guard (ADR 0071), which the canonical lacks; still no NetworkServiceSandbox switch. It has no wait_ready (its callers poll in the app's renderer.rs, which keeps the fixed 10 s per look: its 10 minute challenge wait must still fail on a hung tab), so the same fix is Page::evaluate_within, load_finished_within and challenge_within, for a caller whose own time is shorter (CI run 8060). Adopt the canonical instead of patching further."
+  note = "The start is judged by paddock-proc's StartWatch like the canonical's (fix/chromium-start-judge, the real_browser flake of CI 7213/7250), and so are its first answers (answer.rs, ported from 8d8424805 and 2dd883b47 on fix/debrief-train5-waits after CI 7963). It also has Answers::Judged, the test form that judges every answer and page load until the kit's hang guard (ADR 0071), which the canonical lacks; still no NetworkServiceSandbox switch. It has no wait_ready (its callers poll in the app's renderer.rs, which keeps the fixed 10 s per look: its 10 minute challenge wait must still fail on a hung tab), so the same fix is Page::evaluate_within, load_finished_within and challenge_within, for a caller whose own time is shorter (CI run 8060). Adopt the canonical instead of patching further. Missing here: the canonical's end of a denied download before the close (fix/chromium-cancelled-load, CI run 11032): Page::navigate returns on the answer while Chrome still has the download in progress, and Chrome on macOS then holds Browser.close on a modal alert until the tree is ended."
 
 [[mechanism]]
 id = "instance-lock"
@@ -843,23 +843,6 @@ adr = "0012"
 # =====================================================================================================================
 
 [[mechanism]]
-id = "release-publish-script"
-title = "Publishing a Gitea release for a tag through the API"
-canonical = "@decryp7/paddock-conformance"
-paths = ["conformance/release/publish.mjs"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/pacenotes/scripts/release/publish.mjs"]
-  owner = "pacenotes"
-  delete_by = "pacenotes-v1.0.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/sighter/scripts/release/publish.mjs"]
-  owner = "sighter"
-  delete_by = "sighter-v1.0.0"
-
-[[mechanism]]
 id = "icon-check-script"
 title = "Checking an app's icon set (sizes, formats, the family style)"
 canonical = "icons"
@@ -908,7 +891,7 @@ status = "built"
   note = "Byte-identical to the canonical."
 
   [[mechanism.copy]]
-  paths = ["scripts/svg-drift.mjs"]
+  paths = ["tools/paddock-dev/src/svg_drift.rs"]
   symbols = ["text:EXPORT_ARGS"]
   owner = "paddock"
   delete_by = "v0.5.0"
@@ -1007,7 +990,14 @@ adr = "0041"
   paths = ["apps/dyno/app/src/testing/settle.ts"]
   owner = "dyno"
   delete_by = "dyno-v1.3.0"
-  note = "The fake-clock settle (settle, useSettleClock, untilResolved); it moves to @decryp7/paddock-ui/testing (ADR 0041 WP-3) and the apps then call it."
+  note = "The fake-clock settle (settle, useSettleClock, untilResolved); it moves to @decryp7/paddock-ui/testing (ADR 0041 WP-3, and ADR 0082 §3 `settleUntil`/`untilState`) and the apps then call it. `untilResolved` is the `until` copy: audit 2026-11-22."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src/testing/helpers.ts"]
+  symbols = ["item:settleUntil"]
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "Debrief's `settleUntil` (a fixture settled until a condition holds): the `until` copy that ADR 0082 §3 names as the shared `settleUntil`/`untilState` in @decryp7/paddock-ui/testing. Registered 2026-11-22 (ADR audit)."
 
   [[mechanism.copy]]
   paths = ["apps/pitcrew/app/src/testing/test-helpers.ts"]
@@ -1079,6 +1069,47 @@ adr = "docs/adr/0025-ci-job-isolation.md"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The shell kit runs one release in parallel with `dev ci isolation` (plan decision D5, `PADDOCK_CI_KIT=shell` as the fallback); `conformance/test/job-isolation.test.mjs` runs the same cases against both (ISOLATION_CMD). The retirement PR after the next app tag whose release run went through the Rust path green deletes the scripts, that switch and this entry; the date follows that point (a paddock tag, as no app tag fits `owner = paddock`)."
+
+# =====================================================================================================================
+# Downloads: one curl run per try, our own bounded retry, success only when the file exists (docs/lessons.md, 2026-12-19)
+# =====================================================================================================================
+
+[[mechanism]]
+id = "download-loop"
+title = "A download with a bounded retry that does not trust curl's exit code alone (no curl --retry; the file must exist)"
+canonical = "tools/paddock-dev"
+paths = ["tools/paddock-dev/src/download.rs"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = [".gitea/actions/setup-rust/action.yml"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop (4 tries, sleep 1 2 3, `[ -f ]`). It goes with the shell setup-rust, when `dev ci setup-rust` is the only path; same for the other shell sites of this mechanism."
+
+  [[mechanism.copy]]
+  paths = [".gitea/actions/gitleaks/action.yml"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop; a step with no Rust twin, so it stays until the gitleaks step is a `dev ci` command."
+
+  [[mechanism.copy]]
+  paths = ["conformance/ci/host/host-tools.sh"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop; its Rust twin is ci_host/host_tools.rs (it calls download::fetch), the shell goes with the shell kit."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/crates/debrief-store-duck/scripts/fetch-libduckdb.sh"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop; a standalone script that runs before a build and stays a script. The register has no form for a copy that stays, so the date is a review point: moved only with Copies-date, not a promise to delete."
+
+  [[mechanism.copy]]
+  paths = ["ci-image/fetch-verified.sh"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop with its own flags (--connect-timeout, --max-time, --max-filesize); it runs inside the image build and stays a script. The register has no form for a copy that stays, so the date is a review point: moved only with Copies-date, not a promise to delete."
 
 # =====================================================================================================================
 # CI kit: setup-rust's compile cache (docs/plans/ci-in-rust.md, step 1)
@@ -1422,22 +1453,22 @@ status = "built"
   note = "The shell scripts' copy (safe_rm): the CI kit's shell fallback and the dev scripts run without the paddock-dev binary. Same root and path rules, read lexically; Windows paths are spelled by cygpath -m first. conformance/test/safe-rm.test.mjs tests it in bash and sh; there is no parity table with the Rust guard yet. Goes with the shell kit (docs/plans/ci-in-rust.md, WP-11) for the CI scripts; the dev scripts move to `./dev` or keep it."
 
 # =====================================================================================================================
-# The npm audit exceptions list (scripts/npm-audit-allow.json)
+# The npm audit report reader (`npm audit --json` text to advisories, and "did not look" cases)
 # =====================================================================================================================
 
 [[mechanism]]
-id = "npm-audit-allow-reader"
-title = "Reading and checking the approved npm audit exceptions (id, reason, approver, approval day, later review day, no duplicates; an entry counts until its review day)"
-canonical = "scripts"
-paths = ["scripts/npm-audit.mjs"]
-symbols = ["text:parseAllow", "text:reviewBy"]
+id = "npm-audit-report-reader"
+title = "Reading an `npm audit --json` report: advisories at high or critical, and what counts as not measured (no JSON, error object, no vulnerabilities, zero dependencies, unknown severity)"
+canonical = "tools/paddock-dev/src/audit/parse.rs"
+paths = ["tools/paddock-dev/src/audit/parse.rs"]
+symbols = ["fn:parse_npm"]
 status = "built"
 
   [[mechanism.copy]]
-  paths = ["tools/paddock-dev/src/audit/allow.rs"]
+  paths = ["tools/paddock-dev/src/audit/plain.rs"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "`./dev audit` reads the same scripts/npm-audit-allow.json in Rust (parse_allow, Exception::live) so the nightly and the train audit honour the approved exceptions; the app jobs' plain audit is the script. scripts/npm-audit-fixtures.json holds the cases (reports and allow lists, valid and invalid, the 90-day cap, not-measured reports); scripts/npm-audit.test.mjs and tools/paddock-dev/src/audit/tests.rs (every_shared_report_fixture_is_read_as_the_script_reads_it, every_shared_allow_fixture_is_read_as_the_script_reads_it) both read that one file, so the two readers cannot drift. Goes when the app jobs' audit moves onto `./dev audit` and the script is retired."
+  note = "`dev audit npm` (the apps' plain audit, ported from the retired npm-audit script, decision 379) judges one app's report with the script's ids (the GHSA id found in the url, one finding per id) and keeps the script's lines and exit codes; `parse_npm` judges a whole repository with dependency paths. Both read the same not-measured cases from scripts/npm-audit-fixtures.json (tests.rs). The allow list's reader is one: npm_allow.rs."
 
 # =====================================================================================================================
 # The re-land rule (what a re-land subject is, which body line names its revert)
@@ -1477,20 +1508,13 @@ adr = "0022"
     "conformance/src/util/mask-rust.mjs",
     "conformance/src/util/workflows.mjs",
     "conformance/src/util/windows-bash.mjs",
-    "conformance/src/util/md-tables.mjs",
     "conformance/src/util/version.mjs",
     "conformance/src/util/scope.mjs",
     "conformance/src/util/full-checkout.mjs",
   ]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The checks C39, C53, C120, C123 and C131 have no JavaScript module any more (C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25): `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
-
-  [[mechanism.copy]]
-  paths = ["conformance/src/checks/C139-e2e-ready-directives.mjs"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "C139 is the one check with a module in both hosts (tools/paddock-dev/src/check/c139.rs); tests/it/check_c139.rs runs both on the same trees and on this one. It is the next to retire as the 12 were (record its answers, delete the module)."
+  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The checks C39, C53, C120, C123, C131 and C139 have no JavaScript module any more, nor C15, C16, C31, C57 and C112 (C139 on 2026-12-11; C15, C16, C31, C57 and C112 by decision 371, 2026-12-11; C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25): `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
 
 # =====================================================================================================================
 # File identity (which file a path names: device and inode, volume serial and file index)
@@ -1531,6 +1555,47 @@ status = "built"
   owner = "dyno"
   delete_by = "dyno-v1.2.0"
   note = "A benchmark scratch folder's identity as text: dev:ino on Unix (symlink_metadata), volume:index from dyno-platform's fileid on Windows."
+
+# =====================================================================================================================
+# Children's environment, folder watching (ADR audit 2026-11-22, rule 55)
+# =====================================================================================================================
+
+[[mechanism]]
+id = "child-env-kept-list"
+title = "The list of variables a child process inherits after the environment is cleared (ER-47, ADR 0100)"
+canonical = "paddock-proc"
+paths = ["crates/paddock-proc/src/command.rs"]
+symbols = ["item:KEPT_ENV"]
+status = "built"
+adr = "0100"
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/crates/debrief-ipc/src/process.rs"]
+  symbols = ["item:KEPT_ENV"]
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "Debrief's own `KEPT_ENV`, used by its engine launcher and the plugin host's built-ins; it becomes `paddock_proc::KEPT_ENV` (plus any Debrief-only names as a listed extra). Registered 2026-11-22 (ADR audit)."
+
+  [[mechanism.copy]]
+  paths = ["apps/pitwall/crates/pitwall-server/src/process.rs"]
+  symbols = ["item:KEPT_ENV"]
+  owner = "pitwall"
+  delete_by = "pitwall-v1.2.0"
+  note = "Pitwall's own `KEPT_ENV` for the engine it starts (no tokens, proxies or user variables); it becomes `paddock_proc::KEPT_ENV`. Registered 2026-11-22 (ADR audit)."
+
+[[mechanism]]
+id = "folder-watch"
+title = "Watching a folder: change events, a debounce on the shared clock, a watcher thread (plan X23)"
+canonical = "paddock-watch"
+paths = ["crates/paddock-watch/src/**"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src-tauri/src/live.rs"]
+  symbols = ["text:notify_debouncer_mini"]
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "Debrief's own `notify` watcher (notify-debouncer-mini) behind the engine's FileWatcher port; paddock-watch was built to replace it (its doc names Debrief) and pins notify 8. Debrief moves onto `paddock_watch::NotifySource`, so the family has one notify version and no fork of notify 9. Registered 2026-11-22 (ADR audit)."
 
 # =====================================================================================================================
 # Ending the processes a unit of work started (ADR 0112, rule 97)
@@ -1602,3 +1667,187 @@ adr = "0123"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The nightly's `installers (<App>, ...)` jobs are matched by their display name. They run only in the nightly and are never reused, so the scope line carries no name for them (ADR 0123 §3, out of scope on purpose); the match leaves when the nightly's installer jobs are written into the line or the nightly is split by app."
+
+# =====================================================================================================================
+# Reading production Rust without its test items (rule 131, decision 785)
+# =====================================================================================================================
+
+[[mechanism]]
+id = "test-item-blanker"
+title = "Blanking the test-only items of a Rust file, item by item, so an audit reads production code (rule 131)"
+canonical = "tools/paddock-dev"
+paths = ["tools/paddock-dev/src/check/lex/rust.rs", "conformance/src/util/rust-test-items.mjs"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/checks/C54-background-qos.mjs"]
+  symbols = ["item:cfgTestLines"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C54 `cfgTestLines` sees only `#[cfg(test)] mod x {`, not `cfg(all(test, ..))` or a test fn. Moves to `withoutTestItems`."
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/checks/C71-test-timing.mjs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C71's own test-region function. Moves to `withoutTestItems`."
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/checks/C85-features-register.mjs"]
+  symbols = ["item:rustProduction"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C85 `rustProduction`: its own test-item blanker. Moves to `withoutTestItems`."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/check/c120.rs"]
+  symbols = ["item:TEST_MODULE"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "c120 `TEST_MODULE` reads only the plain `#[cfg(test)] mod x {` form, as its doc comment says. Moves to `without_test_items`."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/check/c178.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy; one shared `is_test_only(attrs)` in `check::lex`, calling `implies_test`, replaces all eight (audit 2026-12-19, WP-3)."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/check/c181.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/check/c192.rs"]
+  symbols = ["item:cfg_test"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `cfg_test` copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/ipc_endpoints.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "two syn `is_test_attr`-style copies."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/merge_check/testnames.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/test_cost.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/tests/it/queued_wait_lint.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/tests/it/folder_time_lint.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["crates/paddock-repo-graph/src/model/guard.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "its own brace skip. A crate cannot depend on tools/paddock-dev; it has the `RustLex` port it could use, or the shared crate of decision 785's fallback."
+
+  [[mechanism.copy]]
+  paths = ["crates/paddock-repo-graph/src/model/os/tests.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "a private item-by-item blanker in a test (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-ui/shell/notify/src/cause-codes.spec.ts"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "a private item-by-item blanker in a UI spec, which cannot import conformance (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/dyno/scripts/check-wording.mjs"]
+  kind = "copy"
+  owner = "dyno"
+  delete_by = "dyno-v1.2.0"
+  note = "app self-scan: cuts at the first test attribute and hides 12 files (c199::EXCEPTIONS). Moves with the follow-up branch of decision 785."
+
+  [[mechanism.copy]]
+  paths = ["apps/dyno/app/src-tauri/src/service_ops.rs"]
+  kind = "copy"
+  owner = "dyno"
+  delete_by = "dyno-v1.2.0"
+  note = "app self-scan: cuts at the first test attribute and hides quit.rs below it (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/dyno/crates/dyno-agent/src/bench_child.rs"]
+  kind = "copy"
+  owner = "dyno"
+  delete_by = "dyno-v1.2.0"
+  note = "app self-scan, latent (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/dyno/crates/dyno-agent/tests/no_real_machine.rs"]
+  kind = "copy"
+  owner = "dyno"
+  delete_by = "dyno-v1.2.0"
+  note = "app self-scan: `test_part` reads from the first test module on (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/crates/debrief-ai/src/removed_phrases.rs"]
+  kind = "copy"
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "app self-scan: hides 2 files (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src-tauri/src/commands.rs"]
+  symbols = ["item:production_part"]
+  kind = "copy"
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "app self-scan: `production_part` stops at the first inline test module (not seen by C199: a function, not a landmark text)."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src-tauri/tests/it/window_commands.rs"]
+  kind = "copy"
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "app self-scan (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/pitwall/crates/pitwall-server/tests/it/privacy.rs"]
+  kind = "copy"
+  owner = "pitwall"
+  delete_by = "pitwall-v1.2.0"
+  note = "app self-scan, latent (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/pitwall/crates/pitwall-server/src/service/mod.rs"]
+  kind = "copy"
+  owner = "pitwall"
+  delete_by = "pitwall-v1.2.0"
+  note = "app self-scan of the elevated path, latent (c199::EXCEPTIONS)."

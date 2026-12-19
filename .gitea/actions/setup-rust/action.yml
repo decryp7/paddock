@@ -1,5 +1,5 @@
 name: setup-rust
-description: "The Rust toolchain with components and targets (here, before ./dev), CARGO_BUILD_JOBS for the runner (`./dev ci build-jobs`) when no earlier step set it, then `./dev ci setup-rust`: sccache (installed, checksum-verified, when the runner has none) on the local disk or the shared Redis backend, and the Tauri Linux libraries on request. A release, rule 54 or tag run keeps the shell steps until the release-path lane (docs/plans/ci-in-rust.md)."
+description: "The Rust toolchain with components and targets (here, before ./dev), the job's host load logged (`./dev ci build-jobs`; no job or thread number is set), then `./dev ci setup-rust`: sccache (installed, checksum-verified, when the runner has none) on the local disk or the shared Redis backend, and the Tauri Linux libraries on request. A release, rule 54 or tag run keeps the shell steps until the release-path lane (docs/plans/ci-in-rust.md)."
 inputs:
   toolchain:
     description: "Toolchain channel or version. Empty (the default) means the `channel` of the root rust-toolchain.toml, the family's one Rust version (stable when the checkout has no such file)."
@@ -13,8 +13,11 @@ inputs:
   tauri-linux-deps:
     description: "Install the Linux libraries Tauri needs (webkit2gtk, gtk, rsvg, appindicator); ignored on other systems."
     default: "false"
+  start-needs:
+    description: "The start checks this job declares (`./dev start-check --needs`, entries with scope = \"start\" in docs/prerequisites.toml), comma-separated; empty: none. Linux only (a job container's own network). A job asks only for what it needs (user decision 688)."
+    default: "own-network"
   sccache-backend:
-    description: "s3 (the default: the local disk first, the shared RustFS store behind it; the local disk alone, with a ::notice:: naming the cause, when S3 cannot be used: no secret passed, the endpoint down, a failed health check, or a release, rule 54 or tag run, which never reads the shared store), local (sccache's disk cache only: the job slot's kept folder sccache-s<n> on a host runner, /sccache in a container when that mount exists), auto (Redis when an endpoint is set, else local) or redis (the endpoint is required). The dispatch input `sccache_backend` of ci.yml overrides it for one run (a measurement); no repository variable switches it (user decision 2026-11-21; docs/research/2026-11-19-sccache.md section 8)."
+    description: "s3 (the default: the local disk first, the shared RustFS store behind it; the local disk alone, with a ::notice:: naming the cause, when S3 cannot be used: no secret passed, the endpoint down, a failed health check, or a release or tag run, which never reads the shared store), local (sccache's disk cache only: the job slot's kept folder sccache-s<n> on a host runner, /sccache in a container when that mount exists), auto (Redis when an endpoint is set, else local) or redis (the endpoint is required). The dispatch input `sccache_backend` of ci.yml overrides it for one run (a measurement); no repository variable switches it (user decision 2026-11-21; docs/research/2026-11-19-sccache.md section 8)."
     default: ${{ github.event.inputs.sccache_backend || 's3' }}
   sccache-redis-endpoint:
     description: "Shared sccache backend, e.g. redis://host:6379 (no path: sccache ignores it). Used on every OS; empty means sccache's local disk. A caller that chooses Redis passes it from the workflow (the repository variable SCCACHE_REDIS_ENDPOINT): a composite action cannot read `vars`."
@@ -71,6 +74,7 @@ runs:
           for name in "$TOOLCHAIN" stable; do
             toolchains=$(rustup toolchain list 2>/dev/null || true)
             if [ "$name" != stable ] && ! grep -q "^${name}-" <<<"$toolchains"; then continue; fi
+            # probe-quiet: a toolchain that is not installed answers empty, and an empty answer is not the wanted version (the loop goes on)
             have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}')
             if [ "$TOOLCHAIN" = stable ] || [ "$have" = "$TOOLCHAIN" ]; then
               installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true)
@@ -100,15 +104,15 @@ runs:
     # jobs rebuilt it). Needs the toolchain, so after it.
     - name: ./dev tool cache
       uses: ./.gitea/actions/dev-tool-cache
-    # Every Rust job gets its runner's share of the host's cores, also when no build-jobs step ran before this one. It comes after
-    # the toolchain: `./dev ci build-jobs` needs rustc (the shell script on the release path does not).
+    # Every Rust job logs the host's load at its start, also when no build-jobs step ran before this one (no job or thread number is
+    # set). It comes after the toolchain: `./dev ci build-jobs` needs rustc (the shell script on the release path does not).
     - name: Build jobs for this runner
       shell: bash
       run: |
-        if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+        bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" build-jobs
     # Everything after the toolchain is `./dev ci setup-rust` (tools/paddock-dev/src/ci_setup_rust.rs). The steps above stay
     # here: ./dev needs rustc to hash and build itself, and the job's later ./dev calls must see the same compiler.
-    # Until the release-path lane (docs/plans/ci-in-rust.md, step 5), a run that never downloads ./dev (a release or rule 54
+    # Until the release-path lane (docs/plans/ci-in-rust.md, step 5), a run that never downloads ./dev (a release
     # dispatch, a tag) keeps the shell steps below unchanged; tests/it/setup_rust.rs proves both give the same result.
     - name: Implementation
       id: kit
@@ -118,7 +122,7 @@ runs:
         kit="$(bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" which)"
         echo "kit=$kit" >> "$GITHUB_OUTPUT"
         # The compile cache's S3 guard asks the release condition itself, never PADDOCK_DEV_DOWNLOAD (the step below sets that one for a job
-        # with no read token as well): true on a release, rule 54 or tag run (conformance/ci/kit.sh release_reason).
+        # with no read token as well): true on a release or tag run (conformance/ci/kit.sh release_reason).
         echo "release=$(bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
         echo "setup-rust: compile cache through the $kit implementation"
     # ./dev builds itself from source when no pinned copy exists (cargo, build scripts): that runs here, in a step that holds no S3 key.
@@ -128,9 +132,20 @@ runs:
       shell: bash
       run: |
         if [ -z "${PADDOCK_DEV:-}" ]; then
-          if [ -z "${PADDOCK_DEV_TOKEN-}${GITHUB_TOKEN-}" ]; then export PADDOCK_DEV_DOWNLOAD=0; fi
+          if bash "${{ github.action_path }}/../../../conformance/ci/dev-tool-cache.sh" no-download; then export PADDOCK_DEV_DOWNLOAD=0; fi
           bash "${{ github.action_path }}/../../../dev" ci setup-rust --help >/dev/null
         fi
+    # The machine is asked before the job spends time on it (user decision 688; tools/paddock-dev/src/start_check): one command, the needs
+    # declared here, one line per need. A need that stops the job ends it with `::error::infra: start check failed`, which the verdict reader
+    # classifies as an infrastructure fault (only the failed jobs are rerun); a need that cannot be told here is a warning.
+    - name: Start check
+      if: steps.kit.outputs.kit == 'dev' && runner.os == 'Linux' && inputs.start-needs != ''
+      shell: bash
+      env:
+        NEEDS: ${{ inputs.start-needs }}
+      run: |
+        if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "${{ github.action_path }}/../../../dev"); fi
+        "${DEVCMD[@]}" start-check --needs "$NEEDS"
     - name: Compile cache and Tauri libraries
       if: steps.kit.outputs.kit == 'dev'
       shell: bash
@@ -175,7 +190,15 @@ runs:
           dl=$(mktemp -d)
           NAME="sccache-v$VERSION-$T"
           # A failed download must not fail the job: the build runs without the cache.
-          if ! curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"; then
+          # No `curl --retry`: the macOS 27.3 curl exits 0 after a failed transfer with it (docs/lessons.md). Our loop, and the file must exist.
+          ok=0
+          for n in 1 2 3 4; do
+            rm -f "$dl/$NAME.$EXT"
+            if curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT" && [ -f "$dl/$NAME.$EXT" ]; then ok=1; break; fi
+            rm -f "$dl/$NAME.$EXT"
+            if [ "$n" -lt 4 ]; then sleep "$n"; fi
+          done
+          if [ "$ok" != 1 ]; then
             echo "::warning::could not download sccache $VERSION; building without the compile cache."; exit 0
           fi
           if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1); fi
@@ -210,7 +233,7 @@ runs:
           exit 0
         fi
         if [ "$BACKEND" = s3 ]; then
-          echo "::notice::sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
+          echo "::notice::sccache-backend s3 is not used by this shell path (a release or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
           BACKEND=local
         fi
         case "$BACKEND" in auto|redis|local) ;; *) echo "::error::sccache-backend must be auto, redis, local or s3 (got '$BACKEND')"; exit 1 ;; esac
@@ -218,13 +241,16 @@ runs:
           echo "::error::sccache-backend is redis but sccache-redis-endpoint is empty (set the Gitea variable SCCACHE_REDIS_ENDPOINT)"; exit 1
         fi
         # CI's own server: a host runner may run a developer's sccache on the default port 4226 with its own backend, which
-        # would silently ignore the settings below. sccache-stats stops this port's server, never the default one. On a host
-        # each job slot has its own port (job-isolation's ports.txt: 4227 for s1, 4228 for s2, ...), so a concurrent job's start (which
-        # stops the server first) or its sccache-stats (which stops it last) never takes this job's server away.
+        # would silently ignore the settings below. sccache-stats stops this job's own server, never the default one. Each job has
+        # its own address (below), so a concurrent job's start (which stops the server first) or its sccache-stats (which stops it
+        # last) never takes this job's server away.
         iso="${{ github.action_path }}/../../../conformance/ci/job-isolation.sh"
-        PORT=4227
-        if [ "$RUNNER_OS" != Linux ]; then PORT="$(bash "$iso" port sccache)"; fi
-        export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
+        # Where the server listens (user decision 677; the Rust twin is tools/paddock-dev/src/sccache_endpoint.rs): a unix socket in the
+        # job's own folder, so two jobs on one network never share a number (run 10728: every Linux job used port 4227). Windows has no
+        # unix sockets in sccache; there, and for a socket path over 100 bytes, the slot's own port.
+        SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
+        if [ "$RUNNER_OS" != Windows ] && [ "${#SOCK}" -le 100 ]; then ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"; else ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"; fi
+        export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
         SETTINGS=()
         if [ "$BACKEND" = redis ] || { [ "$BACKEND" = auto ] && [ -n "$REDIS_ENDPOINT" ]; }; then
           export SCCACHE_REDIS_ENDPOINT="$REDIS_ENDPOINT" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
@@ -237,10 +263,24 @@ runs:
           # the job; a container without the mount keeps the cache in the job (with a notice: every job then starts cold).
           # This path never uses the S3 level (see the notice above); the Rust command's S3 local tier is the sibling folder
           # <mount>/sccache-<lane>-s3 (ci_setup_rust::lane_s3_dir), never a folder inside the lane's, so a shell twin would name it the same.
+          # A lane therefore holds up to two folders of up to 20G (docs/kept-folders.toml, "sccache-lane"); idle lanes are not swept yet.
           SIZE=20G
           if [ "$RUNNER_OS" = Linux ]; then
             MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"  # overridable so the step's test does not depend on the runner's real mount
-            LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+            # What this job sees, for the one log line per job (ER-27; the Rust twin is ci_setup_rust::seen_by_the_job). A container inside an LXC
+            # does not see the limit of the runner itself: /proc/meminfo is the OUTER machine's, so it is named so, and only a numeric cgroup
+            # memory.max counts as this job's limit; memory.current is its own use.
+            cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"; case "$v" in '' | *[!0-9]*) ;; *) printf '%d' $((v / 1048576)) ;; esac; }
+            LIMIT="$(cg memory.max)"
+            if [ -n "$LIMIT" ]; then MEM="cgroup memory.max $LIMIT MB"; else
+              OUTER=unknown
+              if [ -r /proc/meminfo ]; then while read -r key value _; do if [ "$key" = "MemAvailable:" ]; then OUTER="$((value / 1024)) MB"; fi; done < /proc/meminfo; fi
+              MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
+            fi
+            USED="$(cg memory.current)"
+            CORES="$(nproc || echo unknown)"
+            SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
+            LANES=64  # a safety bound, not a capacity: the first free lane by lock, else the next (ADR 0111; the Rust twin is ci_setup_rust::LANE_BOUND)
             LANE="${PADDOCK_CI_SLOT:-}"
             if [ -d "$MOUNT" ] && [ -w "$MOUNT" ] && [ -z "$LANE" ] && [ -n "${RUNNER_TEMP:-}" ]; then
               # The lane the Rust command takes: the same slot holder, in the mount's lanes/ folder. Only the tool this job already has
@@ -254,7 +294,7 @@ runs:
               if [ -n "$LANE" ]; then
                 # The slot, and what the end-of-job check (`dev ci slot check`, in sccache-stats) needs: the lanes folder and the lock file's identity.
                 { echo "PADDOCK_CI_SLOT=$LANE"; echo "PADDOCK_CI_LANE_ROOT=$MOUNT/lanes"; echo "PADDOCK_CI_LANE_LOCK=$(stat -c '%d:%i' "$MOUNT/lanes/slots/$LANE.lock" 2>/dev/null || true)"; } >> "$GITHUB_ENV" || { echo "::error::could not record the lane $LANE in GITHUB_ENV"; exit 1; }
-                echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+                echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
               else
                 echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
                 echo "- sccache lane: NOT taken ($(tr '\n' ' ' < "$LANE_ERR")); job-private folder" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -263,13 +303,10 @@ runs:
             fi
             if [ -d "$MOUNT" ] && [ -w "$MOUNT" ] && [ -n "$LANE" ]; then
               DIR="$MOUNT/sccache-$LANE"
-              TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
-              case "$TOTAL" in '' | *[!0-9]*) TOTAL=60 ;; esac
-              PER=$((TOTAL / LANES)); if [ "$PER" -lt 2 ]; then PER=2; fi
-              SIZE="${PER}G"
+              SIZE=10G  # a lane's fixed size (the Rust twin: LANE_SCCACHE_SIZE): the total is the lanes ever used times this, never divided by a count
             elif [ -d "$MOUNT" ] && [ -w "$MOUNT" ]; then
-              DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
-            else DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no /sccache mount in this container; the compile cache lives and dies with the job."; fi
+              DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."; echo "sccache: this job has no lane ($SEEN)"
+            else DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no /sccache mount in this container; the compile cache lives and dies with the job."; echo "sccache: this job has no lane ($SEEN)"; fi
           else
             # The job slot's own cache: sccache's local storage "only supports a single sccache server at a time" (docs/Local.md),
             # so each slot's server has its own folder, and the host's budget PADDOCK_CI_SCCACHE_GB (default 40) is divided
@@ -306,6 +343,7 @@ runs:
         # The client's start wait (the Rust twin: ci_setup_rust::SERVER_STARTUP_TIMEOUT_MS, whose comment has the measured cause: the server's
         # storage check behind the S3 guard's 10 s stall, run 9274). Only the config file can set it; the environment outranks the rest.
         CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
+        # probe-quiet: the else branch below says the sccache config could not be written
         if printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null; then
           if [ "$RUNNER_OS" = Windows ] && command -v cygpath >/dev/null 2>&1; then CONF="$(cygpath -w "$CONF")"; fi
           export SCCACHE_CONF="$CONF"
@@ -351,7 +389,7 @@ runs:
           # sccache hashes every CARGO_* variable into its key: the same two as local_sccache::CI_KEY_ENV (the Rust implementation).
           echo "CARGO_TERM_COLOR=always"
           echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-          echo "SCCACHE_SERVER_PORT=$PORT"
+          echo "$ENDPOINT"
           # Windows: cargo's legacy build-dir layout. Cargo 1.100 passes one -L per indirect dependency and falls back to an @argfile
           # past CreateProcessW's 32,767 characters; sccache 0.19 expands that file and cannot start rustc (os error 206, run 8027,
           # mozilla/sccache#2787). The same line as LEGACY_BUILD_DIR_LAYOUT in tools/paddock-dev/src/ci_setup_rust.rs.

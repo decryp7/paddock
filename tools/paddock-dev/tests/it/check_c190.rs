@@ -17,6 +17,7 @@ fn options(root: &Path, app: &str) -> RunOptions {
         today: "2026-11-28".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     }
 }
 
@@ -33,15 +34,19 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 /// A bare link of a program, as `StandIn::install` made one before rule 112.
 const BARE: &str = "pub fn install(stub: &Path, program: &Path) {\n    if std::fs::hard_link(stub, program).is_err() {\n        std::fs::copy(stub, program).unwrap();\n    }\n}\n";
 
-/// A bare link is a warning at the call, never an error (report-only, ER-41), and names the shared function.
+/// A bare link is an error at the call (a gate), and names the shared function.
 #[test]
-fn c190_reports_a_bare_hard_link_as_a_warning() {
+fn c190_reports_a_bare_hard_link_as_an_error() {
     let tree = tree_of(&[("crates/x/src/stand_in.rs", BARE)]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
     assert_eq!(got, vec![("crates/x/src/stand_in.rs", 2)], "{:?}", r.findings);
-    assert!(r.findings[0].fix.contains("program_file::place"), "the shared function is named: {:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 1));
+    assert!(
+        r.findings[0].fix.contains("program_file::place"),
+        "the shared function is named: {:?}",
+        r.findings
+    );
+    assert_eq!((r.errors(), r.warnings()), (1, 0));
 }
 
 /// The shared function, and a link waived as not a program with a reason, are clean; a waiver without a reason is not.
@@ -56,8 +61,12 @@ fn c190_passes_the_shared_function_and_a_reasoned_waiver() {
         ("crates/z/src/lock.rs", bare_marker),
     ]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
-    let open: Vec<(&str, usize)> =
-        r.findings.iter().filter(|f| f.inline_waiver.is_none()).map(|f| (f.file.as_str(), f.line)).collect();
+    let open: Vec<(&str, usize)> = r
+        .findings
+        .iter()
+        .filter(|f| f.inline_waiver.is_none())
+        .map(|f| (f.file.as_str(), f.line))
+        .collect();
     assert_eq!(open, vec![("crates/z/src/lock.rs", 3)], "{:?}", r.findings);
 }
 
@@ -85,10 +94,10 @@ fn c190_is_registered_and_a_tree_with_no_rust_file_is_not_measured() {
     );
 }
 
-/// This working tree: the check runs over every Rust file and never fails the run (report-only), and the four program sites of
+/// This working tree: the check runs over every Rust file and finds nothing, and the four program sites of
 /// decision 283 are gone (the stand-in, `./dev`'s holds, the shim and the Debrief fake).
 #[test]
-fn live_c190_the_real_tree_runs_and_blocks_nothing() {
+fn live_c190_the_real_tree_has_no_bare_program_link() {
     let root = repo_root();
     let r = paddock_testkit::guarded("the Rust C190 over the live tree", LIVE_STALL, {
         let root = root.clone();
@@ -97,7 +106,7 @@ fn live_c190_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert_eq!((r.errors(), r.warnings()), (0, 0), "{:?}", r.findings);
     for fixed in [
         "crates/paddock-testkit/src/stand_in.rs",
         "tools/paddock-dev/src/tool_cache.rs",

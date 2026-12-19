@@ -12,7 +12,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const CALL: Duration = Duration::from_secs(10);
+/// How a page command's answer is waited for: while the browser makes progress (the default, user decision 763), or within
+/// the caller's own time (a page budget that is shorter than a stall: navigation, readiness looks).
+#[derive(Debug, Clone, Copy)]
+enum Wait {
+    /// For as long as the browser makes progress ([`Connection::call_watched`]).
+    Watched,
+    /// At most this long.
+    Within(Duration),
+}
 /// The least a look is waited for in [`Page::wait_ready`], so that a wait whose time is spent (or zero) still makes its one
 /// look; the look never gets more than the page's remaining time beyond this.
 const LOOK_GRACE: Duration = Duration::from_secs(1);
@@ -48,6 +56,8 @@ pub struct Page {
     pub(crate) initial: Option<(Initial, u64)>,
     /// Set once `initial` has settled (its events may since have left the bounded event log).
     pub(crate) initial_settled: AtomicBool,
+    /// The browser took the request to deny downloads and report them (`Browser.setDownloadBehavior`).
+    reports_downloads: bool,
 }
 
 /// A navigation of the tab's main frame that `Page.enable` reported as running.
@@ -160,6 +170,7 @@ impl Page {
             born,
             initial: None,
             initial_settled: AtomicBool::new(false),
+            reports_downloads: false,
         };
         let enabling = p.conn.mark();
         p.first_call(ask, "Page.enable", json!({}))?;
@@ -187,12 +198,19 @@ impl Page {
             json!({"enabled": true}),
         );
         p.first_call(ask, "Network.enable", json!({}))?;
-        // Downloads are never wanted from a page that is only read.
-        let _ = ask(
+        // Downloads are never wanted from a page that is only read. Chrome still starts a download it denies and cancels it a
+        // moment later; with `eventsEnabled` it reports both (`Browser.downloadWillBegin`, `Browser.downloadProgress`), so the
+        // connection knows which are still in progress and a close ends them first (`Chromium::close_gracefully`).
+        match ask(
             None,
             "Browser.setDownloadBehavior",
-            json!({"behavior": "deny"}),
-        );
+            json!({"behavior": "deny", "eventsEnabled": true}),
+        ) {
+            Ok(_) => p.reports_downloads = true,
+            Err(e) => log::warn!(
+                "The browser did not take Browser.setDownloadBehavior ({e}): downloads are not denied, and this page's are not reported"
+            ),
+        }
         Ok(p)
     }
 
@@ -209,17 +227,23 @@ impl Page {
     /// request of every page; when it crashes or restarts, Chrome cancels the loads it was carrying with
     /// `net::ERR_ABORTED` (see [`Page::navigate`]).
     pub fn network_service_pid(&self) -> Result<Option<u32>> {
-        self.network_service_within(CALL)
+        self.network_service_within(Wait::Watched)
     }
 
-    fn network_service_within(&self, bound: Duration) -> Result<Option<u32>> {
-        let bound = bound.min(CALL);
-        if bound.is_zero() {
-            return Err(Error::Timeout("the browser's process list"));
-        }
-        let r = self
-            .conn
-            .call(None, "SystemInfo.getProcessInfo", json!({}), bound)?;
+    fn network_service_within(&self, wait: Wait) -> Result<Option<u32>> {
+        let r = match wait {
+            Wait::Within(bound) if bound.is_zero() => {
+                return Err(Error::Timeout("the browser's process list"));
+            }
+            Wait::Within(bound) => {
+                self.conn
+                    .call(None, "SystemInfo.getProcessInfo", json!({}), bound)?
+            }
+            Wait::Watched => {
+                self.conn
+                    .call_watched(None, "SystemInfo.getProcessInfo", json!({}))?
+            }
+        };
         Ok(network_service_in(&r))
     }
 
@@ -252,7 +276,9 @@ impl Page {
         if self.is_closed() {
             return Ok(false);
         }
-        let r = self.conn.call(None, "Target.getTargets", json!({}), CALL)?;
+        let r = self
+            .conn
+            .call_watched(None, "Target.getTargets", json!({}))?;
         Ok(r.get("targetInfos")
             .and_then(Value::as_array)
             .is_some_and(|t| {
@@ -262,15 +288,19 @@ impl Page {
     }
 
     pub(crate) fn call(&self, method: &str, params: Value) -> Result<Value> {
-        self.call_within(method, params, CALL)
+        self.call_within(method, params, Wait::Watched)
     }
 
-    /// A command to the page's session whose answer is waited for at most `wait`.
-    fn call_within(&self, method: &str, params: Value, wait: Duration) -> Result<Value> {
+    /// A command to the page's session whose answer is waited for as `wait` says.
+    fn call_within(&self, method: &str, params: Value, wait: Wait) -> Result<Value> {
         if self.is_closed() {
             return Err(Error::Closed);
         }
-        self.closed_wins(self.conn.call(Some(&self.session), method, params, wait))
+        let reply = match wait {
+            Wait::Watched => self.conn.call_watched(Some(&self.session), method, params),
+            Wait::Within(bound) => self.conn.call(Some(&self.session), method, params, bound),
+        };
+        self.closed_wins(reply)
     }
 
     fn closed_wins<T>(&self, r: Result<T>) -> Result<T> {
@@ -331,12 +361,21 @@ impl Page {
         let left = || timeout.saturating_sub(start.elapsed());
         // Looked up right before this load, never cached: a cached process would blame a restart while the page sat
         // idle on this load (ADR 0030). A failed lookup is unknown.
-        let network = self.network_service_within(left()).ok().flatten();
+        let network = self
+            .network_service_within(Wait::Within(left()))
+            .ok()
+            .flatten();
         let since = self.conn.mark();
         let r = self.call("Page.navigate", json!({"url": url}))?;
         let Some(e) = r.get("errorText").and_then(Value::as_str) else {
             return self.wait_load(since, left());
         };
+        if r.get("isDownload").and_then(Value::as_bool) == Some(true) {
+            self.await_denied_download(&r, since, left());
+            if self.is_closed() {
+                return Err(Error::Closed);
+            }
+        }
         // Chrome cancels this navigation in the same step that starts the one replacing it, and sends that start just
         // after this reply. Any later reply comes after it, so one more (browser-side) call is the barrier.
         let _ = self.call("Page.getNavigationHistory", json!({}));
@@ -352,7 +391,7 @@ impl Page {
             && newer.is_none()
             && r.get("isDownload").and_then(Value::as_bool) != Some(true);
         if unexplained {
-            let after = self.network_service_within(left());
+            let after = self.network_service_within(Wait::Within(left()));
             if let Some(note) = network_note(
                 network,
                 after,
@@ -362,6 +401,55 @@ impl Page {
             }
         }
         Err(not_loaded(e, &r, newer.as_deref(), &trace))
+    }
+
+    /// Waits, at most `timeout`, until the browser reported the download this load turned into (`reply`, the answer to
+    /// `Page.navigate`) begun and ended, or the page is gone: the page denies downloads, but Chrome starts a denied download and
+    /// cancels it only a moment after `Page.navigate` has answered, and reports it with events that may come later than the
+    /// answer. Until then a close would find a download in progress ([`crate::Chromium::close_gracefully`]). A download the
+    /// browser does not report in time is logged; the load's error stands either way. Nothing is waited for when the browser did
+    /// not take the request for the events.
+    fn await_denied_download(&self, reply: &Value, since: u64, timeout: Duration) {
+        if !self.reports_downloads {
+            return;
+        }
+        let start = Instant::now();
+        let frame = reply.get("frameId").and_then(Value::as_str);
+        let began = self.conn.wait_event_or_lost(since, timeout, |e| {
+            download_begun(e, frame).is_some() || ends(e, &self.session, &self.target)
+        });
+        let guids = match &began {
+            // The page is gone: a download it left behind is the close's to end.
+            _ if self.is_closed() => return,
+            Waited::Found(e) => match download_begun(e, frame) {
+                Some(guid) => vec![guid.to_string()],
+                None => return,
+            },
+            // The report may have left the bounded log unseen: every download still in progress may be this load's.
+            Waited::Lost => self.conn.downloads_in_progress(),
+            Waited::TimedOut => {
+                log::warn!(
+                    "The load turned into a download the browser did not report within {timeout:?} (frame {frame:?})"
+                );
+                return;
+            }
+        };
+        let left =
+            self.conn
+                .wait_downloads_ended(&guids, timeout.saturating_sub(start.elapsed()), || {
+                    self.is_closed()
+                });
+        if left.is_empty() {
+            log::debug!(
+                "The download {guids:?} of this load ended after {:?}",
+                start.elapsed()
+            );
+        } else {
+            log::warn!(
+                "The download {left:?} of this load was still in progress after {:?}; a close cancels it",
+                start.elapsed()
+            );
+        }
     }
 
     /// Goes back one entry in the page's history and waits for it to load (a slow load is not an error).
@@ -384,11 +472,11 @@ impl Page {
 
     /// Evaluates a JavaScript expression in the page and returns its value.
     pub fn evaluate(&self, expression: &str) -> Result<Value> {
-        self.evaluate_within(expression, CALL)
+        self.evaluate_within(expression, Wait::Watched)
     }
 
-    /// [`Page::evaluate`], its answer waited for at most `wait`. A timeout names the script, not "a command".
-    fn evaluate_within(&self, expression: &str, wait: Duration) -> Result<Value> {
+    /// [`Page::evaluate`], its answer waited for as `wait` says. A timeout names the script, not "a command".
+    fn evaluate_within(&self, expression: &str, wait: Wait) -> Result<Value> {
         let r = self
             .call_within(
                 "Runtime.evaluate",
@@ -412,11 +500,10 @@ impl Page {
 
     /// The page's address and title, from the browser (no script in the page).
     pub fn info(&self) -> Result<Info> {
-        let r = self.closed_wins(self.conn.call(
+        let r = self.closed_wins(self.conn.call_watched(
             None,
             "Target.getTargetInfo",
             json!({"targetId": self.target}),
-            CALL,
         ))?;
         let g = |k: &str| {
             r.pointer(&format!("/targetInfo/{k}"))
@@ -445,11 +532,11 @@ impl Page {
 
     /// One observation of the page. `selector` is the element a caller waits for.
     pub fn snapshot(&self, selector: Option<&str>) -> Result<Snapshot> {
-        self.snapshot_within(selector, CALL)
+        self.snapshot_within(selector, Wait::Watched)
     }
 
-    /// [`Page::snapshot`], its answer waited for at most `wait`.
-    fn snapshot_within(&self, selector: Option<&str>, wait: Duration) -> Result<Snapshot> {
+    /// [`Page::snapshot`], its answer waited for as `wait` says.
+    fn snapshot_within(&self, selector: Option<&str>, wait: Wait) -> Result<Snapshot> {
         let sel = match selector {
             // JSON string literals are valid JavaScript string literals.
             Some(s) => format!(
@@ -502,8 +589,8 @@ text: document.body ? document.body.innerText.slice(0, {TEXT_EXCERPT}) : ''}})"
         let mut previous: Option<Readiness> = None;
         loop {
             // At least one look is made, so a spent time still waits [`LOOK_GRACE`] for its answer.
-            let left = end.remaining().map_or(CALL, |r| r.max(LOOK_GRACE));
-            let snap = match (self.snapshot_within(selector, left), previous) {
+            let left = end.remaining().map_or(LOOK_GRACE, |r| r.max(LOOK_GRACE));
+            let snap = match (self.snapshot_within(selector, Wait::Within(left)), previous) {
                 (Err(Error::Timeout(_)), Some(last)) => return Ok(Outcome::TimedOut(last)),
                 (Err(Error::Timeout(_)), None) => return Err(Error::Timeout(READINESS_UNANSWERED)),
                 (r, _) => r?,
@@ -540,7 +627,7 @@ text: document.body ? document.body.innerText.slice(0, {TEXT_EXCERPT}) : ''}})"
     }
 
     /// [`capture`](Self::capture) with the cap as a parameter, so a test can prove the refusal with a few bytes instead of
-    /// moving [`MAX_HTML`] through a debug build on a loaded machine (that took longer than [`CALL`] on a CI runner).
+    /// moving [`MAX_HTML`] through a debug build on a loaded machine (that took longer than the old fixed 10 s command deadline on a CI runner).
     pub(crate) fn capture_within(&self, max: usize) -> Result<(String, String)> {
         let v =
             self.evaluate("({html: document.documentElement.outerHTML, url: location.href})")?;
@@ -622,6 +709,14 @@ fn network_service_in(reply: &Value) -> Option<u32> {
         .get("id")?
         .as_u64()
         .and_then(|id| u32::try_from(id).ok())
+}
+
+/// The guid of the download that `e` reports begun in `frame`.
+fn download_begun<'a>(e: &'a Event, frame: Option<&str>) -> Option<&'a str> {
+    let p = |k: &str| e.params.get(k).and_then(Value::as_str);
+    (e.method == "Browser.downloadWillBegin" && p("frameId") == frame)
+        .then(|| p("guid"))
+        .flatten()
 }
 
 /// An event that ends the page with this session and target.

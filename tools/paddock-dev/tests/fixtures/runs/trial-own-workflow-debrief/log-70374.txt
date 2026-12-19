@@ -1,0 +1,7 @@
+2026-12-13T04:02:11.8282804Z Job: frontend
+2026-12-13T04:11:01.4057821Z Success - Post Angular build cache
+2026-12-13T04:11:01.7645648Z Success - Post npm download cache
+2026-12-13T04:11:01.8081268Z Success - Post ./.gitea/actions/node-caches
+2026-12-13T04:11:02.2333686Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T04:11:02.2335215Z Cleaning up container for job frontend build, lint + unit tests
+2026-12-13T04:11:07.9633681Z Job succeeded

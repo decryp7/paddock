@@ -8,6 +8,7 @@ use super::scan::{Sizes, Snapshot, scan};
 use super::state::State;
 use crate::worktree::note::{format_utc, now_secs};
 use clap::Args;
+use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -153,7 +154,7 @@ pub fn run(a: &ReportArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn 
         .map(|x| x.bytes)
         .sum();
     let scanned = snap.sizes.values().map(|r| r.measured_at).max();
-    let df = env("PADDOCK_DF").filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
+    let df = env(PADDOCK_DF.name).filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
 
     let mut text = String::new();
     text.push_str(&format!(

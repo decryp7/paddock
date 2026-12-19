@@ -47,9 +47,11 @@ _vm_lock_slow() {
 # is never taken for a dead one (rule 53 identity is pid plus start; compare with _vm_lock_same_start, never with `=`).
 _vm_lock_start() {
   local s tick
+  # probe-quiet: a process that has ended has no row in ps: the empty start is the answer (not alive)
   s="$(ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//; s/  */ /g')"
   [ -n "$s" ] || return 0
   if [ -r "/proc/$1/stat" ]; then
+    # probe-quiet: a process that has ended has no stat file: the empty tick is the answer (not alive)
     tick="$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}')"
     [ -z "$tick" ] || s="$s [t$tick]"
   fi
@@ -77,7 +79,7 @@ _vm_lock_holder() {
   local json t0 rc
   for _ in 1 2 3; do
     t0=$SECONDS; rc=0
-    json="$(_vm_lock_dev ci slot status --max 1 --root "$1" --json 2>/dev/null)" || { rc=$?; json=""; }
+    json="$(_vm_lock_dev ci slot status --max 1 --root "$1" --json)" || { rc=$?; json=""; }
     _vm_lock_slow "$t0" status "$rc"
     case "$json" in
       *'"busy":false'*) return 1 ;;
@@ -100,6 +102,7 @@ vm_lock_inherited() {
   [ "$cur" = "$owner" ] || return 1
   # The pid must be the one that took the lock: the owner folder's who file names it (an unrelated live pid such as $PPID is not).
   local wpid wstart
+  # probe-quiet: a missing who file means no waiter: the status is the answer
   IFS=$'\t' read -r wpid wstart _ < "$owner/who" 2>/dev/null || return 1
   [ "$wpid" = "$pid" ] && _vm_lock_same_start "$wstart" "$start"
 }

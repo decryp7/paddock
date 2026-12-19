@@ -20,13 +20,46 @@ pub struct Finding {
     pub path: String,
     /// The advisory's title.
     pub title: String,
+    /// Whether a fixed version is available inside the allowed range (npm's `fixAvailable`): what ends an exception (user decision 526).
+    pub fix: Fix,
+}
+
+/// What npm's `fixAvailable` says about a vulnerable package. An exception has no date; this is the condition that ends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fix {
+    /// A fixed version exists within the allowed range (`fixAvailable: true`, or an object that is not a semver-major bump).
+    InRange,
+    /// No fix, or only one that needs a major bump (`false`, or `isSemVerMajor: true`): the exception may stand.
+    NotInRange,
+    /// The report does not say (no `fixAvailable`, or a shape that is not read): not measured, never a pass (ER-33).
+    Unknown,
+}
+
+/// Reads `fixAvailable` of one vulnerability entry of an `npm audit --json` report.
+pub fn fix_of(entry: &Value) -> Fix {
+    match entry.get("fixAvailable") {
+        Some(Value::Bool(true)) => Fix::InRange,
+        Some(Value::Bool(false)) => Fix::NotInRange,
+        Some(o @ Value::Object(_)) => match o.get("isSemVerMajor").and_then(Value::as_bool) {
+            Some(false) => Fix::InRange,
+            Some(true) => Fix::NotInRange,
+            None => Fix::Unknown,
+        },
+        _ => Fix::Unknown,
+    }
 }
 
 impl Finding {
-    /// What makes two findings the same advisory on the same dependency of the same lockfile, in this change and on main. The
-    /// version is left out: the same advisory on the same dependency is already decided on main, whichever version it hits.
-    pub fn key(&self) -> (String, String, String) {
-        (self.source.clone(), self.id.clone(), self.package.clone())
+    /// What makes two findings the same advisory on the same dependency of the same lockfile, in this change and on main. For a cargo
+    /// lockfile the version belongs to it: a change that moves to another vulnerable version has taken a new decision, so it is red at
+    /// once (user decision 569; the lettre case). An npm finding carries an affected range, which is no version of the change's own.
+    pub fn key(&self) -> (String, String, String, String) {
+        let version = if self.source.starts_with("cargo ") {
+            self.version.clone()
+        } else {
+            String::new()
+        };
+        (self.source.clone(), self.id.clone(), self.package.clone(), version)
     }
 }
 
@@ -123,6 +156,7 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
                     version,
                     path: graph.map(cargo_path).unwrap_or_default(),
                     title: f.get("message").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    fix: Fix::Unknown,
                 };
                 if !found.contains(&finding) {
                     found.push(finding);
@@ -240,6 +274,7 @@ pub fn parse_npm(source: &str, text: &str, level: &str) -> Measure {
                 path: npm_path(&by_name, &package),
                 version: via.get("range").and_then(Value::as_str).unwrap_or_default().to_string(),
                 title: via.get("title").and_then(Value::as_str).unwrap_or_default().to_string(),
+                fix: fix_of(entry),
                 package,
             };
             if !found.contains(&finding) {

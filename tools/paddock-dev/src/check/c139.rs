@@ -11,9 +11,10 @@
 //! A run that finds no e2e spec at all (`apps/<app>/app/e2e/*.ts`, `ui/e2e/*.ts`) did not look at anything: one not-measured error, never a pass (ER-33).
 //!
 //! **Errors (mode `Gate`, ER-41): its first green CI run that included it was ci.yml run 8335 (train 15, 2026-11-20), and ci.yml run 8869
-//! (cdd4c3d10, 2026-11-24) ran it clean on the real tree; switched on 2026-11-24 (user), here and in `C139-e2e-ready-directives.mjs`.**
+//! (cdd4c3d10, 2026-11-24) ran it clean on the real tree; switched on 2026-11-24 (user).**
 //! The lint rule itself is an error already: it had its report-only phase, and the real tree is at 0 sites outside the suppressions files.
-//! Rust host; `conformance/src/checks/C139-e2e-ready-directives.mjs` is the port and `tests/it/check_c139.rs` compares them.
+//! Rust host only since 2026-12-11: the JavaScript port was deleted after a live parity run, and `tests/it/check_c139.rs` holds this host to the
+//! answers the port recorded.
 
 use super::baseline::{self, Growth};
 use super::finding::Finding;

@@ -16,8 +16,10 @@ use crate::ci_runs::triage::{self, Status, Test};
 use crate::ci_runs::verdict::{self, Verdict};
 use crate::ci_runs::{dispatch, dispatch_guards, time};
 use crate::http::Http;
+use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran, TreeMaker};
 use crate::pr::gitea::{Api, Pull, approved_at};
 use crate::pr::labels::{self, LabelSpec};
+use paddock_ci_config::settings::PADDOCK_QUEUE_PUSH_TOKEN;
 use paddock_cli::{CliError, Report};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -177,6 +179,18 @@ pub type PlannerFn = fn(trusted: &Path, main: &str, head: &str) -> Result<serde_
 /// The merge check as the train builder calls it.
 pub type MergeCheckFn = fn(&crate::merge_check::Request) -> Result<Report, CliError>;
 
+/// What reads a merge the train builder made for the lines its message needs: [`crate::merge_check::answer_lines`] outside the tests.
+pub type AnswersFn = fn(&Path, &str) -> Result<Vec<String>, String>;
+
+/// How a push looks at Gitea before it is sent, and the clock its hold runs on: [`real_gitea_look`] outside the tests, which give a
+/// scripted look and a fake clock so the hold's outcome never depends on how fast a process starts on a loaded host.
+pub type GiteaLookFn = fn() -> (Box<dyn crate::health::Reacher>, Box<dyn crate::wait::Clock>);
+
+/// The real look: `curl` at the server, on the system clock.
+pub fn real_gitea_look() -> (Box<dyn crate::health::Reacher>, Box<dyn crate::wait::Clock>) {
+    (Box::new(crate::health::CurlReach), Box::new(crate::wait::SystemClock::new()))
+}
+
 /// git in the queue's own clone, as queue-bot.
 pub struct GitTrain {
     /// The clone the merges are made in.
@@ -195,6 +209,9 @@ pub struct GitTrain {
     pub scratch: PathBuf,
     /// The merge check; [`crate::merge_check::command`] outside the tests.
     pub merge_check: MergeCheckFn,
+    /// The branch's own answers of a merge ([`crate::merge_check::tool_merge::merge`]); [`crate::merge_check::answer_lines`] outside
+    /// the tests.
+    pub answers: AnswersFn,
     /// The planner; [`run_planner`] outside the tests.
     pub planner: PlannerFn,
     /// The longest one git command may run: new, not raised (the calls had no bound); it only ends a hang.
@@ -202,6 +219,8 @@ pub struct GitTrain {
     /// How long a push waits while Gitea is down ([`crate::health::hold_gitea`]): the calling command's own `--max`. `None` (the queue,
     /// the member gate: they try again on their next turn) sends the push at once, as before.
     pub push_hold: Option<Duration>,
+    /// The look and clock of that hold; [`real_gitea_look`] outside the tests.
+    pub gitea_look: GiteaLookFn,
     /// The lock on the clone, held from [`GitTrain::open`] until [`GitTrain::release_clone`] or the drop: the clone is one folder
     /// every agent's trial and sync-member shares (`<dev-targets>/trials`), and two runs fetching, merging and moving its `trusted`
     /// worktree at once corrupt each other (ER-51: one lock held for the whole use). `None` for a checkout that is not the clone.
@@ -221,7 +240,7 @@ const CLONE_LOCK_FILE: &str = "clone.lock";
 /// A hold on the shared trial clone: an advisory file lock, dropped with the process however it ends.
 #[derive(Debug)]
 pub struct CloneHold {
-    _file: std::fs::File,
+    _lock: paddock_env::held_lock::HeldLock,
 }
 
 impl CloneHold {
@@ -239,20 +258,22 @@ impl CloneHold {
             .map_err(|e| format!("cannot open the clone lock {}: {e}", path.display()))?;
         let began = std::time::Instant::now();
         let mut said = false;
+        let mut file = file;
         loop {
-            match file.try_lock() {
-                Ok(()) => {
+            use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+            match HeldLock::attempt(file, Mode::Exclusive) {
+                Ok(Attempt::Held(lock)) => {
                     use std::io::Write;
                     let started = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());
-                    let mut f = &file;
-                    let _ = file.set_len(0);
+                    let mut f = lock.file();
+                    let _ = lock.file().set_len(0);
                     let _ = writeln!(f, "pid {} since {started}", std::process::id());
-                    return Ok(CloneHold { _file: file });
+                    return Ok(CloneHold { _lock: lock });
                 }
-                Err(std::fs::TryLockError::WouldBlock) => {}
-                Err(std::fs::TryLockError::Error(e)) => {
+                Ok(Attempt::Busy(back)) => file = back,
+                Err(e) => {
                     return Err(format!(
                         "cannot lock the trial clone {}: {e}. Next step: check the folder is on a local disk",
                         path.display()
@@ -314,9 +335,11 @@ impl GitTrain {
             allow_file,
             scratch: scratch.to_path_buf(),
             merge_check: crate::merge_check::command,
+            answers: crate::merge_check::answer_lines,
             planner: run_planner,
             timeout: GIT_TIMEOUT,
             push_hold: None,
+            gitea_look: real_gitea_look,
             clone_hold: Some(hold),
         };
         if !g.root.join(".git").exists() {
@@ -346,9 +369,11 @@ impl GitTrain {
             authed_fetch: false,
             allow_file: true,
             merge_check: crate::merge_check::command,
+            answers: crate::merge_check::answer_lines,
             planner: run_planner,
             timeout: GIT_TIMEOUT,
             push_hold: None,
+            gitea_look: real_gitea_look,
             clone_hold: None,
         }
     }
@@ -366,10 +391,35 @@ impl GitTrain {
             allow_file: !url.contains("://"),
             scratch: scratch.to_path_buf(),
             merge_check: crate::merge_check::command,
+            answers: crate::merge_check::answer_lines,
             planner: run_planner,
             timeout: GIT_TIMEOUT,
             push_hold: None,
+            gitea_look: real_gitea_look,
             clone_hold: None,
+        }
+    }
+
+    /// The message the queue writes for its merge of `branch` at `head` onto `first` with the tree `tree`: the one entry's, with the
+    /// answers read from that merge written again by `commit-tree` (an object only; no ref moves). How a train it reads is told from one
+    /// someone else wrote.
+    fn expected_message(&self, branch: &str, head: &str, tree: &str, first: &str) -> Result<String, String> {
+        let mut maker = TreeMaker {
+            git: |args: &[&str]| {
+                self.git(args).map(|(ok, out)| Ran {
+                    ok,
+                    out,
+                    err: String::new(),
+                })
+            },
+            tree: tree.to_string(),
+            first: first.to_string(),
+            second: head.to_string(),
+        };
+        match tool_merge::merge(&mut maker, &self.root, &merge_spec(branch, head), &self.answers, &mut |_, _| ())? {
+            Merged::Made { message, .. } => Ok(message),
+            Merged::Refused(ran) => Err(format!("git commit-tree failed: {}", ran.out.trim())),
+            Merged::Unchanged(c) => Err(format!("git commit-tree made no new commit ({c})")),
         }
     }
 
@@ -412,7 +462,7 @@ impl GitTrain {
         scrub(&mut c, &parent);
         if let (Child::Authed, Some(t)) = (kind, &self.token) {
             c.env("GIT_ASKPASS", self.scratch.join("askpass.sh"))
-                .env("PADDOCK_QUEUE_PUSH_TOKEN", t);
+                .env(PADDOCK_QUEUE_PUSH_TOKEN.name, t);
         }
         c
     }
@@ -448,7 +498,8 @@ impl GitTrain {
         if kind == Child::Authed {
             self.ensure_askpass()?;
             if args.first() == Some(&"push") {
-                self.hold_for_gitea(&mut crate::health::CurlReach, &mut crate::wait::SystemClock::new())?;
+                let (mut reach, mut clock) = (self.gitea_look)();
+                self.hold_for_gitea(reach.as_mut(), clock.as_mut())?;
             }
         }
         let mut cmd = self.command(dir, kind);
@@ -549,16 +600,24 @@ pub fn run_planner(trusted: &Path, main: &str, head: &str) -> Result<serde_json:
 
 pub use crate::child_env::scrub;
 
-/// The message of the queue's merge of a pull request: the subject it always had, then the trailers every tool-made train merge carries
-/// ([`crate::trailers`]). Written here and checked against in [`GitTrain`]'s verification, from this one place.
+/// What the queue's merge of a pull request says before it is read: the subject it always had, then the trailers every tool-made train
+/// merge carries ([`crate::trailers`]). The one entry ([`crate::merge_check::tool_merge::merge`]) adds the branch's own answers.
+fn merge_spec<'a>(branch: &'a str, head: &'a str) -> crate::merge_check::tool_merge::Spec<'a> {
+    crate::merge_check::tool_merge::Spec {
+        what: "queue",
+        subject: format!("Merge {branch} ({}) into train", head.get(..9).unwrap_or(head)),
+        member: branch,
+        member_sha: head,
+        relands: &[],
+        known: Vec::new(),
+        extra: Vec::new(),
+    }
+}
+
+/// The message of the queue's merge of a pull request with no answers to add: [`merge_spec`]'s.
 pub fn merge_message(branch: &str, head: &str) -> String {
-    use crate::trailers;
-    trailers::with_block(
-        &format!("Merge {branch} ({}) into train", head.get(..9).unwrap_or(head)),
-        &trailers::member_lines(&trailers::named(branch), head, &[]),
-    )
-    .trim_end()
-    .to_string()
+    let spec = merge_spec(branch, head);
+    spec.message(&spec.lines()).trim_end().to_string()
 }
 
 fn short_id(sha: &str) -> &str {
@@ -733,52 +792,72 @@ impl Train for GitTrain {
         let (mut merged, mut dropped) = (Vec::new(), Vec::new());
         for pr in prs {
             let before = self.ok(&["rev-parse", "HEAD"])?.trim().to_string();
-            let msg = merge_message(&pr.branch, &pr.head);
-            let (ok, out) = self.git(&["merge", "--no-ff", "--quiet", "-m", &msg, &pr.head])?;
-            if !ok {
-                let files = self.git(&["diff", "--name-only", "--diff-filter=U"])?.1;
-                let _ = self.git(&["merge", "--abort"])?;
-                let files: Vec<&str> = files.lines().take(20).collect();
-                let why = if files.is_empty() {
-                    out.trim().to_string()
-                } else {
-                    format!("conflicts with the train or main in: {}", files.join(", "))
+            // The message, the branch's own answers and the check are the one entry's (decision 337).
+            let merge_check = self.merge_check;
+            let root = self.root.clone();
+            let drivers = crate::merge_drivers::merge_prefix(&root, crate::git::driver_exe().as_deref())?;
+            let merged_now = {
+                let mut maker = MergeMaker {
+                    drivers,
+                    git: |args: &[&str]| {
+                        self.git(args).map(|(ok, out)| Ran {
+                            ok,
+                            out,
+                            err: String::new(),
+                        })
+                    },
+                    member_sha: pr.head.clone(),
+                    how: MessageArg::Inline,
+                    quiet: true,
                 };
-                dropped.push((pr.number, why));
-                continue;
-            }
-            let after = self.ok(&["rev-parse", "HEAD"])?.trim().to_string();
-            if after == before {
-                dropped.push((
+                tool_merge::merge(
+                    &mut maker,
+                    &root,
+                    &merge_spec(&pr.branch, &pr.head),
+                    &self.answers,
+                    &mut |root, _| {
+                        // ADR 0089: a merge that dropped a side's hunks or tests; a check that could not look stops the queue.
+                        merge_check(&crate::merge_check::Request {
+                            root: Some(root.to_path_buf()),
+                            commit: Some("HEAD".into()),
+                            branch: None,
+                            target: None,
+                            // The queue runs no code of any pull request (docs/plans/merge-queue.md); the generator checks run the
+                            // registry's commands in the tree, so they are the landing gates' job, not the queue's.
+                            generators: false,
+                            gates: false,
+                            write_reverted: None,
+                            old_base_anyway: None,
+                            no_trial: None,
+                            no_rule54: None,
+                            heavy_generators: false,
+                            gates_base: None,
+                        })
+                    },
+                )?
+            };
+            match merged_now {
+                Merged::Refused(ran) => {
+                    let files = self.git(&["diff", "--name-only", "--diff-filter=U"])?.1;
+                    let _ = self.git(&["merge", "--abort"])?;
+                    let files: Vec<&str> = files.lines().take(20).collect();
+                    let why = if files.is_empty() {
+                        ran.out.trim().to_string()
+                    } else {
+                        format!("conflicts with the train or main in: {}", files.join(", "))
+                    };
+                    dropped.push((pr.number, why));
+                }
+                Merged::Unchanged(_) => dropped.push((
                     pr.number,
                     "its head is already contained in main or an earlier pull request of the train; there is nothing to merge".into(),
-                ));
-                continue;
-            }
-            // ADR 0089: a merge that dropped a side's hunks or tests; a check that could not look stops the queue.
-            let req = crate::merge_check::Request {
-                root: Some(self.root.clone()),
-                commit: Some("HEAD".into()),
-                branch: None,
-                target: None,
-                // The queue runs no code of any pull request (docs/plans/merge-queue.md); the generator checks run the
-                // registry's commands in the tree, so they are the landing gates' job, not the queue's.
-                generators: false,
-                gates: false,
-                write_reverted: None,
-                old_base_anyway: None,
-                no_trial: None,
-                no_rule54: None,
-                heavy_generators: false,
-                gates_base: None,
-            };
-            match (self.merge_check)(&req) {
-                Ok(_) => merged.push(pr.number),
-                Err(e) if e.exit == paddock_cli::Exit::Findings => {
+                )),
+                Merged::Made { checked: Ok(_), .. } => merged.push(pr.number),
+                Merged::Made { checked: Err(e), .. } if e.exit == paddock_cli::Exit::Findings => {
                     self.ok(&["reset", "--quiet", "--hard", &before])?;
                     dropped.push((pr.number, format!("the merge check found what the merge dropped:\n{}", e.message)));
                 }
-                Err(e) => return Err(format!("merge check of #{} did not look: {}", pr.number, e.message)),
+                Merged::Made { checked: Err(e), .. } => return Err(format!("merge check of #{} did not look: {}", pr.number, e.message)),
             }
         }
         let m = Marker {
@@ -867,7 +946,7 @@ impl Train for GitTrain {
                     short_id(&m.head)
                 )));
             }
-            let want = format!("{}\n", merge_message(&m.branch, &m.head));
+            let want = self.expected_message(&m.branch, &m.head, &c.tree, &ps[0])?;
             if c.message != want {
                 return Ok(Some(format!(
                     "the merge {} of #{} has a message the queue did not write",
@@ -1003,7 +1082,7 @@ impl Ci for GiteaCi<'_> {
             max_wait: self.max_wait,
             find_max: dispatch::FIND_MAX,
             find_interval: dispatch::FIND_INTERVAL,
-            quiet_expected: None,
+            quiet: None,
         };
         let mut clock = dispatch::system_clock();
         let mut reach = crate::health::CurlReach;
@@ -1051,8 +1130,8 @@ pub struct HeldDispatch<'a> {
     pub find_max: Duration,
     /// How often it is looked for.
     pub find_interval: Duration,
-    /// Passed to [`dispatch::Request::quiet_expected`]: `ci rule54` asks the nightly's quiet window right before the POST; the queue does not.
-    pub quiet_expected: Option<u32>,
+    /// Passed to [`dispatch::Request::quiet`]: `ci rule54` asks the nightly's quiet window right before the POST; the queue does not.
+    pub quiet: Option<crate::ci_runs::rule54::window::Quiet>,
 }
 
 /// The dispatch of the queue, the same path as `./dev ci dispatch`: the landing base, the dispatch guards ([`dispatch_guards::check_train`],
@@ -1068,7 +1147,7 @@ pub fn dispatch_held(
     log: &mut dyn std::io::Write,
 ) -> Result<Sent, String> {
     // The landing dispatch (a full ci.yml run on the train) tests the train's diff from main's last complete commit (ADR 0117 WP-8).
-    let inputs = crate::ci_runs::landing::with_real_landing_base(http, &d.target, d.root, workflow, d.git_ref, inputs.to_vec());
+    let inputs = crate::ci_runs::landing::with_real_landing_base(http, &d.target, d.root, workflow, d.git_ref, false, inputs.to_vec());
     let kv: Vec<String> = inputs.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let mut req = dispatch::parse_request(workflow, d.git_ref, &kv, &format!("{}s", d.max_wait.as_secs().max(1)), None)?;
     let root = d.root.to_path_buf();
@@ -1080,8 +1159,8 @@ pub fn dispatch_held(
             measured: !stop.not_measured,
         });
     }
-    req.quiet_expected = d.quiet_expected;
-    let (with_id, id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs));
+    req.quiet = d.quiet;
+    let (with_id, id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs), false)?;
     req.inputs = with_id;
     let Some(id) = id else {
         return Err(format!(
@@ -1098,6 +1177,7 @@ pub fn dispatch_held(
     match sent {
         dispatch::Dispatched::Yes { .. } => {}
         dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last } => return Ok(Sent::Busy(last)),
+        dispatch::Dispatched::RunnerOffline { runners } => return Ok(Sent::Busy(format!("runner offline: {runners}"))),
     }
     Ok(
         match dispatch::find_run(http, &d.target, workflow, &id, clock, d.find_max, d.find_interval, log) {

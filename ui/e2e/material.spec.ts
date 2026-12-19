@@ -1,4 +1,5 @@
 import { expect, test } from './test';
+import { SHOT } from './shot-tag';
 import { expectNoButtonLabelWraps, expectWired, type Page, settledLayout, axeViolations } from '@decryp7/paddock-e2e';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -386,8 +387,8 @@ for (const theme of THEMES) {
     expect(problems).toEqual([]);
   });
 
-  test(`Material controls: screenshot (${theme})`, async ({ page }) => {
-    test.skip(!SHOTS, 'set MATERIAL_SHOTS to a folder to write the review screenshots');
+  test(`Material controls: screenshot (${theme})`, { tag: SHOT }, async ({ page }) => {
+    if (!SHOTS) throw new Error('set MATERIAL_SHOTS to a folder to write the review screenshots (the capture project)');
     mkdirSync(SHOTS as string, { recursive: true });
     await open(page, theme);
     await section(page).screenshot({ path: join(SHOTS as string, `material-controls-${theme}.png`) });
