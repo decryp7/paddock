@@ -82,6 +82,7 @@ pub mod coverage_gate;
 pub mod curl_config;
 pub mod deny_policy;
 pub mod disk;
+pub mod download;
 pub mod env_health;
 pub mod escape_ci;
 pub mod fan_out;

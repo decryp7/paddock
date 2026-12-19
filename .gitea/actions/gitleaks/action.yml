@@ -18,7 +18,15 @@ runs:
         dl=$(mktemp -d)
         trap 'rm -rf "$dl"' EXIT
         F="gitleaks_${VERSION}_${A}.tar.gz"
-        curl -fsSL --retry 3 -o "$dl/$F" "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/$F"
+        # No `curl --retry`: the macOS 27.3 curl exits 0 after a failed transfer with it (docs/lessons.md). Our loop, and the file must exist.
+        ok=0
+        for n in 1 2 3 4; do
+          rm -f "$dl/$F"
+          if curl -fsSL -o "$dl/$F" "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/$F" && [ -f "$dl/$F" ]; then ok=1; break; fi
+          rm -f "$dl/$F"
+          if [ "$n" -lt 4 ]; then sleep "$n"; fi
+        done
+        [ "$ok" = 1 ] || { echo "::error::could not download gitleaks $VERSION ($F); check the runner's network access to github.com, then rerun"; exit 1; }
         if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$dl/$F" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$dl/$F" | cut -d' ' -f1); fi
         [ "$GOT" = "$SUM" ] || { echo "::error::gitleaks $VERSION checksum mismatch for $F (got $GOT); fix the pin in .gitea/actions/gitleaks/action.yml"; exit 1; }
         tar -xzf "$dl/$F" -C "$dl" gitleaks

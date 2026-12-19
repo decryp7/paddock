@@ -70,6 +70,7 @@ modules = [
     "ci_s3_guard",
     "ci_setup_rust",
     "ci_tool",
+    "download",
     "coverage_gate",
     "svg_drift",
     "debrief_test_setup",
