@@ -399,7 +399,7 @@ fn the_workflows_input_check_takes_and_refuses_the_browser_requests_the_tool_doe
     let dir = tempfile::tempdir().unwrap();
     // per-item: each request is one start of the script under test
     let taken = |os: &str, ws: &str, app: &str, spec: &str, project: &str, count: &str| {
-        let mut cmd = paddock_proc::command("bash");
+        let mut cmd = paddock_testkit::TestCommand::new("bash");
         cmd.args(["-eo", "pipefail", "-c", &script]).current_dir(dir.path()).envs([
             ("OS", os),
             ("WORKSPACE", ws),
