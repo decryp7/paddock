@@ -493,11 +493,17 @@ fn an_undeclared_clone_or_a_declared_name_outside_a_test_temp_folder_or_with_the
     let fx = Fixture::new();
     let someone = test_tmp_with_named_repo(&fx, "d1", paddock_dev::kept_folders::TEST_TMP_OWNER, "my-feature-AbC123");
     let r = paddock_dev::safe_remove::check_with(&someone, std::slice::from_ref(&fx.root), Ok(Vec::new()));
-    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "an undeclared clone with unpushed commits keeps the folder: {r:?}");
+    assert!(
+        r.as_ref().is_err_and(|e| e.contains("no remote")),
+        "an undeclared clone with unpushed commits keeps the folder: {r:?}"
+    );
     let elsewhere = test_tmp_with_named_repo(&fx, "d2", "implementer:probe", "full-checkout-AbC123");
     let r = paddock_dev::safe_remove::check_with(&elsewhere, std::slice::from_ref(&fx.root), Ok(Vec::new()));
     assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "{r:?}");
     let wrong = test_tmp_with_named_repo(&fx, "d3", paddock_dev::kept_folders::TEST_TMP_OWNER, "full-checkout-work");
     let r = paddock_dev::safe_remove::check_with(&wrong, std::slice::from_ref(&fx.root), Ok(Vec::new()));
-    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "a name that mkdtemp could not have made is not claimed: {r:?}");
+    assert!(
+        r.as_ref().is_err_and(|e| e.contains("no remote")),
+        "a name that mkdtemp could not have made is not claimed: {r:?}"
+    );
 }
