@@ -392,7 +392,7 @@ jobs:
         shell: bash
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: |
-          echo "probe: CARGO_INCREMENTAL=${CARGO_INCREMENTAL-<unset>} CARGO_BUILD_INCREMENTAL=${CARGO_BUILD_INCREMENTAL-<unset>} RUSTC_WRAPPER=${RUSTC_WRAPPER-<unset>}"
+          echo "probe: CARGO_INCREMENTAL=${CARGO_INCREMENTAL-<unset>} CARGO_BUILD_INCREMENTAL=${CARGO_BUILD_INCREMENTAL-<unset>} wrapper=${RUSTC_WRAPPER-none}"
           echo "probe: env names: $(env | sed 's/=.*//' | grep -E '^(CARGO|RUST|SCCACHE)' | sort | tr '\n' ' ')"
           echo "probe: ci.toml:"; cat .cargo/ci.toml || true
           out=$(cargo rustc --lib -v --locked -- --print=cfg 2>&1 || true)
