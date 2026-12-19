@@ -49,7 +49,7 @@ shared_by = "one worktree and one workspace of it (the folder an agent hands car
 key = "the worktree (kept_folders::worktree_key: its folder name and a hash of its resolved path) and the workspace name"
 lock = "cargo's own build lock for one build; one agent builds in its worktree"
 owner = "./dev worktree build-dir (owner record kind build, link = the worktree)"
-cap = "none per folder; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
+cap = "none per folder; ./dev health warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85% (decision 805); ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
 eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean finds it once the worktree is gone"
 per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
@@ -351,6 +351,10 @@ why = "passes a folder it is given to cargo as `--config build.target-dir`; it p
 [[derivation]]
 file = "tools/paddock-dev/src/load.rs"
 why = "reads the free space of the dev-targets folder's disk; it creates nothing"
+
+[[derivation]]
+file = "tools/paddock-dev/src/env_health/mod.rs"
+why = "`./dev health` reads the dev-targets folder to find the kept build folders (owner records of kind build) and the disk to judge; it creates nothing, and its prune removes only under those folders' own roots (env_health/folders.rs through safe_remove)"
 
 [[derivation]]
 file = "tools/paddock-dev/src/pre_push/open_records.rs"

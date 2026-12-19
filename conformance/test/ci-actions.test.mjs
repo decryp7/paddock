@@ -1491,20 +1491,26 @@ test("app-release runs an app's own bundle check on Linux and macOS, after the i
   assert.ok(script && existsSync(join(PADDOCK, script)), "Dyno's check script exists");
 });
 
-test('every host job that keeps a build folder caps it at the end, with the shared prune action, in its own folder only', () => {
+test('every host job that keeps a build folder is health-checked at its start by the build-folder action, with no fixed size cap (decision 805)', () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const rel = read(join(WORKFLOWS, 'app-release.yml'));
-  assert.match(ci, /- uses: \.\/\.gitea\/actions\/prune-build-folder\n\s+if: always\(\) && runner\.os != 'Linux'\n\n/, "ci.yml's app job prunes on the hosts, even after a failure");
-  const app = parseJobs(ci).find((j) => j.id === 'app').text;
-  assert.ok(app.indexOf('actions/prune-build-folder') > app.indexOf('actions/host-cleanup'), 'after the clean-up of the job');
-  assert.match(rel, /- uses: \.\/\.gitea\/actions\/prune-build-folder\n\s+if: always\(\) && runner\.os != 'Linux'\n\s+with:\n\s+drop-bundles: "true"/, "app-release's bundle job prunes on the hosts after the upload");
+  const runTest = read(join(WORKFLOWS, 'run-test.yml'));
+  // The fixed 20 GiB cap deleted the macOS kept paddock-dev folder's incremental data on every run: no workflow applies a cap any more.
+  assert.doesNotMatch(ci, /actions\/prune-build-folder/, 'ci.yml has no prune step');
+  assert.doesNotMatch(runTest, /actions\/prune-build-folder/, 'run-test.yml has no prune step');
+  assert.doesNotMatch(ci + rel + runTest, /max-gb:/, 'no workflow gives a size cap');
+  assert.match(rel, /- uses: \.\/\.gitea\/actions\/prune-build-folder\n\s+if: always\(\) && runner\.os != 'Linux'\n\s+with:\n\s+drop-bundles: "true"/, "app-release's bundle job still drops the installers on the hosts after the upload");
   assert.ok(rel.indexOf('actions/prune-build-folder') > rel.indexOf('gitea-upload-artifact'), 'only after the installers are uploaded');
+  const build = read(join(ACTIONS, 'build-folder', 'action.yml'));
+  assert.match(build, /kit\.sh" host health/, 'the build-folder action runs ./dev health check through the kit shim');
+  assert.match(build, /\|\| echo "::warning::health did not run/, 'and a failure of it never fails the job');
   const action = read(join(ACTIONS, 'prune-build-folder', 'action.yml'));
   assert.match(action, /kit\.sh" host prune-build-folder "\$MAX_GB" "\$DROP_BUNDLES"/, 'through the kit shim: ./dev ci prune-build-folder, or the shell on the release path');
+  assert.match(action, /default: "none"/, 'no size cap by default: the size is ./dev health\'s to judge');
   const kit = read(join(PADDOCK, 'conformance', 'ci', 'kit.sh'));
   assert.match(kit, /dir="\$\{PADDOCK_BUILD_FOLDER:-\}"/, 'only the job\'s own build folder');
   assert.match(kit, /prune-ci-build-folder\.sh" "\$dir" "\$\{1:-20\}"/, 'through the guard that accepts only target-* in the CI home');
-  assert.match(action, /default: "20"/, 'the cap the old Dyno workflow had');
+  assert.match(kit, /health\) dev_top health check/, 'health is `./dev health check`, which never fails');
 });
 
 // host-cleanup removes $TMPDIR/<prefix>* on a user's Mac: a kit app's prefix must name only what its tests create.

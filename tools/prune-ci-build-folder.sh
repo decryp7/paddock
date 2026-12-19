@@ -19,5 +19,6 @@ fi
 real="$(cd "$dir" && pwd -P)"
 . "$(dirname "$0")/../conformance/ci/safe-rm.sh"
 if [ "$drop" = --drop-bundles ]; then SAFE_RM_ANNOTATION=warning safe_rm "$real" "$real/dist/bundle" || true; fi
-bash "$(dirname "$0")/prune-build-folders.sh" "$real" "$max" || true
+# "none": no cap (`./dev health` judges the size, decision 805); the bundles above were the whole job.
+if [ "$max" != none ]; then bash "$(dirname "$0")/prune-build-folders.sh" "$real" "$max" || true; fi
 exit 0

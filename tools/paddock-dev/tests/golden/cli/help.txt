@@ -12,6 +12,7 @@ Commands:
   throttle          Run a command through the machine-wide throttle slot (ER-24), found the way `check --pre-push` finds it; git hooks use it. `./dev heavy` is the old name: it still works and prints a one-line deprecation
   throttle-install  Install the `throttle` binary of a release into `<dev-targets>/throttle/bin`: downloads the asset for this OS, checks its SHA256SUMS entry, renames it into place, records the version
   load              One line for the coordinator: start, hold or stop for new agents, from the load, the free disk of the dev-targets folder and the CI queue (ER-24)
+  health            The machine's health: disk, load and CPU, memory and swap, the open-file limit, the sccache server, the CI server and the size of each kept build folder (read-only). `health check` applies the levels: the disk warns at 70% full naming the biggest kept folders and, at 85%, prunes the oldest build output and says what went; the rest only warns. It never turns a code check red. Thresholds are the machine's (`git config paddock.health.<key>`, `~/.config/paddock/health.toml`), defaults in code (decision 805)
   places            The machine's dev folders, derived from `git config paddock.worktreeRoot` (docs/dev-setup.md): dev-targets, dev-disk, vm-data, lock-root and main-checkout; `--get <name>` prints one, `--pinned` ignores every environment variable
   start-check       Asks this machine whether a job may start: each need the job declares (`--needs`, ids of docs/prerequisites.toml with `scope = "start"`) is looked at once; one line per need and, on a failure, one `::error::infra: start check failed` line with the cause and the next step. Exit 1 when a need that stops the job failed, else 0 (what could not be told is a warning). The same command in CI and locally
   probe             The diagnostics that read this machine for real (ER-14, rule 117): `list` them, `run` one by name, never in CI. A test never does this
@@ -671,6 +672,7 @@ Usage: dev ci prune-build-folder [OPTIONS]
 Options:
       --json             Write exactly one JSON object to standard output (errors included)
       --max-gb <MAX_GB>  The cap in whole gigabytes [default: 20]
+      --no-cap           No size cap: the folder's size is `./dev health`'s to judge (its disk levels, decision 805). With `--drop-bundles` the bundles still go
       --drop-bundles     First removes `<folder>/dist/bundle` (installers already uploaded as artifacts)
   -h, --help             Print help
 
@@ -1436,6 +1438,30 @@ Options:
       --repo <REPO>                  The repository [default: decryp7/paddock]
       --server <SERVER>              The Gitea server [default: https://dev.decryptology.net]
   -h, --help                         Print help
+
+=== health
+The machine's health: disk, load and CPU, memory and swap, the open-file limit, the sccache server, the CI server and the size of each kept build folder (read-only). `health check` applies the levels: the disk warns at 70% full naming the biggest kept folders and, at 85%, prunes the oldest build output and says what went; the rest only warns. It never turns a code check red. Thresholds are the machine's (`git config paddock.health.<key>`, `~/.config/paddock/health.toml`), defaults in code (decision 805)
+
+Usage: dev health [OPTIONS] [COMMAND]
+
+Commands:
+  check  Apply the levels: warn at 70% disk (naming the biggest kept folders), prune the oldest build output at 85%, warn on load, memory and swap. It never fails: its exit is always 0
+
+Options:
+      --json         Write exactly one JSON object to standard output (errors included)
+      --path <PATH>  The folder whose disk is judged (default: the job's kept build folder, else the dev-targets folder, else the current folder)
+  -h, --help         Print help
+
+=== health check
+Apply the levels: warn at 70% disk (naming the biggest kept folders), prune the oldest build output at 85%, warn on load, memory and swap. It never fails: its exit is always 0
+
+Usage: dev health check [OPTIONS]
+
+Options:
+      --json         Write exactly one JSON object to standard output (errors included)
+      --no-prune     Only warn, even at the emergency level
+      --path <PATH>  The folder whose disk is judged (default: the job's kept build folder, else the dev-targets folder, else the current folder)
+  -h, --help         Print help
 
 === places
 The machine's dev folders, derived from `git config paddock.worktreeRoot` (docs/dev-setup.md): dev-targets, dev-disk, vm-data, lock-root and main-checkout; `--get <name>` prints one, `--pinned` ignores every environment variable

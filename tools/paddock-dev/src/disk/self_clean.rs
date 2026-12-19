@@ -229,7 +229,7 @@ pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String
     let lock_dir = lock_dir_of(&index);
     let log = index.parent().map(|p| p.join(LOG_FILE)).unwrap_or_else(|| PathBuf::from(LOG_FILE));
     let stamps = || read_stamps(&index);
-    let used = || super::check::used_percent(&disk_path, &df);
+    let used = || crate::env_health::read::used_percent(&disk_path, &df);
     let free = || lock_is_free(&lock_dir);
     let spawn = |why: &Why| spawn_clean(root, &log, why);
     let d = Deps {
