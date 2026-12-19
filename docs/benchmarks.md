@@ -4877,7 +4877,10 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 
   The debug columns of the last three rows are the first round; in the second, at a load that rose to 69, the two tests took 48.3 and
   55.1 s before, 12.2 and 19.0 s after. A later plan on the same graph took 0.2 to 0.3 s (release) against 1.7 s.
-- **Answers:** the two binaries printed the same bytes for `plan origin/main`; the recorded goldens are unchanged.
+- **Answers:** old and new binary (12905f3ae3 and 4232264c09) gave the same standard output, error output and exit code for the last 100 first-parent
+  commits of main (`plan <parent> <commit> --explain`, the files of 95dca8df6e on disk; 5 ranges delete files, 2 rename), and for 26 runs of
+  `plan --ci` over 13 of those commits, each checked out, with the parent as base (outputs, summary and plan record too). The 100 ranges
+  planned on one graph in one process gave the plans of the 100 separate runs. The recorded goldens are unchanged.
 - **Memory:** the kept answers are 3.4 MB after one plan and 3.5 MB after a plan over 40 commits. The whole plan process peaks at 181 to 199 MB
   (release; 161 to 187 MB before), mostly the object cache of gix (16 MB for each reader) and the trees kept by it. The workflow test,
   four plans at once, peaks at 690 to 714 MB (539 to 559 MB before).
