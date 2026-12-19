@@ -2,7 +2,7 @@
 """Stop hook (ADVISORY, never blocks): when a subagent report names a recurring class and nothing followed, tell the
 model through hookSpecificOutput.additionalContext (ER-21).
 Reads the transcript backwards just far enough to reach the last human message."""
-import hashlib, json, os, re, sys, tempfile, time
+import hashlib, json, os, re, subprocess, sys, tempfile, time
 
 NAME = "recurring-guard"
 CHUNK = 2 * 1024 * 1024
@@ -16,10 +16,11 @@ NONE = re.compile(r"^(none|no new|no\b|n/?a\b|nothing)", re.I)
 NEGATIVE = re.compile(r"\bonly instance\b|\bfirst (?:instance|time)\b|\bnot (?:yet )?a (?:recurring )?class\b|\bno (?:other|earlier|prior) instance", re.I)
 POSITIVE = re.compile(r"\btwice\b|\b(?:second|third|fourth|2nd|3rd) (?:instance|time|occurrence)\b|\bagain\b|\b(?:two|three|four|\d+) (?:earlier |prior |previous )?(?:instances|times|occurrences)\b|\bearlier:", re.I)
 FOLLOW = {"AskUserQuestion", "Agent", "SendMessage"}
-# One reminder per report line (ER-21): the hashes of the lines already flagged live per session in a small file beside the
-# transcript (the harness's own folder, never the repository). Bounded: the newest KEEP hashes; files of other sessions
-# older than STALE_DAYS are removed.
-STATE_SUFFIX = ".recurring-guard.json"
+# One reminder per report line (ER-21): the hashes of the lines already flagged live per session in a small file under
+# <git common dir>/paddock/recurring-guard/ (a kept folder, docs/kept-folders.toml; never the repository's tree and never the
+# harness's folder). Bounded: the newest KEEP hashes; files of other sessions older than STALE_DAYS are removed. Without a git
+# common dir the hook keeps no state and reminds as before.
+STATE_SUFFIX = ".json"
 KEEP = 200
 STALE_DAYS = 30
 
@@ -99,8 +100,17 @@ def line_key(text):
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def state_path(tp):
-    return os.path.splitext(tp)[0] + STATE_SUFFIX
+def state_path(tp, cwd):
+    """The session's state file, or None when the git common dir cannot be found."""
+    try:
+        r = subprocess.run(["git", "-C", cwd or os.getcwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    common = r.stdout.strip()
+    if r.returncode != 0 or not common:
+        return None
+    return os.path.join(common, "paddock", "recurring-guard", os.path.splitext(os.path.basename(tp))[0] + STATE_SUFFIX)
 
 
 def load_flagged(path):
@@ -119,7 +129,8 @@ def load_flagged(path):
 
 def save_flagged(path, hashes):
     """Atomic replace (two sessions at once never see a half-written file; a lost update only repeats one reminder)."""
-    d = os.path.dirname(path) or "."
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".rg-", dir=d)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -179,11 +190,14 @@ def decide(data):
                 continue
             seen.add(txt)
             events.append(("report", recurring_value(txt)))
-    sp = state_path(tp)
+    sp = state_path(tp, data.get("cwd"))
     flagged = None
     for k, e in enumerate(events):
         if e[0] == "report" and e[1]:
             if not any(x[0] == "follow" for x in events[k + 1:]):
+                if sp is None:
+                    return ("Notice: a report named a recurring class (%s) — propose its fix now (ER-21): ask the user or start it "
+                            "under an earlier approval." % e[1][:80])
                 if flagged is None:
                     try:
                         flagged = load_flagged(sp)
