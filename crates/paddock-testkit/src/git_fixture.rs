@@ -15,6 +15,8 @@
 //! - **Mark:** every working repository of a template carries `paddock_env::test_fixture::MARKER`, so `./dev worktree clean` frees the
 //!   worktree's test temp folder that holds it (no remote and commits of its own read as unpushed work otherwise).
 //! - **Removal:** plain `std::fs::remove_dir_all` of the kit's own temp templates, as `private_temp` does; the `safe_remove` of paddock-dev needs an owner record and is not reachable from a crate (accepted, user).
+//! - **Several builders at once, or one that dies:** each builds in a `building-*` folder of its own, and one rename makes the folder
+//!   with its ready marker the template; the others drop theirs. Nothing is ever built, or deleted, under a template's own name.
 //! - **Eviction:** building a template removes every template of the same name and another hash (the recipe changed), and every
 //!   half-built `building-*` folder an interrupted builder left behind that is older than [`STALE_BUILDING`]; the OS clears the temp
 //!   folder as it does for any other.
@@ -179,9 +181,15 @@ fn keyed(
     std::fs::write(scratch.path().join(READY), "").expect("cannot mark the template ready");
     evict(root, name, &dir_name);
     let built = scratch.keep();
-    if std::fs::rename(&built, &ready).is_err() {
-        // Another test process won the race: use its template.
+    if let Err(e) = std::fs::rename(&built, &ready) {
         let _ = std::fs::remove_dir_all(&built);
+        // Another test process won the race: use its template. No template there means nobody won, so say what the system refused.
+        assert!(
+            ready.join(READY).is_file(),
+            "the template {name} was built but could not be renamed to {}: {e}; run the test again, and if it stays, find the program \
+             that holds the folder open",
+            ready.display()
+        );
     }
     ready
 }
@@ -264,8 +272,15 @@ fn evict(root: &Path, name: &str, keep: &str) {
                 .ok()
                 .and_then(|t| t.elapsed().ok())
                 .is_some_and(|age| age > STALE_BUILDING);
-        if (is_template_of(&n, name) && n != keep) || stale_build {
+        if stale_build {
             let _ = std::fs::remove_dir_all(old.path());
+        } else if is_template_of(&n, name) && n != keep {
+            // Renamed first, deleted after: a process that dies between the two leaves a `building-*` folder, never a half-deleted
+            // template with its ready marker. A rename the system refuses (Windows: a file in it is open) leaves the template whole.
+            let Ok(gone) = tempfile::Builder::new().prefix(BUILDING).tempdir_in(root) else {
+                continue;
+            };
+            let _ = std::fs::rename(old.path(), gone.path().join("evicted"));
         }
     }
 }
@@ -554,6 +569,117 @@ mod tests {
         assert!(
             !dst.path().join(READY).exists(),
             "the copy is the repository's files only"
+        );
+    }
+
+    /// Test processes that start together all find no template and all build one: each gets a whole one, all get the same one, and the
+    /// losers' folders are gone. (Threads stand for the processes: the module keeps no state in the process.)
+    #[test]
+    fn builders_that_start_together_all_get_one_whole_template() {
+        let root = crate::tempdir();
+        let start = std::sync::Barrier::new(8);
+        let got: Vec<(PathBuf, usize)> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        let t = template_in(root.path(), "race", "r", |b, _| {
+                            for i in 0..50 {
+                                std::fs::write(b.join(format!("f{i}")), "x").unwrap();
+                            }
+                        });
+                        let copy = crate::tempdir();
+                        copy_tree(&t, copy.path());
+                        let files = std::fs::read_dir(copy.path()).unwrap().count();
+                        (t, files)
+                    })
+                })
+                .collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (t, files) in &got {
+            assert_eq!((t, *files), (&got[0].0, 50));
+        }
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(left, [got[0].0.clone()], "the losers' folders are gone");
+    }
+
+    /// A builder that died halfway left a folder of its own: the next one builds a whole template beside it.
+    #[test]
+    fn a_builder_that_died_halfway_does_not_spoil_the_next_one() {
+        let root = crate::tempdir();
+        let died = std::panic::catch_unwind(|| {
+            template_in(root.path(), "dead", "r", |b, _| {
+                std::fs::write(b.join("a"), "half").unwrap();
+                // A killed process runs no destructor: its folder stays.
+                let left = b.parent().unwrap().join("building-left");
+                std::fs::create_dir(&left).unwrap();
+                std::fs::copy(b.join("a"), left.join("a")).unwrap();
+                panic!("the builder dies");
+            })
+        });
+        assert!(died.is_err());
+        let t = template_in(root.path(), "dead", "r", |b, _| {
+            for f in ["a", "b"] {
+                std::fs::write(b.join(f), "whole").unwrap();
+            }
+        });
+        assert_eq!(std::fs::read_to_string(t.join("a")).unwrap(), "whole");
+        assert!(t.join("b").is_file() && t.join(READY).is_file());
+        assert!(
+            root.path().join("building-left").is_dir(),
+            "it may be a running builder's"
+        );
+    }
+
+    /// A template that could not be put in place is named with the system's reason, not handed out as a folder that is not there.
+    #[test]
+    fn a_template_that_cannot_be_put_in_place_says_why() {
+        let root = crate::tempdir();
+        let failed = std::panic::catch_unwind(|| {
+            template_in(root.path(), "blocked", "r", |b, ready| {
+                std::fs::write(b.join("a"), "1").unwrap();
+                // A file where the template belongs: the rename is refused on every system.
+                std::fs::write(ready, "in the way").unwrap();
+            })
+        })
+        .unwrap_err();
+        let text = failed.downcast_ref::<String>().unwrap();
+        assert!(
+            text.contains("blocked was built but could not be renamed"),
+            "{text}"
+        );
+    }
+
+    /// An eviction that stops between its two steps must leave no half-deleted template that still says it is ready: the folder leaves
+    /// its name whole, so nothing is ever deleted under a template's name.
+    #[cfg(unix)]
+    #[test]
+    fn an_eviction_that_cannot_delete_leaves_no_ready_template_under_the_old_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::tempdir();
+        let old = template_in(root.path(), "evict", "one", |b, _| {
+            std::fs::create_dir(b.join("sub")).unwrap();
+            std::fs::write(b.join("sub/a"), "1").unwrap();
+        });
+        // A folder that cannot be emptied stands for the delete that stopped halfway.
+        std::fs::set_permissions(old.join("sub"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let _ = template_in(root.path(), "evict", "two", |b, _| {
+            std::fs::write(b.join("a"), "2").unwrap()
+        });
+        let there = old.exists();
+        // per-item: a permission put back, not a process start
+        for e in std::fs::read_dir(root.path()).unwrap().flatten() {
+            for sub in [e.path().join("sub"), e.path().join("evicted/sub")] {
+                let _ = std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        assert!(
+            !there,
+            "the old name holds nothing, not a part of a template"
         );
     }
 
