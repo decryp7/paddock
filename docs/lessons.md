@@ -5668,3 +5668,13 @@ passed 30 of 30 runs (8 tests each, one worker, one engine, macOS). The logs sho
 **Rule:** rule 49 (a) already forbids it; the spec now waits with the kit's `until` (event-loop rounds, no clock) until no run spins and
 Run all is enabled again, and counts the new rows. Class: a spec waits a fixed time for async work (rule 49 (a)); about 17 app spec
 files still define a `wait(ms)` helper and nothing checks for it.
+
+- **From the full ci.yml run 10938 (5f2673ec0), in crates and apps the change did not reach (each FLAKY: failed once, passed its retry):**
+  `paddock-download::it http::errors_on_a_range_or_a_stream_are_typed` (job 78060, crate (windows-latest); log https://dev.decryptology.net/decryp7/paddock/actions/runs/10938/jobs/78060).
+  Next: a failing reproduction for each first.
+  **Cause (fix/download-freeze-not-a-stall):** the whole Windows runner stood still for 11.6 s (no log line from 00:47:47.22 to
+  00:47:58.84; tests that start nothing took 11.6 to 13 s), and the downloader judged a stall as "no byte for `stall_timeout`" on
+  a monotonic clock that counts the pause (QueryPerformanceCounter counts sleep and hibernate, Microsoft Learn "Acquiring
+  high-resolution time stamps"), so a machine waking from sleep failed its downloads the same way. The supervisor now leaves a
+  gap between two of its own looks longer than 1 s out of the idle time. Both ways: SIGSTOP for 11.6 s mid-test gave `Stalled`
+  in 20 of 48 runs before, 0 of 32 after. **Class: a watchdog that counts time in which nothing it watches could run.**
