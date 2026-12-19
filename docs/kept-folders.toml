@@ -9,7 +9,18 @@
 #
 # `sites` are the production files that derive the folder's root. The test in kept_folders/tests.rs scans the code for the functions
 # and variables that do (RUST_MARKERS, TEXT_MARKERS) and fails when a file does so that this register does not name, or names and no
-# longer does. A file that only derives a root for others, reads one, or is the resolver itself is a [[derivation]], with the reason.
+# longer does. A file that only derives a root for others, reads one, or is the resolver itself is a [[entry]]
+id = "run-latest"
+path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock <folder>.lock, the fetch stamp and run-latest.log beside them"
+shared_by = "every caller of scripts/run-latest.sh from every worktree of the repository, by design (agent hooks, git hooks, CI steps run the same latest script)"
+key = "the tree id of the folder at the ref (`git rev-parse origin/main:<folder>`): an export is immutable, a new tree is a new folder"
+lock = "one mkdir lock per folder, held for the whole fetch and fill (the owner file names pid and process start time; a holder that is gone is taken over); the export is made in a temporary folder and renamed into place, and a call that cannot get the lock runs from the cache without filling"
+owner = "scripts/run-latest.sh"
+cap = "3 exports per folder (a hook folder is under 1 MiB) and a log of at most 256 KiB, cut to its last 500 lines"
+eviction = "after each fill the launcher removes all but the 3 most recently used exports, never the one it runs, and temporary folders a day old; the whole folder dies with the clone"
+sites = []
+
+[[derivation]], with the reason.
 #
 # An entry with no `cap` or no `eviction` says why in `gap`; the number of gaps only shrinks (kept_folders::MAX_GAPS, ER-46).
 # Review date: 2027-01-31 (ER-41): an entry that no longer exists in code is deleted, a gap that is closed lowers MAX_GAPS.
