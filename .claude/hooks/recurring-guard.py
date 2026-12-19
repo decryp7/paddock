@@ -92,18 +92,15 @@ def recurring_value(report):
     return found.strip("*_` ")
 
 
-class StateBroken(Exception):
-    pass
-
-
 def line_key(text):
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
 
 
 def state_path(tp, cwd):
-    """The session's state file, or None when the git common dir cannot be found."""
+    """The session's state file, or None when the git common dir cannot be found. The repository is CLAUDE_PROJECT_DIR, then the
+    hook input's cwd, then the process cwd, so no state lands in another repository's .git."""
     try:
-        r = subprocess.run(["git", "-C", cwd or os.getcwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        r = subprocess.run(["git", "-C", os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                            capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -114,17 +111,15 @@ def state_path(tp, cwd):
 
 
 def load_flagged(path):
-    """The list of flagged hashes; [] when no file yet; StateBroken when it cannot be read as one."""
-    if not os.path.lexists(path):
-        return []
+    """The list of flagged hashes; [] when there is no file or it is not a list of hashes (it is then rewritten by the next save)."""
     try:
         with open(path, "r", encoding="utf-8") as f:
             v = json.load(f)
         if isinstance(v, list) and all(isinstance(x, str) for x in v):
             return v
-    except (OSError, ValueError) as e:
-        raise StateBroken(str(e))
-    raise StateBroken("not a list of hashes")
+    except (OSError, ValueError):
+        pass
+    return []
 
 
 def save_flagged(path, hashes):
@@ -149,7 +144,7 @@ def evict_stale(path):
     try:
         for n in os.listdir(d):
             q = os.path.join(d, n)
-            if n.endswith(STATE_SUFFIX) and q != path and os.path.isfile(q) and os.path.getmtime(q) < cutoff:
+            if (n.endswith(STATE_SUFFIX) or n.startswith(".rg-")) and q != path and os.path.isfile(q) and os.path.getmtime(q) < cutoff:
                 os.unlink(q)
     except OSError:
         pass
@@ -189,26 +184,24 @@ def decide(data):
             if txt in seen:
                 continue
             seen.add(txt)
-            events.append(("report", recurring_value(txt)))
-    sp = state_path(tp, data.get("cwd"))
-    flagged = None
+            events.append(("report", recurring_value(txt), txt))
+    sp, looked, flagged = None, False, []
     for k, e in enumerate(events):
         if e[0] == "report" and e[1]:
             if not any(x[0] == "follow" for x in events[k + 1:]):
-                if sp is None:
-                    return ("Notice: a report named a recurring class (%s) — propose its fix now (ER-21): ask the user or start it "
-                            "under an earlier approval." % e[1][:80])
-                if flagged is None:
-                    try:
-                        flagged = load_flagged(sp)
-                    except StateBroken as ex:
-                        sys.stderr.write("%s: state file unreadable (%s); staying silent\n" % (NAME, ex))
-                        return None
-                key = line_key(e[1])
+                if not looked:   # git runs only once a report with a class is found
+                    looked = True
+                    sp = state_path(tp, data.get("cwd"))
+                    flagged = load_flagged(sp) if sp else []
+                key = line_key(e[2] + "\n" + e[1])   # the whole report, so the same words in a new report remind again
                 if key in flagged:
                     continue
-                save_flagged(sp, flagged + [key])
-                evict_stale(sp)
+                if sp:
+                    try:
+                        save_flagged(sp, flagged + [key])
+                        evict_stale(sp)
+                    except OSError as ex:   # remind anyway: a full or read-only folder never hides a finding
+                        sys.stderr.write("%s: could not save the state (%s); reminding anyway\n" % (NAME, ex))
                 return ("Notice: a report named a recurring class (%s) — propose its fix now (ER-21): ask the user or start it "
                         "under an earlier approval." % e[1][:80])
     return None
@@ -224,7 +217,7 @@ def main():
         sys.stderr.write("%s: transcript too large to scan (%s); allowing\n" % (NAME, e))
         return
     except Exception as e:  # never fail closed
-        sys.stderr.write("%s: could not read the transcript (%s); allowing\n" % (NAME, e))
+        sys.stderr.write("%s: failed (%s); allowing\n" % (NAME, e))
         return
     if reason:
         # Advisory: no `decision: block`; Claude Code shows this as Stop hook feedback, not as a hook error.

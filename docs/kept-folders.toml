@@ -25,8 +25,8 @@ shared_by = "the coordinator's Stop hook of every session of the repository (.cl
 key = "the session: the transcript's basename; the entries are the first 16 hex digits of the sha256 of each flagged `Recurring:` line"
 lock = "none: each write is a temporary file renamed into place, so a reader never sees half a file; a lost update from two stops of one session only repeats one reminder"
 owner = "the hook, .claude/hooks/recurring-guard.py"
-cap = "200 hashes per file (the newest are kept; a line a few hundred bytes long never reaches one KiB of state)"
-eviction = "after each write the hook removes the state files of other sessions that are 30 days old; the whole folder dies with the clone; without a git common dir it keeps no state"
+cap = "200 hashes per file (the newest are kept; 200 hashes are about 4 KB)"
+eviction = "after each write the hook removes the state files and leftover `.rg-*` temporary files of other sessions that are 30 days old; the whole folder dies with the clone; without a git common dir it keeps no state"
 sites = []
 
 [[entry]]

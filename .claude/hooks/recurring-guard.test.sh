@@ -3,7 +3,7 @@
 here=$(cd "$(dirname "$0")" && pwd)
 H="$here/recurring-guard.sh"
 T=${TMPDIR:-/private/tmp/scratch-guard}/recurring-guard-test.$$
-mkdir -p "$T"; cd "$T" || exit 1  # not a repository: the hook keeps no state here, so each run reminds
+mkdir -p "$T"; unset CLAUDE_PROJECT_DIR; cd "$T" || exit 1  # not a repository: the hook keeps no state here, so each run reminds
 trap 'rm -rf "$T"' EXIT
 fail=0
 human='{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"do the batch"}}'
@@ -119,16 +119,31 @@ st allow "two lines: both flagged, silent" "$(n "$(run "$S/s2.jsonl")")"
 # a new session (another transcript) with the same line reminds again
 cp "$S/s1.jsonl" "$S/s3.jsonl"
 st block "a new session reminds again" "$(n "$(run "$S/s3.jsonl")")"
-# a broken or unwritable state file stays silent and exits 0
+# a broken state file counts as empty and is rewritten; an unwritable one still reminds; both exit 0
 { echo "$human"; report "fresh class seen twice"; say; } >"$S/s4.jsonl"
 printf 'not json{{' >"$G/.git/paddock/recurring-guard/s4.json"
-out=$(jq -nc --arg p "$S/s4.jsonl" --arg c "$G" '{transcript_path:$p,cwd:$c}' | "$H" 2>/dev/null); rc=$?
-st 0 "a broken state file exits 0" "$rc"
-st allow "a broken state file is silent" "$(n "$out")"
+out=$(run "$S/s4.jsonl"); st block "a broken state file still reminds" "$(n "$out")"
+st allow "a broken state file was rewritten: second stop is silent" "$(n "$(run "$S/s4.jsonl")")"
+jq -nc --arg p "$S/s4.jsonl" --arg c "$G" '{transcript_path:$p,cwd:$c}' | "$H" >/dev/null 2>&1; st 0 "a broken state file exits 0" "$?"
 { echo "$human"; report "unwritable class seen twice"; say; } >"$S/s5.jsonl"
 mkdir "$G/.git/paddock/recurring-guard/s5.json"
-jq -nc --arg p "$S/s5.jsonl" --arg c "$G" '{transcript_path:$p,cwd:$c}' | "$H" >/dev/null 2>&1; rc=$?
-st 0 "an unwritable state path exits 0" "$rc"
+out=$(run "$S/s5.jsonl"); st block "an unwritable state path still reminds" "$(n "$out")"
+jq -nc --arg p "$S/s5.jsonl" --arg c "$G" '{transcript_path:$p,cwd:$c}' | "$H" >/dev/null 2>&1; st 0 "an unwritable state path exits 0" "$?"
+# the same words in a NEW report remind again (the whole report is hashed); the same report stopped twice does not
+{ echo "$human"; rep $'  Branch a pushed.\n  Recurring: lock leak seen twice'; say; } >"$S/s6.jsonl"
+st block "report one reminds" "$(n "$(run "$S/s6.jsonl")")"
+st allow "report one again is silent" "$(n "$(run "$S/s6.jsonl")")"
+{ echo "$human"; rep $'  Branch a pushed.\n  Recurring: lock leak seen twice'; say; rep $'  Branch b pushed.\n  Recurring: lock leak seen twice'; say; } >"$S/s6.jsonl"
+st block "a second report with identical words reminds" "$(n "$(run "$S/s6.jsonl")")"
+# the repository is CLAUDE_PROJECT_DIR first, then cwd: never another repository's .git
+G2="$T/other"; git init -q "$G2"
+{ echo "$human"; report "project dir class seen twice"; say; } >"$S/s7.jsonl"
+jq -nc --arg p "$S/s7.jsonl" --arg c "$G2" '{transcript_path:$p,cwd:$c}' | CLAUDE_PROJECT_DIR="$G" "$H" >/dev/null 2>&1
+[ -f "$G/.git/paddock/recurring-guard/s7.json" ] && [ ! -e "$G2/.git/paddock/recurring-guard/s7.json" ] && echo "ok: CLAUDE_PROJECT_DIR wins over cwd" || { echo "FAIL: project dir"; fail=1; }
+# stale temporary files of ours are evicted, other files are left
+old="$G/.git/paddock/recurring-guard/.rg-old"; : >"$old"; touch -t 202001010000 "$old"
+{ echo "$human"; report "evict class seen twice"; say; } >"$S/s8.jsonl"; run "$S/s8.jsonl" >/dev/null
+[ ! -e "$old" ] && echo "ok: an old .rg- temporary file is evicted" || { echo "FAIL: .rg- not evicted"; fail=1; }
 # the state lives under the git common dir, not in the transcript's folder or the work tree
 [ -f "$G/.git/paddock/recurring-guard/s1.json" ] && [ -z "$(ls "$S" | grep 'recurring-guard')" ] && [ -z "$(git -C "$G" status --porcelain)" ] && echo "ok: state under the git common dir only" || { echo "FAIL: state location"; fail=1; }
 # no repository: no state, the line reminds every time
