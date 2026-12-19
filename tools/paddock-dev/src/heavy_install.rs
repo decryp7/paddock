@@ -285,7 +285,14 @@ fn download(i: &Install, work: &Path, file: &str) -> Result<PathBuf, String> {
     if i.base.starts_with("https://") {
         call = call.args(["--proto", "=https"]);
     }
-    let ran = crate::download::fetch(i.env, &call, &url, &dest, &mut crate::wait::SystemClock::new(), &mut std::io::sink());
+    let ran = crate::download::fetch(
+        i.env,
+        &call,
+        &url,
+        &dest,
+        &mut crate::wait::SystemClock::new(),
+        &mut std::io::sink(),
+    );
     // The config, and with it the token, is gone as soon as curl has ended, whatever the outcome.
     let _ = std::fs::remove_file(work.join("curl.cfg"));
     match ran {

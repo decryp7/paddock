@@ -679,7 +679,14 @@ impl Step<'_> {
             .pass(NETWORK_ENV.iter().copied())
             .timeout(Duration::from_secs(300));
         let parent = self.ctx.env_snapshot();
-        match crate::download::fetch(&parent, &curl, &url, &archive, &mut crate::wait::SystemClock::new(), &mut *self.io.out) {
+        match crate::download::fetch(
+            &parent,
+            &curl,
+            &url,
+            &archive,
+            &mut crate::wait::SystemClock::new(),
+            &mut *self.io.out,
+        ) {
             Ok(()) => {}
             Err(failed) => {
                 // A failed download must not fail the job: the build runs without the cache.

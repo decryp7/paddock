@@ -90,11 +90,19 @@ pub fn fetch(
         let status = status_of(&ran.stdout);
         let present = dest.is_file();
         if ran.success && present {
-            let _ = writeln!(log, "download: try {n}/{MAX_TRIES} of {shown}: {} and HTTP {status}; done.", ran.how);
+            let _ = writeln!(
+                log,
+                "download: try {n}/{MAX_TRIES} of {shown}: {} and HTTP {status}; done.",
+                ran.how
+            );
             return Ok(());
         }
         forget(dest);
-        let how = if ran.success { "exit 0 but no file was written".to_string() } else { ran.how.clone() };
+        let how = if ran.success {
+            "exit 0 but no file was written".to_string()
+        } else {
+            ran.how.clone()
+        };
         let stderr = tail(&ran.stderr, 3).trim().to_string();
         let again = n < MAX_TRIES && transient(&how, status);
         let next = if again {
@@ -118,11 +126,27 @@ mod tests {
 
     #[test]
     fn transient_is_what_curl_calls_transient_and_nothing_else() {
-        for ok in [("exit 28", 0), ("exit 7", 0), ("exit 6", 0), ("exit 56", 0), ("exit 22", 503), ("exit 22", 429), ("exit 22", 408)] {
+        for ok in [
+            ("exit 28", 0),
+            ("exit 7", 0),
+            ("exit 6", 0),
+            ("exit 56", 0),
+            ("exit 22", 503),
+            ("exit 22", 429),
+            ("exit 22", 408),
+        ] {
             assert!(transient(ok.0, ok.1), "{ok:?}");
         }
         assert!(transient("timed out after 300 s", 0));
-        for bad in [("exit 22", 404), ("exit 22", 403), ("exit 22", 0), ("exit 37", 0), ("exit 23", 0), ("signal 9", 0), ("exit 0", 200)] {
+        for bad in [
+            ("exit 22", 404),
+            ("exit 22", 403),
+            ("exit 22", 0),
+            ("exit 37", 0),
+            ("exit 23", 0),
+            ("signal 9", 0),
+            ("exit 0", 200),
+        ] {
             assert!(!transient(bad.0, bad.1), "{bad:?}");
         }
     }
@@ -196,7 +220,10 @@ mod tests {
             assert_eq!(r, Ok(()));
             assert_eq!(sleeps, [Duration::from_secs(1), Duration::from_secs(2)]);
             assert!(exists);
-            assert!(log.contains("try 1/4") && log.contains("HTTP 503") && log.contains("waiting 1 s, then try 2"), "{log}");
+            assert!(
+                log.contains("try 1/4") && log.contains("HTTP 503") && log.contains("waiting 1 s, then try 2"),
+                "{log}"
+            );
         }
 
         #[test]
@@ -215,7 +242,14 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let base = curl(d.path(), "printf 404; exit 22").secret("pw");
             let mut log = Vec::new();
-            let _ = fetch(&HashMap::new(), &base, "https://u:pw@h/x", &d.path().join("g"), &mut Sleeps::default(), &mut log);
+            let _ = fetch(
+                &HashMap::new(),
+                &base,
+                "https://u:pw@h/x",
+                &d.path().join("g"),
+                &mut Sleeps::default(),
+                &mut log,
+            );
             assert!(!String::from_utf8(log).unwrap().contains("pw"));
         }
     }

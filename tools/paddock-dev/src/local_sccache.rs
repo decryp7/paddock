@@ -1058,7 +1058,15 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
             .args(["-fsSL"])
             .pass(NETWORK_ENV.iter().copied())
             .timeout(Duration::from_secs(300));
-        crate::download::fetch(env, &curl, &url, &archive, &mut crate::wait::SystemClock::new(), &mut std::io::sink()).map_err(|e| match e {
+        crate::download::fetch(
+            env,
+            &curl,
+            &url,
+            &archive,
+            &mut crate::wait::SystemClock::new(),
+            &mut std::io::sink(),
+        )
+        .map_err(|e| match e {
             crate::download::Failed::Tries { how, stderr, .. } => format!("download of {url} failed ({how}): {}", stderr.trim()),
             crate::download::Failed::Start(e) => e,
         })?;

@@ -64,7 +64,9 @@ fn the_lint_finds_the_flag_in_a_whole_file_and_the_tree_has_none() {
     assert!(files.len() > 100, "the control: the tracked list is read ({} files)", files.len());
     let mut found = Vec::new();
     for f in files.iter().filter(|f| in_scope(f)) {
-        let Ok(text) = std::fs::read_to_string(root.join(f)) else { continue };
+        let Ok(text) = std::fs::read_to_string(root.join(f)) else {
+            continue;
+        };
         for (n, l) in text.lines().enumerate() {
             if passes_retry(l) {
                 found.push(format!("{f}:{}", n + 1));
