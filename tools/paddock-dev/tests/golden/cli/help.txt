@@ -1877,12 +1877,13 @@ Options:
           Let these not-measured rows (their full ids, for example `clippy-windows apps/dyno`) pass the push; each use is logged. Also read from PADDOCK_ACCEPT_NOT_MEASURED (comma separated)
 
       --set <SET>
-          The rows this run takes (the train's ER-53 split, [`train_split`]): `fast` is everything but the host tests, run before CI is dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI; `all` (default) is every row. A `slow` run records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the pass record of a whole run
+          The rows this run takes (the train's ER-53 split, [`train_split`]): `fast` is everything but the host tests, run before CI is dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI; `all` (default) is every row. A `slow` run records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the pass record of a whole run. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run
 
           Possible values:
           - all:  Every row (a developer's push, the member gate as before)
           - fast: Everything but the slow rows (the rows `gate_rows.rs` marks `slow`) and the merge-check rows. Run first; CI is dispatched when it is green
           - slow: The slow rows: the host tests (`tests <ws>`). Run beside CI after the dispatch
+          - land: `./dev land`'s push check: the fast rows run, and each slow row is shown as skipped with the reason that the landing CI run runs the host tests once on the exact commit (ER-8, ER-33), never dropped from the table and never passed. Leaves no pass record
           
           [default: all]
 
