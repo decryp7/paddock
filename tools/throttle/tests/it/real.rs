@@ -129,6 +129,15 @@ fn the_holders_own_ticket_is_not_read_as_the_next_runs() {
     assert!(w.locked(), "A left the queue; B's ticket does not hide that");
 }
 
+/// A ticket that is there and cannot be read (here: a folder with a ticket's name) ends the test; it is never "nobody has queued".
+#[test]
+#[should_panic(expected = "cannot read")]
+fn a_ticket_that_cannot_be_read_ends_the_test() {
+    let w = World::new();
+    fs::create_dir(w.root().join(format!("{TICKET_PREFIX}{:016}-101", 1))).unwrap();
+    w.queued("A");
+}
+
 #[test]
 fn contenders_are_served_in_queue_order_whatever_their_poll_rate() {
     let w = World::new();

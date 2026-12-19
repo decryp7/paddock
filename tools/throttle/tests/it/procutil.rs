@@ -122,20 +122,23 @@ impl World {
             .unwrap_or("")
             .to_string()
     }
-    /// The queue tickets in the folder, whole ones only (never a `.tmp` that is still being written).
+    /// The queue tickets in the folder, whole ones only (never a `.tmp` that is still being written). A ticket that vanished between the
+    /// listing and the read is no ticket; any other error ends the test, or a wait would read "cannot look" as "not there".
     fn tickets(&self) -> Vec<Ticket> {
-        std::fs::read_dir(self.root())
-            .map(|r| {
-                r.filter_map(Result::ok)
-                    .filter(|e| {
-                        let n = e.file_name().to_string_lossy().into_owned();
-                        n.starts_with(TICKET_PREFIX) && !n.ends_with(".tmp")
-                    })
-                    .filter_map(|e| std::fs::read(e.path()).ok())
-                    .map(|b| parse_ticket(&b))
-                    .collect()
+        let there = |what: &Path, e: std::io::Error| {
+            assert!(e.kind() == std::io::ErrorKind::NotFound, "cannot read {}: {e}", what.display());
+        };
+        let root = self.root();
+        let entries = std::fs::read_dir(&root).unwrap_or_else(|e| panic!("cannot list {}: {e}", root.display()));
+        entries
+            .filter_map(|e| e.map_err(|e| there(&root, e)).ok())
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with(TICKET_PREFIX) && !n.ends_with(".tmp")
             })
-            .unwrap_or_default()
+            .filter_map(|e| std::fs::read(e.path()).map_err(|err| there(&e.path(), err)).ok())
+            .map(|b| parse_ticket(&b))
+            .collect()
     }
     /// The run `name` has its place in the queue. Waits ask for the run by name, never for a number of tickets: a run that was just
     /// admitted keeps its ticket for a moment beside its lock record (lock.rs removes it after the take), so a count takes the
