@@ -69,6 +69,7 @@ mod dev_tool_publish;
 mod dev_tool_workflow;
 mod dev_toolchain_lock;
 mod doctests_off;
+mod download_lint;
 mod dyno_check_bundle;
 mod dyno_release_units;
 mod folder_time_lint;

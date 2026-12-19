@@ -34,7 +34,15 @@ DIR="$CACHE/$VERSION/${ASSET%.tar.gz}"
 if [ ! -f "$DIR/.verified" ]; then
   mkdir -p "$CACHE/$VERSION"
   ARCHIVE="$CACHE/$VERSION/$ASSET"
-  curl -fsSL --retry 3 -o "$ARCHIVE" "https://github.com/duckdb/duckdb/releases/download/v$VERSION/$ASSET"
+  # No `curl --retry`: the macOS 27.3 curl exits 0 after a failed transfer with it (docs/lessons.md). Our loop, and the file must exist.
+  ok=0
+  for n in 1 2 3 4; do
+    rm -f "$ARCHIVE"
+    if curl -fsSL -o "$ARCHIVE" "https://github.com/duckdb/duckdb/releases/download/v$VERSION/$ASSET" && [ -f "$ARCHIVE" ]; then ok=1; break; fi
+    rm -f "$ARCHIVE"
+    if [ "$n" -lt 4 ]; then sleep "$n"; fi
+  done
+  [ "$ok" = 1 ] || { echo "could not download $ASSET (v$VERSION); check the network path to github.com" >&2; exit 1; }
   GOT=$(sha256sum "$ARCHIVE" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)
   if [ "$GOT" != "$SHA" ]; then
     rm -f "$ARCHIVE"

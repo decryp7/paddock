@@ -195,7 +195,7 @@ job	conformance			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	conformance			chmod +x "$DEST/$BIN.part.$$"
 job	conformance			continue
 job	conformance			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
-job	conformance			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
+job	conformance			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	conformance			dl=$(mktemp -d
 job	conformance			do
 job	conformance			done < /proc/meminfo
@@ -260,6 +260,7 @@ job	conformance			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${P
 job	conformance			for attempt in 1 2
 job	conformance			for c in 
 job	conformance			for kv in "${SETTINGS[@]}"
+job	conformance			for n in 1 2 3 4
 job	conformance			for name in "" stable
 job	conformance			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	conformance			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
@@ -273,6 +274,8 @@ job	conformance			mkdir -p "$DIR"
 job	conformance			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	conformance			node conformance/bin/paddock-conformance.mjs --app paddock --root . --only $ONLY --strict C36
 job	conformance			npm ci --ignore-scripts -w conformance
+job	conformance			ok=0
+job	conformance			ok=1
 job	conformance			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	conformance			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	conformance			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
@@ -280,6 +283,7 @@ job	conformance			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/
 job	conformance			read -r key value _
 job	conformance			redis
 job	conformance			rm -f "$LANE_ERR"
+job	conformance			rm -f "$dl/$NAME.$EXT"
 job	conformance			rm -rf "$dl"
 job	conformance			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	conformance			rustc --version
@@ -291,6 +295,7 @@ job	conformance			sccache --version
 job	conformance			settle ""
 job	conformance			settle "$name"
 job	conformance			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
+job	conformance			sleep "$n"
 job	conformance			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	conformance			then
 job	conformance			toolchains=$(rustup toolchain list 2>/dev/null || true
@@ -406,7 +411,7 @@ job	crates			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	crates			chmod +x "$DEST/$BIN.part.$$"
 job	crates			continue
 job	crates			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
-job	crates			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
+job	crates			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	crates			dl=$(mktemp -d
 job	crates			do
 job	crates			done < /proc/meminfo
@@ -471,6 +476,7 @@ job	crates			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOC
 job	crates			for attempt in 1 2
 job	crates			for c in 
 job	crates			for kv in "${SETTINGS[@]}"
+job	crates			for n in 1 2 3 4
 job	crates			for name in "" stable
 job	crates			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	crates			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
@@ -482,6 +488,8 @@ job	crates			missing=1
 job	crates			mkdir -p "$DEST"
 job	crates			mkdir -p "$DIR"
 job	crates			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
+job	crates			ok=0
+job	crates			ok=1
 job	crates			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	crates			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	crates			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
@@ -489,6 +497,7 @@ job	crates			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
 job	crates			read -r key value _
 job	crates			redis
 job	crates			rm -f "$LANE_ERR"
+job	crates			rm -f "$dl/$NAME.$EXT"
 job	crates			rm -rf "$dl"
 job	crates			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	crates			rustc --version
@@ -500,6 +509,7 @@ job	crates			sccache --version
 job	crates			settle ""
 job	crates			settle "$name"
 job	crates			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
+job	crates			sleep "$n"
 job	crates			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	crates			then
 job	crates			toolchains=$(rustup toolchain list 2>/dev/null || true
@@ -628,7 +638,7 @@ job	e2e			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	e2e			chmod +x "$DEST/$BIN.part.$$"
 job	e2e			continue
 job	e2e			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
-job	e2e			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
+job	e2e			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	e2e			dl=$(mktemp -d
 job	e2e			do
 job	e2e			done < /proc/meminfo
@@ -696,6 +706,7 @@ job	e2e			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_B
 job	e2e			for attempt in 1 2
 job	e2e			for c in 
 job	e2e			for kv in "${SETTINGS[@]}"
+job	e2e			for n in 1 2 3 4
 job	e2e			for name in "" stable
 job	e2e			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	e2e			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
@@ -708,6 +719,8 @@ job	e2e			mkdir -p "$DEST"
 job	e2e			mkdir -p "$DIR"
 job	e2e			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	e2e			npm ci
+job	e2e			ok=0
+job	e2e			ok=1
 job	e2e			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	e2e			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	e2e			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
@@ -716,6 +729,7 @@ job	e2e			r="conformance/ci/cache-report.sh"
 job	e2e			read -r key value _
 job	e2e			redis
 job	e2e			rm -f "$LANE_ERR"
+job	e2e			rm -f "$dl/$NAME.$EXT"
 job	e2e			rm -rf "$dl"
 job	e2e			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	e2e			rustc --version
@@ -727,6 +741,7 @@ job	e2e			sccache --version
 job	e2e			settle ""
 job	e2e			settle "$name"
 job	e2e			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
+job	e2e			sleep "$n"
 job	e2e			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	e2e			tee -a "$GITHUB_STEP_SUMMARY"
 job	e2e			then
@@ -849,7 +864,7 @@ job	tools			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	tools			chmod +x "$DEST/$BIN.part.$$"
 job	tools			continue
 job	tools			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
-job	tools			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
+job	tools			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	tools			dl=$(mktemp -d
 job	tools			do
 job	tools			done < /proc/meminfo
@@ -919,6 +934,7 @@ job	tools			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK
 job	tools			for attempt in 1 2
 job	tools			for c in 
 job	tools			for kv in "${SETTINGS[@]}"
+job	tools			for n in 1 2 3 4
 job	tools			for name in "" stable
 job	tools			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	tools			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
@@ -932,6 +948,8 @@ job	tools			mkdir -p "$DIR"
 job	tools			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	tools			node --test scripts/new-app.test.mjs scripts/demo/*.test.mjs scripts/shell-demo/*.test.mjs
 job	tools			node --test tools/test/*.test.mjs
+job	tools			ok=0
+job	tools			ok=1
 job	tools			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	tools			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	tools			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
@@ -939,6 +957,7 @@ job	tools			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
 job	tools			read -r key value _
 job	tools			redis
 job	tools			rm -f "$LANE_ERR"
+job	tools			rm -f "$dl/$NAME.$EXT"
 job	tools			rm -rf "$dl"
 job	tools			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	tools			rustc --version
@@ -950,6 +969,7 @@ job	tools			sccache --version
 job	tools			settle ""
 job	tools			settle "$name"
 job	tools			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
+job	tools			sleep "$n"
 job	tools			sum=$(sed -n 's/^ARG DRAWIO_SHA256_AMD64=//p' ci-image/Dockerfile
 job	tools			sum=${sum%%$'\n'*
 job	tools			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
@@ -1071,7 +1091,7 @@ job	ui			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	ui			chmod +x "$DEST/$BIN.part.$$"
 job	ui			continue
 job	ui			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
-job	ui			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
+job	ui			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	ui			dl=$(mktemp -d
 job	ui			do
 job	ui			done < /proc/meminfo
@@ -1139,6 +1159,7 @@ job	ui			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BU
 job	ui			for attempt in 1 2
 job	ui			for c in 
 job	ui			for kv in "${SETTINGS[@]}"
+job	ui			for n in 1 2 3 4
 job	ui			for name in "" stable
 job	ui			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	ui			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
@@ -1152,6 +1173,8 @@ job	ui			mkdir -p "$DIR"
 job	ui			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	ui			node icons/tools/install.mjs --check
 job	ui			npm ci
+job	ui			ok=0
+job	ui			ok=1
 job	ui			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	ui			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	ui			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
@@ -1160,6 +1183,7 @@ job	ui			r="conformance/ci/cache-report.sh"
 job	ui			read -r key value _
 job	ui			redis
 job	ui			rm -f "$LANE_ERR"
+job	ui			rm -f "$dl/$NAME.$EXT"
 job	ui			rm -rf "$dl"
 job	ui			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	ui			rustc --version
@@ -1171,6 +1195,7 @@ job	ui			sccache --version
 job	ui			settle ""
 job	ui			settle "$name"
 job	ui			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
+job	ui			sleep "$n"
 job	ui			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	ui			tee -a "$GITHUB_STEP_SUMMARY"
 job	ui			then
