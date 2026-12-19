@@ -254,7 +254,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   CI run runs those tests once on the exact commit (ER-8); a builder's own push is unchanged. **The next branch is prepared while this one is in CI (decision 788 a):**
   once this branch's head is final, a second world (`Ports::fork`: its own landing worktree and log folder `overlap-<branch>/`) merges THAT head (the tip main will
   have if it lands) into the next branch, runs the merge check and the slim push check, and pushes and dispatches nothing. When this branch has landed, the
-  prepared merge is used only if main is exactly the head it merged and the next branch has not moved (`land::usable`); a red or skipped branch before it,
+  prepared merge is used only if main is exactly the head it merged and the next branch has not moved (`land::usable`, which also refuses it when the branch before it changes the tool the push check ran with); a queue whose branch names make one worktree name (`fix/a-b`, `fix-a/b`) is refused before anything starts; a red or skipped branch before it,
   a main that moved another way or a branch pushed again sends the next branch back to a merge of the real main, as before. The next branch's push and its CI
   dispatch come after the landing, so its counting run is on its exact final merged commit and one branch is pushed to main at a time; the overlap's
   events (`overlap` step, `Branch` of the prepared branch) are in `events.clef`; reuse the
