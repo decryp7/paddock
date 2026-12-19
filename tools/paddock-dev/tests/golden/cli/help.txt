@@ -97,6 +97,7 @@ Commands:
   playwright-exit      What a report-only `playwright test` step ended with, as an exit code (rule 113, user decision 288): the step runs Playwright with the json reporter and hands its exit code and report here; a failed test of the finding project is a warning and exit 0, no test run is exit 6, and a broken harness (another project failed, a global error, no report) is exit 7
   build-jobs           The host's load at the start of the job, logged (the port of conformance/ci/build-jobs.sh). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
   deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
+  nextest-args         The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
   old-versions         After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
   build-env            PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to $GITHUB_ENV and printed. Never fails
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
@@ -468,6 +469,18 @@ Usage: dev ci deny-flags [OPTIONS]
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
+
+=== ci nextest-args
+The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
+
+Usage: dev ci nextest-args [OPTIONS] --workspace <WORKSPACE>
+
+Options:
+      --json                   Write exactly one JSON object to standard output (errors included)
+      --workspace <WORKSPACE>  The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>)
+      --with-config            Also print the contract's `nextestConfig` as `--config-file <path>`, relative to the workspace folder (for a caller the plan does not give it to: `run-test.yml`)
+      --root <ROOT>            The repository root (default: the folder containing .git, found from the current folder)
+  -h, --help                   Print help
 
 === ci old-versions
 After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only

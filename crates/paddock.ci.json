@@ -1,5 +1,8 @@
 {
   "$comment": "The CI contract of the shared Rust crates (ADR 0038 §1; ci.yml's `crates` job calls `./dev ci run crates <phase>`, one phase per step). Coverage: merged line coverage over all test binaries, adapters included; native glue files are left out (crates/README.md: never logic, reviewed by hand) with the exclusions the regex names; the gate (./dev coverage-gate) leaves out only the `#[tauri::command]` attribute lines.",
+  "nextestArgs": [
+    "--all-features"
+  ],
   "fmt": [
     "cd crates",
     "cargo fmt --all --check"

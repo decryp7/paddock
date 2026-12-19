@@ -90,7 +90,91 @@ pub fn phases(contract: &Value) -> Vec<&str> {
 }
 
 /// Array-of-strings fields of an app contract that are data for the planner and the harness, not command lists.
-pub const DATA_LISTS: [&str; 3] = ["os", "processPatterns", "$comment"];
+pub const DATA_LISTS: [&str; 4] = ["os", "processPatterns", "$comment", NEXTEST_ARGS];
+
+/// The field of a contract that holds the cargo build flags of every nextest run of its Cargo workspace's tests (`["--all-features"]`
+/// in `crates`): CI's test leg of the workspace, the push and member gates' `tests <ws>` row (`ci test-cache run`) and `ci run-test`
+/// all read it through [`nextest_args`], so the tests are built one way everywhere (ER-62; run-test run 10955 built `crates` without
+/// `--all-features` and could not compile a test that needs the `test-seams` feature).
+pub const NEXTEST_ARGS: &str = "nextestArgs";
+
+/// The most flags `nextestArgs` holds: a bound on input (a real list has one or two).
+const MAX_NEXTEST_ARGS: usize = 16;
+
+/// The contract that names the Cargo workspace `workspace` (repository-relative, `/`-separated) and its folder: the nearest
+/// `paddock.ci.json` at or above the workspace folder, when its Cargo workspace (its `cargo` field from its folder, else its folder
+/// itself) is that folder. `Ok(None)` when no contract names it (`tools/throttle`); `Err` for a path outside the repository or a contract
+/// that cannot be read.
+pub fn of_workspace(root: &Path, workspace: &str) -> Result<Option<(String, Value)>, String> {
+    let ws = workspace.trim_end_matches('/');
+    if ws.is_empty() || ws.starts_with('/') || ws.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return Err(format!(
+            "workspace `{workspace}` is not a relative folder of plain names (crates, tools/paddock-dev, apps/<app>)"
+        ));
+    }
+    let parts: Vec<&str> = ws.split('/').collect();
+    for n in (1..=parts.len()).rev() {
+        let dir = parts[..n].join("/");
+        let path = root.join(&dir).join(FILE);
+        if !path.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{dir}/{FILE} cannot be read ({e})"))?;
+        let contract: Value = serde_json::from_str(&text).map_err(|e| format!("{dir}/{FILE} is not valid JSON: {e}"))?;
+        let cargo = match contract.get("cargo").and_then(Value::as_str) {
+            None | Some(".") | Some("") => dir.clone(),
+            Some(c) => format!("{dir}/{}", c.trim_end_matches('/')),
+        };
+        return Ok((cargo == ws).then_some((dir, contract)));
+    }
+    Ok(None)
+}
+
+/// The cargo arguments every nextest run of the tests of the Cargo workspace `workspace` passes besides its selection and profile: the
+/// `nextestArgs` of the contract that names it (none when no contract does), and with `with_config` its `nextestConfig` as
+/// `--config-file <path>`, relative to the workspace folder (the folder nextest runs in). The one reader of both fields for a test run
+/// (ER-22); `ci nextest-args` prints it for the workflows. Each flag is one word that starts with `-` (the line is split on spaces).
+pub fn nextest_args(root: &Path, workspace: &str, with_config: bool) -> Result<Vec<String>, String> {
+    let Some((dir, contract)) = of_workspace(root, workspace)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    if let Some(v) = contract.get(NEXTEST_ARGS) {
+        let items = v
+            .as_array()
+            .ok_or_else(|| format!("{dir}/{FILE}: `{NEXTEST_ARGS}` is not an array of flags"))?;
+        if items.len() > MAX_NEXTEST_ARGS {
+            return Err(format!(
+                "{dir}/{FILE}: `{NEXTEST_ARGS}` holds {} flags, at most {MAX_NEXTEST_ARGS}",
+                items.len()
+            ));
+        }
+        for i in items {
+            let flag = i.as_str().filter(|f| is_flag_word(f)).ok_or_else(|| {
+                format!("{dir}/{FILE}: `{NEXTEST_ARGS}` holds {i}, not one cargo flag word (`--all-features`, `--features=a,b`)")
+            })?;
+            out.push(flag.to_string());
+        }
+    }
+    if with_config && let Some(cfg) = contract.get("nextestConfig").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+        if !cfg
+            .split('/')
+            .all(|p| !p.is_empty() && p != ".." && !p.chars().any(char::is_whitespace))
+        {
+            return Err(format!(
+                "{dir}/{FILE}: `nextestConfig` `{cfg}` is not a repository path of plain names"
+            ));
+        }
+        let up = "../".repeat(workspace.trim_end_matches('/').split('/').count());
+        out.extend(["--config-file".to_string(), format!("{up}{cfg}")]);
+    }
+    Ok(out)
+}
+
+/// One flag word: starts with `-`, then letters, digits and `-_=,.:/`, no space or shell character.
+fn is_flag_word(f: &str) -> bool {
+    f.len() > 1 && f.len() <= 200 && f.starts_with('-') && f.chars().all(|c| c.is_ascii_alphanumeric() || "-_=,.:/".contains(c))
+}
 
 /// The arguments after `node` of the conformance command Paddock runs on itself, from `conformance/paddock.ci.json`'s
 /// `conformance` object: `conformance/bin/paddock-conformance.mjs --app <app> --root <root> --only <ids> [--strict <ids>]`.

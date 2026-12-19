@@ -2,8 +2,9 @@
 # --stress <N> --ref <branch> --max <duration>` dispatches this workflow through the runner-busy guard of `ci dispatch` and reads its
 # log (tools/paddock-dev/src/ci_runs/run_test.rs). Dispatch only: it is no gate, no landing reads it, and the tool refuses main and
 # train/* (a run on them is what a landing reads). The job builds only the named workspace's test binaries and runs
-# `cargo nextest run --profile ci --retries 0 --stress-count N -E <filter>`: the workspace's `ci` profile is the hang guard (its
-# slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's
+# `cargo nextest run --workspace <flags> --profile ci --retries 0 --stress-count N -E <filter>`, its flags (features, nextest config)
+# printed by `./dev ci nextest-args` from the workspace's contract, as for CI's leg of the workspace (ER-62). The workspace's `ci` profile
+# is the hang guard (its slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's
 # `run_test::INPUTS` (tests/it/run_test_workflow.rs holds the two equal); every input reaches a shell only through `env:`, checked first.
 name: run-test
 # A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
@@ -136,9 +137,13 @@ jobs:
         run: |
           [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
           mkdir -p "$RUNNER_TEMP/run-test-results"
-          echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD)"
+          # The workspace's build flags and nextest configuration from its contract (`nextestArgs`, `nextestConfig`), the ones CI's leg of
+          # the workspace builds with (ER-62: run 10955 built crates without --all-features); a selection over the whole workspace, as CI's.
+          args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$WORKSPACE" --with-config) || exit 1
+          read -ra nextest_args <<< "$args"
+          echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
           set -o pipefail
-          cargo nextest run --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # The JUnit report of the run (the profile's `junit` path under the build folder), beside the log, for the artifact.
       - name: Collect the results

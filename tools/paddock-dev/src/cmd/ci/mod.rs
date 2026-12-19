@@ -31,6 +31,7 @@ mod isolation;
 mod job_model;
 mod job_record;
 mod landing_held;
+mod nextest_args;
 mod nextest_exit;
 mod nightly_ack;
 mod old_versions;

@@ -3,7 +3,8 @@
 //! measure a suspected flake or a platform failure without a whole `ci.yml` run.
 //!
 //! It dispatches [`WORKFLOW`] (workflow_dispatch only) on a pushed branch with the inputs [`INPUTS`]; the workflow checks out lean,
-//! builds only that workspace's test binaries and runs `cargo nextest run --profile ci --retries 0 --stress-count N -E <filter>`
+//! builds only that workspace's test binaries and runs `cargo nextest run --workspace <flags> --profile ci --retries 0 --stress-count N
+//! -E <filter>`, the flags (features, nextest config) from `ci nextest-args`, the workspace contract's that CI's leg reads too (ER-62),
 //! through the same setup actions as `ci.yml`'s test jobs (job isolation, kept clone, build folder, setup-rust, host-tools) and the
 //! same hang guard (the workspace's nextest `ci` profile with its slow-timeouts), and uploads the results as [`ARTIFACT`].
 //!
