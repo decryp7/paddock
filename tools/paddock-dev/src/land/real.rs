@@ -23,6 +23,12 @@ use std::time::Duration;
 /// The longest one plain git call takes (a fetch, an ls-remote, a merge without hooks): a hang detector, far above the seconds they take.
 pub const GIT_MAX: Duration = Duration::from_secs(600);
 
+/// The lock file, in the repository's common git dir, that the fetch and the remote read of the numbers take turns on.
+pub const REMOTE_LOCK: &str = "paddock-land-remote.lock";
+
+/// The longest a step waits for [`REMOTE_LOCK`]: far above a fetch, a hang detector.
+pub const REMOTE_LOCK_WAIT: Duration = Duration::from_secs(600);
+
 /// The most bytes of a step's log read back for its error line.
 const TAIL: usize = 64 * 1024;
 
@@ -47,6 +53,8 @@ pub struct Real {
     last_log: Option<PathBuf>,
     /// The tools the steps ran since the last [`Ports::take_tools`].
     tools_used: Vec<String>,
+    /// How long a step waits for the repository's remote lock ([`Real::remote_lock`]) before it stops with the holder's file named.
+    pub lock_wait: Duration,
     /// The merged tree's own tool: the landing worktree's head it was resolved for, its binary and its embedded hash.
     tree: Option<(String, PathBuf, String)>,
 }
@@ -206,8 +214,36 @@ impl Real {
             seq: 0,
             last_log: None,
             tools_used: Vec::new(),
+            lock_wait: REMOTE_LOCK_WAIT,
             tree: None,
         }
+    }
+
+    /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
+    /// the remote read of the numbering in the preparation thread (and any other landing of this repository) take turns, so neither is
+    /// refused with "cannot lock ref" by the other's ref update. Held for the whole step; waited for at most [`Real::lock_wait`] (ER-32).
+    fn remote_lock(&mut self) -> Result<paddock_env::held_lock::HeldLock, String> {
+        let root = self.root.clone();
+        let common = self.git_ok(
+            "git-common-dir",
+            &root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let path = PathBuf::from(common).join(REMOTE_LOCK);
+        let started = std::time::Instant::now();
+        let held = crate::prerequisites::lock_file(&path, self.lock_wait, || {
+            format!(
+                "another landing step holds the remote lock {} and did not finish within {} s: wait for it to end (it is a fetch or a read of the rule numbers on origin)",
+                path.display(),
+                self.lock_wait.as_secs()
+            )
+        })?;
+        eprintln!(
+            "land: holding the remote lock {} (waited {} ms)",
+            path.display(),
+            started.elapsed().as_millis()
+        );
+        Ok(held)
     }
 
     fn wt(&self) -> Result<&Path, String> {
@@ -385,6 +421,7 @@ impl Real {
 impl Ports for Real {
     fn fetch(&mut self) -> Result<String, String> {
         let root = self.root.clone();
+        let _remote = self.remote_lock()?;
         self.git_ok("fetch", &root, &["fetch", "--quiet", "origin"])?;
         self.rev("refs/remotes/origin/main")
     }
@@ -521,7 +558,10 @@ impl Ports for Real {
         let wt = self.wt()?.to_path_buf();
         eprintln!("land: numbering the NEW- rules of the merged tree in {}", wt.display());
         // The one function `./dev rules number` calls too: free numbers are those of this tree, origin/main and every open origin branch.
+        // Its read of the remote may fetch, so it takes the repository's remote lock like the landing thread's fetch does.
+        let remote = self.remote_lock()?;
         let numbered = crate::rules_number::number_tree(&crate::input_hash::Real, &wt, false);
+        drop(remote);
         let plan = match numbered {
             Ok((plan, _)) => plan,
             Err(e) => {
@@ -558,6 +598,12 @@ impl Ports for Real {
                 Err(e)
             }
         }
+    }
+
+    fn taken_rule_numbers(&mut self) -> Result<std::collections::BTreeSet<u32>, String> {
+        let root = self.root.clone();
+        let _remote = self.remote_lock()?;
+        crate::rules_number::taken_numbers(&crate::input_hash::Real, &root)
     }
 
     fn release_growth(&mut self, _branch: &str, main: &str, head: &str) -> Result<Released, String> {
@@ -1067,6 +1113,7 @@ pub fn claim_and_prune(folder: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Prepared, usable};
     use super::*;
     use std::collections::BTreeSet;
 
@@ -1218,6 +1265,66 @@ mod tests {
             (got.head.as_str(), 0),
             "nothing more to remove"
         );
+    }
+
+    /// A clone with a real `origin` (a bare repository in a temporary folder) that has a branch whose `docs/rules.md` numbers rule 130.
+    fn repo_with_origin() -> (tempfile::TempDir, tempfile::TempDir) {
+        let d = repo();
+        let origin = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        git_in(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
+        let url = origin.path().display().to_string();
+        git_in(dir, &["remote", "add", "origin", &url]);
+        git_in(dir, &["push", "-q", "origin", "main"]);
+        git_in(dir, &["checkout", "-q", "-b", "fix/other", "main"]);
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(
+            dir.join("docs/rules.md"),
+            "# Rules\n\n129. **Old.** text\n130. **Taken by another branch.** text\n",
+        )
+        .unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "docs: another branch numbers 130"]);
+        git_in(dir, &["push", "-q", "origin", "fix/other"]);
+        git_in(dir, &["checkout", "-q", "main"]);
+        (d, origin)
+    }
+
+    /// Item 3 through the real path: the numbers another branch took are read live from the real remote with the existing bulk reader, so a
+    /// preparation that numbered 130 is told it was taken; and the read and the landing thread's fetch take turns on one repository-wide
+    /// lock, so while one holds it the other is not started (it stops naming the lock) and neither is refused with "cannot lock ref".
+    #[test]
+    fn the_numbers_taken_on_origin_are_read_live_and_the_fetch_and_that_read_share_one_repository_lock() {
+        let (d, _origin) = repo_with_origin();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), logs.path());
+        let taken = p.taken_rule_numbers().unwrap();
+        assert!(taken.contains(&130) && taken.contains(&129), "{taken:?}");
+        let prepared = Prepared {
+            branch: "b".into(),
+            from: "f".into(),
+            main: "m".into(),
+            head: "h".into(),
+            tool_main: "t".into(),
+            tool_head: "t".into(),
+            assigned: vec![("alpha".into(), 130)],
+        };
+        assert!(
+            usable(&prepared, "b", "m", "f", &taken)
+                .unwrap_err()
+                .contains("NEW-alpha was numbered 130")
+        );
+        // The lock: held by another step, both calls stop at once (no wait) naming it; released, both run.
+        p.lock_wait = Duration::ZERO;
+        let held = p.remote_lock().unwrap();
+        let fetch = p.fetch().unwrap_err();
+        let read = p.taken_rule_numbers().unwrap_err();
+        for e in [&fetch, &read] {
+            assert!(e.contains(REMOTE_LOCK) && e.contains("holds the remote lock"), "{e}");
+        }
+        held.release().unwrap();
+        assert!(p.fetch().is_ok(), "fetch runs once the lock is free");
+        assert!(p.taken_rule_numbers().is_ok());
     }
 
     #[test]

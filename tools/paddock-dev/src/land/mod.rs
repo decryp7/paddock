@@ -329,6 +329,9 @@ pub trait Ports {
     /// [`paddock_approvals::remove_records`], nothing else. A record that is on main landed together with its growth, so the live audit
     /// would call it stale for every later branch (decision 811). `Err` with the tree left as it was.
     fn release_growth(&mut self, branch: &str, main: &str, head: &str) -> Result<Released, String>;
+    /// The rule numbers taken on `origin/main` and on every open branch of origin now, read live with the one bulk reader
+    /// ([`crate::rules_number::taken_numbers`]); `Err` when they cannot be read, so a number is never judged free by a partial read (ER-33).
+    fn taken_rule_numbers(&mut self) -> Result<std::collections::BTreeSet<u32>, String>;
     /// The push check of `head` with main's tool binary (the fast rows; the host tests are left to the landing CI run and said so):
     /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<String, String>;
@@ -728,7 +731,7 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
                 ));
                 None
             }
-            Some(p) => match usable(&p, branch, &main, &head) {
+            Some(p) => match usable_now(ports, ev, &p, branch, &main, &head) {
                 Ok(()) => Some(p),
                 Err(why) => {
                     ev.note(&format!(
@@ -748,7 +751,7 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
         })?;
         let head = if holds {
             // No merge, but the NEW- rules are numbered all the same; a numbering commit is checked and pushed like a merge is.
-            let numbered = number_rules(ports, ev, branch, &head)?;
+            let numbered = number_rules(ports, ev, branch, &head)?.head;
             let numbered = release_growth(ports, ev, branch, &main, &numbered)?;
             if numbered != head {
                 publish(ports, ev, branch, &numbered)?;
@@ -895,14 +898,14 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
 
 /// Step 2: main merged into the branch, checked with main's tool, and the branch pushed.
 fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
-    let head = merge_checked(ports, ev, branch, main)?;
+    let (head, _) = merge_checked(ports, ev, branch, main)?;
     push_branch(ports, ev, branch, &head)?;
     Ok(head)
 }
 
 /// Step 2 without the push: main merged into the branch, the merge check, the push check with main's tool. What the preparation does
 /// while the branch before it is tested ([`prepare_job`]); the push waits until that branch has landed.
-fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
+fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<(String, Vec<(String, u32)>), Stop> {
     let head = traced(
         ports,
         ev,
@@ -945,15 +948,15 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
         },
     )?;
     // The NEW- rules are numbered on the merged tree before the push check, so the checked head is the one that lands.
-    let head = number_rules(ports, ev, branch, &head)?;
-    let head = release_growth(ports, ev, branch, main, &head)?;
+    let numbering = number_rules(ports, ev, branch, &head)?;
+    let head = release_growth(ports, ev, branch, main, &numbering.head)?;
     push_check(ports, ev, branch, &head)?;
-    Ok(head)
+    Ok((head, numbering.assigned))
 }
 
 /// Numbers the `NEW-<slug>` rules of the landing tree at `head` (a merged tree, or a branch that already holds main): the new head, which
 /// is `head` itself when there is no placeholder (no commit). Run in every case, so a placeholder never reaches main (C31 refuses it there).
-fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<String, Stop> {
+fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<Numbering, Stop> {
     // The rules the branch wrote as `NEW-<slug>` get their numbers on the merged tree, with main's rules in it and the open branches'
     // numbers read, so the placeholder never reaches main (C31 refuses it there).
     let numbering = traced(
@@ -989,7 +992,7 @@ fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
     for (slug, number) in &numbering.assigned {
         ev.assignment(branch, slug, *number);
     }
-    Ok(numbering.head)
+    Ok(numbering)
 }
 
 /// Removes the growth approvals `main` already carries from the landing tree at `head` (decision 811): the new head, which is `head`
@@ -1108,11 +1111,13 @@ pub struct Prepared {
     pub tool_main: String,
     /// The hash of the tool at the head of the branch being landed, which is main's tool once that one has landed.
     pub tool_head: String,
+    /// The rule numbers the preparation gave to `NEW-` rules: `(slug, number)`. Another branch may take one while it waits.
+    pub assigned: Vec<(String, u32)>,
 }
 
 /// Why a preparation may not be used for `branch` now that main is `main` and `origin/<branch>` is `head`; `Ok` when it may (decision 788 a):
 /// main is exactly the head it merged, and the branch has not moved since it started.
-pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str) -> Result<(), String> {
+pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str, taken: &std::collections::BTreeSet<u32>) -> Result<(), String> {
     if p.branch != branch {
         return Err(format!("it was made for {}", p.branch));
     }
@@ -1137,7 +1142,31 @@ pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str) -> Result<(), 
             short(&p.tool_head)
         ));
     }
+    if let Some((slug, number)) = p.assigned.iter().find(|(_, n)| taken.contains(n)) {
+        return Err(format!(
+            "rule NEW-{slug} was numbered {number} while it waited, and {number} is taken on origin now: it is numbered again on the real main"
+        ));
+    }
     Ok(())
+}
+
+/// [`usable`] with the numbers taken on origin read now, only when the preparation numbered a rule (nothing is read for one that did not).
+/// A read that fails is a reason not to use it: the real main is merged and numbered again (ER-33).
+fn usable_now(ports: &mut dyn Ports, ev: &mut Events, p: &Prepared, branch: &str, main: &str, head: &str) -> Result<(), String> {
+    let taken = if p.assigned.is_empty() {
+        std::collections::BTreeSet::new()
+    } else {
+        let numbers = ports.taken_rule_numbers();
+        ev.note(&format!(
+            "overlap: the numbers {} of {branch} checked against the ones taken on origin: {}",
+            p.assigned.iter().map(|(_, n)| n.to_string()).collect::<Vec<_>>().join(", "),
+            numbers
+                .as_ref()
+                .map_or_else(|e| format!("not read ({e})"), |t| format!("{} taken", t.len()))
+        ));
+        numbers.map_err(|e| format!("the rule numbers taken on origin could not be read: {e}"))?
+    };
+    usable(p, branch, main, head, &taken)
 }
 
 /// The work of the overlap, in a world of its own: the merge of `main` into `branch`, the merge check and the push check. `Ok(None)`: the
@@ -1162,7 +1191,7 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str)
                 .map_err(not_measured(Step::Prepare))
         },
     )?;
-    let head = merge_checked(ports, ev, branch, main)?;
+    let (head, assigned) = merge_checked(ports, ev, branch, main)?;
     Ok(Some(Prepared {
         branch: branch.to_string(),
         from,
@@ -1170,6 +1199,7 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str)
         head,
         tool_main,
         tool_head,
+        assigned,
     }))
 }
 

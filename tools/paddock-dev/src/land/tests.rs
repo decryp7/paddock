@@ -46,6 +46,8 @@ struct Fake {
     push_check: Result<(), String>,
     /// What numbering the NEW- rules answers (`None`: nothing to number, the head stays).
     numbering: Option<Result<Numbering, String>>,
+    /// The rule numbers taken on origin when asked.
+    taken: Result<std::collections::BTreeSet<u32>, String>,
     /// What numbering answers for a given head, before `numbering`.
     numbering_by_head: Vec<(String, Numbering)>,
     /// What releasing the used-up growth approvals answers (`None`: none was used up, the head stays).
@@ -98,6 +100,7 @@ impl Default for Fake {
             merge_check: Ok(()),
             push_check: Ok(()),
             numbering: None,
+            taken: Ok(std::collections::BTreeSet::new()),
             numbering_by_head: Vec::new(),
             released: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
@@ -188,6 +191,10 @@ impl Ports for Fake {
                 assigned: Vec::new(),
             })
         })
+    }
+    fn taken_rule_numbers(&mut self) -> Result<std::collections::BTreeSet<u32>, String> {
+        self.log("taken-numbers");
+        self.taken.clone()
     }
     fn release_growth(&mut self, _: &str, main: &str, head: &str) -> Result<Released, String> {
         self.log(format!("release-growth {} {}", &main[..1], &head[..1]));
@@ -1133,10 +1140,12 @@ fn a_preparation_is_usable_only_for_its_branch_on_exactly_the_main_it_merged_and
         head: MERGED_B.into(),
         tool_main: "t1".into(),
         tool_head: "t1".into(),
+        assigned: Vec::new(),
     };
-    assert_eq!(usable(&p, "b", MERGED, HEAD_B), Ok(()));
-    assert!(usable(&p, "c", MERGED, HEAD_B).unwrap_err().contains("made for b"));
-    let moved = usable(&p, "b", MAIN3, HEAD_B).unwrap_err();
+    let none = std::collections::BTreeSet::new();
+    assert_eq!(usable(&p, "b", MERGED, HEAD_B, &none), Ok(()));
+    assert!(usable(&p, "c", MERGED, HEAD_B, &none).unwrap_err().contains("made for b"));
+    let moved = usable(&p, "b", MAIN3, HEAD_B, &none).unwrap_err();
     assert!(
         moved.contains("main is 9999999999") && moved.contains("main moved another way"),
         "{moved}"
@@ -1145,10 +1154,21 @@ fn a_preparation_is_usable_only_for_its_branch_on_exactly_the_main_it_merged_and
         tool_head: "t2".into(),
         ..p.clone()
     };
-    let why = usable(&retooled, "b", MERGED, HEAD_B).unwrap_err();
+    let why = usable(&retooled, "b", MERGED, HEAD_B, &none).unwrap_err();
     assert!(why.contains("changes the tool"), "{why}");
-    let pushed = usable(&p, "b", MERGED, MAIN3).unwrap_err();
+    let pushed = usable(&p, "b", MERGED, MAIN3, &none).unwrap_err();
     assert!(pushed.contains("pushed again"), "{pushed}");
+    // A number it assigned that another branch took meanwhile makes it unusable; one nobody took does not.
+    let numbered = Prepared {
+        assigned: vec![("alpha".into(), 130), ("beta".into(), 131)],
+        ..p.clone()
+    };
+    assert_eq!(usable(&numbered, "b", MERGED, HEAD_B, &[7, 132].into()), Ok(()));
+    let clash = usable(&numbered, "b", MERGED, HEAD_B, &[131].into()).unwrap_err();
+    assert!(
+        clash.contains("NEW-beta was numbered 131") && clash.contains("taken on origin"),
+        "{clash}"
+    );
 }
 
 #[test]
@@ -1563,4 +1583,44 @@ fn the_rules_of_a_prepared_merge_are_numbered_in_the_preparation_and_the_numbere
         "the unnumbered merge is never pushed: {t:#?}"
     );
     assert!(ev.lines().join("\n").contains("\"Number\":130"), "the assignment is in events.clef");
+}
+
+/// A number the preparation assigned that another branch took while it waited: the preparation is not used, the real main is merged and
+/// numbered again. The numbers taken are read only for a preparation that numbered a rule, and a read that fails is never a free number.
+#[test]
+fn a_preparation_whose_assigned_number_was_taken_while_it_waited_is_merged_and_numbered_again() {
+    let prepared_with = |taken: Result<std::collections::BTreeSet<u32>, String>| {
+        let mut f = two_branches();
+        f.numbering_by_head = vec![(
+            MERGED_B.into(),
+            Numbering {
+                head: NUMBERED_B.into(),
+                assigned: vec![("alpha".into(), 130)],
+            },
+        )];
+        f.holds.push((NUMBERED_B.into(), MERGED.into()));
+        f.taken = taken;
+        f
+    };
+    // Free: the preparation is used, the numbers were looked at once and the queue's world numbers nothing again.
+    let mut free = prepared_with(Ok([7].into()));
+    let (out, _) = queue(&mut free);
+    assert!(matches!(&out[1], Ended::Landed { sha, .. } if sha == NUMBERED_B), "{out:?}");
+    let t = free.trace();
+    assert_eq!(t.iter().filter(|c| c.as_str() == "main: taken-numbers").count(), 1, "{t:#?}");
+    assert!(!t.contains(&"main: number-rules f".to_string()), "{t:#?}");
+    // Taken, or not readable: not used.
+    for taken in [Ok([130].into()), Err("origin cannot be read".to_string())] {
+        let mut f = prepared_with(taken);
+        let (out, ev) = queue(&mut f);
+        assert!(matches!(&out[1], Ended::Landed { branch, .. } if branch == "b"), "{out:?}");
+        let t = f.trace();
+        assert!(t.contains(&"main: merge d".to_string()), "the real main is merged again: {t:#?}");
+        assert!(
+            at(&t, "main: merge d") < at(&t, "main: number-rules f"),
+            "and numbered again: {t:#?}"
+        );
+        let log = ev.lines().join("\n");
+        assert!(log.contains("the preparation of b is not used"), "{log}");
+    }
 }
