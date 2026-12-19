@@ -324,7 +324,7 @@ pub fn run(
         return Ok(Dispatched::RunnerOffline { runners });
     }
     if !super::role::of_dispatch(&req.git_ref, req.landing).goes_first() {
-        match yield_to_trains(http, target, req, clock, log, health.as_deref_mut())? {
+        match yield_to_trains(http, target, req, clock, log, health)? {
             Ok(yielded) => waited = yielded,
             Err(ended) => return Ok(ended),
         }
