@@ -136,6 +136,17 @@ eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run;
 sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/ci_runs/rule54.rs", "tools/paddock-dev/src/merge_check/member_slow.rs", "tools/paddock-dev/src/land/real.rs"]
 
 [[entry]]
+id = "land-fix-notes"
+path = "<git common dir>/paddock-pre-push/fix-notes/fix-items.md (one file)"
+shared_by = "every landing and every worktree of the repository: a landing notes its fix items there instead of dirtying its worktree; the next fix branch copies them into docs/lessons.md"
+key = "the run, each test and each job id of a bullet (ci_runs::fix_items::recorded): the same run is added once"
+lock = "one atomic write of the whole file (paddock_env::write_atomic); one landing runs at a time (ER-24)"
+owner = "./dev ci fix-items --note (the landing's fix-items step)"
+cap = "256 KiB (ci_runs::fix_items::NOTE_CAP_BYTES)"
+eviction = "past the cap the oldest whole bullets are dropped as a new one is added (append_note); the fix branch that copies the bullets into docs/lessons.md removes the file"
+sites = ["tools/paddock-dev/src/ci_runs/fix_items.rs"]
+
+[[entry]]
 id = "dev-tool-cache"
 path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/{bin,bin-source,held,locks,tools}/"
 shared_by = "every worktree and job of the user on this host"

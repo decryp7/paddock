@@ -136,6 +136,27 @@ fn run_of(ran: &Ran) -> Option<u64> {
         .find_map(|l| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok()))
 }
 
+/// The arguments of `ci fix-items` for a landing: the note outside every worktree (`--note`), never docs/lessons.md of the landing's
+/// checkout, which a landing leaves clean. A pure function so a test sees them.
+pub fn fix_items_args(head: &str, run: u64, root: &str) -> Vec<String> {
+    [
+        "ci",
+        "fix-items",
+        "--workflow",
+        "ci.yml",
+        "--sha",
+        head,
+        "--run",
+        &run.to_string(),
+        "--root",
+        root,
+        "--note",
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect()
+}
+
 /// The slug a branch name gives in a folder or ref name (`ci/one-command-land` -> `ci-one-command-land`), as the throwaway refs make it.
 pub fn slug(branch: &str) -> String {
     branch
@@ -983,27 +1004,18 @@ impl Ports for Real {
 
     fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String> {
         let root = self.root.clone();
-        let root_text = root.display().to_string();
-        let ran = self.own(
-            "fix-items",
-            &root,
-            &[
-                "ci",
-                "fix-items",
-                "--workflow",
-                "ci.yml",
-                "--sha",
-                head,
-                "--run",
-                &run.to_string(),
-                "--root",
-                &root_text,
-            ],
-            GIT_MAX,
-        )?;
-        let last = ran.text().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+        let args = fix_items_args(head, run, &root.display().to_string());
+        let ran = self.own("fix-items", &root, &args.iter().map(String::as_str).collect::<Vec<_>>(), GIT_MAX)?;
         if ran.code == Some(0) {
-            Ok(format!("{last} (in {root_text})"))
+            // Where the note is and what to do with it are in the command's own lines: the step's end event carries them all.
+            let said: Vec<String> = ran
+                .text()
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            Ok(said.join(" | "))
         } else {
             Err(ran.why("ci fix-items"))
         }
@@ -1325,6 +1337,16 @@ mod tests {
         held.release().unwrap();
         assert!(p.fetch().is_ok(), "fetch runs once the lock is free");
         assert!(p.taken_rule_numbers().is_ok());
+    }
+
+    #[test]
+    fn the_landing_files_its_fix_items_as_a_note_never_in_the_lessons_file() {
+        let args = fix_items_args("abc", 7, "/r");
+        assert_eq!(args.last().map(String::as_str), Some("--note"), "{args:?}");
+        assert!(
+            args.windows(2).any(|w| w == ["--run", "7"]) && args.windows(2).any(|w| w == ["--root", "/r"]),
+            "{args:?}"
+        );
     }
 
     #[test]
