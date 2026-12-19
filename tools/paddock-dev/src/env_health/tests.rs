@@ -101,7 +101,7 @@ fn memory_swap_and_open_files_only_warn() {
 }
 
 fn run(r: &Reading, c: &Config, g: &mut dyn Ground, prune: bool) -> Outcome {
-    run_with(r, c, g, prune, Level::Warn)
+    run_with(r, c, g, prune, Some(Level::Warn))
 }
 
 /// The levels with the prune stopping at 70, as the first design had it.
@@ -230,18 +230,23 @@ fn a_warning_names_the_biggest_kept_folders_and_deletes_nothing() {
 }
 
 #[test]
-fn the_heavy_step_measures_no_folder_below_the_emergency_level() {
-    let mut g = Fake::new(75, four());
-    let o = run_with(&reading(75), &Config::default(), &mut g, true, Level::Emergency);
-    assert!(o.biggest.is_empty(), "a quick caller does not walk the folders at a warning");
+fn the_heavy_step_sizes_nothing_even_at_the_emergency_level_the_prune_child_does() {
+    for used in [75, 90] {
+        let mut g = Fake::new(used, four());
+        let o = run_with(&reading(used), &Config::default(), &mut g, false, None);
+        assert!(o.biggest.is_empty(), "no folder is walked before the step goes on (disk {used}%)");
+    }
     let o = run_with(
         &reading(90),
         &Config::default(),
         &mut Fake::new(90, four()),
         false,
-        Level::Emergency,
+        Some(Level::Emergency),
     );
-    assert!(!o.biggest.is_empty());
+    assert!(
+        !o.biggest.is_empty(),
+        "a caller that asks for sizes at the emergency level gets them"
+    );
 }
 
 #[test]
@@ -313,9 +318,10 @@ fn a_removal_that_stops_half_way_reports_what_it_removed_before_the_error() {
     let o = run(&reading(90), &Config::default(), &mut g, true);
     assert!(o.removed.iter().any(|r| r.bytes == 3 * GIB), "{:?}", o.removed);
     assert!(
-        o.notes
-            .iter()
-            .any(|n| n.contains("after removing 3.0 GiB") && n.contains("refused the rest")),
+        o.notes.iter().any(|n| n.contains("removed 3.0 GiB of incremental caches")
+            && n.contains("the rest of it remains")
+            && n.contains("refused the rest")
+            && !n.contains("alone")),
         "{:?}",
         o.notes
     );
@@ -936,7 +942,7 @@ mod real {
             sim.inner.size_of(&own) * 100 / 250_000 >= 85,
             "the fixture is over the emergency level"
         );
-        let o = run(&super::reading(90), &Config::default(), &mut sim, true, Level::Warn);
+        let o = run(&super::reading(90), &Config::default(), &mut sim, true, Some(Level::Warn));
         assert!(
             !own.join("debug/incremental").exists(),
             "the incremental data went: {:?}",
@@ -945,5 +951,82 @@ mod real {
         assert!(own.join("debug/build/x-1/out/generated.rs").exists(), "an old OUT_DIR file stays");
         assert!(record::path_of(&own).exists(), "the folder's owner record stays");
         assert!(own.exists(), "the job's own folder is never removed whole");
+    }
+}
+
+// ---- the detached prune ----
+
+mod schedule {
+    use super::super::schedule::{self, STARTED_KEY};
+    use std::collections::HashMap;
+
+    #[test]
+    fn the_child_runs_in_the_folder_the_step_runs_in_where_dev_targets_can_be_derived() {
+        // The dev-targets folder is in no git repository: a child started in it cannot read `paddock.worktreeRoot`. The child runs in
+        // the worktree the heavy step runs in, and derives dev-targets from there.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let dt = tmp.path().join("dt");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&dt).unwrap();
+        let git = |args: &[&str]| {
+            let mut cmd = crate::git_env::git();
+            cmd.arg("-C").arg(&repo).args(args);
+            let out = paddock_proc::run_bounded(
+                cmd,
+                paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 14),
+            )
+            .unwrap();
+            assert!(out.success(), "{}", out.stderr_text());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "--local", "paddock.worktreeRoot", &dt.join("wt").display().to_string()]);
+        let cmd = schedule::prune_command(std::path::Path::new("dev"), &repo);
+        assert_eq!(cmd.get_current_dir(), Some(repo.as_path()), "started from the step's own folder");
+        let from_repo = super::super::setup(HashMap::new(), cmd.get_current_dir().unwrap(), None);
+        assert_eq!(from_repo.dev_targets.as_deref(), Some(dt.as_path()), "derivable from there");
+        let from_dt = super::super::setup(HashMap::new(), &dt, None);
+        assert!(
+            from_dt.dev_targets.is_none(),
+            "not derivable from the dev-targets folder itself: {:?}",
+            from_dt.dev_targets
+        );
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(
+            args.ends_with(&["health".to_string(), "check".to_string(), "--scheduled".to_string()]),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn a_start_within_six_hours_is_not_followed_by_another_whatever_the_disk_says() {
+        let tmp = tempfile::tempdir().unwrap();
+        let index = schedule::index_of(tmp.path());
+        assert_eq!(schedule::due(1_000_000, &index), Ok(()), "no index yet: nothing started before");
+        schedule::stamp_started(&index, 1_000_000).unwrap();
+        assert_eq!(schedule::read_started(&index), Ok(Some(1_000_000)));
+        assert!(schedule::due(1_000_000 + 3600, &index).is_err(), "an hour later");
+        assert!(schedule::due(1_000_000 + 7 * 3600, &index).is_ok(), "seven hours later");
+        assert!(STARTED_KEY.starts_with("last_health"), "its own row, not the clean's");
+    }
+
+    #[test]
+    fn a_stamp_that_cannot_be_read_counts_as_a_recent_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let index = schedule::index_of(tmp.path());
+        std::fs::write(&index, b"this is not a database").unwrap();
+        let e = schedule::due(1_000_000, &index).unwrap_err();
+        assert!(e.contains("cannot be read"), "{e}");
+    }
+
+    #[test]
+    fn the_log_lines_carry_the_start_the_pid_the_duration_and_the_outcome() {
+        let start = schedule::start_line(1_797_000_000, 4242);
+        assert!(start.contains("started at 20") && start.contains("pid 4242"), "{start}");
+        let end = schedule::end_line(12.34, 3, 5 << 30, 1);
+        assert!(
+            end.contains("finished in 12.3 s") && end.contains("removed 3 item(s)") && end.contains("5.0 GiB"),
+            "{end}"
+        );
     }
 }

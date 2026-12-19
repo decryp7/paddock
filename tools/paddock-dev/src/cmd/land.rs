@@ -116,7 +116,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         &s,
         false,
         false,
-        crate::env_health::judge::Level::Emergency,
+        None,
     )));
     Ok(r)
 }

@@ -188,18 +188,27 @@ impl Ground for RealGround<'_> {
         // folder, not half of one. The owner record goes with it, and a leftover after an error is still a folder with its record in the
         // dev-targets folder, which `./dev disk clean` finds and cleans.
         let aside = aside_path(&k.path);
-        let rec = record::read(&k.path).ok().flatten();
         std::fs::rename(&k.path, &aside).map_err(|e| format!("it could not be set aside ({e}); nothing was removed"))?;
-        match remove_under(&k.root, &aside, self.home().as_deref()) {
-            Ok(_) => Ok(before),
+        // Everything but the owner record first, the record last: a delete that is killed or fails leaves a folder `disk clean` still
+        // recognises as a build folder (its record), never a record-less orphan.
+        let home = self.home();
+        let result = (|| -> Result<(), String> {
+            let mut children: Vec<PathBuf> = std::fs::read_dir(&aside)
+                .map_err(|e| e.to_string())?
+                .map(|e| e.map(|e| e.path()).map_err(|e| e.to_string()))
+                .collect::<Result<_, _>>()?;
+            children.sort();
+            let rec_path = record::path_of(&aside);
+            for c in children.iter().filter(|c| **c != rec_path) {
+                remove_under(&aside, c, home.as_deref()).map_err(|e| e.to_string())?;
+            }
+            remove_under(&k.root, &aside, home.as_deref())
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })();
+        match result {
+            Ok(()) => Ok(before),
             Err(e) => {
-                // The delete may have taken the owner record before it stopped: put it back, so the leftover is a tracked folder that
-                // `./dev disk clean` finds, not an orphan.
-                if let Some(r) = rec
-                    && record::read(&aside).ok().flatten().is_none()
-                {
-                    let _ = record::write(&aside, &r);
-                }
                 let (a2, b2) = sizes(&aside);
                 Err(Failed {
                     freed: before.saturating_sub(a2.max(b2)),

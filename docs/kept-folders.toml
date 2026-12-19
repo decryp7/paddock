@@ -269,6 +269,17 @@ eviction = "the log is overwritten, the lock file is removed when the clean ends
 sites = ["tools/paddock-dev/src/disk/self_clean.rs"]
 
 [[entry]]
+id = "health-prune-schedule"
+path = "<dev-targets>/health-prune-last.log (the last scheduled prune's own log), the `last_health_prune_started` row of <dev-targets>/.paddock-disk.sqlite, and the `<name>.removing-<pid>` folder a kept build folder is renamed to while it is deleted (a leftover after an error keeps its owner record)"
+shared_by = "every `./dev` process on the machine (the first heavy step at 85% disk may start the prune, from its own worktree); one runs at a time"
+key = "none needed: one prune per machine; the folder is derived from the worktree configuration in the folder the step runs in (`git config paddock.worktreeRoot`), never named (ER-62)"
+lock = "the disk clean's own lock (`disk-clean-lock`, wait_lock), taken by the prune for its whole run; a second prune or a clean exits at once"
+owner = "./dev health check --scheduled (env_health/mod.rs, env_health/schedule.rs); the set-aside folder is made and deleted by env_health/folders.rs"
+cap = "the log is one file, overwritten by the next prune; the stamp is one row; at most one set-aside folder per prune"
+eviction = "the log is overwritten; the stamp is a row of the index, which `disk scan` rebuilds; a set-aside leftover is a build folder with its record, found and removed by `./dev health check` and `./dev disk clean`"
+sites = ["tools/paddock-dev/src/env_health/mod.rs"]
+
+[[entry]]
 id = "orphan-build-outputs"
 path = "<dev-targets>/<folder with no owner record> (cargo or node build outputs of a worktree or job that is gone)"
 shared_by = "nobody known: no owner record says whose it is"
@@ -351,10 +362,6 @@ why = "passes a folder it is given to cargo as `--config build.target-dir`; it p
 [[derivation]]
 file = "tools/paddock-dev/src/load.rs"
 why = "reads the free space of the dev-targets folder's disk; it creates nothing"
-
-[[derivation]]
-file = "tools/paddock-dev/src/env_health/mod.rs"
-why = "`./dev health` reads the dev-targets folder to find the kept build folders (owner records of kind build) and the disk to judge; it creates nothing, and its prune removes only under those folders' own roots (env_health/folders.rs through safe_remove)"
 
 [[derivation]]
 file = "tools/paddock-dev/src/pre_push/open_records.rs"

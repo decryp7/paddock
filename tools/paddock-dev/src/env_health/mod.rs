@@ -20,6 +20,7 @@ pub mod config;
 pub mod folders;
 pub mod judge;
 pub mod read;
+pub mod schedule;
 #[cfg(test)]
 mod tests;
 
@@ -120,7 +121,7 @@ pub fn ground<'a>(s: &'a Setup) -> folders::RealGround<'a> {
 }
 
 /// Checks the real machine: reads it through the one reader, judges it and (when `prune`) prunes at the emergency level.
-pub fn check_here(s: &Setup, prune: bool, wait_for_cpu: bool, name_from: judge::Level) -> Outcome {
+pub fn check_here(s: &Setup, prune: bool, wait_for_cpu: bool, name_from: Option<judge::Level>) -> Outcome {
     let machine = RealMachine { env: &s.env, wait_for_cpu };
     let mut g = ground(s);
     let mut o = check::check_machine(&machine, &s.disk_path, &s.config, &mut g, prune, name_from);
@@ -172,9 +173,26 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
     match &a.command {
         Some(HealthCommand::Check { no_prune, scheduled }) => {
             // A scheduled prune holds the clean's lock for its whole run: one prune or clean at a time per machine (ER-51).
+            let began = std::time::Instant::now();
+            let now = crate::worktree::note::now_secs();
             let _lock = if *scheduled {
                 match prune_lock(&s) {
-                    Ok(l) => Some(l),
+                    Ok(l) => {
+                        // Stamped before the prune runs: a prune that cannot reach its target is not started again for six hours.
+                        let index = s
+                            .dev_targets
+                            .as_deref()
+                            .map(schedule::index_of)
+                            .ok_or_else(|| "the dev-targets folder cannot be derived".to_string());
+                        if let Err(why) = index.and_then(|i| schedule::stamp_started(&i, now)) {
+                            return Ok(Report::new(
+                                serde_json::json!({"skipped": why}),
+                                format!("health: scheduled prune not run: {why}"),
+                            ));
+                        }
+                        eprintln!("{}", schedule::start_line(now, std::process::id()));
+                        Some(l)
+                    }
                     Err(why) => {
                         return Ok(Report::new(
                             serde_json::json!({"skipped": why}),
@@ -185,11 +203,18 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
             } else {
                 None
             };
-            let o = check_here(&s, !no_prune, false, judge::Level::Warn);
+            let o = check_here(&s, !no_prune, false, Some(judge::Level::Warn));
+            if *scheduled {
+                let bytes = o.removed.iter().map(|r| r.bytes).sum();
+                eprintln!(
+                    "{}",
+                    schedule::end_line(began.elapsed().as_secs_f64(), o.removed.len(), bytes, o.notes.len())
+                );
+            }
             Ok(report(&o, false, &[]))
         }
         None => {
-            let o = check_here(&s, false, true, judge::Level::Warn);
+            let o = check_here(&s, false, true, Some(judge::Level::Warn));
             let mut g = ground(&s);
             let kept: Vec<(PathBuf, u64)> = g.kept().into_iter().map(|k| (k.path.clone(), g.size_of(&k.path))).collect();
             let server = server_line();
@@ -246,32 +271,21 @@ fn prune_lock(s: &Setup) -> Result<crate::wait_lock::WaitLock, String> {
     })
 }
 
-/// Starts `./dev health check --scheduled` detached at nice 10, its output appended to the disk clean's log (rule 52: bulk work nobody
-/// waits on).
+/// Starts the detached prune (see [`schedule`]) from `root`, its output in its own log (overwritten by the next prune).
 #[cfg(unix)]
-fn start_prune(s: &Setup) -> Result<u32, String> {
+fn start_prune(s: &Setup, root: &Path) -> Result<u32, String> {
     let dt = s.dev_targets.as_ref().ok_or("the dev-targets folder cannot be derived")?;
-    let log = dt.join(crate::disk::self_clean::LOG_FILE);
-    let out = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log)
-        .map_err(|e| format!("the log {} cannot be written: {e}", log.display()))?;
+    let log = dt.join(schedule::LOG_FILE);
+    let out = std::fs::File::create(&log).map_err(|e| format!("the log {} cannot be written: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| format!("the log cannot be shared: {e}"))?;
     let exe = crate::tool_cache::self_exe().map_err(|e| format!("this program's own path is unknown: {e}"))?;
-    let mut cmd = paddock_proc::command("nice");
-    cmd.args(["-n", "10"])
-        .arg(exe)
-        .args(["health", "check", "--scheduled"])
-        .current_dir(dt)
-        .stdin(std::process::Stdio::null())
-        .stdout(out)
-        .stderr(err);
+    let mut cmd = schedule::prune_command(&exe, root);
+    cmd.stdin(std::process::Stdio::null()).stdout(out).stderr(err);
     crate::disk::self_clean::start_detached(&mut cmd).map(|c| c.id())
 }
 
 #[cfg(not(unix))]
-fn start_prune(_: &Setup) -> Result<u32, String> {
+fn start_prune(_: &Setup, _: &Path) -> Result<u32, String> {
     Err("the scheduled prune runs on Unix only".to_string())
 }
 
@@ -288,7 +302,8 @@ pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outco
         return None;
     }
     let s = setup(env.clone(), root, None);
-    let o = check_here(&s, false, false, judge::Level::Emergency);
+    // Sizes nothing: the detached prune does the measuring, and this step goes on at once.
+    let o = check_here(&s, false, false, None);
     for l in lines(&o, false) {
         eprintln!("{l}");
     }
@@ -301,8 +316,13 @@ pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outco
             .dev_targets
             .as_ref()
             .map(|dt| crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE)));
-        if dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
-            match start_prune(&s) {
+        let now = crate::worktree::note::now_secs();
+        let index = s.dev_targets.as_ref().map(|dt| schedule::index_of(dt));
+        let skip = index.as_ref().and_then(|i| schedule::due(now, i).err());
+        if let Some(why) = skip {
+            eprintln!("health: the disk is at the emergency level; no new prune is started ({why}).");
+        } else if dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
+            match start_prune(&s, root) {
                 Ok(pid) => eprintln!(
                     "health: the disk is at the emergency level: pruning the oldest build output in the background (pid {pid}, nice 10)."
                 ),

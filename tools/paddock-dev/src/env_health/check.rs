@@ -104,9 +104,9 @@ pub const NAMED: usize = 5;
 
 /// Judges `reading`; at the emergency disk level and with `prune` set, removes the oldest build output until the disk is below the
 /// warning level.
-/// `name_from` is the lowest disk level at which the biggest kept folders are measured and named: measuring walks them, so a caller that
-/// must be quick asks for `Emergency` only.
-pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool, name_from: Level) -> Outcome {
+/// `name_from` is the lowest disk level at which the biggest kept folders are measured and named (`None`: never): measuring walks them,
+/// so a caller that must be quick asks for nothing.
+pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool, name_from: Option<Level>) -> Outcome {
     let findings = judge(reading, c);
     let disk_level = findings.iter().find(|f| f.item == Item::Disk).map_or(Level::Ok, |f| f.level);
     let mut out = Outcome {
@@ -115,7 +115,7 @@ pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool, 
         removed: Vec::new(),
         notes: Vec::new(),
     };
-    if disk_level >= name_from {
+    if name_from.is_some_and(|from| disk_level >= from) {
         // Sizes only now: walking a 22 GiB folder is not free, and an ok disk needs none.
         let mut sized: Vec<(PathBuf, u64)> = ground
             .kept()
@@ -175,12 +175,15 @@ fn emergency_prune(c: &Config, ground: &mut dyn Ground, out: &mut Outcome) {
             });
         }
         if let Some(why) = error {
-            let part = if bytes > 0 {
-                format!(" after removing {}", gib(bytes))
+            out.notes.push(if bytes > 0 {
+                format!(
+                    "removed {} of {what} of {}; the rest of it remains: {why}",
+                    gib(bytes),
+                    k.path.display()
+                )
             } else {
-                String::new()
-            };
-            out.notes.push(format!("left {what} of {} alone{part}: {why}", k.path.display()));
+                format!("could not remove {what} of {}: {why}", k.path.display())
+            });
         }
     }
     match ground.used_percent() {
@@ -199,7 +202,7 @@ pub fn check_machine(
     c: &Config,
     ground: &mut dyn Ground,
     prune: bool,
-    name_from: Level,
+    name_from: Option<Level>,
 ) -> Outcome {
     let reading = machine.read(disk_path);
     run(&reading, c, ground, prune, name_from)
