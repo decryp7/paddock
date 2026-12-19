@@ -1964,7 +1964,7 @@ Commands:
   claim      Bind a locked worktree to the calling agent (refuses an unknown, unlocked or other-owned one)
   reassign   Coordinator only: clear a worktree's owner entry and keep its lock
   release    Unlock a worktree and forget its owner (its owner, or the coordinator)
-  drop       Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes
+  drop       Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
   list       Every worktree: branch, lock note, owner, lock age, merged, dirty and in use
   clean      Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
   build-dir  Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`
@@ -2074,7 +2074,7 @@ Options:
   -h, --help                     Print help
 
 === worktree drop
-Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes
+Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
 
 Usage: dev worktree drop [OPTIONS] <PATH>
 
@@ -2083,6 +2083,8 @@ Arguments:
 
 Options:
       --json                     Write exactly one JSON object to standard output (errors included)
+      --kept-in <BUNDLE>         A git bundle that holds the commits no remote has (checked with `git bundle verify`; the worktree's HEAD must be in it). Every other refusal stays
+      --dry-run                  Check everything and say what would be removed; remove nothing
       --repo <REPO>              The repository (default: the current folder's)
       --agent <AGENT>            The calling agent's id, self-declared until RT-7's hook passes it (default: PADDOCK_AGENT_ID; none means the coordinator)
       --agent-type <AGENT_TYPE>  The calling agent's type (default: PADDOCK_AGENT_TYPE)

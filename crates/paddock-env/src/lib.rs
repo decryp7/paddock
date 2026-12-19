@@ -54,6 +54,7 @@ pub mod private;
 mod process_vars;
 pub mod program_file;
 pub mod starts;
+pub mod test_fixture;
 pub mod text_busy;
 mod versioned;
 pub mod winpath;
