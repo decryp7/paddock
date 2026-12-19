@@ -241,6 +241,16 @@ impl ToolCall {
         self
     }
 
+    /// The timeout this call has now.
+    pub fn limit(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Whether `arg` is one of the arguments given so far (a caller's own option, so a shared wrapper does not add a second).
+    pub fn has_arg(&self, arg: &str) -> bool {
+        self.args.iter().any(|a| a == arg)
+    }
+
     /// The timeout.
     pub fn timeout(mut self, timeout: Duration) -> ToolCall {
         self.timeout = timeout;
