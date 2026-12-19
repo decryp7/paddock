@@ -415,9 +415,10 @@ fn sccache_not_listening_and_a_low_open_file_limit_are_not_in_a_jobs_lines() {
         Level::Ok,
         "the wrapper starts the server on the first build"
     );
-    let job = super::check::lines(&o, false);
+    assert!(super::check::lines(&o, false).is_empty(), "a heavy step prints nothing for ok");
+    let job = super::check::ok_line(&o).unwrap();
     assert!(
-        job.len() == 1 && job[0].starts_with("health: ok: disk") && !job[0].contains("open files") && !job[0].contains("sccache"),
+        job.starts_with("health: ok: disk") && !job.contains("open files") && !job.contains("sccache"),
         "{job:?}"
     );
     assert!(
@@ -1036,14 +1037,19 @@ mod schedule {
 }
 
 #[test]
-fn a_job_with_everything_inside_its_limits_prints_one_ok_line_naming_the_disk() {
+fn only_health_check_prints_the_ok_line_a_heavy_step_prints_none() {
     let o = run(&reading(40), &Config::default(), &mut Fake::new(40, vec![]), false);
-    let job = super::check::lines(&o, false);
-    assert_eq!(job.len(), 1, "one short line tells `ok` from `not looked at`: {job:?}");
+    assert!(super::check::lines(&o, false).is_empty(), "the lines a heavy step prints");
+    let line = super::check::ok_line(&o).unwrap();
     assert!(
-        job[0].starts_with("health: ok: disk") && !job[0].contains("::warning"),
-        "{}",
-        job[0]
+        line.starts_with("health: ok: disk") && !line.contains("::warning") && !line.contains('\n'),
+        "{line}"
+    );
+    let report = super::report(&o, false, &[]);
+    assert!(
+        report.text.contains("health: ok: disk"),
+        "`health check` prints it: {}",
+        report.text
     );
 }
 
@@ -1055,4 +1061,82 @@ fn a_reading_that_failed_says_not_measured_once() {
     let line = super::check::lines(&o, false).into_iter().find(|l| l.contains("disk")).unwrap();
     assert_eq!(line.matches("not measured").count(), 1, "{line}");
     assert!(line.contains("df failed"), "{line}");
+}
+
+#[test]
+fn a_build_folder_not_made_yet_is_measured_on_its_direct_parent_and_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (p, note) = super::build_folder_disk(&tmp.path().join("target"));
+    assert_eq!(p, tmp.path());
+    let note = note.unwrap();
+    assert!(note.contains("measured on") && note.contains("target"), "{note}");
+    let there = tmp.path().join("there");
+    std::fs::create_dir(&there).unwrap();
+    assert_eq!(super::build_folder_disk(&there), (there.clone(), None));
+}
+
+#[test]
+fn a_build_folder_whose_parent_is_missing_too_a_dangling_link_or_an_unreadable_folder_keeps_its_own_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let deep = tmp.path().join("no-such-disk").join("wt").join("target");
+    assert_eq!(
+        super::build_folder_disk(&deep),
+        (deep.clone(), None),
+        "one level only: no climbing to another disk"
+    );
+    #[cfg(unix)]
+    {
+        let link = tmp.path().join("dangling");
+        std::os::unix::fs::symlink(tmp.path().join("gone"), &link).unwrap();
+        assert_eq!(super::build_folder_disk(&link), (link.clone(), None));
+    }
+}
+
+#[test]
+fn health_of_a_missing_build_folder_on_a_missing_disk_is_not_measured_through_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = tmp.path().join("no-such-disk").join("wt").join("target");
+    let env = HashMap::from([(
+        paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name.to_string(),
+        gone.display().to_string(),
+    )]);
+    let s = super::setup(env, tmp.path(), None);
+    assert_eq!(s.disk_path, gone);
+    let o = super::check_here(&s, false, false, None);
+    let disk = o.findings.iter().find(|f| f.item == Item::Disk).unwrap();
+    assert_eq!(disk.level, Level::NotMeasured, "{}", disk.text);
+}
+
+#[test]
+fn a_path_argument_never_climbs_to_a_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("target");
+    let s = super::setup(HashMap::new(), tmp.path(), Some(&missing));
+    assert_eq!(s.disk_path, missing);
+    assert!(s.disk_note.is_none());
+}
+
+#[test]
+fn the_land_summary_has_no_brackets_inside_brackets_for_a_disk_that_was_not_read() {
+    let mut r = reading(40);
+    r.disk = Err("df failed: no such folder".into());
+    let o = run(&r, &Config::default(), &mut Fake::new(40, vec![]), false);
+    let line = super::summary_line(&o);
+    assert!(line.starts_with("health: not measured: disk") && !line.contains("(("), "{line}");
+    assert!(!line.contains("(disk:"), "{line}");
+}
+
+#[test]
+fn a_reading_that_could_not_be_read_is_never_a_figure_the_judge_can_pass() {
+    // Every field of a reading that can fail is a `Result`: the judge has no default to fall back on (ER-33).
+    let mut r = reading(40);
+    r.disk = Err("x".into());
+    r.load = Err("x".into());
+    r.idle_percent = Err("x".into());
+    r.memory = Err("x".into());
+    r.open_files = Err("x".into());
+    let f = super::judge::judge(&r, &Config::default());
+    for item in [Item::Disk, Item::Load, Item::Cpu, Item::Memory, Item::Swap, Item::OpenFiles] {
+        assert_eq!(f.iter().find(|f| f.item == item).unwrap().level, Level::NotMeasured, "{item:?}");
+    }
 }

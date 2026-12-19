@@ -208,21 +208,28 @@ pub fn check_machine(
     run(&reading, c, ground, prune, name_from)
 }
 
+/// One short line for what was read and is fine, so a reader of a job's log can tell `ok` from `not looked at` (`health check` prints it;
+/// a heavy step does not).
+pub fn ok_line(o: &Outcome) -> Option<String> {
+    let ok: Vec<String> = o
+        .findings
+        .iter()
+        .filter(|f| f.item.in_a_job_line() && f.level == Level::Ok)
+        .map(|f| format!("{} {}", f.item.name(), f.text))
+        .collect();
+    (!ok.is_empty()).then(|| format!("health: ok: {}", ok.join("; ")))
+}
+
 /// The lines of an outcome: warnings as `::warning::` annotations (CI shows them), the rest plain. Only what needs a person is
 /// printed by `check`; `status` prints every finding.
 pub fn lines(o: &Outcome, everything: bool) -> Vec<String> {
     let mut v = Vec::new();
-    let mut ok = Vec::new();
     for f in o.findings.iter().filter(|f| everything || f.item.in_a_job_line()) {
         match f.level {
-            Level::Ok if !everything => ok.push(format!("{} {}", f.item.name(), f.text)),
+            Level::Ok if !everything => {}
             Level::Warn | Level::Emergency => v.push(format!("::warning::health: {}: {} {}", f.item.name(), f.level.word(), f.text)),
             _ => v.push(format!("health: {}: {} {}", f.item.name(), f.level.word(), f.text)),
         }
-    }
-    // One short line for what was read and is fine, so a reader can tell `ok` from `not looked at`.
-    if !ok.is_empty() {
-        v.push(format!("health: ok: {}", ok.join("; ")));
     }
     if !o.biggest.is_empty() {
         v.push("health: the biggest kept build folders:".to_string());

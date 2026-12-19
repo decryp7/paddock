@@ -160,9 +160,6 @@ pub fn percent_used(free: u64, total: u64) -> Result<u8, String> {
 /// The disk holding `path`: how full it is and what is free. On Unix `df -Pk` (`df` is the program: `PADDOCK_DF` overrides it, as the
 /// CI kit's scripts have it); on Windows one `GetDiskFreeSpaceExW`.
 pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
-    // A build folder is made by the first build, after the health step runs: ask about the nearest folder that exists (the same disk).
-    let path = nearest_existing(path);
-    let path = path.as_path();
     #[cfg(windows)]
     if df == "df" {
         let (free, total) = crate::ci_isolation::slotflow::windows_disk_space(&path.to_string_lossy())?;
@@ -181,14 +178,6 @@ pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
     })
 }
 
-/// `path` itself when it exists, else its nearest existing parent (the disk a folder not made yet will be on).
-fn nearest_existing(path: &Path) -> PathBuf {
-    path.ancestors()
-        .find(|p| !p.as_os_str().is_empty() && p.exists())
-        .unwrap_or(path)
-        .to_path_buf()
-}
-
 /// How long `df` may take: a hung network volume must not hang a verdict (`./dev load`'s 10 s).
 pub const DF_SECONDS: u64 = 10;
 
@@ -201,6 +190,9 @@ pub fn run_text(program: &str, args: &[&str], limit: Duration) -> Result<String,
     let mut cmd = command(program);
     cmd.args(args);
     let out = run_bounded(cmd, Limits::new(limit).max_output(1 << 16)).map_err(|e| format!("{program} did not run: {e}"))?;
+    if out.outcome == paddock_proc::Outcome::TimedOut {
+        return Err(format!("{program} timed out after {} s and was ended", limit.as_secs()));
+    }
     if !out.success() {
         return Err(format!("{program} failed: {}", out.stderr_text().trim()));
     }
@@ -272,18 +264,38 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_tool_that_hangs_is_cut_off_with_a_reason() {
-        // `sleep 30` stands for a df on a dead network volume; the call must end with an error that says the tool was ended, never a value.
+        // `sleep 30` stands for a df on a dead network volume; the call must end with an error that names the tool and its limit.
         let e = run_text("sleep", &["30"], Duration::from_secs(1)).unwrap_err();
-        assert!(e.contains("did not run") || e.contains("failed"), "{e}");
+        assert_eq!(e, "sleep timed out after 1 s and was ended");
     }
 
     #[test]
-    fn a_folder_that_does_not_exist_yet_is_measured_on_its_nearest_existing_parent() {
-        // CI's health step runs before any build has made `target`: df on it fails, the disk under it is what matters.
+    fn a_folder_that_does_not_exist_is_not_measured_and_never_on_another_disk() {
+        // The reader never swaps in another path: an unmounted disk's folder would read as the system disk.
         let tmp = tempfile::tempdir().unwrap();
-        let not_yet = tmp.path().join("target").join("debug");
-        let d = disk_use(&not_yet, "df").unwrap_or_else(|e| panic!("a folder that does not exist yet must be measured: {e}"));
-        assert!(d.used_percent <= 100 && d.free_bytes > 0);
-        assert_eq!(d.path, tmp.path());
+        let missing = tmp.path().join("no-such-disk").join("wt").join("target");
+        let e = disk_use(&missing, "df").unwrap_err();
+        assert!(e.contains("failed"), "{e}");
+        assert!(
+            disk_use(&tmp.path().join("target"), "df").is_err(),
+            "not even its direct parent is tried here"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_and_an_unreadable_parent_are_not_measured() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path().join("gone"), &link).unwrap();
+        assert!(disk_use(&link, "df").is_err());
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = disk_use(&locked.join("sub"), "df");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // (a process that may read anything, such as root, still sees no such folder: `sub` was never made)
+        assert!(r.is_err(), "{r:?}");
     }
 }

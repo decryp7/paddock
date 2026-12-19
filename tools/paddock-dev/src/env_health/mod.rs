@@ -70,6 +70,8 @@ pub struct Setup {
     pub dev_targets: Option<PathBuf>,
     /// The folder whose disk is judged.
     pub disk_path: PathBuf,
+    /// Said beside the disk line when the folder judged is not the one named (the build folder's parent, see [`build_folder_disk`]).
+    pub disk_note: Option<String>,
 }
 
 /// Reads the settings of this machine for a run from `cwd`.
@@ -91,12 +93,17 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
     let dev_targets = (!crate::disk::self_clean::in_ci(&get))
         .then(|| crate::places::dev_targets(cwd, &get).ok())
         .flatten();
+    let mut disk_note = None;
     let disk_path = path
         .map(Path::to_path_buf)
         .or_else(|| {
             env.get(paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name)
                 .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
+                .map(|v| {
+                    let (p, note) = build_folder_disk(Path::new(v));
+                    disk_note = note;
+                    p
+                })
         })
         .or_else(|| dev_targets.clone())
         .unwrap_or_else(|| cwd.to_path_buf());
@@ -106,6 +113,24 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
         notes: resolved.notes,
         dev_targets,
         disk_path,
+        disk_note,
+    }
+}
+
+/// The path whose disk is judged for a CI job's build folder, and what to say when it is not the folder itself. The job's step runs
+/// before the first build made the folder: when it is not there (`NotFound`), its DIRECT parent is the disk it will be made on, one level
+/// and no more. Every other answer (a parent that is missing too, a folder that cannot be read, a link) keeps the folder itself, and
+/// the reader then says "not measured": climbing further would read the system disk for a disk that is not mounted.
+pub fn build_folder_disk(folder: &Path) -> (PathBuf, Option<String>) {
+    match std::fs::symlink_metadata(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match folder.parent().filter(|p| !p.as_os_str().is_empty() && p.is_dir()) {
+            Some(parent) => (
+                parent.to_path_buf(),
+                Some(format!("measured on {}: {} is not made yet", parent.display(), folder.display())),
+            ),
+            None => (folder.to_path_buf(), None),
+        },
+        _ => (folder.to_path_buf(), None),
     }
 }
 
@@ -126,6 +151,11 @@ pub fn check_here(s: &Setup, prune: bool, wait_for_cpu: bool, name_from: Option<
     let mut g = ground(s);
     let mut o = check::check_machine(&machine, &s.disk_path, &s.config, &mut g, prune, name_from);
     o.notes.splice(0..0, s.notes.iter().cloned());
+    if let Some(note) = &s.disk_note {
+        for f in o.findings.iter_mut().filter(|f| f.item == judge::Item::Disk) {
+            f.text = format!("{} ({note})", f.text);
+        }
+    }
     o
 }
 
@@ -145,9 +175,14 @@ pub fn summary_line(o: &Outcome) -> String {
         .map(|f| f.item.name())
         .collect();
     let unread = named(judge::Level::NotMeasured);
-    let disk = o.findings.iter().find(|f| f.item == judge::Item::Disk).map_or(String::new(), |f| {
-        format!(" (disk: {})", f.text.split(" free").next().unwrap_or(""))
-    });
+    // The disk's figure only when it was read: a reason for not reading it is in the "not measured" list already (no brackets in brackets).
+    let disk = o
+        .findings
+        .iter()
+        .find(|f| f.item == judge::Item::Disk && f.level != judge::Level::NotMeasured)
+        .map_or(String::new(), |f| {
+            format!(" (disk: {})", f.text.split(" free").next().unwrap_or(""))
+        });
     // A warning first, then what could not be read, and "ok" only when everything was read and inside its limit (ER-33).
     if !warned.is_empty() {
         let more = if unread.is_empty() {
@@ -250,6 +285,10 @@ fn server_line() -> String {
 fn report(o: &Outcome, status: bool, extra: &[String]) -> Report {
     let mut text = lines(o, status);
     text.extend(extra.iter().cloned());
+    // The one ok line is for `health check` (a CI job's step); a heavy step on a developer machine prints only what needs a person.
+    if !status {
+        text.extend(check::ok_line(o));
+    }
     let data = serde_json::json!({
         "findings": o.findings.iter().map(|f| serde_json::json!({"item": f.item.name(), "level": f.level.word(), "text": f.text})).collect::<Vec<_>>(),
         "biggest": o.biggest.iter().map(|(p, b)| serde_json::json!({"path": p.display().to_string(), "bytes": b})).collect::<Vec<_>>(),
