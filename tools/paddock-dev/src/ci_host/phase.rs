@@ -446,7 +446,7 @@ mod tests {
         );
         let whole_marked = whole.replace("run_with(a, b)", "run_with(a, Some(ClockMark { file, wait }))");
         assert!(unmarked_phase_tests(&whole_marked).is_empty());
-        // The tests are read item by item (rule NEW-test-items-by-item): a test module of another name, one after a `#[cfg(test)] use`
+        // The tests are read item by item (rule 131): a test module of another name, one after a `#[cfg(test)] use`
         // and a production fn that merely mentions a phase are told apart.
         let other = "#[cfg(test)]\nuse x::y;\nfn prod() { flow.phase(step, id, \"x\", f); }\n#[cfg(test)]\nmod more {\n    fn slow_git() {\n        flow.phase(step, id, \"x\", f);\n    }\n}\n";
         assert_eq!(unmarked_phase_tests(other), ["slow_git"]);

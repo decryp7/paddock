@@ -46,7 +46,7 @@ test('C172: app developer scripts are in scope', () => {
   assert.deepEqual(localVmSites('set -e\n"$docker" run x\ndocker run --rm x\n', 'apps/dyno/scripts/linux-verify.sh'), [3]);
 });
 
-test('C172: a container start below a test item is found: a copy of the real test_cache/mod.rs with docker appended after its test module (ER-33, rule NEW-test-items-by-item)', () => {
+test('C172: a container start below a test item is found: a copy of the real test_cache/mod.rs with docker appended after its test module (ER-33, rule 131)', () => {
   const real = readFileSync(`${PADDOCK}/tools/paddock-dev/src/test_cache/mod.rs`, 'utf8');
   assert.ok(real.includes('#[cfg(test)]'), 'the real file has a test item near its top');
   assert.deepEqual(rs(real), [], 'the real file starts no container');

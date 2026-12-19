@@ -202,6 +202,23 @@ impl Events {
         );
     }
 
+    /// A rule number given to a `NEW-<slug>` placeholder at landing: an Information event of its own, so the history says which rule
+    /// got which number on which landing.
+    pub fn assignment(&mut self, branch: &str, slug: &str, number: u32) {
+        let msg = format!("rule NEW-{slug} numbered {number}");
+        (self.console)(&format!("land[{}] {msg}", self.id));
+        self.write(
+            None,
+            &msg,
+            &[
+                ("Event", json!("rule-number")),
+                ("Branch", json!(branch)),
+                ("Slug", json!(slug)),
+                ("Number", json!(number)),
+            ],
+        );
+    }
+
     /// A decision or a fact between steps: an Information event and a console line.
     pub fn note(&mut self, msg: &str) {
         (self.console)(&format!("land[{}] {msg}", self.id));

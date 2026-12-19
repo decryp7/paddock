@@ -183,7 +183,7 @@ mod tests {
             ),
         ];
         for (tool, src) in tools {
-            // Only the code: the test items build their own fixtures (read item by item, rule NEW-test-items-by-item).
+            // Only the code: the test items build their own fixtures (read item by item, rule 131).
             let code = &crate::check::lex::rust::production_lines(&src).join("\n");
             assert!(
                 code.contains("member_commit::resolve"),
