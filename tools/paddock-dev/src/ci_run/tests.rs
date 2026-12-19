@@ -30,6 +30,7 @@ impl Repo {
             max_secs: 60,
             heavy: false,
             root: Some(self.root().to_path_buf()),
+            skip_checks: Default::default(),
         };
         extra(&mut args);
         let mut e: HashMap<String, String> = ["PATH", "HOME", "TMPDIR", "SystemRoot", "ComSpec"]
@@ -246,6 +247,7 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
         max_secs: 60,
         heavy: false,
         root: Some(r.root().to_path_buf()),
+        skip_checks: Default::default(),
     };
     args.max_secs = 5;
     let env: HashMap<String, String> = crate::process_env::vars().collect();
@@ -655,4 +657,26 @@ fn the_nightly_sweeps_the_hosts_temp_folder() {
     let nightly = without.workflows.get_mut(".gitea/workflows/nightly.yml").unwrap();
     *nightly = nightly.replace("./dev disk temp --apply", "echo no sweep");
     assert!(sweeps(&without).is_empty(), "the probe sees the step go");
+}
+
+// ---- the nightly tier (user decision 797): the conformance checks a landing leaves to the nightly ----
+
+#[test]
+fn a_skipped_check_is_taken_out_of_both_conformance_lines_and_the_rest_stay() {
+    let contract = r#"{"conformance": {"app": "paddock", "root": ".", "only": ["C23", "C30"], "strict": [], "rust": ["C06", "C15"]}, "paddock": ["echo \"$PADDOCK_CONFORMANCE_ARGS\" > args", "echo \"$PADDOCK_CONFORMANCE_RUST_ARGS\" > rust-args"]}"#;
+    let repo = Repo::new("conformance", contract);
+    let (code, out) = repo.run(
+        "conformance",
+        "paddock",
+        |a| a.skip_checks = ["C30".to_string(), "C15".to_string()].into(),
+        &[],
+    );
+    assert_eq!(code, 0, "{out}");
+    let args = std::fs::read_to_string(repo.root().join("args")).unwrap();
+    let rust = std::fs::read_to_string(repo.root().join("rust-args")).unwrap();
+    assert!(args.contains("--only C23") && !args.contains("C30"), "{args}");
+    assert!(rust.contains("--only C06") && !rust.contains("C15"), "{rust}");
+    // Positive control: nothing skipped, both lists whole.
+    repo.run("conformance", "paddock", |_| {}, &[]);
+    assert!(std::fs::read_to_string(repo.root().join("args")).unwrap().contains("C23,C30"));
 }

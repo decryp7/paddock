@@ -44,6 +44,19 @@ pub(super) fn register() -> Register {
     Register::read(&checkout()).expect("the repository's own register")
 }
 
+/// The repository's register as it stood before decision 797: the phase's apps (the two demos) also build their installers in a landing's
+/// rule 54 (`phase_release_apps` absent). The mechanism tests below use it; decision 797's own state has its tests at the end.
+pub(super) fn demos_register() -> Register {
+    let text = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.starts_with("phase_release_apps"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(kept.len(), text.len(), "the register has the line the tests take out");
+    Register::parse(&kept).expect("the register without the decision 797 line")
+}
+
 /// The real target of `app`: its workflow and declared proof, read from the repository's own contract.
 pub(super) fn real_target(app: &str) -> Target {
     release_workflows(&checkout()).expect("the repository's release workflows")[app].clone()
@@ -1534,7 +1547,7 @@ fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
 /// enough, the counting run must have tested it (decision 382).
 #[test]
 fn the_demos_build_bundles_only_beside_the_counting_run_and_a_product_keeps_its_gates() {
-    let reg = register();
+    let reg = demos_register();
     let demos: Vec<Target> = ["shell-demo", "workbench-demo"].iter().map(|a| target(a, true).1).collect();
     let nothing = required(&[]);
     let by_construction = landing_tested(&nothing, &reg);
@@ -1573,7 +1586,7 @@ fn the_demos_build_bundles_only_beside_the_counting_run_and_a_product_keeps_its_
 fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record() {
     use crate::pre_push::train_split::{Ci, Landing, landing_with};
     use record::Rule54State as S;
-    let reg = register();
+    let reg = demos_register();
     let release = reg.release_in_phase(["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect());
     let plan = || Ok(json!({"all": false, "apps": ["shell-demo"]}));
     let off = |v: Verdict| {
@@ -2070,6 +2083,74 @@ fn the_repositorys_register_is_in_the_foundation_phase_with_the_two_demos() {
     );
 }
 
+// ---- the nightly tier (build decision 797): a landing builds no installer, the nightly builds the demos' bundles ----
+
+#[test]
+fn a_landing_builds_no_installer_and_requires_no_rule_54_record_while_the_register_says_so() {
+    use record::Rule54State as S;
+    let reg = register();
+    let p = reg.phase.as_ref().unwrap();
+    assert!(p.release_apps.is_empty(), "decision 797: the phase builds no installer");
+    assert_eq!(
+        p.apps.len(),
+        2,
+        "the demos stay the phase's apps: a landing's ci.yml run still tests them"
+    );
+    let release: BTreeMap<String, Target> = ["dyno", "shell-demo", "workbench-demo"].iter().map(|a| target(a, true)).collect();
+    assert!(
+        reg.release_in_phase(release.clone()).is_empty(),
+        "no release workflow is required of a landing"
+    );
+    // The train's rule 54 plans nothing, and says why for each app it leaves out.
+    let reached: BTreeSet<String> = ["shell-demo", "dyno"].iter().map(|a| a.to_string()).collect();
+    let (kept, left) = reg.in_phase(&reached);
+    assert!(kept.is_empty());
+    assert!(
+        left.iter().all(|(_, why)| why.contains("nightly") && why.contains("797")),
+        "{left:?}"
+    );
+    // landing-held: a train that reaches a demo needs no record (the counting run's own green is ER-49's other half).
+    let dir = tempfile::tempdir().unwrap();
+    let phased = reg.release_in_phase(release);
+    let plan = Ok(json!({"all": false, "apps": ["dyno", "shell-demo"]}));
+    assert_eq!(landing_state_with(dir.path(), TIP, &phased, plan, &no_history()), S::NotApplicable);
+    // The nightly builds the demos' bundles through the register's one reader.
+    let built: Vec<String> = reg.installers_planned("refs/heads/main").into_iter().collect();
+    assert_eq!(built, ["shell-demo", "workbench-demo"]);
+    // Positive control: the register before decision 797 builds the demos on a landing.
+    assert_eq!(
+        demos_register()
+            .release_in_phase(["shell-demo"].iter().map(|a| target(a, true)).collect())
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn the_phase_release_apps_key_defaults_to_the_phase_apps_and_names_only_phase_apps() {
+    let base = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
+    let with = |line: &str| Register::parse(&base.replace("phase_release_apps = []", line));
+    assert_eq!(
+        with("phase_release_apps = [\"shell-demo\"]")
+            .unwrap()
+            .phase
+            .unwrap()
+            .release_apps
+            .len(),
+        1
+    );
+    assert!(with("phase_release_apps = [\"dyno\"]").unwrap_err().contains("not in `phase_apps`"));
+    assert!(
+        with("").unwrap().phase.unwrap().release_apps.len() == 2,
+        "absent: the phase's apps, as before"
+    );
+    let no_phase = base.replace("phase = \"foundation\"\n", "");
+    assert!(
+        Register::parse(&no_phase).unwrap_err().contains("without `phase`"),
+        "the key needs the phase"
+    );
+}
+
 #[test]
 fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_rule() {
     let bad = |extra: &str| {
@@ -2099,7 +2180,7 @@ fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_ru
 
 #[test]
 fn a_trains_rule_54_plans_only_the_demos_while_the_phase_is_set_and_says_what_it_left_out() {
-    let reg = register();
+    let reg = demos_register();
     let release = release_workflows(&checkout()).unwrap();
     // A train that reaches the shared crates reaches every release app: the plan names the two demos only.
     let reached = reached_apps(&json!({"all": true}), &release);
@@ -2126,7 +2207,7 @@ fn a_trains_rule_54_plans_only_the_demos_while_the_phase_is_set_and_says_what_it
 #[test]
 fn a_landing_needs_a_record_for_the_demos_only_and_a_demo_only_record_holds() {
     use record::Rule54State as S;
-    let reg = register();
+    let reg = demos_register();
     let dir = tempfile::tempdir().unwrap();
     let release = reg.release_in_phase(["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)).collect());
     let plan = |apps: &[&str]| Ok(json!({"all": false, "apps": apps}));
@@ -2158,7 +2239,7 @@ fn a_landing_needs_a_record_for_the_demos_only_and_a_demo_only_record_holds() {
 
 #[test]
 fn a_members_gate_asks_the_demos_only_while_the_phase_is_set() {
-    let reg = register();
+    let reg = demos_register();
     let release: BTreeMap<String, Target> = ["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect();
     // Inactive apps are the ones a member's gate asks (an active app's legs run in ci.yml): both are inactive here.
     let active: BTreeSet<String> = BTreeSet::new();
@@ -2228,8 +2309,8 @@ fn no_member_trial_is_asked_only_while_the_phase_is_set_read_from_a_real_commit(
 }
 
 #[test]
-fn mutation_testing_runs_once_a_night_after_the_nightly_window_and_not_after_each_landing() {
-    // User decision 432: mutants.yml has a nightly schedule and no push trigger, and still yields to trains.
+fn mutation_testing_runs_once_a_week_after_the_nightly_window_and_not_after_each_landing() {
+    // User decision 784d (432 before it): mutants.yml has a weekly schedule and no push trigger, and still yields to trains.
     let text = std::fs::read_to_string(repo_root().join(".gitea/workflows/mutants.yml")).unwrap();
     let doc = &yaml_rust2::YamlLoader::load_from_str(&text).unwrap()[0];
     let on = &doc["on"];
@@ -2241,6 +2322,12 @@ fn mutation_testing_runs_once_a_night_after_the_nightly_window_and_not_after_eac
     let mut parts = crons[0].split(' ');
     let (minute, hour): (u32, u32) = (parts.next().unwrap().parse().unwrap(), parts.next().unwrap().parse().unwrap());
     assert!(hour * 60 + minute > 22 * 60 + 30, "{} starts after the quiet window", crons[0]);
+    // One day of the week (not `*`), and the skip bound is the weekly one: a week and a day.
+    assert_eq!(crons[0].split(' ').nth(4), Some("6"), "{}: weekly", crons[0]);
+    assert!(
+        text.contains("max-gap-hours: \"192\""),
+        "a weekly workflow is never skipped past 192 h"
+    );
     assert!(
         text.contains("schedule-skip --any-event --workflow mutants.yml"),
         "the shards keep their own guard"

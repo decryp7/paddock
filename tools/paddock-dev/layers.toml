@@ -141,6 +141,7 @@ modules = [
     "generators",
     "load",
     "merge_check",
+    "nightly_tier",
     "packages",
     "plan_cmd",
     "pr",

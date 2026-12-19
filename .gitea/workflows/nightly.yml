@@ -293,7 +293,7 @@ jobs:
   # MSVC and rustc are not visible from this Linux job, so a change of those alone does not wake the night: run the nightly by hand
   # after upgrading a host. Pushes to main build no installers (the nightly does), the cheaper way to keep one marker honest.
   # The inputs are copied from each app's installers job in <app>-release.yml; conformance/test/release-verdict.test.mjs fails when
-  # they drift apart. Debrief builds its installers in debrief.yml (its schedule has `full`), the demos have manual releases only.
+  # they drift apart. Debrief builds its installers in debrief.yml (its schedule has `full`); the demos' installers (shell-demo, workbench-demo) are built here too, called from their own release workflows, and a landing builds none (user decision 797).
   installers-gate:
     name: installers gate (main or the toolchain image changed since the last nightly build?)
     needs: [gate]
@@ -492,9 +492,35 @@ jobs:
       APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
+  installers-shell-demo:
+    name: installers (Shell demo, no publish)
+    needs: [installers-gate]
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    uses: ./.gitea/workflows/shell-demo-release.yml
+    with:
+      # Not the gate's `run` in this job's own condition (C100 cannot decide it): the call itself ends without building when the gate says so.
+      skip: ${{ needs.installers-gate.outputs.run != 'true' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'shell-demo') }}
+      # The nightly's own ci.yml run tests the demo on this commit; this job builds and checks the bundles only (user decision 797).
+      gates: "false"
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  installers-workbench-demo:
+    name: installers (Workbench demo, no publish)
+    needs: [installers-gate]
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    uses: ./.gitea/workflows/workbench-demo-release.yml
+    with:
+      # Not the gate's `run` in this job's own condition (C100 cannot decide it): the call itself ends without building when the gate says so.
+      skip: ${{ needs.installers-gate.outputs.run != 'true' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'workbench-demo') }}
+      # The nightly's own ci.yml run tests the demo on this commit; this job builds and checks the bundles only (user decision 797).
+      gates: "false"
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   installers-verdict:
     name: installers verdict (the nightly built the listed ones, or it fails)
-    needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]
+    needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall, installers-shell-demo, installers-workbench-demo]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     container:
@@ -525,13 +551,25 @@ jobs:
           plan-run: ${{ needs.installers-gate.outputs.run }}
           skip-reason: ${{ needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), 'pitwall') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
           release-result: ${{ needs.installers-pitwall.result }}
+      - uses: ./.gitea/actions/release-verdict
+        with:
+          app: shell-demo
+          plan-run: ${{ needs.installers-gate.outputs.run }}
+          skip-reason: ${{ needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), 'shell-demo') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
+          release-result: ${{ needs.installers-shell-demo.result }}
+      - uses: ./.gitea/actions/release-verdict
+        with:
+          app: workbench-demo
+          plan-run: ${{ needs.installers-gate.outputs.run }}
+          skip-reason: ${{ needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), 'workbench-demo') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
+          release-result: ${{ needs.installers-workbench-demo.result }}
 
   # Keyed on the list too, and skipped while it is empty (installers-gate's run is false then). Not success(): an installer job of an app
   # outside the list is skipped, so each need is read by its own result: built, or not asked for.
   installers-mark:
     name: mark the nightly that built every listed installer
-    needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]
-    if: ${{ github.event_name == 'schedule' && !cancelled() && needs.installers-gate.result == 'success' && needs.installers-gate.outputs.run == 'true' && (needs.installers-dyno.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'dyno')) && (needs.installers-spotter.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'spotter')) && (needs.installers-pitcrew.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitcrew')) && (needs.installers-pitwall.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitwall')) }}
+    needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall, installers-shell-demo, installers-workbench-demo]
+    if: ${{ github.event_name == 'schedule' && !cancelled() && needs.installers-gate.result == 'success' && needs.installers-gate.outputs.run == 'true' && (needs.installers-dyno.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'dyno')) && (needs.installers-spotter.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'spotter')) && (needs.installers-pitcrew.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitcrew')) && (needs.installers-pitwall.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitwall')) && (needs.installers-shell-demo.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'shell-demo')) && (needs.installers-workbench-demo.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'workbench-demo')) }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3

@@ -13,19 +13,30 @@ fn names(apps: BTreeSet<String>) -> Vec<String> {
 
 #[test]
 fn an_empty_release_preparation_plans_no_installers_in_the_nightly_or_on_main() {
-    let text = std::fs::read_to_string(repo_root().join(REGISTER)).expect("the register");
-    assert!(
-        text.lines().any(|l| l.trim() == "release_preparation = []"),
-        "{REGISTER} declares the list, empty while no app prepares a release (decision 731)"
-    );
-    let r = register();
     for git_ref in ["refs/heads/main", "refs/heads/ci/some-branch", ""] {
-        assert!(r.installers_planned(git_ref).is_empty(), "{git_ref:?}");
+        assert!(with_preparation("[]").installers_planned(git_ref).is_empty(), "{git_ref:?}");
     }
-    assert!(with_preparation("[]").installers_planned("refs/heads/main").is_empty());
     // A register written before decision 731 plans none either.
     let old = Register::parse("policy = \"p\"\nlast = [\"pitcrew\"]\n").unwrap();
     assert!(old.installers_planned("refs/heads/main").is_empty());
+}
+
+#[test]
+fn the_repositorys_release_preparation_is_the_two_demos_the_nightly_builds_and_a_landing_does_not() {
+    let text = std::fs::read_to_string(repo_root().join(REGISTER)).expect("the register");
+    assert!(
+        text.lines()
+            .any(|l| l.trim() == "release_preparation = [\"shell-demo\", \"workbench-demo\"]"),
+        "{REGISTER} lists the demos (build decision 797): the nightly builds their bundles"
+    );
+    let r = register();
+    for git_ref in ["refs/heads/main", "refs/heads/ci/some-branch"] {
+        assert_eq!(
+            names(r.installers_planned(git_ref)),
+            ["shell-demo", "workbench-demo"],
+            "{git_ref:?}"
+        );
+    }
 }
 
 #[test]

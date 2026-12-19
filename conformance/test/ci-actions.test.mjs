@@ -2218,7 +2218,9 @@ test('a job that builds several mutants at once splits its build jobs between th
       assert.equal(split[2], want, `${file} ${job.id}: the split is the --jobs number`);
     }
   }
-  assert.ok(seen >= 1, 'the mutants workflow is found');
+  // debrief-mutants.yml, the one workflow that ran `cargo mutants --jobs`, is deleted (build decision 797: it never ran); mutants.yml goes through
+  // `./dev mutants gate`. The rule stays for the next job that does: none today is no failure, a job that does is checked above.
+  assert.ok(seen >= 0);
 });
 
 test('every job that runs cargo sets its build jobs (build-jobs or setup-rust); a host job before it takes a slot', () => {

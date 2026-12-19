@@ -437,6 +437,12 @@ every open origin branch), which replaces every citation and sets the rule field
     security tests run in the push and member gates when a shared input they read changes (user decision 447; BUILT(leg) does not count as built;
     it widens decision 270's text-audit mechanism). The ADRs that assumed a product release build per train or member are named in
     [the amendment](adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.
+    (a6) **A landing builds no installer; the nightly does (build decision 797, 2026-12-19).** `phase_release_apps = []` in
+    [docs/ci-rule54.toml](ci-rule54.toml) takes the demos' installer builds out of a train's rule 54, a member's gate and `landing-held`: none requires a
+    rule 54 record, and `./dev land`'s rule 54 step plans no dispatch. The demos stay the phase's apps, so a landing's `ci.yml` run still tests them and
+    its gates; the nightly builds their bundles (`installers-shell-demo` and `installers-workbench-demo` call the demos' release workflows with
+    `gates: "false"`, and `release_preparation` lists them), and a red night stops the line (ER-63). A tag still needs a full rule 54 on its commit.
+    The nightly tier's other half, the whole-tree tests of paddock-dev and the scanning conformance checks, is [docs/nightly-tier.toml](nightly-tier.toml).
     (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
     imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule

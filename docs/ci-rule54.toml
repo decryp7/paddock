@@ -22,6 +22,9 @@ last = ["pitcrew"]
 # (user decision 508, 2026-12-17; read by `./dev plan --ci`). Remove these four keys to ask every reached app again.
 phase = "foundation"
 phase_apps = ["shell-demo", "workbench-demo"]
+# User decision 797 (nightly tier): a landing builds no installer. `phase_apps` still switches the demos on in a landing's ci.yml run (their tests and
+# gates run there); rule 54 plans none and `landing-held` requires no record. The nightly builds the demos' bundles (`release_preparation`).
+phase_release_apps = []
 phase_decision = 431
 phase_decided = "2026-12-16"
 
@@ -29,7 +32,7 @@ phase_decided = "2026-12-16"
 # main runs) builds installers only for these apps. A release-path edit builds none either; a release tag `<app>-vX.Y.Z` always builds and
 # checks its app's installers (app-release.yml). Empty: no app prepares a release, so no installer is built outside a tag. An app joins
 # the list before its tag, when the user names it. Read only through `Register::installers_planned` (`./dev ci installers-plan`, ER-22).
-release_preparation = []
+release_preparation = ["shell-demo", "workbench-demo"]
 
 [[accepted]]
 app = "pitcrew"

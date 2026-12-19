@@ -306,6 +306,31 @@ pub fn conformance_rust_args(contract: &Value) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// `args` (a conformance command line) without the `skipped` check ids in `--only` and `--strict`; `None` when no check is left in
+/// `--only` (a line without `--only` runs every check, so the caller runs nothing instead). The nightly tier's one edit of a line.
+pub fn drop_checks(args: &[String], skipped: &std::collections::BTreeSet<String>) -> Option<Vec<String>> {
+    let mut out = args.to_vec();
+    let mut left = true;
+    for (i, a) in args.iter().enumerate() {
+        if a != "--only" && a != "--strict" {
+            continue;
+        }
+        let Some(ids) = args.get(i + 1) else { continue };
+        let kept: Vec<&str> = ids.split(',').filter(|id| !skipped.contains(*id)).collect();
+        if a == "--only" {
+            left = !kept.is_empty();
+        }
+        out[i + 1] = kept.join(",");
+    }
+    // A `--strict` left empty goes with its flag.
+    if let Some(i) = out.iter().position(|a| a == "--strict")
+        && out.get(i + 1).is_some_and(|v| v.is_empty())
+    {
+        out.drain(i..=i + 1);
+    }
+    left.then_some(out)
+}
+
 /// [`conformance_rust_args`] read from the repository at `root`.
 pub fn conformance_rust_args_at(root: &Path) -> Result<Vec<String>, String> {
     conformance_rust_args(&load(root, "conformance")?)
@@ -329,6 +354,30 @@ mod tests {
         assert!(phase_lines(&c, "p", "nope").unwrap_err().contains("phases: prepare, checks"));
         assert!(phase_lines(&c, "p", "cargo").unwrap_err().contains("not an array"));
         assert!(phase_lines(&c, "p", "bad").unwrap_err().contains("not a string"));
+    }
+
+    #[test]
+    fn dropping_a_check_leaves_the_rest_of_the_line_and_never_an_empty_list() {
+        let args: Vec<String> = "x.mjs --app paddock --only C23,C30,C71 --strict C30,C36"
+            .split(' ')
+            .map(String::from)
+            .collect();
+        let skipped: std::collections::BTreeSet<String> = ["C30".to_string(), "C71".to_string()].into();
+        assert_eq!(
+            drop_checks(&args, &skipped).unwrap().join(" "),
+            "x.mjs --app paddock --only C23 --strict C36"
+        );
+        let all: std::collections::BTreeSet<String> = ["C23", "C30", "C71"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            drop_checks(&args, &all),
+            None,
+            "no check left: the caller runs nothing, never a line that runs every check"
+        );
+        let strict_only: Vec<String> = "x.mjs --only C23,C30 --strict C30".split(' ').map(String::from).collect();
+        assert_eq!(
+            drop_checks(&strict_only, &["C30".to_string()].into()).unwrap().join(" "),
+            "x.mjs --only C23"
+        );
     }
 
     #[test]

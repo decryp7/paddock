@@ -423,6 +423,9 @@ jobs:
           TEST_CACHE_EXCLUDE: ${{ matrix.test_cache_exclude }}
           # The Linux partition (`, 2/3`, empty on the other legs): nextest's hash partition of the whole package's tests.
           PART_LABEL: ${{ matrix.part_label }}
+          # The nightly tier (user decision 797, docs/nightly-tier.toml; `./dev plan --ci`): the filterset that leaves out paddock-dev's whole-tree
+          # tests in a landing's run unless the change touches the planner, the graph or the model. Empty: every test runs.
+          TIER_SKIP: ${{ matrix.tier_skip }}
           PADDOCK_TEST_COST_REPORT: ${{ runner.temp }}/test-cost-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
           # A failed-only round (since_run): each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
           RERUN: ${{ github.event.inputs.since_run }}
@@ -443,6 +446,11 @@ jobs:
             echo "::notice::test-cache: nextest leaves out the packages with a reusable pass of the same key (and filter): $TEST_CACHE_EXCLUDE"
             if [ -n "$TEST_FILTER" ]; then filter=(-E "($TEST_FILTER) & ($TEST_CACHE_EXCLUDE)" --no-tests=warn); else filter=(-E "$TEST_CACHE_EXCLUDE" --no-tests=warn); fi
           fi
+          # The nightly tier: the whole-tree tests are left out of this run, said here and never a pass (ER-33); a rerun of named failed tests keeps its own filter.
+          if [ -n "$TIER_SKIP" ] && [ -z "$FILTER" ]; then
+            echo "::notice::skipped: nightly tier: paddock-dev's whole-tree tests (the graph_ and tree_ classes and the member-audits profile) run in the nightly; no changed file is one of docs/nightly-tier.toml [dev_tool] inputs"
+            if [ "${#filter[@]}" -gt 1 ]; then filter=(-E "(${filter[1]}) & ($TIER_SKIP)" --no-tests=warn); else filter=(-E "$TIER_SKIP" --no-tests=warn); fi
+          fi
           # A partition runs its share of the tests the filters select; a rerun of named failed tests (FILTER) runs those whole.
           part=()
           if [ -n "$PART_LABEL" ] && [ -z "$FILTER" ]; then part=(--partition "hash:${PART_LABEL#, }"); echo "::notice::nextest partition ${PART_LABEL#, } (hash of the test)"; fi
@@ -456,7 +464,8 @@ jobs:
       # packages whose tests all passed on the first try in a whole log (test_cache::records_from_log).
       - name: Record test results (test cache)
         id: cache_record
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_label == '' }}
+        # Not under the nightly tier: a log that left the whole-tree tests out must not store a pass of the whole package.
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_label == '' && matrix.tier_skip == '' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         env:
           PLAN_TOKEN: ${{ github.token }}

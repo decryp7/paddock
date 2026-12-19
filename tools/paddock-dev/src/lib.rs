@@ -112,6 +112,7 @@ pub mod log_text;
 pub mod merge_check;
 pub mod merge_drivers;
 pub mod nextest_log;
+pub mod nightly_tier;
 pub mod npm_allow;
 pub mod os_placement;
 pub mod packages;
