@@ -1,10 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- chart options are inspected untyped */
+import type { ComponentFixture } from '@angular/core/testing';
+import { until } from '@decryp7/paddock-ui/testing';
 import { MockBackend } from '../../core/mock-backend';
 import { FakeChart, button, render, settle } from '../../../testing/render';
 import { BenchmarksPage } from './benchmarks-page';
 
 const NOW = 1_800_000_000_000;
-const wait = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+/** One round of `until`: promises, timers at 0 and change detection settle (the mock's latency timers fire in between). */
+const rounds = (fixture: ComponentFixture<unknown>) => ({ settle: () => settle(fixture) });
+/** Whether no benchmark is running: no per-model button spins and Run all is enabled again. */
+const idle = (el: HTMLElement) => el.querySelector('li button.run.on') === null && !button(el, 'Run all')!.disabled;
 
 describe('BenchmarksPage', () => {
   beforeEach(() => (FakeChart.all = []));
@@ -27,8 +32,7 @@ describe('BenchmarksPage', () => {
 
   it('draws the speed chart with one row per model and build', async () => {
     const { fixture, el } = await render(BenchmarksPage, mock());
-    await wait(40);
-    await settle(fixture);
+    await until(() => (FakeChart.all.at(-1)?.options.length ?? 0) > 0, { what: 'the speed chart drawn', ...rounds(fixture) });
     expect(el.querySelector('pw-echart')).not.toBeNull();
     expect(el.querySelector('pw-echart')!.getAttribute('aria-label')).toContain('tokens per second');
     const chart = FakeChart.all.at(-1)!;
@@ -64,8 +68,7 @@ describe('BenchmarksPage', () => {
 
   it('runs a benchmark from the list: disables the button while running, then shows the new result', async () => {
     const { fixture, el } = await render(BenchmarksPage, mock({ latencyMs: 15 }));
-    await wait(80);
-    await settle(fixture);
+    await until(() => el.querySelectorAll('tbody tr').length === 7, { what: 'the results loaded', ...rounds(fixture) });
     const run = el.querySelector<HTMLButtonElement>('button[aria-label="Run benchmark for Qwen3.5 9B"]')!;
     run.click();
     fixture.detectChanges();
@@ -74,8 +77,7 @@ describe('BenchmarksPage', () => {
     expect(run.classList.contains('on')).toBe(true);
     expect(run.querySelector('.spin')).not.toBeNull();
     expect(button(el, 'Run all')!.disabled).toBe(true);
-    await wait(60);
-    await settle(fixture);
+    await until(() => idle(el), { what: 'the run finished', ...rounds(fixture) });
     expect(run.disabled).toBe(false);
     expect(run.classList.contains('on')).toBe(false);
     expect(el.querySelectorAll('tbody tr')).toHaveLength(8);
@@ -84,8 +86,7 @@ describe('BenchmarksPage', () => {
 
   it('has one primary Run all, calm per-model icons, units in the headers and no repeated build chips', async () => {
     const { fixture, el } = await render(BenchmarksPage, mock({ latencyMs: 1 }));
-    await wait(30);
-    await settle(fixture);
+    await until(() => el.querySelectorAll('tbody tr').length === 7, { what: 'the results loaded', ...rounds(fixture) });
     expect(Array.from(el.querySelectorAll('thead th')).map((h) => h.textContent!.trim())).toEqual(['Model and build', 'Generation tok/s', 'Prompt tok/s', 'TTFT ms', 'When']);
     // The unit is said once per block: the models list's subtitle, not after every score.
     expect(el.querySelector('ul[aria-label="Models to benchmark"]')!.textContent).not.toContain('tok/s');
@@ -97,10 +98,12 @@ describe('BenchmarksPage', () => {
     const runs = Array.from(el.querySelectorAll('li button.run'));
     expect(runs.length).toBeGreaterThan(1);
     expect(runs.every((b) => b.textContent!.trim() === '')).toBe(true);
+    // Run all runs every model one after the other; the test ends only once the last run is done, so no run outlives it.
     button(el, 'Run all')!.click();
-    await wait(80);
-    await settle(fixture);
-    expect(el.querySelectorAll('tbody tr').length).toBeGreaterThan(5);
+    fixture.detectChanges();
+    expect(button(el, 'Run all')!.disabled).toBe(true);
+    await until(() => idle(el), { what: 'Run all finished', ...rounds(fixture) });
+    expect(el.querySelectorAll('tbody tr')).toHaveLength(7 + runs.length);
   });
 
   it('retries loading from the error state', async () => {
