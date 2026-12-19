@@ -81,6 +81,42 @@ impl Ran {
     }
 }
 
+/// The arguments of `./dev land`'s push check: the fast rows (`--set land`, decision 788 b) with the merged tree's own tool for the
+/// self-check rows (decision 766 a). A pure function so a test sees the row set.
+pub fn push_check_args(tree_tool: &str) -> Vec<String> {
+    ["check", "--pre-push", "--set", "land", "--tree-tool", tree_tool]
+        .map(String::from)
+        .into()
+}
+
+/// What a passing slim push check says for its step's end event: the rows it left to the landing CI run (the `skip` lines of its table
+/// whose reason starts with [`crate::pre_push::skip::LANDING_CI_PREFIX`]) and its own summary line. Never "passed" for a left-out row (ER-33).
+pub fn push_check_detail(log: &str) -> String {
+    let prefix = crate::pre_push::skip::LANDING_CI_PREFIX;
+    let left: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("skip "))
+        .filter_map(|rest| {
+            let rest = rest.trim_start();
+            let (id, reason) = rest.split_once("  ")?;
+            reason.trim_start().starts_with(prefix).then_some(id.trim())
+        })
+        .collect();
+    let summary = log
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("pre-push:") && l.contains(" passed, "))
+        .map_or("the fast rows passed", |l| l.trim_start_matches("pre-push:").trim());
+    if left.is_empty() {
+        format!("{summary}; no host-test row was due")
+    } else {
+        format!(
+            "{summary}; SKIPPED here, left to the landing CI run (ER-8, not passed): {}",
+            left.join(", ")
+        )
+    }
+}
+
 /// The run a successful `ci dispatch` printed (its last `run <id>` line).
 fn run_of(ran: &Ran) -> Option<u64> {
     if ran.code != Some(0) {
@@ -481,7 +517,7 @@ impl Ports for Real {
         if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
     }
 
-    fn push_check(&mut self, _head: &str) -> Result<(), String> {
+    fn push_check(&mut self, _head: &str) -> Result<String, String> {
         let wt = self.wt()?.to_path_buf();
         let tool = self.main_tool()?;
         let tree = self.tree_tool()?.display().to_string();
@@ -489,9 +525,18 @@ impl Ports for Real {
             "land: the push check runs with main's tool {}; its self-check rows with the merged tree's tool {tree}",
             tool.display()
         );
-        let ran = self.child("push-check", &tool, &["check", "--pre-push", "--tree-tool", &tree], &wt, self.max)?;
+        // The fast rows only (decision 788 b): the host tests run once, in the landing CI run on this exact commit (ER-8). The table lists
+        // each of them as skipped with that reason; this reads those lines back so the step's end event says it too, never "passed".
+        let args = push_check_args(&tree);
+        let ran = self.child(
+            "push-check",
+            &tool,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            &wt,
+            self.max,
+        )?;
         if ran.code == Some(0) {
-            Ok(())
+            Ok(push_check_detail(&ran.text()))
         } else {
             Err(ran.why("check --pre-push (main's tool)"))
         }
@@ -864,6 +909,18 @@ impl Ports for Real {
     fn take_tools(&mut self) -> Vec<String> {
         std::mem::take(&mut self.tools_used)
     }
+
+    fn fork(&mut self, label: &str) -> Result<Box<dyn Ports + Send>, String> {
+        // Its own log folder (the step logs are numbered per world) and its own landing worktree, made by its `prepare`.
+        Ok(Box::new(Real::new(
+            self.root.clone(),
+            self.max,
+            self.logs.join(label),
+            self.server.clone(),
+            self.repo.clone(),
+            self.tool.clone(),
+        )))
+    }
 }
 
 /// Whether the worktree at `wt` has no merge in progress and no uncommitted change to a tracked file.
@@ -1023,6 +1080,32 @@ a7\trefs/heads/main
             ],
             "neither the other branch ci/one-command-land-2 nor its throwaway is listed: {got:?}"
         );
+    }
+
+    /// Decision 788 b: the push check runs the fast rows only, and what it left to the landing run is said as skipped, never as passed.
+    #[test]
+    fn the_land_push_check_runs_the_fast_set_and_names_the_rows_it_skipped_never_as_passed() {
+        let args = push_check_args("/t/bin");
+        assert_eq!(args, ["check", "--pre-push", "--set", "land", "--tree-tool", "/t/bin"]);
+        let reason = crate::pre_push::skip::SkipReason::NotHere(crate::pre_push::skip::NotHere::LandingCi).text();
+        let log = format!(
+            "ok            fmt crates                         1.0 s run\n\
+             skip          tests crates                       {reason}\n\
+             skip          tests tools/paddock-dev            {reason}\n\
+             skip          doctests                           doctests: off\n\
+             pre-push: 27 passed, 0 failed, 0 not measured, 0 accepted, 0 broken, 8 skipped, 1 inactive\n"
+        );
+        let said = push_check_detail(&log);
+        assert!(said.contains("27 passed"), "{said}");
+        assert!(
+            said.contains("SKIPPED here") && said.contains("not passed") && said.contains("tests crates, tests tools/paddock-dev"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("doctests"),
+            "only the rows left to the landing run are named: {said}"
+        );
+        assert!(push_check_detail("pre-push: 3 passed, 0 failed\n").contains("no host-test row was due"));
     }
 
     #[test]

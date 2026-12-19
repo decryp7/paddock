@@ -18,6 +18,17 @@
 //! 6. The fix items of the COUNTING run, the landed worktrees dropped (`worktree clean --landed`), and the remote refs the branch left
 //!    listed for the user's delete script (never deleted here).
 //!
+//! **Overlap (decision 788 a).** With more than one branch queued, the branch after the one being landed is prepared while that one is in
+//! CI: once the head of the branch being landed is final, a second world ([`Ports::fork`]: its own landing worktree and logs) merges THAT
+//! head (the tip main will have if it lands) into the next branch, runs the merge check and the push check ([`Overlap`], [`prepare_job`]).
+//! It pushes nothing and dispatches nothing. When the branch before has landed, the preparation is used only if main is exactly the head it
+//! merged and the next branch is still where it started ([`usable`]); otherwise (the branch before was red or skipped, main moved some
+//! other way, the branch was pushed again) the next branch is merged again onto the real main, as before. The next branch's push and its
+//! CI dispatch come after, so its counting run is on its exact final merged commit and only one branch is pushed to main at a time (ER-8).
+//!
+//! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests are shown as
+//! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
+//!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
 //! queue and touches nothing more. `--dry-run` prints the plan and changes nothing on origin or in a worktree. Every step writes a
 //! start and an end event with one id and UTC times ([`events`], ER-27).
@@ -110,6 +121,8 @@ pub enum Step {
     PushCheck,
     /// The push of the merged branch (a fast-forward).
     PushBranch,
+    /// The next branch prepared in the background while this one is in CI (decision 788 a).
+    Overlap,
     /// The landing verdict of the head.
     Verdict,
     /// The failed-only round before the full run, after a red one (user decision 759).
@@ -151,6 +164,7 @@ impl Step {
             Step::MergeCheck => "merge-check",
             Step::PushCheck => "push-check",
             Step::PushBranch => "push-branch",
+            Step::Overlap => "overlap",
             Step::Verdict => "verdict",
             Step::Round => "failed-only-round",
             Step::Dispatch => "dispatch",
@@ -283,8 +297,9 @@ pub trait Ports {
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
     /// The merge check of `head` against both parents. `Err` with the finding.
     fn merge_check(&mut self, head: &str) -> Result<(), String>;
-    /// The push check of `head` with main's tool binary. `Err` with the failed row.
-    fn push_check(&mut self, head: &str) -> Result<(), String>;
+    /// The push check of `head` with main's tool binary (the fast rows; the host tests are left to the landing CI run and said so):
+    /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
+    fn push_check(&mut self, head: &str) -> Result<String, String>;
     /// Pushes `head` to `branch` (a fast-forward, never forced).
     fn push_branch(&mut self, branch: &str, head: &str) -> Result<(), String>;
     /// The landing verdict of `head`, and any run of it still going.
@@ -328,6 +343,12 @@ pub trait Ports {
     /// The tool binaries the steps since the last call ran (each with its hash and whose it is: main's, or the merged tree's own,
     /// decision 766 a), for the step's end event; the list is emptied.
     fn take_tools(&mut self) -> Vec<String>;
+    /// A second world for the preparation of the next branch (decision 788 a): its own landing worktree, step counter and log folder
+    /// (`label`), the same repository, server and tools. Not every world can be forked: the queue then goes one branch after another.
+    fn fork(&mut self, label: &str) -> Result<Box<dyn Ports + Send>, String> {
+        let _ = label;
+        Err("this world cannot be forked".into())
+    }
 }
 
 /// How one branch ended.
@@ -481,6 +502,8 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
         branches.join(", "),
         if dry_run { " (dry run: nothing is written)" } else { "" }
     ));
+    // The next branch, made ready while the one before it was in CI (decision 788 a), handed on only when that one landed.
+    let mut prepared: Option<Prepared> = None;
     for (i, branch) in branches.iter().enumerate() {
         let ended = if dry_run {
             plan_one(ports, ev, branch, i)
@@ -513,7 +536,12 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
                     )),
                 },
             ) {
-                Ok(()) => land_one(ports, ev, branch),
+                Ok(()) => {
+                    let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
+                    let ended = land_one_with(ports, ev, branch, prepared.take(), &mut ov);
+                    prepared = ov.finish(ev, &ended);
+                    ended
+                }
                 Err(s) => Ended::Stopped {
                     branch: branch.clone(),
                     step: s.step,
@@ -541,7 +569,13 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
 
 /// Lands one branch (steps 1 to 6 of the module docs).
 pub fn land_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Ended {
-    match land_inner(ports, ev, branch) {
+    land_one_with(ports, ev, branch, None, &mut Overlap::off())
+}
+
+/// [`land_one`] with the preparation made for this branch while the one before it was tested (`prepared`), and the overlap of the branch
+/// after it (`ov`).
+pub fn land_one_with(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Option<Prepared>, ov: &mut Overlap) -> Ended {
+    match land_inner(ports, ev, branch, prepared, ov) {
         Ok(done) => done,
         Err(s) if s.kind == StopKind::Skipped => Ended::Skipped {
             branch: branch.to_string(),
@@ -570,8 +604,10 @@ fn not_measured(step: Step) -> impl Fn(String) -> Stop {
     }
 }
 
-fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<Ended, Stop> {
+fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Option<Prepared>, ov: &mut Overlap) -> Result<Ended, Stop> {
     let mut merged_any = false;
+    // Only the first round may use a preparation: a round after a moved main merges the newest main again.
+    let mut prepared = prepared;
     for round in 1..=MAX_ROUNDS {
         let main = traced(ports, ev, Step::Fetch, branch, "git fetch origin (bounded, prompts off)", |p| {
             p.fetch()
@@ -607,13 +643,50 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
                 sha: head,
             });
         }
+        let ready = match prepared.take() {
+            Some(p) if holds => {
+                ev.note(&format!(
+                    "overlap: {branch} already holds main {}: the preparation against {} is not needed",
+                    short(&main),
+                    short(&p.main)
+                ));
+                None
+            }
+            Some(p) => match usable(&p, branch, &main, &head) {
+                Ok(()) => Some(p),
+                Err(why) => {
+                    ev.note(&format!(
+                        "overlap: the preparation of {branch} is not used ({why}): merging the real main {}",
+                        short(&main)
+                    ));
+                    None
+                }
+            },
+            None => None,
+        };
+        let at = ready.as_ref().map_or(&head, |p| &p.head).clone();
         traced(ports, ev, Step::Prepare, branch, "the landing worktree at the head", |p| {
-            p.prepare(branch, &head)
+            p.prepare(branch, &at)
                 .map(|()| ((), String::new()))
                 .map_err(not_measured(Step::Prepare))
         })?;
-        let head = if holds { head } else { merge(ports, ev, branch, &main)? };
+        let head = if holds {
+            head
+        } else if let Some(p) = ready {
+            ev.note(&format!(
+                "overlap: using the merge prepared while the branch before it was tested: {} merged into {branch} at {} (main is exactly {}); merge check and push check were done then",
+                short(&p.main),
+                short(&p.head),
+                short(&main)
+            ));
+            push_branch(ports, ev, branch, &p.head)?;
+            p.head
+        } else {
+            merge(ports, ev, branch, &main)?
+        };
         merged_any |= !holds;
+        // The head is final: the branch after this one is prepared on it while this one is in CI.
+        ov.start(ports, ev, &head);
         let run = counting_run(ports, ev, branch, &head)?;
         rule54(ports, ev, branch, &head, run)?;
         traced(
@@ -740,6 +813,14 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
 
 /// Step 2: main merged into the branch, checked with main's tool, and the branch pushed.
 fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
+    let head = merge_checked(ports, ev, branch, main)?;
+    push_branch(ports, ev, branch, &head)?;
+    Ok(head)
+}
+
+/// Step 2 without the push: main merged into the branch, the merge check, the push check with main's tool. What the preparation does
+/// while the branch before it is tested ([`prepare_job`]); the push waits until that branch has landed.
+fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
     let head = traced(
         ports,
         ev,
@@ -786,9 +867,12 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
         ev,
         Step::PushCheck,
         branch,
-        &format!("push check of {} with main's tool", short(&head)),
+        &format!(
+            "push check of {} with main's tool (fast rows; the host tests are the landing run's)",
+            short(&head)
+        ),
         |p| {
-            p.push_check(&head).map(|()| ((), "passed".into())).map_err(|e| {
+            p.push_check(&head).map(|detail| ((), detail)).map_err(|e| {
                 stop(
                     Step::PushCheck,
                     StopKind::Red,
@@ -798,14 +882,19 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
             })
         },
     )?;
+    Ok(head)
+}
+
+/// The push of the merged branch (a fast-forward, never forced).
+fn push_branch(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
     traced(
         ports,
         ev,
         Step::PushBranch,
         branch,
-        &format!("push {} to {branch} (fast-forward)", short(&head)),
+        &format!("push {} to {branch} (fast-forward)", short(head)),
         |p| {
-            p.push_branch(branch, &head).map(|()| ((), String::new())).map_err(|e| {
+            p.push_branch(branch, head).map(|()| ((), String::new())).map_err(|e| {
                 stop(
                     Step::PushBranch,
                     StopKind::Refused,
@@ -814,8 +903,240 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
                 )
             })
         },
+    )
+}
+
+/// A branch made ready while the one before it is tested: `main` (the tip main will have if that one lands) merged into `from` (the
+/// branch as it was), giving `head`, with the merge check and the push check passed. Nothing of it is pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The branch.
+    pub branch: String,
+    /// `origin/<branch>` as the preparation started from it.
+    pub from: String,
+    /// The main it merged: the head of the branch being landed.
+    pub main: String,
+    /// The merge commit.
+    pub head: String,
+}
+
+/// Why a preparation may not be used for `branch` now that main is `main` and `origin/<branch>` is `head`; `Ok` when it may (decision 788 a):
+/// main is exactly the head it merged, and the branch has not moved since it started.
+pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str) -> Result<(), String> {
+    if p.branch != branch {
+        return Err(format!("it was made for {}", p.branch));
+    }
+    if p.main != main {
+        return Err(format!(
+            "main is {}, not {} that it merged: the branch before it did not land at that commit, or main moved another way",
+            short(main),
+            short(&p.main)
+        ));
+    }
+    if p.from != head {
+        return Err(format!(
+            "{branch} was pushed again ({} now, {} when it started)",
+            short(head),
+            short(&p.from)
+        ));
+    }
+    Ok(())
+}
+
+/// The work of the overlap, in a world of its own: the merge of `main` into `branch`, the merge check and the push check. `Ok(None)`: the
+/// branch already holds `main` (or is in it), so there is nothing to prepare. Nothing is pushed and nothing dispatched.
+fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<Option<Prepared>, Stop> {
+    let from = ports.head(branch).map_err(not_measured(Step::Head))?;
+    if ports.holds(&from, main).map_err(not_measured(Step::Head))? || ports.holds(main, &from).map_err(not_measured(Step::Head))? {
+        return Ok(None);
+    }
+    traced(
+        ports,
+        ev,
+        Step::Prepare,
+        branch,
+        "the landing worktree at the head (overlap)",
+        |p| {
+            p.prepare(branch, &from)
+                .map(|()| ((), String::new()))
+                .map_err(not_measured(Step::Prepare))
+        },
     )?;
-    Ok(head)
+    let head = merge_checked(ports, ev, branch, main)?;
+    Ok(Some(Prepared {
+        branch: branch.to_string(),
+        from,
+        main: main.to_string(),
+        head,
+    }))
+}
+
+struct Running {
+    branch: String,
+    main: String,
+    span: events::Span,
+    handle: std::thread::JoinHandle<Result<Option<Prepared>, Stop>>,
+}
+
+/// The preparation of the branch queued after the one being landed (decision 788 a): started once, when that branch's head is final, and
+/// joined when it has ended (landed, stopped or skipped), so no thread outlives the queue.
+pub struct Overlap {
+    next: Option<String>,
+    started: bool,
+    running: Option<Running>,
+}
+
+impl Overlap {
+    /// No overlap (the last branch of the queue, a dry run).
+    pub fn off() -> Overlap {
+        Overlap {
+            next: None,
+            started: false,
+            running: None,
+        }
+    }
+
+    /// The overlap that prepares `next`, when there is one.
+    pub fn for_next(next: Option<&str>) -> Overlap {
+        Overlap {
+            next: next.map(String::from),
+            started: false,
+            running: None,
+        }
+    }
+
+    /// Starts preparing the next branch against `head`, the tip main will have if the branch being landed lands. Once only.
+    fn start(&mut self, ports: &mut dyn Ports, ev: &mut Events, head: &str) {
+        let Some(next) = self.next.clone() else { return };
+        if std::mem::replace(&mut self.started, true) {
+            return;
+        }
+        let mut world = match ports.fork(&format!("overlap-{}", real::slug(&next))) {
+            Ok(w) => w,
+            Err(e) => {
+                ev.note(&format!(
+                    "overlap: {next} is not prepared in the background ({e}): it is merged and checked when its turn comes"
+                ));
+                return;
+            }
+        };
+        let span = ev.start(
+            Step::Overlap,
+            &next,
+            &format!(
+                "prepare {next} on {}, the tip main will have if the branch before it lands, while that branch is tested",
+                short(head)
+            ),
+        );
+        let (mut ev2, b, m) = (ev.clone(), next.clone(), head.to_string());
+        match std::thread::Builder::new()
+            .name(format!("land-overlap-{next}"))
+            .spawn(move || prepare_job(&mut *world, &mut ev2, &b, &m))
+        {
+            Ok(handle) => {
+                self.running = Some(Running {
+                    branch: next,
+                    main: head.to_string(),
+                    span,
+                    handle,
+                });
+            }
+            Err(e) => ev.end(
+                span,
+                Outcome::NotMeasured,
+                &format!("the thread could not start ({e}): {next} is prepared when its turn comes"),
+            ),
+        }
+    }
+
+    /// Waits for the preparation (if one runs) and returns it when the branch before it landed exactly at the commit it merged. Anything
+    /// else drops it, with the reason in an event: the next branch is then merged again onto the real main.
+    pub fn finish(&mut self, ev: &mut Events, ended: &Ended) -> Option<Prepared> {
+        let r = self.running.take()?;
+        ev.note(&format!("overlap: waiting for the preparation of {} to end", r.branch));
+        match r.handle.join() {
+            Err(_) => {
+                ev.end(
+                    r.span,
+                    Outcome::NotMeasured,
+                    "the preparation thread panicked: dropped; the branch is merged when its turn comes",
+                );
+                None
+            }
+            Ok(Err(s)) => {
+                let outcome = match s.kind {
+                    StopKind::NotMeasured => Outcome::NotMeasured,
+                    StopKind::Skipped | StopKind::Held => Outcome::Skipped,
+                    StopKind::Red | StopKind::Refused => Outcome::Failed,
+                };
+                ev.end(
+                    r.span,
+                    outcome,
+                    &format!(
+                        "{} at {}: {}; dropped, the branch is merged and checked again when its turn comes",
+                        s.kind.word(),
+                        s.step,
+                        s.why
+                    ),
+                );
+                None
+            }
+            Ok(Ok(None)) => {
+                ev.end(
+                    r.span,
+                    Outcome::Ok,
+                    &format!("nothing to prepare: {} already holds {} or is in it", r.branch, short(&r.main)),
+                );
+                None
+            }
+            Ok(Ok(Some(p))) => match ended {
+                Ended::Landed { sha, .. } if *sha == p.main => {
+                    ev.end(
+                        r.span,
+                        Outcome::Ok,
+                        &format!(
+                            "ready: {} merged into {} gives {}; the branch before landed at {}",
+                            short(&p.main),
+                            r.branch,
+                            short(&p.head),
+                            short(sha)
+                        ),
+                    );
+                    Some(p)
+                }
+                Ended::Landed { sha, .. } => {
+                    ev.end(
+                        r.span,
+                        Outcome::Skipped,
+                        &format!(
+                            "dropped: the branch before landed {}, not the {} it merged; {} is merged again onto the real main",
+                            short(sha),
+                            short(&p.main),
+                            r.branch
+                        ),
+                    );
+                    None
+                }
+                other => {
+                    let why = match other {
+                        Ended::Stopped { kind, .. } => format!("was stopped ({})", kind.word()),
+                        Ended::Skipped { .. } => "was skipped".to_string(),
+                        _ => "did not land".to_string(),
+                    };
+                    ev.end(
+                        r.span,
+                        Outcome::Skipped,
+                        &format!(
+                            "dropped: the branch before it {why}, so main did not move to {}; {} is merged again onto the real main",
+                            short(&p.main),
+                            r.branch
+                        ),
+                    );
+                    None
+                }
+            },
+        }
+    }
 }
 
 /// Step 3: the counting run of `head`, reused, waited on or dispatched once, with one rerun of infrastructure faults.
@@ -1163,7 +1484,7 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
     }
     if place > 0 {
         lines.push(format!(
-            "after the {place} branch(es) before it land, main moves: it merges that main and gets a new run"
+            "after the {place} branch(es) before it land, main moves: while the one before it is tested it is prepared on that tip (merge, merge check, fast push check; nothing pushed, overlap, decision 788 a); once that one has landed at that exact commit the prepared merge is pushed and the branch gets its run, otherwise it merges the real main again"
         ));
     }
     if ports.holds(&main, &head) == Ok(true) {
@@ -1202,7 +1523,7 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
         }
         Ok(false) => {
             lines.push(format!(
-                "head {} lacks main {}: merge it, merge check, push check with main's tool, push the branch",
+                "head {} lacks main {}: merge it, merge check, push check with main's tool (the fast rows: the host tests are left to the landing CI run, ER-8), push the branch",
                 short(&head),
                 short(&main)
             ));
