@@ -94,4 +94,10 @@ check "no lock left behind" 0 "$(ls "$T"/d/co/.git/paddock/run-latest/ | grep -c
 
 # 7. a path that leaves the repository is refused
 (cd "$T/d/co" && "$L" ../x.sh >/dev/null 2>&1); check "a path with .. is refused" 2 "$?"
+# 8. an installed copy outside the repository works: the repository comes from CLAUDE_PROJECT_DIR, or from the current folder
+mkdir -p "$T/inst/bin"; cp "$L" "$T/inst/bin/run-latest.sh"
+out=$(cd "$T" && CLAUDE_PROJECT_DIR="$T/a/co" "$T/inst/bin/run-latest.sh" tools/h.sh </dev/null 2>/dev/null); check "installed copy, CLAUDE_PROJECT_DIR names the repository" "main-v1 [] []" "$out"
+out=$(cd "$T/a/co" && "$T/inst/bin/run-latest.sh" tools/h.sh </dev/null 2>/dev/null); check "installed copy, repository of the current folder" "main-v1 [] []" "$out"
+err=$(cd "$T" && "$T/inst/bin/run-latest.sh" tools/h.sh </dev/null 2>&1); rc=$?; check "no repository anywhere is refused" 2 "$rc"
+has "the refusal names the next step" "RUN_LATEST_REPO" "$err"
 exit $fail

@@ -35,6 +35,7 @@
 pub mod decision;
 pub mod input;
 pub mod install;
+pub mod launcher;
 pub mod lex;
 pub mod loops;
 pub mod rules;

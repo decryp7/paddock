@@ -9,18 +9,7 @@
 #
 # `sites` are the production files that derive the folder's root. The test in kept_folders/tests.rs scans the code for the functions
 # and variables that do (RUST_MARKERS, TEXT_MARKERS) and fails when a file does so that this register does not name, or names and no
-# longer does. A file that only derives a root for others, reads one, or is the resolver itself is a [[entry]]
-id = "run-latest"
-path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock <folder>.lock, the fetch stamp and run-latest.log beside them"
-shared_by = "every caller of scripts/run-latest.sh from every worktree of the repository, by design (agent hooks, git hooks, CI steps run the same latest script)"
-key = "the tree id of the folder at the ref (`git rev-parse origin/main:<folder>`): an export is immutable, a new tree is a new folder"
-lock = "one mkdir lock per folder, held for the whole fetch and fill (the owner file names pid and process start time; a holder that is gone is taken over); the export is made in a temporary folder and renamed into place, and a call that cannot get the lock runs from the cache without filling"
-owner = "scripts/run-latest.sh"
-cap = "3 exports per folder (a hook folder is under 1 MiB) and a log of at most 256 KiB, cut to its last 500 lines"
-eviction = "after each fill the launcher removes all but the 3 most recently used exports, never the one it runs, and temporary folders a day old; the whole folder dies with the clone"
-sites = []
-
-[[derivation]], with the reason.
+# longer does. A file that only derives a root for others, reads one, or is the resolver itself is a [[derivation]], with the reason.
 #
 # An entry with no `cap` or no `eviction` says why in `gap`; the number of gaps only shrinks (kept_folders::MAX_GAPS, ER-46).
 # Review date: 2027-01-31 (ER-41): an entry that no longer exists in code is deleted, a gap that is closed lowers MAX_GAPS.
@@ -324,6 +313,28 @@ owner = "./dev wait (wait_lock.rs: acquire, acquire_worktree)"
 cap = "one lock per target and one per worktree root, each a few bytes; the number of live ones is the number of running waits"
 eviction = "a waiter removes its own per-target lock file and its own worktrees/ description when its wait ends (only if they still name it); the empty kernel-lock files (`.take`, `worktrees/*.lock`) stay on purpose, because removing one would let a second waiter lock a new file while the first holds the old one"
 sites = []
+
+[[entry]]
+id = "run-latest"
+path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock <folder>.lock, the fetch stamp and run-latest.log beside them"
+shared_by = "every caller of the launcher from every worktree of the repository, by design (agent hooks, git hooks, CI steps run the same latest script)"
+key = "the tree id of the folder at the ref (`git rev-parse origin/main:<folder>`): an export is immutable, a new tree is a new folder"
+lock = "one mkdir lock per folder, held for the whole fetch and fill (the owner file names pid and process start time; a holder that is gone is taken over); the export is made in a temporary folder and renamed into place, and a call that cannot get the lock runs from the cache without filling"
+owner = "the launcher, scripts/run-latest.sh"
+cap = "3 exports per folder (a hook folder is under 1 MiB) and a log of at most 256 KiB, cut to its last 500 lines"
+eviction = "after each fill the launcher removes all but the 3 most recently used exports, never the one it runs, and temporary folders a day old; the whole folder dies with the clone"
+sites = []
+
+[[entry]]
+id = "run-latest-launcher"
+path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh and run-latest.stamp.json (a file and its stamp, one pair per machine)"
+shared_by = "every worktree and agent hook of the user on this host, by design (the hook settings call this one path)"
+key = "the path: one launcher per machine; the stamp names the commit and git object id it was read from"
+lock = "none needed: the file and the stamp are each replaced by an atomic rename, and a caller reads the whole file or the old one"
+owner = "./dev hooks install-launcher (tools/paddock-dev/src/hook/launcher.rs)"
+cap = "one script of a few KiB and a stamp of a few lines"
+eviction = "none: rerunning `./dev hooks install-launcher` replaces both; the dev wrapper's prune_cache only removes folders, never this file"
+sites = ["tools/paddock-dev/src/hook/launcher.rs"]
 
 [[derivation]]
 file = "tools/paddock-dev/src/places.rs"
