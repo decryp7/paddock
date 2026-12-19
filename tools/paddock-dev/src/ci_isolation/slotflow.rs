@@ -114,17 +114,24 @@ fn windows_free_gb(folder: &str) -> Result<u64, String> {
 
 /// The bytes available to the caller on the disk holding `folder` (also what `dev disk check` reads on Windows).
 #[cfg(windows)]
-#[allow(unsafe_code)] // one Win32 call on a wide string this function owns
 pub(crate) fn windows_free_bytes(folder: &str) -> Result<u64, String> {
+    windows_disk_space(folder).map(|(available, _)| available)
+}
+
+/// The bytes available to the caller and the size of the disk holding `folder` (what `./dev health` reads on Windows, where `df`
+/// does not exist).
+#[cfg(windows)]
+#[allow(unsafe_code)] // one Win32 call on a wide string this function owns
+pub(crate) fn windows_disk_space(folder: &str) -> Result<(u64, u64), String> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let wide: Vec<u16> = folder.replace('/', "\\").encode_utf16().chain(std::iter::once(0)).collect();
-    let mut available = 0u64;
-    // SAFETY: `wide` is NUL terminated and outlives the call; the two optional out-pointers are null, `available` is a valid u64.
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+    let (mut available, mut total) = (0u64, 0u64);
+    // SAFETY: `wide` is NUL terminated and outlives the call; the free-bytes out-pointer is null, `available` and `total` are valid u64s.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, std::ptr::null_mut()) };
     if ok == 0 {
         return Err(format!("GetDiskFreeSpaceExW failed: {}", std::io::Error::last_os_error()));
     }
-    Ok(available)
+    Ok((available, total))
 }
 
 fn owner_field(home: &str, slot: &str, key: &str) -> Option<String> {

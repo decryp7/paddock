@@ -416,7 +416,7 @@ jobs:
           app-id: ${{ inputs.app-id }}
           temp-prefix: ${{ inputs.app-id }}-it-
 
-      # The kept build folder stays within its cap; the installers are already in the artifact.
+      # The installers are already in the artifact; the folder's size is `./dev health`'s (the build-folder action runs it), not a cap.
       - uses: ./.gitea/actions/prune-build-folder
         if: always() && runner.os != 'Linux'
         with:

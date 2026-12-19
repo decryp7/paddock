@@ -7,7 +7,7 @@
 //!   the allocated size and the length of the files: a file system that allocates late (ZFS, btrfs, a compressed volume) reports
 //!   next to nothing allocated for data written a moment ago, which once kept a full folder under the cap.
 //!   `PADDOCK_PRUNE_UNIT=kb` makes the cap kilobytes instead of gigabytes (tests).
-//! - **`prune-build-folder --max-gb <n> [--drop-bundles]`**: the CI form. Only the job's own kept build folder
+//! - **`prune-build-folder (--max-gb <n> | --no-cap) [--drop-bundles]`**: the CI form. Only the job's own kept build folder
 //!   (`$PADDOCK_BUILD_FOLDER`), and only when `ci isolation owns <folder> target` says it is a `target-<name>-<slot>` folder of this
 //!   job's slot directly in the CI home: a link, `$HOME`, `/`, a project folder, a path outside the CI home and another slot's folder
 //!   (a concurrent job's) are refused with a notice. `--drop-bundles` first removes `<folder>/dist/bundle` (installers already
@@ -42,6 +42,10 @@ pub struct CiArgs {
     /// The cap in whole gigabytes.
     #[arg(long, default_value = "20")]
     pub max_gb: String,
+    /// No size cap: the folder's size is `./dev health`'s to judge (its disk levels, decision 805). With `--drop-bundles` the bundles
+    /// still go.
+    #[arg(long)]
+    pub no_cap: bool,
     /// First removes `<folder>/dist/bundle` (installers already uploaded as artifacts).
     #[arg(long)]
     pub drop_bundles: bool,
@@ -245,7 +249,8 @@ pub fn run_ci(env: &HashMap<String, String>, windows: bool, a: &CiArgs, out: &mu
         return 0;
     };
     let max = match a.max_gb.parse::<u64>() {
-        Ok(n) if a.max_gb.bytes().all(|b| b.is_ascii_digit()) => n,
+        _ if a.no_cap => None,
+        Ok(n) if a.max_gb.bytes().all(|b| b.is_ascii_digit()) => Some(n),
         _ => {
             step.say(format!(
                 "prune: the cap must be a whole number, got '{}'; nothing to prune",
@@ -274,7 +279,9 @@ pub fn run_ci(env: &HashMap<String, String>, windows: bool, a: &CiArgs, out: &mu
     {
         step.say(format!("::warning::prune: could not remove the bundles: {e}"));
     }
-    if let Err(e) = cap_folder(env, &real, max, step.out) {
+    if let Some(max) = max
+        && let Err(e) = cap_folder(env, &real, max, step.out)
+    {
         step.say(format!("::warning::prune: {} was not removed: {e}", real.display()));
     }
     0
@@ -575,6 +582,10 @@ mod tests {
     }
 
     fn ci_prune(c: &Ci, dir: &str, slot: &str, drop: bool) -> (i32, String) {
+        ci_prune_with(c, dir, slot, drop, false)
+    }
+
+    fn ci_prune_with(c: &Ci, dir: &str, slot: &str, drop: bool, no_cap: bool) -> (i32, String) {
         let mut env = kb_env();
         env.insert("HOME".into(), c.home.display().to_string());
         env.insert("RUNNER_OS".into(), "macOS".into());
@@ -590,6 +601,7 @@ mod tests {
             false,
             &CiArgs {
                 max_gb: "1".into(),
+                no_cap,
                 drop_bundles: drop,
             },
             &mut out,
@@ -620,6 +632,23 @@ mod tests {
             ci_prune(&c, &dir.display().to_string(), "", false).1.contains("leaving it alone"),
             "no slot, nothing pruned"
         );
+    }
+
+    #[test]
+    fn without_a_cap_a_folder_over_the_old_cap_keeps_its_incremental_data_and_only_the_bundles_go() {
+        // Decision 805: the macOS kept paddock-dev folder grew past the fixed 20 GiB cap with incremental data, and the cap deleted it
+        // on every run. `--no-cap` is the size left to `./dev health`.
+        let c = ci();
+        let dir = c.home.join(".paddock-ci/target-app-app-s1");
+        big(&dir, "debug/incremental", 3000);
+        big(&dir, "dist/bundle", 10);
+        let (code, out) = ci_prune_with(&c, &dir.display().to_string(), "s1", true, true);
+        assert_eq!(code, 0, "{out}");
+        assert!(dir.join("debug/incremental/blob").exists(), "{out}");
+        assert!(!dir.join("dist/bundle").exists(), "the uploaded installers still go: {out}");
+        let (code, out) = ci_prune_with(&c, &dir.display().to_string(), "s1", false, true);
+        assert_eq!(code, 0, "{out}");
+        assert!(dir.join("debug/incremental/blob").exists(), "{out}");
     }
 
     #[cfg(unix)]

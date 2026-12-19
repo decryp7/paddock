@@ -8,10 +8,8 @@ use super::config::{CommonArgs, Settings, gib};
 use super::index::Index;
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_DF;
-use paddock_proc::{Limits, command, run_bounded};
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
 /// `disk check`'s arguments.
 #[derive(Args, Debug, Clone)]
@@ -46,61 +44,11 @@ pub fn level(free: u64, s: &Settings) -> Level {
     }
 }
 
-/// Reads the available bytes out of `df -Pk` output (POSIX format: the figure before the capacity column).
-pub fn parse_df(text: &str) -> Result<u64, String> {
-    let line = text.lines().nth(1).ok_or("df printed no data line")?;
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    let cap = tokens
-        .iter()
-        .position(|t| t.len() > 1 && t.ends_with('%') && t[..t.len() - 1].bytes().all(|b| b.is_ascii_digit()))
-        .filter(|i| *i >= 1)
-        .ok_or("df's line has no capacity column")?;
-    let kib: u64 = tokens[cap - 1]
-        .parse()
-        .map_err(|_| format!("df's available figure `{}` is not a number", tokens[cap - 1]))?;
-    Ok(kib * 1024)
-}
-
-/// The free bytes on the disk holding `path`, asking `df` (`PADDOCK_DF` overrides the program, as the CI kit's script has it).
-pub fn free_bytes(path: &Path, df: &str) -> Result<u64, String> {
-    #[cfg(windows)]
-    if df == "df" {
-        return crate::ci_isolation::slotflow::windows_free_bytes(&path.to_string_lossy());
-    }
-    let mut cmd = command(df);
-    cmd.arg("-Pk").arg(path);
-    let out = run_bounded(cmd, Limits::new(Duration::from_secs(30)).max_output(1 << 16)).map_err(|e| format!("df did not run: {e}"))?;
-    if !out.success() {
-        return Err(format!("df failed: {}", out.stderr_text().trim()));
-    }
-    parse_df(&out.stdout_text())
-}
+// The readers of `df` live in `env_health::read`, the one reader of the machine (ER-22).
+pub use crate::env_health::read::{free_bytes, parse_df, parse_used_percent, used_percent};
 
 /// How full the disk may be (ER-24: disks stay under 70% full); `./dev disk clean --apply` says so when it leaves the disk above.
 pub const TARGET_USED_PERCENT: u8 = 70;
-
-/// The capacity column of `df -Pk` output: how many percent of the disk is used.
-pub fn parse_used_percent(text: &str) -> Result<u8, String> {
-    let line = text.lines().nth(1).ok_or("df printed no data line")?;
-    line.split_whitespace()
-        .find(|t| t.len() > 1 && t.ends_with('%') && t[..t.len() - 1].bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|t| t[..t.len() - 1].parse().ok())
-        .ok_or_else(|| "df's line has no capacity column".to_string())
-}
-
-/// How full the disk holding `path` is, asking `df` (`PADDOCK_DF` overrides the program). Not measured on Windows (the caller says so).
-pub fn used_percent(path: &Path, df: &str) -> Result<u8, String> {
-    if cfg!(windows) {
-        return Err("the used percentage is read from df, which Windows has not".to_string());
-    }
-    let mut cmd = command(df);
-    cmd.arg("-Pk").arg(path);
-    let out = run_bounded(cmd, Limits::new(Duration::from_secs(30)).max_output(1 << 16)).map_err(|e| format!("df did not run: {e}"))?;
-    if !out.success() {
-        return Err(format!("df failed: {}", out.stderr_text().trim()));
-    }
-    parse_used_percent(&out.stdout_text())
-}
 
 fn largest(s: &Settings) -> Vec<String> {
     let Some(index) = s.index.as_deref() else {
@@ -196,18 +144,10 @@ pub fn run(a: &CheckArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn parse_used_percent_reads_the_capacity_column() {
-        let df =
-            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk7s1 3906000000 1900000000 2000000000 49% /Volumes/v\n";
-        assert_eq!(parse_used_percent(df), Ok(49));
-        assert!(parse_used_percent("Filesystem\n").is_err());
-        assert!(parse_used_percent("h\n/dev/x 1 2 3 mounted\n").is_err());
-    }
-
     use super::*;
     use crate::disk::index::{Index, SizeRow};
     use paddock_testkit::StandIn;
+    use std::path::Path;
 
     const GIB: u64 = 1 << 30;
 
@@ -225,17 +165,6 @@ mod tests {
         assert_eq!(level(199 * GIB, &s), Level::Warn);
         assert_eq!(level(50 * GIB, &s), Level::Warn);
         assert_eq!(level(49 * GIB, &s), Level::Refuse);
-    }
-
-    #[test]
-    fn df_output_in_posix_format_is_read_even_when_the_names_have_spaces() {
-        let text =
-            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk9s1 3906000000 3200000000 538000000 86% /srv/disk-b\n";
-        assert_eq!(parse_df(text).unwrap(), 538_000_000 * 1024);
-        let spaced = "Filesystem 1024-blocks Used Available Capacity Mounted on\nmy disk 100 50 25 50% /Volumes/gog games\n";
-        assert_eq!(parse_df(spaced).unwrap(), 25 * 1024);
-        assert!(parse_df("Filesystem\n").is_err());
-        assert!(parse_df("h\nno capacity here\n").is_err());
     }
 
     /// A fake `df` (ER-14: the real disk is never read): the testkit's stand-in printing `avail_gib` GiB available in `df -Pk`'s

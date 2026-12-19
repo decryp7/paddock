@@ -223,27 +223,6 @@ pub fn verdict(i: &Inputs, s: &Settings) -> Verdict {
     Verdict { kind, reasons: hold }
 }
 
-/// The 1- and 5-minute load from `sysctl vm.loadavg` (`{ 1.2 3.4 5.6 }`) or `/proc/loadavg` (`1.2 3.4 5.6 1/200 99`).
-pub fn parse_loadavg(text: &str) -> Option<(f64, f64)> {
-    let mut nums = text
-        .split(|c: char| c.is_whitespace() || c == '{' || c == '}')
-        .filter(|t| !t.is_empty())
-        .map(str::parse::<f64>);
-    let l1 = nums.next()?.ok()?;
-    let l5 = nums.next()?.ok()?;
-    (l1.is_finite() && l5.is_finite() && l1 >= 0.0 && l5 >= 0.0).then_some((l1, l5))
-}
-
-/// Free bytes from `df -Pk <path>` output (POSIX format: the fourth column of the last line is available KiB).
-pub fn parse_df(text: &str) -> Option<u64> {
-    let line = text.lines().rfind(|l| !l.trim().is_empty())?;
-    let cols: Vec<&str> = line.split_whitespace().collect();
-    if cols.len() < 6 {
-        return None;
-    }
-    cols[3].parse::<u64>().ok()?.checked_mul(1024)
-}
-
 /// Counts the running, queued and unrecognised runs of a run list. A finished run is one of the API's final statuses.
 pub fn count_queue(runs: &[RunInfo]) -> (u64, u64, u64) {
     let (mut running, mut queued, mut unknown) = (0, 0, 0);
@@ -262,62 +241,17 @@ pub fn count_queue(runs: &[RunInfo]) -> (u64, u64, u64) {
 /// queue older than that is not seen, and the documentation says so.
 pub const QUEUE_PAGES: u32 = 4;
 
-/// How long `df` and `sysctl` may take: a hung network volume must not hang the verdict.
-const TOOL_SECONDS: u64 = 10;
-
-fn output_of(program: &str, args: &[&str]) -> Result<String, String> {
-    use std::io::Read;
-    use std::process::Stdio;
-    let mut child = paddock_proc::command(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot start {program}: {e}"))?;
-    let mut stdout = child.stdout.take().ok_or_else(|| format!("{program} has no output"))?;
-    // The output is small; a reader thread keeps a full pipe from blocking the child while this thread watches the clock.
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stdout.read_to_string(&mut s);
-        s
-    });
-    let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) if started.elapsed().as_secs() >= TOOL_SECONDS => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{program} did not answer within {TOOL_SECONDS} s"));
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(e) => return Err(format!("{program} failed: {e}")),
-        }
-    };
-    let text = reader.join().unwrap_or_default();
-    if !status.success() {
-        return Err(format!("{program} exited with {status}"));
-    }
-    Ok(text)
-}
-
-/// The 1- and 5-minute load of this machine.
+/// The 1- and 5-minute load of this machine: the one reader, [`crate::env_health::read::load_average`] (throttle's own).
 pub fn read_load() -> Result<(f64, f64), String> {
-    let text = match std::fs::read_to_string("/proc/loadavg") {
-        Ok(t) => t,
-        Err(_) => output_of("sysctl", &["-n", "vm.loadavg"])?,
-    };
-    parse_loadavg(&text).ok_or_else(|| format!("the load average could not be read from {:?}", text.trim()))
+    crate::env_health::read::load_average()
 }
 
-/// Free bytes on the volume of `path`.
+/// Free bytes on the volume of `path`, through the one reader ([`crate::env_health::read::free_bytes`]).
 pub fn free_bytes(path: &str) -> Result<u64, String> {
     if !Path::new(path).exists() {
         return Err("the path does not exist".into());
     }
-    let text = output_of("df", &["-Pk", path])?;
-    parse_df(&text).ok_or_else(|| "the df output could not be read".into())
+    crate::env_health::read::free_bytes(Path::new(path), "df")
 }
 
 /// The CI queue from the newest pages of the run list (read-only): pages are read until one has no unfinished run, at most
@@ -634,15 +568,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_that_hangs_is_cut_off_with_a_reason() {
-        // `sleep 30` stands for a df on a dead network volume; the call must come back in about TOOL_SECONDS, not 30.
-        let started = std::time::Instant::now();
-        let e = output_of("sleep", &["30"]).unwrap_err();
-        assert!(e.contains("did not answer"), "{e}");
-        assert!(started.elapsed().as_secs() < 20);
-    }
-
-    #[test]
     fn stop_beats_hold_and_lists_every_reason() {
         let mut i = ok_inputs();
         i.load = Ok((30.0, 25.0));
@@ -654,23 +579,6 @@ mod tests {
         let v = verdict(&i, &s());
         assert_eq!(v.kind, Kind::Stop);
         assert_eq!(v.reasons.len(), 2, "{v:?}");
-    }
-
-    #[test]
-    fn both_load_formats_parse() {
-        assert_eq!(parse_loadavg("{ 22.26 24.70 23.47 }\n"), Some((22.26, 24.70)));
-        assert_eq!(parse_loadavg("0.52 0.58 0.59 1/467 12345"), Some((0.52, 0.58)));
-        assert_eq!(parse_loadavg("garbage"), None);
-        assert_eq!(parse_loadavg("{ NaN 1 2 }"), None);
-        assert_eq!(parse_loadavg(""), None);
-    }
-
-    #[test]
-    fn df_output_parses_to_bytes() {
-        let t = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk9s1 3906813744 3369256228 537083648 87% /srv/disk-b\n";
-        assert_eq!(parse_df(t), Some(537_083_648 * 1024));
-        assert_eq!(parse_df("Filesystem\n"), None);
-        assert_eq!(parse_df(""), None);
     }
 
     fn run(status: &str) -> RunInfo {

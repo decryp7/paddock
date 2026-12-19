@@ -113,6 +113,18 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `./dev disk clean --apply --scheduled` detached (nice 10, one lock, never waited for) when the last clean is 7+ days old or the dev disk
   is above 70% used; never in CI or under a test run. Its places come from `git config paddock.worktreeRoot`
   ([docs/dev-setup.md](docs/dev-setup.md#the-disk-cleans-itself-user-decision-2026-11-29-er-62), `tools/paddock-dev/src/disk/self_clean.rs`).
+- **`./dev health` reads the machine once and replaces fixed folder caps (decision 805, decision 804).** `./dev health` shows disk, load and CPU, memory
+  and swap, the open-file limit, the sccache server, whether the CI server answers and the size of each kept build folder (read-only);
+  `./dev health check` warns at 70% disk naming the biggest kept folders and deletes nothing, prunes the oldest build output at 85% and
+  says what went (incremental caches first, never a folder in use, a job's own folder never whole), and only warns on load, memory, swap
+  and the rest. **It never turns a code check red** (exit 0, `env_health::check::Outcome::exit_code`). It runs at the start of each CI job
+  with a kept build folder (the `build-folder` action; the fixed 20 GiB `prune-build-folder` cap that deleted the macOS paddock-dev
+  folder's incremental data on every run is gone, the action now only drops uploaded installers), at the first heavy `./dev` step of a
+  process beside the disk self-clean (`env_health::on_heavy_step`) and as one line of `./dev land`'s summary. Thresholds are the machine's:
+  `git config paddock.health.<key>`, then `~/.config/paddock/health.toml`, then defaults in code (`disk-warn-percent`,
+  `disk-emergency-percent`, `load-warn`, `memory-low-mib`, `swap-used-percent`, `open-files-min`; `env_health/config.rs`), never a repository
+  file. `env_health::read` is the one reader (ER-22): `./dev load`, `./dev disk` and the self-clean call it, and it reads load, idle share and
+  memory through throttle's own `SysLoad`.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
   `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,

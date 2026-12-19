@@ -490,10 +490,6 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
-      # The kept build folder stays within its cap (this job's own folder only, after the builds).
-      - uses: ./.gitea/actions/prune-build-folder
-        if: always() && runner.os != 'Linux'
-
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
@@ -1620,10 +1616,6 @@ jobs:
           app-id: ${{ matrix.app }}
           process-patterns: ${{ matrix.process_patterns }}
           temp-prefix: ${{ matrix.app }}-it-
-
-      # The kept build folder stays within its cap (this job's own folder only, after the builds).
-      - uses: ./.gitea/actions/prune-build-folder
-        if: always() && runner.os != 'Linux'
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()

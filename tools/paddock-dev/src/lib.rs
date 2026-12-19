@@ -36,6 +36,8 @@
 //!   of merged and stale-pushed folders ([`disk`]).
 //! - `debrief test-setup`: libduckdb, the store worker and the plugins for Debrief's host tests, as CI's `rust tests` job has them
 //!   ([`debrief_test_setup`], user decision 245).
+//! - `health [check]`: one environment check over disk, load, memory, swap, open files and the kept build folders; `check` warns and, at
+//!   85% disk, prunes the oldest build output, and never fails ([`env_health`], decision 805).
 //! - `load`: start, hold or stop for new agents, from the load, the free disk and the CI queue ([`load`], ER-24).
 //! - `places`: the machine's dev folders, derived from `paddock.worktreeRoot` for the scripts, `--pinned` for the VM guards ([`places`]).
 //! - `probe`: the diagnostics that read this machine for real, by name, never in CI ([`probe`]).
@@ -80,6 +82,7 @@ pub mod coverage_gate;
 pub mod curl_config;
 pub mod deny_policy;
 pub mod disk;
+pub mod env_health;
 pub mod escape_ci;
 pub mod fan_out;
 pub mod full_tree;
