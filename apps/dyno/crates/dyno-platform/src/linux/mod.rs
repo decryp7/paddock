@@ -55,6 +55,7 @@ pub fn platform(secrets_dir: &std::path::Path) -> Platform {
         hardware: crate::HardwareReaders::os(),
         power: crate::PowerPorts::os(),
         wol: crate::wol::WolPorts::os(secrets_dir),
+        memory: Box::new(crate::inventory::OsMemory),
     }
 }
 
@@ -76,6 +77,10 @@ mod tests {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let found = crate::wiring::fakes_in(&platform(dir.path()).adapters());
         assert!(found.is_empty(), "the Linux platform wires test doubles: {found:?}");
+        assert!(
+            crate::wiring::memory_is_real(&platform(dir.path()).adapters()),
+            "the Linux platform reads no real memory slots"
+        );
     }
 
     #[test]

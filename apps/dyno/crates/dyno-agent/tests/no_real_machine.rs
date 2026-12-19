@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-const NEEDLES: [&str; 25] = [
+const NEEDLES: [&str; 26] = [
     "OsVolumes",
     "DiskPorts::os",
     "start_os",
@@ -28,6 +28,7 @@ const NEEDLES: [&str; 25] = [
     "SystemMemory",
     // The local memory-slot reader runs powershell.exe twice on Windows, system_profiler on macOS: a test agent serves a fixed one.
     "read_memory_layout",
+    "OsMemory",
     "tools::smart_reader",
     "tools::process_sweeper",
     "tools::holder_source",
@@ -39,8 +40,7 @@ const NEEDLES: [&str; 25] = [
 ];
 
 /// Where the real ones are defined or chosen: the production code of exactly these files.
-const ALLOWED: [&str; 6] = [
-    "crates/dyno-agent/src/agent.rs",
+const ALLOWED: [&str; 5] = [
     "crates/dyno-agent/src/disk/volumes.rs",
     "crates/dyno-agent/src/disk/mod.rs",
     "crates/dyno-agent/src/disk/centre.rs",
@@ -121,15 +121,24 @@ fn the_check_catches_what_it_is_meant_to() {
     assert_eq!(offenders(&[f("app/src-tauri/src/link.rs", "Running::start_os(a, b)")]).len(), 1);
     // An allowed file may use them in production code ...
     let prod = "fn real() { OsVolumes::default(); }\n";
-    assert!(offenders(&[f(ALLOWED[1], prod)]).is_empty());
+    assert!(offenders(&[f(ALLOWED[0], prod)]).is_empty());
     // ... but not in its test module.
     let declared = "#[cfg(test)]\npub(crate) mod testing;\nfn real() { OsVolumes::default(); }\n";
     assert!(
-        offenders(&[f(ALLOWED[2], declared)]).is_empty(),
+        offenders(&[f(ALLOWED[1], declared)]).is_empty(),
         "a test module declared early does not hide the code after it"
     );
     let with_test = format!("{prod}#[cfg(test)]\nmod tests {{ fn t() {{ OsAccess; }} }}\n");
-    assert_eq!(offenders(&[f(ALLOWED[1], &with_test)]).len(), 1);
+    assert_eq!(offenders(&[f(ALLOWED[0], &with_test)]).len(), 1);
+    // A real memory reader named in the agent's own code (agent.rs is not on the list) is caught.
+    assert_eq!(
+        offenders(&[f(
+            "crates/dyno-agent/src/agent.rs",
+            "let m = dyno_platform::inventory::read_memory_layout;"
+        )])
+        .len(),
+        1
+    );
     // A similarly named file elsewhere is not on the list.
     assert_eq!(offenders(&[f("crates/dyno-agent/src/other/volumes.rs", prod)]).len(), 1);
 }
@@ -156,7 +165,7 @@ fn a_test_agent_reads_no_memory_slots_from_this_machine() {
     };
     running.stop();
     assert!(
-        matches!(&inv.memory, MemoryLayout::TotalOnly { reason, .. } if *reason == dyno_agent::helper_readers::memory::not_read_here()),
+        matches!(&inv.memory, MemoryLayout::TotalOnly { reason, .. } if reason.reason == dyno_platform::fake::FAKE_MEMORY_REASON),
         "this agent read the machine's memory slots: {:?}",
         inv.memory
     );

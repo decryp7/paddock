@@ -735,17 +735,6 @@ impl Shared {
         let own_folder = dirs.is_users_own();
         let own_tools = dirs.tools();
         let helper_first = own_folder || wiring.is_some();
-        let local_memory = || Box::new(dyno_platform::inventory::read_memory_layout) as crate::helper_readers::memory::LocalMemory;
-        let (helper_centre, local_memory) = match wiring {
-            Some(w) => (w.centre, w.local_memory),
-            None if own_folder => (crate::helper_os::centre(), local_memory()),
-            None => {
-                log::info!(Folder = dirs.kind(); "Helper not used: this agent runs on a data folder of its own");
-                // Nor does it read this computer's memory slots: that starts powershell.exe or system_profiler (ER-14).
-                (crate::helper_os::off_centre(), crate::helper_readers::memory::fixed_local())
-            }
-        };
-        let host = helper_centre.host();
         let Platform {
             sensors,
             processes,
@@ -762,7 +751,19 @@ impl Shared {
             hardware,
             power,
             wol,
+            memory: platform_memory,
         } = platform;
+        // This computer's memory slots come from the platform's port (the real reader, or the fake's fixed one in a test).
+        let local_memory = || Box::new(move |total| platform_memory.layout(total)) as crate::helper_readers::memory::LocalMemory;
+        let (helper_centre, local_memory) = match wiring {
+            Some(w) => (w.centre, w.local_memory),
+            None if own_folder => (crate::helper_os::centre(), local_memory()),
+            None => {
+                log::info!(Folder = dirs.kind(); "Helper not used: this agent runs on a data folder of its own");
+                (crate::helper_os::off_centre(), local_memory())
+            }
+        };
+        let host = helper_centre.host();
         // The readings' port: the helper of this agent, or none where a test agent must not touch the machine (ER-14).
         let port = |me: &std::sync::Weak<Shared>| -> Box<dyn crate::helper_first::HelperPort> {
             if helper_first {
