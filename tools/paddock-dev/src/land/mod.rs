@@ -1031,11 +1031,14 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str)
     }))
 }
 
+/// What the preparation thread hands back: its result and the landing worktree its world made.
+type PrepDone = (Result<Option<Prepared>, Stop>, Option<String>);
+
 struct Running {
     branch: String,
     main: String,
     span: events::Span,
-    handle: std::thread::JoinHandle<(Result<Option<Prepared>, Stop>, Option<String>)>,
+    handle: std::thread::JoinHandle<PrepDone>,
 }
 
 /// The preparation of the branch queued after the one being landed (decision 788 a): started once, when that branch's head is final, and
