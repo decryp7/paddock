@@ -248,8 +248,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Vec::new()
     };
     // Guard A6 (ER-51): the run is found by the token this dispatch sends, never as "the newest run".
-    let (with_id, dispatch_id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs), req.landing);
-    req.inputs = with_id;
+    let dispatch_id = declare_token(&mut req, a.landing, &read).map_err(|e| CliError::usage(e).with_hint(hint))?;
     if waits && trial.is_none() {
         wait_for_trains()?;
     }
@@ -504,5 +503,55 @@ fn trial_merge(
             eprintln!("::error::trial: the merge check found something in {branch} merged onto the train; nothing was dispatched");
             Err(CliError::new(Exit::Findings, text))
         }
+    }
+}
+
+/// Declares the run's role in the request: `landing` is `--landing`; the request carries it and its dispatch token says so
+/// (`<nonce>.<kind>.landing`, [`crate::ci_runs::role`] reads it back). Returns the token, `None` for a workflow that declares no input
+/// for it. A `dispatch_id` the caller gave must agree with `landing`.
+fn declare_token(req: &mut dispatch::Request, landing: bool, read: dispatch::ReadWorkflow<'_>) -> Result<Option<String>, String> {
+    req.landing = landing;
+    let (inputs, id) = dispatch::with_dispatch_id(&req.workflow, read, std::mem::take(&mut req.inputs), landing)?;
+    req.inputs = inputs;
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
+
+    fn request() -> dispatch::Request {
+        dispatch::parse_request("ci.yml", "ci/x", &[], "10m", None).unwrap()
+    }
+
+    const TAGGED: &str = "run-name: x\non:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        required: false\n";
+
+    #[test]
+    fn landing_is_a_flag_that_conflicts_with_trial_and_puts_landing_in_the_token() {
+        let parse = |argv: &[&str]| Cli::try_parse_from(std::iter::once("dispatch").chain(argv.iter().copied()));
+        assert!(
+            parse(&["ci.yml", "--ref", "ci/x", "--max", "10m", "--landing"])
+                .unwrap()
+                .args
+                .landing
+        );
+        assert!(!parse(&["ci.yml", "--ref", "ci/x", "--max", "10m"]).unwrap().args.landing);
+        assert!(parse(&["ci.yml", "--trial", "ci/x", "--max", "10m", "--landing"]).is_err());
+        // With the flag the token ends `.landing` and the request goes first; without it neither.
+        let read = |_: &str| Some(TAGGED.to_string());
+        let mut landing = request();
+        let id = declare_token(&mut landing, true, &read).unwrap().unwrap();
+        assert!(id.ends_with(".full.landing"), "{id}");
+        assert!(landing.landing && crate::ci_runs::role::of_dispatch(&landing.git_ref, landing.landing).goes_first());
+        let mut plain = request();
+        let id = declare_token(&mut plain, false, &read).unwrap().unwrap();
+        assert!(!id.ends_with(".landing") && !plain.landing, "{id}");
     }
 }

@@ -54,7 +54,7 @@ pub enum Decision {
         /// Train runs older than [`STALE_MS`] that were not counted.
         stale: Vec<TrainRun>,
     },
-    /// No train is in CI: the scheduled run proceeds.
+    /// No landing run is in CI: the scheduled run proceeds.
     Run {
         /// Train runs older than [`STALE_MS`] that were not counted.
         stale: Vec<TrainRun>,
@@ -120,7 +120,10 @@ impl Decision {
                 inactive_line(app).trim_start_matches("::notice::")
             ),
             Decision::Overdue { trains, why } => format!("### Schedule skip\n\n{}\n", overdue_line(trains, why)),
-            Decision::Run { stale: s } => format!("### Schedule skip\n\nNo train is in CI: the scheduled run proceeds.{}\n", stale(s)),
+            Decision::Run { stale: s } => format!(
+                "### Schedule skip\n\nNo landing run is in CI: the scheduled run proceeds.{}\n",
+                stale(s)
+            ),
             Decision::Unreadable(e) => format!(
                 "### Schedule skip\n\nNot checked: the Actions runs could not be read ({e}). The scheduled run proceeds (fail open).\n"
             ),
@@ -142,7 +145,7 @@ fn skip_line(trains: &[TrainRun]) -> String {
 fn overdue_line(trains: &[TrainRun], why: &str) -> String {
     let branches: BTreeSet<&str> = trains.iter().map(|t| t.branch.as_str()).collect();
     format!(
-        "not skipped although train {} is in CI: {why}",
+        "not skipped although landing run {} is in CI: {why}",
         branches.into_iter().collect::<Vec<_>>().join(", ")
     )
 }
@@ -168,7 +171,9 @@ pub fn inactive(event: &str, app: Option<&str>, set: Result<crate::active_apps::
 }
 
 /// The notice a skipped run's gate logs; [`read_past`] looks for it to tell a skipped run from a measured one.
-pub const SKIP_NOTICE: &str = "::notice::skipped: train ";
+pub const SKIP_NOTICE: &str = "::notice::skipped: landing ";
+/// What the notice said while trains were the only landings: logs of those runs still tell a skipped run from a measured one.
+const LEGACY_SKIP_NOTICE: &str = "::notice::skipped: train ";
 
 /// A completed scheduled run of the workflow, newest first.
 #[derive(Debug, Clone, PartialEq)]
@@ -242,7 +247,7 @@ pub fn read_past(client: &mut Client, workflow: &str) -> Result<Vec<Past>, Strin
                 if gate
                     && client
                         .log(j.id)?
-                        .is_some_and(|l| l.contains(SKIP_NOTICE) || l.contains(INACTIVE_NOTICE))
+                        .is_some_and(|l| l.contains(SKIP_NOTICE) || l.contains(LEGACY_SKIP_NOTICE) || l.contains(INACTIVE_NOTICE))
                 {
                     train_skip = true;
                     break;
@@ -291,7 +296,7 @@ pub fn yield_notice(trains: &[TrainRun]) -> String {
     let branches: BTreeSet<&str> = trains.iter().map(|t| t.branch.as_str()).collect();
     let runs: Vec<String> = trains.iter().map(|t| format!("{} {}", t.workflow, t.id)).collect();
     format!(
-        "{SKIP_NOTICE}{} in CI (runs {}); this part measured nothing and holds no runner slot: dispatch the workflow again with the skipped diff's base after the train lands",
+        "{SKIP_NOTICE}{} in CI (runs {}); this part measured nothing and holds no runner slot: dispatch the workflow again with the skipped diff's base after the landing",
         branches.into_iter().collect::<Vec<_>>().join(", "),
         runs.join(", ")
     )
@@ -490,7 +495,7 @@ mod tests {
         assert_eq!(trains.iter().map(|t| t.id).collect::<Vec<_>>(), [7990, 7991]);
         assert_eq!(
             d.annotation().unwrap(),
-            "::notice::skipped: train train/2026-11-11-5 in CI (runs debrief.yml 7990, ci.yml 7991); runs on the next schedule after it lands"
+            "::notice::skipped: landing train/2026-11-11-5 in CI (runs debrief.yml 7990, ci.yml 7991); runs on the next schedule after it lands"
         );
         assert!(d.summary().contains("counts it as not measured, never green"));
         // Without the train's runs: no skip.

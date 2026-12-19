@@ -109,6 +109,17 @@ pub fn of_env(env: &dyn Fn(&str) -> Option<String>) -> Role {
     of_facts(&get("GITHUB_REF"), &get("GITHUB_EVENT_NAME"), token.as_ref())
 }
 
+/// The line the plan job logs: the role the run was read as and the facts it was read from.
+pub fn describe(event: &str, git_ref: &str, token: Option<&str>) -> String {
+    let tag = token.map(str::trim).filter(|t| !t.is_empty());
+    let role = of_facts(git_ref, event, tag.and_then(DispatchTag::of_id).as_ref());
+    format!(
+        "plan: run role {} (ref {git_ref}, event {event}, token {})",
+        role.name(),
+        tag.unwrap_or("none")
+    )
+}
+
 /// The role a dispatch about to be sent will have: its ref and whether it declares a landing.
 pub fn of_dispatch(git_ref: &str, landing: bool) -> Role {
     let git_ref = if git_ref.starts_with("refs/") {
@@ -224,6 +235,19 @@ mod tests {
             Role::Main
         );
         assert_eq!(of_env(&env(&[])), Role::Other);
+    }
+
+    #[test]
+    fn the_plan_line_names_the_role_and_what_it_was_read_from() {
+        assert_eq!(
+            describe("workflow_dispatch", "refs/heads/ci/x", Some("0123456789abcdef.full.landing")),
+            "plan: run role landing (ref refs/heads/ci/x, event workflow_dispatch, token 0123456789abcdef.full.landing)"
+        );
+        assert_eq!(
+            describe("push", "refs/heads/main", None),
+            "plan: run role main (ref refs/heads/main, event push, token none)"
+        );
+        assert!(describe("workflow_dispatch", "refs/heads/ci/x", Some("junk")).contains("run role other"));
     }
 
     #[test]

@@ -28,6 +28,18 @@ pub mod real;
 mod tests;
 
 use events::{Events, Outcome};
+
+/// The arguments of `./dev ci dispatch` for the landing run of `branch` (`since`: the failed-only round of that run, ER-10). Both carry
+/// `--landing`, which declares the run's role in its dispatch token (`ci_runs::role`): without it the run writes no test-cache records,
+/// publishes no tool, switches no app on and yields to nobody. A pure function so a test sees both.
+pub fn dispatch_args(branch: &str, max: &str, since: Option<u64>) -> Vec<String> {
+    let mut args: Vec<String> = ["ci", "dispatch", "ci.yml", "--ref", branch, "--landing"].map(String::from).into();
+    if let Some(run) = since {
+        args.extend(["--input".to_string(), format!("since_run={run}")]);
+    }
+    args.extend(["--max".to_string(), max.to_string()]);
+    args
+}
 use std::fmt;
 
 /// How many times a branch is merged with a main that moved while it was tested, before the landing stops (a busy main is reported,

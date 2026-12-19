@@ -210,14 +210,15 @@ struct TrainFirstProbe<'a, 'b> {
 
 impl Probe for TrainFirstProbe<'_, '_> {
     fn describe(&self) -> String {
-        format!("the train run of {} to finish", self.workflow)
+        format!("the landing run of {} to finish", self.workflow)
     }
     fn poll(&mut self) -> Result<Poll, String> {
         let runs = unfinished_runs(self.client)?;
         Ok(match runs.iter().find(|r| goes_first(r) && r.workflow() == self.workflow) {
-            None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
+            None => Poll::Done(format!("no landing or rule-54 run of {} is queued or running", self.workflow)),
             Some(r) => Poll::Pending(format!(
-                "train run {} ({}, {}) on {} goes first",
+                "{} run {} ({}, {}) on {} goes first",
+                super::role::of_run(r).name(),
                 r.id,
                 r.workflow(),
                 r.status,
@@ -226,7 +227,7 @@ impl Probe for TrainFirstProbe<'_, '_> {
         })
     }
     fn next_step(&self) -> String {
-        "wait for that train run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; the train always goes first".into()
+        "wait for that run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; a landing always goes first".into()
     }
 }
 
@@ -991,21 +992,30 @@ pub fn with_dispatch_id(
     read: ReadWorkflow<'_>,
     mut inputs: Vec<(String, String)>,
     landing: bool,
-) -> (Vec<(String, String)>, Option<String>) {
+) -> Result<(Vec<(String, String)>, Option<String>), String> {
     if let Some(id) = inputs
         .iter()
         .find(|(k, v)| k == DISPATCH_ID && !v.is_empty())
         .map(|(_, v)| v.clone())
     {
-        return (inputs, Some(id));
+        // A token the caller made says what role the run has: it must say what `--landing` says, or the run is a landing the flag
+        // never asked for (or the flag a role the token never carries).
+        if DispatchTag::of_id(&id).is_some_and(|t| t.landing) != landing {
+            return Err(format!(
+                "the given dispatch_id `{id}` {} `.landing` but the dispatch {} --landing: make them agree (or drop the dispatch_id input).",
+                if landing { "lacks" } else { "carries" },
+                if landing { "has" } else { "has not" }
+            ));
+        }
+        return Ok((inputs, Some(id)));
     }
     if !declares_dispatch_id(workflow, read) {
-        return (inputs, None);
+        return Ok((inputs, None));
     }
     let id = new_dispatch_id(&RunKind::of(&inputs), landing);
     inputs.retain(|(k, _)| k != DISPATCH_ID);
     inputs.push((DISPATCH_ID.into(), id.clone()));
-    (inputs, Some(id))
+    Ok((inputs, Some(id)))
 }
 
 /// How long [`find_run`] looks for the run a dispatch made: the server lists a dispatched run within seconds.
@@ -2094,7 +2104,7 @@ mod tests {
             Dispatched::Yes { waited } => assert!(waited >= Duration::from_secs(15), "{waited:?}\n{log}"),
             other => panic!("{other:?}\n{log}"),
         }
-        assert!(log.contains("waiting for the train run of linux.yml to finish"), "{log}");
+        assert!(log.contains("waiting for the landing run of linux.yml to finish"), "{log}");
         assert_eq!(http.posts.len(), 1);
     }
 
@@ -2105,7 +2115,7 @@ mod tests {
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
         assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
         assert!(
-            log.contains("::error::dispatch: not dispatching linux.yml") && log.contains("train run 9248"),
+            log.contains("::error::dispatch: not dispatching linux.yml") && log.contains("landing run 9248"),
             "{log}"
         );
         assert!(http.posts.is_empty(), "nothing is dispatched while the train runs");
@@ -2127,7 +2137,7 @@ mod tests {
         let mut held = Script::new(vec![train_run(9248, "linux.yml", "queued")]);
         let (r, log) = ask(&mut held);
         assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "{log}");
-        assert!(log.contains("train run 9248") && held.posts.is_empty(), "{log}");
+        assert!(log.contains("landing run 9248") && held.posts.is_empty(), "{log}");
         // Positive control: with the train run gone it is free at once and still sends nothing.
         let mut free = Script::new(vec![runs(&[])]);
         let (r, _) = ask(&mut free);
@@ -2318,23 +2328,27 @@ mod tests {
 
     #[test]
     fn the_token_is_sent_only_to_a_workflow_that_declares_it() {
-        let (inputs, id) = with_dispatch_id("tagged.yml", &files, vec![("since_run".into(), "8868".into())], false);
+        let (inputs, id) = with_dispatch_id("tagged.yml", &files, vec![("since_run".into(), "8868".into())], false).unwrap();
         let id = id.unwrap();
         assert!(id.ends_with(".since-8868"), "{id}");
         assert_eq!(inputs.last(), Some(&(DISPATCH_ID.to_string(), id)));
         // Positive control: a workflow without the input gets nothing it would refuse.
-        let (inputs, id) = with_dispatch_id("linux.yml", &files, vec![], true);
+        let (inputs, id) = with_dispatch_id("linux.yml", &files, vec![], true).unwrap();
         assert!(inputs.is_empty() && id.is_none());
         // A caller's own token is kept.
-        let (_, id) = with_dispatch_id(
-            "tagged.yml",
-            &files,
-            vec![(DISPATCH_ID.into(), "0123456789abcdef.full".into())],
-            true,
-        );
+        let given = |id: &str| vec![(DISPATCH_ID.to_string(), id.to_string())];
+        let (_, id) = with_dispatch_id("tagged.yml", &files, given("0123456789abcdef.full"), false).unwrap();
         assert_eq!(id.as_deref(), Some("0123456789abcdef.full"));
+        let (_, id) = with_dispatch_id("tagged.yml", &files, given("0123456789abcdef.full.landing"), true).unwrap();
+        assert_eq!(id.as_deref(), Some("0123456789abcdef.full.landing"));
+        // A given token that disagrees with `--landing` is refused, either way round: it would make a landing the flag never asked
+        // for, or leave the flag's landing without the role in its token.
+        let e = with_dispatch_id("tagged.yml", &files, given("0123456789abcdef.full.landing"), false).unwrap_err();
+        assert!(e.contains("carries `.landing`"), "{e}");
+        let e = with_dispatch_id("tagged.yml", &files, given("0123456789abcdef.full"), true).unwrap_err();
+        assert!(e.contains("lacks `.landing`"), "{e}");
         // A landing's token says so, for a workflow that declares the input.
-        let (_, id) = with_dispatch_id("tagged.yml", &files, vec![], true);
+        let (_, id) = with_dispatch_id("tagged.yml", &files, vec![], true).unwrap();
         assert!(id.unwrap().ends_with(".full.landing"));
     }
 

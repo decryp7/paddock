@@ -1160,7 +1160,7 @@ pub fn dispatch_held(
         });
     }
     req.quiet = d.quiet;
-    let (with_id, id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs), false);
+    let (with_id, id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs), false)?;
     req.inputs = with_id;
     let Some(id) = id else {
         return Err(format!(
