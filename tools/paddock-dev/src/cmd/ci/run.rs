@@ -1,6 +1,5 @@
 use crate::ci_run;
 use crate::cmd::{Flow, Io};
-use std::io::Write;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
 pub const ORDER: u32 = 180;
