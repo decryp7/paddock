@@ -39,20 +39,27 @@ fn git(root: &Path, args: &[&str]) {
 
 /// A repository whose merge base `main` holds `base` and whose `topic` commit holds `now` (files as (path, text)).
 fn repo(base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
-    // Built once per machine and recipe (rule 102, ER-20); the template is named by what it holds, so each distinct pair has its own.
+    // Built once per machine and recipe (rule 102, ER-20). The template is named by what it holds, so building one shape never evicts
+    // another that a test is copying. The inputs are the count of `base`'s files, then each file's path and text, `base` first.
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::hash::Hash::hash(&(base, now), &mut h);
     let name = format!("growth-approval-{:016x}", std::hash::Hasher::finish(&h));
-    let t = paddock_testkit::git_fixture::template(&name, include_str!("check_growth_approval.rs"), |b, _| {
-        for (p, t) in base {
-            write(b, p, t);
+    let count = base.len().to_string();
+    let mut inputs = vec![count.as_str()];
+    inputs.extend(base.iter().chain(now).flat_map(|(p, t)| [*p, *t]));
+    let t = paddock_testkit::git_fixture::template_with(&name, include_str!("check_growth_approval.rs"), &inputs, |b, _, inputs| {
+        let (count, files) = inputs.split_first().unwrap();
+        let (base, now) = files.split_at(2 * count.parse::<usize>().unwrap());
+        for f in base.chunks_exact(2) {
+            write(b, f[0], f[1]);
         }
         git(b, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(b);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "base"]);
         git(b, &["checkout", "-q", "-b", "topic"]);
-        for (p, t) in now {
-            write(b, p, t);
+        for f in now.chunks_exact(2) {
+            write(b, f[0], f[1]);
         }
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "topic"]);

@@ -41,17 +41,19 @@ fn add_check(dir: &Path, id: u32) {
 }
 
 /// `<tmp>/origin.git` and `<tmp>/work`: main has C5 and C7; local `a` adds C20, `b` (pushed, then deleted locally) adds C30,
-/// `c` is only in the origin and reserves C40 without a file; `work` stays on main.
-/// The repository described above, built once per machine and recipe (rule 102, ER-20) with the two branches `x` and `y` when asked, and a private copy:
-/// the one absolute path in the copy, the url of `origin`, is pointed at the copy.
-fn built(name: &str, branches_x_and_y: bool) -> tempfile::TempDir {
-    let t = paddock_testkit::git_fixture::template(name, include_str!("check_ids.rs"), |b, _| {
+/// `c` is only in the origin and reserves C40 without a file; `work` stays on main. Every branch of `reserving` then reserves C50.
+/// Built once per machine and recipe (rule 102, ER-20) as the template `name`, and copied per call; the one absolute path in the copy,
+/// the url of `origin`, is pointed at the copy.
+fn built(name: &str, reserving: &[&str]) -> tempfile::TempDir {
+    let t = paddock_testkit::git_fixture::template_with(name, include_str!("check_ids.rs"), reserving, |b, _, reserving| {
         let origin = b.join("origin.git");
         std::fs::create_dir_all(&origin).unwrap();
         git(&origin, &["init", "-q", "--bare"]);
+        paddock_testkit::git_fixture::lf_only(&origin);
         let r = b.join("work");
         std::fs::create_dir_all(&r).unwrap();
         git(&r, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(&r);
         add_check(&r, 5);
         add_check(&r, 7);
         git(&r, &["add", "-A"]);
@@ -72,17 +74,13 @@ fn built(name: &str, branches_x_and_y: bool) -> tempfile::TempDir {
         git(&r, &["push", "-q", "origin", "c"]);
         git(&r, &["checkout", "-q", "main"]);
         git(&r, &["branch", "-q", "-D", "b", "c"]);
-        if branches_x_and_y {
-            // Two branches that reserved the same id at the same time.
-            let root = b.join("work");
-            for branch in ["x", "y"] {
-                git(&root, &["checkout", "-q", "-b", branch, "main"]);
-                reserve_file(&root, 50, branch);
-                git(&root, &["add", "-A"]);
-                git(&root, &["commit", "-q", "-m", "chore: reserve"]);
-            }
-            git(&root, &["checkout", "-q", "main"]);
+        for branch in reserving {
+            git(&r, &["checkout", "-q", "-b", branch, "main"]);
+            reserve_file(&r, 50, branch);
+            git(&r, &["add", "-A"]);
+            git(&r, &["commit", "-q", "-m", "chore: reserve"]);
         }
+        git(&r, &["checkout", "-q", "main"]);
     });
     let d = tempfile::tempdir().unwrap();
     paddock_testkit::git_fixture::copy_tree(&t, d.path());
@@ -92,7 +90,7 @@ fn built(name: &str, branches_x_and_y: bool) -> tempfile::TempDir {
 }
 
 fn repo() -> tempfile::TempDir {
-    built("ids-repo", false)
+    built("ids-repo", &[])
 }
 
 // Plain `git` and the tool under test, started and awaited here; nothing is killed by pid.
@@ -197,7 +195,7 @@ fn reserve_appends_one_line_and_is_idempotent_per_branch() {
 /// Two branches that reserved the same id at the same time touch different files (no merge conflict); the next scan names both.
 #[test]
 fn two_branches_reserving_the_same_id_are_detected() {
-    let d = built("ids-repo-xy", true);
+    let d = built("ids-repo-xy", &["x", "y"]);
     let root = d.path().join("work");
     let (code, _, err) = dev(&root, &[]);
     assert_eq!(code, 4, "{err}");

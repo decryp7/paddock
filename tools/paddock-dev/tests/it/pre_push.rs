@@ -256,7 +256,8 @@ fn tree_a_run_never_sees_the_machines_environment_or_takes_a_real_slot() {
 #[test]
 fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_as_the_hook_sets_it() {
     let d = tempfile::tempdir().unwrap();
-    let git = |dir: &Path, args: &[&str]| -> String {
+    // A `fn`, so the template's builder (a plain function pointer) can call it.
+    fn git(dir: &Path, args: &[&str]) -> String {
         let out = paddock_proc::command("git")
             .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
             .args(args)
@@ -266,18 +267,18 @@ fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_a
             .unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
+    }
     // `main` with its base and the pushed commit, built once per machine and recipe (rule 102, ER-20); the two ids are stored in it.
-    let t = paddock_testkit::git_fixture::template("pre-push-hook-main", include_str!("pre_push.rs"), |main, _| {
+    // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy, and an
+    // input, so a change to it is a new template.
+    let graph = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture/docs/repo-graph.toml")).unwrap();
+    let t = paddock_testkit::git_fixture::template_with("pre-push-hook-main", include_str!("pre_push.rs"), &[&graph], |main, _, inputs| {
+        let [graph] = inputs else { unreachable!() };
         git(main, &["init", "-q", "-b", "base"]);
+        paddock_testkit::git_fixture::lf_only(main);
         std::fs::write(main.join("a.txt"), "1\n").unwrap();
-        // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
         std::fs::create_dir(main.join("docs")).unwrap();
-        std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture/docs/repo-graph.toml"),
-            main.join("docs/repo-graph.toml"),
-        )
-        .unwrap();
+        std::fs::write(main.join("docs/repo-graph.toml"), graph).unwrap();
         git(main, &["add", "a.txt", "docs/repo-graph.toml"]);
         git(main, &["commit", "-q", "-m", "base"]);
         let base = git(main, &["rev-parse", "HEAD"]);

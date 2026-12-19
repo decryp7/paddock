@@ -973,11 +973,11 @@ fn baseline_repo(edit: impl FnOnce(&mut Vec<Value>)) -> tempfile::TempDir {
     edit(&mut kept);
     doc["sites"] = Value::Array(kept);
     std::fs::write(root.join(BASELINE), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
-    git(root, &["init", "-q", "-b", "main"]);
+    // `topic` from the start and `origin/main` at its first commit: the same two refs a `checkout -b` after the base gave, one start less.
+    git(root, &["init", "-q", "-b", "topic"]);
     git(root, &["add", "."]);
     git(root, &["commit", "-q", "-m", "base"]);
     git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    // The branch is the same checkout one commit on (the check reads `origin/main` and HEAD, never the branch's name): no `checkout -b`.
     std::fs::write(root.join(BASELINE), full).unwrap();
     git(root, &["commit", "-q", "-a", "-m", "grow"]);
     tree

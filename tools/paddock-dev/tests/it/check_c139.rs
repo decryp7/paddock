@@ -91,6 +91,7 @@ fn new_list_tree() -> tempfile::TempDir {
     let t = paddock_testkit::git_fixture::template("c139-new-list-tree", include_str!("check_c139.rs"), |b, _| {
         write(b, &[("ui/e2e/a.spec.ts", "const a = 1;\n".to_string())]);
         git(b, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(b);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "base: no list"]);
         git(b, &["checkout", "-q", "-b", "topic"]);

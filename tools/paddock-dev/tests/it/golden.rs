@@ -166,6 +166,7 @@ pub(crate) fn fixture_repo() -> (tempfile::TempDir, PathBuf) {
     let t = paddock_testkit::git_fixture::template("golden-fixture-repo", &recipe, |b, _| {
         let root = paddock_env::winpath::real(b).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(&root);
         copy_tree(&golden_dir().join("fixture"), &root);
         copy_tree(&golden_dir().join("base-overlay"), &root);
         git(&root, &["add", "-A"]);

@@ -142,19 +142,23 @@ fn git(dir: &Path, args: &[&str]) -> String {
 /// bare `<tmp>/origin.git`; its `origin/feat/x` is then made stale, so only a fetch shows the branch's commits.
 fn repo() -> tempfile::TempDir {
     // Built once per machine and recipe (rule 102, ER-20), copied per test; the copy's `origin` url is the one absolute path in it.
-    let t = paddock_testkit::git_fixture::template("pr-repo", include_str!("pr.rs"), |b, _| {
+    // The repository's own labels file is an input, so a change to it is a new template.
+    let labels = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.gitea/labels.toml")).unwrap();
+    let t = paddock_testkit::git_fixture::template_with("pr-repo", include_str!("pr.rs"), &[&labels], |b, _, inputs| {
+        let [labels] = inputs else { unreachable!() };
         let origin = b.join("origin.git");
         std::fs::create_dir_all(&origin).unwrap();
         git(&origin, &["init", "-q", "--bare"]);
+        paddock_testkit::git_fixture::lf_only(&origin);
         let r = &b.join("work");
         std::fs::create_dir_all(r.join(".gitea")).unwrap();
         std::fs::create_dir_all(r.join("apps/dyno")).unwrap();
         std::fs::write(r.join("apps/dyno/paddock.ci.json"), "{}").unwrap();
-        let real = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.gitea/labels.toml")).unwrap();
         // A description with quotes and a backslash: the body travels through curl's config quoting.
         let extra = "\n[[label]]\nname = \"quoted\"\ncolor = \"#123456\"\ndescription = 'say \"hi\" \\ back'\n";
-        std::fs::write(r.join(".gitea/labels.toml"), real + extra).unwrap();
+        std::fs::write(r.join(".gitea/labels.toml"), format!("{labels}{extra}")).unwrap();
         git(r, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(r);
         git(r, &["add", "-A"]);
         git(r, &["commit", "-q", "-m", "chore: base"]);
         git(r, &["checkout", "-q", "-b", "feat/x"]);

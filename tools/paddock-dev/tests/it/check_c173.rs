@@ -178,6 +178,7 @@ fn grown_repo() -> tempfile::TempDir {
         let base = allow_text(&["scripts/old.sh"]);
         write_files(b, &[(ALLOW, &base), ("scripts/old.sh", "x\n")]);
         git(b, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(b);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "base"]);
         git(b, &["checkout", "-q", "-b", "topic"]);
@@ -218,6 +219,7 @@ fn c173_a_shrunk_baseline_is_clean() {
         let base = allow_text(&["scripts/old.sh", "scripts/gone.sh"]);
         write_files(b, &[(ALLOW, &base), ("scripts/old.sh", "x\n"), ("scripts/gone.sh", "x\n")]);
         git(b, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(b);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "base"]);
         git(b, &["checkout", "-q", "-b", "topic"]);
