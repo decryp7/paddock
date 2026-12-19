@@ -5751,3 +5751,15 @@ changed. The fix is one function, `paddock_dev::download::fetch` (ER-22): no `--
 curl exits 0 AND the file exists, no partial file left, every try logged. The shell sites use a small bounded loop with the same file check.
 `tests/it/download_lint.rs` refuses a `--retry` in tracked source (positive control on a real file's text). A fake curl that prints an
 error, writes no file and exits 0 is a failure in `download::tests::fake`.
+
+## 2026-12-20: five checkouts for four edits, and a look at a lock that came too late (nightly 11064, windows-latest)
+
+Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 79629).
+
+- **A test paid for files nobody read.** The two live narrowing tests of `tests/it/golden.rs` made five full checkouts at once, 584 to 874 s
+  each on the Windows disk, and met the 900 s guard. The planner reads a commit range from git, so each edit is now a commit on one
+  copy per test with no checkout (only `docs/repo-graph.toml`, the `paddock.ci.json` contracts and the edited files are written). The plans
+  of all 23 edits were the same JSON both ways. Third slow copy of this class (ADR 0095, cause 3, removed the hashing, not the writing).
+- **"It was held" read after the fact.** `slots::a_holder_lets_go_at_its_lifetime_cap_while_the_job_folder_still_exists` looked at the lock
+  after `acquire` had returned; with a 1 s cap the hold was over and it waited 300 s for a state that had passed. A short-lived state
+  is taken from the command that made it (its exit code and answer), never from a probe afterwards.
