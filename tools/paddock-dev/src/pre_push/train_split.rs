@@ -28,7 +28,8 @@ pub enum RowSet {
     /// The slow rows: the host tests (`tests <ws>`). Run beside CI after the dispatch.
     Slow,
     /// `./dev land`'s push check: the fast rows run, and each slow row is shown as skipped with the reason that the landing CI run runs
-    /// the host tests once on the exact commit (ER-8, ER-33), never dropped from the table and never passed. Leaves no pass record.
+    /// the host tests once on the exact commit (ER-8, ER-33), never dropped from the table and never passed. Leaves a pass record of scope `land` (`known::Scope`): it stands for the same commit's
+    /// developer push (the same rows) and gives a push to main the rows it passed, and counts as no full-set pass.
     Land,
 }
 
