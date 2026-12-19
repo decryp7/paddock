@@ -19,6 +19,28 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// A `worktree add` held inside its git call by [`Fixture::fake_held_add`] until [`HeldAdd::release`]; dropping it releases too, so
+/// a failing test leaves no fake git waiting.
+pub struct HeldAdd {
+    /// The folder to put first on the tool's `PATH`.
+    pub path_env: PathBuf,
+    reached: std::sync::mpsc::Receiver<()>,
+    release: PathBuf,
+}
+
+impl HeldAdd {
+    /// Lets the held `git worktree add` go on.
+    pub fn release(&self) {
+        std::fs::write(&self.release, "go\n").unwrap();
+    }
+}
+
+impl Drop for HeldAdd {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.release, "go\n");
+    }
+}
+
 /// A bare origin, the primary checkout (cloned, on `main`, one commit pushed) and a folder for worktrees.
 pub struct Fixture {
     _dir: tempfile::TempDir,
@@ -156,14 +178,16 @@ impl Fixture {
         bin
     }
 
-    /// A fake `git` whose `worktree add` tells the test it has been reached, then holds for three seconds. The tool reserves
-    /// the path before it starts git, so the signal means the reservation is in place; the test waits on it instead of
-    /// polling the owner map (ER-12). Returns the folder to put first on the tool's `PATH` and the receiver of the signal.
+    /// A fake `git` whose `worktree add` tells the test it has been reached, then holds until the test releases it
+    /// ([`HeldAdd::release`], or the drop of the [`HeldAdd`]). The tool reserves the path before it starts git, so the signal
+    /// means the reservation is in place; the test waits on it instead of polling the owner map, and what it checks "while the
+    /// add is inside git" is ordered by the release, never by a sleep the machine may outrun (ER-12, decision 711: a three-second
+    /// hold made three tests red on a slow runner, run 10889). Returns the folder to put first on the tool's `PATH` with the hold.
     // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
     #[allow(clippy::disallowed_methods)]
-    pub fn fake_slow_add(&self, name: &str) -> (PathBuf, std::sync::mpsc::Receiver<()>) {
+    pub fn fake_held_add(&self, name: &str) -> HeldAdd {
         let fifo = self.root.join(format!("reached-{name}.fifo"));
-        let release = self.release_file(name);
+        let release = self.root.join(format!("release-{name}"));
         assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let path_env = self.fake_git(
             name,
@@ -172,35 +196,27 @@ impl Fixture {
                 Case::new().args_text_contains("worktree add"),
                 Actions::new()
                     .writes(&fifo, "reached\n")
-                    // Held inside git until the test lets it go ([`Fixture::release_add`]): the test's checks run while the add is
-                    // surely inside its git call, whatever the load (a 3 s sleep let it finish early, and a claim was judged by a
-                    // 1 s clock: CI trial 10823, Linux).
-                    .waits_for_file(release.to_str().expect("a UTF-8 test path"))
+                    // Polls for the file; it gives up after the stand-in's cap (exit 70), so a test that never releases fails.
+                    .waits_for_file(&paddock_testkit::template_literal(&release.to_string_lossy()))
                     .execs(&self.real_git()),
             )],
         );
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, reached) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             // Opening a fifo for reading blocks until the fake git opens it for writing; the caller bounds the wait.
             let _ = std::fs::read_to_string(&fifo);
             let _ = tx.send(());
         });
-        (path_env, rx)
+        HeldAdd {
+            path_env,
+            reached,
+            release,
+        }
     }
 
-    /// The file whose creation lets the `worktree add` of [`Fixture::fake_slow_add`] named `name` go on.
-    fn release_file(&self, name: &str) -> PathBuf {
-        self.root.join(format!("release-{name}"))
-    }
-
-    /// Lets the held `worktree add` of [`Fixture::fake_slow_add`] named `name` go on into the real git.
-    pub fn release_add(&self, name: &str) {
-        std::fs::write(self.release_file(name), "go\n").unwrap();
-    }
-
-    /// Waits until the `worktree add` of [`Fixture::fake_slow_add`] is inside its git call, bounded by the shared hang guard.
-    pub fn wait_inside_add(&self, reached: &std::sync::mpsc::Receiver<()>) {
-        paddock_testkit::wait::recv("the add reaching its git call", reached);
+    /// Waits until the `worktree add` of [`Fixture::fake_held_add`] is inside its git call, bounded by the shared hang guard.
+    pub fn wait_inside_add(&self, held: &HeldAdd) {
+        paddock_testkit::wait::recv("the add reaching its git call", &held.reached);
         assert!(
             self.owners()["pending"].as_object().is_some_and(|m| !m.is_empty()),
             "the add reached git without a reservation"
