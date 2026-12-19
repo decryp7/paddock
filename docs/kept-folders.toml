@@ -353,6 +353,10 @@ file = "tools/paddock-dev/src/load.rs"
 why = "reads the free space of the dev-targets folder's disk; it creates nothing"
 
 [[derivation]]
+file = "tools/paddock-dev/src/env_health/mod.rs"
+why = "`./dev health` reads the dev-targets folder to find the kept build folders (owner records of kind build) and the disk to judge; it creates nothing, and its prune removes only under those folders' own roots (env_health/folders.rs through safe_remove)"
+
+[[derivation]]
 file = "tools/paddock-dev/src/pre_push/open_records.rs"
 why = "reads the pass-record store in the state folder for `./dev branches open`; it creates nothing"
 

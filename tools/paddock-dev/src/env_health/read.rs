@@ -138,7 +138,7 @@ pub fn open_file_limit() -> Result<Option<u64>, String> {
     if rc != 0 {
         return Err(format!("getrlimit failed: {}", std::io::Error::last_os_error()));
     }
-    Ok((lim.rlim_cur != libc::RLIM_INFINITY).then_some(lim.rlim_cur as u64))
+    Ok((lim.rlim_cur != libc::RLIM_INFINITY).then_some(u64::from(lim.rlim_cur)))
 }
 
 /// Windows has no per-process limit on open files that a run can hit before memory.
@@ -154,11 +154,8 @@ pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
     if df == "df" {
         let (free, total) = crate::ci_isolation::slotflow::windows_disk_space(&path.to_string_lossy())?;
         let used = total.saturating_sub(free);
-        let percent = if total == 0 {
-            0
-        } else {
-            (u128::from(used) * 100).div_ceil(u128::from(total)).min(100) as u8
-        };
+        // Rounded up, as df does; a disk that reports no size reads as empty (the percentage is then not meaningful).
+        let percent = (u128::from(used) * 100).div_ceil(u128::from(total).max(1)).min(100) as u8;
         return Ok(DiskUse {
             path: path.to_path_buf(),
             used_percent: percent,

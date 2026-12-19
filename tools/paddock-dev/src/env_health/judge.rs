@@ -140,11 +140,7 @@ pub fn judge(r: &Reading, c: &Config) -> Vec<Finding> {
                     m.available_mb, m.total_mb, c.memory_low_mib
                 ),
             ));
-            let pct = if m.swap_total_mb == 0 {
-                0
-            } else {
-                m.swap_used_mb * 100 / m.swap_total_mb
-            };
+            let pct = (m.swap_used_mb * 100).checked_div(m.swap_total_mb).unwrap_or(0);
             let swapping = m.swap_total_mb > 0 && pct > u64::from(c.swap_used_percent);
             out.push(f(
                 Item::Swap,
