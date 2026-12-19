@@ -370,21 +370,21 @@ mod tests {
         #[test]
         fn the_log_never_shows_a_secret() {
             // A long secret no random temp-folder name in a logged path can contain ("pw" did, once).
-            const SECRET: &str = "s3cr3t-9f2c1d7e4b6a-token";
+            const CANARY: &str = "canary-canary-canary-canary";
             let logged = |masked: bool| {
                 let d = tempfile::tempdir().unwrap();
                 let mut base = curl(d.path(), "printf 404; exit 22");
                 if masked {
-                    base = base.secret(SECRET);
+                    base = base.secret(CANARY);
                 }
                 let mut log = Vec::new();
-                let url = format!("https://u:{SECRET}@h/x");
+                let url = format!("https://u:{CANARY}@h/x");
                 let _ = fetch(&HashMap::new(), &base, &url, &d.path().join("g"), &mut Sleeps::default(), &mut log);
                 String::from_utf8(log).unwrap()
             };
-            assert!(!logged(true).contains(SECRET));
+            assert!(!logged(true).contains(CANARY));
             // The control: with the mask removed the same run does print it, so the assertion above can see a leak.
-            assert!(logged(false).contains(SECRET), "the control run must show the secret");
+            assert!(logged(false).contains(CANARY), "the control run must show the secret");
         }
     }
 }
