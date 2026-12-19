@@ -43,6 +43,7 @@ pub mod reservation;
 pub mod results;
 pub mod results_adapt;
 pub mod reuse;
+pub mod role;
 pub mod rule54;
 pub mod run_test;
 pub mod schedule_skip;

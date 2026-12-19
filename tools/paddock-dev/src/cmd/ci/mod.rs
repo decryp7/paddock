@@ -40,6 +40,7 @@ mod record_fixture;
 mod release_isolation;
 mod rerun_check;
 mod reuse;
+mod role;
 mod rule54;
 mod run;
 mod run_test;

@@ -2,7 +2,7 @@
 # npm graphs plus the frontendDist and config-path edges), then only those run: the shared UI package and its entry points,
 # the reference apps, the Rust crates, the conformance, tools and ESLint packages, and one matrix leg per affected app
 # (apps/<app>/paddock.ci.json, through .gitea/actions/app-gates). The base of the diff: the last green push run of main for a
-# push to main, the `base` input of a manual run, the `landing_base` input of a train's landing run (main's last complete commit); tags
+# push to main, the `base` input of a manual run, the `landing_base` input of a landing run (main's last complete commit); tags
 # and manual runs without a base run everything. No pull_request trigger (the contract test no_workflow_runs_on_a_pull_request);
 # branches and trains run by dispatch.
 # nightly.yml runs everything, Chromium and WebKit, every night (the safety net for a wrong filter). The reference apps' browser
@@ -87,6 +87,9 @@ env:
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
   # The ref this run is on: ./dev reads the stage of the approval checks from it (a train or trial ref is the member gate, else landing).
   PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}
+  # The dispatch token of this run (its title carries it too): `./dev` reads the run's role from it, with the ref and the event
+  # (tools/paddock-dev/src/ci_runs/role.rs, the one reader: a landing run declares itself in the token, `ci dispatch --landing`).
+  PADDOCK_DISPATCH_ID: ${{ github.event.inputs.dispatch_id }}
   # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that train runs built,
   # asked after the main store misses. Set on every ref but main and tags (dev-tool.yml and a push to main never read it); a job with
   # PADDOCK_DEV_DOWNLOAD=0 (a release) never downloads at all. No other workflow names it.
@@ -453,7 +456,7 @@ jobs:
       # packages whose tests all passed on the first try in a whole log (test_cache::records_from_log).
       - name: Record test results (test cache)
         id: cache_record
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_label == '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/train/')) }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_label == '' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         env:
           PLAN_TOKEN: ${{ github.token }}
@@ -1349,10 +1352,10 @@ jobs:
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache selfcheck --shared
 
       # ADR 0116, report-only (ER-41): stores the pass of every package this run proved (whole, first try, no flake) in the shared test-result
-      # store, keyed by the leg's `test_filter` (a host leg's pass counts only for a later leg with the same filter; user decision 97). Only a main or train run writes (`./dev ci test-cache record` refuses any other ref and any rerun itself). Never fails the job.
+      # store, keyed by the leg's `test_filter` (a host leg's pass counts only for a later leg with the same filter; user decision 97). Only a main or landing run writes (`./dev ci test-cache record` reads the run's role, `ci_runs::role`, and refuses any other run and any rerun itself). Never fails the job.
       - name: Record test results (test cache)
         id: cache_record
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (runner.os != 'Linux' || !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))) && !matrix.filter && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/train/')) }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (runner.os != 'Linux' || !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))) && !matrix.filter }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         env:
           PLAN_TOKEN: ${{ github.token }}
@@ -1762,12 +1765,20 @@ jobs:
           echo "dev-tool-prebuild: ready $hash from $source ($(($(date +%s) - t0)) s in this step)"
           [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: ready for \`$hash\` from $source." >>"$GITHUB_STEP_SUMMARY"
 
-      # The CI tier (ADR 0126, decision 2): a train run uploads the tool it now holds, when neither store has it, so a
+      # The CI tier (ADR 0126, decision 2): a landing run uploads the tool it now holds, when neither store has it, so a
       # Windows host whose tool folder lacks the hash downloads it instead of building. The write token of a bot that can write only
       # paddock-build-ci is in this step's env alone (conformance C141 holds that). The script never fails: every refusal is a warning
       # and an outcome line, so the step needs no `continue-on-error`.
-      - name: Publish the tool to the CI tier (train runs only; never fails the job)
-        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
+      # The run's role is `./dev`'s to say (tools/paddock-dev/src/ci_runs/role.rs): no branch name is tested in a workflow.
+      - name: Run role
+        id: role
+        if: ${{ !cancelled() }}
+        env:
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+        run: ./dev ci role
+
+      - name: Publish the tool to the CI tier (landing runs only; never fails the job)
+        if: ${{ !cancelled() && steps.role.outputs.role == 'landing' }}
         env:
           CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}
           # `./dev --print-binary` finds the tool the step above left; the tag rule of every step that runs ./dev (never on a tag anyway).

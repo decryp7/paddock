@@ -36,6 +36,8 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::time::Duration;
 
+pub use super::role::is_train;
+
 /// A runner class with a single machine behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RunnerClass {
@@ -208,25 +210,24 @@ struct TrainFirstProbe<'a, 'b> {
 
 impl Probe for TrainFirstProbe<'_, '_> {
     fn describe(&self) -> String {
-        format!("the train run of {} to finish", self.workflow)
+        format!("the landing run of {} to finish", self.workflow)
     }
     fn poll(&mut self) -> Result<Poll, String> {
         let runs = unfinished_runs(self.client)?;
-        Ok(
-            match runs.iter().find(|r| goes_first(r.git_ref()) && r.workflow() == self.workflow) {
-                None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
-                Some(r) => Poll::Pending(format!(
-                    "train run {} ({}, {}) on {} goes first",
-                    r.id,
-                    r.workflow(),
-                    r.status,
-                    r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
-                )),
-            },
-        )
+        Ok(match runs.iter().find(|r| goes_first(r) && r.workflow() == self.workflow) {
+            None => Poll::Done(format!("no landing or rule-54 run of {} is queued or running", self.workflow)),
+            Some(r) => Poll::Pending(format!(
+                "{} run {} ({}, {}) on {} goes first",
+                super::role::of_run(r).name(),
+                r.id,
+                r.workflow(),
+                r.status,
+                r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
+            )),
+        })
     }
     fn next_step(&self) -> String {
-        "wait for that train run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; the train always goes first".into()
+        "wait for that run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; a landing always goes first".into()
     }
 }
 
@@ -381,6 +382,9 @@ pub struct Request {
     /// for a run that takes that long ([`crate::ci_runs::rule54::window::Quiet`]); inside it, or with it about to open, nothing
     /// is sent. Only `ci rule54` sets it.
     pub quiet: Option<crate::ci_runs::rule54::window::Quiet>,
+    /// The dispatch declares the run a landing (`--landing`): the dispatch token says so ([`DispatchTag::landing`]) and the run goes
+    /// first. Only `./dev land` sets it.
+    pub landing: bool,
 }
 
 /// Parses `--max` and `--input k=v`.
@@ -413,6 +417,7 @@ pub fn parse_request(workflow: &str, git_ref: &str, inputs: &[String], max: &str
         max,
         interval,
         quiet: None,
+        landing: false,
     })
 }
 
@@ -492,7 +497,7 @@ pub fn run(
         );
         return Ok(Dispatched::RunnerOffline { runners });
     }
-    if !goes_first(&req.git_ref) {
+    if !super::role::of_dispatch(&req.git_ref, req.landing).goes_first() {
         match yield_to_trains(http, target, req, clock, log, health.as_deref_mut())? {
             Ok(yielded) => waited = yielded,
             Err(ended) => return Ok(ended),
@@ -722,15 +727,11 @@ pub fn shares_reservation(git_ref: &str) -> bool {
     is_train(git_ref) || git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with(RULE54_PREFIX)
 }
 
-/// Whether a ref is a train's (`train/...`, also spelled `refs/heads/train/...`).
-pub fn is_train(git_ref: &str) -> bool {
-    git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with("train/")
-}
-
-/// Whether a run on this ref goes first (user decision 390): a train's, or the throwaway ref of a rule 54 dispatch (the release gate of
-/// the train's apps, one app after another). Everything else (a builder's trial, a member, a manual run) yields to it.
-pub fn goes_first(git_ref: &str) -> bool {
-    is_train(git_ref) || git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with(RULE54_PREFIX)
+/// Whether a run listed by the API goes first (user decision 390, [`super::role::Role::goes_first`]): a landing, or the throwaway run of a
+/// rule 54 dispatch (the release gate of the reached apps, one app after another). Everything else (a builder's trial, a member, a
+/// manual run) yields to it.
+pub fn goes_first(r: &RunInfo) -> bool {
+    super::role::of_run(r).goes_first()
 }
 
 /// Whether `workflow` waits for its runner itself: a job with no `needs` (a first job) has a step that uses [`RUNNER_WAIT_ACTION`].
@@ -918,6 +919,9 @@ pub struct DispatchTag {
     pub id: String,
     /// The kind of run it asked for.
     pub kind: RunKind,
+    /// Whether the dispatch declared itself a landing (`./dev ci dispatch --landing`, what `./dev land` sends): the run's role is
+    /// read from this by [`super::role`], the one function that reads it.
+    pub landing: bool,
 }
 
 impl DispatchTag {
@@ -926,18 +930,34 @@ impl DispatchTag {
     pub fn of_title(title: &str) -> Option<DispatchTag> {
         let start = title.find("[dispatch ")? + "[dispatch ".len();
         let rest = &title[start..];
-        let id = &rest[..rest.find(']')?];
-        let (nonce, kind) = id.rsplit_once('.')?;
+        DispatchTag::of_id(&rest[..rest.find(']')?])
+    }
+
+    /// The tag of a `dispatch_id` (`<nonce>.<kind>` or `<nonce>.<kind>.landing`); `None` when it is not well formed.
+    pub fn of_id(id: &str) -> Option<DispatchTag> {
+        let mut parts = id.split('.');
+        let (nonce, kind) = (parts.next()?, parts.next()?);
+        let landing = match parts.next() {
+            None => false,
+            Some(LANDING_TAG) => true,
+            Some(_) => return None,
+        };
+        parts.next().is_none().then_some(())?;
         (nonce.len() >= 12 && nonce.chars().all(|c| c.is_ascii_hexdigit())).then_some(())?;
         Some(DispatchTag {
             id: id.to_string(),
             kind: RunKind::parse(kind)?,
+            landing,
         })
     }
 }
 
-/// A new dispatch token for `kind`: 16 hex digits from the time, the process and a counter (unique per call), then the kind.
-pub fn new_dispatch_id(kind: &RunKind) -> String {
+/// The last part of a landing's dispatch token (`<nonce>.<kind>.landing`).
+const LANDING_TAG: &str = "landing";
+
+/// A new dispatch token for `kind`: 16 hex digits from the time, the process and a counter (unique per call), then the kind, then
+/// `.landing` when the dispatch declares the run a landing.
+pub fn new_dispatch_id(kind: &RunKind, landing: bool) -> String {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -951,7 +971,11 @@ pub fn new_dispatch_id(kind: &RunKind) -> String {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!("{hex}.{}", kind.tag())
+    format!(
+        "{hex}.{}{}",
+        kind.tag(),
+        if landing { format!(".{LANDING_TAG}") } else { String::new() }
+    )
 }
 
 /// Whether `workflow` declares the [`DISPATCH_ID`] input of `workflow_dispatch` (only then is it sent: a server may refuse an
@@ -962,26 +986,39 @@ pub fn declares_dispatch_id(workflow: &str, read: ReadWorkflow<'_>) -> bool {
         .is_some_and(|t| t.takes_input(DISPATCH_ID))
 }
 
+/// The inputs of a dispatch and the token it carries, if the workflow declares one.
+pub type Tokened = (Vec<(String, String)>, Option<String>);
+
 /// The inputs with a new [`DISPATCH_ID`] added when the workflow declares it (a caller's own non-empty one is kept); the token, if any.
 pub fn with_dispatch_id(
     workflow: &str,
     read: ReadWorkflow<'_>,
     mut inputs: Vec<(String, String)>,
-) -> (Vec<(String, String)>, Option<String>) {
+    landing: bool,
+) -> Result<Tokened, String> {
     if let Some(id) = inputs
         .iter()
         .find(|(k, v)| k == DISPATCH_ID && !v.is_empty())
         .map(|(_, v)| v.clone())
     {
-        return (inputs, Some(id));
+        // A token the caller made says what role the run has: it must say what `--landing` says, or the run is a landing the flag
+        // never asked for (or the flag a role the token never carries).
+        if DispatchTag::of_id(&id).is_some_and(|t| t.landing) != landing {
+            return Err(format!(
+                "the given dispatch_id `{id}` {} `.landing` but the dispatch {} --landing: make them agree (or drop the dispatch_id input).",
+                if landing { "lacks" } else { "carries" },
+                if landing { "has" } else { "has not" }
+            ));
+        }
+        return Ok((inputs, Some(id)));
     }
     if !declares_dispatch_id(workflow, read) {
-        return (inputs, None);
+        return Ok((inputs, None));
     }
-    let id = new_dispatch_id(&RunKind::of(&inputs));
+    let id = new_dispatch_id(&RunKind::of(&inputs), landing);
     inputs.retain(|(k, _)| k != DISPATCH_ID);
     inputs.push((DISPATCH_ID.into(), id.clone()));
-    (inputs, Some(id))
+    Ok((inputs, Some(id)))
 }
 
 /// How long [`find_run`] looks for the run a dispatch made: the server lists a dispatched run within seconds.
@@ -2070,7 +2107,7 @@ mod tests {
             Dispatched::Yes { waited } => assert!(waited >= Duration::from_secs(15), "{waited:?}\n{log}"),
             other => panic!("{other:?}\n{log}"),
         }
-        assert!(log.contains("waiting for the train run of linux.yml to finish"), "{log}");
+        assert!(log.contains("waiting for the landing run of linux.yml to finish"), "{log}");
         assert_eq!(http.posts.len(), 1);
     }
 
@@ -2081,7 +2118,7 @@ mod tests {
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
         assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
         assert!(
-            log.contains("::error::dispatch: not dispatching linux.yml") && log.contains("train run 9248"),
+            log.contains("::error::dispatch: not dispatching linux.yml") && log.contains("landing run 9248"),
             "{log}"
         );
         assert!(http.posts.is_empty(), "nothing is dispatched while the train runs");
@@ -2103,7 +2140,7 @@ mod tests {
         let mut held = Script::new(vec![train_run(9248, "linux.yml", "queued")]);
         let (r, log) = ask(&mut held);
         assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "{log}");
-        assert!(log.contains("train run 9248") && held.posts.is_empty(), "{log}");
+        assert!(log.contains("landing run 9248") && held.posts.is_empty(), "{log}");
         // Positive control: with the train run gone it is free at once and still sends nothing.
         let mut free = Script::new(vec![runs(&[])]);
         let (r, _) = ask(&mut free);
@@ -2257,15 +2294,29 @@ mod tests {
         assert_eq!(RunKind::of(&kv(&[("base", "abc")])), RunKind::Member);
         assert_eq!(RunKind::of(&kv(&[("os", "linux")])), RunKind::Part);
         for kind in [RunKind::Full, RunKind::Since(8868), RunKind::Member, RunKind::Part] {
-            let id = new_dispatch_id(&kind);
+            let id = new_dispatch_id(&kind, false);
             let tag = DispatchTag::of_title(&format!("ci [dispatch {id}]")).unwrap();
             assert_eq!((tag.id.as_str(), &tag.kind), (id.as_str(), &kind));
         }
         assert_ne!(
-            new_dispatch_id(&RunKind::Full),
-            new_dispatch_id(&RunKind::Full),
+            new_dispatch_id(&RunKind::Full, false),
+            new_dispatch_id(&RunKind::Full, false),
             "each dispatch has its own token"
         );
+        // A landing declares itself after the kind; any other third part is no tag.
+        let id = new_dispatch_id(&RunKind::Since(7), true);
+        assert!(id.ends_with(".since-7.landing"), "{id}");
+        let tag = DispatchTag::of_title(&format!("ci [dispatch {id}]")).unwrap();
+        assert!(tag.landing && tag.kind == RunKind::Since(7) && tag.id == id);
+        assert!(!DispatchTag::of_id("0123456789abcdef.full").unwrap().landing);
+        for bad in [
+            "0123456789abcdef.full.later",
+            "0123456789abcdef.full.landing.x",
+            "0123456789abcdef",
+            "",
+        ] {
+            assert_eq!(DispatchTag::of_id(bad), None, "{bad}");
+        }
         // Positive controls: a commit subject, a cut tag or an unknown kind is no tag.
         for title in [
             "chore(train): merge feat/x",
@@ -2280,16 +2331,28 @@ mod tests {
 
     #[test]
     fn the_token_is_sent_only_to_a_workflow_that_declares_it() {
-        let (inputs, id) = with_dispatch_id("tagged.yml", &files, vec![("since_run".into(), "8868".into())]);
+        let (inputs, id) = with_dispatch_id("tagged.yml", &files, vec![("since_run".into(), "8868".into())], false).unwrap();
         let id = id.unwrap();
         assert!(id.ends_with(".since-8868"), "{id}");
         assert_eq!(inputs.last(), Some(&(DISPATCH_ID.to_string(), id)));
         // Positive control: a workflow without the input gets nothing it would refuse.
-        let (inputs, id) = with_dispatch_id("linux.yml", &files, vec![]);
+        let (inputs, id) = with_dispatch_id("linux.yml", &files, vec![], true).unwrap();
         assert!(inputs.is_empty() && id.is_none());
         // A caller's own token is kept.
-        let (_, id) = with_dispatch_id("tagged.yml", &files, vec![(DISPATCH_ID.into(), "0123456789abcdef.full".into())]);
+        let given = |id: &str| vec![(DISPATCH_ID.to_string(), id.to_string())];
+        let (_, id) = with_dispatch_id("tagged.yml", &files, given("0123456789abcdef.full"), false).unwrap();
         assert_eq!(id.as_deref(), Some("0123456789abcdef.full"));
+        let (_, id) = with_dispatch_id("tagged.yml", &files, given("0123456789abcdef.full.landing"), true).unwrap();
+        assert_eq!(id.as_deref(), Some("0123456789abcdef.full.landing"));
+        // A given token that disagrees with `--landing` is refused, either way round: it would make a landing the flag never asked
+        // for, or leave the flag's landing without the role in its token.
+        let e = with_dispatch_id("tagged.yml", &files, given("0123456789abcdef.full.landing"), false).unwrap_err();
+        assert!(e.contains("carries `.landing`"), "{e}");
+        let e = with_dispatch_id("tagged.yml", &files, given("0123456789abcdef.full"), true).unwrap_err();
+        assert!(e.contains("lacks `.landing`"), "{e}");
+        // A landing's token says so, for a workflow that declares the input.
+        let (_, id) = with_dispatch_id("tagged.yml", &files, vec![], true).unwrap();
+        assert!(id.unwrap().ends_with(".full.landing"));
     }
 
     #[test]

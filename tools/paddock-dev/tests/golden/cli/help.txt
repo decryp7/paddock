@@ -127,6 +127,7 @@ Commands:
   fix-items            Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error
   cache-audit          The cache keys of the last runs that no job ever saved, read from the `cache-report:` lines of the job logs (ADR 0115). Report-only (exit 0) unless `--fail-on-never-saved` (5); no report line in the window exits 6, check broken
   test-cache           The test-result cache (ADR 0116): `run` the nextest of a Cargo workspace with each unchanged package's pass reused, `lookup` what would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green train runs
+  role                 The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
   schedule-skip        Whether a scheduled run ends early because a train's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
   scope                The scope line of an app's own workflow (`plan scope: {json}`, ADR 0113): what the run did and what a push to main does, which `ci verdict` compares. ci.yml's plan prints its own (`dev plan --ci`)
   scope-record         Records the first green run of a scope producer in docs/ci-scope-first-runs.toml, which switches `ci verdict` from the producer's old line to its declared scope (ER-41, ADR 0113). Refuses a run that is not green, complete and run
@@ -1000,6 +1001,16 @@ Options:
   -h, --help
           Print help
 
+=== ci role
+The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
+
+Usage: dev ci role [OPTIONS]
+
+Options:
+      --is <ROLE>  Fail (exit 1) unless the run's role is this one: `landing`, `main`, `trial`, `scheduled`, `rule54` or `other`
+      --json       Write exactly one JSON object to standard output (errors included)
+  -h, --help       Print help
+
 === ci schedule-skip
 Whether a scheduled run ends early because a train's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
 
@@ -1152,6 +1163,7 @@ Options:
       --repo <REPO>               The repository [default: decryp7/paddock]
       --server <SERVER>           The Gitea server [default: https://dev.decryptology.net]
       --root <ROOT>               The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
+      --landing                   Declare the run a landing (what `./dev land` sends): the dispatch token says so (`<nonce>.<kind>.landing`), and the run then writes test-cache records, publishes the tool, switches on the apps its plan reaches and goes first (`ci_runs::role`, the one reader of a run's role). Only a branch: not main, not a tag, not a trial
       --full-anyway <REASON>      Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last full run is red and no failed-only round is green on the head. The reason is logged
       --red-main-anyway <REASON>  Coordinator override of the green-main guard: dispatch a train although main's nightly or push run is red in the foundation or an active app (a train that carries the fix). The reason is logged
       --audits-anyway <REASON>    Coordinator override of the train-audits guard: dispatch a train although the repository-wide audits failed (or could not run) on its head. The reason is logged

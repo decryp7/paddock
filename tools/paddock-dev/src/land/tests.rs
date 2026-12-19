@@ -839,3 +839,22 @@ fn each_step_names_the_tools_it_ran_in_its_end_event() {
         console.borrow()
     );
 }
+
+#[test]
+fn both_the_full_run_and_the_failed_only_round_dispatch_as_a_landing() {
+    // Without `--landing` the run's token carries no role: it writes no test-cache records, publishes no tool, switches no app on and
+    // yields to nobody (the five train-only mechanisms, ER-21). A change that drops the flag from either dispatch fails here.
+    let full = dispatch_args("ci/x", "2h", None);
+    let round = dispatch_args("ci/x", "2h", Some(10950));
+    for (what, args) in [("the full run", &full), ("the failed-only round", &round)] {
+        assert!(args.iter().any(|a| a == "--landing"), "{what}: {args:?}");
+        assert_eq!(&args[..3], ["ci", "dispatch", "ci.yml"], "{what}");
+        let at = args.iter().position(|a| a == "--ref").unwrap();
+        assert_eq!(args[at + 1], "ci/x", "{what}");
+        let at = args.iter().position(|a| a == "--max").unwrap();
+        assert_eq!(args[at + 1], "2h", "{what}");
+    }
+    assert!(!full.iter().any(|a| a == "--input"), "{full:?}");
+    let at = round.iter().position(|a| a == "--input").unwrap();
+    assert_eq!(round[at + 1], "since_run=10950");
+}

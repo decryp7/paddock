@@ -1,6 +1,6 @@
 // ci-runs-reader: ci schedule-skip: is a train in CI (queued or running dispatch runs)
 //! `ci schedule-skip`: whether a scheduled run on `main` ends early because a train is in CI (user, 2026-11-12; ADR 0093
-//! amendment). A train's runs are `workflow_dispatch` runs on a `train/*` branch; while one is queued or running, `main` is about
+//! amendment). A landing's runs are `workflow_dispatch` runs that declared themselves one (`ci dispatch --landing`; a train's too); while one is queued or running, `main` is about
 //! to move, so a scheduled full suite on today's `main` measures a tree that is about to be replaced and takes runner slots
 //! from the train.
 //!
@@ -54,7 +54,7 @@ pub enum Decision {
         /// Train runs older than [`STALE_MS`] that were not counted.
         stale: Vec<TrainRun>,
     },
-    /// No train is in CI: the scheduled run proceeds.
+    /// No landing run is in CI: the scheduled run proceeds.
     Run {
         /// Train runs older than [`STALE_MS`] that were not counted.
         stale: Vec<TrainRun>,
@@ -120,7 +120,10 @@ impl Decision {
                 inactive_line(app).trim_start_matches("::notice::")
             ),
             Decision::Overdue { trains, why } => format!("### Schedule skip\n\n{}\n", overdue_line(trains, why)),
-            Decision::Run { stale: s } => format!("### Schedule skip\n\nNo train is in CI: the scheduled run proceeds.{}\n", stale(s)),
+            Decision::Run { stale: s } => format!(
+                "### Schedule skip\n\nNo landing run is in CI: the scheduled run proceeds.{}\n",
+                stale(s)
+            ),
             Decision::Unreadable(e) => format!(
                 "### Schedule skip\n\nNot checked: the Actions runs could not be read ({e}). The scheduled run proceeds (fail open).\n"
             ),
@@ -142,7 +145,7 @@ fn skip_line(trains: &[TrainRun]) -> String {
 fn overdue_line(trains: &[TrainRun], why: &str) -> String {
     let branches: BTreeSet<&str> = trains.iter().map(|t| t.branch.as_str()).collect();
     format!(
-        "not skipped although train {} is in CI: {why}",
+        "not skipped although landing run {} is in CI: {why}",
         branches.into_iter().collect::<Vec<_>>().join(", ")
     )
 }
@@ -168,7 +171,9 @@ pub fn inactive(event: &str, app: Option<&str>, set: Result<crate::active_apps::
 }
 
 /// The notice a skipped run's gate logs; [`read_past`] looks for it to tell a skipped run from a measured one.
-pub const SKIP_NOTICE: &str = "::notice::skipped: train ";
+pub const SKIP_NOTICE: &str = "::notice::skipped: landing ";
+/// What the notice said while trains were the only landings: logs of those runs still tell a skipped run from a measured one.
+const LEGACY_SKIP_NOTICE: &str = "::notice::skipped: train ";
 
 /// A completed scheduled run of the workflow, newest first.
 #[derive(Debug, Clone, PartialEq)]
@@ -242,7 +247,7 @@ pub fn read_past(client: &mut Client, workflow: &str) -> Result<Vec<Past>, Strin
                 if gate
                     && client
                         .log(j.id)?
-                        .is_some_and(|l| l.contains(SKIP_NOTICE) || l.contains(INACTIVE_NOTICE))
+                        .is_some_and(|l| l.contains(SKIP_NOTICE) || l.contains(LEGACY_SKIP_NOTICE) || l.contains(INACTIVE_NOTICE))
                 {
                     train_skip = true;
                     break;
@@ -291,24 +296,25 @@ pub fn yield_notice(trains: &[TrainRun]) -> String {
     let branches: BTreeSet<&str> = trains.iter().map(|t| t.branch.as_str()).collect();
     let runs: Vec<String> = trains.iter().map(|t| format!("{} {}", t.workflow, t.id)).collect();
     format!(
-        "{SKIP_NOTICE}{} in CI (runs {}); this part measured nothing and holds no runner slot: dispatch the workflow again with the skipped diff's base after the train lands",
+        "{SKIP_NOTICE}{} in CI (runs {}); this part measured nothing and holds no runner slot: dispatch the workflow again with the skipped diff's base after the landing",
         branches.into_iter().collect::<Vec<_>>().join(", "),
         runs.join(", ")
     )
 }
 
-/// The train branch a run's `path` names (`ci.yml@refs/heads/train/x` is `train/x`), `None` for any other ref.
-pub fn train_branch(path: &str) -> Option<&str> {
-    path.split_once('@')
-        .and_then(|(_, r)| r.strip_prefix("refs/heads/"))
-        .filter(|b| b.starts_with("train/"))
+/// The branch of a landing run (`ci.yml@refs/heads/ci/x` declared a landing is `ci/x`; a train's too), `None` for any other run: the
+/// role is [`super::role::of_run`]'s to say.
+pub fn landing_branch(r: &RunInfo) -> Option<&str> {
+    (super::role::of_run(r) == super::role::Role::Landing)
+        .then(|| r.git_ref().strip_prefix("refs/heads/"))
+        .flatten()
 }
 
 /// The queued or running dispatch runs on train branches among `runs`, split into the ones that count and the stale ones.
 pub fn trains_in_ci(runs: &[RunInfo], now_ms: f64) -> (Vec<TrainRun>, Vec<TrainRun>) {
     let (mut live, mut stale) = (Vec::new(), Vec::new());
     for r in runs.iter().filter(|r| r.event == "workflow_dispatch" && !r.finished()) {
-        let Some(branch) = train_branch(&r.path) else { continue };
+        let Some(branch) = landing_branch(r) else { continue };
         let t = TrainRun {
             id: r.id,
             branch: branch.to_string(),
@@ -489,7 +495,7 @@ mod tests {
         assert_eq!(trains.iter().map(|t| t.id).collect::<Vec<_>>(), [7990, 7991]);
         assert_eq!(
             d.annotation().unwrap(),
-            "::notice::skipped: train train/2026-11-11-5 in CI (runs debrief.yml 7990, ci.yml 7991); runs on the next schedule after it lands"
+            "::notice::skipped: landing train/2026-11-11-5 in CI (runs debrief.yml 7990, ci.yml 7991); runs on the next schedule after it lands"
         );
         assert!(d.summary().contains("counts it as not measured, never green"));
         // Without the train's runs: no skip.
@@ -674,8 +680,28 @@ mod tests {
             50,
             "a page of runs older than a day ends the reading"
         );
-        assert_eq!(train_branch("ci.yml@refs/heads/train/a"), Some("train/a"));
-        assert_eq!(train_branch("ci.yml@refs/heads/main"), None);
-        assert_eq!(train_branch("ci.yml@refs/tags/train/a"), None);
+        let at = |path: &str, event: &str, title: &str| {
+            let mut r = run(1, path, event, "queued", NOW);
+            r.title = title.into();
+            r
+        };
+        assert_eq!(
+            landing_branch(&at("ci.yml@refs/heads/train/a", "workflow_dispatch", "")),
+            Some("train/a")
+        );
+        assert_eq!(landing_branch(&at("ci.yml@refs/heads/main", "workflow_dispatch", "")), None);
+        assert_eq!(landing_branch(&at("ci.yml@refs/tags/train/a", "workflow_dispatch", "")), None);
+    }
+
+    #[test]
+    fn a_declared_landing_run_on_a_branch_skips_a_scheduled_run_and_an_undeclared_dispatch_does_not() {
+        let mut landing = run(5, "ci.yml@refs/heads/ci/landing-run-role", "workflow_dispatch", "in_progress", NOW);
+        landing.title = "ci [dispatch 0123456789abcdef.full.landing]".into();
+        let (live, _) = trains_in_ci(&[landing.clone()], now());
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].branch, "ci/landing-run-role");
+        let mut plain = landing;
+        plain.title = "ci [dispatch 0123456789abcdef.full]".into();
+        assert!(trains_in_ci(&[plain], now()).0.is_empty(), "a trial or a manual run is no landing");
     }
 }
