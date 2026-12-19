@@ -510,6 +510,10 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let mut plan = plan;
     plan["filters"] = package_filters(&plan, &graph, narrow);
     plan["webkit"] = serde_json::json!(wants_webkit(env));
+    // The nightly tier (user decision 797, docs/nightly-tier.toml): decided once here for every half of the run (the paddock-dev legs'
+    // `tier_skip`, the `tier_skip_checks` output, the scope line's `tiered`).
+    let tier = nightly_tier_plan(root, crate::nightly_tier::applies_in(env), &history, &req, &log);
+    plan["tierSkipChecks"] = serde_json::json!(tier.checks.join(","));
     let mut outputs = ci_outputs(&plan, &legs);
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs with what each runner tests (`hostTests` of their contracts).
     let os_runners = crate::plan_ci::os_legs();
@@ -539,9 +543,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let mut emitted_legs: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     // The nightly tier (user decision 797, docs/nightly-tier.toml): a landing leaves paddock-dev's whole-tree tests to the nightly unless
     // the change touches the planner, the graph or the model. Said here, once, and carried to the legs as `tier_skip`.
-    let tier = nightly_tier_plan(root, crate::nightly_tier::applies_in(env), &history, &req, &log);
     let tier_skip = tier.dev_filter.clone();
-    outputs.push(("tier_skip_checks".into(), tier.checks.join(",")));
     for (name, contract, key, workspace_dir) in [
         ("crate_legs", CRATES_CONTRACT, "crates", "crates"),
         ("paddock_dev_legs", PADDOCK_DEV_CONTRACT, "paddockDev", "tools/paddock-dev"),

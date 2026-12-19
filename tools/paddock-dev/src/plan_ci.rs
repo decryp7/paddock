@@ -519,6 +519,8 @@ pub fn ci_outputs(plan: &Value, legs: &[Value]) -> Vec<(String, String)> {
         ),
         ("apps".into(), serde_json::to_string(legs).unwrap_or_default()),
         ("any_app".into(), (!legs.is_empty()).to_string()),
+        // The conformance checks the nightly tier leaves out of this run (nightly_tier, docs/nightly-tier.toml), comma separated; empty: none.
+        ("tier_skip_checks".into(), plan["tierSkipChecks"].as_str().unwrap_or("").to_string()),
     ]);
     out
 }
