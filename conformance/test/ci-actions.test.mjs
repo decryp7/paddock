@@ -1774,16 +1774,8 @@ test('every job that runs check-temp-leaks gets its temp and socket folders firs
 test('every job on a macOS or Windows host gets the job temp folder (job-isolation acquire or job-tmpdir), and only job-tmpdir.sh sets TMPDIR', () => {
   // Exempt, with the reason: a job that checks nothing out and writes no file (none now).
   const exempt = new Map();
-  // Exempt, with the reason, though it checks out: the optional early build of ./dev (ADR 0126). It builds the tool in
-  // the CI home's shared tools folder, as the legs' own `build-jobs` step does before their job-isolation, and takes no slot (a slot held
-  // for the build would be one the legs may need). It must stay an optional job (`continue-on-error: true` on the job).
-  const optionalHostJobs = new Map([['ci.yml:dev-tool-prebuild', 'builds ./dev in the shared tools folder before any slot; the legs do the same in build-jobs']]);
-  for (const where of optionalHostJobs.keys()) {
-    const j = jobsWithHost().find((x) => x.where === where);
-    assert.ok(j && /^ {4}continue-on-error: true$/m.test(j.job.text), `${where}: still an optional job`);
-  }
   for (const { job, kind, where } of jobsWithHost()) {
-    if (kind !== 'host' || exempt.has(where) || optionalHostJobs.has(where)) continue;
+    if (kind !== 'host' || exempt.has(where)) continue;
     assert.ok(setsJobTemp(job.text), `${where}: runs on a host without its own TMPDIR (the runner user's temp folder is local runs' too)`);
   }
   for (const where of exempt.keys()) assert.ok(jobsWithHost().some((j) => j.where === where && !j.job.text.includes('actions/checkout')), `${where}: still exempt (no checkout)`);
@@ -1796,6 +1788,44 @@ test('every job on a macOS or Windows host gets the job temp folder (job-isolati
   assert.ok(files.length > 10, `the files to check were listed (${files.length})`);
   const found = files.filter((f) => f !== 'conformance/ci/job-tmpdir.sh').flatMap((f) => tempWriterLines(read(join(PADDOCK, f))).map((l) => `${f}: ${l.trim()}`));
   assert.deepEqual(found, [], 'only conformance/ci/job-tmpdir.sh sets the temp folder variables');
+});
+
+/**
+ * The host jobs whose script uses the machine's temp folder (`mktemp`, `/tmp`) before the job has its own: the first step that sets
+ * the job's temp folder (job-tmpdir, job-isolation, or build-jobs, which starts with job-tmpdir) must come first. On a Windows host
+ * Git bash's /tmp is the shared temp folder of the runner's user, and run 11070 (dev-tool-prebuild) lost it in the middle of a script
+ * ("could not find /tmp, please create!", then `mktemp` failed): only the job's own folder is the job's to keep.
+ */
+const TEMP_USE = /\bmktemp\b|\/tmp\b|\$\{?TMPDIR\b/;
+const TEMP_SETTER = /- uses: \.\/(?:\.paddock\/)?\.gitea\/actions\/(?:job-tmpdir|job-isolation|build-jobs)\n(?!\s+if: always\(\)\n\s+with:\n\s+mode: (?:release|remove))/;
+const tempBeforeOwnFolder = (jobText) => {
+  const use = jobText.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n').search(TEMP_USE);
+  const setter = jobText.search(TEMP_SETTER);
+  return use >= 0 && (setter < 0 || setter > use);
+};
+
+test('no host job script uses the shared temp folder before the job has its own (positive controls included)', () => {
+  const bad = `    runs-on: windows-latest\n    steps:\n      - run: |\n          blog=$(mktemp)\n      - uses: ./.gitea/actions/job-tmpdir\n`;
+  const good = `    runs-on: windows-latest\n    steps:\n      - uses: ./.gitea/actions/job-tmpdir\n      - run: |\n          blog=$(mktemp)\n`;
+  const never = `    runs-on: windows-latest\n    steps:\n      - run: |\n          blog=$(mktemp)\n`;
+  const commented = `    steps:\n      # mktemp is said here\n      - uses: ./.gitea/actions/job-tmpdir\n`;
+  assert.equal(tempBeforeOwnFolder(bad), true, 'positive control: mktemp before the setter is found');
+  assert.equal(tempBeforeOwnFolder(never), true, 'positive control: mktemp and no setter at all is found');
+  assert.equal(tempBeforeOwnFolder(good), false);
+  assert.equal(tempBeforeOwnFolder(commented), false, 'a comment is not a use');
+  const found = jobsWithHost()
+    .filter(({ kind }) => kind === 'host')
+    .filter(({ job }) => tempBeforeOwnFolder(job.text))
+    .map(({ where }) => where);
+  assert.deepEqual(found, [], 'a host job uses mktemp or /tmp before job-tmpdir, job-isolation or build-jobs');
+});
+
+test('build-jobs, the first action of every host job, sets the job temp folder before any bash of its own, on macOS and Windows', () => {
+  const steps = parseYamlPackage(read(join(ACTIONS, 'build-jobs', 'action.yml'))).runs.steps;
+  assert.equal(steps[0].uses, './.gitea/actions/job-tmpdir', 'its first step');
+  assert.equal(steps[0].if, "runner.os != 'Linux'", 'not in a Linux container (one job per host there; its TMPDIR is its own already)');
+  assert.ok(!steps[0].with || !steps[0].with.mode || steps[0].with.mode === 'setup');
+  assert.ok(steps.findIndex((s) => s.uses === './.gitea/actions/dev-tool-cache') > 0, 'before the ./dev tool cache');
 });
 
 /**
