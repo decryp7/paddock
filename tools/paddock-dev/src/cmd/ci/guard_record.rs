@@ -32,7 +32,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 }
 
 /// `ci guard-record`: records a dispatch guard's first green use in `docs/ci-dispatch-guards.toml` (of the current repository), which
-/// switches it from report-only to blocking in the one step (ER-41). Refuses a run that is not finished and green, not a train's, or not
+/// switches it from report-only to blocking in the one step (ER-41). Refuses a run that is not finished and green, not a landing's, or not
 /// dispatched through `./dev ci dispatch`, and a guard already recorded.
 fn execute(a: &Args) -> Result<Report, CliError> {
     let guard = dispatch_guards::Guard::parse(&a.guard)
@@ -49,19 +49,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         .run(a.run)
         .map_err(CliError::failure)?
         .ok_or_else(|| CliError::failure(format!("the server has no run {}.", a.run)))?;
-    let why = if !run.finished() || run.conclusion != "success" {
-        Some(format!("it is {} {}, not finished and green", run.status, run.conclusion))
-    } else if !dispatch::is_train(run.git_ref()) {
-        Some(format!("it ran on {}, not on a train", run.git_ref()))
-    } else if dispatch::DispatchTag::of_title(&run.title).is_none() {
-        Some("its title carries no dispatch token: it was not dispatched through `./dev ci dispatch`".into())
-    } else {
-        None
-    };
-    if let Some(why) = why {
+    if let Some(why) = refusal(&run) {
         return Err(
             CliError::failure(format!("run {} cannot be recorded for {}: {why}.", a.run, guard.name()))
-                .with_hint("Record a green train run that `./dev ci dispatch` sent after this guard measured and let it go."),
+                .with_hint("Record a green landing run that `./dev ci dispatch` sent after this guard measured and let it go."),
         );
     }
     std::fs::write(&file, updated).map_err(|e| CliError::failure(format!("{} cannot be written: {e}.", file.display())))?;
@@ -74,4 +65,57 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             crate::registers::DISPATCH_GUARDS
         ),
     ))
+}
+
+/// Why a run cannot be recorded as a guard's first green use, `None` when it can: finished and green, a landing (its role,
+/// [`crate::ci_runs::role`]) and dispatched through `./dev ci dispatch` (its title carries the token).
+fn refusal(run: &crate::ci_runs::client::RunInfo) -> Option<String> {
+    if !run.finished() || run.conclusion != "success" {
+        Some(format!("it is {} {}, not finished and green", run.status, run.conclusion))
+    } else if crate::ci_runs::role::of_run(run) != crate::ci_runs::role::Role::Landing {
+        Some(format!("it ran on {}, not as a landing", run.git_ref()))
+    } else if dispatch::DispatchTag::of_title(&run.title).is_none() {
+        Some("its title carries no dispatch token: it was not dispatched through `./dev ci dispatch`".into())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(path: &str, title: &str, conclusion: &str) -> crate::ci_runs::client::RunInfo {
+        crate::ci_runs::client::RunInfo {
+            id: 1,
+            path: path.into(),
+            event: "workflow_dispatch".into(),
+            status: "completed".into(),
+            conclusion: conclusion.into(),
+            head_sha: "h".into(),
+            head_branch: String::new(),
+            created_at: String::new(),
+            run_attempt: 1,
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn a_green_landing_run_is_recorded_and_the_same_run_without_the_landing_token_or_green_is_not() {
+        let at = "ci.yml@refs/heads/ci/landing-run-role";
+        assert_eq!(refusal(&run(at, "ci [dispatch 0123456789abcdef.full.landing]", "success")), None);
+        let plain = refusal(&run(at, "ci [dispatch 0123456789abcdef.full]", "success")).unwrap();
+        assert!(plain.contains("not as a landing"), "{plain}");
+        assert!(
+            refusal(&run(at, "ci [dispatch 0123456789abcdef.full.landing]", "failure"))
+                .unwrap()
+                .contains("not finished and green")
+        );
+        // A train still counts until the train code is deleted, but a run with no token was not dispatched by the tool.
+        assert!(
+            refusal(&run("ci.yml@refs/heads/train/x", "a commit subject", "success"))
+                .unwrap()
+                .contains("no dispatch token")
+        );
+    }
 }

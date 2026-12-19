@@ -1,4 +1,4 @@
-//! The base of a train's landing dispatch (ADR 0117 WP-8, D11, audit gaps G1 and G14).
+//! The base of a landing dispatch (ADR 0117 WP-8, D11, audit gaps G1 and G14).
 //!
 //! A full dispatch of ci.yml on a `train/*` ref used to carry no base, so the plan job read it as "a manual run without a base:
 //! everything" (runs 8610, 8635 and 8647). The landing run now tests the train's diff from main's last commit that the one
@@ -10,16 +10,19 @@
 //! No complete base, or runs that cannot be read, sends nothing: the run plans everything, the safe side. Nightly runs, tags, member
 //! runs, reruns, `os` parts and an app's own gates never get one.
 
-use super::dispatch::is_train;
+use super::role::{self, Role};
 
 /// The workflow input that carries the base of a landing run.
 pub const LANDING_BASE: &str = "landing_base";
 
-/// Whether this dispatch is a landing run: a full ci.yml dispatch on a train ref. Any input that makes it another kind of run (a
-/// `base` makes a member run, `since_run` a rerun, `os` one part, `app` one app's gates) or a base already given leaves it alone.
-pub fn is_landing(workflow: &str, git_ref: &str, inputs: &[(String, String)]) -> bool {
+/// Whether this dispatch is a landing run: a full ci.yml dispatch whose role is landing ([`role::of_dispatch`]: it declares one, or it
+/// is a train ref). Any input that makes it another kind of run (a `base` makes a member run, `since_run` a rerun, `os` one part, `app`
+/// one app's gates) or a base already given leaves it alone.
+pub fn is_landing(workflow: &str, git_ref: &str, landing: bool, inputs: &[(String, String)]) -> bool {
     let set = |k: &str| inputs.iter().any(|(key, v)| key == k && !v.trim().is_empty());
-    workflow == "ci.yml" && is_train(git_ref) && !["base", "since_run", "os", "app", LANDING_BASE].iter().any(|k| set(k))
+    workflow == "ci.yml"
+        && role::of_dispatch(git_ref, landing) == Role::Landing
+        && !["base", "since_run", "os", "app", LANDING_BASE].iter().any(|k| set(k))
 }
 
 /// The inputs of a dispatch with the landing base added when it is a landing run and `lookup` finds one (the commit and the run
@@ -27,11 +30,12 @@ pub fn is_landing(workflow: &str, git_ref: &str, inputs: &[(String, String)]) ->
 pub fn with_landing_base(
     workflow: &str,
     git_ref: &str,
+    landing: bool,
     mut inputs: Vec<(String, String)>,
     lookup: &mut dyn FnMut() -> Result<Option<(String, u64)>, String>,
     warn: &mut dyn FnMut(&str),
 ) -> Vec<(String, String)> {
-    if !is_landing(workflow, git_ref, &inputs) {
+    if !is_landing(workflow, git_ref, landing, &inputs) {
         return inputs;
     }
     match lookup() {
@@ -57,12 +61,14 @@ pub fn with_real_landing_base(
     root: &std::path::Path,
     workflow: &str,
     git_ref: &str,
+    landing: bool,
     inputs: Vec<(String, String)>,
 ) -> Vec<(String, String)> {
     let mut warn = |l: &str| crate::log_text::eline(l);
     with_landing_base(
         workflow,
         git_ref,
+        landing,
         inputs,
         &mut || {
             let mut client = super::client::Client::new(http, target.server, target.repo, target.token);

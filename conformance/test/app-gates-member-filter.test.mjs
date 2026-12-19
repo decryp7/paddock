@@ -15,10 +15,14 @@ const rustStep = () => stepsOf(loadAction('app-gates')).find((s) => s.run?.inclu
  * Runs the Rust step with a fake `cargo` that logs its calls; `list` is what `cargo nextest list` prints (or "FAIL"). A fake `dev`
  * at the workspace root logs its calls too and exits with `devExit` (the rerun check's verdict).
  */
-function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '', graph = '', devExit = 0 }) {
+function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '', graph = '', devExit = 0, nextestArgs = '' }) {
   const dir = mkdtempSync(join(tmpdir(), 'app-gates-'));
   const calls = join(dir, 'calls');
-  writeFileSync(join(dir, 'dev'), ['#!/bin/bash', `echo "dev $*" >> "${calls}"`, `exit ${devExit}`, ''].join('\n'));
+  // `ci nextest-args` prints the workspace contract's build flags (FAKE_NEXTEST_ARGS); every other call ends with `devExit`.
+  writeFileSync(
+    join(dir, 'dev'),
+    ['#!/bin/bash', `echo "dev $*" >> "${calls}"`, 'if [ "$1 $2" = "ci nextest-args" ]; then echo "$FAKE_NEXTEST_ARGS"; exit 0; fi', `exit ${devExit}`, ''].join('\n'),
+  );
   chmodSync(join(dir, 'dev'), 0o755);
   writeFileSync(
     join(dir, 'cargo'),
@@ -39,7 +43,7 @@ function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '',
     cwd: dir,
     env: {
       PATH: `${dir}:${process.env.PATH}`, RUNNER_OS: 'Linux', GITHUB_WORKSPACE: dir, RUNNER_TEMP: dir, FAKE_LIST: list, FAKE_LAST: lastList,
-      NEXTEST_CONFIG: '', FILTER: filter, TESTS_ONLY: testsOnly, GRAPH_FILTER: graph, DISPLAY_TESTS: '', LAST_PACKAGES: last, WINDOWS_CLIPPY: '',
+      NEXTEST_CONFIG: '', CARGO_DIR: 'apps/x', FAKE_NEXTEST_ARGS: nextestArgs, FILTER: filter, TESTS_ONLY: testsOnly, GRAPH_FILTER: graph, DISPLAY_TESTS: '', LAST_PACKAGES: last, WINDOWS_CLIPPY: '',
     },
   });
   let log = '';
@@ -120,4 +124,17 @@ test("the graph's filterset (graph-filter) that selects no test in either half f
   assert.ok(one.calls.some((c) => c.startsWith('cargo clippy')) && one.calls.some((c) => c.startsWith('cargo fmt')), one.calls.join('\n'));
   // The same empty selection as a member filter (not the graph's) is skipped with a notice, as before.
   assert.equal(run({ filter: 'binary_id(=x-a::it)', list: '' }).status, 0);
+});
+
+// ER-62: the workspace's build flags come from its contract through `./dev ci nextest-args --workspace <cargo>` and reach every nextest
+// command of the step, the listing included (run-test.yml builds with the same flags; tools/paddock-dev/tests/it/run_test_workflow.rs).
+test('the contract build flags from ci nextest-args reach every nextest command of the workspace', () => {
+  const r = run({ filter: 'package(=x-a)', list: 'x-a tests::one\n', last: 'x-z', lastList: 'x-z tests::two\n', nextestArgs: '--features=probe' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(r.calls.includes('dev ci nextest-args --workspace apps/x'), r.calls.join('\n'));
+  const nextest = r.calls.filter((c) => c.startsWith('cargo nextest'));
+  assert.ok(nextest.length >= 2, r.calls.join('\n'));
+  for (const c of nextest) assert.match(c, / --features=probe( |$)/, c);
+  // Positive control: without flags none is added.
+  assert.ok(run({}).calls.filter((c) => c.startsWith('cargo nextest')).every((c) => !c.includes('--features')));
 });

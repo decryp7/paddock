@@ -621,9 +621,14 @@ fn nextest(
     if let Some(c) = &a.nextest_config {
         cmd.args(["--config-file", c]);
     }
-    if a.workspace == "crates" {
-        cmd.arg("--all-features");
-    }
+    // The workspace's build flags from its contract (`nextestArgs`: every feature in `crates`), the ones CI's leg and run-test build with (ER-62).
+    let flags = crate::ci_run::contract::nextest_args(root, &a.workspace, false).map_err(|why| {
+        fail(format!(
+            "::error::ci test-cache: the build flags of {} cannot be read: {why}. Next step: fix its paddock.ci.json `nextestArgs`.",
+            a.workspace
+        ))
+    })?;
+    cmd.args(&flags);
     let packages = (!whole).then(|| asked.iter().map(|p| format!("package(={p})")).collect::<Vec<_>>().join(" | "));
     let filter = match (a.filter.as_deref().filter(|f| !f.trim().is_empty()), packages) {
         (Some(user), Some(pk)) => Some(format!("({user}) & ({pk})")),
@@ -1052,9 +1057,12 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
         Ok(None) => return not_measured(format!("run {id} does not exist")),
         Err(e) => return not_measured(format!("run {id} could not be read: {e}")),
     };
-    if run.workflow() != "ci.yml" || !run.git_ref().starts_with("refs/heads/train/") || run.conclusion != "success" {
+    if run.workflow() != "ci.yml"
+        || crate::ci_runs::role::of_run(&run) != crate::ci_runs::role::Role::Landing
+        || run.conclusion != "success"
+    {
         return not_measured(format!(
-            "run {id} is not a green ci.yml run on a train ({} on {}, {})",
+            "run {id} is not a green ci.yml landing run ({} on {}, {})",
             run.workflow(),
             run.git_ref(),
             run.conclusion

@@ -3,7 +3,7 @@
 //! **Why.** Train bk's rule 54 took about 12 h because builder trials took the runners between its apps, and four trials gave up after 2
 //! to 3 h of `--max` spent waiting in `yield_to_trains` and the reservation wait. A wait for a turn is not run time.
 //!
-//! **Order.** Runs that go first ([`super::dispatch::goes_first`]: a `train/*` ref, the throwaway ref of rule 54) are never queued. A
+//! **Order.** Runs that go first ([`super::dispatch::goes_first`]: a landing run, the throwaway ref of rule 54) are never queued. A
 //! builder's trial (`trial/<branch>`) is admitted only when
 //! 1. no run that goes first is queued or running, on any workflow (the shared runners are one machine each),
 //! 2. no train CI sequence holds the local reservation ([`super::reservation::Held`], which covers the gaps between the workflows of a
@@ -367,7 +367,7 @@ impl Probe for TurnProbe<'_, '_> {
                 .push(format!("queue: took over the turn of {} (its holder ended)", gone.describe()));
         }
         let view = View {
-            first_runs: runs.iter().filter(|r| goes_first(r.git_ref())).map(run_text).collect(),
+            first_runs: runs.iter().filter(|r| goes_first(r)).map(run_text).collect(),
             trial_runs: runs
                 .iter()
                 .filter(|r| is_builder_trial(r.git_ref()))

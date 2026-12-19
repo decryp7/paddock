@@ -542,12 +542,8 @@ impl Ports for Real {
     fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, String> {
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
-        let ran = self.own(
-            "dispatch",
-            &wt,
-            &["ci", "dispatch", "ci.yml", "--ref", branch, "--max", &max],
-            self.max,
-        )?;
+        let args = super::dispatch_args(branch, &max, None);
+        let ran = self.own("dispatch", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
     }
 
@@ -617,13 +613,8 @@ impl Ports for Real {
     fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
-        let input = format!("since_run={since}");
-        let ran = self.own(
-            "round",
-            &wt,
-            &["ci", "dispatch", "ci.yml", "--ref", branch, "--input", &input, "--max", &max],
-            self.max,
-        )?;
+        let args = super::dispatch_args(branch, &max, Some(since));
+        let ran = self.own("round", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch (failed-only round)"))
     }
 

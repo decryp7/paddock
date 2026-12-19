@@ -71,7 +71,7 @@ impl Ports for RealPorts {
     }
 
     fn new_dispatch_id(&mut self) -> String {
-        dispatch::new_dispatch_id(&dispatch::RunKind::Part)
+        dispatch::new_dispatch_id(&dispatch::RunKind::Part, false)
     }
 
     fn dispatch(&mut self, gate_ref: &str, sha: &str, rows_json: &str, dispatch_id: &str, stop: &AtomicBool) -> Result<Sent, String> {

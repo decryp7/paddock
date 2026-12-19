@@ -265,6 +265,9 @@ const TRAIN: &str = "refs/heads/train/2026-11-29-a";
 /// What a CI-mode run is given and how its checkout is made.
 struct CiCase<'a> {
     git_ref: &'a str,
+    /// The role the stand-in tool reports for `ci role --is landing` (the real tool reads it from the ref, the event and the dispatch
+    /// token: `ci_runs::role`, tested there). Anything but `landing` is a run the writer must skip.
+    role: &'a str,
     /// The main store the writer checks first (a stand-in server), with its read token.
     main: Option<&'a Store>,
     /// The tool's own hash as it reports it (None: the consumer's hash).
@@ -280,6 +283,7 @@ impl Default for CiCase<'_> {
     fn default() -> Self {
         CiCase {
             git_ref: TRAIN,
+            role: "landing",
             main: None,
             embedded: None,
             dirty: false,
@@ -328,7 +332,7 @@ fn ci_publish(ci: &Store, case: &CiCase) -> CiRun {
     std::fs::write(
         &tool,
         format!(
-            "#!/bin/sh\ncase \"$1 $2\" in\n  'self hash') echo 'embedded {}' ;;\n  '--version ') echo 0 ;;\nesac\n# binary body {}\n",
+            "#!/bin/sh\ncase \"$1 $2\" in\n  'self hash') echo 'embedded {}' ;;\n  '--version ') echo 0 ;;\n  'ci role') [ \"$PADDOCK_TEST_ROLE\" = landing ] ;;\nesac\n# binary body {}\n",
             case.embedded.unwrap_or(&hash),
             hash
         ),
@@ -347,6 +351,7 @@ fn ci_publish(ci: &Store, case: &CiCase) -> CiRun {
         .path_first(&shims)
         .env("CARGO_HOME", f.cargo_home.path())
         .env("GITHUB_REF", case.git_ref)
+        .env("PADDOCK_TEST_ROLE", case.role)
         .env(
             "PADDOCK_DEV_CI_PACKAGES",
             case.base.clone().unwrap_or_else(|| format!("http://{}/generic", ci.addr)),
@@ -513,19 +518,36 @@ fn a_complete_entry_with_other_bytes_is_never_replaced() {
 }
 
 #[test]
-fn a_ref_that_is_not_a_train_is_refused_before_anything_is_asked_of_the_store() {
-    for git_ref in [
-        "refs/heads/main",
-        "refs/heads/feat/x",
-        "refs/tags/v1.0.0",
-        "refs/heads/trains/x",
-        "",
+fn a_run_whose_role_is_not_landing_is_refused_before_anything_is_asked_of_the_store() {
+    // The script asks the tool for the run's role (`ci role --is landing`) and tests no branch name itself: a landing on a branch that
+    // is no train (`./dev land`) uploads, and every other role is skipped whatever its ref.
+    let landing = Store::start(BTreeMap::new(), None);
+    let r = ci_publish(
+        &landing,
+        &CiCase {
+            git_ref: "refs/heads/ci/landing-run-role",
+            ..CiCase::default()
+        },
+    );
+    assert!(
+        !landing.order.lock().unwrap().is_empty(),
+        "a landing on a plain branch uploads: {}",
+        r.last()
+    );
+    for (git_ref, role) in [
+        ("refs/heads/main", "main"),
+        ("refs/heads/feat/x", "other"),
+        ("refs/tags/v1.0.0", "other"),
+        ("refs/heads/trial/x", "trial"),
+        ("refs/heads/train/2026-11-29-a", "other"),
+        ("", "other"),
     ] {
         let store = Store::start(BTreeMap::new(), None);
         let r = ci_publish(
             &store,
             &CiCase {
                 git_ref,
+                role,
                 ..CiCase::default()
             },
         );

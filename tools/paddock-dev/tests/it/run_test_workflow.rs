@@ -136,3 +136,219 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         assert!(found.iter().any(|f| f.contains(want)), "{want:?} not found in {found:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// ER-62, ER-22: run-test builds a workspace's tests as CI's leg of that workspace does. Run-test run 10955 (job 78227) built `crates`
+// without `--all-features`, which ci.yml's crates leg passes, and failed to compile a test that needs the `test-seams` feature. The
+// build flags of a workspace's tests live once, in its contract (`nextestArgs`, read by `contract::nextest_args`), and every leg that
+// runs those tests, and run-test, splices `./dev ci nextest-args --workspace <ws>`: none names a build flag of its own.
+
+/// One leg that runs a workspace's tests: the file, the job (`None` for a composite action), the step's name and the `--workspace`
+/// value its `ci nextest-args` call names.
+const LEGS: [(&str, Option<&str>, &str, &str); 4] = [
+    (
+        ".gitea/workflows/ci.yml",
+        Some("crate"),
+        "Tests (workspace, every feature)",
+        "crates",
+    ),
+    (".gitea/workflows/ci.yml", Some("paddock-dev"), "Tests", "tools/paddock-dev"),
+    (
+        ".gitea/actions/app-gates/action.yml",
+        None,
+        "Rust (${{ inputs.app }}; fmt, clippy, tests on the mock runtime, deny)",
+        "\"$CARGO_DIR\"",
+    ),
+    (
+        ".gitea/workflows/run-test.yml",
+        Some("run-test"),
+        "Tests (stress)",
+        "\"$WORKSPACE\"",
+    ),
+];
+
+/// Cargo flags that change what a test build compiles: only the contract's `nextestArgs` may carry them.
+const BUILD_FLAGS: [&str; 7] = [
+    "--all-features",
+    "--features",
+    "--no-default-features",
+    "--target",
+    "--release",
+    "--cargo-profile",
+    "-F",
+];
+
+fn repo_root() -> std::path::PathBuf {
+    crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
+}
+
+/// The `run` script of the step `step` of `job` (or of the composite action's `runs`) in the YAML `text`.
+fn step_script(text: &str, job: Option<&str>, step: &str) -> Option<String> {
+    let doc = &YamlLoader::load_from_str(text).ok()?[0];
+    let steps = match job {
+        Some(j) => doc["jobs"][j]["steps"].as_vec()?.clone(),
+        None => doc["runs"]["steps"].as_vec()?.clone(),
+    };
+    steps
+        .iter()
+        .find(|s| s["name"].as_str() == Some(step))
+        .and_then(|s| s["run"].as_str().map(str::to_string))
+}
+
+/// What is wrong with one leg's script; empty when it takes its build flags from the contract and names none of its own.
+fn leg_problems(script: &str, workspace: &str, with_config: bool) -> Vec<String> {
+    let mut p = Vec::new();
+    let call = format!("ci nextest-args --workspace {workspace}");
+    let calls: Vec<&str> = script.lines().filter(|l| l.contains("ci nextest-args")).collect();
+    match calls.as_slice() {
+        [line] if line.contains(&call) => {
+            if line.contains("--with-config") != with_config {
+                p.push(format!(
+                    "its call {} --with-config: {line}",
+                    if with_config { "lacks" } else { "has" }
+                ));
+            }
+        }
+        [line] => p.push(format!("its `ci nextest-args` names another workspace than {workspace}: {line}")),
+        other => p.push(format!(
+            "{} `ci nextest-args` calls; one gives the leg its build flags",
+            other.len()
+        )),
+    }
+    if !script.contains("\"${nextest_args[@]}\"") {
+        p.push("the flags `ci nextest-args` printed (nextest_args) reach no cargo command".into());
+    }
+    // The nextest commands only: another tool's flags (`cargo deny --all-features`) are not a test build.
+    let words: Vec<&str> = script
+        .lines()
+        .filter(|l| l.contains("cargo nextest") && !l.trim_start().starts_with('#'))
+        .flat_map(|l| l.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == '"' || c == '\''))
+        .collect();
+    for flag in BUILD_FLAGS {
+        if words.iter().any(|w| *w == flag || w.starts_with(&format!("{flag}="))) {
+            p.push(format!(
+                "it names the build flag {flag} itself; it belongs in the workspace's nextestArgs"
+            ));
+        }
+    }
+    for line in script.lines().filter(|l| l.contains("cargo nextest run")) {
+        if !line.contains("--profile ci") {
+            p.push(format!("a nextest run without --profile ci: {}", line.trim()));
+        }
+    }
+    p
+}
+
+fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
+    let mut out = Vec::new();
+    for (file, job, step, ws) in LEGS {
+        let Some(script) = step_script(&read(file), job, step) else {
+            out.push(format!("{file}: no step {step:?}"));
+            continue;
+        };
+        let run_test = file.ends_with(WORKFLOW);
+        for p in leg_problems(&script, ws, run_test) {
+            out.push(format!("{file} {step:?}: {p}"));
+        }
+        if run_test {
+            let line = script.lines().find(|l| l.contains("cargo nextest run")).unwrap_or_default();
+            // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too.
+            if !line.contains("--workspace") {
+                out.push(format!(
+                    "{file}: its nextest run does not cover the whole workspace (--workspace), as CI's selections do"
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn read_real(file: &str) -> String {
+    std::fs::read_to_string(repo_root().join(file)).unwrap().replace("\r\n", "\n")
+}
+
+#[test]
+fn run_test_and_every_ci_test_leg_take_the_build_flags_from_the_workspace_contract() {
+    assert_eq!(all_leg_problems(read_real), Vec::<String>::new());
+}
+
+#[test]
+fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
+    // Positive controls (ER-33): each break of the real files is seen.
+    let cases: [(&str, &str, &str, &str); 4] = [
+        // The defect of run 10955: run-test builds without the contract's flags.
+        (
+            ".gitea/workflows/run-test.yml",
+            " ${nextest_args[@]+\"${nextest_args[@]}\"}",
+            "",
+            "reach no cargo command",
+        ),
+        // A CI leg that names a feature flag itself again.
+        (
+            ".gitea/workflows/ci.yml",
+            "cargo nextest run \"${sel[@]}\"",
+            "cargo nextest run \"${sel[@]}\" --all-features",
+            "--all-features",
+        ),
+        // A leg that asks for another workspace's flags.
+        (
+            ".gitea/workflows/ci.yml",
+            "--workspace tools/paddock-dev",
+            "--workspace crates",
+            "another workspace",
+        ),
+        // run-test without the config file an app's leg gets from the plan.
+        (".gitea/workflows/run-test.yml", " --with-config", "", "lacks --with-config"),
+    ];
+    for (file, from, to, want) in cases {
+        let real = read_real(file);
+        let broken = real.replacen(from, to, 1);
+        assert_ne!(broken, real, "the break for {want:?} changed nothing: the file moved on");
+        let found = all_leg_problems(|f| if f == file { broken.clone() } else { read_real(f) });
+        assert!(found.iter().any(|f| f.contains(want)), "{want:?} not found in {found:?}");
+    }
+}
+
+#[test]
+fn the_contract_gives_each_workspace_its_build_flags() {
+    use paddock_dev::ci_run::contract::nextest_args;
+    let root = repo_root();
+    assert_eq!(nextest_args(&root, "crates", false).unwrap(), ["--all-features"]);
+    assert_eq!(nextest_args(&root, "tools/paddock-dev", false).unwrap(), Vec::<String>::new());
+    // No contract names tools/throttle's workspace (ci.yml's quick job runs it plainly): no flags.
+    assert_eq!(nextest_args(&root, "tools/throttle", false).unwrap(), Vec::<String>::new());
+    // A demo's tests run under the shared nextest configuration its contract names, relative to its workspace folder.
+    assert_eq!(
+        nextest_args(&root, "apps/shell-demo/src-tauri", true).unwrap(),
+        ["--config-file", "../../../crates/.config/nextest-demos.toml"]
+    );
+    assert_eq!(
+        nextest_args(&root, "apps/shell-demo/src-tauri", false).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(nextest_args(&root, "../outside", false).is_err());
+}
+
+/// The crate-coverage query (C37's member-tested half) reads the workflow text: a leg that splices the contract's flags reads with them in
+/// place, so moving `--all-features` into `crates/paddock.ci.json` leaves every member covered.
+#[test]
+fn a_reader_of_the_workflow_text_sees_the_contract_s_flags_in_place() {
+    use paddock_dev::ci_run::contract::{NEXTEST_ARGS_SPLICE, expand_nextest_args};
+    let root = repo_root();
+    let line = format!("cargo nextest run \"${{sel[@]}}\" {NEXTEST_ARGS_SPLICE} --profile ci");
+    assert_eq!(
+        expand_nextest_args(&root, "crates", &line).unwrap(),
+        "cargo nextest run \"${sel[@]}\" --all-features --profile ci"
+    );
+    assert_eq!(
+        expand_nextest_args(&root, "tools/paddock-dev", &line).unwrap(),
+        "cargo nextest run \"${sel[@]}\" --profile ci"
+    );
+    // The real crates leg splices exactly this text (else the query would read it without its flags).
+    let ci = read_real(".gitea/workflows/ci.yml");
+    let leg = step_script(&ci, Some("crate"), "Tests (workspace, every feature)").unwrap();
+    assert!(
+        leg.lines()
+            .any(|l| l.contains("cargo nextest run") && l.contains(NEXTEST_ARGS_SPLICE))
+    );
+}

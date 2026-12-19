@@ -272,8 +272,8 @@ pub fn read_allowed(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> 
     }
 }
 
-/// Whether this run may write records (§7). A local run may (its store is its own); in CI only `refs/heads/main` and
-/// `refs/heads/train/*` may, and never a run that declared a rerun (`PLAN_SINCE_RUN`: it ran only the failed tests, so it did not run
+/// Whether this run may write records (§7). A local run may (its store is its own); in CI only a run whose role writes records may
+/// ([`crate::ci_runs::role::Role::writes_records`]: main and a landing), and never a run that declared a rerun (`PLAN_SINCE_RUN`: it ran only the failed tests, so it did not run
 /// the target in full).
 pub fn write_allowed(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     let get = |k: &str| env(k).unwrap_or_default();
@@ -283,11 +283,15 @@ pub fn write_allowed(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String>
     if get("GITHUB_ACTIONS").is_empty() && get("GITEA_ACTIONS").is_empty() {
         return Ok(());
     }
-    let r = get("GITHUB_REF");
-    if r == "refs/heads/main" || r.starts_with("refs/heads/train/") {
+    let role = crate::ci_runs::role::of_env(env);
+    if role.writes_records() {
         Ok(())
     } else {
-        Err(format!("only main and train runs write records, this run is on `{r}`"))
+        Err(format!(
+            "only main and landing runs write records, this run is on `{}` and is a {} run",
+            get("GITHUB_REF"),
+            role.name()
+        ))
     }
 }
 
