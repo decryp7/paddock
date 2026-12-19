@@ -1,14 +1,15 @@
 //! A minimal synchronous DevTools-protocol client: one thread owns the WebSocket, callers send a command and wait
 //! for its reply; events go to a bounded log that callers wait on. Sessions and targets a caller watches are marked
 //! gone when the browser reports them detached, destroyed or crashed (the user closed the window), whatever the log
-//! has dropped since.
+//! has dropped since. Downloads the browser reported begun and not yet ended are kept too, whatever the log has dropped, so a
+//! close can end them first ([`Connection::downloads_in_progress`]).
 
 use crate::{Error, Result};
 use paddock_jobs::time::{Clock, SystemClock};
 use paddock_proc::Progress;
 use paddock_proc::hang::{HangWatch, Verdict};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -20,6 +21,9 @@ use tungstenite::protocol::WebSocketConfig;
 
 const MAX_MESSAGE: usize = 32 << 20;
 const MAX_EVENTS: usize = 1024;
+/// The most downloads in progress the connection keeps track of (a page that starts more is past any real use; the rest are
+/// logged and not tracked).
+const MAX_DOWNLOADS: usize = 1024;
 
 /// How [`Connection::wait_event_or_lost`] ended.
 #[derive(Debug, Clone)]
@@ -47,6 +51,10 @@ pub struct Event {
 struct Events {
     seq: u64,
     log: VecDeque<(u64, Event)>,
+    /// The guids of the downloads the browser reported begun (`Browser.downloadWillBegin`) and not yet ended
+    /// (`Browser.downloadProgress` with a state other than `inProgress`). Chrome sends both only when downloads were set up with
+    /// `eventsEnabled` (`Browser.setDownloadBehavior`). Under the same lock as the log, so its condition variable wakes a wait on it.
+    downloads: BTreeSet<String>,
 }
 
 struct Inner {
@@ -54,6 +62,8 @@ struct Inner {
     received: AtomicU64,
     /// How many times a watched wait looked at the browser's progress ([`Connection::call_watched`]; tests wait on it).
     looks: AtomicU64,
+    /// How many waits for a download's end found it still in progress ([`Connection::wait_downloads_ended`]; tests wait on it).
+    download_waits: AtomicU64,
     /// What [`Connection::call_watched`] judges the browser by; [`Watch::default`] until the launcher sets it.
     watch: Mutex<Watch>,
     pending: Mutex<HashMap<u64, Sender<std::result::Result<Value, String>>>>,
@@ -146,6 +156,7 @@ impl Connection {
         let inner = Arc::new(Inner {
             received: AtomicU64::new(0),
             looks: AtomicU64::new(0),
+            download_waits: AtomicU64::new(0),
             watch: Mutex::new(Watch::default()),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(Events::default()),
@@ -229,6 +240,12 @@ impl Connection {
     #[doc(hidden)]
     pub fn looks(&self) -> u64 {
         self.inner.looks.load(Ordering::Acquire)
+    }
+
+    /// How often a wait for a download's end found it in progress so far (tests let the download end only after one did).
+    #[doc(hidden)]
+    pub fn download_waits(&self) -> u64 {
+        self.inner.download_waits.load(Ordering::Acquire)
     }
 
     /// Sends a command and waits for its reply for as long as the browser makes progress (user decision 763): no fixed
@@ -367,6 +384,40 @@ impl Connection {
             .filter(|(s, _)| *s > since)
             .cloned()
             .collect()
+    }
+
+    /// The downloads the browser reported begun and not yet ended (their guids, in guid order). A browser asked to close
+    /// while one is in progress may never quit: Chrome on macOS holds its quit on a modal "download in progress" alert that nobody
+    /// answers (CI run 11032), so [`crate::Chromium::close_gracefully`] ends them first.
+    pub fn downloads_in_progress(&self) -> Vec<String> {
+        lock(&self.inner.events).downloads.iter().cloned().collect()
+    }
+
+    /// Waits, at most `timeout`, until the browser reported each of `guids` ended; returns those still in progress (empty when
+    /// all ended, or at once when none was in progress). A connection that ended ends the wait too: its browser is gone.
+    pub fn wait_downloads_ended(&self, guids: &[String], timeout: Duration) -> Vec<String> {
+        let end = Instant::now() + timeout;
+        let mut g = lock(&self.inner.events);
+        loop {
+            let live: Vec<String> = guids
+                .iter()
+                .filter(|guid| g.downloads.contains(*guid))
+                .cloned()
+                .collect();
+            if live.is_empty() || self.is_closed() {
+                return live;
+            }
+            let Some(left) = end.checked_duration_since(Instant::now()) else {
+                return live;
+            };
+            self.inner.download_waits.fetch_add(1, Ordering::AcqRel);
+            g = self
+                .inner
+                .cv
+                .wait_timeout(g, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// [`Connection::wait_event`] that also ends, with [`Waited::Lost`], once events after `since` have left the bounded
@@ -532,7 +583,11 @@ fn dispatch(inner: &Inner, text: &str) {
         if GONE_EVENTS.contains(&m) {
             mark_gone(inner, v.get("params").unwrap_or(&Value::Null));
         }
+        let tracked = track_download(inner, m, v.get("params").unwrap_or(&Value::Null));
         if !kept(m, v.get("params")) {
+            if tracked {
+                inner.cv.notify_all();
+            }
             return;
         }
         let mut g = lock(&inner.events);
@@ -554,6 +609,37 @@ fn dispatch(inner: &Inner, text: &str) {
         }
         drop(g);
         inner.cv.notify_all();
+    }
+}
+
+/// Keeps [`Events::downloads`] current from a browser event; true when it changed.
+fn track_download(inner: &Inner, method: &str, params: &Value) -> bool {
+    let Some(guid) = params.get("guid").and_then(Value::as_str) else {
+        return false;
+    };
+    let mut g = lock(&inner.events);
+    match method {
+        "Browser.downloadWillBegin" if g.downloads.len() < MAX_DOWNLOADS => {
+            log::debug!("A download began: {guid}");
+            g.downloads.insert(guid.to_string())
+        }
+        "Browser.downloadWillBegin" => {
+            log::warn!(
+                "A download began past the {MAX_DOWNLOADS} the connection tracks and is not tracked: {guid}"
+            );
+            false
+        }
+        "Browser.downloadProgress" => match params.get("state").and_then(Value::as_str) {
+            Some("inProgress") | None => false,
+            Some(state) => {
+                let ended = g.downloads.remove(guid);
+                if ended {
+                    log::debug!("A download ended ({state}): {guid}");
+                }
+                ended
+            }
+        },
+        _ => false,
     }
 }
 
@@ -665,6 +751,7 @@ mod tests {
         Inner {
             received: AtomicU64::new(0),
             looks: AtomicU64::new(0),
+            download_waits: AtomicU64::new(0),
             watch: Mutex::new(Watch::default()),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(Events::default()),
@@ -711,6 +798,44 @@ mod tests {
         let kept: Vec<&str> = g.log.iter().map(|(_, e)| e.method.as_str()).collect();
         assert_eq!(kept, ["Network.loadingFailed", "Page.frameNavigated"]);
         assert_eq!(g.log[0].1.params["type"], "Document");
+    }
+
+    /// A download is in progress from the browser's `Browser.downloadWillBegin` until a `Browser.downloadProgress` that is
+    /// not `inProgress`, whatever the bounded log has dropped meanwhile.
+    #[test]
+    fn a_download_is_in_progress_until_the_browser_reports_it_ended() {
+        let i = inner();
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadWillBegin","params":{"guid":"G1","url":"http://a.test/z.zip"}}"#,
+        );
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadWillBegin","params":{"guid":"G2","url":"http://a.test/y.zip"}}"#,
+        );
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadProgress","params":{"guid":"G1","state":"inProgress"}}"#,
+        );
+        for n in 0..MAX_EVENTS + 1 {
+            dispatch(
+                &i,
+                &format!(r#"{{"method":"Debug.event","params":{{"n":{n}}}}}"#),
+            );
+        }
+        assert_eq!(
+            lock(&i.events).downloads.iter().collect::<Vec<_>>(),
+            ["G1", "G2"]
+        );
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadProgress","params":{"guid":"G1","state":"canceled"}}"#,
+        );
+        dispatch(
+            &i,
+            r#"{"method":"Browser.downloadProgress","params":{"guid":"G2","state":"completed"}}"#,
+        );
+        assert!(lock(&i.events).downloads.is_empty());
     }
 
     #[test]

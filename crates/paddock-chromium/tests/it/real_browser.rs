@@ -487,6 +487,59 @@ fn a_cancelled_load_says_whether_it_was_a_download_or_replaced() {
     );
 }
 
+/// A browser closed right after a load turned into a download exits by itself. The driver denies downloads, but Chrome
+/// cancels a denied one a moment after `Page.navigate` has answered; a `Browser.close` in that moment found a download in
+/// progress, and on macOS Chrome then held its quit on a modal "download in progress" alert (`NSAlert runModal`) that nobody
+/// answers, until the tree was ended (CI run 11032: answered, no exit in 300 s). The download's body is held at the server, so
+/// the download cannot end by itself before the close: only its denial ends it.
+#[test]
+fn a_browser_closed_right_after_a_download_exits_by_itself() {
+    let Some(exe) = require_browser() else { return };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        for s in listener.incoming().map_while(Result::ok) {
+            let held = held.clone();
+            std::thread::spawn(move || {
+                let mut s = s;
+                let _ = s.set_read_timeout(Some(paddock_testkit::HANG_GUARD));
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 16 << 10 {
+                    match std::io::Read::read(&mut s, &mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                // The head of a large attachment and its first bytes; the rest never comes while the test runs.
+                let _ = std::io::Write::write_all(
+                    &mut s,
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=held.zip\r\nContent-Length: 10000000\r\n\r\nPK",
+                );
+                held.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+            });
+        }
+    });
+    let base = tempfile::tempdir().unwrap();
+    let mut b = Chromium::launch(&exe, &options(base.path())).expect("Chrome for Testing starts");
+    let page = b.start_page().unwrap();
+    let e = page
+        .navigate(
+            &format!("http://127.0.0.1:{port}/held.zip"),
+            Duration::from_secs(30),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("file download"), "{e}");
+    let exited = close_by_itself(&mut b);
+    assert!(
+        exited.0,
+        "Browser.close right after a download ends the browser by itself (waited {:?})",
+        exited.1
+    );
+}
+
 /// How long a loaded CI runner may take to let Chrome exit after `Browser.close` is a property of the machine, not of the
 /// driver (macOS 6662 and 6726 and Windows 6726 took more than `CLOSE_GRACE`, 5 s, with the test otherwise fine). The test
 /// asserts the mechanism, that the browser exits by itself and is not killed, and waits for that exit on the condition; the

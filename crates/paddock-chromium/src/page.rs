@@ -195,11 +195,13 @@ impl Page {
             json!({"enabled": true}),
         );
         p.first_call(ask, "Network.enable", json!({}))?;
-        // Downloads are never wanted from a page that is only read.
+        // Downloads are never wanted from a page that is only read. Chrome still starts a download it denies and cancels it a
+        // moment later; with `eventsEnabled` it reports both (`Browser.downloadWillBegin`, `Browser.downloadProgress`), so the
+        // connection knows which are still in progress and a close ends them first (`Chromium::close_gracefully`).
         let _ = ask(
             None,
             "Browser.setDownloadBehavior",
-            json!({"behavior": "deny"}),
+            json!({"behavior": "deny", "eventsEnabled": true}),
         );
         Ok(p)
     }
@@ -360,6 +362,9 @@ impl Page {
         let Some(e) = r.get("errorText").and_then(Value::as_str) else {
             return self.wait_load(since, left());
         };
+        if r.get("isDownload").and_then(Value::as_bool) == Some(true) {
+            self.await_denied_download(&r, since, left());
+        }
         // Chrome cancels this navigation in the same step that starts the one replacing it, and sends that start just
         // after this reply. Any later reply comes after it, so one more (browser-side) call is the barrier.
         let _ = self.call("Page.getNavigationHistory", json!({}));
@@ -385,6 +390,42 @@ impl Page {
             }
         }
         Err(not_loaded(e, &r, newer.as_deref(), &trace))
+    }
+
+    /// Waits, at most `timeout`, until the browser reported the download this load turned into (`reply`, the answer to
+    /// `Page.navigate`) begun and ended: the page denies downloads, but Chrome starts a denied download and cancels it only a
+    /// moment after `Page.navigate` has answered, and reports it with events that may come later than the answer. Until then the
+    /// browser has a download in progress, and Chrome on macOS holds a quit during one on a modal alert that nobody answers (CI
+    /// run 11032). A download the browser does not report in time is logged; the load's error stands either way.
+    fn await_denied_download(&self, reply: &Value, since: u64, timeout: Duration) {
+        let start = Instant::now();
+        let frame = reply.get("frameId").and_then(Value::as_str);
+        let began = self.conn.wait_event(since, timeout, |e| {
+            e.method == "Browser.downloadWillBegin"
+                && e.params.get("frameId").and_then(Value::as_str) == frame
+        });
+        let Some(guid) = began
+            .as_ref()
+            .and_then(|e| e.params.get("guid").and_then(Value::as_str))
+        else {
+            log::warn!(
+                "The load turned into a download the browser did not report within {timeout:?} (frame {frame:?})"
+            );
+            return;
+        };
+        let left = self
+            .conn
+            .wait_downloads_ended(&[guid.to_string()], timeout.saturating_sub(start.elapsed()));
+        if left.is_empty() {
+            log::debug!(
+                "The download {guid} of this load ended after {:?}",
+                start.elapsed()
+            );
+        } else {
+            log::warn!(
+                "The download {guid} of this load was still in progress after {timeout:?}; a close cancels it"
+            );
+        }
     }
 
     /// Goes back one entry in the page's history and waits for it to load (a slow load is not an error).

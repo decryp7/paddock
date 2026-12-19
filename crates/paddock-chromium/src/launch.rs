@@ -918,6 +918,7 @@ impl Chromium {
         self.stop.cancel();
         let mut exited = !self.proc().is_running();
         if !exited && !self.conn.is_closed() {
+            self.end_downloads(grace);
             let answer = self.conn.call(
                 None,
                 "Browser.close",
@@ -948,6 +949,44 @@ impl Chromium {
         }
         cleanup(&self.dir, self.throwaway);
         exited
+    }
+
+    /// Cancels every download the browser still has in progress and waits, at most `grace`, until it reported them ended, so
+    /// the `Browser.close` that follows finds none. A load that turned into a download already waited for its own to end
+    /// ([`crate::Page::navigate`]); this ends the ones a page started by itself. Chrome on macOS holds a quit with a download in progress on a modal
+    /// "download in progress" alert (`NSAlert runModal` on its main thread) that nobody answers, and never exits: CI run 11032
+    /// waited 300 s for a browser closed a moment after a load turned into a download, before Chrome had cancelled the download
+    /// it was told to deny. A download that does not end within `grace` is logged, and the close goes on (past its own grace
+    /// the tree is ended).
+    fn end_downloads(&self, grace: Duration) {
+        let live = self.conn.downloads_in_progress();
+        if live.is_empty() {
+            return;
+        }
+        log::info!(
+            "Ending {} download(s) in progress before Browser.close: {live:?}",
+            live.len()
+        );
+        // per-item: DevTools cancels one download per command (`Browser.cancelDownload` takes one guid); a page has at most a few.
+        for guid in &live {
+            if let Err(e) = self.conn.call(
+                None,
+                "Browser.cancelDownload",
+                json!({"guid": guid}),
+                grace.min(Duration::from_secs(2)),
+            ) {
+                log::debug!("Browser.cancelDownload {guid} was not answered: {e}");
+            }
+        }
+        let left = self.conn.wait_downloads_ended(&live, grace);
+        if left.is_empty() {
+            log::info!("The downloads ended before Browser.close");
+        } else {
+            log::warn!(
+                "{} download(s) still in progress after {grace:?}; Browser.close may not end the browser: {left:?}",
+                left.len()
+            );
+        }
     }
 
     /// Whether the browser answered the last `Browser.close` that [`close_gracefully`](Self::close_gracefully) sent

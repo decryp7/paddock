@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-chromium`: a browser closed right after a download quits by itself
+- `Page::navigate` on an address that turns into a download returns its error only once the browser reported the denied download ended (within
+  the load's timeout), and `Chromium::close_gracefully` cancels downloads a page started by itself before it sends `Browser.close`. Chrome on
+  macOS held a quit during a download on a modal alert nobody answers (CI run 11032). New on `Connection`: `downloads_in_progress` and
+  `wait_downloads_ended`.
+
 ### `paddock-chromium`: commands are waited for while the browser makes progress (user decision 763)
 - A command after the start (a page's commands, `Target.getTargets`, `Target.getTargetInfo`, a script, a snapshot) is no longer ended by a
   fixed 10 s (`page.rs` CALL) or 5/10 s (`LATER_LIST`, `LATER_CALL`) deadline: `Connection::call_watched` waits while the browser makes

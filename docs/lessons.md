@@ -5692,3 +5692,30 @@ files still define a `wait(ms)` helper and nothing checks for it.
 - **From the local gates on d2bf6ede3, in packages the change did not reach (each FLAKY: failed once, passed its retry):**
   `paddock-testkit-start reap::tests::wait_ends_at_its_bound_while_a_child_runs_and_reports_gone_after_the_end` (gate row tests crates, commit d2bf6ede3); log /Volumes/vault-dev/dev.decryptology.net/paddock/.git/paddock-pre-push/logs/10233-18f29376fb7132c8/tests-crates-31b291b80da5.log.
   Next: a failing reproduction for each first.
+
+## A browser closed a moment after a denied download never quit: Chrome on macOS held the quit on a modal alert (2026-12-19, fix/chromium-cancelled-load, ER-12, ER-28)
+
+ci.yml run 11032 (job 79207, crate (macos-latest), b3cd8750f): `paddock-chromium::it real_browser::a_cancelled_load_says_whether_it_was_a_download_or_replaced`
+failed once and passed its retry: "answered = Some(true), exited by itself = false, waited 300.1 s". The earlier failures of this test
+(macOS 6662, Windows 6726) were slow exits judged by the 5 s grace; this browser never quit.
+
+**Root cause:** the test's first load is a zip. The page denies downloads (`Browser.setDownloadBehavior`), but Chrome starts a denied
+download and cancels it only after `Page.navigate` has answered. A `Browser.close` in between finds a download in progress, and Chrome on
+macOS puts up a modal alert (main thread in `[NSAlert runModal]`, by `sample`) that nobody answers, headless or not.
+
+**Hypotheses:** a root stuck in the kernel's exit: refuted, the macOS unified log shows it alive and idle until the forced end. The held
+`/held` socket: refuted, a test without one closes with the same times under the same load (100 runs each, at most 10.5 s). The
+temp-folder read at quit: `MAC_CHROMIUM_TMPDIR` is set. The alert: the CI browser left the same trace in the unified log as a probe
+browser known to sit in the alert (a glass window made key, WindowServer's "AppVisible"); the passing retry and a control left neither.
+IconServices faults (ExcUserFault reports) are noise: the passing retry had one too. **Not shown:** in CI two more loads ran between the
+download and the close, and the longest cancel measured here was 86 ms, so why it took that much longer in CI is inferred from its load.
+
+**Both ways (pinned Chrome 156, one Mac, one worker, interleaved):** close on the answer of the load: 7 of 20 never exited; close after the
+browser's own `canceled` report: 0 of 20. **Fix:** the page asks for download events, a load that became a download returns only once the
+browser reported that download ended, and `close_gracefully` cancels downloads a page started by itself before `Browser.close`. A first
+version that looked only at close time still hung once in 60 runs: the event that a download began can come after the answer too.
+
+**Why the logs did not show it:** the close logged its result only; the driver now logs each download's begin and end and what a close ended.
+**Class: a DevTools answer comes before the browser has finished what the command started** (a new tab's own first navigation cancelling the
+load, Spotter Windows runs 6473 and 6563; the replaced navigation's barrier in `Page::navigate`; now a denied download). **Rule:** wait for
+the browser's own report of the end, never for the answer. Spotter's and Debrief's driver copies have the same gap (docs/known-copies.toml, `browser-driver`).

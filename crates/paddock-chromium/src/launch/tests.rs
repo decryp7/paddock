@@ -475,6 +475,91 @@ fn a_throwaway_profile_keeps_the_short_grace_and_a_kept_one_gets_the_long_one() 
     assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
 }
 
+/// Regression (CI run 11032, macOS): a browser closed a moment after a load turned into a download never exited (answered, 300
+/// s, then ended). The page denies downloads, but Chrome starts a denied download and cancels it only after `Page.navigate` has
+/// answered, and Chrome on macOS holds a quit with a download in progress on a modal alert nobody answers. The load therefore
+/// returns only once the browser reported its download ended: the fake holds the denial back (`SlowDownloads`) until the test
+/// lets it go, once the load waits for it (a load that does not wait has returned by then, with the download in progress).
+#[test]
+fn a_load_that_turns_into_a_download_returns_once_the_browser_ended_the_download() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    let p = b.start_page().unwrap();
+    let (e, live_at_return) = std::thread::scope(|s| {
+        let load = s.spawn(|| {
+            let e = p.navigate("https://a.test/z.zip", Duration::from_secs(60));
+            (e, b.conn.downloads_in_progress())
+        });
+        wait_until("the load waits for its download, or returned", || {
+            b.conn.download_waits() > 0 || load.is_finished()
+        });
+        f.fake.act(UserAction::FinishDownloads).unwrap();
+        load.join().unwrap()
+    });
+    let e = e.unwrap_err().to_string();
+    assert!(e.contains("file download"), "{e}");
+    assert!(
+        live_at_return.is_empty(),
+        "the load returned while its download was still in progress: {live_at_return:?}; calls {:?}",
+        f.fake.calls()
+    );
+}
+
+/// A download the page started by itself (no load of the driver's waited for it) is cancelled by the close, and only after the
+/// browser reported it ended is `Browser.close` sent: the fake, like Chrome on macOS, never ends on a close during a download.
+#[test]
+fn a_close_ends_a_download_the_page_started_first_and_the_browser_exits_by_itself() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    let _p = b.start_page().unwrap();
+    f.fake.act(UserAction::StartDownload).unwrap();
+    wait_until("the connection hears the page's download begin", || {
+        !b.conn.downloads_in_progress().is_empty()
+    });
+    let exited = b.close_gracefully(paddock_testkit::HANG_GUARD);
+    let calls = f.fake.calls();
+    assert!(
+        exited,
+        "Browser.close during a download in progress never ends the browser: {calls:?}"
+    );
+    let at = |m: &str| calls.iter().position(|c| c == m);
+    let (cancel, ended, close) = (
+        at("Browser.cancelDownload"),
+        at("download ended"),
+        at("Browser.close"),
+    );
+    assert!(
+        cancel.is_some() && cancel < ended && ended < close,
+        "the download is cancelled and ended before Browser.close: {calls:?}"
+    );
+}
+
+/// A browser with no download in progress is closed at once: nothing is cancelled first.
+#[test]
+fn a_close_without_a_download_cancels_nothing() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    let p = b.start_page().unwrap();
+    let e = p
+        .navigate("https://a.test/z.zip", Duration::from_secs(10))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("file download"), "{e}");
+    // The browser carried out its denial (the fake does so at once without `SlowDownloads`); the connection saw it end.
+    wait_until("the denied download is reported ended", || {
+        b.conn.downloads_in_progress().is_empty()
+    });
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    let calls = f.fake.calls();
+    assert!(
+        !calls.iter().any(|c| c == "Browser.cancelDownload"),
+        "{calls:?}"
+    );
+}
+
 #[test]
 fn a_browser_that_ignores_close_is_ended_after_the_grace() {
     let f = Fixture::new(Mode::IgnoreClose, 1);
