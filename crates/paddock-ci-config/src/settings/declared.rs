@@ -99,7 +99,7 @@ pub const DECLARED: &[Decl] = &[
     d("PADDOCK_BUILD_COMMIT", Text, Handoff, None, "The commit a build was made from (set for the build, shown by About)."),
     d("PADDOCK_BUILD_DATE", Text, Handoff, None, "The UTC date of a build."),
     d("PADDOCK_BUILD_FOLDER", Path, Handoff, None, "The job's build folder; a base folder of the compile cache."),
-    d("PADDOCK_BUILD_FOLDER_KEPT", Exact("1"), Handoff, None, "Set by build-folder when the build folder outlives the job (a host runner's): setup-rust then leaves cargo's incremental builds on."),
+    d("PADDOCK_BUILD_FOLDER_KEPT", Exact("1"), Handoff, None, "Set by build-folder when the build folder outlives the job (a host runner's): setup-rust then turns cargo's incremental builds on (not in a release or rule 54 run)."),
     d("PADDOCK_CGROUP_DIR", Path, TestOnly, None, "Where the job's own cgroup (v2) memory files are read from (default /sys/fs/cgroup; a test hook)."),
     d("PADDOCK_CI_ASSUME_WINDOWS", Exact("1"), TestOnly, None, "Makes the build-jobs sizing read as Windows on another OS."),
     d("PADDOCK_CI_HOME", Path, Machine, None, "The folder a runner keeps its job homes under."),

@@ -386,18 +386,6 @@ jobs:
 
       - uses: ./.gitea/actions/host-tools
 
-      # TEMPORARY probe (user decision 792b): why the kept folder's incremental cache stays empty. Names only, and the one value.
-      - name: Incremental probe (temporary)
-        if: runner.os != 'Linux'
-        shell: bash
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
-        run: |
-          echo "probe: CARGO_INCREMENTAL=${CARGO_INCREMENTAL-<unset>} CARGO_BUILD_INCREMENTAL=${CARGO_BUILD_INCREMENTAL-<unset>} wrapper=${RUSTC_WRAPPER-none}"
-          echo "probe: env names: $(env | sed 's/=.*//' | grep -E '^(CARGO|RUST|SCCACHE)' | sort | tr '\n' ' ')"
-          echo "probe: ci.toml:"; cat .cargo/ci.toml || true
-          out=$(cargo rustc --lib -v --locked -- --print=cfg 2>&1 || true)
-          printf '%s\n' "$out" | grep -E "Running|incremental" | cut -c1-600 || true
-
       # The tool's lockfile must follow the lockfiles of the crates/ it uses by path (they change dependencies in their own PRs).
       # A leg with a filter (a rerun of failed tests) runs only the tests: its other steps passed in the earlier run.
       - name: Lockfile is current
@@ -508,8 +496,7 @@ jobs:
         run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
       # The kept build folder stays within its cap (this job's own folder only, after the builds). The cap leaves room for the incremental
-      # caches (user decision 792b): the folder is 19 GiB without them (macOS, run 10997), so the default 20 GiB removed them after every job
-      # and the next build started cold.
+      # caches (user decision 792b): the folder is 19 GiB without them (macOS, run 10997), and over the cap the prune removes them first.
       - uses: ./.gitea/actions/prune-build-folder
         if: always() && runner.os != 'Linux'
         with:

@@ -164,7 +164,7 @@ pub fn run_with(
         return step.fail(e, "run this step in a runner job.");
     }
     // A host runner's folder outlives the job, the one case where incremental builds pay: the previous build is on disk. `ci setup-rust`
-    // reads this declared variable (settings::PADDOCK_BUILD_FOLDER_KEPT) and leaves cargo's incremental builds on; a Linux container's
+    // reads this declared variable (settings::PADDOCK_BUILD_FOLDER_KEPT) and turns cargo's incremental builds on (a release or rule 54 run excepted); a Linux container's
     // `target/` is new every run and sets nothing.
     if os != "Linux"
         && let Err(e) = step.append_to("GITHUB_ENV", &format!("{}=1", PADDOCK_BUILD_FOLDER_KEPT.name))

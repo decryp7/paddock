@@ -46,6 +46,6 @@ case "$dir" in *"'"*) echo "::error::build-folder: the build folder $dir has a q
 printf "# Written by build-folder.sh for this CI job (git-ignored).\n%s[target.'cfg(all())']\nrustflags = ['--remap-path-prefix=%s=/paddock-target']\n" "$target_dir_line" "$dir" > "$ws/.cargo/ci.toml"
 echo "PADDOCK_BUILD_FOLDER=$dir" >> "$out"
 # A folder that outlives the job (a host runner's): the one fact `ci setup-rust` reads to leave cargo's incremental builds on (user decision
-# 792b; ci_host::build_folder::KEPT_FOLDER_VAR). The shell setup-rust of a release or tag run ignores it and keeps CARGO_INCREMENTAL=0.
+# 792b; the PADDOCK_BUILD_FOLDER_KEPT setting). The shell setup-rust of a release or tag run ignores it and keeps CARGO_INCREMENTAL=0.
 if [ "$RUNNER_OS" != Linux ]; then echo "PADDOCK_BUILD_FOLDER_KEPT=1" >> "$out"; fi
 echo "build folder: $dir"

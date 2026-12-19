@@ -32,9 +32,9 @@ use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
 use paddock_ci_config::settings::sccache::{S3Ci, S3Off};
 use paddock_ci_config::settings::{
-    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB,
-    PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
-    PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
+    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_RELEASE,
+    PADDOCK_CI_SCCACHE_GB, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT,
+    PADDOCK_SCCACHE_REDIS_ENDPOINT, PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
 };
 use paddock_env::Vars;
 use sha2::{Digest, Sha256};
@@ -403,14 +403,24 @@ pub fn seen_by_the_job() -> String {
 /// Remove it once the pinned sccache passes a response file to rustc; cargo may drop the variable in a later release.
 pub const LEGACY_BUILD_DIR_LAYOUT: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1";
 
+/// Lets sccache pass incremental crates through and keep caching the rest (see [`env_lines`]); sccache hashes only `CARGO_*` variables.
+pub const ALLOW_INCREMENTAL: &str = "SCCACHE_ALLOW_INCREMENTAL=1";
+
+/// Whether this job builds incrementally: its build folder is kept between runs (`ci build-folder` says so) and it is no release or
+/// rule 54 run, whose builds are never incremental (the profile's own release setting and a build the installers are made from).
+pub fn wants_incremental(kept_folder: Option<&str>, release_run: Option<&str>) -> bool {
+    kept_folder == Some("1") && release_run != Some("true")
+}
+
 /// The lines for `$GITHUB_ENV`, in the shell's order: on Windows [`LEGACY_BUILD_DIR_LAYOUT`] follows the wrapper settings.
 ///
-/// `kept`: the build folder survives to the next run, so cargo builds incrementally (CI pins `CARGO_INCREMENTAL=0` only where the folder
-/// is fresh and sccache serves the crates). The variable is left out, not set to 1: cargo then uses each profile's own default (on for
-/// dev and test, off for release, so a release build never turns incremental), and sccache, which refuses a `CARGO_INCREMENTAL=1`
-/// environment, sees only `-C incremental` arguments and compiles those crates itself (`docs/benchmarks.md`, "Incremental builds on
-/// kept build folders"). One rule for every OS and every leg: the shell twin (release and tag runs) never gets a kept-folder marker.
-pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bool, kept: bool) -> Vec<String> {
+/// `incremental`: the build folder survives to the next run and the run is no release (see [`wants_incremental`]), so cargo builds
+/// incrementally: `CARGO_INCREMENTAL=1` instead of the pin to 0 that a fresh folder keeps (sccache serves its crates there), with
+/// `SCCACHE_ALLOW_INCREMENTAL=1` so sccache keeps caching the non-incremental crates and passes the incremental ones through (without
+/// it sccache 0.20 refuses the compile, trial run 9830). cargo turns incremental builds off when `CI` is set and only `CARGO_INCREMENTAL`
+/// or `build.incremental` brings them back, so merely not pinning 0 gives nothing (trial run 11016: the kept folder's incremental
+/// cache stayed empty). One rule for every OS and every leg (`docs/benchmarks.md`, "Incremental builds on kept build folders").
+pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bool, incremental: bool) -> Vec<String> {
     let mut lines = vec![
         "RUSTC_WRAPPER=sccache".to_string(),
         "SCCACHE_IGNORE_SERVER_IO_ERROR=1".to_string(),
@@ -421,9 +431,14 @@ pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bo
         1..1,
         paddock_ci_config::settings::sccache::CI_KEY_ENV
             .iter()
-            .filter(|(k, _)| !(kept && *k == "CARGO_INCREMENTAL"))
-            .map(|(k, v)| format!("{k}={v}")),
+            .map(|(k, v)| match (incremental, *k) {
+                (true, "CARGO_INCREMENTAL") => format!("{k}=1"),
+                _ => format!("{k}={v}"),
+            }),
     );
+    if incremental {
+        lines.push(ALLOW_INCREMENTAL.to_string());
+    }
     if windows {
         lines.push(LEGACY_BUILD_DIR_LAYOUT.to_string());
     }
@@ -964,13 +979,11 @@ impl Step<'_> {
         // sccache itself is the wrapper, never a script around it (Windows starts a .cmd through cmd.exe, whose 8191-character
         // command line rustc's arguments for a large crate exceed). Cached builds are not incremental.
         let windows = self.os() == "Windows";
-        let kept = self.get(PADDOCK_BUILD_FOLDER_KEPT.name) == Some("1");
-        if kept {
-            self.say(
-                "setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL is not pinned to 0).",
-            );
+        let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name), self.get(PADDOCK_CI_RELEASE.name));
+        if incremental {
+            self.say("setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL=1, sccache lets it through).");
         }
-        self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows, kept))
+        self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows, incremental))
     }
 
     /// The S3 store's health check: an HTTP GET that answers 2xx within curl's own limits ([`S3_HEALTH_CONNECT`], [`S3_HEALTH_MAX`]).
@@ -1602,23 +1615,35 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_build_folder_leaves_incremental_to_cargo_and_a_fresh_one_pins_it_off() {
-        let key = |lines: &[String]| lines.iter().any(|l| l.starts_with("CARGO_INCREMENTAL"));
+    fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it_off() {
         let fresh = env_lines(&Endpoint::Port(4227), &[], false, false);
         assert!(
             fresh.contains(&"CARGO_INCREMENTAL=0".to_string()),
             "a fresh folder: sccache serves the crates, {fresh:?}"
         );
+        assert!(!fresh.iter().any(|l| l.starts_with("SCCACHE_ALLOW_INCREMENTAL")), "{fresh:?}");
         let kept = env_lines(&Endpoint::Port(4227), &[], false, true);
+        assert!(kept.contains(&"CARGO_INCREMENTAL=1".to_string()), "{kept:?}");
+        assert!(!kept.contains(&"CARGO_INCREMENTAL=0".to_string()), "{kept:?}");
         assert!(
-            !key(&kept),
-            "a kept folder: no CARGO_INCREMENTAL at all (never =1: sccache refuses it), {kept:?}"
+            kept.contains(&ALLOW_INCREMENTAL.to_string()),
+            "sccache refuses an incremental compile without it: {kept:?}"
         );
         assert!(
             kept.contains(&"CARGO_TERM_COLOR=always".to_string()),
             "the other key variable stays: {kept:?}"
         );
         assert_eq!(kept[0], "RUSTC_WRAPPER=sccache");
+        assert_eq!(kept.iter().filter(|l| l.starts_with("CARGO_INCREMENTAL")).count(), 1, "{kept:?}");
+    }
+
+    #[test]
+    fn only_a_kept_folder_of_a_run_that_is_no_release_builds_incrementally() {
+        assert!(wants_incremental(Some("1"), None));
+        assert!(wants_incremental(Some("1"), Some("false")));
+        assert!(!wants_incremental(Some("1"), Some("true")), "a release or rule 54 run");
+        assert!(!wants_incremental(None, None), "a fresh folder (a Linux container)");
+        assert!(!wants_incremental(Some("0"), Some("false")));
     }
 
     // Run 8027 (job 37099): under cargo 1.100's build-dir layout, rustc for spotter_app_lib had 313 `-L dependency=` arguments, about
