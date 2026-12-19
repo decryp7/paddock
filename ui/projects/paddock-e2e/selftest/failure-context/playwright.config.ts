@@ -9,6 +9,8 @@ export default assertChromeForTesting(
     testMatch: 'planted.ts',
     outputDir: process.env['PLANTED_OUT'],
     retries: 1,
+    // As in the apps: the flaky run is red (ER-12); the outer spec reads its output, not its exit code.
+    failOnFlakyTests: true,
     reporter: [['list'], ...resultsReporters({})],
     projects: [{ name: 'planted', use: devices[process.env['PLANTED_ENGINE'] === 'webkit' ? 'Desktop Safari' : 'Desktop Chrome'] }],
   }),
