@@ -139,11 +139,16 @@ jobs:
     env:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
-      # The whole history: the base (a merge base, the last green commit of main) can be any older commit.
+      # The whole history: the base (a merge base, the last green commit of main) can be any older commit. Every commit and listing, only
+      # this commit's file contents (user decision 792a; the checkout was 91 s of a 164 s job without the filter, 38 to 46 s with it in the
+      # jobs that have it): the planner reads most folders at HEAD, which the checkout makes, and the older versions of the files the change
+      # touched come in one request from the planner itself (plan_cmd::prefetch_old_versions, for the base it chose). Not sparse: the
+      # planner's reads are not declared per folder, so a sparse cone would make it stop (AGENTS.md, "Worktrees").
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
       # Its dev-tool-cache use is this job's first, so it is ci.yml's one producer of the ./dev runner store and the Actions cache.
       - uses: ./.gitea/actions/dev-tool-cache
@@ -490,9 +495,12 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
-      # The kept build folder stays within its cap (this job's own folder only, after the builds).
+      # The kept build folder stays within its cap (this job's own folder only, after the builds). The cap leaves room for the incremental
+      # caches (user decision 792b): measured cause (decision 803, run 11017, macOS slot 1): 2.3 GiB of incremental caches on a 19.7 GiB folder, 22 GiB in all, so the default 20 GiB removes them first.
       - uses: ./.gitea/actions/prune-build-folder
         if: always() && runner.os != 'Linux'
+        with:
+          max-gb: 28
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
@@ -530,6 +538,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          # Every commit and listing, only this commit's file contents (user decision 792a; the full clone was 155 of 170 s of this job).
+          filter: blob:none
       # Before the first ./dev call of the job (the tool through the Actions cache, with the read token).
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -538,6 +548,10 @@ jobs:
       - uses: ./.gitea/actions/build-jobs
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # The file contents the lookup reads at older commits, in one request (after the step that makes ./dev).
+      - uses: ./.gitea/actions/old-versions
+        with:
+          base: ${{ inputs.base || 'origin/main' }}
       - name: Test cache lookup (the plan job's own)
         id: cache_lookup
         env:
