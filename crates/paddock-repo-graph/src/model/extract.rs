@@ -18,6 +18,12 @@ pub type Read = Result<Option<String>, String>;
 pub trait BulkRead {
     /// The reads of `paths`, in order.
     fn read_all(&self, paths: &[String]) -> Vec<Read>;
+
+    /// The content id (blob id) of each of `paths`, in order, when this reader knows them without reading the files; `None` when it
+    /// does not (a working tree).
+    fn ids(&self, _paths: &[String]) -> Option<Vec<Option<String>>> {
+        None
+    }
 }
 
 /// The texts of `paths` in one bulk call, absent files left out; the first failed read is the adapter's [`ExtractError`].

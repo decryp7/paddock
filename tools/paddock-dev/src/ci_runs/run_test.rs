@@ -376,6 +376,38 @@ pub fn read_stress(log: &str) -> StressLog {
     out
 }
 
+/// The first failure of a stress run (the earliest iteration), with its error when the log holds one.
+fn first_failure(stress: &StressLog) -> Option<String> {
+    let all = stress.tests.iter().flat_map(|(id, t)| t.failures.iter().map(move |f| (id, f)));
+    let ((bin, test), f) = all.min_by_key(|(_, f)| (f.iteration, f.error.is_none()))?;
+    let error = f.error.as_ref().map(|e| format!(": {e}")).unwrap_or_default();
+    Some(format!(
+        "{bin} {test} {} in iteration {}/{}{error}",
+        f.status,
+        f.iteration,
+        stress.summary.map_or(f.iteration, |s| s.total)
+    ))
+}
+
+/// `log` without what passing tests printed: nextest indents a test's output by four spaces below its status line.
+fn without_passing_output(log: &str) -> String {
+    let mut passed = false;
+    let mut out = String::new();
+    for raw in log.lines() {
+        let line = plain(raw);
+        if let Some(c) = STATUS.captures(&line) {
+            passed = matches!(&c[1], "PASS" | "LEAK");
+        } else if BOUNDARY.is_match(&line) {
+            passed = false;
+        } else if passed && line.starts_with("    ") {
+            continue;
+        }
+        out.push_str(raw);
+        out.push('\n');
+    }
+    out
+}
+
 // ---- the report ----
 
 /// The verdict of one run.
@@ -484,8 +516,14 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     };
     let log = client.log(job.id)?;
     let job_failed = job.outcome == JobOutcome::Failed;
-    let job_error = job_failed.then(|| super::step_log::first_error(log.as_deref(), job.failed_spans.first()));
     let stress = log.as_deref().map(read_stress).unwrap_or_default();
+    // A test's failure is the error; a step that failed for another reason is read without what passing tests printed.
+    let job_error = job_failed.then(|| {
+        first_failure(&stress).unwrap_or_else(|| {
+            let log = log.as_deref().map(without_passing_output);
+            super::step_log::first_error(log.as_deref(), job.failed_spans.first())
+        })
+    });
     let verdict = match (&log, &job.outcome) {
         (None, _) => Verdict::NotMeasured(format!("the log of job {} could not be read", job.id)),
         (_, JobOutcome::Cancelled) => Verdict::NotMeasured(format!("job {:?} was cancelled", job.name)),
