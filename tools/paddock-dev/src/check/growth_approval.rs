@@ -40,11 +40,27 @@ fn records(ctx: &Ctx) -> Vec<paddock_approvals::GrowthRecord> {
         .unwrap_or_default()
 }
 
+/// The text of `path` at the plain merge base of HEAD and the run's target ([`crate::base_ref::plain_merge_base`]): on main, HEAD itself.
+/// `None` for a tree in memory, a folder that is no work tree, a base git cannot give, or a file the base lacks: what it cannot see it
+/// does not count as inherited (the stricter reading).
+pub fn register_at_merge_base(ctx: &Ctx, path: &str) -> Option<String> {
+    if ctx.is_in_memory() || !super::baseline::is_work_tree(ctx.root()) {
+        return None;
+    }
+    let base = crate::base_ref::plain_merge_base(ctx.root(), &ctx.base_ref()).ok()?;
+    super::baseline::git(ctx.root(), &["show", &format!("{base}:{path}")]).ok()
+}
+
 /// What `check`'s growth finding does given the additions (`fresh` of the growth, their exact keys) and the register of this run's tree.
 pub fn standing(ctx: &Ctx, check: &str, added: &[String]) -> Standing {
-    let verdict = judge_growth(&records(ctx), check, added);
+    judged(check, added, &records(ctx), ctx.stage())
+}
+
+/// [`standing`] over `records` at `stage`.
+fn judged(check: &str, added: &[String], records: &[paddock_approvals::GrowthRecord], stage: paddock_approvals::Stage) -> Standing {
+    let verdict = judge_growth(records, check, added);
     // The additions are the branch's by construction: the growth is measured against the target branch.
-    let Some(severity) = severity(ctx.stage(), &verdict, true) else {
+    let Some(severity) = severity(stage, &verdict, true) else {
         return Standing::Approved;
     };
     match verdict {
@@ -73,7 +89,14 @@ pub fn standing(ctx: &Ctx, check: &str, added: &[String]) -> Standing {
 /// The finding for a `[[register_growth]]` entry of `check` that approves additions the target branch already has (the check adds
 /// nothing now): a warning on a branch, an error at landing, which the integrator clears. `None` when there is no such entry.
 pub fn stale_finding(ctx: &Ctx, check: &str, rule: u32) -> Option<Finding> {
-    let Standing::Stands { detail, ask, severity } = standing(ctx, check, &[]) else {
+    // A record the merge base's register already carries is spent: its growth is in the base this tree inherits, so it is not stale for
+    // the tree (on main, the base is HEAD itself). Only a record the branch adds, with no growth behind it, is (decision 811).
+    let base = register_at_merge_base(ctx, REGISTER)
+        .and_then(|t| parse_gates(&t).ok())
+        .map(|g| g.growth)
+        .unwrap_or_default();
+    let own = paddock_approvals::not_used_up(&base, &records(ctx));
+    let Standing::Stands { detail, ask, severity } = judged(check, &[], &own, ctx.stage()) else {
         return None;
     };
     Some(at_severity(

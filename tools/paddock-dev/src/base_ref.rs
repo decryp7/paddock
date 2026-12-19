@@ -58,6 +58,7 @@ pub struct CompareError {
 /// base revision (growth checks, `dev ci old-versions`): a reader that used the plain merge base would look at HEAD where the checks look
 /// at HEAD^1. The JavaScript host's `mergeBaseOf` (conformance/src/util/baseline.mjs) is its copy, held equal by the parity test.
 pub fn compare_base(root: &Path, base_ref: &str) -> Result<String, CompareError> {
+    let base = plain_merge_base(root, base_ref)?;
     let git = Git::new(root);
     let run = |args: &[&str]| {
         git.text(args).map(|t| t.trim().to_string()).map_err(|e| CompareError {
@@ -65,16 +66,28 @@ pub fn compare_base(root: &Path, base_ref: &str) -> Result<String, CompareError>
             why: e.stderr,
         })
     };
-    let head = run(&["rev-parse", "HEAD"])?;
+    if base == run(&["rev-parse", "HEAD"])? {
+        return run(&["rev-parse", "HEAD^1"]);
+    }
+    Ok(base)
+}
+
+/// The plain merge base of HEAD and what `base_ref` means now ([`resolve`]): on main, HEAD itself (not its first parent, which
+/// [`compare_base`] gives growth checks). What a tree inherits from its base, such as the records a register already carried
+/// (decision 811), is read here.
+pub fn plain_merge_base(root: &Path, base_ref: &str) -> Result<String, CompareError> {
+    let git = Git::new(root);
+    let run = |args: &[&str]| {
+        git.text(args).map(|t| t.trim().to_string()).map_err(|e| CompareError {
+            command: format!("Command failed: git {}", args.join(" ")),
+            why: e.stderr,
+        })
+    };
     let tip = resolve(root, base_ref).map_err(|why| CompareError {
         command: format!("Command failed: git merge-base HEAD {base_ref}"),
         why,
     })?;
-    let base = run(&["merge-base", "HEAD", &tip])?;
-    if base == head {
-        return run(&["rev-parse", "HEAD^1"]);
-    }
-    Ok(base)
+    run(&["merge-base", "HEAD", &tip])
 }
 
 /// Whether a remote's URL is on this machine: a path or `file://`. Anything with a scheme (`https://`, `ssh://`) or an scp-like

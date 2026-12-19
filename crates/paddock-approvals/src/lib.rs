@@ -25,7 +25,9 @@ mod verdict;
 
 pub use approver::{Approver, Claim};
 pub use gates::{ENTRY_TABLES, EntryRecord, GatesApprovals, Judgement, judge_entries, parse_gates};
-pub use growth::{GrowthRecord, growth_digest, growth_line, judge_growth, remove_records, used_up};
+pub use growth::{
+    GrowthRecord, growth_digest, growth_line, judge_growth, not_used_up, remove_records, used_up,
+};
 pub use os_removals::{
     KeyVerdict, OsRemovalRecord, OsRemovals, judge_os_removals, parse_os_removals,
 };

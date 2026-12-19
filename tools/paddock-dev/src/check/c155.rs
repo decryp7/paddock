@@ -268,6 +268,11 @@ impl C155 {
                 // What the branch adds: the entries the merge base lacks (one comparison, the caller's: ER-46).
                 let added_set: BTreeSet<String> = current_set.iter().filter(|k| !old.contains(*k)).cloned().collect();
                 let stage = ctx.stage();
+                // An approval the merge base's register already carries is spent for the tree that inherits it, never stale (decision 811).
+                let inherited: BTreeSet<String> = growth_approval::register_at_merge_base(ctx, APPROVALS)
+                    .and_then(|t| parse_os_removals(&t).ok())
+                    .map(|r| r.keys().into_iter().collect())
+                    .unwrap_or_default();
                 let mut missing = 0;
                 for kv in paddock_approvals::judge_os_removals(register, w.contract, &current_set, &added_set) {
                     let Some(severity) = paddock_approvals::severity(stage, &kv.verdict, true) else {
@@ -290,6 +295,7 @@ impl C155 {
                                 .unwaivable(),
                             );
                         }
+                        Verdict::Stale { .. } if inherited.contains(&format!("{} {}", w.contract, kv.key)) => {}
                         Verdict::Stale { why } => {
                             out.push(growth_approval::at_severity(stale_approval(w.contract, &kv.key, why), severity))
                         }

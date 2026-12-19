@@ -397,10 +397,11 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
     );
 }
 
-/// The register's second half (ER-46): an approval the merge base already covers is stale, so after the branch lands the register
-/// shrinks. Its own test, so neither half runs more than five C155 runs (each derives the placement of the copied tree).
+/// The register's second half (ER-46): an approval the branch adds for an entry the merge base already covers is stale, so the register
+/// only shrinks; an approval the merge base's own register carries is spent, never stale for the tree that inherits it (decision 811).
+/// Its own test, so neither half runs more than five C155 runs (each derives the placement of the copied tree).
 #[test]
-fn tree_an_approval_the_merge_base_already_covers_is_stale_after_landing() {
+fn tree_an_approval_the_merge_base_already_covers_is_stale_but_an_inherited_one_is_not() {
     let d = scratch_of(&["crates"]);
     let root = d.path();
     git(root, &["init", "-q", "-b", "work"]);
@@ -411,6 +412,9 @@ fn tree_an_approval_the_merge_base_already_covers_is_stale_after_landing() {
         v["hostTests"]["only"] =
             serde_json::json!([{"os": "macos-latest", "name": "paddock-proc", "reason": "a control for the unsafe direction"}]);
     });
+    git(root, &["commit", "-qam", "chore: an only"]);
+    // The entry has landed (main holds the contract); the branch now adds an approval for it: nothing grew, and the approval is stale.
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     std::fs::create_dir_all(root.join("docs")).unwrap();
     std::fs::write(
         root.join("docs/os-removals.toml"),
@@ -419,15 +423,20 @@ fn tree_an_approval_the_merge_base_already_covers_is_stale_after_landing() {
     .unwrap();
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "chore: an approved only"]);
-    // The branch lands (main holds the contract and the register): nothing grew, and the approval is stale.
-    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    git(root, &["commit", "-q", "--allow-empty", "-m", "chore: after landing"]);
     let (findings, _) = run(root);
     assert!(
         findings
             .iter()
             .any(|(f, m)| f == "docs/os-removals.toml" && m.contains("stale approval") && m.contains("only macos-latest paddock-proc")),
-        "an approval the merge base already covers is stale: {findings:#?}"
+        "an approval the branch adds for what the merge base already covers is stale: {findings:#?}"
+    );
+    // The branch lands (main holds the contract and the register): the approval is spent and the tree that inherits it has no finding.
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(root, &["commit", "-q", "--allow-empty", "-m", "chore: after landing"]);
+    let (findings, _) = run(root);
+    assert!(
+        !findings.iter().any(|(_, m)| m.contains("stale approval")),
+        "an approval the merge base's register carries is spent, not stale: {findings:#?}"
     );
     assert!(
         !findings
@@ -589,7 +598,8 @@ fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
     assert_eq!(removal(Stage::BranchPush), [false], "a push may carry it: a warning");
     assert_eq!(removal(Stage::MemberGate), [true], "the member gate refuses it");
     assert_eq!(removal(Stage::Landing), [true], "landing refuses it");
-    // The branch lands with its approval recorded; then the approval is stale.
+    // The entry lands; the branch then adds its approval, which the merge base's entry already covers: stale.
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     std::fs::create_dir_all(root.join("docs")).unwrap();
     std::fs::write(
         root.join("docs/os-removals.toml"),
@@ -598,8 +608,6 @@ fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
     .unwrap();
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "chore: the user's approval"]);
-    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    git(root, &["commit", "-q", "--allow-empty", "-m", "chore: after landing"]);
     let stale = |stage| -> Vec<bool> {
         run_at(root, stage)
             .into_iter()
@@ -610,4 +618,10 @@ fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
     assert_eq!(stale(Stage::BranchPush), [false]);
     assert_eq!(stale(Stage::MemberGate), [false]);
     assert_eq!(stale(Stage::Landing), [true], "the integrator clears it at landing");
+    // Once it has landed it is the merge base's own approval: spent, not stale, at every stage.
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(root, &["commit", "-q", "--allow-empty", "-m", "chore: after landing"]);
+    for stage in [Stage::BranchPush, Stage::MemberGate, Stage::Landing] {
+        assert!(stale(stage).is_empty(), "{stage:?}");
+    }
 }

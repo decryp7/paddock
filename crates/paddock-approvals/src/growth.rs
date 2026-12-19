@@ -114,18 +114,48 @@ pub fn judge_growth(records: &[GrowthRecord], check: &str, added: &[String]) -> 
 
 /// The records of `merged` (the register of a landing tree) that `main` (the register of the target branch) carries as well: a record
 /// that is on main landed together with the growth it approves, so that growth is main's own and the record is used up (decision 811).
-/// A record only the branch has is its own and stays; the order of `merged` is kept.
+/// A record only the branch has is its own and stays; the order of `merged` is kept. A copy counts once: main holding one record
+/// uses up one of two equal records of `merged`, never both.
 pub fn used_up(main: &[GrowthRecord], merged: &[GrowthRecord]) -> Vec<GrowthRecord> {
-    merged
-        .iter()
-        .filter(|r| main.contains(r))
-        .cloned()
-        .collect()
+    split_used(main, merged).0
+}
+
+/// The records of `merged` that are not used up (what [`used_up`] leaves): the ones the branch itself carries.
+pub fn not_used_up(main: &[GrowthRecord], merged: &[GrowthRecord]) -> Vec<GrowthRecord> {
+    split_used(main, merged).1
+}
+
+/// `merged` split into the records `main` accounts for and the rest, each copy of `main` accounting for one.
+fn split_used(
+    main: &[GrowthRecord],
+    merged: &[GrowthRecord],
+) -> (Vec<GrowthRecord>, Vec<GrowthRecord>) {
+    let mut available: Vec<&GrowthRecord> = main.iter().collect();
+    let (mut used, mut rest) = (Vec::new(), Vec::new());
+    for r in merged {
+        match available.iter().position(|m| *m == r) {
+            Some(at) => {
+                available.remove(at);
+                used.push(r.clone());
+            }
+            None => rest.push(r.clone()),
+        }
+    }
+    (used, rest)
+}
+
+/// Whether `line` opens a `[[register_growth]]` record: the header alone, or with a comment after it.
+fn is_record_header(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("[[register_growth]]")
+        .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with('#'))
 }
 
 /// The register `text` without the `[[register_growth]]` records `gone` (one record each, as [`used_up`] names them): every other byte
-/// stays. It only removes, never writes or changes an approval (ER-39). An error, with the text untouched, when the text is not a
-/// register, when a named record is not in it, or when what is left is not the register minus exactly those records.
+/// stays. It only removes, never writes or changes an approval (ER-39). A record is its header (a comment after it is fine) and its
+/// lines up to its last key: the comment lines and blank lines after that belong to what follows and stay. An error, with the text
+/// untouched, when the text is not a register, when a named record is not in it, or when what is left is not the register minus
+/// exactly those records.
 pub fn remove_records(text: &str, gone: &[GrowthRecord]) -> Result<String, Problem> {
     let before = crate::gates::parse_gates(text)?.growth;
     let mut pending: Vec<&GrowthRecord> = gone.iter().collect();
@@ -133,16 +163,23 @@ pub fn remove_records(text: &str, gone: &[GrowthRecord]) -> Result<String, Probl
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < lines.len() {
-        if lines[i].trim() != "[[register_growth]]" {
+        if !is_record_header(lines[i]) {
             out.push_str(lines[i]);
             i += 1;
             continue;
         }
-        // The record is its header and the lines up to the next table header.
-        let mut j = i + 1;
-        while j < lines.len() && !lines[j].trim_start().starts_with('[') {
-            j += 1;
+        // Up to the last key line: a comment or blank line counts only when a key line follows it before the next table header.
+        let mut last = i;
+        for (k, line) in lines.iter().enumerate().skip(i + 1) {
+            let t = line.trim_start();
+            if t.starts_with('[') {
+                break;
+            }
+            if !t.trim().is_empty() && !t.starts_with('#') {
+                last = k;
+            }
         }
+        let j = last + 1;
         let block: String = lines[i..j].concat();
         let record = block.parse::<toml::Table>().ok().and_then(|t| {
             t.get("register_growth")?
@@ -154,12 +191,19 @@ pub fn remove_records(text: &str, gone: &[GrowthRecord]) -> Result<String, Probl
         match record.and_then(|r| pending.iter().position(|g| **g == r)) {
             Some(at) => {
                 pending.remove(at);
-                if j == lines.len() {
-                    // The last record: the blank line that set it apart goes with it.
+                i = j;
+                // The blank line that set the record apart from what came before goes with it when another already does.
+                if out.is_empty() || out.ends_with("\n\n") {
+                    while i < lines.len() && lines[i].trim().is_empty() {
+                        i += 1;
+                    }
+                }
+                if i == lines.len() {
                     while out.ends_with("\n\n") {
                         out.pop();
                     }
                 }
+                continue;
             }
             None => out.push_str(&block),
         }
