@@ -620,10 +620,3 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9891 switched apps on in a trial (four tests of fix/rule54-review; user decision 316)"
 since = 2026-12-07
 approved = "user"
-
-[[register_growth]]
-check = "C173"
-by = "user"
-date = "2026-12-19"
-count = 1
-digest = "e29892b9fde913d94f2d895dc283fa0cd6c13a6702931a3ade5fa5419a5d6974"
