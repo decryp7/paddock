@@ -122,7 +122,7 @@ fn found() -> Option<paddock_chromium::discover::Browser> {
 
 /// Why and what next, when a test finds no browser: it did not measure anything, which is not a pass (rule 109).
 const NO_BROWSER: &str = "CHROMIUM_TEST_PATH names no pinned Chrome for Testing";
-const INSTALL_BROWSER: &str = "install it with conformance/ci/install-test-browser.mjs --catalogue crates/paddock-chromium/src/chromium.toml and set CHROMIUM_TEST_PATH to the path it prints";
+const INSTALL_BROWSER: &str = "from the repository root, run `node conformance/ci/install-test-browser.mjs --catalogue crates/paddock-chromium/src/chromium.toml` (into ~/.cache/paddock-test-browser, or add `--dir <folder>`); it prints `CHROMIUM_TEST_PATH=<path>`; then `export CHROMIUM_TEST_PATH=\"<path>\"` (quoted: the path has spaces)";
 
 fn require_browser() -> Option<paddock_chromium::discover::Browser> {
     let exe = found();
