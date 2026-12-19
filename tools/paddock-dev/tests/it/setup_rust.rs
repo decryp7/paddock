@@ -313,11 +313,20 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
 fn a_kept_build_folder_leaves_incremental_on_and_a_fresh_one_pins_it_off() {
     let r = Runner::new(Some(Fail::Never));
     let (_, fresh) = same(&r, &LOCAL, &[], true);
-    assert!(fresh.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"), "a fresh folder: {}", fresh.env);
+    assert!(
+        fresh.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"),
+        "a fresh folder: {}",
+        fresh.env
+    );
     let kept = r.rust(&LOCAL, &[("PADDOCK_BUILD_FOLDER_KEPT", "1")]);
     assert_eq!(kept.code, 0, "{}", kept.out);
     assert!(!kept.env.contains("CARGO_INCREMENTAL"), "a kept folder: {}", kept.env);
-    let others = |env: &str| -> Vec<String> { env.lines().filter(|l| !l.starts_with("CARGO_INCREMENTAL")).map(String::from).collect() };
+    let others = |env: &str| -> Vec<String> {
+        env.lines()
+            .filter(|l| !l.starts_with("CARGO_INCREMENTAL"))
+            .map(String::from)
+            .collect()
+    };
     assert_eq!(others(&kept.env), others(&fresh.env), "nothing else differs");
     assert!(kept.out.contains("builds incrementally"), "the job log says so: {}", kept.out);
 }
