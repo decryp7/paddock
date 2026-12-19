@@ -17,7 +17,7 @@ const MERGED: &str = "dddddddddddddddddddddddddddddddddddddddd";
 struct Fake {
     /// `main` for the queue's own world, `prep` for the one [`Ports::fork`] made.
     world: &'static str,
-    trace: Arc<Mutex<Vec<String>>>,
+    trace: Arc<Trace>,
     /// Whether the queue's `wait` holds until the forked world's push check has run (so a test proves the overlap, never a race).
     await_prep: bool,
     /// The head of each branch named here, before the `heads` queue.
@@ -60,7 +60,7 @@ impl Default for Fake {
     fn default() -> Fake {
         Fake {
             world: "main",
-            trace: Arc::new(Mutex::new(Vec::new())),
+            trace: Arc::new(Trace::default()),
             await_prep: false,
             head_of: Vec::new(),
             merge_by_main: Vec::new(),
@@ -102,15 +102,21 @@ fn next<T: Clone>(q: &mut VecDeque<T>) -> T {
     }
 }
 
+/// What happened in both worlds, in order.
+#[derive(Default)]
+struct Trace {
+    lines: Mutex<Vec<String>>,
+}
+
 impl Fake {
     fn log(&mut self, call: impl Into<String>) {
         let call = call.into();
-        self.trace.lock().unwrap().push(format!("{}: {call}", self.world));
+        self.trace.lines.lock().unwrap().push(format!("{}: {call}", self.world));
         self.calls.push(call);
     }
 
     fn trace(&self) -> Vec<String> {
-        self.trace.lock().unwrap().clone()
+        self.trace.lines.lock().unwrap().clone()
     }
 }
 
@@ -165,10 +171,10 @@ impl Ports for Fake {
     fn wait(&mut self, run: u64) -> Result<(), String> {
         self.log(format!("wait {run}"));
         if self.await_prep {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while !self.trace().iter().any(|l| l == "prep: push-check") && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            // The shared hang detector (no clock of its own, ER-12): it ends at once when the other world has run its push check.
+            paddock_testkit::wait::wait_until("the preparation's push check", || {
+                self.trace().iter().any(|c| c == "prep: push-check")
+            });
         }
         self.log(format!("waited {run}"));
         Ok(())
