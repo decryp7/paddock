@@ -267,8 +267,7 @@ fn prefetch_old_versions(root: &Path, env: &dyn Fn(&str) -> Option<String>, base
     }
     let started = std::time::Instant::now();
     let mut err = std::io::stderr();
-    crate::ci_old_versions::fetch(&vars, base, &mut err)
-        .map_err(|(cause, next)| fail(format!("{cause} {next}")))?;
+    crate::ci_old_versions::fetch(&vars, base, &mut err).map_err(|(cause, next)| fail(format!("{cause} {next}")))?;
     crate::log_text::eline(&format!(
         "plan: the base's older file versions are local (partial clone, {:.1} s)",
         started.elapsed().as_secs_f64()
@@ -1188,7 +1187,11 @@ mod tests {
         assert!(is_partial_clone(dir.path()), "a blobless clone");
         // A full clone asks nothing, whatever base it is given and with no login in the environment.
         let full = tempfile::tempdir().unwrap();
-        let init = crate::git_env::git().args(["init", "-q"]).current_dir(full.path()).output().unwrap();
+        let init = crate::git_env::git()
+            .args(["init", "-q"])
+            .current_dir(full.path())
+            .output()
+            .unwrap();
         assert!(init.status.success());
         assert!(prefetch_old_versions(full.path(), &|_| None, "origin/main").is_ok());
     }
