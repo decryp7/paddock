@@ -4,21 +4,11 @@
 # fresh (ER-8) and whose red stops the line (ER-63). The plan job decides once from the diff it plans and hands the answer to both halves
 # (`tier_skip` on the paddock-dev legs, the `tier_skip_checks` output). A skip is said in the run (`skipped: nightly tier: ...`), recorded in the
 # scope line (`tiered`, which `ci verdict --tag` refuses) and never a pass (ER-33); an empty or unreadable diff runs everything. Widening an
-# entry (more `inputs`, fewer `inert`, a check removed) needs no approval; narrowing one is the unsafe direction (ER-46).
-
-# paddock-dev's repository-wide audits: the `member-audits` profile of tools/paddock-dev/.config/nextest.toml. The `graph_` and `tree_` cost
-# classes are not here: they are many modules' own unit tests and always run. A landing runs the audits when a changed file matches one of
-# these globs, or when any file is new.
-[dev_tool]
-inputs = [
-  "tools/paddock-dev/**",
-  "crates/paddock-repo-*/**",
-  ".gitea/**",
-  "**/paddock.ci.json",
-  "**/Cargo.toml",
-  "**/Cargo.lock",
-  "docs/*.toml",
-]
+# entry (fewer `inert`, a check removed) needs no approval; narrowing one is the unsafe direction (ER-46).
+#
+# paddock-dev's repository-wide audits (the `member-audits` profile of tools/paddock-dev/.config/nextest.toml) have no list here: they scan the
+# whole tree, so a landing leaves them out only when every changed file is under AUDIT_BLIND (nightly_tier.rs, the design record's prose, the one
+# list the developer's push reads too). The `graph_` and `tree_` cost classes always run: they are many modules' own unit tests.
 
 # The conformance checks that scan every source file (the slowest ones, measured 2026-12-19 on the dev Mac: C30 and C71 each over 25 s, C36,
 # C115, C54 and C37 over 8 s). A landing leaves them out only when every changed file is `inert`: prose and pictures, which none of them

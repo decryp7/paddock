@@ -297,8 +297,9 @@ fn landing_tier(edit: &[(&str, &str)]) -> (Vec<Value>, String) {
 }
 
 #[test]
-fn a_landing_of_prose_leaves_the_audits_and_the_scanning_checks_to_the_nightly_and_names_them_in_its_scope_line() {
-    let (legs, checks) = landing_tier(&[("docs/readme.md", "# readme, edited again\n")]);
+fn a_landing_of_design_prose_leaves_the_audits_and_the_scanning_checks_to_the_nightly_and_names_them_in_its_scope_line() {
+    let edit = [("docs/plans/readme.md", "# plan, edited again\n")];
+    let (legs, checks) = landing_tier(&edit);
     assert!(!legs.is_empty());
     for leg in &legs {
         let skip = leg["tier_skip"].as_str().unwrap();
@@ -307,7 +308,7 @@ fn a_landing_of_prose_leaves_the_audits_and_the_scanning_checks_to_the_nightly_a
     assert_eq!(checks, "C30,C36,C37,C54,C71,C115");
     // The scope line names what was left out, so a tag refuses the run.
     let got = plan_job_with(
-        &[("docs/readme.md", "# readme, edited again\n")],
+        &edit,
         &tier_files(),
         &[
             ("PADDOCK_DISPATCH_ID", "0345e2da38202bb6.full.landing"),
@@ -330,16 +331,16 @@ fn a_landing_of_prose_leaves_the_audits_and_the_scanning_checks_to_the_nightly_a
 }
 
 #[test]
-fn a_landing_of_source_or_a_new_file_runs_the_audits_and_the_checks() {
-    // A source file: the audits stay out (no input), the checks run.
-    let (legs, checks) = landing_tier(&[("apps/x/app/src/main.ts", "export const changed = 2;\n")]);
-    assert!(legs.iter().all(|l| l["tier_skip"].as_str().unwrap().starts_with("not (")));
-    assert_eq!(checks, "");
-    // A new file, even a doc: the audits run (a new file can break an ownership audit), the prose checks are still left out.
-    let (legs, checks) = landing_tier(&[("docs/new-register.toml", "x = 1\n")]);
-    assert!(
-        legs.iter().all(|l| l["tier_skip"] == ""),
-        "a new file and a docs/*.toml input run the audits: {legs:?}"
-    );
-    assert_eq!(checks, "");
+fn a_landing_of_anything_an_audit_can_read_runs_the_audits_and_a_source_file_runs_the_checks_too() {
+    // Review 2: only AUDIT_BLIND prose is blind. A plain doc, an app source file and a new file all run the audits.
+    for edit in [
+        [("docs/readme.md", "# readme, edited again\n")],
+        [("apps/x/app/src/main.ts", "export const changed = 2;\n")],
+        [("docs/new-register.toml", "x = 1\n")],
+    ] {
+        let (legs, _) = landing_tier(&edit);
+        assert!(legs.iter().all(|l| l["tier_skip"] == ""), "{edit:?} runs the audits: {legs:?}");
+    }
+    let (_, checks) = landing_tier(&[("apps/x/app/src/main.ts", "export const changed = 2;\n")]);
+    assert_eq!(checks, "", "a source file runs the scanning checks");
 }

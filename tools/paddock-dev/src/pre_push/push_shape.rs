@@ -171,7 +171,9 @@ pub fn detached_row(id: &str) -> bool {
 
 /// `planned` for a push to main: every row CI runs on the landing commit is a skip that says so (a `NotMeasured` or `Broken` one too: a
 /// check CI covers cannot refuse the push); the rows [`rows::runs_at_main_push`] names stay, `member-audits` only when CI does not plan
-/// paddock-dev (`paddock_dev_in_ci`).
+/// paddock-dev (`paddock_dev_in_ci`). That reason is true: CI's paddock-dev legs run the audits for every landing whose change is not
+/// [`crate::nightly_tier::AUDIT_BLIND`] prose (the nightly tier skips only that), and the push skips the row for that prose itself
+/// (`audit_blind`).
 pub fn skip_for_main(planned: Vec<Planned>, paddock_dev_in_ci: bool) -> Vec<Planned> {
     let keep = |id: &str| rows::runs_at_main_push(id) && !(paddock_dev_in_ci && id == "member-audits");
     planned

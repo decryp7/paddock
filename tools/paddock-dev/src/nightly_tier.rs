@@ -4,8 +4,9 @@
 //! that read the whole tree wait for the nightly, which runs everything fresh (ER-8) and whose red stops the line (ER-63):
 //!
 //! - the **repository-wide audits of paddock-dev** (the `member-audits` profile of `tools/paddock-dev/.config/nextest.toml`; the `graph_` and
-//!   `tree_` cost classes stay in, they are many modules' own unit tests): a landing runs them when a changed file matches `[dev_tool] inputs`
-//!   (the tool, the repository crates, CI, a contract, a manifest, a register) or when any file is new;
+//!   `tree_` cost classes stay in, they are many modules' own unit tests): they scan the whole tree (every source, manifest, workflow and
+//!   register), so a landing leaves them out only when every changed file is under [`AUDIT_BLIND`], the design record's prose no audit reads
+//!   (the same list the developer's push uses);
 //! - the **conformance checks** that scan every source file (`[conformance] checks`): a landing leaves them out only when every changed file
 //!   is `[conformance] inert` (prose and pictures none of them reads); a check not listed always runs.
 //!
@@ -20,6 +21,12 @@ use crate::ci_runs::role::Role;
 use paddock_repo_graph::model::glob;
 use std::collections::BTreeSet;
 
+/// The only paths no audit reads, declared once: prose of the design record. Every audit that scans the tree (`safe_remove_lint`,
+/// `cargo_target_lint`, the live checks, the plan against the real graph, the registers) reads code, config, registers or workflows, so a
+/// change outside this list can reach one. A path is added here only with the audit's test showing it. Read by the developer's push
+/// (`pre_push::gates` re-exports it) and by the nightly tier (ER-22).
+pub const AUDIT_BLIND: &[&str] = &["docs/adr/", "docs/research/", "docs/plans/", "docs/planned/", "docs/wiki/"];
+
 /// The register, relative to the repository root.
 pub const REGISTER: &str = "docs/nightly-tier.toml";
 /// The user decision that made the tier.
@@ -32,8 +39,6 @@ const AUDIT_PROFILE: &str = "member-audits";
 /// What the register declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Register {
-    /// Globs of the files whose change makes a landing run paddock-dev's repository-wide audits.
-    pub dev_tool_inputs: Vec<String>,
     /// The conformance checks a landing leaves out when every changed file is [`Register::conformance_inert`].
     pub conformance_checks: Vec<String>,
     /// Globs of the files none of those checks reads (prose and pictures).
@@ -53,8 +58,10 @@ impl Register {
     /// Parses the register text; an unknown key or an empty list is an error, never an empty tier (ER-33).
     pub fn parse(text: &str) -> Result<Register, String> {
         let t: toml::Table = text.parse().map_err(|e| format!("{REGISTER} is not TOML: {e}"))?;
-        if let Some(k) = t.keys().find(|k| !["dev_tool", "conformance"].contains(&k.as_str())) {
-            return Err(format!("{REGISTER}: unknown table {k:?} (tables: dev_tool, conformance)"));
+        if let Some(k) = t.keys().find(|k| !["conformance"].contains(&k.as_str())) {
+            return Err(format!(
+                "{REGISTER}: unknown table {k:?} (table: conformance; the audits' blind list is AUDIT_BLIND in code)"
+            ));
         }
         let list = |table: &str, key: &str| -> Result<Vec<String>, String> {
             let what = format!("{REGISTER}: [{table}] {key}");
@@ -62,7 +69,7 @@ impl Register {
                 .get(table)
                 .and_then(toml::Value::as_table)
                 .ok_or_else(|| format!("{REGISTER}: the [{table}] table is missing"))?;
-            if let Some(k) = t.keys().find(|k| !["inputs", "checks", "inert"].contains(&k.as_str())) {
+            if let Some(k) = t.keys().find(|k| !["checks", "inert"].contains(&k.as_str())) {
                 return Err(format!("{REGISTER}: [{table}] has an unknown key {k:?}"));
             }
             let out: Vec<String> = t
@@ -81,7 +88,6 @@ impl Register {
             Ok(out)
         };
         Ok(Register {
-            dev_tool_inputs: list("dev_tool", "inputs")?,
             conformance_checks: list("conformance", "checks")?,
             conformance_inert: list("conformance", "inert")?,
         })
@@ -106,18 +112,9 @@ pub fn applies_in(env: &dyn Fn(&str) -> Option<String>) -> bool {
     applies(role, crate::plan_ci::full_os(env)) && (role != Role::Main || env("GITHUB_EVENT_NAME").as_deref() == Some("push"))
 }
 
-/// The first of `changed` that one of `globs` matches.
-pub fn first_match<'a>(globs: &[String], changed: &'a [String]) -> Option<&'a str> {
-    changed
-        .iter()
-        .map(String::as_str)
-        .find(|f| globs.iter().any(|g| glob::matches(g, f)))
-}
-
-/// Whether a landing runs paddock-dev's repository-wide audits: when the tier does not apply, when the change cannot be read (`None`) or is
-/// empty, when a file is new (`added`: a new file can break an ownership or registry audit whatever its path) or when a changed file
-/// matches the register's inputs.
-pub fn dev_tool(reg: &Register, applies: bool, changed: Option<&[String]>, added: &[String]) -> Decision {
+/// Whether a landing runs paddock-dev's repository-wide audits: unless the tier applies, the change is known and has files, and every
+/// changed file is under [`AUDIT_BLIND`]. An unreadable or empty change runs them.
+pub fn dev_tool(applies: bool, changed: Option<&[String]>) -> Decision {
     if !applies {
         return Decision {
             run: true,
@@ -130,21 +127,15 @@ pub fn dev_tool(reg: &Register, applies: bool, changed: Option<&[String]>, added
             why: "the change cannot be read or is empty (no base), so every test runs".into(),
         };
     };
-    if let Some(f) = added.first() {
-        return Decision {
-            run: true,
-            why: format!("{f} is a new file, so the repository-wide audits run"),
-        };
-    }
-    match first_match(&reg.dev_tool_inputs, changed) {
+    match changed.iter().find(|f| !AUDIT_BLIND.iter().any(|p| f.starts_with(p))) {
         Some(f) => Decision {
             run: true,
-            why: format!("{f} is one of the audits' inputs ({REGISTER}), so the repository-wide audits run"),
+            why: format!("{f} is a file some audit can read (only AUDIT_BLIND prose is blind), so the repository-wide audits run"),
         },
         None => Decision {
             run: false,
             why: format!(
-                "{SKIPPED}: paddock-dev's repository-wide audits (the member-audits profile) run in the nightly; no changed file matches [dev_tool] inputs in {REGISTER} and none is new (user decision {DECISION})"
+                "{SKIPPED}: paddock-dev's repository-wide audits (the member-audits profile) run in the nightly; every changed file is design-record prose, AUDIT_BLIND (user decision {DECISION})"
             ),
         },
     }
@@ -191,29 +182,11 @@ pub fn skip_ids(value: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The files of `changed` that `base` does not have (new files), read in one pass over the changed list; more than `LIMIT` changed files
-/// are all taken as new (the diff is large: run everything).
-pub fn added_files(history: &dyn paddock_repo_graph::History, base: &str, changed: &[String]) -> Vec<String> {
-    const LIMIT: usize = 400;
-    if changed.len() > LIMIT {
-        return changed.to_vec();
-    }
-    changed
-        .iter()
-        // per-item: one `git show` a changed file, at most LIMIT of them; no bulk reader of "absent at the base" exists.
-        .filter(|f| !matches!(history.file_at(base, f), Ok(Some(_))))
-        .cloned()
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const TEXT: &str = r#"
-[dev_tool]
-inputs = ["tools/paddock-dev/**", "docs/*.toml"]
-
 [conformance]
 checks = ["C30", "C71"]
 inert = ["**/*.md", "**/*.png"]
@@ -227,44 +200,19 @@ inert = ["**/*.md", "**/*.png"]
     fn the_register_is_read_and_a_wrong_one_is_an_error_never_an_empty_tier() {
         let r = Register::parse(TEXT).unwrap();
         assert_eq!(r.conformance_checks, ["C30", "C71"]);
-        assert_eq!(r.dev_tool_inputs.len(), 2);
         assert!(
             Register::parse("[dev_tool]\ninputs = []\n[conformance]\nchecks=[\"C1\"]\ninert=[\"x\"]").is_err(),
             "an empty list"
         );
         assert!(Register::parse(&format!("{TEXT}\n[extra]\nx = 1")).is_err(), "an unknown table");
-        assert!(Register::parse("[dev_tool]\ninputs = [\"a\"]").is_err(), "a missing table");
+        assert!(Register::parse("[dev_tool]").is_err(), "a missing table");
         assert!(Register::parse("not toml [").is_err());
     }
 
     #[test]
-    fn the_repositorys_own_register_runs_the_audits_for_the_tool_ci_manifests_and_registers() {
+    fn the_repositorys_own_register_names_only_prose_and_pictures_as_inert_and_the_audits_are_blind_only_to_the_design_record() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let r = Register::read(&root).unwrap();
-        for f in [
-            "tools/paddock-dev/src/plan.rs",
-            "tools/paddock-dev/src/ci_runs/role.rs",
-            "crates/paddock-repo-graph/src/model/mod.rs",
-            "crates/paddock-repo-files/src/lib.rs",
-            ".gitea/workflows/ci.yml",
-            "apps/dyno/paddock.ci.json",
-            "apps/dyno/app/src-tauri/Cargo.toml",
-            "crates/Cargo.lock",
-            "docs/repo-graph.toml",
-            "docs/nightly-tier.toml",
-        ] {
-            assert!(
-                first_match(&r.dev_tool_inputs, &files(&[f])).is_some(),
-                "{f} makes a landing run the audits"
-            );
-        }
-        assert!(
-            first_match(
-                &r.dev_tool_inputs,
-                &files(&["apps/dyno/app/src/main.rs", "docs/lessons.md", "ui/projects/a.ts"])
-            )
-            .is_none()
-        );
         // The inert list holds prose and pictures only: no source, manifest or contract is inert.
         for f in [
             "crates/a/src/lib.rs",
@@ -282,6 +230,8 @@ inert = ["**/*.md", "**/*.png"]
             r.conformance_inert.iter().any(|g| glob::matches(g, "docs/a.md"))
                 && r.conformance_inert.iter().any(|g| glob::matches(g, "icons/a.png"))
         );
+        // The audits' blind list is the developer's push's own (one list, ER-22).
+        assert_eq!(AUDIT_BLIND, crate::pre_push::gates::AUDIT_BLIND);
     }
 
     #[test]
@@ -317,23 +267,24 @@ inert = ["**/*.md", "**/*.png"]
     }
 
     #[test]
-    fn a_landing_runs_the_audits_for_an_input_or_a_new_file_and_leaves_them_out_for_the_rest_and_says_so() {
-        let r = Register::parse(TEXT).unwrap();
-        let skip = dev_tool(
-            &r,
-            true,
-            Some(&files(&["apps/dyno/README.md", "crates/paddock-ui/src/lib.rs"])),
-            &[],
-        );
+    fn a_landing_runs_the_audits_unless_every_changed_file_is_blind_prose_and_says_so() {
+        let skip = dev_tool(true, Some(&files(&["docs/adr/0001-x.md", "docs/plans/p.md"])));
         assert!(!skip.run && skip.why.contains(SKIPPED), "{}", skip.why);
-        let run = dev_tool(&r, true, Some(&files(&["x.md", "tools/paddock-dev/src/ci_runs/role.rs"])), &[]);
-        assert!(run.run && run.why.contains("role.rs"), "{}", run.why);
-        let new = dev_tool(&r, true, Some(&files(&["apps/x/a.rs"])), &files(&["apps/x/a.rs"]));
-        assert!(new.run && new.why.contains("new file"), "{}", new.why);
+        for f in [
+            "apps/dyno/app/src/main.rs",
+            "crates/a/src/lib.rs",
+            "conformance/src/x.mjs",
+            "scripts/a.mjs",
+            "ui/a.ts",
+            "docs/lessons.md",
+        ] {
+            let run = dev_tool(true, Some(&files(&["docs/adr/0001-x.md", f])));
+            assert!(run.run && run.why.contains(f), "{f}: {}", run.why);
+        }
         // Positive controls: a run the tier does not apply to, an unreadable change and an empty one run everything.
-        assert!(dev_tool(&r, false, Some(&files(&["x.md"])), &[]).run);
-        assert!(dev_tool(&r, true, None, &[]).run);
-        let empty = dev_tool(&r, true, Some(&[]), &[]);
+        assert!(dev_tool(false, Some(&files(&["docs/adr/x.md"]))).run);
+        assert!(dev_tool(true, None).run);
+        let empty = dev_tool(true, Some(&[]));
         assert!(empty.run && empty.why.contains("empty"), "{}", empty.why);
     }
 

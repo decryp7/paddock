@@ -439,7 +439,7 @@ every open origin branch), which replaces every citation and sets the rule field
     rule 54 record, and `./dev land`'s rule 54 step plans no dispatch. The demos stay the phase's apps, so a landing's `ci.yml` run still tests them and
     its gates; the nightly builds their bundles (`installers-shell-demo` and `installers-workbench-demo` call the demos' release workflows with
     `gates: "false"`, and `release_preparation` lists them), and a red night stops the line (ER-63). A tag still needs a full rule 54 on its commit.
-    The nightly tier's other half, the whole-tree tests of paddock-dev and the scanning conformance checks, is [docs/nightly-tier.toml](nightly-tier.toml).
+    The nightly tier's other half is [docs/nightly-tier.toml](nightly-tier.toml): paddock-dev's repository-wide audits scan the whole tree, so a landing leaves them out only when every changed file is design-record prose (`AUDIT_BLIND`; the saving is for prose-only landings), and six scanning conformance checks are left out only when every changed file is prose or a picture.
     (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
     imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule

@@ -225,13 +225,16 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   lock for its whole life; a ticket whose lock is free belongs to a holder that ended and is removed by the next scan (ER-51). Do not dispatch a trial by a bare API call.
 - **The nightly tier (build decision 797, 2026-12-19): what a landing leaves to the nightly.** [docs/nightly-tier.toml](docs/nightly-tier.toml), read only through
   `tools/paddock-dev/src/nightly_tier.rs`. It applies to a landing's `ci.yml` run, a builder's trial and a push to main (the run's role, `ci_runs/role.rs`), never to the
-  nightly, a tag or a release's gates. (a) paddock-dev's whole-tree tests (the `graph_` and `tree_` classes and the `member-audits` profile of its nextest file) run only
-  when a changed file is one of `[dev_tool] inputs` (the planner, the graph, the model, their declarations); `./dev plan --ci` puts the filterset into each paddock-dev leg
-  (`tier_skip`) and the job says `skipped: nightly tier`, never a pass; a leg that skipped records no test-cache pass. (b) A landing builds no installer: `phase_release_apps = []`
-  in [docs/ci-rule54.toml](docs/ci-rule54.toml) leaves `./dev land`'s rule 54 step nothing to dispatch and `landing-held` no record to require; the nightly builds the demos' bundles.
-  (c) Six scanning conformance checks (`[conformance] checks`) run on a landing only when a changed file matches `reads`; the conformance job's `./dev ci run conformance paddock`
-  drops them from its lines and says `skipped: nightly tier` for each. (d) `mutants.yml` runs weekly (user decision 784d); `debrief-mutants.yml` stays (already weekly). Every skip is the nightly's
-  to run, and a red nightly stops the line (ER-63). A change that cannot be read runs everything.
+  nightly, a tag or a release's gates. The plan job decides once from the diff it plans and hands the answer to both halves; an empty, unreadable or base-less diff leaves nothing out.
+  (a) paddock-dev's repository-wide audits (the `member-audits` profile of its nextest file) scan the whole tree, so they are left out only when every changed file is under
+  `AUDIT_BLIND` (`nightly_tier::AUDIT_BLIND`, the design record's prose; the developer's push reads the same list): the saving is for prose-only landings. The `graph_` and `tree_`
+  classes always run. `./dev plan --ci` puts the filterset into each paddock-dev leg (`tier_skip`) and the job says `skipped: nightly tier`; a leg that skipped records no test-cache pass.
+  A push to main skips the `member-audits` row only when CI plans paddock-dev (`push_shape::skip_for_main`), and CI then runs the audits unless the change is blind prose, which the push skips too.
+  (b) A landing builds no installer: `phase_release_apps = []` in [docs/ci-rule54.toml](docs/ci-rule54.toml) leaves `./dev land`'s rule 54 step nothing to dispatch and `landing-held` no record to
+  require; the nightly builds the demos' bundles. (c) Six scanning conformance checks (`[conformance] checks`) are left out of a landing whose every changed file is `inert` (prose, pictures);
+  the plan job's `tier_skip_checks` output reaches the conformance job as `PADDOCK_TIER_SKIP_CHECKS` and `./dev ci run conformance` drops them from its lines. (d) `mutants.yml` runs weekly
+  (user decision 784d); `debrief-mutants.yml` stays (already weekly). The scope line records `tiered`, and `ci verdict --tag` refuses a tiered run. Every skip is the nightly's to run, and a
+  red nightly stops the line (ER-63).
 - **The foundation phase: minimum CI until the foundation is done (user decisions 431 and 432, 2026-12-16).** One switch, `phase = "foundation"` in
   [docs/ci-rule54.toml](docs/ci-rule54.toml) (read only through `rule54::Register`, with its apps, decision and day; remove the keys to ask the full rule 54 again).
   While it is set: a train's rule 54 (`ci rule54 --train`, the planner's reach and `--all`) plans only the demo apps (`shell-demo`, `workbench-demo`), and the

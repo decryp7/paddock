@@ -573,8 +573,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .unwrap_or_default();
     let mut cache_reused: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut emitted_legs: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-    // The nightly tier (user decision 797, docs/nightly-tier.toml): a landing leaves paddock-dev's whole-tree tests to the nightly unless
-    // the change touches the planner, the graph or the model. Said here, once, and carried to the legs as `tier_skip`.
+    // The nightly tier (user decision 797, docs/nightly-tier.toml): a landing leaves paddock-dev's repository-wide audits to the nightly
+    // only when every changed file is AUDIT_BLIND prose; the plan decided it above, once, and it is carried to the legs as `tier_skip`.
     let tier_skip = tier.dev_filter.clone();
     for (name, contract, key, workspace_dir) in [
         ("crate_legs", CRATES_CONTRACT, "crates", "crates"),
@@ -816,19 +816,13 @@ fn nightly_tier_plan(root: &Path, applies: bool, history: &GitHistory, req: &Req
         return TierPlan::default();
     }
     let changed = (!req.all).then(|| crate::repo_model::changed_files(history, req).ok()).flatten();
-    // A new file needs a base to be told from a changed one: without one, none is known and the audits run.
-    let added = match (&changed, &req.base) {
-        (Some(c), Some(base)) => crate::nightly_tier::added_files(history, base, c),
-        (Some(c), None) => c.clone(),
-        _ => Vec::new(),
-    };
-    decide_tier(root, changed.as_deref(), &added, log)
+    decide_tier(root, changed.as_deref(), log)
 }
 
-/// [`nightly_tier_plan`] over a diff already read: the changed files (`None`: unreadable) and the new ones among them.
-fn decide_tier(root: &Path, changed: Option<&[String]>, added: &[String], log: &dyn Fn(&str)) -> TierPlan {
+/// [`nightly_tier_plan`] over a diff already read: the changed files (`None`: unreadable).
+fn decide_tier(root: &Path, changed: Option<&[String]>, log: &dyn Fn(&str)) -> TierPlan {
     let decided = crate::nightly_tier::Register::read(root).and_then(|reg| {
-        let dev = crate::nightly_tier::dev_tool(&reg, true, changed, added);
+        let dev = crate::nightly_tier::dev_tool(true, changed);
         let filter = if dev.run {
             String::new()
         } else {
@@ -1138,17 +1132,17 @@ mod tests {
 
     // ---- the nightly tier (user decision 797): which paddock-dev tests a landing leaves to the nightly ----
 
-    fn tier_of(files: &[&str], added: &[&str]) -> (TierPlan, String) {
+    fn tier_of(files: &[&str]) -> (TierPlan, String) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let said = std::cell::RefCell::new(String::new());
         let own = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let plan = decide_tier(&root, Some(&own(files)), &own(added), &|l: &str| said.borrow_mut().push_str(l));
+        let plan = decide_tier(&root, Some(&own(files)), &|l: &str| said.borrow_mut().push_str(l));
         (plan, said.into_inner())
     }
 
     #[test]
     fn a_landing_that_touches_only_prose_leaves_the_audits_and_the_scanning_checks_to_the_nightly_and_says_so() {
-        let (plan, said) = tier_of(&["docs/lessons.md", "apps/dyno/README.md"], &[]);
+        let (plan, said) = tier_of(&["docs/adr/0001-x.md", "docs/plans/p.md"]);
         assert!(
             plan.dev_filter.starts_with("not (") && !plan.dev_filter.contains("graph|tree"),
             "{}",
@@ -1160,34 +1154,35 @@ mod tests {
     }
 
     #[test]
-    fn a_landing_that_changes_source_leaves_the_checks_in_and_the_audits_out_unless_it_touches_the_tool() {
-        let (plan, _) = tier_of(&["apps/dyno/app/src/main.rs"], &[]);
-        assert!(plan.dev_filter.starts_with("not ("), "an app source file is no input of the audits");
-        assert!(plan.checks.is_empty(), "a source file is read by the scanning checks");
+    fn a_landing_that_changes_anything_an_audit_reads_runs_the_audits_and_leaves_them_out_only_for_blind_prose() {
+        // Review 2: an app, crate, conformance, script or ui file is read by some audit (the tree-wide ones scan every source), so none is skipped.
         for file in [
+            "apps/dyno/app/src/main.rs",
+            "crates/paddock-ui/src/lib.rs",
+            "conformance/src/checks/C30-wall-clock.mjs",
+            "scripts/new-app.mjs",
+            "ui/projects/paddock-ui/src/public-api.ts",
             "tools/paddock-dev/src/ci_runs/role.rs",
             ".gitea/workflows/ci.yml",
-            "apps/dyno/paddock.ci.json",
-            "crates/Cargo.lock",
             "docs/known-copies.toml",
         ] {
-            let (plan, said) = tier_of(&["docs/lessons.md", file], &[]);
-            assert_eq!(plan.dev_filter, "", "{file}");
-            assert!(
-                said.contains(file) && !said.contains("skipped: nightly tier: paddock-dev"),
-                "{said}"
-            );
+            let (plan, said) = tier_of(&["docs/adr/0001-x.md", file]);
+            assert_eq!(plan.dev_filter, "", "{file}: {said}");
         }
-        let (plan, said) = tier_of(&["apps/x/new.rs"], &["apps/x/new.rs"]);
-        assert_eq!(plan.dev_filter, "", "a new file runs the audits: {said}");
+        // Only the design record's prose is blind (AUDIT_BLIND, the one list).
+        let (plan, said) = tier_of(&["docs/adr/0001-x.md", "docs/plans/p.md"]);
+        assert!(plan.dev_filter.starts_with("not ("), "{said}");
+        // A source file read by the scanning checks leaves them in.
+        let (plan, _) = tier_of(&["apps/dyno/app/src/main.rs"]);
+        assert!(plan.checks.is_empty());
     }
 
     #[test]
     fn an_unreadable_or_empty_diff_and_a_run_the_tier_does_not_apply_to_leave_nothing_out() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        assert_eq!(decide_tier(&root, None, &[], &|_| {}), TierPlan::default());
+        assert_eq!(decide_tier(&root, None, &|_| {}), TierPlan::default());
         assert_eq!(
-            decide_tier(&root, Some(&[]), &[], &|_| {}),
+            decide_tier(&root, Some(&[]), &|_| {}),
             TierPlan::default(),
             "a push to main whose base is its head"
         );
