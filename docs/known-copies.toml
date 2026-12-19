@@ -1071,6 +1071,47 @@ adr = "docs/adr/0025-ci-job-isolation.md"
   note = "The shell kit runs one release in parallel with `dev ci isolation` (plan decision D5, `PADDOCK_CI_KIT=shell` as the fallback); `conformance/test/job-isolation.test.mjs` runs the same cases against both (ISOLATION_CMD). The retirement PR after the next app tag whose release run went through the Rust path green deletes the scripts, that switch and this entry; the date follows that point (a paddock tag, as no app tag fits `owner = paddock`)."
 
 # =====================================================================================================================
+# Downloads: one curl run per try, our own bounded retry, success only when the file exists (docs/lessons.md, 2026-12-19)
+# =====================================================================================================================
+
+[[mechanism]]
+id = "download-loop"
+title = "A download with a bounded retry that does not trust curl's exit code alone (no curl --retry; the file must exist)"
+canonical = "tools/paddock-dev"
+paths = ["tools/paddock-dev/src/download.rs"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = [".gitea/actions/setup-rust/action.yml"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop (4 tries, sleep 1 2 3, `[ -f ]`). It goes with the shell setup-rust, when `dev ci setup-rust` is the only path; same for the other shell sites of this mechanism."
+
+  [[mechanism.copy]]
+  paths = [".gitea/actions/gitleaks/action.yml"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop; a step with no Rust twin, so it stays until the gitleaks step is a `dev ci` command."
+
+  [[mechanism.copy]]
+  paths = ["conformance/ci/host/host-tools.sh"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop; its Rust twin is ci_host/host_tools.rs (it calls download::fetch), the shell goes with the shell kit."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/crates/debrief-store-duck/scripts/fetch-libduckdb.sh"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop; a standalone script that runs before a build and stays a script. The register has no form for a copy that stays, so the date is a review point: moved only with Copies-date, not a promise to delete."
+
+  [[mechanism.copy]]
+  paths = ["ci-image/fetch-verified.sh"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The shell form of the loop with its own flags (--connect-timeout, --max-time, --max-filesize); it runs inside the image build and stays a script. The register has no form for a copy that stays, so the date is a review point: moved only with Copies-date, not a promise to delete."
+
+# =====================================================================================================================
 # CI kit: setup-rust's compile cache (docs/plans/ci-in-rust.md, step 1)
 # =====================================================================================================================
 

@@ -1,9 +1,9 @@
 name: prune-build-folder
-description: "Keeps this job's kept build folder (the build-folder action's $PADDOCK_BUILD_FOLDER on a host runner) within a size cap, so nothing piles up on the owner's machines (`./dev ci prune-build-folder`, through conformance/ci/kit.sh: incremental caches first, then the folder). It touches only that one folder, after the job's builds and uploads are done: run it last, with if: always(), on host runners only. Never fails the job."
+description: "Drops the installers of this job's kept build folder (the build-folder action's $PADDOCK_BUILD_FOLDER on a host runner) once they are uploaded as artifacts (`./dev ci prune-build-folder`, through conformance/ci/kit.sh). It no longer caps the folder's size by default: that is `./dev health`'s disk levels (decision 805), which keep a folder's incremental data until the disk is at its emergency level. It touches only that one folder, after the job's builds and uploads are done: run it with if: always(), on host runners only. Never fails the job."
 inputs:
   max-gb:
-    description: The cap in whole gigabytes.
-    default: "20"
+    description: "A size cap in whole gigabytes, or none (the default): the folder's size is `./dev health`'s to judge."
+    default: "none"
   drop-bundles:
     description: "'true' first removes <folder>/dist/bundle (installers already uploaded as artifacts)."
     default: "false"

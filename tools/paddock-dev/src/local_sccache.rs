@@ -1064,10 +1064,16 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
             &url,
             &archive,
             &mut crate::wait::SystemClock::new(),
-            &mut std::io::sink(),
+            &mut std::io::stderr(),
         )
         .map_err(|e| match e {
-            crate::download::Failed::Tries { how, stderr, .. } => format!("download of {url} failed ({how}): {}", stderr.trim()),
+            crate::download::Failed::Tries { how, stderr, tries } => {
+                format!(
+                    "download of {url} failed ({how}, after {tries} {}): {}",
+                    if tries == 1 { "try" } else { "tries" },
+                    stderr.trim()
+                )
+            }
             crate::download::Failed::Start(e) => e,
         })?;
         let got = sha256_file(&archive).map_err(|e| format!("cannot read the download: {e}"))?;

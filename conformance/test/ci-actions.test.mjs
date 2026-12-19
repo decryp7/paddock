@@ -999,7 +999,7 @@ test('paddock-dev has the same nextest ci profile as the crates, with no time li
 });
 
 /** Runs host-tools' script with a PATH of shims; `nextest` is the version the shim `cargo-nextest` reports. */
-function runHostTools(os, { kept = null, onPath = null } = {}) {
+function runHostTools(os, { kept = null, onPath = null, curl = null } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-host-tools-')));
   const body = read(join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh'));
   const version = /^VERSION=(\S+)$/m.exec(body)[1];
@@ -1010,7 +1010,9 @@ function runHostTools(os, { kept = null, onPath = null } = {}) {
   const bin = join(root, 'bin');
   mkdirSync(bin);
   // Any download fails the test: a kept or image copy must not be fetched again.
-  writeFileSync(join(bin, 'curl'), '#!/bin/sh\necho "curl was called" >&2\nexit 7\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'curl'), curl ?? '#!/bin/sh\necho "curl was called" >&2\nexit 7\n', { mode: 0o755 });
+  // The download loop waits between tries; a no-op `sleep` first on PATH keeps the test from waiting (no real sleeps).
+  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   if (kept) shim(join(root, 'home', '.paddock-ci', 'tools', 'cargo-nextest', version), kept === 'pin' ? version : kept);
   if (onPath) shim(bin, onPath === 'pin' ? version : onPath);
   const r = spawnSync('bash', ['-e', '-o', 'pipefail', join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh')], {
@@ -1033,6 +1035,14 @@ test('host-tools keeps the pinned cargo-nextest on a host and checks the version
   const missing = runHostTools('macOS');
   assert.notEqual(missing.status, 0, 'a missing copy is downloaded (the curl shim fails here)');
   assert.match(missing.stderr, /curl was called/);
+});
+
+test('host-tools: a curl that exits 0 and writes no file is a failed download, not a checksum of nothing', () => {
+  // The macOS 27.3 curl does this after a failed transfer with --retry (docs/lessons.md); the `[ -f ]` check of the loop sees it.
+  const r = runHostTools('macOS', { curl: '#!/bin/sh\necho "curl: (22) The requested URL returned error: 404" >&2\nexit 0\n' });
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /cargo-nextest .* download failed/);
+  assert.doesNotMatch(r.stdout + r.stderr, /checksum mismatch/);
 });
 
 test('the host-tools pin is a release version with SHA-256 sums', () => {
@@ -1491,20 +1501,26 @@ test("app-release runs an app's own bundle check on Linux and macOS, after the i
   assert.ok(script && existsSync(join(PADDOCK, script)), "Dyno's check script exists");
 });
 
-test('every host job that keeps a build folder caps it at the end, with the shared prune action, in its own folder only', () => {
+test('every host job that keeps a build folder is health-checked at its start by the build-folder action, with no fixed size cap (decision 805)', () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const rel = read(join(WORKFLOWS, 'app-release.yml'));
-  assert.match(ci, /- uses: \.\/\.gitea\/actions\/prune-build-folder\n\s+if: always\(\) && runner\.os != 'Linux'\n\n/, "ci.yml's app job prunes on the hosts, even after a failure");
-  const app = parseJobs(ci).find((j) => j.id === 'app').text;
-  assert.ok(app.indexOf('actions/prune-build-folder') > app.indexOf('actions/host-cleanup'), 'after the clean-up of the job');
-  assert.match(rel, /- uses: \.\/\.gitea\/actions\/prune-build-folder\n\s+if: always\(\) && runner\.os != 'Linux'\n\s+with:\n\s+drop-bundles: "true"/, "app-release's bundle job prunes on the hosts after the upload");
+  const runTest = read(join(WORKFLOWS, 'run-test.yml'));
+  // The fixed 20 GiB cap deleted the macOS kept paddock-dev folder's incremental data on every run: no workflow applies a cap any more.
+  assert.doesNotMatch(ci, /actions\/prune-build-folder/, 'ci.yml has no prune step');
+  assert.doesNotMatch(runTest, /actions\/prune-build-folder/, 'run-test.yml has no prune step');
+  assert.doesNotMatch(ci + rel + runTest, /max-gb:/, 'no workflow gives a size cap');
+  assert.match(rel, /- uses: \.\/\.gitea\/actions\/prune-build-folder\n\s+if: always\(\) && runner\.os != 'Linux'\n\s+with:\n\s+drop-bundles: "true"/, "app-release's bundle job still drops the installers on the hosts after the upload");
   assert.ok(rel.indexOf('actions/prune-build-folder') > rel.indexOf('gitea-upload-artifact'), 'only after the installers are uploaded');
+  const build = read(join(ACTIONS, 'build-folder', 'action.yml'));
+  assert.match(build, /kit\.sh" host health/, 'the build-folder action runs ./dev health check through the kit shim');
+  assert.match(build, /\|\| echo "::warning::health did not run/, 'and a failure of it never fails the job');
   const action = read(join(ACTIONS, 'prune-build-folder', 'action.yml'));
   assert.match(action, /kit\.sh" host prune-build-folder "\$MAX_GB" "\$DROP_BUNDLES"/, 'through the kit shim: ./dev ci prune-build-folder, or the shell on the release path');
+  assert.match(action, /default: "none"/, 'no size cap by default: the size is ./dev health\'s to judge');
   const kit = read(join(PADDOCK, 'conformance', 'ci', 'kit.sh'));
   assert.match(kit, /dir="\$\{PADDOCK_BUILD_FOLDER:-\}"/, 'only the job\'s own build folder');
   assert.match(kit, /prune-ci-build-folder\.sh" "\$dir" "\$\{1:-20\}"/, 'through the guard that accepts only target-* in the CI home');
-  assert.match(action, /default: "20"/, 'the cap the old Dyno workflow had');
+  assert.match(kit, /health\) dev_top health check/, 'health is `./dev health check`, which never fails');
 });
 
 // host-cleanup removes $TMPDIR/<prefix>* on a user's Mac: a kit app's prefix must name only what its tests create.

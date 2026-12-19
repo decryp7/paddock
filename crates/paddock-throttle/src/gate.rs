@@ -17,6 +17,22 @@ pub trait LoadSource: Send + Sync {
     fn available_memory_mb(&self) -> Option<u64> {
         None
     }
+    /// The memory totals and swap in MiB (`total`, `swap used`, `swap total`); `None` when the platform cannot say. A machine with no
+    /// swap answers a swap total of 0, which is a measurement, not a gap.
+    fn memory_totals_mb(&self) -> Option<MemoryTotals> {
+        None
+    }
+}
+
+/// The memory totals of the machine, in MiB: what `./dev health` judges next to the available memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryTotals {
+    /// All memory.
+    pub total_mb: u64,
+    /// Swap in use.
+    pub swap_used_mb: u64,
+    /// All swap (0 when the machine has none).
+    pub swap_total_mb: u64,
 }
 
 /// The operating system's load average and CPU idle share. The idle share is measured between two readings at least
@@ -81,6 +97,18 @@ impl LoadSource for SysLoad {
         let bytes = sys.available_memory();
         // sysinfo answers 0 when it cannot read the figure: that is "unknown", not "no memory left".
         (bytes > 0).then_some(bytes / (1024 * 1024))
+    }
+
+    fn memory_totals_mb(&self) -> Option<MemoryTotals> {
+        let mut sys = sysinfo::System::new().ok()?;
+        sys.refresh_memory();
+        let mb = |b: u64| b / (1024 * 1024);
+        // sysinfo answers 0 when it cannot read the total: unknown, never "no memory".
+        (sys.total_memory() > 0).then(|| MemoryTotals {
+            total_mb: mb(sys.total_memory()),
+            swap_used_mb: mb(sys.used_swap()),
+            swap_total_mb: mb(sys.total_swap()),
+        })
     }
 }
 
