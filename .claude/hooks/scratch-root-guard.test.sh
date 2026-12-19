@@ -7,7 +7,7 @@ fail=0
 run() { jq -n --arg t "$1" --arg k "$2" --arg v "$3" '{tool_name:$t,tool_input:{($k):$v}}' | "$H"; }
 expect() { # name want(deny|allow) tool key value
   out=$(run "$3" "$4" "$5")
-  case "$out" in *'"deny"'*) got=deny ;; *) got=allow ;; esac
+  case "$out" in *'"deny"'*"BLOCKED: nothing in this command ran"*) got=deny ;; *) got=allow ;; esac
   if [ "$got" != "$2" ]; then echo "FAIL: $1 (want $2, got $got)"; fail=1; else echo "ok: $1"; fi
 }
 expect "Write to root file is refused" deny Write file_path "$S/notes.md"

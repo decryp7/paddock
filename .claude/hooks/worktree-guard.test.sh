@@ -19,7 +19,7 @@ run() { # who cwd command
 }
 expect() { # name want who cwd command
   out=$(run "$3" "$4" "$5")
-  case "$out" in *'"deny"'*) got=deny ;; *) got=allow ;; esac
+  case "$out" in *'"deny"'*"BLOCKED: nothing in this command ran"*) got=deny ;; *) got=allow ;; esac
   if [ "$got" != "$2" ]; then echo "FAIL: $1 (want $2, got $got)"; fail=1; else echo "ok: $1"; fi
 }
 # --- unguarded cd (everyone)
