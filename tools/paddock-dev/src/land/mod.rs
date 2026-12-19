@@ -853,7 +853,10 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
             }
             Err(e) => {
                 ev.end(span, Outcome::Failed, &e);
-                notes.push(format!("::warning::fix items of run {run} not filed: {e}. Next: `./dev ci fix-items --workflow ci.yml --sha {head} --run {run}`"));
+                notes.push(format!(
+                    "::warning::fix items of run {run} not filed: {e}. Next: `./dev {}`",
+                    real::fix_items_args(&head, run, None).join(" ")
+                ));
             }
         }
         let span = ev.start(Step::Clean, branch, &format!("worktree clean --landed {branch}"));

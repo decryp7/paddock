@@ -46,6 +46,8 @@ struct Fake {
     push_check: Result<(), String>,
     /// What numbering the NEW- rules answers (`None`: nothing to number, the head stays).
     numbering: Option<Result<Numbering, String>>,
+    /// What filing the fix items answers instead of success.
+    fix_items_err: Option<String>,
     /// The rule numbers taken on origin when asked.
     taken: Result<std::collections::BTreeSet<u32>, String>,
     /// What numbering answers for a given head, before `numbering`.
@@ -100,6 +102,7 @@ impl Default for Fake {
             merge_check: Ok(()),
             push_check: Ok(()),
             numbering: None,
+            fix_items_err: None,
             taken: Ok(std::collections::BTreeSet::new()),
             numbering_by_head: Vec::new(),
             released: None,
@@ -286,6 +289,9 @@ impl Ports for Fake {
     }
     fn fix_items(&mut self, _: &str, run: u64) -> Result<String, String> {
         self.log(format!("fix-items {run}"));
+        if let Some(e) = &self.fix_items_err {
+            return Err(e.clone());
+        }
         Ok(format!("run {run} is plain green: no fix items"))
     }
     fn clean(&mut self, branch: &str) -> Result<String, String> {
@@ -1623,4 +1629,21 @@ fn a_preparation_whose_assigned_number_was_taken_while_it_waited_is_merged_and_n
         let log = ev.lines().join("\n");
         assert!(log.contains("the preparation of b is not used"), "{log}");
     }
+}
+
+/// The retry hint of a fix-items step that failed is the command the landing ran, `--note` included, built from the one argument list.
+#[test]
+fn the_retry_hint_of_the_fix_items_step_is_the_landing_s_own_command_with_the_note_flag() {
+    let mut f = Fake {
+        fix_items_err: Some("the server did not answer".into()),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    let Ended::Landed { notes, .. } = &e else { panic!("{e:?}") };
+    let hint = notes
+        .iter()
+        .find(|n| n.contains("fix items of run 7 not filed"))
+        .unwrap_or_else(|| panic!("{notes:?}"));
+    let want = format!("`./dev {}`", real::fix_items_args(HEAD, 7, None).join(" "));
+    assert!(hint.contains(&want) && hint.contains("--note"), "{hint}");
 }

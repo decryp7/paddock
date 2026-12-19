@@ -138,23 +138,16 @@ fn run_of(ran: &Ran) -> Option<u64> {
 
 /// The arguments of `ci fix-items` for a landing: the note outside every worktree (`--note`), never docs/lessons.md of the landing's
 /// checkout, which a landing leaves clean. A pure function so a test sees them.
-pub fn fix_items_args(head: &str, run: u64, root: &str) -> Vec<String> {
-    [
-        "ci",
-        "fix-items",
-        "--workflow",
-        "ci.yml",
-        "--sha",
-        head,
-        "--run",
-        &run.to_string(),
-        "--root",
-        root,
-        "--note",
-    ]
-    .iter()
-    .map(|a| a.to_string())
-    .collect()
+pub fn fix_items_args(head: &str, run: u64, root: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = ["ci", "fix-items", "--workflow", "ci.yml", "--sha", head, "--run", &run.to_string()]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    if let Some(root) = root {
+        args.extend(["--root".to_string(), root.to_string()]);
+    }
+    args.push("--note".to_string());
+    args
 }
 
 /// The slug a branch name gives in a folder or ref name (`ci/one-command-land` -> `ci-one-command-land`), as the throwaway refs make it.
@@ -252,13 +245,24 @@ impl Real {
         )?;
         let path = PathBuf::from(common).join(REMOTE_LOCK);
         let started = std::time::Instant::now();
-        let held = crate::prerequisites::lock_file(&path, self.lock_wait, || {
-            format!(
-                "another landing step holds the remote lock {} and did not finish within {} s: wait for it to end (it is a fetch or a read of the rule numbers on origin)",
-                path.display(),
-                self.lock_wait.as_secs()
-            )
-        })?;
+        let held = crate::prerequisites::lock_file(
+            &path,
+            self.lock_wait,
+            || {
+                eprintln!(
+                    "land: the remote lock {} is held by another step: waiting for it (at most {} s)",
+                    path.display(),
+                    self.lock_wait.as_secs()
+                )
+            },
+            || {
+                format!(
+                    "another landing step holds the remote lock {} and did not finish within {} s: wait for it to end (it is a fetch or a read of the rule numbers on origin)",
+                    path.display(),
+                    self.lock_wait.as_secs()
+                )
+            },
+        )?;
         eprintln!(
             "land: holding the remote lock {} (waited {} ms)",
             path.display(),
@@ -580,7 +584,12 @@ impl Ports for Real {
         eprintln!("land: numbering the NEW- rules of the merged tree in {}", wt.display());
         // The one function `./dev rules number` calls too: free numbers are those of this tree, origin/main and every open origin branch.
         // Its read of the remote may fetch, so it takes the repository's remote lock like the landing thread's fetch does.
-        let remote = self.remote_lock()?;
+        // Only when a placeholder is there to number: a tree with none reads nothing of the remote and takes no lock.
+        let remote = if crate::rules_number::has_placeholder(&wt)? {
+            Some(self.remote_lock()?)
+        } else {
+            None
+        };
         let numbered = crate::rules_number::number_tree(&crate::input_hash::Real, &wt, false);
         drop(remote);
         let plan = match numbered {
@@ -1004,7 +1013,7 @@ impl Ports for Real {
 
     fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String> {
         let root = self.root.clone();
-        let args = fix_items_args(head, run, &root.display().to_string());
+        let args = fix_items_args(head, run, Some(&root.display().to_string()));
         let ran = self.own("fix-items", &root, &args.iter().map(String::as_str).collect::<Vec<_>>(), GIT_MAX)?;
         if ran.code == Some(0) {
             // Where the note is and what to do with it are in the command's own lines: the step's end event carries them all.
@@ -1341,12 +1350,42 @@ mod tests {
 
     #[test]
     fn the_landing_files_its_fix_items_as_a_note_never_in_the_lessons_file() {
-        let args = fix_items_args("abc", 7, "/r");
+        let args = fix_items_args("abc", 7, Some("/r"));
         assert_eq!(args.last().map(String::as_str), Some("--note"), "{args:?}");
         assert!(
             args.windows(2).any(|w| w == ["--run", "7"]) && args.windows(2).any(|w| w == ["--root", "/r"]),
             "{args:?}"
         );
+    }
+
+    /// P2-7: the numbering's read of the remote takes the repository lock, but only when there is a placeholder to number. With the lock
+    /// held by another step, a tree with a placeholder stops naming the lock (it goes red when the lock is taken out of `number_rules`),
+    /// and a tree with none is not held up.
+    #[test]
+    fn the_numbering_takes_the_remote_lock_only_when_a_rule_is_to_be_numbered() {
+        let (d, _origin) = repo_with_origin();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let mut p = ports_at(dir, logs.path());
+        p.lock_wait = Duration::ZERO;
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        let held = p.remote_lock().unwrap();
+        // No placeholder: no lock, nothing read, nothing numbered.
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("docs/rules.md"), "# Rules\n\n129. **Old.** text\n").unwrap();
+        git_in(dir, &["add", "docs/rules.md"]);
+        let none = p.number_rules("fix/x", &head).unwrap();
+        assert_eq!((none.head.as_str(), none.assigned.len()), (head.as_str(), 0));
+        // A placeholder: the read of origin would fetch, so it waits for the lock and stops naming it.
+        std::fs::write(
+            dir.join("docs/rules.md"),
+            "# Rules\n\n129. **Old.** text\nNEW-alpha. **A new rule.** text\n",
+        )
+        .unwrap();
+        git_in(dir, &["add", "docs/rules.md"]);
+        let e = p.number_rules("fix/x", &head).unwrap_err();
+        assert!(e.contains(REMOTE_LOCK) && e.contains("holds the remote lock"), "{e}");
+        held.release().unwrap();
     }
 
     #[test]
