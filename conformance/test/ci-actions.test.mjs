@@ -1613,6 +1613,15 @@ function runJobTmpdir(mode, { os = 'macOS', root = realpathSync(mkdtempSync(join
   return { ...r, root, exported };
 }
 
+test('the Removable Volumes sentence is the same in job-isolation.sh, job-tmpdir.sh and volume.rs', () => {
+  const sentence = (text) => /re-grant it in .*?, then rerun/.exec(text)?.[0];
+  const sources = ['conformance/ci/job-isolation.sh', 'conformance/ci/job-tmpdir.sh', 'tools/paddock-dev/src/ci_isolation/volume.rs'];
+  const found = sources.map((f) => sentence(read(join(PADDOCK, f))));
+  assert.ok(found.every(Boolean), `each file has the sentence: ${JSON.stringify(found)}`);
+  assert.equal(new Set(found).size, 1, `one distinct sentence in three files: ${JSON.stringify(found)}`);
+  assert.equal(sentence('no such text'), undefined, 'positive control: a file without it finds nothing');
+});
+
 test('job-tmpdir on macOS says Removable Volumes access first when the runner cannot look at its temp folder, not that it does not exist', { skip: process.getuid?.() === 0 }, () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-')));
   const locked = join(root, 'locked');
@@ -1818,7 +1827,10 @@ test('every job on a macOS or Windows host gets the job temp folder (job-isolati
  * have only: a checkout, a `cmd` step (Git bash on PATH), and the named steps below, each with the reason it needs no temp file.
  */
 const OWN_TEMP_STEP = /^\.\/(?:\.paddock\/)?\.gitea\/actions\/(?:job-tmpdir|job-isolation|build-jobs)$/;
-const setsOwnTemp = (step) => OWN_TEMP_STEP.test(step.uses ?? '') && !['release', 'remove'].includes(step.with?.mode);
+// A setter with an `if:` of its own does not count: it may be skipped on the OS the job runs on (the `if: runner.os != 'Linux'` inside
+// build-jobs is in the action, not on the job's step).
+const setsOwnTemp = (step) => OWN_TEMP_STEP.test(step.uses ?? '') && !['release', 'remove'].includes(step.with?.mode) && step.if === undefined;
+const GIT_BASH_STEP = 'Git bash on PATH (Windows)';
 const stepLabel = (step) => step.name ?? step.uses ?? (step.run ?? '').trim().split('\n')[0].slice(0, 80);
 const EARLY_STEPS = new Map([
   ['app-release.yml:bundle:Rehearsal guard', 'reads two environment variables and prints; no file'],
@@ -1833,7 +1845,7 @@ const EARLY_STEPS = new Map([
 const stepsBeforeOwnTemp = (steps, where, allowed = EARLY_STEPS) => {
   const at = steps.findIndex(setsOwnTemp);
   return (at < 0 ? steps : steps.slice(0, at))
-    .filter((s) => !/^actions\/checkout@/.test(s.uses ?? '') && s.shell !== 'cmd')
+    .filter((s) => !/^actions\/checkout@/.test(s.uses ?? '') && s.name !== GIT_BASH_STEP)
     .map(stepLabel)
     .filter((label) => !allowed.has(`${where}:${label}`));
 };
@@ -1845,9 +1857,15 @@ test('only a checkout, a cmd step and the named early steps come before a host j
   const gitleaks = shaped({ uses: './.gitea/actions/gitleaks' }, { uses: './.gitea/actions/build-jobs' });
   const never = shaped({ run: 'blog=$(mktemp)' });
   const fine = shaped({ uses: 'actions/checkout@abc' }, { name: 'Git bash on PATH (Windows)', shell: 'cmd', run: 'x' }, { uses: './.gitea/actions/job-isolation' }, { run: 'mktemp' });
+  // A cmd step that starts bash and writes to %TEMP% is not the Git bash step.
+  const cmdBash = shaped({ name: 'Make a temp file', shell: 'cmd', run: 'bash -c mktemp > %TEMP%\\x' }, { uses: './.gitea/actions/job-tmpdir' });
+  // A setter that may be skipped does not count.
+  const skipped = shaped({ uses: './.gitea/actions/job-isolation', if: "runner.os == 'macOS'" }, { run: 'mktemp' });
   assert.deepEqual(stepsBeforeOwnTemp(publish, 'x.yml:j'), ['bash conformance/ci/dev-tool-publish.sh --ci-tier x']);
   assert.deepEqual(stepsBeforeOwnTemp(gitleaks, 'x.yml:j'), ['./.gitea/actions/gitleaks']);
   assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j'), ['blog=$(mktemp)'], 'no step that sets the folder at all');
+  assert.deepEqual(stepsBeforeOwnTemp(cmdBash, 'x.yml:j'), ['Make a temp file']);
+  assert.deepEqual(stepsBeforeOwnTemp(skipped, 'x.yml:j'), ['./.gitea/actions/job-isolation', 'mktemp'], 'a setter with an if is not the setup');
   assert.deepEqual(stepsBeforeOwnTemp(fine, 'x.yml:j'), [], 'a checkout, a cmd step, then the folder: fine, and what follows is free');
   assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j', new Map([['x.yml:j:blog=$(mktemp)', 'reason']])), [], 'a listed step is allowed');
   assert.deepEqual(stepsBeforeOwnTemp(shaped({ uses: './.gitea/actions/job-isolation', with: { mode: 'release' } }), 'x.yml:j'), ['./.gitea/actions/job-isolation'], 'a release is not the setup');
