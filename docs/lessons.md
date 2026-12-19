@@ -5759,6 +5759,11 @@ error, writes no file and exits 0 is a failure in `download::tests::fake`.
   Held the same way, `a_queued_run_stopped_by_sigterm_leaves_no_ticket` failed too (B was signalled before it had queued and died of the signal).
 - **Found beside it, in the product.** `Acquirer::step_back` (a slot taken just as the load rose) freed the slot and then wrote the ticket back; a younger run that
   polled between the two overtook. The ticket now comes back first.
+- **The rest of the class, found by the review.** A claim could vanish from the others' view in three more ways: `step_back` never put back a high marker or a drain
+  marker (and wrote a placeholder path for a run without a ticket); a missing ticket was made anew under a younger name; and a ticket or marker that was there but
+  could not be read was skipped as if it were gone. Now a claim comes back whole, under its own name and age, before the slot goes; only "not found" means gone, and an
+  unreadable one counts while the process its name gives lives (`crates/paddock-throttle/tests/it/claims.rs`).
 - **Fix.** `World::queued("B")` asks for the ticket by the run's name, and `World::locked()` also needs the holder's own ticket to be gone, so every test that uses them
   waits for the settled state. `53d53b41c2` (2026-12-18) had fixed the same window in one shim test only; that special case is now the shared helper.
-- **Rule.** A wait names the thing it waits for (whose ticket, whose lock), never a count that something else can meet (ER-12).
+- **Rule.** A wait names the thing it waits for (whose ticket, whose lock), never a count that something else can meet (ER-12). A reader treats only "not found" as
+  absent; "cannot look" is never "not there" (ER-33).

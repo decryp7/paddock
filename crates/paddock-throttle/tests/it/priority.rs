@@ -375,6 +375,7 @@ fn a_slot_given_back_keeps_the_place_of_the_ticket() {
     let mut second = Acquirer::new(&b.h, req("B")).unwrap();
     assert_eq!(first.poll(), Poll::Held);
     first.step_back();
+    rig.await_slot_free(1, "A gave its slot back");
     // B is the only ticket left in the folder unless A's came back; B must wait for A, which is older.
     assert_eq!(
         second.poll(),
@@ -398,7 +399,7 @@ fn a_younger_waiter_that_polls_while_a_slot_is_given_back_does_not_overtake() {
     rig.clock.advance(Duration::from_secs(5));
     let seen = Arc::new(Mutex::new(None));
     let sink = seen.clone();
-    *mem.before_ticket_write.lock().unwrap() = Some(Box::new(move || {
+    *mem.before_claim_lands.lock().unwrap() = Some(Box::new(move || {
         let mut second = Acquirer::new(&b.h, req("B")).unwrap();
         *sink.lock().unwrap() = Some(second.poll());
     }));
@@ -408,6 +409,7 @@ fn a_younger_waiter_that_polls_while_a_slot_is_given_back_does_not_overtake() {
         Some(Poll::Waiting),
         "B polled while A gave its slot back: A is older and goes first"
     );
+    rig.await_slot_free(1, "A gave its slot back");
     assert_eq!(first.poll(), Poll::Held, "A is first again");
 }
 
