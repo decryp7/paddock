@@ -8,7 +8,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -55,6 +55,51 @@ pub(crate) fn project_of_dir(dir: &str) -> Option<String> {
         .map(|(_, project)| (*project).to_string())
 }
 
+/// The OS placement derived from the code of each workspace whose contract declares `hostTests` (`crates`, `tools/paddock-dev`,
+/// `apps/<app>`), see [`crate::os_placement`]. Each is derived when it is first asked for, once per graph: it reads every source of its
+/// workspace, 92% of the time of reading the graphs (docs/benchmarks.md, 2026-12-20), and a plan without a CI matrix never asks. Empty
+/// where the graph was built by hand (nothing is marked).
+#[derive(Default)]
+pub struct Placements {
+    root: PathBuf,
+    files: Vec<String>,
+    /// By workspace folder: its contract's path, and the answer once it was asked for.
+    of: BTreeMap<String, (String, OnceLock<Result<crate::host_tests::Derived, String>>)>,
+}
+
+impl Placements {
+    /// The placement of `workspace` is `derived` (a graph built by hand).
+    pub fn insert(&mut self, workspace: String, derived: crate::host_tests::Derived) {
+        let contract = format!("{workspace}/paddock.ci.json");
+        self.of.insert(workspace, (contract, OnceLock::from(Ok(derived))));
+    }
+
+    /// The workspaces that declare `hostTests`.
+    pub fn declared(&self) -> impl Iterator<Item = &str> {
+        self.of.keys().map(String::as_str)
+    }
+
+    /// How many placements were derived so far (a budget test reads it).
+    pub fn derivations(&self) -> usize {
+        self.of.values().filter(|(_, cell)| cell.get().is_some()).count()
+    }
+
+    fn of(&self, workspace: &str) -> Result<crate::host_tests::Derived, GraphError> {
+        let Some((contract, cell)) = self.of.get(workspace) else {
+            return Ok(crate::host_tests::Derived::default());
+        };
+        cell.get_or_init(|| {
+            let bulk = crate::os_placement::DiskBulk(self.root.clone());
+            crate::os_placement::derive(workspace, &self.files, &bulk).map(|p| p.derived)
+        })
+        .clone()
+        .map_err(|reason| GraphError::Read {
+            path: contract.clone(),
+            reason,
+        })
+    }
+}
+
 /// The graphs a plan is computed from.
 #[derive(Default)]
 pub struct RepoGraph {
@@ -71,15 +116,18 @@ pub struct RepoGraph {
     pub metadata: BTreeMap<String, String>,
     /// The repository root in the spelling cargo prints its paths in.
     pub root_text: String,
-    /// The OS placement derived from the code of each workspace whose contract declares `hostTests` (`crates`, `tools/paddock-dev`,
-    /// `apps/<app>`), see [`crate::os_placement`]; empty where the graph was built by hand (nothing is marked).
-    pub host: BTreeMap<String, crate::host_tests::Derived>,
+    /// The OS placement of each workspace whose contract declares `hostTests`, derived when it is first asked for ([`Placements`]).
+    pub host: Placements,
 }
 
 impl RepoGraph {
     /// The placement derived for the workspace at `root` (empty when it declares no `hostTests`).
-    pub fn derived(&self, root: &str) -> crate::host_tests::Derived {
-        self.host.get(root).cloned().unwrap_or_default()
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be derived: the caller fails, it never takes fewer host tests than the code needs.
+    pub fn derived(&self, root: &str) -> Result<crate::host_tests::Derived, GraphError> {
+        self.host.of(root)
     }
 
     /// An app's `paddock.ci.json` (JSON null when it has none).
@@ -154,17 +202,6 @@ impl paddock_repo_graph::CargoMetadata for Charged<'_> {
 
 /// Reads the graphs of the repository at `root` (tracked files only, as `git ls-files` lists them).
 pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, GraphError> {
-    read_graph_placing(root, history, true)
-}
-
-/// [`read_graph`] without the OS placement ([`RepoGraph::host`] stays empty): for a reader that never asks for it (the repository
-/// model's own checks). Deriving it lexes every Rust source of each workspace that declares `hostTests`, about 90% of the time of
-/// reading the graphs (docs/benchmarks.md, 2026-11-23), and no process starts for it.
-pub fn read_graph_unplaced(root: &Path, history: &dyn History) -> Result<RepoGraph, GraphError> {
-    read_graph_placing(root, history, false)
-}
-
-fn read_graph_placing(root: &Path, history: &dyn History, place: bool) -> Result<RepoGraph, GraphError> {
     let files = history.tracked_files()?;
     // The root in the spelling cargo prints its paths in (a temp folder's short name or a symlinked workspace is not).
     let resolved = paddock_env::winpath::real_verbatim(root).unwrap_or_else(|_| root.to_path_buf());
@@ -191,10 +228,12 @@ fn read_graph_placing(root: &Path, history: &dyn History, place: bool) -> Result
         }
         configs.insert(app.clone(), config);
     }
-    // OS placement (ADR 0117 §7): derived once per workspace that declares exceptions, from one bulk read of its sources.
-    let bulk = crate::os_placement::DiskBulk(root.to_path_buf());
-    let mut host = BTreeMap::new();
-    for (ws, contract) in crate::os_placement::workspaces(&files).into_iter().filter(|_| place) {
+    // OS placement (ADR 0117 §7): which workspaces declare exceptions; each is derived when it is first asked for.
+    let mut host = Placements {
+        root: root.to_path_buf(),
+        ..Placements::default()
+    };
+    for (ws, contract) in crate::os_placement::workspaces(&files) {
         let declared = match ws.strip_prefix("apps/") {
             Some(app) => configs.get(app).is_some_and(|c: &Value| c.get("hostTests").is_some()),
             None => disk
@@ -202,17 +241,14 @@ fn read_graph_placing(root: &Path, history: &dyn History, place: bool) -> Result
                 .is_ok_and(|t| serde_json::from_str::<Value>(&t).is_ok_and(|c| c.get("hostTests").is_some())),
         };
         if declared {
-            // A placement that cannot be derived fails the graph (fail closed: never fewer host tests than the code needs).
-            let placed = crate::os_placement::derive(&ws, &files, &bulk).map_err(|reason| GraphError::Read {
-                path: contract.clone(),
-                reason,
-            })?;
-            host.insert(ws.clone(), placed.derived);
+            host.of.insert(ws, (contract, OnceLock::new()));
         }
     }
+    let npm = npm_graph(&files, &disk)?;
+    host.files = files;
     Ok(RepoGraph {
         cargo,
-        npm: npm_graph(&files, &disk)?,
+        npm,
         apps,
         configs,
         metadata: recording.texts.into_inner(),

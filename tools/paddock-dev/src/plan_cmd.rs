@@ -424,7 +424,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         },
     )
     .map_err(fail)?;
-    let legs = crate::plan_graph::narrow_app_legs(legs, &plan, &graph);
+    let legs = crate::plan_graph::narrow_app_legs(legs, &plan, &graph).map_err(|e| fail(e.to_string()))?;
     // The plan record (ADR 0117 D13): what this run's plan runs; never fails the plan.
     if plan_app.is_none() {
         let selected = crate::plan_graph::escape_selected(&plan, &legs, &crate::plan_ci::os_legs());
@@ -509,7 +509,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             let host = crate::host_tests::read(
                 graph.config(app),
                 &format!("apps/{app}/paddock.ci.json"),
-                &graph.derived(&format!("apps/{app}")),
+                &graph.derived(&format!("apps/{app}")).map_err(|e| fail(e.to_string()))?,
             )
             .map_err(fail)?;
             // A nightly or a tag run tests every package here too (`full_os` without PLAN_APP: the app's own workflow asks for it by name).
@@ -531,7 +531,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             if runs_it {
                 let dir = format!("apps/{app}");
                 let narrowed = plan["graph"].get(format!("app:{app}")).is_some();
-                let mut extra = crate::plan_graph::app_workflow_outputs(&plan, app, &graph, &dir).unwrap_or_default();
+                let mut extra = crate::plan_graph::app_workflow_outputs(&plan, app, &graph, &dir)
+                    .map_err(|e| fail(e.to_string()))?
+                    .unwrap_or_default();
                 // A narrowed selection this workflow cannot carry runs it in full; only the affected tests it carries are partial.
                 extra.push(("partial".into(), (narrowed && !extra.is_empty()).to_string()));
                 append(&path, &extra.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
@@ -576,7 +578,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         let host = if full_os(env) {
             None
         } else {
-            read_host_tests(root, contract, &graph.derived(workspace_dir)).map_err(fail)?
+            read_host_tests(root, contract, &graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?).map_err(fail)?
         };
         os_scoped |= host.is_some();
         // The packages a member run reaches in this workspace (the plan's list, when the run is narrowed to it: the member filter is set).
@@ -589,7 +591,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         let member = plan["filters"][key].as_str().unwrap_or("");
         let mut legs_of = workspace_legs(&os_runners, host.as_ref(), member, reached.as_deref());
         let id = if key == "crates" { "crates" } else { "paddock-dev" };
-        legs_of = crate::plan_graph::narrow_workspace_legs(legs_of, &plan, &graph, id, workspace_dir);
+        legs_of = crate::plan_graph::narrow_workspace_legs(legs_of, &plan, &graph, id, workspace_dir).map_err(|e| fail(e.to_string()))?;
         // The Linux tests of the `crate` job run as parallel jobs of whole packages when coverage does not run (user decision 2026-11-26):
         // a core change no longer runs as one long job. Before the reuse below, so a partition drops the packages it need not run.
         if key == "crates" && !coverage_run(env) {

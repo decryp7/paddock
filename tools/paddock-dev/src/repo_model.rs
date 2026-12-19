@@ -43,8 +43,8 @@ pub struct GitBulk {
     reader: RefCell<paddock_git::Reader>,
     rev: Option<String>,
     root: PathBuf,
-    /// Revisions already shown to exist (git answers "missing" for a path of a revision it does not know).
-    known: RefCell<BTreeSet<String>>,
+    /// The tree of each revision asked for, resolved once ([`GitBulk::tree_of`]).
+    trees: RefCell<BTreeMap<String, String>>,
 }
 
 impl GitBulk {
@@ -55,7 +55,7 @@ impl GitBulk {
             reader: RefCell::new(paddock_git::Reader::open(root, move || git(&r))),
             rev: rev.map(str::to_string),
             root: root.to_path_buf(),
-            known: RefCell::default(),
+            trees: RefCell::default(),
         }
     }
 
@@ -67,8 +67,13 @@ impl GitBulk {
             reader: RefCell::new(paddock_git::Reader::new(move || git(&r))),
             rev: rev.map(str::to_string),
             root: root.to_path_buf(),
-            known: RefCell::default(),
+            trees: RefCell::default(),
         }
+    }
+
+    /// How many requests git answered, each a wait on its pipe (a budget test reads it).
+    pub fn round_trips(&self) -> usize {
+        self.reader.borrow().round_trips()
     }
 
     /// How many git processes it started (the spawn budget test reads it).
@@ -78,25 +83,28 @@ impl GitBulk {
 
     /// The tracked files of `rev`, sorted, through the same reader (no `git ls-tree` of its own).
     pub fn tracked_at(&self, rev: &str) -> Result<Vec<String>, String> {
-        self.check_rev(rev)?;
-        let spec = format!("{rev}^{{tree}}");
-        match self.reader.borrow_mut().walk(&spec) {
+        let tree = self.tree_of(rev)?;
+        match self.reader.borrow_mut().walk(&tree) {
             Ok(Some(entries)) => Ok(entries.into_iter().map(|e| e.path).collect()),
             Ok(None) => Err(format!("revision {rev} has no tree")),
             Err(e) => Err(format!("the files of {rev} cannot be listed: {e}")),
         }
     }
 
+    /// The object id of `rev`'s tree, resolved once per revision. Every read then names the tree by its id, which is answered in
+    /// process (gix): a ref name is git's to resolve, and one `cat-file` round trip per file cost a plan 3,964 of them
+    /// (docs/benchmarks.md, 2026-12-20). Only an object gix does not have still goes through git: a blob a blob-less clone left out.
+    ///
     /// Fails unless `rev` names a commit with a tree: `cat-file` answers "missing" for `<rev>:<path>` of a revision it does not
-    /// know, which would read as an absent file. Each revision is checked once.
-    fn check_rev(&self, rev: &str) -> Result<(), String> {
-        if self.known.borrow().contains(rev) {
-            return Ok(());
+    /// know, which would read as an absent file.
+    fn tree_of(&self, rev: &str) -> Result<String, String> {
+        if let Some(tree) = self.trees.borrow().get(rev) {
+            return Ok(tree.clone());
         }
-        match self.reader.borrow_mut().tree(&format!("{rev}^{{tree}}")) {
-            Ok(Some(_)) => {
-                self.known.borrow_mut().insert(rev.to_string());
-                Ok(())
+        match self.reader.borrow_mut().info(&format!("{rev}^{{tree}}")) {
+            Ok(Some(i)) => {
+                self.trees.borrow_mut().insert(rev.to_string(), i.oid.clone());
+                Ok(i.oid)
             }
             Ok(None) => Err(format!("revision {rev} is not in the repository")),
             Err(e) => Err(format!("revision {rev} cannot be checked: {e}")),
@@ -106,10 +114,11 @@ impl GitBulk {
     /// The bytes of each `(rev, path)`, in order, through the one process.
     pub fn bytes_all(&self, items: &[(String, String)]) -> Vec<RawRead> {
         let revs: BTreeSet<&str> = items.iter().map(|(r, _)| r.as_str()).collect();
-        let bad: BTreeMap<&str, String> = revs.into_iter().filter_map(|r| self.check_rev(r).err().map(|e| (r, e))).collect();
+        let trees: BTreeMap<&str, Result<String, String>> = revs.into_iter().map(|r| (r, self.tree_of(r))).collect();
         // Items of a revision git does not know fail; the others are read in the one call, in order.
-        let good: Vec<&(String, String)> = items.iter().filter(|(r, _)| !bad.contains_key(r.as_str())).collect();
-        let refs: Vec<(&str, &str)> = good.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
+        let tree = |r: &str| trees.get(r).and_then(|t| t.as_deref().ok());
+        let good: Vec<&(String, String)> = items.iter().filter(|(r, _)| tree(r).is_some()).collect();
+        let refs: Vec<(&str, &str)> = good.iter().filter_map(|(r, p)| Some((tree(r)?, p.as_str()))).collect();
         let mut read = self
             .reader
             .borrow_mut()
@@ -119,9 +128,9 @@ impl GitBulk {
             .map(|(r, (rev, path))| r.map_err(|e| format!("{path} at {rev} cannot be read: {e}")));
         items
             .iter()
-            .map(|(r, _)| match bad.get(r.as_str()) {
-                Some(e) => Err(e.clone()),
-                None => read.next().unwrap_or(Ok(None)),
+            .map(|(r, _)| match trees.get(r.as_str()) {
+                Some(Err(e)) => Err(e.clone()),
+                _ => read.next().unwrap_or(Ok(None)),
             })
             .collect()
     }

@@ -20,7 +20,7 @@ fn app_contract() -> Value {
 }
 
 fn graph() -> RepoGraph {
-    let mut host = BTreeMap::new();
+    let mut host = crate::plan::Placements::default();
     host.insert(
         "apps/x".to_string(),
         crate::host_tests::Derived {
@@ -97,7 +97,7 @@ fn legs_of(plan: &Value, g: &RepoGraph) -> Vec<Value> {
         },
     )
     .unwrap();
-    narrow_app_legs(legs, plan, g)
+    narrow_app_legs(legs, plan, g).unwrap()
 }
 
 fn root() -> std::path::PathBuf {
@@ -251,7 +251,7 @@ fn the_workspace_legs_run_the_selected_tests_and_a_selection_without_rust_tests_
     );
     // A smoke set: the Linux leg, its filterset in `test_filter` (the member channel: no test found fails, P2-2).
     let p = json!({"graph": {"crates": {"nextest": "package(=paddock-proc)", "affectedOnly": false, "targets": []}}});
-    let out = narrow_workspace_legs(legs.clone(), &p, &g, "crates", "crates");
+    let out = narrow_workspace_legs(legs.clone(), &p, &g, "crates", "crates").unwrap();
     assert_eq!(out.len(), 1);
     assert_eq!(
         (out[0]["test_filter"].as_str(), out[0].get("filter")),
@@ -260,25 +260,25 @@ fn the_workspace_legs_run_the_selected_tests_and_a_selection_without_rust_tests_
     // Affected targets: a host leg only for a package with OS-specific code, testing that package.
     let p =
         json!({"graph": {"crates": {"nextest": "binary_id(=paddock-proc)", "affectedOnly": true, "targets": ["nextest:paddock-proc"]}}});
-    let out = narrow_workspace_legs(legs.clone(), &p, &g, "crates", "crates");
+    let out = narrow_workspace_legs(legs.clone(), &p, &g, "crates", "crates").unwrap();
     assert_eq!(out.len(), 3, "paddock-proc holds OS code: every OS");
     assert_eq!(out[2]["test_packages"], "paddock-proc");
     let p = json!({"graph": {"crates": {"nextest": "binary_id(=paddock-a)", "affectedOnly": true, "targets": ["nextest:paddock-a"]}}});
     assert_eq!(
-        narrow_workspace_legs(legs.clone(), &p, &g, "crates", "crates").len(),
+        narrow_workspace_legs(legs.clone(), &p, &g, "crates", "crates").unwrap().len(),
         1,
         "no host code: Linux only"
     );
     // No Rust test in the selection: the Linux leg keeps its gates and skips its tests, never a filter that selects none.
     let p = json!({"graph": {"crates": {"nextest": "", "affectedOnly": false, "targets": []}}});
-    let out = narrow_workspace_legs(legs.clone(), &p, &g, "crates", "crates");
+    let out = narrow_workspace_legs(legs.clone(), &p, &g, "crates", "crates").unwrap();
     assert_eq!(
         (out.len(), out[0]["test_skip"].as_str(), out[0]["test_filter"].as_str()),
         (1, Some("true"), Some(""))
     );
     // Control: a project in full keeps its legs as they are.
     assert_eq!(
-        narrow_workspace_legs(legs.clone(), &json!({"graph": {}}), &g, "crates", "crates"),
+        narrow_workspace_legs(legs.clone(), &json!({"graph": {}}), &g, "crates", "crates").unwrap(),
         legs
     );
 }
@@ -310,7 +310,7 @@ fn an_app_workflows_affected_run_carries_its_lint_its_tests_and_its_host_tests()
     let g = graph();
     let p = json!({"graph": {"app:x": {"affectedOnly": true, "nextest": "binary_id(=x-host)", "targets": ["nextest:x-host"],
                                        "narrow": {"files": {"vitest": ["apps/x/app/src/a.spec.ts"]}}}}});
-    let out: BTreeMap<String, String> = app_workflow_outputs(&p, "x", &g, "apps/x").unwrap().into_iter().collect();
+    let out: BTreeMap<String, String> = app_workflow_outputs(&p, "x", &g, "apps/x").unwrap().unwrap().into_iter().collect();
     assert_eq!(out["rerun_jobs"], r#"["rust-lint","rust-test","rust-test-macos","frontend"]"#);
     assert_eq!(
         (out["rust_test_filter"].as_str(), out["rust_test_macos_filter"].as_str()),
@@ -323,13 +323,13 @@ fn an_app_workflows_affected_run_carries_its_lint_its_tests_and_its_host_tests()
     // No host code: no macOS tests.
     let p2 =
         json!({"graph": {"app:x": {"affectedOnly": true, "nextest": "binary_id(=x-core)", "targets": ["nextest:x-core"], "narrow": {}}}});
-    let out: BTreeMap<String, String> = app_workflow_outputs(&p2, "x", &g, "apps/x").unwrap().into_iter().collect();
+    let out: BTreeMap<String, String> = app_workflow_outputs(&p2, "x", &g, "apps/x").unwrap().unwrap().into_iter().collect();
     assert_eq!(out["rerun_jobs"], r#"["rust-lint","rust-test"]"#);
     // A node test: in full (never less than declared); a smoke selection: in full.
     let p3 = json!({"graph": {"app:x": {"affectedOnly": true, "nextest": "", "targets": [], "narrow": {"files": {"node-test": ["apps/x/s.test.mjs"]}}}}});
-    assert_eq!(app_workflow_outputs(&p3, "x", &g, "apps/x"), None);
+    assert_eq!(app_workflow_outputs(&p3, "x", &g, "apps/x").unwrap(), None);
     let p4 = json!({"graph": {"app:x": {"affectedOnly": false, "nextest": "package(=x-core)", "narrow": {}}}});
-    assert_eq!(app_workflow_outputs(&p4, "x", &g, "apps/x"), None);
+    assert_eq!(app_workflow_outputs(&p4, "x", &g, "apps/x").unwrap(), None);
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn landing_declared(plan: &Value, ran_oses: &[&str]) -> crate::run_scope::Declar
         .iter()
         .map(|os| json!({"os": os, "test_packages": "", "test_filter": "", "test_skip": ""}))
         .collect();
-    let kept = narrow_workspace_legs(legs, plan, &graph(), "crates", "crates");
+    let kept = narrow_workspace_legs(legs, plan, &graph(), "crates", "crates").unwrap();
     let oses: BTreeMap<&str, BTreeSet<String>> = [("crate", legs_oses(&kept))].into();
     let all: BTreeSet<String> = ["crates", "crate@ubuntu-latest", "crate@windows-latest", "crate@macos-latest"]
         .iter()

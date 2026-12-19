@@ -17,6 +17,8 @@
 #![deny(missing_docs)]
 
 use paddock_proc::{Session, SessionError, SessionLimits};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::process::Command;
 use std::time::Duration;
 
@@ -215,6 +217,7 @@ pub struct Reader {
     make: Box<dyn Fn() -> Command + Send>,
     session: Option<Session>,
     starts: usize,
+    round_trips: usize,
     limits: SessionLimits,
     max_object: usize,
 }
@@ -236,6 +239,7 @@ impl Reader {
             make: Box::new(make),
             session: None,
             starts: 0,
+            round_trips: 0,
             limits: SessionLimits::new(READ_TIMEOUT).max_answer(MAX_OBJECT + 1),
             max_object: MAX_OBJECT,
         }
@@ -275,6 +279,11 @@ impl Reader {
         self.starts
     }
 
+    /// How many requests this reader sent to git, each one wait on its pipe (none for a read answered in process).
+    pub fn round_trips(&self) -> usize {
+        self.round_trips
+    }
+
     fn session(&mut self) -> Result<&mut Session, GitError> {
         if self.session.is_none() {
             let mut cmd = (self.make)();
@@ -293,6 +302,7 @@ impl Reader {
         if spec.contains('\n') {
             return Err(GitError::BadRequest(spec.to_string()));
         }
+        self.round_trips += 1;
         let r = (|| {
             let s = self.session()?;
             s.send(format!("{command} {spec}\n").as_bytes())?;
@@ -459,7 +469,12 @@ impl Reader {
 /// The in-process side of a [`Reader`]: gix on the repository's folder, for the reads whose revision is a full object id.
 struct Gix {
     repo: gix::Repository,
+    /// The entries of the trees on the way to a path, by tree id: the files of one folder read its tree once.
+    trees: RefCell<HashMap<gix::ObjectId, HashMap<String, String>>>,
 }
+
+/// How many trees [`Gix::trees`] keeps before it starts again (this repository has about 2,600 folders).
+const MAX_TREES: usize = 20_000;
 
 /// What gix could say about a request.
 enum Said {
@@ -482,7 +497,10 @@ impl Gix {
     fn open(root: &std::path::Path) -> Option<Gix> {
         let mut repo = gix::open(root).ok()?;
         repo.object_cache_size_if_unset(16 * 1024 * 1024);
-        Some(Gix { repo })
+        Some(Gix {
+            repo,
+            trees: RefCell::default(),
+        })
     }
 
     fn id(hex: &str) -> Option<gix::ObjectId> {
@@ -570,6 +588,10 @@ impl Gix {
             (None, None) => Ok(id),
             (Some("tree"), None) => self.peel(id, Kind::Tree, max),
             (Some("commit"), None) => self.peel(id, Kind::Commit, max),
+            // A tree already read needs no peel (every file of one revision names the same one).
+            (None, Some(path)) if self.trees.borrow().contains_key(&id) => {
+                self.entry(id, path, max)
+            }
             (None, Some(path)) => self
                 .peel(id, Kind::Tree, max)
                 .and_then(|tree| self.entry(tree, path, max)),
@@ -581,25 +603,40 @@ impl Gix {
         }
     }
 
+    /// Reads the tree `id` into [`Gix::trees`] unless it is there; `Err` with the answer to give when it is no tree or cannot be read.
+    fn keep_tree(&self, id: gix::ObjectId, max: usize) -> Result<(), Said> {
+        if self.trees.borrow().contains_key(&id) {
+            return Ok(());
+        }
+        let o = match self.fetch(id, true, max) {
+            Said::Found(o) => o,
+            Said::TooLarge(n) => return Err(Said::TooLarge(n)),
+            _ => return Err(Said::AskGit),
+        };
+        if o.info.kind != Kind::Tree {
+            return Err(Said::Absent);
+        }
+        let entries = parse_tree(&o.data, id.as_slice().len()).map_err(|_| Said::AskGit)?;
+        let mut trees = self.trees.borrow_mut();
+        if trees.len() >= MAX_TREES {
+            trees.clear();
+        }
+        trees.insert(id, entries.into_iter().map(|e| (e.path, e.oid)).collect());
+        Ok(())
+    }
+
     /// The object at `path` (components joined by `/`; empty is the tree itself) under `tree`. `Err(Said::Absent)` when a component
     /// is not there or a file stands where a folder is named, `Err(Said::TooLarge)` for a tree on the way over the cap, and
     /// `Err(Said::AskGit)` when gix cannot read one (git answers then).
     fn entry(&self, tree: gix::ObjectId, path: &str, max: usize) -> Result<gix::ObjectId, Said> {
         let mut id = tree;
         for name in path.split('/').filter(|c| !c.is_empty()) {
-            let o = match self.fetch(id, true, max) {
-                Said::Found(o) => o,
-                Said::TooLarge(n) => return Err(Said::TooLarge(n)),
-                _ => return Err(Said::AskGit),
-            };
-            if o.info.kind != Kind::Tree {
-                return Err(Said::Absent);
-            }
-            let entries = parse_tree(&o.data, id.as_slice().len()).map_err(|_| Said::AskGit)?;
-            let Some(e) = entries.into_iter().find(|e| e.path == name) else {
+            self.keep_tree(id, max)?;
+            let trees = self.trees.borrow();
+            let Some(oid) = trees.get(&id).and_then(|t| t.get(name)) else {
                 return Err(Said::Absent);
             };
-            id = gix::ObjectId::from_hex(e.oid.as_bytes()).map_err(|_| Said::AskGit)?;
+            id = gix::ObjectId::from_hex(oid.as_bytes()).map_err(|_| Said::AskGit)?;
         }
         Ok(id)
     }
