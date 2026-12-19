@@ -385,6 +385,17 @@ jobs:
 
       - uses: ./.gitea/actions/host-tools
 
+      # TEMPORARY probe (user decision 792b): why the kept folder's incremental cache stays empty. Names only, and the one value.
+      - name: Incremental probe (temporary)
+        if: runner.os != 'Linux'
+        shell: bash
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        run: |
+          echo "probe: CARGO_INCREMENTAL=${CARGO_INCREMENTAL-<unset>} CARGO_BUILD_INCREMENTAL=${CARGO_BUILD_INCREMENTAL-<unset>} RUSTC_WRAPPER=${RUSTC_WRAPPER-<unset>}"
+          echo "probe: env names: $(env | sed 's/=.*//' | grep -E '^(CARGO|RUST|SCCACHE)' | sort | tr '\n' ' ')"
+          echo "probe: ci.toml:"; cat .cargo/ci.toml || true
+          cargo rustc --lib -v --locked -- --print=cfg 2>&1 | grep -E "Running|incremental" | cut -c1-600 | head -5 || true
+
       # The tool's lockfile must follow the lockfiles of the crates/ it uses by path (they change dependencies in their own PRs).
       # A leg with a filter (a rerun of failed tests) runs only the tests: its other steps passed in the earlier run.
       - name: Lockfile is current
