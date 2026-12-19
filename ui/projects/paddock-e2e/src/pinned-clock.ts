@@ -1,5 +1,5 @@
 import type { Browser, BrowserContext, BrowserContextOptions, PlaywrightTestArgs, PlaywrightTestOptions, PlaywrightWorkerArgs, PlaywrightWorkerOptions, TestType } from '@playwright/test';
-import { FailureLog } from './failure-log.ts';
+import { attemptLog, beginAttempt, endAttempt, watched } from './failure-log.ts';
 
 /**
  * The default instant of every pinned page, and of the documentation screenshots (`FROZEN_AT` in doc-screens.ts is this value): a
@@ -15,9 +15,6 @@ export const PINNED_LOCALE = 'en-US';
 
 /** The environment variable that moves the pin (an ISO instant), to run a suite at another time of day. */
 export const PINNED_NOW_ENV = 'PADDOCK_E2E_NOW';
-
-/** The browser log of the attempt that runs in this worker (a worker runs one test at a time). */
-let attemptLog: FailureLog | undefined;
 
 /** What an app asks of {@link pinnedClockTest}. */
 export interface PinnedClockOptions {
@@ -100,12 +97,11 @@ export function pinnedClockTest<T extends object, W extends object>(
     failureLog: [
       // eslint-disable-next-line no-empty-pattern -- Playwright reads the fixtures a function needs from its first parameter, which must be a destructuring pattern
       async ({}, use, info) => {
-        const log = new FailureLog();
-        attemptLog = log;
+        const log = beginAttempt();
         await use();
         // For a test that made its own context, and a failure in a teardown.
         await log.attachIfFailed(info);
-        attemptLog = undefined;
+        endAttempt();
       },
       { auto: true },
     ],
@@ -113,14 +109,14 @@ export function pinnedClockTest<T extends object, W extends object>(
     timezoneId: options.timezoneId ?? PINNED_ZONE,
     locale: options.locale ?? PINNED_LOCALE,
     context: async ({ context, pinnedClock }, use, info) => {
-      attemptLog?.watch(context);
+      watched(context);
       if (pinnedClock) {
         await context.clock.install({ time: pinnedInstant(pinnedClock) });
         await context.addInitScript(reportTimerErrors);
       }
       await use(context);
       // Before the context closes: a browser that hangs while it closes must not take the log with it.
-      await attemptLog?.attachIfFailed(info);
+      await attemptLog()?.attachIfFailed(info);
     },
   });
   return extended as unknown as TestType<T & PinnedClockFixtures, W>;
@@ -137,13 +133,8 @@ export async function newPinnedContext(
   options: BrowserContextOptions & { readonly pin?: PinnedClockSetting } = {},
 ): Promise<BrowserContext> {
   const { pin = {}, ...contextOptions } = options;
-  if (pin === false) {
-    const plain = await browser.newContext(contextOptions);
-    attemptLog?.watch(plain);
-    return plain;
-  }
-  const context = await browser.newContext({ timezoneId: pin.timezoneId ?? PINNED_ZONE, locale: pin.locale ?? PINNED_LOCALE, ...contextOptions });
-  attemptLog?.watch(context);
+  if (pin === false) return watched(await browser.newContext(contextOptions));
+  const context = watched(await browser.newContext({ timezoneId: pin.timezoneId ?? PINNED_ZONE, locale: pin.locale ?? PINNED_LOCALE, ...contextOptions }));
   await context.clock.install({ time: pinnedInstant(pin) });
   await context.addInitScript(reportTimerErrors);
   return context;

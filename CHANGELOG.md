@@ -11,8 +11,8 @@ Conventional Commits; one semver tag for the whole repo.
   reporter that counts the repeats when `PW_REPEATS` is set.
 
 ### `@decryp7/paddock-e2e`: a failed test's page and browser errors are in the job log
-- Every failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed
-  requests, bounded and saying when it was cut. `resultsReporters()` now returns the failure context reporter on every run (before: nothing
+- A failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed
+  requests, bounded and saying when it was cut, without address queries or the values of text fields. `resultsReporters()` now returns the failure context reporter on every run (before: nothing
   outside CI) and `paddockConfig` adds it; `pinnedClockTest` collects the browser log. No app changes (nightlies 11064 and 11079 failed with
   nothing in the log that showed the page).
 

@@ -126,12 +126,16 @@ axe helpers in both engines with `--project=chromium --project=webkit`.
 
 ## What a failed test's page looked like, in the job log
 
-Every failed attempt, a first try that passes on its retry included, prints a `[failure context]` block: the page's accessibility snapshot
+A failed attempt, a first try that passes on its retry included, prints a `[failure context]` block in every suite whose config has the reporter: the page's accessibility snapshot
 (what Playwright writes to `error-context.md`) and the browser log: console errors, uncaught page errors and failed requests (no answer, or
 HTTP 400 and up), each with its time from the start of the attempt. `resultsReporters()` and `paddockConfig` add the reporter, and
-`pinnedClockTest` collects the browser log, so an app has nothing to set up. Headers, cookies, storage and bodies are never read; the query
-and fragment of an address are removed. Limits: 300 snapshot lines, 300 characters a line and 40 log entries per attempt, 20 attempts in full per run; each cut says
-so. Something that could not be read is `not measured`, never an empty page. `selftest/failure-context.spec.ts` is its positive control.
+`pinnedClockTest` collects the browser log, so an app has nothing to set up. Headers, cookies, storage and bodies are never read. A request's
+address is its scheme, host and path; in any other text, the snapshot's included, everything from a `?` or `#` to the next white space or
+double quote is removed, and so is the value of a text field (`log-text.ts`). A secret in an address's path, or one the page itself shows as
+text, is printed. Limits: 300 snapshot lines, 300 characters a line and 40 log entries per attempt, 20 attempts in full per run; each cut says
+so. Something that could not be read is `not measured`, never an empty page: a spec that calls `browser.newContext()` itself has no browser log
+(use `newPinnedContext`). Three standalone picture runs have no reporter but `list`, so they print none of this:
+`apps/debrief/app/scripts/screenshots`, `apps/debrief/app/scripts/visual-qa` and `apps/pitwall/app/e2e/screenshots`. `selftest/failure-context.spec.ts` is its positive control.
 
 ## "Ready" per kind of thing: `ready.ts`
 

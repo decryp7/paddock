@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { BROWSER_LOG, type BrowserLog } from './failure-log.ts';
+import { bounded, oneLine, withoutQueries, withoutTypedValues } from './log-text.ts';
 
 /*
  * A Playwright reporter that puts what a failed attempt's page looked like into the job log (ER-27): the accessibility snapshot Playwright
@@ -8,9 +9,8 @@ import { BROWSER_LOG, type BrowserLog } from './failure-log.ts';
  * the exit code. Every line of page text is prefixed, so it can be neither a workflow command (`::error::`) nor a line a log reader looks for.
  */
 
-/** The most snapshot lines printed per attempt, and characters per line. */
+/** The most snapshot lines printed per attempt. */
 export const SNAPSHOT_LINES = 300;
-export const LINE_TEXT = 300;
 /** The most attempts printed in full per run: a run where everything fails has one cause, and its log stays readable. */
 export const FULL_ATTEMPTS = 20;
 
@@ -43,7 +43,7 @@ export default class FailureContextReporter {
     const project = test.parent.project()?.name;
     const file = test.location.file.replace(/^.*[\\/]/, '');
     // The title path is ['', project, file, ...describe, test].
-    this.print(`[failure context] ${project ? `[${project}] ` : ''}${file}:${test.location.line} ${test.titlePath().slice(3).join(' > ')} (attempt ${result.retry + 1}, ${result.status})`);
+    this.print(`[failure context] ${project ? `[${project}] ` : ''}${file}:${test.location.line} ${oneLine(test.titlePath().slice(3).join(' > '))} (attempt ${result.retry + 1}, ${result.status})`);
     if (this.shown >= FULL_ATTEMPTS) {
       this.print(`  cut: ${FULL_ATTEMPTS} failed attempts were shown in full in this run; this one is in its error-context.md and trace`);
       return;
@@ -57,12 +57,12 @@ export default class FailureContextReporter {
     // The last yaml block: Playwright writes one per failed matcher, or one under "# Page snapshot".
     const yaml = context === null ? undefined : [...context.matchAll(/^```yaml\n([\s\S]*?)\n```$/gm)].at(-1)?.[1];
     if (yaml === undefined) {
-      this.print('  page snapshot: not measured (Playwright made none: no page was open, or it did not answer)');
+      this.print('  page snapshot: not measured (Playwright made none: no page was open, it did not answer, or the page was empty)');
       return;
     }
-    const lines = yaml.split('\n');
+    const lines = withoutTypedValues(yaml.split('\n'));
     this.print(`  page snapshot (${lines.length} lines):`);
-    for (const line of lines.slice(0, SNAPSHOT_LINES)) this.quote(line);
+    for (const line of lines.slice(0, SNAPSHOT_LINES)) this.quote(bounded(withoutQueries(oneLine(line))));
     if (lines.length > SNAPSHOT_LINES) this.print(`  cut: ${lines.length - SNAPSHOT_LINES} of ${lines.length} snapshot lines not shown; all are in error-context.md in the job's results artifact`);
   }
 
@@ -72,19 +72,21 @@ export default class FailureContextReporter {
       return;
     }
     const log = JSON.parse(body) as BrowserLog;
+    if (log.watched === 0) {
+      this.print('  browser log: not measured (the test used no context of the kit: make its own with `newPinnedContext`)');
+      return;
+    }
     if (log.entries.length === 0) {
       this.print('  browser log: no console error, page error or failed request');
       return;
     }
     this.print(`  browser log (${log.entries.length} entries, from the start of the attempt):`);
-    for (const entry of log.entries) this.quote(entry);
+    for (const entry of log.entries) this.quote(oneLine(entry));
     if (log.dropped > 0) this.print(`  cut: ${log.dropped} later entries not kept`);
   }
 
   private quote(text: string): void {
-    // eslint-disable-next-line no-control-regex -- control characters are what is removed: an escape or a line break must not reach the log
-    const clean = text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').replace(/[\u0000-\u0008\u000a-\u001f\u007f]+/g, ' ');
-    this.print(`  | ${clean.length > LINE_TEXT ? `${clean.slice(0, LINE_TEXT)}… (cut)` : clean}`);
+    this.print(`  | ${text}`);
   }
 
   printsToStdio(): boolean {
