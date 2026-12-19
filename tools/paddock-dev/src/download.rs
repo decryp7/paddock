@@ -1,0 +1,222 @@
+//! The one download: `curl` run once per try, with our own bounded retry (ER-22; docs/lessons.md, "A tool's exit code changed with
+//! the OS").
+//!
+//! Why not `curl --retry`: the `/usr/bin/curl` 8.14.1 of macOS 27.3 exits 0 after a FAILED transfer when `--retry N` (N > 0) is
+//! given and the error is not one it retries (HTTP 404, a refused port, a missing `file://`). A download that read that as a success
+//! went on to a checksum of a file that was not there. So this module never passes `--retry` (`tests/it/download_lint.rs` refuses it in tracked source), and it does not trust the exit code alone: a try succeeds only when
+//! curl exits 0 AND the output file exists.
+//!
+//! The retry is ours: at most [`MAX_TRIES`] tries, a wait of 1, 2, 4 s between them through the [`Clock`] (a test's clock never
+//! sleeps), and only for what curl itself calls transient: a timeout, a connection error, an HTTP 408, 429 or 5xx. A failed try
+//! leaves no partial file. Every try is logged: its number, the exit code, the HTTP status and the next step.
+
+use crate::ci_tool::{ToolCall, tail};
+use crate::wait::Clock;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
+use std::time::Duration;
+
+/// Tries in all (the first and up to three more), the same count `--retry 3` allowed.
+pub const MAX_TRIES: u32 = 4;
+
+/// The wait before the try after number `n` (1-based): 1 s, 2 s, 4 s.
+pub fn wait_after(n: u32) -> Duration {
+    Duration::from_secs(1u64 << (n - 1).min(6))
+}
+
+/// Why a download did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failed {
+    /// curl could not be started (the message names what to do).
+    Start(String),
+    /// The last try failed: how it ended, what it said, and how many tries were made.
+    Tries {
+        /// `exit 22`, `timed out after 300 s`, `exit 0 but no file`.
+        how: String,
+        /// The tail of curl's error output.
+        stderr: String,
+        /// Tries made.
+        tries: u32,
+    },
+}
+
+/// The exit code curl ended with, from `Ran::how` (`exit 22`); `None` for a signal or a timeout.
+fn exit_code(how: &str) -> Option<i32> {
+    how.strip_prefix("exit ")?.split_whitespace().next()?.parse().ok()
+}
+
+/// The HTTP status `-w %{http_code}` wrote (0 when curl got none).
+fn status_of(stdout: &str) -> u32 {
+    let t = stdout.trim();
+    t[t.len().saturating_sub(3)..].parse().unwrap_or(0)
+}
+
+/// Whether a failed try is worth another: what curl calls transient (timeout, connection error) or an HTTP 408, 429 or 5xx.
+/// An exit 0 without a file, a 404, a bad URL, a full disk are not.
+pub fn transient(how: &str, status: u32) -> bool {
+    match exit_code(how) {
+        // Not an exit code: a signal, or our timeout ending the try.
+        None => how.starts_with("timed out"),
+        // 5 proxy, 6 host, 7 connect, 18 partial file, 28 timeout, 35 TLS connect, 52 empty reply, 55 send, 56 receive.
+        Some(5 | 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56) => true,
+        Some(22) => matches!(status, 408 | 429 | 500..=599),
+        Some(_) => false,
+    }
+}
+
+fn forget(dest: &Path) {
+    // A file that cannot be removed is caught by the caller's checksum; a missing one is the normal case.
+    let _ = std::fs::remove_file(dest);
+}
+
+/// Downloads `url` into `dest` with `base` (a `curl` call that carries every option but `-o`, `-w` and the URL: `-fsSL`, limits,
+/// the environment to pass, the secrets to mask). `Ok` means curl exited 0 and `dest` exists. Each try is logged to `log`.
+pub fn fetch(
+    env: &HashMap<String, String>,
+    base: &ToolCall,
+    url: &str,
+    dest: &Path,
+    clock: &mut dyn Clock,
+    log: &mut dyn Write,
+) -> Result<(), Failed> {
+    let shown = base.masked(url);
+    let mut n = 0;
+    loop {
+        n += 1;
+        forget(dest);
+        let call = base.clone().args(["-w", "%{http_code}", "-o", &dest.to_string_lossy(), url]);
+        let ran = call.run(env, log).map_err(Failed::Start)?;
+        let status = status_of(&ran.stdout);
+        let present = dest.is_file();
+        if ran.success && present {
+            let _ = writeln!(log, "download: try {n}/{MAX_TRIES} of {shown}: {} and HTTP {status}; done.", ran.how);
+            return Ok(());
+        }
+        forget(dest);
+        let how = if ran.success { "exit 0 but no file was written".to_string() } else { ran.how.clone() };
+        let stderr = tail(&ran.stderr, 3).trim().to_string();
+        let again = n < MAX_TRIES && transient(&how, status);
+        let next = if again {
+            format!("transient; waiting {} s, then try {}", wait_after(n).as_secs(), n + 1)
+        } else if n >= MAX_TRIES && transient(&how, status) {
+            "tries used up; check the network path to the server and run it again".to_string()
+        } else {
+            "not retried (not a transient error); check the URL, the tag and the access".to_string()
+        };
+        let _ = writeln!(log, "download: try {n}/{MAX_TRIES} of {shown}: {how}, HTTP {status}; {next}.");
+        if !again {
+            return Err(Failed::Tries { how, stderr, tries: n });
+        }
+        clock.sleep(wait_after(n));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_is_what_curl_calls_transient_and_nothing_else() {
+        for ok in [("exit 28", 0), ("exit 7", 0), ("exit 6", 0), ("exit 56", 0), ("exit 22", 503), ("exit 22", 429), ("exit 22", 408)] {
+            assert!(transient(ok.0, ok.1), "{ok:?}");
+        }
+        assert!(transient("timed out after 300 s", 0));
+        for bad in [("exit 22", 404), ("exit 22", 403), ("exit 22", 0), ("exit 37", 0), ("exit 23", 0), ("signal 9", 0), ("exit 0", 200)] {
+            assert!(!transient(bad.0, bad.1), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_wait_doubles_and_is_bounded() {
+        assert_eq!((1..=3).map(|n| wait_after(n).as_secs()).collect::<Vec<_>>(), [1, 2, 4]);
+        assert!(wait_after(100) <= Duration::from_secs(64));
+    }
+
+    #[test]
+    fn the_status_is_the_last_three_digits() {
+        assert_eq!((status_of("404"), status_of(""), status_of("x")), (404, 0, 0));
+    }
+
+    #[cfg(unix)]
+    mod fake {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        #[derive(Default)]
+        struct Sleeps(Vec<Duration>);
+        impl Clock for Sleeps {
+            fn elapsed(&self) -> Duration {
+                self.0.iter().sum()
+            }
+            fn sleep(&mut self, d: Duration) {
+                self.0.push(d);
+            }
+        }
+
+        /// A `curl` that follows `script` (a `sh` body): `$OUT` is the `-o` file, `$TRY` the number of this call.
+        fn curl(dir: &Path, script: &str) -> ToolCall {
+            let path = dir.join("fake-curl");
+            let body = format!(
+                "#!/bin/sh\nOUT=; while [ $# -gt 0 ]; do [ \"$1\" = -o ] && OUT=$2; shift; done\n\
+                 C=\"{d}/count\"; TRY=$(( $(cat \"$C\" 2>/dev/null || echo 0) + 1 )); echo $TRY > \"$C\"\n{script}\n",
+                d = dir.display()
+            );
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ToolCall::new(path.to_string_lossy().into_owned())
+        }
+
+        fn run(script: &str) -> (Result<(), Failed>, Vec<Duration>, String, bool) {
+            let d = tempfile::tempdir().unwrap();
+            let base = curl(d.path(), script);
+            let dest = d.path().join("got");
+            let mut clock = Sleeps::default();
+            let mut log = Vec::new();
+            let r = fetch(&HashMap::new(), &base, "https://u:pw@h/x", &dest, &mut clock, &mut log);
+            (r, clock.0, String::from_utf8(log).unwrap(), dest.exists())
+        }
+
+        #[test]
+        fn a_curl_that_prints_an_error_writes_no_file_and_exits_0_is_a_failure() {
+            // The macOS 27.3 behaviour of `curl --retry`: the transfer failed, the exit code says 0.
+            let (r, sleeps, log, exists) = run("echo 'curl: (22) The requested URL returned error: 404' >&2\nexit 0");
+            match r {
+                Err(Failed::Tries { how, tries, .. }) => assert_eq!((how.as_str(), tries), ("exit 0 but no file was written", 1)),
+                other => panic!("{other:?}"),
+            }
+            assert!(sleeps.is_empty() && !exists, "no retry of a permanent failure, no file");
+            assert!(log.contains("not retried"), "{log}");
+        }
+
+        #[test]
+        fn a_transient_failure_is_retried_with_the_clock_and_a_partial_file_is_removed() {
+            let (r, sleeps, log, exists) =
+                run("if [ $TRY -lt 3 ]; then echo part > \"$OUT\"; printf 503; exit 22; fi\necho data > \"$OUT\"; printf 200; exit 0");
+            assert_eq!(r, Ok(()));
+            assert_eq!(sleeps, [Duration::from_secs(1), Duration::from_secs(2)]);
+            assert!(exists);
+            assert!(log.contains("try 1/4") && log.contains("HTTP 503") && log.contains("waiting 1 s, then try 2"), "{log}");
+        }
+
+        #[test]
+        fn the_tries_are_bounded_and_a_404_is_not_retried() {
+            let (r, sleeps, _, exists) = run("printf 503; exit 22");
+            assert!(matches!(r, Err(Failed::Tries { tries: 4, .. })), "{r:?}");
+            assert_eq!(sleeps.len(), 3);
+            assert!(!exists);
+            let (r, sleeps, _, _) = run("printf 404; exit 22");
+            assert!(matches!(r, Err(Failed::Tries { tries: 1, .. })), "{r:?}");
+            assert!(sleeps.is_empty());
+        }
+
+        #[test]
+        fn the_log_never_shows_a_secret() {
+            let d = tempfile::tempdir().unwrap();
+            let base = curl(d.path(), "printf 404; exit 22").secret("pw");
+            let mut log = Vec::new();
+            let _ = fetch(&HashMap::new(), &base, "https://u:pw@h/x", &d.path().join("g"), &mut Sleeps::default(), &mut log);
+            assert!(!String::from_utf8(log).unwrap().contains("pw"));
+        }
+    }
+}

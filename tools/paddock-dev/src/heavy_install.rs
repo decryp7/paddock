@@ -9,7 +9,7 @@
 //! private config file and is never printed. Nothing here touches `~/.cargo` or `~/.rustup`: the download is not a `cargo install`.
 
 use crate::ci_setup_rust::sha256_file;
-use crate::ci_tool::{NETWORK_ENV, ToolCall, tail};
+use crate::ci_tool::{NETWORK_ENV, ToolCall};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_DEV_TOKEN, PADDOCK_THROTTLE_RELEASES};
 use paddock_cli::{CliError, Report};
@@ -268,8 +268,7 @@ fn download(i: &Install, work: &Path, file: &str) -> Result<PathBuf, String> {
     let url = format!("{}/throttle-v{}/{file}", i.base.trim_end_matches('/'), i.version);
     let dest = work.join(file);
     let mut call = ToolCall::new("curl")
-        .args(["-fsS", "--retry", "2", "--connect-timeout", "10", "--max-time", "300", "-o"])
-        .args([dest.to_string_lossy().into_owned(), url.clone()])
+        .args(["-fsS", "--connect-timeout", "10", "--max-time", "300"])
         .pass(NETWORK_ENV.iter().copied())
         .timeout(Duration::from_secs(330));
     if let Some(t) = i.token {
@@ -286,17 +285,17 @@ fn download(i: &Install, work: &Path, file: &str) -> Result<PathBuf, String> {
     if i.base.starts_with("https://") {
         call = call.args(["--proto", "=https"]);
     }
-    let ran = call.run(i.env, &mut std::io::sink());
+    let ran = crate::download::fetch(i.env, &call, &url, &dest, &mut crate::wait::SystemClock::new(), &mut std::io::sink());
     // The config, and with it the token, is gone as soon as curl has ended, whatever the outcome.
     let _ = std::fs::remove_file(work.join("curl.cfg"));
-    let ran = ran.map_err(|e| error(&format!("cannot start curl ({e})."), "install curl."))?;
-    if !ran.success {
-        return Err(error(
-            &format!("cannot download {url} ({}): {}", ran.how, tail(&ran.stderr, 3).trim()),
+    match ran {
+        Ok(()) => Ok(dest),
+        Err(crate::download::Failed::Start(e)) => Err(error(&format!("cannot start curl ({e})."), "install curl.")),
+        Err(crate::download::Failed::Tries { how, stderr, .. }) => Err(error(
+            &format!("cannot download {url} ({how}): {}", stderr.trim()),
             "check that the tag exists and has this asset (throttle-release.yml), that PADDOCK_DEV_TOKEN can read the repository, and run it again.",
-        ));
+        )),
     }
-    Ok(dest)
 }
 
 /// Installs, or finds the same version already installed. `Err` is the whole `::error::` line.

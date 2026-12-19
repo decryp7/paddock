@@ -1055,14 +1055,13 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
         let archive = work.join(format!("{name}.{ext}"));
         let url = format!("{base}/v{SCCACHE_VERSION}/{name}.{ext}");
         let curl = ToolCall::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
-            .args([archive.to_string_lossy().into_owned(), url.clone()])
+            .args(["-fsSL"])
             .pass(NETWORK_ENV.iter().copied())
-            .timeout(Duration::from_secs(300))
-            .run(env, &mut std::io::sink())?;
-        if !curl.success {
-            return Err(format!("download of {url} failed ({}): {}", curl.how, tail(&curl.stderr, 3).trim()));
-        }
+            .timeout(Duration::from_secs(300));
+        crate::download::fetch(env, &curl, &url, &archive, &mut crate::wait::SystemClock::new(), &mut std::io::sink()).map_err(|e| match e {
+            crate::download::Failed::Tries { how, stderr, .. } => format!("download of {url} failed ({how}): {}", stderr.trim()),
+            crate::download::Failed::Start(e) => e,
+        })?;
         let got = sha256_file(&archive).map_err(|e| format!("cannot read the download: {e}"))?;
         if got != sha256 {
             return Err(format!(

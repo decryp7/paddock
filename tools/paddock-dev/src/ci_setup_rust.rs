@@ -675,17 +675,17 @@ impl Step<'_> {
         let base = self.get(PADDOCK_SCCACHE_RELEASES.name).unwrap_or(RELEASES).to_string();
         let url = format!("{base}/v{SCCACHE_VERSION}/{name}.{}", pin.ext);
         let curl = ToolCall::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
-            .args([archive.to_string_lossy().into_owned(), url])
+            .args(["-fsSL"])
             .pass(NETWORK_ENV.iter().copied())
             .timeout(Duration::from_secs(300));
-        match self.run(&curl) {
-            Ok(r) if r.success => {}
-            other => {
+        let parent = self.ctx.env_snapshot();
+        match crate::download::fetch(&parent, &curl, &url, &archive, &mut crate::wait::SystemClock::new(), &mut *self.io.out) {
+            Ok(()) => {}
+            Err(failed) => {
                 // A failed download must not fail the job: the build runs without the cache.
-                let why = match other {
-                    Ok(r) => format!("curl {}; {}", r.how, tail(&r.stderr, 3).trim()),
-                    Err(e) => e,
+                let why = match failed {
+                    crate::download::Failed::Tries { how, stderr, .. } => format!("curl {how}; {}", stderr.trim()),
+                    crate::download::Failed::Start(e) => e,
                 };
                 self.say(format!(
                     "::warning::could not download sccache {SCCACHE_VERSION}; building without the compile cache ({why})."

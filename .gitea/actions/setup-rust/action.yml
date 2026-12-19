@@ -190,7 +190,15 @@ runs:
           dl=$(mktemp -d)
           NAME="sccache-v$VERSION-$T"
           # A failed download must not fail the job: the build runs without the cache.
-          if ! curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"; then
+          # No `curl --retry`: the macOS 27.3 curl exits 0 after a failed transfer with it (docs/lessons.md). Our loop, and the file must exist.
+          ok=0
+          for n in 1 2 3 4; do
+            rm -f "$dl/$NAME.$EXT"
+            if curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT" && [ -f "$dl/$NAME.$EXT" ]; then ok=1; break; fi
+            rm -f "$dl/$NAME.$EXT"
+            if [ "$n" -lt 4 ]; then sleep "$n"; fi
+          done
+          if [ "$ok" != 1 ]; then
             echo "::warning::could not download sccache $VERSION; building without the compile cache."; exit 0
           fi
           if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1); fi
