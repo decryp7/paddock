@@ -415,7 +415,11 @@ fn sccache_not_listening_and_a_low_open_file_limit_are_not_in_a_jobs_lines() {
         Level::Ok,
         "the wrapper starts the server on the first build"
     );
-    assert!(super::check::lines(&o, false).is_empty(), "{:?}", super::check::lines(&o, false));
+    let job = super::check::lines(&o, false);
+    assert!(
+        job.len() == 1 && job[0].starts_with("health: ok: disk") && !job[0].contains("open files") && !job[0].contains("sccache"),
+        "{job:?}"
+    );
     assert!(
         super::check::lines(&o, true).iter().any(|l| l.contains("open files")),
         "the status still shows it"
@@ -1029,4 +1033,22 @@ mod schedule {
             "{end}"
         );
     }
+}
+
+#[test]
+fn a_job_with_everything_inside_its_limits_prints_one_ok_line_naming_the_disk() {
+    let o = run(&reading(40), &Config::default(), &mut Fake::new(40, vec![]), false);
+    let job = super::check::lines(&o, false);
+    assert_eq!(job.len(), 1, "one short line tells `ok` from `not looked at`: {job:?}");
+    assert!(job[0].starts_with("health: ok: disk") && !job[0].contains("::warning"), "{}", job[0]);
+}
+
+#[test]
+fn a_reading_that_failed_says_not_measured_once() {
+    let mut r = reading(40);
+    r.disk = Err("df failed: no such folder".into());
+    let o = run(&r, &Config::default(), &mut Fake::new(40, vec![]), false);
+    let line = super::check::lines(&o, false).into_iter().find(|l| l.contains("disk")).unwrap();
+    assert_eq!(line.matches("not measured").count(), 1, "{line}");
+    assert!(line.contains("df failed"), "{line}");
 }

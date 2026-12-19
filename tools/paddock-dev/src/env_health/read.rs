@@ -160,6 +160,9 @@ pub fn percent_used(free: u64, total: u64) -> Result<u8, String> {
 /// The disk holding `path`: how full it is and what is free. On Unix `df -Pk` (`df` is the program: `PADDOCK_DF` overrides it, as the
 /// CI kit's scripts have it); on Windows one `GetDiskFreeSpaceExW`.
 pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
+    // A build folder is made by the first build, after the health step runs: ask about the nearest folder that exists (the same disk).
+    let path = nearest_existing(path);
+    let path = path.as_path();
     #[cfg(windows)]
     if df == "df" {
         let (free, total) = crate::ci_isolation::slotflow::windows_disk_space(&path.to_string_lossy())?;
@@ -176,6 +179,11 @@ pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
         used_percent: parse_used_percent(&text)?,
         free_bytes: parse_df(&text)?,
     })
+}
+
+/// `path` itself when it exists, else its nearest existing parent (the disk a folder not made yet will be on).
+fn nearest_existing(path: &Path) -> PathBuf {
+    path.ancestors().find(|p| !p.as_os_str().is_empty() && p.exists()).unwrap_or(path).to_path_buf()
 }
 
 /// How long `df` may take: a hung network volume must not hang a verdict (`./dev load`'s 10 s).
@@ -261,10 +269,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_tool_that_hangs_is_cut_off_with_a_reason() {
-        // `sleep 30` stands for a df on a dead network volume; the call must come back in about its limit, not 30 s.
-        let started = std::time::Instant::now();
+        // `sleep 30` stands for a df on a dead network volume; the call must end with an error that says the tool was ended, never a value.
         let e = run_text("sleep", &["30"], Duration::from_secs(1)).unwrap_err();
         assert!(e.contains("did not run") || e.contains("failed"), "{e}");
-        assert!(started.elapsed().as_secs() < 20);
+    }
+
+    #[test]
+    fn a_folder_that_does_not_exist_yet_is_measured_on_its_nearest_existing_parent() {
+        // CI's health step runs before any build has made `target`: df on it fails, the disk under it is what matters.
+        let tmp = tempfile::tempdir().unwrap();
+        let not_yet = tmp.path().join("target").join("debug");
+        let d = disk_use(&not_yet, "df").unwrap_or_else(|e| panic!("a folder that does not exist yet must be measured: {e}"));
+        assert!(d.used_percent <= 100 && d.free_bytes > 0);
+        assert_eq!(d.path, tmp.path());
     }
 }

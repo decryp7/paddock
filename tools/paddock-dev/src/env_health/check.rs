@@ -212,12 +212,17 @@ pub fn check_machine(
 /// printed by `check`; `status` prints every finding.
 pub fn lines(o: &Outcome, everything: bool) -> Vec<String> {
     let mut v = Vec::new();
+    let mut ok = Vec::new();
     for f in o.findings.iter().filter(|f| everything || f.item.in_a_job_line()) {
         match f.level {
-            Level::Ok if !everything => {}
+            Level::Ok if !everything => ok.push(format!("{} {}", f.item.name(), f.text)),
             Level::Warn | Level::Emergency => v.push(format!("::warning::health: {}: {} {}", f.item.name(), f.level.word(), f.text)),
             _ => v.push(format!("health: {}: {} {}", f.item.name(), f.level.word(), f.text)),
         }
+    }
+    // One short line for what was read and is fine, so a reader can tell `ok` from `not looked at`.
+    if !ok.is_empty() {
+        v.push(format!("health: ok: {}", ok.join("; ")));
     }
     if !o.biggest.is_empty() {
         v.push("health: the biggest kept build folders:".to_string());
