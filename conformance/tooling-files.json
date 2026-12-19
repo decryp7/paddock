@@ -1737,6 +1737,11 @@
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
+      "path": "scripts/run-latest.sh",
+      "site": "tooling file",
+      "reason": "permanent: runs before ./dev exists, like the hooks it launches (build decision 801)"
+    },
+    {
       "path": "scripts/setup-dev.sh",
       "site": "tooling file",
       "reason": "permanent: first-run setup that runs before ./dev can be built"
