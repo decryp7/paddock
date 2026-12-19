@@ -202,6 +202,7 @@ fn the_rules_are_registered_in_this_order() {
         ids,
         [
             "no-pgrep-wait",
+            "no-dev-pipe",
             "no-force-push",
             "no-unbounded-wait",
             "no-unscoped-cleanup",
