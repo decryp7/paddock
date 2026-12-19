@@ -20,7 +20,9 @@ pub const LANDING_BASE: &str = "landing_base";
 /// one app's gates) or a base already given leaves it alone.
 pub fn is_landing(workflow: &str, git_ref: &str, landing: bool, inputs: &[(String, String)]) -> bool {
     let set = |k: &str| inputs.iter().any(|(key, v)| key == k && !v.trim().is_empty());
-    workflow == "ci.yml" && role::of_dispatch(git_ref, landing) == Role::Landing && !["base", "since_run", "os", "app", LANDING_BASE].iter().any(|k| set(k))
+    workflow == "ci.yml"
+        && role::of_dispatch(git_ref, landing) == Role::Landing
+        && !["base", "since_run", "os", "app", LANDING_BASE].iter().any(|k| set(k))
 }
 
 /// The inputs of a dispatch with the landing base added when it is a landing run and `lookup` finds one (the commit and the run

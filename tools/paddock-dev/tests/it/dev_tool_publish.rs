@@ -529,7 +529,11 @@ fn a_run_whose_role_is_not_landing_is_refused_before_anything_is_asked_of_the_st
             ..CiCase::default()
         },
     );
-    assert!(!landing.order.lock().unwrap().is_empty(), "a landing on a plain branch uploads: {}", r.last());
+    assert!(
+        !landing.order.lock().unwrap().is_empty(),
+        "a landing on a plain branch uploads: {}",
+        r.last()
+    );
     for (git_ref, role) in [
         ("refs/heads/main", "main"),
         ("refs/heads/feat/x", "other"),

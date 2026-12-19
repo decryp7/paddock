@@ -847,7 +847,13 @@ fn trust_follows_the_role_a_landing_run_is_trusted_like_main_and_a_trial_is_not(
         role,
         jobs: vec![("crate (linux)".into(), JobOutcome::Passed)],
     };
-    for (role, trusted) in [(Role::Landing, true), (Role::Main, true), (Role::Trial, false), (Role::Other, false), (Role::Scheduled, false)] {
+    for (role, trusted) in [
+        (Role::Landing, true),
+        (Role::Main, true),
+        (Role::Trial, false),
+        (Role::Other, false),
+        (Role::Scheduled, false),
+    ] {
         let p = Provenance::new(move |_, _| Ok(Some(facts(role))));
         assert_eq!(p.check(&ci_rec("9001", "crate (linux)", 1)).is_ok(), trusted, "{role:?}");
     }

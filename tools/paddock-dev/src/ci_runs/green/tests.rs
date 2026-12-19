@@ -925,7 +925,8 @@ fn only_a_full_ci_dispatch_on_a_train_is_a_landing_run_nightly_tags_and_the_othe
         assert!(!asked && got == given, "{git_ref} {inputs:?}: asked={asked} got={got:?}");
     }
     // Another workflow (an app's own) is not ci.yml.
-    let got = super::super::landing::with_landing_base("dyno.yml", "train/x", false, vec![], &mut || Ok(Some(("a".into(), 1))), &mut |_| {});
+    let got =
+        super::super::landing::with_landing_base("dyno.yml", "train/x", false, vec![], &mut || Ok(Some(("a".into(), 1))), &mut |_| {});
     assert!(got.is_empty());
 }
 
@@ -937,8 +938,14 @@ fn a_dispatch_that_declares_a_landing_on_a_branch_carries_the_landing_base_and_a
     let chain = std::slice::from_ref(&tip);
     let (got, _) = landing_inputs_as(&mut f, "ci/landing-run-role", true, &[], chain);
     assert_eq!(got, vec![("landing_base".to_string(), tip.clone())]);
-    assert!(landing_inputs_as(&mut f, "ci/landing-run-role", false, &[], chain).0.is_empty(), "no declaration, no landing");
-    assert!(landing_inputs_as(&mut f, "main", true, &[], chain).0.is_empty(), "main is no landing");
+    assert!(
+        landing_inputs_as(&mut f, "ci/landing-run-role", false, &[], chain).0.is_empty(),
+        "no declaration, no landing"
+    );
+    assert!(
+        landing_inputs_as(&mut f, "main", true, &[], chain).0.is_empty(),
+        "main is no landing"
+    );
     assert!(landing_inputs_as(&mut f, "ci/x", true, &[("base", "abc")], chain).0 == vec![("base".to_string(), "abc".to_string())]);
 }
 

@@ -102,7 +102,12 @@ impl<'a> Provenance<'a> {
             .map_err(|e| Distrust::Unknown(format!("run {run} could not be read: {e}")))?
             .ok_or_else(|| Distrust::from(format!("run {run} does not exist")))?;
         if !facts.role.writes_records() {
-            return Err(format!("run {run} is on `{}` ({} run), not main or a landing", facts.git_ref, facts.role.name()).into());
+            return Err(format!(
+                "run {run} is on `{}` ({} run), not main or a landing",
+                facts.git_ref,
+                facts.role.name()
+            )
+            .into());
         }
         let mut named = facts.jobs.iter().filter(|(name, _)| *name == r.job);
         match (named.next(), named.next()) {

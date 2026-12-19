@@ -150,8 +150,14 @@ mod tests {
     fn a_declared_landing_on_a_branch_is_a_landing_and_an_undeclared_dispatch_is_not() {
         let landing = run("ci.yml@refs/heads/ci/x", "workflow_dispatch", LANDING_TITLE);
         assert_eq!(of_run(&landing), Role::Landing);
-        assert_eq!(of_run(&run("ci.yml@refs/heads/ci/x", "workflow_dispatch", PLAIN_TITLE)), Role::Other);
-        assert_eq!(of_run(&run("ci.yml@refs/heads/ci/x", "workflow_dispatch", "a commit subject")), Role::Other);
+        assert_eq!(
+            of_run(&run("ci.yml@refs/heads/ci/x", "workflow_dispatch", PLAIN_TITLE)),
+            Role::Other
+        );
+        assert_eq!(
+            of_run(&run("ci.yml@refs/heads/ci/x", "workflow_dispatch", "a commit subject")),
+            Role::Other
+        );
     }
 
     #[test]
@@ -159,8 +165,14 @@ mod tests {
         // A push, a schedule, a tag and main read the ref and the event, whatever a title says.
         assert_eq!(of_run(&run("ci.yml@refs/heads/ci/x", "push", LANDING_TITLE)), Role::Other);
         assert_eq!(of_run(&run("ci.yml@refs/tags/v1", "workflow_dispatch", LANDING_TITLE)), Role::Other);
-        assert_eq!(of_run(&run("ci.yml@refs/heads/main", "workflow_dispatch", LANDING_TITLE)), Role::Main);
-        assert_eq!(of_run(&run("ci.yml@refs/heads/trial/x", "workflow_dispatch", LANDING_TITLE)), Role::Trial);
+        assert_eq!(
+            of_run(&run("ci.yml@refs/heads/main", "workflow_dispatch", LANDING_TITLE)),
+            Role::Main
+        );
+        assert_eq!(
+            of_run(&run("ci.yml@refs/heads/trial/x", "workflow_dispatch", LANDING_TITLE)),
+            Role::Trial
+        );
         assert_eq!(of_run(&run("nightly.yml@refs/heads/main", "schedule", "")), Role::Main);
         assert_eq!(of_run(&run("nightly.yml@refs/heads/ci/x", "schedule", "")), Role::Scheduled);
     }
@@ -193,18 +205,24 @@ mod tests {
 
     #[test]
     fn the_run_reads_its_own_role_from_the_environment() {
-        let env = |vars: &'static [(&'static str, &'static str)]| {
-            move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
-        };
+        let env =
+            |vars: &'static [(&'static str, &'static str)]| move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
         let landing = env(&[
             ("GITHUB_REF", "refs/heads/ci/x"),
             ("GITHUB_EVENT_NAME", "workflow_dispatch"),
             (DISPATCH_ID_ENV, "0123456789abcdef.full.landing"),
         ]);
         assert_eq!(of_env(&landing), Role::Landing);
-        let plain = env(&[("GITHUB_REF", "refs/heads/ci/x"), ("GITHUB_EVENT_NAME", "workflow_dispatch"), (DISPATCH_ID_ENV, "0123456789abcdef.full")]);
+        let plain = env(&[
+            ("GITHUB_REF", "refs/heads/ci/x"),
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            (DISPATCH_ID_ENV, "0123456789abcdef.full"),
+        ]);
         assert_eq!(of_env(&plain), Role::Other);
-        assert_eq!(of_env(&env(&[("GITHUB_REF", "refs/heads/main"), ("GITHUB_EVENT_NAME", "push")])), Role::Main);
+        assert_eq!(
+            of_env(&env(&[("GITHUB_REF", "refs/heads/main"), ("GITHUB_EVENT_NAME", "push")])),
+            Role::Main
+        );
         assert_eq!(of_env(&env(&[])), Role::Other);
     }
 

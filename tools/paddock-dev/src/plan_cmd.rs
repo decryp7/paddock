@@ -332,7 +332,12 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // A train's landing run tests the inactive apps the train reaches (user decision 382, rule 54 (a3)): the counting run is on the exact
     // commit that lands, so rule 54 builds only their installers. Any other run leaves the set alone.
     let landing_apps = if plan_app.is_none() && !every {
-        landing_reached_apps(crate::ci_runs::role::of_env(&env), &env("PLAN_LANDING_BASE").unwrap_or_default(), &planned, &graph.apps)
+        landing_reached_apps(
+            crate::ci_runs::role::of_env(&env),
+            &env("PLAN_LANDING_BASE").unwrap_or_default(),
+            &planned,
+            &graph.apps,
+        )
     } else {
         Vec::new()
     };

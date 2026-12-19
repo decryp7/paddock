@@ -680,7 +680,10 @@ mod tests {
             r.title = title.into();
             r
         };
-        assert_eq!(landing_branch(&at("ci.yml@refs/heads/train/a", "workflow_dispatch", "")), Some("train/a"));
+        assert_eq!(
+            landing_branch(&at("ci.yml@refs/heads/train/a", "workflow_dispatch", "")),
+            Some("train/a")
+        );
         assert_eq!(landing_branch(&at("ci.yml@refs/heads/main", "workflow_dispatch", "")), None);
         assert_eq!(landing_branch(&at("ci.yml@refs/tags/train/a", "workflow_dispatch", "")), None);
     }

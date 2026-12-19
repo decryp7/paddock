@@ -214,18 +214,16 @@ impl Probe for TrainFirstProbe<'_, '_> {
     }
     fn poll(&mut self) -> Result<Poll, String> {
         let runs = unfinished_runs(self.client)?;
-        Ok(
-            match runs.iter().find(|r| goes_first(r) && r.workflow() == self.workflow) {
-                None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
-                Some(r) => Poll::Pending(format!(
-                    "train run {} ({}, {}) on {} goes first",
-                    r.id,
-                    r.workflow(),
-                    r.status,
-                    r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
-                )),
-            },
-        )
+        Ok(match runs.iter().find(|r| goes_first(r) && r.workflow() == self.workflow) {
+            None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
+            Some(r) => Poll::Pending(format!(
+                "train run {} ({}, {}) on {} goes first",
+                r.id,
+                r.workflow(),
+                r.status,
+                r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
+            )),
+        })
     }
     fn next_step(&self) -> String {
         "wait for that train run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; the train always goes first".into()
@@ -972,7 +970,11 @@ pub fn new_dispatch_id(kind: &RunKind, landing: bool) -> String {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    format!("{hex}.{}{}", kind.tag(), if landing { format!(".{LANDING_TAG}") } else { String::new() })
+    format!(
+        "{hex}.{}{}",
+        kind.tag(),
+        if landing { format!(".{LANDING_TAG}") } else { String::new() }
+    )
 }
 
 /// Whether `workflow` declares the [`DISPATCH_ID`] input of `workflow_dispatch` (only then is it sent: a server may refuse an
@@ -2294,7 +2296,12 @@ mod tests {
         let tag = DispatchTag::of_title(&format!("ci [dispatch {id}]")).unwrap();
         assert!(tag.landing && tag.kind == RunKind::Since(7) && tag.id == id);
         assert!(!DispatchTag::of_id("0123456789abcdef.full").unwrap().landing);
-        for bad in ["0123456789abcdef.full.later", "0123456789abcdef.full.landing.x", "0123456789abcdef", ""] {
+        for bad in [
+            "0123456789abcdef.full.later",
+            "0123456789abcdef.full.landing.x",
+            "0123456789abcdef",
+            "",
+        ] {
             assert_eq!(DispatchTag::of_id(bad), None, "{bad}");
         }
         // Positive controls: a commit subject, a cut tag or an unknown kind is no tag.
@@ -2319,7 +2326,12 @@ mod tests {
         let (inputs, id) = with_dispatch_id("linux.yml", &files, vec![], true);
         assert!(inputs.is_empty() && id.is_none());
         // A caller's own token is kept.
-        let (_, id) = with_dispatch_id("tagged.yml", &files, vec![(DISPATCH_ID.into(), "0123456789abcdef.full".into())], true);
+        let (_, id) = with_dispatch_id(
+            "tagged.yml",
+            &files,
+            vec![(DISPATCH_ID.into(), "0123456789abcdef.full".into())],
+            true,
+        );
         assert_eq!(id.as_deref(), Some("0123456789abcdef.full"));
         // A landing's token says so, for a workflow that declares the input.
         let (_, id) = with_dispatch_id("tagged.yml", &files, vec![], true);

@@ -25,16 +25,34 @@ const READER: &str = "tools/paddock-dev/src/ci_runs/role.rs";
 
 /// The train code that remains, each with what removes it. Shrink-only.
 const TRAIN_CODE: &[(&str, &str)] = &[
-    ("tools/paddock-dev/src/ci_runs/dispatch.rs", "runner-wait and the train reservation (audit 2b/2c, 3a)"),
-    ("tools/paddock-dev/src/ci_runs/dispatch_guards.rs", "the green-main and train-audits guards (audit 3d)"),
+    (
+        "tools/paddock-dev/src/ci_runs/dispatch.rs",
+        "runner-wait and the train reservation (audit 2b/2c, 3a)",
+    ),
+    (
+        "tools/paddock-dev/src/ci_runs/dispatch_guards.rs",
+        "the green-main and train-audits guards (audit 3d)",
+    ),
     ("tools/paddock-dev/src/ci_runs/trial.rs", "the trial's open train (audit 2b)"),
     ("tools/paddock-dev/src/disk/state.rs", "a train worktree is live (audit 2b)"),
-    ("tools/paddock-dev/src/merge_check/branches_open.rs", "tool branch prefixes (audit 2b)"),
-    ("tools/paddock-dev/src/merge_check/stale_base.rs", "the old-base block of a train member (audit 2b)"),
-    ("tools/paddock-dev/src/pre_push/budget.rs", "the landing lane of a push to a train ref (audit 2b)"),
+    (
+        "tools/paddock-dev/src/merge_check/branches_open.rs",
+        "tool branch prefixes (audit 2b)",
+    ),
+    (
+        "tools/paddock-dev/src/merge_check/stale_base.rs",
+        "the old-base block of a train member (audit 2b)",
+    ),
+    (
+        "tools/paddock-dev/src/pre_push/budget.rs",
+        "the landing lane of a push to a train ref (audit 2b)",
+    ),
     ("tools/paddock-dev/src/pre_push/mod.rs", "the push's candidate bases (audit 2b)"),
     ("tools/paddock-dev/src/queue/ports.rs", "the parked merge queue (audit item 1)"),
-    (".gitea/actions/runner-wait/action.yml", "the runner-wait action (audit 3a, decision 783)"),
+    (
+        ".gitea/actions/runner-wait/action.yml",
+        "the runner-wait action (audit 3a, decision 783)",
+    ),
 ];
 
 /// A train branch name tested in `text` (0-based line numbers). `rust`: skips what a `#[cfg(test)]` module holds and comment lines.
@@ -104,7 +122,10 @@ fn scan(repo: &Path) -> Vec<(String, usize)> {
 fn no_file_tests_a_train_branch_name_outside_the_role_reader_except_the_train_code_that_remains() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let found = scan(&repo);
-    assert!(Path::new(&repo).join(READER).exists(), "the reader {READER} moved: update this guard");
+    assert!(
+        Path::new(&repo).join(READER).exists(),
+        "the reader {READER} moved: update this guard"
+    );
     let new: Vec<String> = found
         .iter()
         .filter(|(f, _)| !TRAIN_CODE.iter().any(|(a, _)| a == f))
@@ -120,7 +141,10 @@ fn no_file_tests_a_train_branch_name_outside_the_role_reader_except_the_train_co
         .map(|(f, _)| *f)
         .filter(|f| !found.iter().any(|(g, _)| g == f))
         .collect();
-    assert!(stale.is_empty(), "these files no longer test a train branch name: delete their lines from TRAIN_CODE: {stale:?}");
+    assert!(
+        stale.is_empty(),
+        "these files no longer test a train branch name: delete their lines from TRAIN_CODE: {stale:?}"
+    );
 }
 
 #[test]
@@ -139,9 +163,18 @@ fn the_scan_sees_each_form_a_train_test_takes_and_not_the_tests_or_comments() {
     assert!(hits("if priority.is_train() {}\npub fn is_train(self) -> bool {", true).is_empty());
     // a test module's fixtures, a workflow comment, the role reader's own word for it.
     assert!(hits("// a train/ ref\nlet x = 1;", true).is_empty());
-    assert!(hits("fn a() {}\n#[cfg(test)]\nmod tests { const R: &str = \"refs/heads/train/x\"; }", true).is_empty());
+    assert!(
+        hits(
+            "fn a() {}\n#[cfg(test)]\nmod tests { const R: &str = \"refs/heads/train/x\"; }",
+            true
+        )
+        .is_empty()
+    );
     assert!(hits("# was refs/heads/train/*\nrun: ./dev ci role", false).is_empty());
     // The reader itself is the one file that may.
     let reader = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(READER)).unwrap();
-    assert!(!hits(&reader, true).is_empty(), "the reader holds the train test this guard moved there");
+    assert!(
+        !hits(&reader, true).is_empty(),
+        "the reader holds the train test this guard moved there"
+    );
 }
