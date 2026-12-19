@@ -183,8 +183,8 @@ mod tests {
             ),
         ];
         for (tool, src) in tools {
-            // Only the code: an inline test module at the end builds its own fixtures.
-            let code = src.split("#[cfg(test)]\nmod tests {").next().unwrap_or(&src);
+            // Only the code: the test items build their own fixtures (read item by item, rule NEW-test-items-by-item).
+            let code = &crate::check::lex::rust::production_lines(&src).join("\n");
             assert!(
                 code.contains("member_commit::resolve"),
                 "{tool} does not read the member's commit through member_commit"

@@ -428,15 +428,12 @@ mod tests {
         assert!(forget_owner(d.path(), "/some/worktree").is_none());
     }
 
-    /// Lines of a source file's TEST code (from its `#[cfg(test)]` on) that call the real process scan: `real_process_folders`, or
+    /// Lines of a source file's TEST code (its `#[cfg(test)]` items, read item by item) that call the real process scan: `real_process_folders`, or
     /// `lsof` as a program, without a `// conformance: real-scan — <reason>` comment on the line or the one before. Only the line numbers.
     /// The scan is `lsof` on macOS and took 60 s and more under load (train 16), so a test uses the seam ([`crate::worktree::procs`]) or says why not.
     fn real_scan_lines(text: &str) -> Vec<usize> {
-        let Some(from) = text.find("#[cfg(test)]\nmod ") else {
-            return Vec::new();
-        };
-        let first = text[..from].lines().count();
-        let lines: Vec<&str> = text[from..].lines().collect();
+        let tests = crate::check::lex::rust::only_test_items(text);
+        let lines: Vec<&str> = tests.lines().collect();
         let needle = [concat!("real_", "process_folders("), concat!("\"l", "sof\"")];
         (0..lines.len())
             .filter(|&i| needle.iter().any(|n| lines[i].contains(n)))
@@ -445,7 +442,7 @@ mod tests {
                 let exempt = |l: &str| l.contains("conformance: real-scan") && l.contains('—');
                 !(exempt(lines[i]) || i > 0 && exempt(lines[i - 1]))
             })
-            .map(|i| first + i + 1)
+            .map(|i| i + 1)
             .collect()
     }
 

@@ -4,14 +4,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { maskRust } from '../src/util/mask-rust.mjs';
-import { impliesTest, onlyTestItems, withoutTestItems } from '../src/util/rust-test-items.mjs';
+import { impliesTest, onlyTestItems, productionLines, withoutTestItems } from '../src/util/rust-test-items.mjs';
 
 const rows = readFileSync(new URL('../../tools/paddock-dev/tests/fixtures/test-items-corpus.tsv', import.meta.url), 'utf8')
   .split('\n')
   .filter((l) => l && !l.startsWith('#'))
   .map((l) => {
     const [name, source, visible, hidden] = l.split('\t');
-    return { name, source: source.replaceAll('\\n', '\n'), visible: visible.split(',').filter(Boolean), hidden: (hidden ?? '').split(',').filter(Boolean) };
+    return { name, source: source.replaceAll('\\n', '\n').replace(/\\u\{([0-9A-Fa-f]+)\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16))), visible: visible.split(',').filter(Boolean), hidden: (hidden ?? '').split(',').filter(Boolean) };
   });
 
 test('withoutTestItems agrees with the shared corpus (its Rust twin reads the same file)', () => {
@@ -38,4 +38,11 @@ test('impliesTest: test, all(.. test ..) and any(.. test ..) are test-only; not(
   for (const p of ['unix', 'not(test)', 'all(unix, not(test))', 'feature = "test"', 'all(unix, windows)', 'any(unix, windows)', 'testing']) {
     assert.equal(impliesTest(p), false, p);
   }
+});
+
+test('productionLines empties the lines of test items and keeps every other line, comments included', () => {
+  const lines = productionLines('fn a() {}\n// note\n#[cfg(test)]\nmod t {\n    // inside\n    fn b() {}\n}\nfn c() { f("docker"); }\n');
+  assert.deepEqual(lines.slice(0, 2), ['fn a() {}', '// note']);
+  assert.deepEqual(lines.slice(2, 7), ['', '', '    // inside', '', '']);
+  assert.equal(lines[7], 'fn c() { f("docker"); }');
 });

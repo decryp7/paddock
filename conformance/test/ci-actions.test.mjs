@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { executableIn, platformId } from '../ci/install-test-browser.mjs';
 import { isMain } from '../src/util/is-main.mjs';
+import { productionLines } from '../src/util/rust-test-items.mjs';
 import { parseSteps } from '../src/util/workflows.mjs';
 import { conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, parseYaml, stepsOf } from './lib/workflow.mjs';
 import { PADDOCK, testLimitClass } from './helpers.mjs';
@@ -1507,6 +1508,17 @@ test('every host job that keeps a build folder caps it at the end, with the shar
 });
 
 // host-cleanup removes $TMPDIR/<prefix>* on a user's Mac: a kit app's prefix must name only what its tests create.
+// Product code only: the test items of a file are read item by item (withoutTestItems), never from the first `#[cfg(test)]` on
+// (rule NEW-test-items-by-item).
+function tempPrefixesIn(text) {
+  const found = [];
+  const lines = productionLines(text).join('\n');
+  for (const m of lines.matchAll(/temp_dir\(\)[\s\S]{0,40}?\.join\(\s*(?:format!\()?"([A-Za-z][\w-]*)/g)) found.push(m[1]);
+  for (const m of lines.matchAll(/\.prefix\(\s*(?:&format!\()?"([\w-]+)/g)) found.push(m[1]);
+  for (const m of lines.matchAll(/\.join\(format!\("([A-Za-z][\w]*-[\w-]*)/g)) found.push(m[1]);
+  return found;
+}
+
 function runtimeTempPrefixes(app) {
   const found = [];
   const walk = (dir) => {
@@ -1515,18 +1527,22 @@ function runtimeTempPrefixes(app) {
       const f = join(dir, e.name);
       if (e.isDirectory()) walk(f);
       else if (e.name.endsWith('.rs') && !/(^|_)tests?\.rs$/.test(e.name)) {
-        let text = read(f);
-        const at = text.search(/#\[cfg\(test\)\]|#\[cfg\(all\(test[^\]]*\]|^mod tests \{/m);
-        if (at >= 0) text = text.slice(0, at); // test modules close the file
-        for (const m of text.matchAll(/temp_dir\(\)[\s\S]{0,40}?\.join\(\s*(?:format!\()?"([A-Za-z][\w-]*)/g)) found.push([relative(PADDOCK, f), m[1]]);
-        for (const m of text.matchAll(/\.prefix\(\s*(?:&format!\()?"([\w-]+)/g)) found.push([relative(PADDOCK, f), m[1]]);
-        for (const m of text.matchAll(/\.join\(format!\("([A-Za-z][\w]*-[\w-]*)/g)) found.push([relative(PADDOCK, f), m[1]]);
+        for (const prefix of tempPrefixesIn(read(f))) found.push([relative(PADDOCK, f), prefix]);
       }
     }
   };
   walk(join(PADDOCK, 'apps', app));
   return found;
 }
+
+test('the temp-prefix scan reads a file item by item: a prefix below a test module is found, one inside it is not', () => {
+  const real = read(join(PADDOCK, 'apps', 'dyno', 'crates', 'dyno-agent', 'src', 'bench_child.rs'));
+  assert.ok(real.includes('#[cfg(test)]'), 'a real Dyno file with a test module');
+  const planted = `${real}\nfn leak() { let _ = std::env::temp_dir().join("dyno-it-planted"); }\n`;
+  assert.ok(tempPrefixesIn(planted).includes('dyno-it-planted'), 'below the test module');
+  assert.ok(!tempPrefixesIn('#[cfg(test)]\nmod t { fn x() { let _ = std::env::temp_dir().join("dyno-it-test"); } }\n').length, 'inside it');
+  assert.ok(tempPrefixesIn('#[cfg(test)]\nmod tests;\nfn a() { let _ = std::env::temp_dir().join("dyno-it-below"); }\n').includes('dyno-it-below'), 'a `mod tests;` hides nothing');
+});
 
 test("a kit app's host-cleanup temp sweep is <app>-it- and is a prefix of no temp folder its product creates at run time", () => {
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /uses: \.\/\.gitea\/actions\/host-cleanup\n(?:.*\n)*?\s+temp-prefix: \$\{\{ matrix\.app \}\}-it-\n/, 'ci.yml sweeps <app>-it-');

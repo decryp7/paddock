@@ -5678,3 +5678,14 @@ files still define a `wait(ms)` helper and nothing checks for it.
   high-resolution time stamps"), so a machine waking from sleep failed its downloads the same way. The supervisor now leaves a
   gap between two of its own looks longer than 1 s out of the idle time. Both ways: SIGSTOP for 11.6 s mid-test gave `Stalled`
   in 20 of 48 runs before, 0 of 32 after. **Class: a watchdog that counts time in which nothing it watches could run.**
+
+- **A scanner that cuts Rust source at the first `#[cfg(test)]` (2026-12-19, decision 785, rule NEW-test-items-by-item).** C172, a blocking
+  gate, read only the text before the first `#[cfg(test)]` and so missed 42 files, where a `#[cfg(test)] mod tests;` or a test `use`
+  near the top hid all production code below it (a container start there would have passed rule 101). The temp-prefix scan of
+  ci-actions.test.mjs missed 35 files the same way, C123 judged production code below a test item as test code, and the role-single-reader
+  lint wrote a third private blanker (28 files) although `without_test_items` had existed since 2026-11-17. Eight instances since
+  2026-10-30 (C45, C56, C71, C172, ...). The JS twin also counted UTF-16 units in one place and code points in another, so offsets drifted
+  after an astral character (one corpus row now holds it). **Class: a text landmark used as an item boundary.** The fix is one reader
+  (`without_test_items`, `production_lines`, `only_test_items`; JS `withoutTestItems`, `productionLines`, `onlyTestItems`) over one corpus, and
+  C199 (a gate, at zero findings) that refuses the landmark cut; the app self-scans and the private copies are the follow-up
+  (docs/known-copies.toml, `test-item-blanker`).

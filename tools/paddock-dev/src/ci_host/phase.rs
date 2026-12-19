@@ -398,9 +398,8 @@ mod tests {
         ))
         .unwrap();
         let real_mark = regex::Regex::new(concat!(r"Clock", r"Mark|hang_", r"flow\(|hang_", r"env\(")).unwrap();
-        let Some((_, tests)) = text.split_once("mod tests {") else {
-            return Vec::new();
-        };
+        let tests = crate::check::lex::rust::only_test_items(text);
+        let tests = tests.as_str();
         let head = regex::Regex::new(r"(?m)^    (?:async )?fn ([a-z0-9_]+)").unwrap();
         let starts: Vec<(usize, String)> = head
             .captures_iter(tests)
@@ -427,7 +426,7 @@ mod tests {
     fn the_audit_of_unmarked_phase_tests_sees_one_and_accepts_a_mark_or_a_reason() {
         // The positive control (ER-33): the audit finds a test that times a phase from its start, and passes the same test once it
         // uses a mark or carries its reason.
-        let plain = "mod tests {\n    fn slow_git() {\n        flow.phase(step, id, \"x\", f);\n    }\n}\n";
+        let plain = "#[cfg(test)]\nmod tests {\n    fn slow_git() {\n        flow.phase(step, id, \"x\", f);\n    }\n}\n";
         assert_eq!(unmarked_phase_tests(plain), ["slow_git"]);
         let marked = plain.replace("flow.phase", "let flow = hang_flow(&bin, &mark);\n        flow.phase");
         assert!(unmarked_phase_tests(&marked).is_empty());
@@ -439,7 +438,7 @@ mod tests {
         let bare = plain.replace("flow.phase", "// conformance: no-clock-mark -\n        flow.phase");
         assert_eq!(unmarked_phase_tests(&bare), ["slow_git"], "an exemption names its reason");
         // A whole command (`run_with`) takes no exemption, only a mark: the class of runs 9237 and 9238.
-        let whole = "mod tests {\n    fn whole() {\n        // conformance: no-clock-mark - fake operations, no program\n        run_with(a, b);\n    }\n}\n";
+        let whole = "#[cfg(test)]\nmod tests {\n    fn whole() {\n        // conformance: no-clock-mark - fake operations, no program\n        run_with(a, b);\n    }\n}\n";
         assert_eq!(
             unmarked_phase_tests(whole),
             ["whole"],
@@ -447,6 +446,10 @@ mod tests {
         );
         let whole_marked = whole.replace("run_with(a, b)", "run_with(a, Some(ClockMark { file, wait }))");
         assert!(unmarked_phase_tests(&whole_marked).is_empty());
+        // The tests are read item by item (rule NEW-test-items-by-item): a test module of another name, one after a `#[cfg(test)] use`
+        // and a production fn that merely mentions a phase are told apart.
+        let other = "#[cfg(test)]\nuse x::y;\nfn prod() { flow.phase(step, id, \"x\", f); }\n#[cfg(test)]\nmod more {\n    fn slow_git() {\n        flow.phase(step, id, \"x\", f);\n    }\n}\n";
+        assert_eq!(unmarked_phase_tests(other), ["slow_git"]);
     }
 
     /// The top-level functions of an integration test file that set a kept-clone phase limit (`PADDOCK_KEPT_CLONE_TIMEOUT...`) and use

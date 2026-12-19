@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import check, { localVmSites } from '../src/checks/C172-no-local-vm.mjs';
+import { PADDOCK } from './helpers.mjs';
 
 const rs = (t, f = 'tools/paddock-dev/src/pre_push/gates.rs') => localVmSites(t, f);
 
@@ -42,4 +44,17 @@ test('C172: developer commands and shared crates are in scope, CI-only dev code 
 
 test('C172: app developer scripts are in scope', () => {
   assert.deepEqual(localVmSites('set -e\n"$docker" run x\ndocker run --rm x\n', 'apps/dyno/scripts/linux-verify.sh'), [3]);
+});
+
+test('C172: a container start below a test item is found: a copy of the real test_cache/mod.rs with docker appended after its test module (ER-33, rule NEW-test-items-by-item)', () => {
+  const real = readFileSync(`${PADDOCK}/tools/paddock-dev/src/test_cache/mod.rs`, 'utf8');
+  assert.ok(real.includes('#[cfg(test)]'), 'the real file has a test item near its top');
+  assert.deepEqual(rs(real), [], 'the real file starts no container');
+  const planted = `${real}${real.endsWith('\n') ? '' : '\n'}Command::new("docker");\n`;
+  assert.deepEqual(rs(planted, 'tools/paddock-dev/src/test_cache/mod.rs'), [planted.split('\n').length - 1]);
+});
+
+test('C172: a leading `#[cfg(test)] mod tests;` or `use` hides nothing below it', () => {
+  assert.deepEqual(rs('#[cfg(test)]\nmod tests;\nfn a() {\n    Command::new("docker");\n}\n'), [4]);
+  assert.deepEqual(rs('#[cfg(test)]\nuse x::y;\nfn a() { f("docker"); }\n'), [3]);
 });

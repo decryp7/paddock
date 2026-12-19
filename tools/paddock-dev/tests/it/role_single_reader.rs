@@ -76,46 +76,6 @@ const TRAIN_CODE: &[(&str, usize, &str)] = &[
     ),
 ];
 
-/// The lines of `text` that are production code, as `(0-based line, text)`: a `#[cfg(test)]` item is skipped by itself (one line for
-/// `mod x;`, up to the matching brace for an inline module or function), never the rest of the file after it (the 28 files with
-/// `#[cfg(test)] mod tests;` in the middle kept their production code below it; ER-33).
-fn production_lines(text: &str) -> Vec<(usize, &str)> {
-    let strings = Regex::new(r#""([^"\\]|\\.)*""#).unwrap();
-    let braces = |l: &str| {
-        let bare = strings.replace_all(l, "");
-        (bare.matches('{').count() as i64, bare.matches('}').count() as i64)
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        if lines[i].trim_start().starts_with("#[cfg(test)]") {
-            // The item: skip further attributes, then up to its `;` or the closing brace of its first `{`.
-            i += 1;
-            let mut depth = 0i64;
-            let mut opened = false;
-            while i < lines.len() {
-                let t = lines[i].trim_start();
-                if !opened && (t.starts_with("#[") || t.is_empty()) {
-                    i += 1;
-                    continue;
-                }
-                let (o, c) = braces(lines[i]);
-                depth += o - c;
-                opened |= o > 0;
-                i += 1;
-                if (opened && depth <= 0) || (!opened && t.trim_end().ends_with(';')) {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push((i, lines[i]));
-        i += 1;
-    }
-    out
-}
-
 /// A train branch name tested in `text` (0-based line numbers). `rust`: skips each `#[cfg(test)]` item and comment lines.
 fn hits(text: &str, rust: bool) -> Vec<usize> {
     let literal = if rust {
@@ -125,10 +85,14 @@ fn hits(text: &str, rust: bool) -> Vec<usize> {
     } else {
         Regex::new(r"refs/heads/train/").unwrap()
     };
-    let all: Vec<(usize, &str)> = if rust {
-        production_lines(text)
+    // Test items are blanked one by one by the shared reader (rule NEW-test-items-by-item), never the rest of the file after the first.
+    let all: Vec<(usize, String)> = if rust {
+        paddock_dev::check::lex::rust::production_lines(text)
+            .into_iter()
+            .enumerate()
+            .collect()
     } else {
-        text.lines().enumerate().collect()
+        text.lines().map(str::to_string).enumerate().collect()
     };
     all.into_iter()
         .filter(|(_, line)| {
@@ -265,10 +229,12 @@ fn the_scan_sees_each_form_a_train_test_takes_and_not_the_tests_or_comments() {
 fn the_scan_reads_the_production_code_below_a_test_module_of_a_real_file() {
     let real = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test_cache/mod.rs")).unwrap();
     assert!(hits(&real, true).is_empty(), "test_cache/mod.rs tests no train branch name");
+    let production = paddock_dev::check::lex::rust::production_lines(&real);
     let cfg_test = real
         .lines()
-        .position(|l| l.trim_start().starts_with("#[cfg(test)]"))
-        .expect("a #[cfg(test)] in the real file");
+        .zip(&production)
+        .position(|(l, p)| !l.trim().is_empty() && p.is_empty())
+        .expect("a test item in the real file");
     let at = real.find("pub fn write_allowed").expect("write_allowed");
     let body = at + real[at..].find('{').unwrap() + 1;
     assert!(
