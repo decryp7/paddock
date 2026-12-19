@@ -46,6 +46,8 @@ struct Fake {
     push_check: Result<(), String>,
     /// What numbering the NEW- rules answers (`None`: nothing to number, the head stays).
     numbering: Option<Result<Numbering, String>>,
+    /// What numbering answers for a given head, before `numbering`.
+    numbering_by_head: Vec<(String, Numbering)>,
     /// What releasing the used-up growth approvals answers (`None`: none was used up, the head stays).
     released: Option<Result<Released, String>>,
     ci: VecDeque<CiState>,
@@ -96,6 +98,7 @@ impl Default for Fake {
             merge_check: Ok(()),
             push_check: Ok(()),
             numbering: None,
+            numbering_by_head: Vec::new(),
             released: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
             faults: VecDeque::new(),
@@ -176,6 +179,9 @@ impl Ports for Fake {
     }
     fn number_rules(&mut self, _: &str, head: &str) -> Result<Numbering, String> {
         self.log(format!("number-rules {}", &head[..1]));
+        if let Some((_, n)) = self.numbering_by_head.iter().find(|(h, _)| h == head) {
+            return Ok(n.clone());
+        }
         self.numbering.clone().unwrap_or_else(|| {
             Ok(Numbering {
                 head: head.to_string(),
@@ -1510,4 +1516,51 @@ fn a_release_that_fails_stops_the_landing_before_anything_is_pushed() {
     let e = land(&mut f);
     assert_eq!(stopped_at(&e), Some((Step::ReleaseGrowth, StopKind::Red)), "{e:?}");
     assert!(!f.calls.iter().any(|c| c.starts_with("push-")), "{:?}", f.calls);
+}
+
+const NUMBERED_B: &str = "1111111111111111111111111111111111111111";
+
+/// Review of the 788 merge: the rules of a prepared merge are numbered in the preparation, between its merge check and its push check,
+/// so the head the push check judged is the one that is pushed, tested and landed. The queue's own world numbers nothing for it. It goes
+/// red when `number_rules` is taken out of `merge_checked`: the preparation's head is then the unnumbered merge.
+#[test]
+fn the_rules_of_a_prepared_merge_are_numbered_in_the_preparation_and_the_numbered_head_is_pushed_and_landed() {
+    let mut f = two_branches();
+    f.numbering_by_head = vec![(
+        MERGED_B.into(),
+        Numbering {
+            head: NUMBERED_B.into(),
+            assigned: vec![("alpha".into(), 130)],
+        },
+    )];
+    f.holds.push((NUMBERED_B.into(), MERGED.into()));
+    let (out, ev) = queue(&mut f);
+    assert!(
+        matches!(&out[1], Ended::Landed { branch, sha, merged: true, .. } if branch == "b" && sha == NUMBERED_B),
+        "b lands on the numbered head: {out:?}"
+    );
+    let t = f.trace();
+    assert!(
+        at(&t, "prep: merge-check") < at(&t, "prep: number-rules f")
+            && at(&t, "prep: number-rules f") < at(&t, "prep: release-growth d 1")
+            && at(&t, "prep: release-growth d 1") < at(&t, "prep: push-check"),
+        "numbered between the merge check and the push check, in the preparation: {t:#?}"
+    );
+    assert!(
+        !t.iter().any(|c| c.starts_with("main: number-rules f")),
+        "the queue's world does not number it again: {t:#?}"
+    );
+    assert!(
+        at(&t, "main: push-main d") < at(&t, "main: push-branch b 1"),
+        "the numbered head is pushed: {t:#?}"
+    );
+    assert!(
+        t.contains(&"main: landing-held 1".to_string()),
+        "and it is the head that is judged: {t:#?}"
+    );
+    assert!(
+        !t.contains(&"main: push-branch b f".to_string()),
+        "the unnumbered merge is never pushed: {t:#?}"
+    );
+    assert!(ev.lines().join("\n").contains("\"Number\":130"), "the assignment is in events.clef");
 }
