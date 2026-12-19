@@ -1103,13 +1103,13 @@ status = "built"
   paths = ["apps/debrief/crates/debrief-store-duck/scripts/fetch-libduckdb.sh"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The shell form of the loop; a standalone script that cannot call the dev tool (it runs before a build)."
+  note = "The shell form of the loop; a standalone script that runs before a build and stays a script. The register has no form for a copy that stays, so the date is a review point: moved only with Copies-date, not a promise to delete."
 
   [[mechanism.copy]]
   paths = ["ci-image/fetch-verified.sh"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The shell form of the loop with its own flags (--connect-timeout, --max-time, --max-filesize), run inside the image build where the dev tool is not present."
+  note = "The shell form of the loop with its own flags (--connect-timeout, --max-time, --max-filesize); it runs inside the image build and stays a script. The register has no form for a copy that stays, so the date is a review point: moved only with Copies-date, not a promise to delete."
 
 # =====================================================================================================================
 # CI kit: setup-rust's compile cache (docs/plans/ci-in-rust.md, step 1)
