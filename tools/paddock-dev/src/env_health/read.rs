@@ -138,7 +138,7 @@ pub fn open_file_limit() -> Result<Option<u64>, String> {
     if rc != 0 {
         return Err(format!("getrlimit failed: {}", std::io::Error::last_os_error()));
     }
-    Ok((lim.rlim_cur != libc::RLIM_INFINITY).then_some(u64::from(lim.rlim_cur)))
+    Ok((lim.rlim_cur != libc::RLIM_INFINITY).then_some(lim.rlim_cur))
 }
 
 /// Windows has no per-process limit on open files that a run can hit before memory.
