@@ -61,11 +61,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
-      # needs (./dev ci runner-wait); the queued run is what scheduled runs yield to. Other events: nothing.
-      - uses: ./.gitea/actions/runner-wait
-        with:
-          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
+      - uses: ./.gitea/actions/dev-tool-cache
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The audit of 2026-12-16 (user decision 446): the one test that extracts the real pinned Chrome for Testing archive of Spotter's own
       # manifest and starts the browser (`the_real_pinned_archive_extracts_and_runs`, #[ignore]d and gated on the archive's path) runs on a tag,
       # here in the plan job, so that a red one stops `gates` and `release` (both need the plan). The installer downloads the archive, checks its

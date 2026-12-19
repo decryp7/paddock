@@ -32,6 +32,7 @@
 //! (a new rule is a new file and one line in [`rules::all`]), [`decision`] prints the answer, [`install`] puts the binary and the
 //! shim in place.
 
+pub mod config;
 pub mod decision;
 pub mod input;
 pub mod install;

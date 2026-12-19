@@ -20,7 +20,7 @@
 # How it yields to trains, and never holds capacity one needs (ER-43): the Linux runner's capacity is its own configuration.
 #   1. The plan job and every shard first ask `./dev ci schedule-skip --any-event`: while a train's dispatch run on `train/*` is queued or
 #      running, the part ends at once, measures nothing and says so (`::notice::skipped: train ...`). Nothing WAITS, so no job of this
-#      workflow sits on a slot while a train needs it (a waiting job is a held slot: runner-wait's own note). The skipped diff is named in
+#      workflow sits on a slot while a train needs it. The skipped diff is named in
 #      the record line: dispatch this workflow again with `base` set to it.
 #   2. The shards are not capped (user decision 652): every shard starts as soon as the runners have capacity, and each one asks the check
 #      above when it starts, so a shard that starts after a train was queued ends at once and measures nothing. A shard that is already

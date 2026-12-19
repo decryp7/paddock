@@ -26,11 +26,6 @@ const READER: &str = "tools/paddock-dev/src/ci_runs/role.rs";
 /// The train code that remains, each with what removes it. Shrink-only.
 const TRAIN_CODE: &[(&str, usize, &str)] = &[
     (
-        "tools/paddock-dev/src/ci_runs/dispatch.rs",
-        3,
-        "runner-wait, the train reservation and the rule-54 pairing (audit 2c, 3a)",
-    ),
-    (
         "tools/paddock-dev/src/ci_runs/dispatch_guards.rs",
         1,
         "the green-main and train-audits guards (audit 3d)",
@@ -64,11 +59,6 @@ const TRAIN_CODE: &[(&str, usize, &str)] = &[
     ),
     ("tools/paddock-dev/src/pre_push/mod.rs", 1, "the push's candidate bases (audit 2b)"),
     ("tools/paddock-dev/src/queue/ports.rs", 1, "the parked merge queue (audit item 1)"),
-    (
-        ".gitea/actions/runner-wait/action.yml",
-        1,
-        "the runner-wait action (audit 3a, decision 783)",
-    ),
     (
         "crates/paddock-approvals/src/stage.rs",
         1,
