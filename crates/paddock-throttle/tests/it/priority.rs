@@ -5,6 +5,7 @@ use paddock_throttle::exit;
 use paddock_throttle::lock::{Acquirer, Poll};
 use paddock_throttle::runner::{RunOpts, run};
 use std::fs;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn live_marker(rig: &Rig, pid: u32, name: &str, age_secs: u64) -> std::path::PathBuf {
@@ -379,6 +380,33 @@ fn a_slot_given_back_keeps_the_place_of_the_ticket() {
         second.poll(),
         Poll::Waiting,
         "A's ticket kept its age, B is second"
+    );
+    assert_eq!(first.poll(), Poll::Held, "A is first again");
+}
+
+/// Covers `Acquirer::step_back`: there is no moment in which the slot is free and the older run's ticket is missing. A younger run that
+/// queues and polls just before the ticket is written back must wait; with the slot given back first it found itself head of the queue
+/// beside a free slot and overtook.
+#[test]
+fn a_younger_waiter_that_polls_while_a_slot_is_given_back_does_not_overtake() {
+    let mut rig = Rig::mem();
+    let mem = Arc::new(MemStore::new(rig.clock.clone()));
+    rig.store = mem.clone();
+    let (a, b) = (rig.agent(12), rig.agent(13));
+    let mut first = Acquirer::new(&a.h, req("A")).unwrap();
+    assert_eq!(first.poll(), Poll::Held);
+    rig.clock.advance(Duration::from_secs(5));
+    let seen = Arc::new(Mutex::new(None));
+    let sink = seen.clone();
+    *mem.before_ticket_write.lock().unwrap() = Some(Box::new(move || {
+        let mut second = Acquirer::new(&b.h, req("B")).unwrap();
+        *sink.lock().unwrap() = Some(second.poll());
+    }));
+    first.step_back();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some(Poll::Waiting),
+        "B polled while A gave its slot back: A is older and goes first"
     );
     assert_eq!(first.poll(), Poll::Held, "A is first again");
 }

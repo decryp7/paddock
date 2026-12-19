@@ -288,6 +288,8 @@ pub fn once(a: &mut Acquirer<'_>) -> Poll {
 pub struct MemStore {
     clock: Arc<FakeClock>,
     st: Arc<Mutex<MemState>>,
+    /// Runs once, just before the next ticket is written (race tests: another run polls at that moment).
+    pub before_ticket_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[derive(Default)]
@@ -324,6 +326,7 @@ impl MemStore {
         MemStore {
             clock,
             st: Arc::default(),
+            before_ticket_write: Mutex::default(),
         }
     }
 
@@ -351,6 +354,16 @@ impl Store for MemStore {
     fn create_dir_all(&self, _dir: &Path) {}
 
     fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if kind_of(path) == "ticket-tmp" {
+            let hook = self
+                .before_ticket_write
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(f) = hook {
+                f();
+            }
+        }
         let now = self.clock.now_secs();
         self.state()
             .files

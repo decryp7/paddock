@@ -1646,11 +1646,14 @@ impl<'a> Acquirer<'a> {
     /// Gives the slot back and keeps the claim, with its age: the ticket (removed when the slot was taken) is written again under its
     /// own name, so the next [`Acquirer::poll`] finds this run where it stood and a younger waiter does not pass it. For a slot taken
     /// just as the load gate closed. A high-priority run (no ticket) just waits again.
+    ///
+    /// The ticket comes back before the slot goes, so nobody ever sees a free slot without this run ahead in the queue: the other way
+    /// round, a younger run that polled between the two was head of the queue beside a free slot and overtook.
     pub fn step_back(&mut self) {
-        self.release_slot();
         if self.marker.is_none() && !self.h.store.stat(&self.ticket).is_some() {
             let _ = self.write_ticket(self.ticket.clone());
         }
+        self.release_slot();
     }
 
     /// Gives the slot back: the record goes first (so the next taker's record is never the one removed), then the kernel lock.
