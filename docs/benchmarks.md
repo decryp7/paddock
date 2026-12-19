@@ -4812,3 +4812,17 @@ run's own speed when both use the same machine; the next real two-branch `./dev 
   new tool. Re-read the same `grep` after the first landing and record it here.
 - **Not measured:** what the runners' own queues add (a job that waits for the Mac runner instead of the dispatcher), the point of
   decision 783; its cost shows in job start times of the first landing runs.
+
+## `./dev land`: the push check's pass record is reused by the hook (2026-12-19, perf/land-push-reuse)
+
+Run land-20261219101537-92530 (fix/hook-launcher), steps 13 to 26 of `paddock-pre-push/land/`: the slim push check took 313 s, then the
+pre-push hook of `push-branch` re-ran the fast rows for the same commit (conformance 55 s, conformance-tests 96 s, goldens 53 s,
+gates-register 14 s: 164 s) and the hook of `push-main` ran `goldens` again (65 s; 87 s in all), because `--set land` left no pass record.
+
+| what | before | after |
+|---|---|---|
+| hook of `push-branch`, same commit as the land check | 164 s | 0.63 s wall (`known commit ... by this tool's own pass record`), measured by feeding the hook's stdin to `./dev check --pre-push --refs-from-stdin` on a commit the land check had passed |
+| hook of `push-main` | 87 s (`goldens` 65 s) | the rows the land record passed are skipped with its id; not measured live (the main guard refuses a commit that is not landing-held), covered by `a_push_to_main_skips_the_rows_a_landing_record_passed` |
+
+The record has scope `land` (`known::Scope`): it stands for a developer push of that commit and gives a push to main the rows it passed;
+a full-set push, `has_record` and the base chain read only full records (ER-33). Not measured: a real landing end to end.
