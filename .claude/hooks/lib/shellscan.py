@@ -705,8 +705,17 @@ def next_cmd(cmds, cmd):
     return None
 
 
+BLOCKED_LINE = (
+    "BLOCKED: nothing in this command ran (not even the parts before the part that was refused).\n"
+    "If you chained steps, run each in its own call (edits first, then the rest); use `git -C <path> <command>` instead of "
+    "`cd <path> && git <command>`.\n")
+
+
 def deny_json(reason):
+    """The refusal every Bash hook prints: one shared first line says the whole command was refused (a chained edit before the
+    refused part never ran), then the hook's own reason. The Rust hook (`./dev hook pre-tool-use`) says the same."""
     import json
+    reason = BLOCKED_LINE + reason
     return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                               "permissionDecisionReason": reason}})
 
