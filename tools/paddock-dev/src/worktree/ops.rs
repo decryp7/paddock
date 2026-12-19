@@ -662,7 +662,24 @@ fn not_in_use(k: &str, folders: Result<Vec<PathBuf>, String>) -> Result<(), CliE
 /// `drop`: removes a worktree that is the caller's own (claimed by it) or free (unlocked and unowned, as `release` leaves
 /// it), for any caller, the coordinator included. Refuses another agent's worktree, a locked unowned one, unpushed commits
 /// and uncommitted changes; always forgets the owner entry of what it removes.
-pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliError> {
+///
+/// `--kept-in <bundle>` ([`super::kept_in`]) lets commits no remote has go when the bundle holds the worktree's HEAD; everything else
+/// still refuses. `--dry-run` runs every check and removes nothing.
+pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -> Result<Report, CliError> {
+    // The bundle is read before the owner map is locked: fetching a big one must not hold up a claim. The worktree may move on meanwhile,
+    // so the HEAD it covered is compared again inside the lock.
+    let covered = match opts.kept_in {
+        None => None,
+        Some(bundle) => {
+            let (_, k) = find_secondary(repo, path)?;
+            // A bad bundle path is refused whatever the worktree holds.
+            super::kept_in::bundle_file(bundle)?;
+            match WorkState::of(Path::new(&k)) {
+                Ok(s) if s.unpushed > 0 && s.uncommitted().is_empty() => Some(super::kept_in::check(Path::new(&k), bundle)?),
+                _ => None, // the checks below name what is wrong
+            }
+        }
+    };
     let store = OwnerStore::open(&repo.common_dir);
     let k = store
         .update(|map| -> Result<String, CliError> {
@@ -697,16 +714,32 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, Cli
                 .with_hint("Commit and push them, or delete the files you do not need, then drop again."));
             }
             if state.unpushed > 0 {
-                return Err(CliError::refused(format!(
-                    "{k} has {} commit(s) that are on no remote branch; nothing was removed.",
-                    state.unpushed
-                ))
-                .with_hint("Push them (or cherry-pick what you need elsewhere), then drop again."));
+                let held = match &covered {
+                    Some(c) => repo_head(&k).as_deref() == Some(c.head.as_str()),
+                    None => false,
+                };
+                if !held {
+                    return Err(CliError::refused(format!(
+                        "{k} has {} commit(s) that are on no remote branch{}; nothing was removed.",
+                        state.unpushed,
+                        if opts.kept_in.is_some() {
+                            " and the bundle does not cover its HEAD"
+                        } else {
+                            ""
+                        }
+                    ))
+                    .with_hint(
+                        "Push them (or cherry-pick what you need elsewhere, or `--kept-in <bundle>` that holds them), then drop again.",
+                    ));
+                }
             }
             // A free worktree (no owner, no lock) says nothing about who still works in it: "pushed and clean" is not "unused"
             // (ER-2). Refuses while a process has its folder at or below it, and when that cannot be read (Windows).
             if free {
                 not_in_use(&k, procs::process_folders())?;
+            }
+            if opts.dry_run {
+                return Ok(k);
             }
             if let Some(reason) = &w.locked {
                 repo.git().text(&["worktree", "unlock", &k]).map_err(git_failure)?;
@@ -727,11 +760,42 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, Cli
             Ok(k)
         })
         .map_err(owner_failure)??;
-    let (note, evicted) = evict_kept(repo, &k, false);
+    let (note, evicted) = evict_kept(repo, &k, opts.dry_run);
+    let kept_in = covered.as_ref().map(|c| {
+        json!({
+            "bundle": c.bundle.display().to_string(), "head": c.head, "heads": c.heads, "commits": c.commits, "covered": c.listed,
+        })
+    });
+    let why = covered.as_ref().map(|c| format!("\nkept in: {}", c.line())).unwrap_or_default();
+    if let Some(c) = &covered {
+        // The decision is logged where a run is read (ER-27); a bundle path and commit ids hold no secret.
+        eprintln!(
+            "::notice::worktree drop {k}: {}{}",
+            c.line(),
+            if opts.dry_run { " (dry run)" } else { "" }
+        );
+    }
+    let (verb, removed) = if opts.dry_run { ("Would drop", false) } else { ("Dropped", true) };
     Ok(Report::new(
-        json!({"path": k, "removed": true, "evicted": evicted}),
-        format!("Dropped {k}.{note}"),
+        json!({"path": k, "removed": removed, "dry_run": opts.dry_run, "evicted": evicted, "kept_in": kept_in}),
+        format!("{verb} {k}.{why}{note}"),
     ))
+}
+
+/// What `drop` may be asked besides the worktree.
+pub struct DropOptions<'a> {
+    /// A bundle that holds the commits no remote has.
+    pub kept_in: Option<&'a Path>,
+    /// Check and say what would go; remove nothing.
+    pub dry_run: bool,
+}
+
+/// The commit a worktree has checked out now, or `None` when git cannot say.
+fn repo_head(dir: &str) -> Option<String> {
+    git_at(Path::new(dir))
+        .text(&["rev-parse", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
 }
 
 /// The dev-targets folder: `PADDOCK_DEV_TARGETS`, else the parent of the worktree root (the one derivation, [`crate::places`]).
