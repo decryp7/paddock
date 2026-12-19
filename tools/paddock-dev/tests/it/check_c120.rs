@@ -20,6 +20,7 @@ fn full(root: &Path) -> Value {
         today: paddock_dev::check::today_utc(),
         base_ref: None,
         ci: Some(false),
+        main_run: false,
     };
     run_checks(&opts, &registry()).unwrap().json()
 }
@@ -189,6 +190,7 @@ fn an_unwaivable_finding_is_never_waived_by_a_comment_and_an_inline_waived_one_c
         today: "2026-11-13".into(),
         base_ref: None,
         ci: Some(false),
+        main_run: false,
     };
     let r = run_checks(&opts, &[Box::new(Fake)]).unwrap();
     assert_eq!(r.waived.len(), 1);

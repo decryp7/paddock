@@ -68,6 +68,7 @@ fn run_in(root: &Path, base: &str, ci: bool) -> paddock_dev::check::RunResult {
         today: "2026-11-20".into(),
         base_ref: Some(base.into()),
         ci: Some(ci),
+        main_run: false,
     };
     run_checks(&o, &registry()).unwrap()
 }

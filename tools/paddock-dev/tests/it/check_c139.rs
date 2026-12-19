@@ -109,6 +109,7 @@ fn c139_options(root: &Path, app: &str, base: Option<&str>) -> RunOptions {
         today: "2026-11-18".into(),
         base_ref: Some(base.unwrap_or("origin/main").into()),
         ci: Some(false),
+        main_run: false,
     }
 }
 

@@ -90,6 +90,7 @@ fn options(root: &Path, id: &str) -> RunOptions {
         today: "2026-11-16".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     }
 }
 

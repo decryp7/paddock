@@ -107,7 +107,7 @@ pub struct Ctx<'a> {
     scope: Option<String>,
     today: String,
     ci: bool,
-    role: crate::ci_runs::role::Role,
+    main_run: bool,
     stage: paddock_approvals::Stage,
     workflows: OnceCell<Rc<Vec<util::workflows::Workflow>>>,
     renames: OnceCell<Rc<baseline::Renames>>,
@@ -135,7 +135,7 @@ impl<'a> Ctx<'a> {
             scope,
             today,
             ci: false,
-            role: crate::ci_runs::role::Role::Other,
+            main_run: false,
             stage: paddock_approvals::Stage::Landing,
             workflows: OnceCell::new(),
             renames: OnceCell::new(),
@@ -149,16 +149,16 @@ impl<'a> Ctx<'a> {
         self
     }
 
-    /// The role of the CI run this is ([`crate::ci_runs::role`], the one reader): a check that is stricter on main than on a branch asks
-    /// [`Ctx::role`], never a branch name.
-    pub fn with_role(mut self, role: crate::ci_runs::role::Role) -> Ctx<'a> {
-        self.role = role;
+    /// Marks the run as the main role's (a push to main). The caller reads the role with `ci_runs::role`, the one reader, which this layer
+    /// cannot use: a check that is stricter on main than on a branch asks [`Ctx::main_run`], never a branch name.
+    pub fn with_main_run(mut self, main_run: bool) -> Ctx<'a> {
+        self.main_run = main_run;
         self
     }
 
-    /// The role of this run: [`Role::Other`](crate::ci_runs::role::Role::Other) outside CI.
-    pub fn role(&self) -> crate::ci_runs::role::Role {
-        self.role
+    /// Whether this is the main role's run (`false` outside CI and on every other role).
+    pub fn main_run(&self) -> bool {
+        self.main_run
     }
 
     /// Where the run is ([`paddock_approvals::Stage`]): what a missing approval counts as. Landing (the strictest) unless the caller says.
@@ -514,6 +514,9 @@ pub struct RunOptions {
     /// Whether this is a CI run (`None` reads `CI`, `GITEA_ACTIONS` and `GITHUB_ACTIONS`): a target that cannot be seen is then a
     /// not-measured error, not a warning ([`baseline::unmeasured_finding`]). Tests pin it.
     pub ci: Option<bool>,
+    /// Whether this is the main role's run, as the caller read it with `ci_runs::role` ([`Ctx::main_run`]): a NEW- rule placeholder is
+    /// then an error (C31). Tests pin it.
+    pub main_run: bool,
 }
 
 /// The result of a run.
@@ -725,7 +728,7 @@ pub fn run_checks_in_at(
         opts.today.clone(),
     )
     .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&|k| std::env::var(k).ok())))
-    .with_role(crate::ci_runs::role::of_env(&|k| std::env::var(k).ok()))
+    .with_main_run(opts.main_run)
     .with_stage(stage);
     let mut findings: Vec<Finding> = Vec::new();
     let ctx = if tree.is_in_memory() || !baseline::is_work_tree(tree.root()) {
@@ -907,6 +910,8 @@ pub struct Args {
     pub app: String,
     /// Write the report JSON here as well.
     pub out: Option<PathBuf>,
+    /// Whether this is the main role's run (the caller reads it with `ci_runs::role::on_main_env`).
+    pub main_run: bool,
 }
 
 /// `./dev check run`: runs the checks and reports. Exit 5 (findings) when an error was found.
@@ -922,6 +927,7 @@ pub fn command(args: Args) -> Result<Report, CliError> {
         today: today_utc(),
         base_ref: None,
         ci: None,
+        main_run: args.main_run,
     };
     let stage = growth_approval::stage_from_env(&|k| std::env::var(k).ok()).map_err(CliError::usage)?;
     let result = run_checks_at(&opts, &registry(), stage).map_err(|u| {
@@ -988,6 +994,7 @@ mod tests {
             today: "2026-11-10".into(),
             base_ref: None,
             ci: None,
+            main_run: false,
         };
         run_checks_in(&tree, &opts, &[Box::new(Reader)]).unwrap()
     }
