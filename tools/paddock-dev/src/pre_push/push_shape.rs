@@ -224,6 +224,11 @@ pub fn untested_line(planned: &[Planned]) -> Option<String> {
     ))
 }
 
+/// `./dev land`'s push check (`--set land`): the slow rows turned into skips that say the landing CI run runs them once (ER-8, ER-33).
+pub fn skip_for_landing(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
+    skip_rows(planned, detached_row, NotHere::LandingCi)
+}
+
 fn skip_rows(planned: Vec<Planned>, left_out: fn(&str) -> bool, why: NotHere) -> (Vec<Planned>, usize) {
     let mut n = 0;
     let out = planned
