@@ -713,14 +713,14 @@ mod real {
         let dt = tmp.path().join("dev-targets");
         let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
         std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(dir.join("debug")).is_ok();
         let held = super::super::folders::hold_locks(&dir);
         std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        if let Err(p) = held {
-            assert!(p.ends_with("debug"), "the unreadable folder is named: {p:?}");
-        } else {
-            // running as a user that ignores permissions
-            assert!(std::fs::read_dir(dir.join("debug")).is_ok());
+        if readable {
+            return; // running as a user that ignores permissions: the unreadable folder cannot be made here
         }
+        let p = held.err().expect("a folder that cannot be read is not proved free");
+        assert!(p.ends_with("debug"), "the unreadable folder is named: {p:?}");
     }
 
     #[test]
