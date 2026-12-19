@@ -145,7 +145,7 @@ fn findings(ci: &str) -> Vec<String> {
                     ));
                 }
             }
-            // The CI tier's publish step (ADR 0126, decision 2): after the script step, only on a train ref, holding the
+            // The CI tier's publish step (ADR 0126, decision 2): after the script step, only on a landing run (the role step's output, `./dev ci role`), holding the
             // write token in its own `env:` and nowhere else.
             let publish = steps[at + 1..]
                 .iter()
@@ -153,13 +153,14 @@ fn findings(ci: &str) -> Vec<String> {
             match publish {
                 None => out.push("no step after the script step publishes to the CI tier (`dev-tool-publish.sh --ci-tier`)".to_string()),
                 Some(p) => {
-                    if !p
-                        .get_text("if")
-                        .is_some_and(|c| c.contains("startsWith(github.ref, 'refs/heads/train/')"))
+                    if !p.get_text("if").is_some_and(|c| c.contains("steps.role.outputs.role == 'landing'")) {
+                        out.push("the publish step must run only on a landing run (`steps.role.outputs.role == 'landing'`)".to_string());
+                    }
+                    if !steps[at + 1..]
+                        .iter()
+                        .any(|s| s.get_text("id") == Some("role") && s.get_text("run") == Some("./dev ci role"))
                     {
-                        out.push(
-                            "the publish step must run only on a train ref (`startsWith(github.ref, 'refs/heads/train/')`)".to_string(),
-                        );
+                        out.push("no step `id: role` runs `./dev ci role` after the script step: the role is `./dev`'s to say".to_string());
                     }
                     if p.get("env").and_then(|e| e.get_text("CI_PUBLISH_TOKEN")) != Some("${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}") {
                         out.push(
@@ -280,12 +281,12 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
         t.replace("dev-tool-publish.sh --ci-tier", "dev-tool-other.sh")
     });
     broken("the publish step runs on every ref", &|t| {
-        t.replace("        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}\n", "")
+        t.replace("        if: ${{ !cancelled() && steps.role.outputs.role == 'landing' }}\n", "")
     });
     broken("the publish step may fail on purpose", &|t| {
         t.replace(
-            "        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}\n",
-            "        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}\n        continue-on-error: true\n",
+            "        if: ${{ !cancelled() && steps.role.outputs.role == 'landing' }}\n",
+            "        if: ${{ !cancelled() && steps.role.outputs.role == 'landing' }}\n        continue-on-error: true\n",
         )
     });
     broken("the token is passed to the whole job", &|t| {

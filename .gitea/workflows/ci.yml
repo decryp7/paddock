@@ -1766,6 +1766,8 @@ jobs:
       - name: Run role
         id: role
         if: ${{ !cancelled() }}
+        env:
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
         run: ./dev ci role
 
       - name: Publish the tool to the CI tier (landing runs only; never fails the job)
