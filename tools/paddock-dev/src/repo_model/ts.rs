@@ -61,6 +61,9 @@ pub struct Specifiers {
     pub dynamic: usize,
 }
 
+/// What one source text gave: its specifiers, or why the parser gave up.
+pub type Parsed = Arc<Result<Specifiers, String>>;
+
 struct Collect<'s> {
     out: &'s mut Specifiers,
 }
@@ -461,7 +464,7 @@ pub fn import_graph(
 pub fn import_graph_of(
     seeds: &[String],
     resolver: &Resolver,
-    parsed: &dyn Fn(&[String]) -> Vec<Option<Arc<Result<Specifiers, String>>>>,
+    parsed: &dyn Fn(&[String]) -> Vec<Option<Parsed>>,
     follow: &dyn Fn(&str) -> bool,
 ) -> ImportGraph {
     let mut g = ImportGraph::default();

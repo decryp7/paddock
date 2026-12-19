@@ -634,7 +634,7 @@ impl CodeExtractor {
         };
 
         // The specifiers of each file; only one whose blob no earlier plan parsed is read.
-        let parsed = |paths: &[String]| -> Vec<Option<std::sync::Arc<Result<ts::Specifiers, String>>>> {
+        let parsed = |paths: &[String]| -> Vec<Option<ts::Parsed>> {
             let ids = read.ids(paths);
             let at: Vec<Option<At>> = (0..paths.len())
                 .map(|i| Some((paths[i].clone(), ids.as_ref()?.get(i)?.clone()?)))

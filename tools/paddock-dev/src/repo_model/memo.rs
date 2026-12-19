@@ -7,7 +7,7 @@
 
 use super::reads::Read;
 use super::test_reads::Declared;
-use super::ts::Specifiers;
+use super::ts::{Parsed, Specifiers};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -68,7 +68,7 @@ type TestReads = (Vec<String>, BTreeMap<String, Vec<String>>, Arc<BTreeMap<Strin
 #[derive(Debug, Default)]
 pub struct Memo {
     rust: Kept<(At, String), Arc<Vec<Read>>>,
-    scripts: Kept<At, Arc<Result<Specifiers, String>>>,
+    scripts: Kept<At, Parsed>,
     candidate: Kept<At, bool>,
     test_reads: Mutex<Option<TestReads>>,
     test_reads_made: AtomicUsize,
@@ -101,11 +101,7 @@ impl Memo {
     }
 
     /// The specifiers of a script, from memory or worked out by `make` (and kept when its blob is known).
-    pub(super) fn script(
-        &self,
-        at: Option<At>,
-        make: impl FnOnce() -> Option<Result<Specifiers, String>>,
-    ) -> Option<Arc<Result<Specifiers, String>>> {
+    pub(super) fn script(&self, at: Option<At>, make: impl FnOnce() -> Option<Result<Specifiers, String>>) -> Option<Parsed> {
         if let Some(kept) = at.as_ref().and_then(|a| self.scripts.get(a)) {
             return Some(kept);
         }

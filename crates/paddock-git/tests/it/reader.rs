@@ -384,7 +384,7 @@ fn a_mode_never_panics_on_hostile_bytes() {
 #[test]
 fn files_of_one_commit_read_each_tree_once_and_ask_git_nothing() {
     let (d, first, _) = repo();
-    let mut r = Reader::open(d.path(), || std::process::Command::new("no-such-git"));
+    let mut r = gix_reader(d.path());
     let one = [
         (first.as_str(), "a.txt"),
         (first.as_str(), "d/b.txt"),
