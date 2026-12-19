@@ -320,6 +320,7 @@ fn two_commits(n: usize) -> (tempfile::TempDir, String, String) {
     for i in 0..n {
         std::fs::write(d.path().join(format!("tools/src/f{i}.txt")), "one").unwrap();
     }
+    std::fs::write(d.path().join("tools/src/lib.rs"), "const N: u8 = 1;\n").unwrap();
     git_in(&["add", "-A"]);
     git_in(&["commit", "-q", "-m", "one"]);
     let base = git_in(&["rev-parse", "HEAD"]);
@@ -488,6 +489,7 @@ fn every_extractor_reports_an_unresolvable_reference_and_the_plan_widens_to_its_
             dynamic: BTreeMap::new(),
             rev: None,
             spawned: Default::default(),
+            memo: Default::default(),
         };
         let adapters: Vec<Box<dyn Extractor>> = vec![Box::new(a)];
         build(&r.paths(), &r, &adapters).model
@@ -795,4 +797,122 @@ fn the_world_and_the_reach_of_every_file_start_a_fixed_number_of_git_processes()
         assert_eq!(bulk.starts(), 1, "{n} files: the reach's reader");
         assert_eq!((adapters, grep), (1, 0), "{n} files: adapter processes");
     }
+}
+
+/// A `HEAD` that moves while a plan is made does not change the plan: it is the plan of the commit `HEAD` was when the plan began.
+/// The commit that moves it here has an inputs file nothing can read, so a step that asks for `HEAD` again fails the plan.
+#[test]
+fn a_head_that_moves_during_a_plan_does_not_change_its_answer() {
+    struct Moves(paddock_repo_graph::GitHistory, std::path::PathBuf);
+    impl History for Moves {
+        fn tracked_files(&self) -> Result<Vec<String>, paddock_repo_graph::GraphError> {
+            self.0.tracked_files()
+        }
+        fn changed_files(&self, base: &str, head: &str) -> Result<Vec<String>, paddock_repo_graph::GraphError> {
+            let changed = self.0.changed_files(base, head);
+            let inputs = self.1.join(crate::repo_inputs::FILE);
+            let good = std::fs::read(&inputs).unwrap();
+            std::fs::write(&inputs, "not = [toml").unwrap();
+            commit_all(&self.1, "moved");
+            std::fs::write(&inputs, good).unwrap();
+            changed
+        }
+        fn file_at(&self, rev: &str, path: &str) -> Result<Option<String>, paddock_repo_graph::GraphError> {
+            self.0.file_at(rev, path)
+        }
+        fn log(&self, range: &str, limit: usize) -> Result<Vec<paddock_repo_graph::Commit>, paddock_repo_graph::GraphError> {
+            self.0.log(range, limit)
+        }
+    }
+    let (d, base, head) = two_commits(3);
+    let history = || paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+    let graph = RepoGraph::default();
+    let still = crate::plan::planned_on_graph(d.path(), &history(), &request(&base, &head), &graph).unwrap();
+    let moves = Moves(history(), d.path().to_path_buf());
+    let moved = crate::plan::planned_on_graph(d.path(), &moves, &request("HEAD~1", "HEAD"), &graph).unwrap();
+    assert_eq!(moved, still);
+    // Control: HEAD did move, to a commit that has no plan.
+    let e = crate::plan::planned_on_graph(d.path(), &history(), &request(&base, "HEAD"), &graph).unwrap_err();
+    assert!(e.to_string().contains(crate::repo_inputs::FILE), "{e}");
+}
+
+fn commit_all(root: &Path, message: &str) {
+    for args in [vec!["add", "-A"], vec!["commit", "-q", "-m", message]] {
+        let mut c = crate::git_env::git();
+        c.arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(&args);
+        assert!(c.status().unwrap().success(), "{args:?}");
+    }
+}
+
+/// A second plan on the same graph, in the same process, reads only what changed: one Rust source and one script are read again, and
+/// the declared test reads are matched once. Every plan read and parsed 3,960 files of this repository (docs/benchmarks.md,
+/// 2026-12-20).
+#[test]
+fn a_second_plan_on_a_graph_parses_only_the_files_that_changed() {
+    let (d, ..) = two_commits(1);
+    let write = |path: &str, text: &str| {
+        let p = d.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    for i in 0..20 {
+        write(
+            &format!("crates/a/src/f{i}.rs"),
+            "const X: &str = include_str!(\"../../../docs/x.txt\");\n",
+        );
+        write(&format!("tools/s{i}.mjs"), &format!("import './s{}.mjs';\n", (i + 1) % 20));
+    }
+    write("docs/x.txt", "x");
+    write(
+        ".gitea/workflows/ci.yml",
+        "name: ci\non: [push]\njobs:\n  a:\n    steps:\n      - run: node tools/s0.mjs\n",
+    );
+    commit_all(d.path(), "sources");
+    let mut graph = RepoGraph::default();
+    graph.cargo.insert(
+        "crates/a",
+        paddock_repo_graph::Node {
+            name: "a".into(),
+            workspace: "crates".into(),
+            deps: Vec::new(),
+        },
+    );
+    let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+    let plan = |graph: &RepoGraph| crate::plan::planned_on_graph(d.path(), &history, &request("HEAD~1", "HEAD"), graph).unwrap();
+
+    plan(&graph);
+    let first = graph.memo.made();
+    assert_eq!(
+        (first.rust, first.scripts, first.test_reads),
+        (20, 20, 1),
+        "the first plan reads all: {first:?}"
+    );
+    let again = plan(&graph);
+    assert_eq!(graph.memo.made(), first, "the same tree: nothing is read again");
+
+    write(
+        "crates/a/src/f3.rs",
+        "const Y: &str = include_str!(\"../../../docs/repo-graph.toml\");\n",
+    );
+    write("tools/s3.mjs", "import './s4.mjs';\nimport './s5.mjs';\n");
+    commit_all(d.path(), "edit");
+    let edited = plan(&graph);
+    let second = graph.memo.made();
+    assert_eq!(
+        (
+            second.rust - first.rust,
+            second.scripts - first.scripts,
+            second.grepped - first.grepped,
+            second.test_reads
+        ),
+        (1, 1, 1, 1),
+        "{second:?}"
+    );
+    // The same answer as a graph that has kept nothing; and the edit's plan is another one.
+    graph.memo = Default::default();
+    assert_eq!(plan(&graph), edited);
+    assert_ne!(again, edited);
 }

@@ -155,7 +155,7 @@ fn blind_sites(root: &Path, workspace: &str) -> Result<Report, CliError> {
         text.extend(list.iter().map(|s| format!("    {s}")));
     }
     // A declaration with a problem and no blind site of its own is a finding as well.
-    for (dir, d) in &w.world.test_reads {
+    for (dir, d) in w.world.test_reads.iter() {
         if in_workspace(dir) && !all.contains_key(dir) && !d.problems().is_empty() {
             text.push(format!(
                 "{dir}: its `test-reads` declaration does not hold ({}); it stays Never",

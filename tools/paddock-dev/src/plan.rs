@@ -118,6 +118,8 @@ pub struct RepoGraph {
     pub root_text: String,
     /// The OS placement of each workspace whose contract declares `hostTests`, derived when it is first asked for ([`Placements`]).
     pub host: Placements,
+    /// What was read from each blob so far: a later plan on this graph reads only what it has not seen.
+    pub memo: std::sync::Arc<crate::repo_model::memo::Memo>,
 }
 
 impl RepoGraph {
@@ -254,6 +256,7 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
         metadata: recording.texts.into_inner(),
         root_text: root_text.clone(),
         host,
+        memo: std::sync::Arc::default(),
     })
 }
 
@@ -290,6 +293,7 @@ pub fn planned_with_graph(root: &Path, history: &dyn History, req: &Request) -> 
 /// [`planned`] on a graph already read from `root` (reading it runs `cargo metadata` over every workspace); one reading serves many
 /// requests. Files mode refuses a committed workflow, action or traced script (the model's reach of it is read from a commit range).
 pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph: &RepoGraph) -> Result<Value, GraphError> {
+    let req = &crate::repo_model::pinned(root, req);
     if !req.files.is_empty() && !req.all {
         let dirty = crate::plan_repo::dirty_paths(root)?;
         if let Some(path) = req.files.iter().find(|f| crate::plan_gitea::committed_unreadable(f, &dirty)) {

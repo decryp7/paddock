@@ -771,6 +771,7 @@ fn graph_reach(
     req: &Request,
     graph: &crate::plan::RepoGraph,
 ) -> Result<(crate::repo_model::World, paddock_repo_graph::model::Reached), String> {
+    let req = &crate::repo_model::pinned(root, req);
     let world = crate::repo_model::build_world(root, history, graph, req.base.as_ref().map(|_| req.head.as_str()))?;
     let changed = crate::repo_model::changed_files(history, req)?;
     let reached = crate::repo_model::reach_in(&world, root, req, &changed, graph);

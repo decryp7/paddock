@@ -90,6 +90,7 @@ fn code_model(cli: &str) -> paddock_repo_graph::model::nodes::Model {
         dynamic: BTreeMap::new(),
         rev: None,
         spawned: Default::default(),
+        memo: Default::default(),
     };
     let adapters: Vec<Box<dyn Extractor>> = vec![Box::new(adapter)];
     let b = build(&m.paths(), &m, &adapters);
@@ -158,11 +159,12 @@ fn the_adapter_fails_when_git_grep_cannot_run() {
         scripts: BTreeSet::new(),
         rev: None,
         spawned: Default::default(),
+        memo: Default::default(),
         tests: Vec::new(),
         dynamic: BTreeMap::new(),
     };
     let e = adapter
-        .extract(&[], &paddock_repo_graph::model::extract::MemoryRead::new())
+        .extract(&["a.rs".to_string()], &paddock_repo_graph::model::extract::MemoryRead::new())
         .unwrap_err();
     assert_eq!((e.extractor, e.file.as_str()), ("code", "git grep"), "{e}");
     assert_eq!(adapter.spawned.get(), 1);
@@ -192,6 +194,7 @@ fn a_candidate_that_cannot_be_read_fails_the_adapter() {
         scripts: scripts.iter().map(|s| s.to_string()).collect(),
         rev: None,
         spawned: Default::default(),
+        memo: Default::default(),
         tests: Vec::new(),
         dynamic: BTreeMap::new(),
     };
@@ -225,6 +228,7 @@ fn model_of(
         dynamic: BTreeMap::new(),
         rev: None,
         spawned: Default::default(),
+        memo: Default::default(),
     };
     let adapters: Vec<Box<dyn Extractor>> = vec![Box::new(adapter)];
     let b = build(&m.paths(), m, &adapters);
@@ -358,16 +362,13 @@ fn p1_3_a_read_outside_the_readers_crate_is_a_data_node_owning_exactly_that_path
         dynamic: BTreeMap::new(),
         rev: None,
         spawned: Default::default(),
+        memo: Default::default(),
     };
     let files: BTreeSet<String> = m.paths().into_iter().collect();
     let mut x = Extracted::default();
     let mut stats = CodeStats::default();
     let cand = vec!["apps/debrief/crates/debrief-plugins/tests/it/main.rs".to_string()];
-    let texts: Vec<Option<String>> = paddock_repo_graph::model::extract::BulkRead::read_all(&m, &cand)
-        .into_iter()
-        .map(|r| r.unwrap())
-        .collect();
-    adapter.reads_of(&cand, texts, &files, &mut x, &mut stats, true);
+    adapter.reads_of(&cand, &m, &files, &mut x, &mut stats, true).unwrap();
     let ids: BTreeSet<&str> = x.nodes.iter().map(|n| n.id.as_str()).collect();
     assert!(
         ids.contains("data:apps/debrief/crates/debrief-plugin-windows/tests/it/support/synth_minidump.rs"),
@@ -383,13 +384,15 @@ fn p1_3_a_read_outside_the_readers_crate_is_a_data_node_owning_exactly_that_path
     assert!(x.unresolved[0].reference.ends_with("gone.txt"));
     // Control: a reader with no read emits nothing.
     let mut y = Extracted::default();
-    adapter.reads_of(&cand, vec![Some("fn main() {}\n".into())], &files, &mut y, &mut stats, true);
+    let none = MemoryRead::new().with(&cand[0], "fn main() {}\n");
+    adapter.reads_of(&cand, &none, &files, &mut y, &mut stats, true).unwrap();
     assert!(y.nodes.is_empty() && y.edges.is_empty() && y.unresolved.is_empty() && y.blind.is_empty());
     // A read the extractor cannot follow is a blind read of its crate for the test cache, and never an unresolved reference: an
     // unresolved one would run every project in full in every plan.
     let mut z = Extracted::default();
     let walk = "fn t(p: &std::path::Path) { let _ = p.ancestors(); }\n";
-    adapter.reads_of(&cand, vec![Some(walk.into())], &files, &mut z, &mut stats, true);
+    let blind = MemoryRead::new().with(&cand[0], walk);
+    adapter.reads_of(&cand, &blind, &files, &mut z, &mut stats, true).unwrap();
     assert_eq!(z.blind.len(), 1, "{:?}", z.blind);
     assert_eq!(z.blind[0].referrer, "apps/debrief/crates/debrief-plugins/tests/it/main.rs");
     assert!(z.unresolved.is_empty(), "{:?}", z.unresolved);
@@ -423,6 +426,7 @@ fn graph_on_the_real_tree_every_read_candidate_parses_with_syn() {
         dynamic: decls.values().flat_map(|d| d.reads.clone()).collect(),
         rev: None,
         spawned: Default::default(),
+        memo: Default::default(),
     };
     let t = std::time::Instant::now();
     let (x, stats) = a.extract_with_stats(&files, &read).unwrap();
@@ -448,12 +452,7 @@ fn graph_on_the_real_tree_every_read_candidate_parses_with_syn() {
     assert_eq!(stats.syn_fallbacks, 0, "a Rust source syn cannot parse falls back to the text scan");
     let t = std::time::Instant::now();
     let tracked: BTreeSet<String> = files.iter().cloned().collect();
-    let cand: Vec<String> = a
-        .read_candidates(None)
-        .unwrap()
-        .into_iter()
-        .filter(|f| tracked.contains(f))
-        .collect();
+    let cand: Vec<String> = a.read_candidates(None, &tracked, &read).unwrap();
     let texts: Vec<Option<String>> = paddock_repo_graph::model::extract::BulkRead::read_all(&read, &cand)
         .into_iter()
         .map(|r| r.unwrap())
