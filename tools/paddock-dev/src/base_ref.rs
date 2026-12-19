@@ -58,7 +58,6 @@ pub struct CompareError {
 /// base revision (growth checks, `dev ci old-versions`): a reader that used the plain merge base would look at HEAD where the checks look
 /// at HEAD^1. The JavaScript host's `mergeBaseOf` (conformance/src/util/baseline.mjs) is its copy, held equal by the parity test.
 pub fn compare_base(root: &Path, base_ref: &str) -> Result<String, CompareError> {
-    let base = plain_merge_base(root, base_ref)?;
     let git = Git::new(root);
     let run = |args: &[&str]| {
         git.text(args).map(|t| t.trim().to_string()).map_err(|e| CompareError {
@@ -66,7 +65,10 @@ pub fn compare_base(root: &Path, base_ref: &str) -> Result<String, CompareError>
             why: e.stderr,
         })
     };
-    if base == run(&["rev-parse", "HEAD"])? {
+    // HEAD first: the error of a folder with no commit names `git rev-parse HEAD`, as the JavaScript host's does.
+    let head = run(&["rev-parse", "HEAD"])?;
+    let base = plain_merge_base(root, base_ref)?;
+    if base == head {
         return run(&["rev-parse", "HEAD^1"]);
     }
     Ok(base)
