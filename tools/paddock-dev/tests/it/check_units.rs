@@ -51,6 +51,7 @@ fn differences(id: &str) -> Vec<String> {
             today,
             base_ref: Some("origin/main".into()),
             ci: Some(false),
+            main_run: false,
         };
         let raw = run_checks(&opts, &registry()).unwrap().json();
         if bless {
@@ -117,6 +118,7 @@ fn a_changed_recorded_answer_is_a_difference() {
         today: "2026-11-19".into(),
         base_ref: None,
         ci: Some(false),
+        main_run: false,
     };
     let got = run_checks(&opts, &registry()).unwrap().json();
     assert_ne!(got["warnings"], case["result"]["warnings"]);
@@ -138,6 +140,7 @@ fn the_frozen_real_tree_answers_as_the_js_host_did() {
         today: "2026-11-19".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     };
     let raw = run_checks(&opts, &registry()).unwrap().json();
     let shared = json!({"app": raw["app"], "checks": raw["checks"], "findings": raw["findings"], "waived": raw["waived"], "errors": raw["errors"], "warnings": raw["warnings"]});

@@ -106,6 +106,8 @@ pub enum Step {
     MergeMain,
     /// The merge check against both parents.
     MergeCheck,
+    /// The numbering of the `NEW-` rules of the merged tree (one commit, when there is any).
+    NumberRules,
     /// The push check with main's tool binary.
     PushCheck,
     /// The push of the merged branch (a fast-forward).
@@ -149,6 +151,7 @@ impl Step {
             Step::Prepare => "prepare",
             Step::MergeMain => "merge-main",
             Step::MergeCheck => "merge-check",
+            Step::NumberRules => "number-rules",
             Step::PushCheck => "push-check",
             Step::PushBranch => "push-branch",
             Step::Verdict => "verdict",
@@ -268,6 +271,15 @@ pub enum Merge {
     Conflict(String),
 }
 
+/// What numbering the `NEW-` rules of the merged tree made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Numbering {
+    /// The head after the numbering commit (the head given, when nothing was numbered).
+    pub head: String,
+    /// Each placeholder that got its number: `(slug, number)`.
+    pub assigned: Vec<(String, u32)>,
+}
+
 /// The world a landing acts on. Every method is one step; an `Err` is a step that could not run, and stops the landing (ER-33).
 pub trait Ports {
     /// Fetches origin (bounded, prompts off) and returns `origin/main`'s commit.
@@ -283,6 +295,9 @@ pub trait Ports {
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
     /// The merge check of `head` against both parents. `Err` with the finding.
     fn merge_check(&mut self, head: &str) -> Result<(), String>;
+    /// Numbers the `NEW-<slug>` rules of the merged tree at `head` with [`crate::rules_number::number_tree`] and commits the change on top
+    /// of it (`head` itself when there is none). `Err` when the numbers could not be read or written, with the tree left as it was.
+    fn number_rules(&mut self, branch: &str, head: &str) -> Result<Numbering, String>;
     /// The push check of `head` with main's tool binary. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<(), String>;
     /// Pushes `head` to `branch` (a fast-forward, never forced).
@@ -612,7 +627,16 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
                 .map(|()| ((), String::new()))
                 .map_err(not_measured(Step::Prepare))
         })?;
-        let head = if holds { head } else { merge(ports, ev, branch, &main)? };
+        let head = if holds {
+            // No merge, but the NEW- rules are numbered all the same; a numbering commit is checked and pushed like a merge is.
+            let numbered = number_rules(ports, ev, branch, &head)?;
+            if numbered != head {
+                publish(ports, ev, branch, &numbered)?;
+            }
+            numbered
+        } else {
+            merge(ports, ev, branch, &main)?
+        };
         merged_any |= !holds;
         let run = counting_run(ports, ev, branch, &head)?;
         rule54(ports, ev, branch, &head, run)?;
@@ -781,14 +805,62 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
             })
         },
     )?;
+    let head = number_rules(ports, ev, branch, &head)?;
+    publish(ports, ev, branch, &head)?;
+    Ok(head)
+}
+
+/// Numbers the `NEW-<slug>` rules of the landing tree at `head` (a merged tree, or a branch that already holds main): the new head, which
+/// is `head` itself when there is no placeholder (no commit). Run in every case, so a placeholder never reaches main (C31 refuses it there).
+fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<String, Stop> {
+    // The rules the branch wrote as `NEW-<slug>` get their numbers on the merged tree, with main's rules in it and the open branches'
+    // numbers read, so the placeholder never reaches main (C31 refuses it there).
+    let numbering = traced(
+        ports,
+        ev,
+        Step::NumberRules,
+        branch,
+        &format!("number the NEW- rules of {}", short(head)),
+        |p| {
+            p.number_rules(branch, head)
+                .map(|n| {
+                    let detail = if n.assigned.is_empty() {
+                        "no NEW- rule".to_string()
+                    } else {
+                        format!(
+                            "{}; commit {}",
+                            n.assigned.iter().map(|(s, n)| format!("NEW-{s} -> {n}")).collect::<Vec<_>>().join(", "),
+                            short(&n.head)
+                        )
+                    };
+                    (n, detail)
+                })
+                .map_err(|e| {
+                    stop(
+                        Step::NumberRules,
+                        StopKind::Red,
+                        e,
+                        "the NEW- rules could not be numbered: fix what it names or run `./dev rules number` on the branch; nothing was pushed",
+                    )
+                })
+        },
+    )?;
+    for (slug, number) in &numbering.assigned {
+        ev.assignment(branch, slug, *number);
+    }
+    Ok(numbering.head)
+}
+
+/// The push check of `head` with main's tool, then the push of the branch (a fast-forward).
+fn publish(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
     traced(
         ports,
         ev,
         Step::PushCheck,
         branch,
-        &format!("push check of {} with main's tool", short(&head)),
+        &format!("push check of {} with main's tool", short(head)),
         |p| {
-            p.push_check(&head).map(|()| ((), "passed".into())).map_err(|e| {
+            p.push_check(head).map(|()| ((), "passed".into())).map_err(|e| {
                 stop(
                     Step::PushCheck,
                     StopKind::Red,
@@ -803,9 +875,9 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
         ev,
         Step::PushBranch,
         branch,
-        &format!("push {} to {branch} (fast-forward)", short(&head)),
+        &format!("push {} to {branch} (fast-forward)", short(head)),
         |p| {
-            p.push_branch(branch, &head).map(|()| ((), String::new())).map_err(|e| {
+            p.push_branch(branch, head).map(|()| ((), String::new())).map_err(|e| {
                 stop(
                     Step::PushBranch,
                     StopKind::Refused,
@@ -815,7 +887,7 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
             })
         },
     )?;
-    Ok(head)
+    Ok(())
 }
 
 /// Step 3: the counting run of `head`, reused, waited on or dispatched once, with one rerun of infrastructure faults.

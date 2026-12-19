@@ -1628,12 +1628,12 @@ adr = "0123"
   note = "The nightly's `installers (<App>, ...)` jobs are matched by their display name. They run only in the nightly and are never reused, so the scope line carries no name for them (ADR 0123 §3, out of scope on purpose); the match leaves when the nightly's installer jobs are written into the line or the nightly is split by app."
 
 # =====================================================================================================================
-# Reading production Rust without its test items (rule NEW-test-items-by-item, decision 785)
+# Reading production Rust without its test items (rule 131, decision 785)
 # =====================================================================================================================
 
 [[mechanism]]
 id = "test-item-blanker"
-title = "Blanking the test-only items of a Rust file, item by item, so an audit reads production code (rule NEW-test-items-by-item)"
+title = "Blanking the test-only items of a Rust file, item by item, so an audit reads production code (rule 131)"
 canonical = "tools/paddock-dev"
 paths = ["tools/paddock-dev/src/check/lex/rust.rs", "conformance/src/util/rust-test-items.mjs"]
 status = "built"

@@ -44,7 +44,6 @@ mod role;
 mod rule54;
 mod run;
 mod run_test;
-mod runner_wait;
 mod rust_pin;
 mod s3_guard;
 mod schedule_skip;

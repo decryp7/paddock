@@ -4771,3 +4771,17 @@ between both halves; the Linux idle share across a day.
   passing test ends when its condition holds: the value costs time only on a real hang.
 - **Not measured:** the slowest single wait over a whole nightly (no per-wait record exists; the bound is set from a whole test, which is
   an upper bound of each wait in it).
+
+### 2026-12-19, Dispatch wait before the runner-busy guard was removed (perf/remove-dispatch-guard, build decision 783)
+
+- **Question:** how long did `./dev ci dispatch` wait for another run on a runner class (the guard of user decision 2026-11-15, D-1),
+  and what does removing it save?
+- **Source:** every `dispatch: dispatched <workflow> on <ref> after waiting <t>` line in `<dev-targets>/runs/*` on the Mac (92 lines; the
+  landing logs and agents' own dispatch logs, not only landings). `grep -rhoE 'dispatch: dispatched [^ ]+ on [^ ]+ after waiting [^ ]+'`.
+- **Before:** median 2 s, mean 299 s, p90 776 s, max 5,560 s (1 h 33 min); 31 of 92 waited a minute or more; 459 minutes in all. The
+  wait included the trains-first wait (decision 390), which stays.
+- **After:** the runner-busy wait is zero by construction (`dispatch_does_not_wait_for_another_run_on_its_runner_class`), and the log gains
+  `dispatch: <workflow>: N other run(s) in flight on <class>: ...; not waiting`. Not yet measured from a land log: no landing has run the
+  new tool. Re-read the same `grep` after the first landing and record it here.
+- **Not measured:** what the runners' own queues add (a job that waits for the Mac runner instead of the dispatcher), the point of
+  decision 783; its cost shows in job start times of the first landing runs.

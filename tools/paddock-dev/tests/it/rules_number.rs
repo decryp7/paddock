@@ -4,10 +4,10 @@
 //! naming two new rules and a file that changed under the plan are refused. The C31 side (a hand edit is caught) is in
 //! tests/it/check_c31.rs (`c31_a_citation_of_a_placeholder_is_fine_and_one_of_a_hand_numbered_rule_is_an_error`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::rules_number::{RULES_FILE, apply, format_rust, plan, read_tree};
+use paddock_dev::rules_number::{RULES_FILE, apply, format_rust, plan, read_tree, taken_numbers};
 use paddock_testkit::TestCommand;
 use paddock_testkit::git_fixture::{copy_tree, template};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const RULES: &str = "# Rules\n\n1. **One.** First.\n2. **Two.** Second.\n\nNEW-alpha. **Alpha.** Cited as rule NEW-alpha.\nNEW-beta. **Beta.** Cited as rule NEW-beta.\n";
@@ -62,6 +62,10 @@ fn repo() -> tempfile::TempDir {
     d
 }
 
+fn none() -> BTreeSet<u32> {
+    BTreeSet::new()
+}
+
 fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect()
 }
@@ -71,7 +75,7 @@ fn two_new_rules_end_numbered_cited_and_formatted() {
     let d = repo();
     let before = read_tree(d.path()).unwrap();
     assert!(!before.contains_key("Cargo.lock"), "a lock file is not read");
-    let p = plan(&before).unwrap();
+    let p = plan(&before, &none()).unwrap();
     let numbers: Vec<(&str, u32)> = p.numbered.iter().map(|n| (n.slug.as_str(), n.number)).collect();
     assert_eq!(
         numbers,
@@ -112,41 +116,100 @@ fn two_new_rules_end_numbered_cited_and_formatted() {
         "# a lock file names no rule: rule NEW-alpha\n"
     );
     // Consistent: a second run has nothing to number, and no `rule NEW-alpha` or `rule NEW-beta` citation is left.
-    assert_eq!(plan(&after).unwrap().numbered, []);
+    assert_eq!(plan(&after, &none()).unwrap().numbered, []);
     assert!(!after.values().any(|t| t.contains("rule NEW-beta") || t.contains("rule NEW-alpha ")));
 }
 
 #[test]
-fn what_it_cannot_rewrite_is_listed_and_bad_input_is_refused() {
-    let p = plan(&files(&[
-        (RULES_FILE, RULES),
-        ("a.md", "The NEW-alpha rule, ADR NEW-beta.\nrule NEW-alpha.\n"),
-    ]))
+fn every_form_of_a_citation_is_replaced_an_adr_one_stays_and_bad_input_is_refused() {
+    let p = plan(
+        &files(&[
+            (RULES_FILE, RULES),
+            (
+                "a.md",
+                "The NEW-alpha rule (NEW-beta), ADR NEW-beta, `rule NEW-alpha`.\nrules NEW-alpha and NEW-beta.\n",
+            ),
+            ("b.toml", "why = \"rule NEW-beta\"\n"),
+        ]),
+        &none(),
+    )
     .unwrap();
     assert_eq!(
-        p.leftovers,
-        ["a.md:1"],
-        "a mention that is not `rule NEW-<slug>` stays and is listed; an ADR one is not"
+        p.edits["a.md"], "The 3 rule (4), ADR NEW-beta, `rule 3`.\nrules 3 and 4.\n",
+        "a bare mention and a rule form both take the number; an ADR one is not a rule"
     );
-    assert_eq!(p.edits["a.md"], "The NEW-alpha rule, ADR NEW-beta.\nrule 3.\n");
+    assert_eq!(p.edits["b.toml"], "why = \"rule 4\"\n");
     let twice = format!("{RULES}NEW-alpha. **Again.** x\n");
-    assert!(plan(&files(&[(RULES_FILE, &twice)])).unwrap_err().contains("NEW-alpha"));
+    assert!(plan(&files(&[(RULES_FILE, &twice)]), &none()).unwrap_err().contains("NEW-alpha"));
     let two = "/// rule NEW-alpha and rule NEW-beta\nconst RULE: u32 = 0;\n";
-    let e = plan(&files(&[(RULES_FILE, RULES), ("tools/paddock-dev/src/check/c902.rs", two)])).unwrap_err();
+    let e = plan(
+        &files(&[(RULES_FILE, RULES), ("tools/paddock-dev/src/check/c902.rs", two)]),
+        &none(),
+    )
+    .unwrap_err();
     assert!(e.contains("c902.rs") && e.contains("more than one"), "{e}");
     assert_eq!(
-        plan(&files(&[(RULES_FILE, "1. **One.** x\n")])).unwrap(),
+        plan(&files(&[(RULES_FILE, "1. **One.** x\n")]), &none()).unwrap(),
         Default::default(),
         "nothing to number"
     );
-    assert!(plan(&files(&[])).is_err(), "no rules file is an error, never a pass");
+    assert!(plan(&files(&[]), &none()).is_err(), "no rules file is an error, never a pass");
+}
+
+#[test]
+fn a_number_taken_on_another_branch_is_never_handed_out() {
+    let taken: BTreeSet<u32> = [2, 3, 6].into();
+    let p = plan(&files(&[(RULES_FILE, RULES), ("a.md", "rule NEW-alpha, rule NEW-beta\n")]), &taken).unwrap();
+    let numbers: Vec<(&str, u32)> = p.numbered.iter().map(|n| (n.slug.as_str(), n.number)).collect();
+    assert_eq!(
+        numbers,
+        [("alpha", 7), ("beta", 8)],
+        "above the highest taken number, not the first gap"
+    );
+    assert_eq!(p.edits["a.md"], "rule 7, rule 8\n");
+}
+
+/// The numbers used on origin/main and on every other branch of origin are read with git, live, and nothing is written.
+#[test]
+fn the_taken_numbers_are_those_of_origin_main_and_of_every_open_origin_branch() {
+    let origin = tempfile::tempdir().unwrap();
+    git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
+    let work = tempfile::tempdir().unwrap();
+    git(work.path(), &["init", "-q", "-b", "main"]);
+    git(work.path(), &["remote", "add", "origin", &origin.path().display().to_string()]);
+    put(work.path(), RULES_FILE, "1. **One.** a\n2. **Two.** b\n");
+    git(work.path(), &["add", "--all"]);
+    git(work.path(), &["commit", "-q", "-m", "main"]);
+    git(work.path(), &["push", "-q", "origin", "main"]);
+    git(work.path(), &["checkout", "-q", "-b", "other"]);
+    put(
+        work.path(),
+        RULES_FILE,
+        "1. **One.** a\n2. **Two.** b\n9. **Nine.** c\nNEW-x. **X.** d\n",
+    );
+    git(work.path(), &["commit", "-q", "-am", "other"]);
+    git(work.path(), &["push", "-q", "origin", "other"]);
+    git(work.path(), &["checkout", "-q", "-b", "norules"]);
+    git(work.path(), &["rm", "-q", RULES_FILE]);
+    git(work.path(), &["commit", "-q", "-m", "no rules file"]);
+    git(work.path(), &["push", "-q", "origin", "norules"]);
+    // A clone that has fetched nothing: the branches are read from the remote as it is now.
+    let clone = tempfile::tempdir().unwrap();
+    git(clone.path(), &["init", "-q", "-b", "main"]);
+    git(clone.path(), &["remote", "add", "origin", &origin.path().display().to_string()]);
+    let taken = taken_numbers(&paddock_dev::input_hash::Real, clone.path()).unwrap();
+    assert_eq!(
+        taken,
+        BTreeSet::from([1, 2, 9]),
+        "a placeholder holds no number; a branch without the file holds none"
+    );
 }
 
 #[test]
 fn a_file_that_changed_under_the_plan_stops_the_write() {
     let d = repo();
     let before = read_tree(d.path()).unwrap();
-    let p = plan(&before).unwrap();
+    let p = plan(&before, &none()).unwrap();
     put(d.path(), "AGENTS.md", "edited meanwhile\n");
     let e = apply(d.path(), &before, &p).unwrap_err();
     assert!(e.contains("AGENTS.md") && e.contains("nothing was written"), "{e}");

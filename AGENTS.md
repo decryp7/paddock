@@ -79,12 +79,15 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   never a folder whose worktree is locked by a live owner or has a process inside (`kept_folders::gen_check`, docs/kept-folders.toml;
   measured in docs/benchmarks.md, "gen-check cap"). The integrator's train and sync worktrees keep following `clean --landed` above. The
   code is `tools/paddock-dev/src/worktree/expiry.rs`; do not add a second liveness test for a lock (ER-22).
-- **New rules take their number at landing (user, 2026-11-25).** A branch writes a new rule in docs/rules.md as `NEW-<slug>.` and
-  cites it as `rule NEW-<slug>`; the train integrator assigns the next free number when the train lands with `./dev rules number` (user decision 332:
-  it numbers the placeholders, replaces every `rule NEW-<slug>` citation, sets the rule field of each check that names one, runs rustfmt on
-  the Rust files it changed, then `check lists` and `gen check`; a step of the land-train skill, which lives on `chore/playbook-skills` until
-  train f lands). C31 refuses a repeated number and a `rule NEW-<slug>` citation whose placeholder is gone (a hand-numbered rule), and
-  warns on a `NEW-` placeholder.
+- **New rules take their number at landing (user, 2026-11-25; `./dev land` does it).** A branch writes a new rule in docs/rules.md
+  as `NEW-<slug>.` and cites it as `rule NEW-<slug>`, and never picks a number. `./dev land` numbers it on the merged tree, after the merge check
+  and before the push check, in one commit on top of the merge: the one function `rules_number::number_tree` (also `./dev rules number [--dry-run]`)
+  gives each placeholder, in file order, the next number above every number used by the merged tree, `origin/main` and `docs/rules.md` of every open
+  origin branch (read live with git, read-only, as `./dev check new-id` reads ids), replaces every mention of the slug in tracked Rust, JS, TOML and
+  md files (`rule NEW-<slug>`, a bare `NEW-<slug>`; an `ADR NEW-<slug>` stays), sets the rule field of a check that names it and refreshes the
+  generated check lists. Each assignment is an event `rule-number` in events.clef. C31 warns about a placeholder on a branch and refuses it on the
+  main role (read with `ci_runs/role.rs`, never a branch name). A branch that already holds main is numbered the same way (the step runs on
+  the landing tree in every case; no placeholder means no commit), and its numbering commit is push-checked and pushed.
 - **Build folders.** One build folder per app per worktree, kept between tasks for the same app (reusing it is what makes
   rebuilds fast). **Get the folder from `./dev worktree build-dir <workspace>`** (it prints `<dev-targets>/<worktree>-<hash>-<workspace>`
   and records it with an owner record linked to your worktree, so `./dev worktree drop`, `clean` and `disk clean` remove it with the
@@ -242,7 +245,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   yielding of scheduled runs and trials (`schedule-skip`, `goes_first`) and `ci guard-record`. A train ref is still a landing until the train
   code is deleted. `tools/paddock-dev/tests/it/role_single_reader.rs` (a member audit) fails on a new test of a `train/` branch name outside
   `role.rs`; its list of the train code that remains only shrinks.
-- **Dispatching workflows.** Integrators dispatch through `./dev ci dispatch <workflow>.yml --ref <ref> --max <duration>`, never by a bare API call: it waits while another run has an unfinished job on the same single runner (the Mac runner took overlapping runs 7960/7961 and 7969-7971/7967 and timed out tests) and ends at `--max` with an `::error::` naming the busy run. A `train/*` run of a workflow whose first job runs the `runner-wait` action is sent at once and waits in that Linux job instead (`./dev ci runner-wait`, only for older runs), so scheduled runs see the train queued and yield to it. A full dispatch of `ci.yml` on a `train/*` ref (no `base`, no `since_run`) is complete without WebKit, as a push to main's scope has none since 2026-11-24 (the nightly runs it), so the landed train's push to main can reuse it (ER-49, docs/ci-schedules.md). It prints `run <id>`: the run whose title carries the `dispatch_id` token it sent (never "the newest run", ER-51). On a
+- **Dispatching workflows.** Integrators dispatch through `./dev ci dispatch <workflow>.yml --ref <ref> --max <duration>`, never by a bare API call: it never waits for another run on a runner (build decision 783: each runner queues its own jobs by its own capacity; the Mac runner's overlapping runs 7960/7961 and 7969-7971/7967 that timed out tests are the cost accepted). A dispatch that is not a landing's first waits while a landing or rule-54 run of the same workflow is queued or running, at most `--max`, and ends with an `::error::` naming that run. The dispatch log records which other unfinished runs were in flight on the workflow's macOS or Windows runner (`dispatch: <workflow>: N other run(s) in flight on <class>: ...; not waiting`). A full dispatch of `ci.yml` on a `train/*` ref (no `base`, no `since_run`) is complete without WebKit, as a push to main's scope has none since 2026-11-24 (the nightly runs it), so the landed train's push to main can reuse it (ER-49, docs/ci-schedules.md). It prints `run <id>`: the run whose title carries the `dispatch_id` token it sent (never "the newest run", ER-51). On a
   `train/*` ref it first runs the failed-first and green-main guards (docs/ci-dispatch-guards.toml: report-only until
   `./dev ci guard-record` records their first green use; overrides `--full-anyway` and `--red-main-anyway` take a logged reason).
 - **One command lands a branch: `./dev land <branch>... [--max <dur>] [--dry-run]` (user decision 758).** Run it from a checkout of main (its

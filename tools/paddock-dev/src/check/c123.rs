@@ -175,7 +175,7 @@ pub fn spawn_sites(text: &str, path: &str, exported: &[String]) -> Vec<Site> {
         starts.push(off);
         off += l.len() + 1;
     }
-    // A test item is judged where it is (rule NEW-test-items-by-item); the code after a `#[cfg(test)] mod tests;` or a test helper is production.
+    // A test item is judged where it is (rule 131); the code after a `#[cfg(test)] mod tests;` or a test helper is production.
     let production = super::lex::rust::production_lines(text);
     let whole = TEST_PATH.is_match(path);
     let in_test = |i: usize| whole || (production.get(i).is_some_and(String::is_empty) && !lines[i].trim().is_empty());
