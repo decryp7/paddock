@@ -421,8 +421,10 @@ pub fn world_reach(
     graph: &RepoGraph,
     changed: &[String],
 ) -> Result<(World, Reached), String> {
-    let world = build_world(root, history, graph, req.base.as_ref().map(|_| req.head.as_str()))?;
-    let reached = reach_in(&world, root, req, changed, graph);
+    let head = req.base.as_ref().map(|_| req.head.as_str());
+    let bulk = GitBulk::new(root, head);
+    let (world, _) = build_world_with(root, history, graph, head, &bulk)?;
+    let (reached, _) = reach_in_with(&world, root, req, changed, graph, &bulk);
     Ok((world, reached))
 }
 

@@ -772,10 +772,8 @@ fn graph_reach(
     graph: &crate::plan::RepoGraph,
 ) -> Result<(crate::repo_model::World, paddock_repo_graph::model::Reached), String> {
     let req = &crate::repo_model::pinned(root, req);
-    let world = crate::repo_model::build_world(root, history, graph, req.base.as_ref().map(|_| req.head.as_str()))?;
     let changed = crate::repo_model::changed_files(history, req)?;
-    let reached = crate::repo_model::reach_in(&world, root, req, &changed, graph);
-    Ok((world, reached))
+    crate::repo_model::world_reach(root, history, req, graph, &changed)
 }
 
 /// The contract that declares the `hostTests` of the shared crates.
