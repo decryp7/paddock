@@ -1,3 +1,5 @@
+import { maskRust } from './mask-rust.mjs';
+
 /**
  * Whether a `cfg(...)` predicate (the text inside the parentheses) marks test-only code: `test`, `all(..)` with a test-only part
  * (`all(unix, test)`), or `any(..)` with one (`any(test, feature = "testing")`: test support by convention, as C128 read it before).
@@ -46,7 +48,8 @@ function testAttributes(masked, predicate = impliesTest) {
  * `impliesTest`; a check of another cfg, such as C171's `unix`, passes its own).
  */
 export function withoutTestItems(masked, predicate = impliesTest) {
-  const chars = [...masked];
+  // UTF-16 units, like every index below: `[...masked]` counts code points and drifts after an astral character.
+  const chars = masked.split('');
   const blank = (from, to) => {
     for (let i = from; i < to; i++) if (chars[i] !== '\n') chars[i] = ' ';
   };
@@ -82,7 +85,19 @@ export function withoutTestItems(masked, predicate = impliesTest) {
 /** `masked` with everything but the test-only items blanked (newlines and offsets kept): what an audit of test code reads. */
 export function onlyTestItems(masked) {
   const production = withoutTestItems(masked);
-  const chars = [...masked];
+  const chars = masked.split('');
   for (let i = 0; i < chars.length; i++) if (chars[i] !== '\n' && production[i] === chars[i]) chars[i] = ' ';
   return chars.join('');
+}
+
+/**
+ * The lines of `text` with the lines of test-only items emptied (line numbers stay), for an audit of production code that reads the
+ * raw text (a string literal, a waiver comment). The twin of `production_lines` in tools/paddock-dev/src/check/lex/rust.rs.
+ */
+export function productionLines(text) {
+  const masked = maskRust(text);
+  const production = withoutTestItems(masked);
+  const m = masked.split('\n');
+  const p = production.split('\n');
+  return text.split('\n').map((line, i) => (m[i].trim() !== '' && p[i].trim() === '' ? '' : line));
 }

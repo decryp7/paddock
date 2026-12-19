@@ -1626,3 +1626,187 @@ adr = "0123"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The nightly's `installers (<App>, ...)` jobs are matched by their display name. They run only in the nightly and are never reused, so the scope line carries no name for them (ADR 0123 §3, out of scope on purpose); the match leaves when the nightly's installer jobs are written into the line or the nightly is split by app."
+
+# =====================================================================================================================
+# Reading production Rust without its test items (rule NEW-test-items-by-item, decision 785)
+# =====================================================================================================================
+
+[[mechanism]]
+id = "test-item-blanker"
+title = "Blanking the test-only items of a Rust file, item by item, so an audit reads production code (rule NEW-test-items-by-item)"
+canonical = "tools/paddock-dev"
+paths = ["tools/paddock-dev/src/check/lex/rust.rs", "conformance/src/util/rust-test-items.mjs"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/checks/C54-background-qos.mjs"]
+  symbols = ["item:cfgTestLines"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C54 `cfgTestLines` sees only `#[cfg(test)] mod x {`, not `cfg(all(test, ..))` or a test fn. Moves to `withoutTestItems`."
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/checks/C71-test-timing.mjs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C71's own test-region function. Moves to `withoutTestItems`."
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/checks/C85-features-register.mjs"]
+  symbols = ["item:rustProduction"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C85 `rustProduction`: its own test-item blanker. Moves to `withoutTestItems`."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/check/c120.rs"]
+  symbols = ["item:TEST_MODULE"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "c120 `TEST_MODULE` reads only the plain `#[cfg(test)] mod x {` form, as its doc comment says. Moves to `without_test_items`."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/check/c178.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy; one shared `is_test_only(attrs)` in `check::lex`, calling `implies_test`, replaces all eight (audit 2026-12-19, WP-3)."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/check/c181.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/check/c192.rs"]
+  symbols = ["item:cfg_test"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `cfg_test` copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/ipc_endpoints.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "two syn `is_test_attr`-style copies."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/merge_check/testnames.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/test_cost.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/tests/it/queued_wait_lint.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/tests/it/folder_time_lint.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "syn `is_test_attr`-style copy."
+
+  [[mechanism.copy]]
+  paths = ["crates/paddock-repo-graph/src/model/guard.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "its own brace skip. A crate cannot depend on tools/paddock-dev; it has the `RustLex` port it could use, or the shared crate of decision 785's fallback."
+
+  [[mechanism.copy]]
+  paths = ["crates/paddock-repo-graph/src/model/os/tests.rs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "a private item-by-item blanker in a test (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-ui/shell/notify/src/cause-codes.spec.ts"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "a private item-by-item blanker in a UI spec, which cannot import conformance (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/dyno/scripts/check-wording.mjs"]
+  kind = "copy"
+  owner = "dyno"
+  delete_by = "dyno-v1.2.0"
+  note = "app self-scan: cuts at the first test attribute and hides 12 files (c199::EXCEPTIONS). Moves with the follow-up branch of decision 785."
+
+  [[mechanism.copy]]
+  paths = ["apps/dyno/app/src-tauri/src/service_ops.rs"]
+  kind = "copy"
+  owner = "dyno"
+  delete_by = "dyno-v1.2.0"
+  note = "app self-scan: cuts at the first test attribute and hides quit.rs below it (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/dyno/crates/dyno-agent/src/bench_child.rs"]
+  kind = "copy"
+  owner = "dyno"
+  delete_by = "dyno-v1.2.0"
+  note = "app self-scan, latent (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/dyno/crates/dyno-agent/tests/no_real_machine.rs"]
+  kind = "copy"
+  owner = "dyno"
+  delete_by = "dyno-v1.2.0"
+  note = "app self-scan: `test_part` reads from the first test module on (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/crates/debrief-ai/src/removed_phrases.rs"]
+  kind = "copy"
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "app self-scan: hides 2 files (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src-tauri/src/commands.rs"]
+  symbols = ["item:production_part"]
+  kind = "copy"
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "app self-scan: `production_part` stops at the first inline test module (not seen by C199: a function, not a landmark text)."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src-tauri/tests/it/window_commands.rs"]
+  kind = "copy"
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "app self-scan (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/pitwall/crates/pitwall-server/tests/it/privacy.rs"]
+  kind = "copy"
+  owner = "pitwall"
+  delete_by = "pitwall-v1.2.0"
+  note = "app self-scan, latent (c199::EXCEPTIONS)."
+
+  [[mechanism.copy]]
+  paths = ["apps/pitwall/crates/pitwall-server/src/service/mod.rs"]
+  kind = "copy"
+  owner = "pitwall"
+  delete_by = "pitwall-v1.2.0"
+  note = "app self-scan of the elevated path, latent (c199::EXCEPTIONS)."

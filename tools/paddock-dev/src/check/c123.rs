@@ -175,9 +175,10 @@ pub fn spawn_sites(text: &str, path: &str, exported: &[String]) -> Vec<Site> {
         starts.push(off);
         off += l.len() + 1;
     }
-    let cfg = lines.iter().position(|l| is_cfg_test(l));
+    // A test item is judged where it is (rule NEW-test-items-by-item); the code after a `#[cfg(test)] mod tests;` or a test helper is production.
+    let production = super::lex::rust::production_lines(text);
     let whole = TEST_PATH.is_match(path);
-    let in_test = |i: usize| whole || cfg.is_some_and(|c| i >= c);
+    let in_test = |i: usize| whole || (production.get(i).is_some_and(String::is_empty) && !lines[i].trim().is_empty());
     let waiver = |i: usize| -> Option<String> {
         let near = format!("{}\n{}", if i > 0 { lines[i - 1] } else { "" }, lines[i]);
         if let Some(w) = WAIVER.captures(&near) {
@@ -372,6 +373,12 @@ mod tests {
         assert_eq!(lines(bad, "crates/a/tests/it/x.rs"), vec![2, 3]);
         let ok = "fn t() {\n    TestCommand::new(\"node\").output();\n    Command::new(\"git\").output();\n}\n";
         assert!(lines(ok, "crates/a/tests/it/x.rs").is_empty());
+    }
+
+    #[test]
+    fn production_code_below_a_test_item_is_not_judged_as_test_code() {
+        let text = "#[cfg(test)]\nmod tests;\nfn run() {\n    Command::new(\"cargo\");\n}\n#[cfg(test)]\nfn helper() {\n    Command::new(\"node\");\n}\nfn more() {\n    Command::new(\"cargo\");\n}\n";
+        assert_eq!(lines(text, "crates/a/src/lib.rs"), vec![8]);
     }
 
     #[test]

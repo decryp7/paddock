@@ -5,13 +5,14 @@
 // Flagged, in the code the local gates and developer commands run: tools/paddock-dev/src/ (Rust, outside src/gates/ and ci_*.rs, the CI-only
 // code) and crates/*/src (golden.rs printed a container command)
 // (Rust, outside tests.rs, *_tests.rs and the
-// `#[cfg(test)]` tail of a file), tools/githooks/, apps/*/scripts/ and lefthook.yml: a string literal or a command word that names docker, podman,
+// `#[cfg(test)]` items of a file, read item by item), tools/githooks/, apps/*/scripts/ and lefthook.yml: a string literal or a command word that names docker, podman,
 // nerdctl, orb, orbctl, vmrun or `linux-container.sh`. Whole-line comments are not read. CI-only scripts (.gitea/, conformance/ci/,
 // tools/linux-container.sh itself) are not in scope. A site that is fine carries `// conformance: no-local-vm — <why>` on its line or
 // the line above.
 // Positive control (ER-33): the detector first runs on a built-in sample that must be flagged; if it is not, the check is broken.
 // ER-41: blocking (mode gate) from day one (user decision 530).
 import { error, unwaivable } from '../finding.mjs';
+import { productionLines } from '../util/rust-test-items.mjs';
 
 const WAIVER = /conformance:\s*no-local-vm\s*[—–-]+\s*\S.{2,}/;
 const TOOLS = 'docker|podman|nerdctl|orbctl|orb|vmrun|linux-container\\.sh';
@@ -27,12 +28,8 @@ const TEST_FILE = /(?:^|\/)tests\.rs$|_tests?\.rs$/;
 export function localVmSites(text, file) {
   if (!IN_SCOPE.test(file) || TEST_FILE.test(file)) return [];
   const rust = file.endsWith('.rs');
-  let body = text;
-  if (rust) {
-    const cut = text.search(/^#\[cfg\(test\)\]/m);
-    if (cut >= 0) body = text.slice(0, cut);
-  }
-  const lines = body.split('\n');
+  // Test items are emptied one by one (rule NEW-test-items-by-item); the code after a test item is still read.
+  const lines = rust ? productionLines(text) : text.split('\n');
   const out = [];
   lines.forEach((l, i) => {
     const t = l.trim();

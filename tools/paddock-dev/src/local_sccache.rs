@@ -3586,7 +3586,7 @@ mod tests {
     #[test]
     fn no_other_code_stops_the_server() {
         let text = include_str!("local_sccache.rs");
-        let production = &text[..text.find("#[cfg(test)]\nmod tests").unwrap()];
+        let production = &crate::check::lex::rust::production_lines(text).join("\n");
         let at: Vec<usize> = production.match_indices("call(\"--stop-server\")").map(|(i, _)| i).collect();
         assert_eq!(at.len(), 1, "exactly one stop in production code: {at:?}");
         let start = production.find("fn restart_with").unwrap();

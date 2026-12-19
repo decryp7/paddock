@@ -204,8 +204,21 @@ fn cfg_test_attr(chars: &[char], at: usize) -> Option<usize> {
 /// `conformance/src/util/rust-test-items.mjs`: an audit of production code reads this, never "the text before the first
 /// `#[cfg(test)]`" (a landmark, not an item boundary).
 pub fn without_test_items(masked: &str) -> String {
+    let mut out: Vec<char> = masked.chars().collect();
+    for (from, to) in test_item_ranges(masked) {
+        for c in &mut out[from..to] {
+            if *c != '\n' {
+                *c = ' ';
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The `[start, end)` char ranges of the test-only items of `masked` (a [`mask`] result), attribute included, in order.
+pub fn test_item_ranges(masked: &str) -> Vec<(usize, usize)> {
     let chars: Vec<char> = masked.chars().collect();
-    let mut out = chars.clone();
+    let mut ranges = Vec::new();
     let mut at = 0;
     while at < chars.len() {
         let Some(len) = (chars[at] == '#').then(|| cfg_test_attr(&chars, at)).flatten() else {
@@ -256,12 +269,25 @@ pub fn without_test_items(masked: &str) -> String {
             }
             i += 1;
         }
-        for c in &mut out[at..end] {
-            if *c != '\n' {
-                *c = ' ';
-            }
-        }
+        ranges.push((at, end));
         at = end;
+    }
+    ranges
+}
+
+/// `text` with everything but the test-only items blanked (newlines and offsets kept): what an audit of test code reads, comments and
+/// strings included. The twin of `onlyTestItems` in `conformance/src/util/rust-test-items.mjs`, which reads the masked text.
+pub fn only_test_items(text: &str) -> String {
+    let ranges = test_item_ranges(&mask(text));
+    let mut out: Vec<char> = text.chars().collect();
+    let mut keep = vec![false; out.len()];
+    for (from, to) in ranges {
+        keep[from..to.min(out.len())].iter_mut().for_each(|k| *k = true);
+    }
+    for (c, k) in out.iter_mut().zip(keep) {
+        if !k && *c != '\n' {
+            *c = ' ';
+        }
     }
     out.into_iter().collect()
 }
@@ -334,6 +360,26 @@ mod tests {
     }
 
     /// The twin of `conformance/test/rust-test-items.test.mjs`: both read the same corpus, so neither can drift from the other.
+    /// A corpus source: `\n` is a newline and `\u{HEX}` one character.
+    fn decode(source: &str) -> String {
+        let mut out = source.replace("\\n", "\n");
+        while let Some(at) = out.find("\\u{") {
+            let close = at + out[at..].find('}').unwrap();
+            let c = char::from_u32(u32::from_str_radix(&out[at + 3..close], 16).unwrap()).unwrap();
+            out.replace_range(at..=close, &c.to_string());
+        }
+        out
+    }
+
+    #[test]
+    fn only_test_items_keeps_the_test_items_with_their_comments_and_blanks_the_rest() {
+        let text = "fn prod() { f(\"x\"); }\n#[cfg(test)]\nmod t {\n    // note \"s\"\n    fn b() {}\n}\nfn after() {}\n";
+        let out = only_test_items(text);
+        assert_eq!(out.chars().count(), text.chars().count());
+        assert!(out.contains("// note \"s\"") && out.contains("fn b()"), "{out}");
+        assert!(!out.contains("prod") && !out.contains("after"), "{out}");
+    }
+
     #[test]
     fn without_test_items_agrees_with_the_shared_corpus() {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test-items-corpus.tsv")).unwrap();
@@ -341,7 +387,7 @@ mod tests {
         let mut wrong = Vec::new();
         for row in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let cols: Vec<&str> = row.split('\t').collect();
-            let (name, source) = (cols[0], cols[1].replace("\\n", "\n"));
+            let (name, source) = (cols[0], decode(cols[1]));
             let words = |i: usize| {
                 cols.get(i)
                     .map_or(Vec::new(), |w| w.split(',').filter(|w| !w.is_empty()).collect::<Vec<_>>())
