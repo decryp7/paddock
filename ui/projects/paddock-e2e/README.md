@@ -131,7 +131,9 @@ A failed attempt, a first try that passes on its retry included, prints a `[fail
 HTTP 400 and up), each with its time from the start of the attempt. `resultsReporters()` and `paddockConfig` add the reporter, and
 `pinnedClockTest` collects the browser log, so an app has nothing to set up. Headers, cookies, storage and bodies are never read. A request's
 address is its scheme, host and path; in any other text, the snapshot's included, everything from a `?` or `#` to the next white space or
-double quote is removed, and so is the value of a text field (`log-text.ts`). A secret in an address's path, or one the page itself shows as
+double quote is removed. The value of a text field (`textbox`, `searchbox`, `combobox`, `spinbutton`) is removed, also from the quoted names
+Playwright builds from that field (a row, a cell, a checkbox, an option, a button) when it has 4 characters or more; a shorter one stays in
+such a name, because cutting it would garble ordinary words (`log-text.ts`). A secret in an address's path, or one the page itself shows as
 text, is printed. Limits: 300 snapshot lines, 300 characters a line and 40 log entries per attempt, 20 attempts in full per run; each cut says
 so. Something that could not be read is `not measured`, never an empty page: a spec that calls `browser.newContext()` itself has no browser log
 (use `newPinnedContext`). Three standalone picture runs have no reporter but `list`, so they print none of this:

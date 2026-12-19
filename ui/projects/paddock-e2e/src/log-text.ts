@@ -42,15 +42,19 @@ const VALUE = '(value removed)';
 /** A snapshot line of a field a person types into: the indentation, the role, and the rest of the line. */
 const FIELD = /^(\s*)- '?(textbox|searchbox|combobox|spinbutton)\b(.*)$/;
 /** The rest of such a line: the name and the states, then the value, when there is one. */
-const KEY = /^((?: "(?:[^"\\]|\\.)*")?(?: \[[^\]]*\])*)'?(?:(:)(?: .*)?)?$/;
+const KEY = /^((?: "(?:[^"\\]|\\.)*")?(?: \[[^\]]*\])*)'?(?:(:)(?: (.*))?)?$/;
+/** The shortest typed value cut from the names of other elements: a shorter one is part of ordinary words. */
+export const NAMED_VALUE = 4;
 
 /**
  * The lines of an accessibility snapshot without the values of its text fields (Playwright prints a password box's too). What a combobox
- * offers stays; a field line whose name and value cannot be told apart is dropped whole.
+ * offers stays; a field line whose name and value cannot be told apart is dropped whole. Playwright builds the name of a row, a cell or a label
+ * from the fields in it, so a removed value of {@link NAMED_VALUE} characters or more is cut from every quoted name of the snapshot too.
  */
 export function withoutTypedValues(lines: readonly string[]): string[] {
   let field: { readonly depth: number; readonly role: string } | undefined;
   const out: string[] = [];
+  const values = new Set<string>();
   for (const line of lines) {
     const depth = line.search(/\S|$/);
     if (field && depth <= field.depth) field = undefined;
@@ -60,11 +64,36 @@ export function withoutTypedValues(lines: readonly string[]): string[] {
       field = { depth, role };
       const key = KEY.exec(rest);
       const nested = rest.endsWith(':');
+      if (key?.[3]) values.add(scalar(key[3]));
       out.push(`${indent}- ${role}${key ? `${key[1]}${key[2] ? (nested ? ':' : `: ${VALUE}`) : ''}` : ` ${VALUE}`}`);
       continue;
     }
     const kept = !field || /^\s*- \/placeholder:/.test(line) || (field.role === 'combobox' && !/^\s*- text:/.test(line));
+    const inner = kept ? undefined : /^\s*- .*?: (.+)$/.exec(line)?.[1];
+    if (inner) values.add(scalar(inner));
     out.push(kept ? line : `${line.slice(0, depth)}- ${VALUE}`);
   }
-  return out;
+  return out.map((line) => withoutValues(line, values));
+}
+
+/** The text of a YAML value as Playwright writes it: plain, or in double quotes with escapes. */
+function scalar(written: string): string {
+  if (!/^".*"$/.test(written)) return written;
+  try {
+    return JSON.parse(written.replace(/\\x([0-9a-f]{2})/gi, '\\u00$1')) as string;
+  } catch {
+    return written.slice(1, -1);
+  }
+}
+
+/** `line` with each of `values` cut from its quoted names, where Playwright writes it with white space joined, escaped, and `'` doubled in a quoted key. */
+function withoutValues(line: string, values: ReadonlySet<string>): string {
+  const forms = [...values]
+    .flatMap((v) => [v, v.replace(/\s+/g, ' ').trim()])
+    .filter((v) => v.length >= NAMED_VALUE)
+    .map((v) => JSON.stringify(v).slice(1, -1))
+    .flatMap((v) => [v, v.replaceAll("'", "''")])
+    .sort((a, b) => b.length - a.length);
+  if (forms.length === 0) return line;
+  return line.replace(/"(?:[^"\\]|\\.)*"/g, (name) => `"${forms.reduce((text, v) => text.replaceAll(v, VALUE), name.slice(1, -1))}"`);
 }
