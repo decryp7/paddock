@@ -328,3 +328,27 @@ fn the_contract_gives_each_workspace_its_build_flags() {
     );
     assert!(nextest_args(&root, "../outside", false).is_err());
 }
+
+/// The crate-coverage query (C37's member-tested half) reads the workflow text: a leg that splices the contract's flags reads with them in
+/// place, so moving `--all-features` into `crates/paddock.ci.json` leaves every member covered.
+#[test]
+fn a_reader_of_the_workflow_text_sees_the_contract_s_flags_in_place() {
+    use paddock_dev::ci_run::contract::{NEXTEST_ARGS_SPLICE, expand_nextest_args};
+    let root = repo_root();
+    let line = format!("cargo nextest run \"${{sel[@]}}\" {NEXTEST_ARGS_SPLICE} --profile ci");
+    assert_eq!(
+        expand_nextest_args(&root, "crates", &line).unwrap(),
+        "cargo nextest run \"${sel[@]}\" --all-features --profile ci"
+    );
+    assert_eq!(
+        expand_nextest_args(&root, "tools/paddock-dev", &line).unwrap(),
+        "cargo nextest run \"${sel[@]}\" --profile ci"
+    );
+    // The real crates leg splices exactly this text (else the query would read it without its flags).
+    let ci = read_real(".gitea/workflows/ci.yml");
+    let leg = step_script(&ci, Some("crate"), "Tests (workspace, every feature)").unwrap();
+    assert!(
+        leg.lines()
+            .any(|l| l.contains("cargo nextest run") && l.contains(NEXTEST_ARGS_SPLICE))
+    );
+}

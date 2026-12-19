@@ -171,6 +171,24 @@ pub fn nextest_args(root: &Path, workspace: &str, with_config: bool) -> Result<V
     Ok(out)
 }
 
+/// The text a workflow script splices the flags of [`nextest_args`] with (`ci nextest-args` read into the array `nextest_args`): a reader of
+/// the workflow's text (the crate-coverage query) puts the flags in its place with [`expand_nextest_args`].
+pub const NEXTEST_ARGS_SPLICE: &str = "${nextest_args[@]+\"${nextest_args[@]}\"}";
+
+/// `line` of a workflow script that runs in the Cargo workspace `workspace`, with [`NEXTEST_ARGS_SPLICE`] replaced by that workspace's
+/// [`nextest_args`] (without the config file): what the command runs with on the runner. A line without the splice is returned as it is.
+pub fn expand_nextest_args(root: &Path, workspace: &str, line: &str) -> Result<String, String> {
+    if !line.contains(NEXTEST_ARGS_SPLICE) {
+        return Ok(line.to_string());
+    }
+    let flags = nextest_args(root, workspace, false)?;
+    Ok(line
+        .replace(NEXTEST_ARGS_SPLICE, &flags.join(" "))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
 /// One flag word: starts with `-`, then letters, digits and `-_=,.:/`, no space or shell character.
 fn is_flag_word(f: &str) -> bool {
     f.len() > 1 && f.len() <= 200 && f.starts_with('-') && f.chars().all(|c| c.is_ascii_alphanumeric() || "-_=,.:/".contains(c))

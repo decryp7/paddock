@@ -21,6 +21,7 @@ pub mod io;
 pub mod net;
 pub mod rules;
 
+use crate::ci_run::contract;
 use crate::gates::ci::{self, Level, Status};
 use crate::gates::edge;
 use crate::repo_root::repo_root;
@@ -66,22 +67,30 @@ pub fn command(c: PackagesCommand) -> Result<Report, CliError> {
     }
 }
 
-/// The CI model's commands as the crate-coverage query reads them.
+/// The CI model's commands as the crate-coverage query reads them. A line that splices its workspace's build flags from the contract
+/// (`ci nextest-args`, [`contract::NEXTEST_ARGS_SPLICE`]) is read with those flags in place (`--all-features` in `crates`), as it runs.
 pub fn coverage_lines(root: &Path) -> Result<Vec<CoverageLine>, String> {
     let src = edge::load_sources(root)?;
     let model = ci::build(&src);
-    Ok(model
+    model
         .lines
         .iter()
-        .map(|l| CoverageLine {
-            job: l.job.clone(),
-            os: l.os.clone(),
-            cwd: l.cwd.clone(),
-            app: l.app.clone(),
-            branch_gated: l.levels.get(&Level::Branch) == Some(&Status::Gated),
-            text: l.text.clone(),
+        .map(|l| {
+            // Only a concrete workspace folder: the root (`""`) and a folder the model could not resolve keep their text.
+            let text = match l.cwd.as_deref() {
+                Some(ws) if !ws.is_empty() && !ws.contains('$') => contract::expand_nextest_args(root, ws, &l.text)?,
+                _ => l.text.clone(),
+            };
+            Ok(CoverageLine {
+                job: l.job.clone(),
+                os: l.os.clone(),
+                cwd: l.cwd.clone(),
+                app: l.app.clone(),
+                branch_gated: l.levels.get(&Level::Branch) == Some(&Status::Gated),
+                text,
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// The workspace's crates (`cargo metadata --no-deps` of `crates/`), in publish order.
