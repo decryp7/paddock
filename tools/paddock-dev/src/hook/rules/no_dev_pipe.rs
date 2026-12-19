@@ -108,7 +108,7 @@ mod tests {
         ("./dev plan origin/main --explain | less", true),
         ("./dev plan | grep x | tail -5", true),
         ("cd /x && ./dev gates check | tail", true),
-        ("/Volumes/vault-dev/dev-targets/wt/land-main/dev check | tail -3", true),
+        ("/work/checkout/dev check | tail -3", true),
         ("~/.paddock-dev/bin/abc123/paddock-dev-aarch64 check | tail", true),
         ("/home/u/.paddock-dev/bin/h/paddock-dev-x86_64 plan |& head", true),
         ("timeout 600 ./dev check --pre-push", true),
