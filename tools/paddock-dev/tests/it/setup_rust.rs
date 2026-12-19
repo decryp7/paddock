@@ -306,6 +306,22 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
 
 /// The checkout and the build folder change with the slot or the work folder; both implementations hand sccache the same base
 /// directories and keep the manifest paths verbatim, to the server (its start call) and to every later step.
+/// User decision 792b: one rule, "incremental on when the build folder is kept, off when it is fresh". `ci build-folder` marks a kept
+/// folder (a host runner's); the Rust command then leaves `CARGO_INCREMENTAL` out of the job's environment (never `=1`: sccache refuses
+/// that), every other line is the same. The shell twin is the release path and never sees the marker, so a release stays non-incremental.
+#[test]
+fn a_kept_build_folder_leaves_incremental_on_and_a_fresh_one_pins_it_off() {
+    let r = Runner::new(Some(Fail::Never));
+    let (_, fresh) = same(&r, &LOCAL, &[], true);
+    assert!(fresh.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"), "a fresh folder: {}", fresh.env);
+    let kept = r.rust(&LOCAL, &[("PADDOCK_BUILD_FOLDER_KEPT", "1")]);
+    assert_eq!(kept.code, 0, "{}", kept.out);
+    assert!(!kept.env.contains("CARGO_INCREMENTAL"), "a kept folder: {}", kept.env);
+    let others = |env: &str| -> Vec<String> { env.lines().filter(|l| !l.starts_with("CARGO_INCREMENTAL")).map(String::from).collect() };
+    assert_eq!(others(&kept.env), others(&fresh.env), "nothing else differs");
+    assert!(kept.out.contains("builds incrementally"), "the job log says so: {}", kept.out);
+}
+
 #[test]
 fn the_checkout_and_build_folder_are_sccache_base_directories_and_the_manifest_paths_stay_verbatim() {
     let r = Runner::new(Some(Fail::Never));

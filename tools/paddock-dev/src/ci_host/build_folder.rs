@@ -41,6 +41,11 @@ pub struct BuildFolderArgs {
 /// The short name the CLI uses.
 pub type Args = BuildFolderArgs;
 
+/// Exported to `$GITHUB_ENV` when the build folder outlives the job (a host runner's kept folder; never in a Linux container, whose `target/`
+/// is new every run). `ci setup-rust` reads it and leaves cargo's incremental builds on: the one place that knows whether the folder is
+/// kept, so no workflow and no OS names the rule by hand.
+pub const KEPT_FOLDER_VAR: &str = "PADDOCK_BUILD_FOLDER_KEPT";
+
 /// The text of `ci.toml`: the build folder (`None` in a Linux container, which builds in `target/`) and the remap of the folder.
 pub fn ci_toml_text(target_dir: Option<&str>, build_folder: &str) -> String {
     let mut text = String::from("# Written by `./dev ci build-folder` for this CI job (git-ignored).\n");
@@ -162,6 +167,12 @@ pub fn run_with(
     if let Err(e) = step.append_to("GITHUB_ENV", &format!("PADDOCK_BUILD_FOLDER={dir}")) {
         return step.fail(e, "run this step in a runner job.");
     }
+    // A kept folder is the one case where incremental builds pay: the previous build is on disk (setup-rust reads this marker).
+    if os != "Linux"
+        && let Err(e) = step.append_to("GITHUB_ENV", &format!("{KEPT_FOLDER_VAR}=1"))
+    {
+        return step.fail(e, "run this step in a runner job.");
+    }
     step.say(format!("build folder: {dir}"));
     0
 }
@@ -244,12 +255,16 @@ mod tests {
             format!("[build]\ntarget-dir = '{kept}'\n[target.'cfg(all())']\nrustflags = ['--remap-path-prefix={kept}=/paddock-target']\n"),
             "the remap names the slot's own folder and one fixed target, so two slots compile the same bytes"
         );
-        assert_eq!(env, format!("PADDOCK_BUILD_FOLDER={kept}\n"));
+        assert_eq!(
+            env,
+            format!("PADDOCK_BUILD_FOLDER={kept}\n{KEPT_FOLDER_VAR}=1\n"),
+            "a kept folder says so: incremental builds pay there"
+        );
         assert!(Path::new(&kept).is_dir());
         assert_eq!(out, format!("build folder: {kept}\n"));
         let (_, _, env2, _) = go(d.path(), &ws, "macOS", "spotter-rust", "s2");
         assert!(
-            env2.ends_with("/.paddock-ci/target-spotter-rust-s2\n"),
+            env2.contains("/.paddock-ci/target-spotter-rust-s2\n"),
             "a concurrent job builds in its own slot: {env2}"
         );
     }

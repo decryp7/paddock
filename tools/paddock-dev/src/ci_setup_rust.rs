@@ -403,8 +403,18 @@ pub fn seen_by_the_job() -> String {
 /// Remove it once the pinned sccache passes a response file to rustc; cargo may drop the variable in a later release.
 pub const LEGACY_BUILD_DIR_LAYOUT: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1";
 
+/// The variable `ci build-folder` exports when the job's build folder outlives the job (a host runner's kept folder, never a fresh
+/// container's `target/`): the one fact "incremental builds pay" is read from ([`env_lines`]).
+pub use crate::ci_host::build_folder::KEPT_FOLDER_VAR;
+
 /// The lines for `$GITHUB_ENV`, in the shell's order: on Windows [`LEGACY_BUILD_DIR_LAYOUT`] follows the wrapper settings.
-pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bool) -> Vec<String> {
+///
+/// `kept`: the build folder survives to the next run, so cargo builds incrementally (CI pins `CARGO_INCREMENTAL=0` only where the folder
+/// is fresh and sccache serves the crates). The variable is left out, not set to 1: cargo then uses each profile's own default (on for
+/// dev and test, off for release, so a release build never turns incremental), and sccache, which refuses a `CARGO_INCREMENTAL=1`
+/// environment, sees only `-C incremental` arguments and compiles those crates itself (`docs/benchmarks.md`, "Incremental builds on
+/// kept build folders"). One rule for every OS and every leg: the shell twin (release and tag runs) never gets a kept-folder marker.
+pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bool, kept: bool) -> Vec<String> {
     let mut lines = vec![
         "RUSTC_WRAPPER=sccache".to_string(),
         "SCCACHE_IGNORE_SERVER_IO_ERROR=1".to_string(),
@@ -415,6 +425,7 @@ pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bo
         1..1,
         paddock_ci_config::settings::sccache::CI_KEY_ENV
             .iter()
+            .filter(|(k, _)| !(kept && *k == "CARGO_INCREMENTAL"))
             .map(|(k, v)| format!("{k}={v}")),
     );
     if windows {
@@ -957,7 +968,11 @@ impl Step<'_> {
         // sccache itself is the wrapper, never a script around it (Windows starts a .cmd through cmd.exe, whose 8191-character
         // command line rustc's arguments for a large crate exceed). Cached builds are not incremental.
         let windows = self.os() == "Windows";
-        self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows))
+        let kept = self.get(KEPT_FOLDER_VAR) == Some("1");
+        if kept {
+            self.say("setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL is not pinned to 0).");
+        }
+        self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows, kept))
     }
 
     /// The S3 store's health check: an HTTP GET that answers 2xx within curl's own limits ([`S3_HEALTH_CONNECT`], [`S3_HEALTH_MAX`]).
@@ -1464,7 +1479,7 @@ mod tests {
         assert_eq!(get(&server, "SCCACHE_S3_KEY_PREFIX").as_deref(), Some("paddock-ci/Linux-x86_64"));
         // What every later step gets: no chain, no bucket, no key; the survival settings and the error log.
         let build = s3_build_settings("/sccache", "20G", "/tmp/sccache-error.log");
-        let lines = env_lines(&Endpoint::Port(4227), &build, false).join("\n");
+        let lines = env_lines(&Endpoint::Port(4227), &build, false, false).join("\n");
         for gone in [
             "MULTILEVEL",
             "SCCACHE_BUCKET",
@@ -1571,6 +1586,7 @@ mod tests {
             &Endpoint::Socket(Path::new("s/pd-1").join("paddock-sccache.sock")),
             &[("SCCACHE_DIR".into(), "/d".into()), ("SCCACHE_CACHE_SIZE".into(), "10G".into())],
             false,
+            false,
         );
         let socket = format!("SCCACHE_SERVER_UDS={}", Path::new("s/pd-1").join("paddock-sccache.sock").display());
         assert_eq!(
@@ -1587,17 +1603,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_kept_build_folder_leaves_incremental_to_cargo_and_a_fresh_one_pins_it_off() {
+        let key = |lines: &[String]| lines.iter().any(|l| l.starts_with("CARGO_INCREMENTAL"));
+        let fresh = env_lines(&Endpoint::Port(4227), &[], false, false);
+        assert!(fresh.contains(&"CARGO_INCREMENTAL=0".to_string()), "a fresh folder: sccache serves the crates, {fresh:?}");
+        let kept = env_lines(&Endpoint::Port(4227), &[], false, true);
+        assert!(!key(&kept), "a kept folder: no CARGO_INCREMENTAL at all (never =1: sccache refuses it), {kept:?}");
+        assert!(kept.contains(&"CARGO_TERM_COLOR=always".to_string()), "the other key variable stays: {kept:?}");
+        assert_eq!(kept[0], "RUSTC_WRAPPER=sccache");
+    }
+
     // Run 8027 (job 37099): under cargo 1.100's build-dir layout, rustc for spotter_app_lib had 313 `-L dependency=` arguments, about
     // 38,000 characters; cargo fell back to an @argfile, sccache 0.19 expanded it and could not start rustc (os error 206).
     #[test]
     fn on_windows_the_wrapper_comes_with_cargos_legacy_build_dir_layout() {
-        let windows = env_lines(&Endpoint::Port(4227), &[], true);
+        let windows = env_lines(&Endpoint::Port(4227), &[], true, false);
         assert!(
             windows.contains(&"__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1".to_string()),
             "{windows:?}"
         );
         assert_eq!(windows[0], "RUSTC_WRAPPER=sccache");
-        let unix = env_lines(&Endpoint::Port(4227), &[], false);
+        let unix = env_lines(&Endpoint::Port(4227), &[], false, false);
         assert!(!unix.iter().any(|l| l.starts_with("__CARGO")), "{unix:?}");
     }
 
