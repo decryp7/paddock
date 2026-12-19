@@ -774,15 +774,15 @@ mod real {
         let tmp = crate::ci_host::canonical_tempdir();
         let home = paddock_env::winpath::real(tmp.path()).unwrap().join("home");
         let own = home.join(".paddock-ci/target-app-app-s1");
-        std::fs::create_dir_all(own.join("debug/deps")).unwrap();
+        std::fs::create_dir_all(own.join("debug/artifacts")).unwrap();
         std::fs::create_dir_all(own.join("debug/incremental/x")).unwrap();
         std::fs::write(own.join("debug/incremental/x/blob"), vec![1u8; 20_000]).unwrap();
         for i in 0..40 {
-            let f = own.join(format!("debug/deps/old-{i}.rlib"));
+            let f = own.join(format!("debug/artifacts/old-{i}.rlib"));
             std::fs::write(&f, vec![2u8; 20_000]).unwrap();
             age(&f, 30 * 86_400);
         }
-        std::fs::write(own.join("debug/deps/fresh.rlib"), vec![3u8; 20_000]).unwrap();
+        std::fs::write(own.join("debug/artifacts/fresh.rlib"), vec![3u8; 20_000]).unwrap();
         let env: HashMap<String, String> = [
             ("HOME", home.display().to_string()),
             ("RUNNER_OS", "macOS".to_string()),
@@ -818,7 +818,7 @@ mod real {
             o.notes
         );
         assert!(o.removed.iter().any(|r| r.what == "stale files"), "{:?}", o.removed);
-        assert!(own.join("debug/deps/fresh.rlib").exists(), "a fresh file stays");
+        assert!(own.join("debug/artifacts/fresh.rlib").exists(), "a fresh file stays");
         assert!(own.exists(), "the job's own folder is never removed whole");
     }
 }
