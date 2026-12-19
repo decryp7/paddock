@@ -999,7 +999,7 @@ test('paddock-dev has the same nextest ci profile as the crates, with no time li
 });
 
 /** Runs host-tools' script with a PATH of shims; `nextest` is the version the shim `cargo-nextest` reports. */
-function runHostTools(os, { kept = null, onPath = null } = {}) {
+function runHostTools(os, { kept = null, onPath = null, curl = null } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-host-tools-')));
   const body = read(join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh'));
   const version = /^VERSION=(\S+)$/m.exec(body)[1];
@@ -1010,7 +1010,9 @@ function runHostTools(os, { kept = null, onPath = null } = {}) {
   const bin = join(root, 'bin');
   mkdirSync(bin);
   // Any download fails the test: a kept or image copy must not be fetched again.
-  writeFileSync(join(bin, 'curl'), '#!/bin/sh\necho "curl was called" >&2\nexit 7\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'curl'), curl ?? '#!/bin/sh\necho "curl was called" >&2\nexit 7\n', { mode: 0o755 });
+  // The download loop waits between tries; a no-op `sleep` first on PATH keeps the test from waiting (no real sleeps).
+  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   if (kept) shim(join(root, 'home', '.paddock-ci', 'tools', 'cargo-nextest', version), kept === 'pin' ? version : kept);
   if (onPath) shim(bin, onPath === 'pin' ? version : onPath);
   const r = spawnSync('bash', ['-e', '-o', 'pipefail', join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh')], {
@@ -1033,6 +1035,14 @@ test('host-tools keeps the pinned cargo-nextest on a host and checks the version
   const missing = runHostTools('macOS');
   assert.notEqual(missing.status, 0, 'a missing copy is downloaded (the curl shim fails here)');
   assert.match(missing.stderr, /curl was called/);
+});
+
+test('host-tools: a curl that exits 0 and writes no file is a failed download, not a checksum of nothing', () => {
+  // The macOS 27.3 curl does this after a failed transfer with --retry (docs/lessons.md); the `[ -f ]` check of the loop sees it.
+  const r = runHostTools('macOS', { curl: '#!/bin/sh\necho "curl: (22) The requested URL returned error: 404" >&2\nexit 0\n' });
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /cargo-nextest .* download failed/);
+  assert.doesNotMatch(r.stdout + r.stderr, /checksum mismatch/);
 });
 
 test('the host-tools pin is a release version with SHA-256 sums', () => {
