@@ -909,9 +909,10 @@ impl Chromium {
     /// may not offer to restore them at its next start.
     ///
     /// Chrome on macOS holds a quit that finds a download in progress on a modal alert nobody answers (`NSAlert runModal`; CI run
-    /// 11032 waited 300 s), and from then on answers no DevTools command, so a cancel after `Browser.close` cannot help. The limit
-    /// that leaves: a browser's very first download, when it begins in the moment between the look and `Browser.close`, can still
-    /// hold the quit; the tree is then ended when the grace is over.
+    /// 11032 waited 300 s), and from then on answers no DevTools command, so a cancel after `Browser.close` cannot help. What is
+    /// left: a browser's very first download can begin in the moment between the look and `Browser.close`; and a page that started
+    /// many downloads still held the quit in 3 of 980 closes although every reported download had ended (cause open,
+    /// docs/lessons.md). The tree is then ended when the grace is over.
     /// Ending a browser that is still starting by force can leave a copy of it
     /// behind on macOS (the code-sign clone), so every normal end comes through here. Returns true when it exited by itself.
     /// Idempotent.
