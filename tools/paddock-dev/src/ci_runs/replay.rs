@@ -1115,8 +1115,14 @@ fn a_recorded_trains_rule54_is_dispatched_beside_its_ci_run_and_another_tips_is_
     let (mut f, _) = server_at(at, &other, BU_THROWAWAY_HEAD);
     let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", &other);
     // Decision 783: the dispatcher waits for no run on a runner; it names the one in flight.
-    assert!(matches!(r, Dispatched::Yes { waited } if waited.is_zero()), "another tip goes at once too: {r:?}: {log}");
-    assert!(log.contains("10475") && log.contains("not waiting"), "and the log names the run in flight: {log}");
+    assert!(
+        matches!(r, Dispatched::Yes { waited } if waited.is_zero()),
+        "another tip goes at once too: {r:?}: {log}"
+    );
+    assert!(
+        log.contains("10475") && log.contains("not waiting"),
+        "and the log names the run in flight: {log}"
+    );
     assert_eq!(f.posted().len(), 1, "one dispatch was sent");
 }
 

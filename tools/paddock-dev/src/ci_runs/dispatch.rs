@@ -1033,7 +1033,9 @@ mod tests {
         assert_eq!(t, Duration::ZERO, "nothing slept: {log}");
         assert!(!log.contains("runner to be free"), "{log}");
         assert!(
-            log.contains("2 other run(s) in flight on macOS: 7960 (mac.yml, in_progress) on macOS, 7961 (mac2.yml, queued) on macOS; not waiting"),
+            log.contains(
+                "2 other run(s) in flight on macOS: 7960 (mac.yml, in_progress) on macOS, 7961 (mac2.yml, queued) on macOS; not waiting"
+            ),
             "{log}"
         );
         assert!(!log.contains("secret-token"));
@@ -1056,7 +1058,6 @@ mod tests {
         assert_eq!(http.gets, 1, "only the one look for a train run: {log}");
         assert!(log.contains("uses no single-machine runner"), "{log}");
     }
-
 
     fn go_ref(http: &mut Script, wf: &str, git_ref: &str) -> (Result<Dispatched, String>, String) {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
