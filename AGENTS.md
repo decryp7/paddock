@@ -86,8 +86,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   origin branch (read live with git, read-only, as `./dev check new-id` reads ids), replaces every mention of the slug in tracked Rust, JS, TOML and
   md files (`rule NEW-<slug>`, a bare `NEW-<slug>`; an `ADR NEW-<slug>` stays), sets the rule field of a check that names it and refreshes the
   generated check lists. Each assignment is an event `rule-number` in events.clef. C31 warns about a placeholder on a branch and refuses it on the
-  main role (read with `ci_runs/role.rs`, never a branch name). A branch that already holds main is not merged, so run `./dev rules number` on it
-  before you land it.
+  main role (read with `ci_runs/role.rs`, never a branch name). A branch that already holds main is numbered the same way (the step runs on
+  the landing tree in every case; no placeholder means no commit), and its numbering commit is push-checked and pushed.
 - **Build folders.** One build folder per app per worktree, kept between tasks for the same app (reusing it is what makes
   rebuilds fast). **Get the folder from `./dev worktree build-dir <workspace>`** (it prints `<dev-targets>/<worktree>-<hash>-<workspace>`
   and records it with an owner record linked to your worktree, so `./dev worktree drop`, `clean` and `disk clean` remove it with the

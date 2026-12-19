@@ -784,7 +784,7 @@ move when they are next touched.
 114. **A new tool path whose output another check judges is tested end to end through that real check, never a
 stand-in** (user decision 309, 2026-12-07). The test builds the output with the tool's own code and feeds it to the real judge (the merge
 check, the planner, the conformance check), and a positive control shows the judge still refuses the near misses. It extends
-NEW-pixel-promise-from-pixels from charts to the tools. *Why:* the activated trial of decision 306 passed its unit test against an `ok`
+the idea that a promise about pixels is checked against real pixels, from charts to the tools. *Why:* the activated trial of decision 306 passed its unit test against an `ok`
 closure and was refused by the real merge check on first use ([lessons.md](lessons.md)). Status: in force.
 
 ## A unit test reads its own fixture (user decision 316, 2026-12-07)
