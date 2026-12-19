@@ -28,3 +28,40 @@ test('makeApp leaves no folder behind when its process ends', () => {
     rmSync(temp, { recursive: true, force: true });
   }
 });
+
+// full-checkout.test.mjs made a repository per test with a plain mkdtempSync and never removed it: 7,217 `full-checkout-*`
+// folders piled up in the machine's test temp folder. Running the file itself, with its own temp folder, shows what it leaves.
+test('full-checkout.test.mjs leaves nothing in its temp folder, whether its tests pass or not', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'helpers-cleanup-fc-'));
+  try {
+    execFileSync(process.execPath, ['--test', join(import.meta.dirname, 'full-checkout.test.mjs')], {
+      env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp },
+      stdio: 'pipe',
+    });
+    assert.deepEqual(readdirSync(temp), [], 'entries left in the temp folder');
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('makeTempDir folders are removed when the process ends, also when it fails', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'helpers-cleanup-td-'));
+  try {
+    const helpers = pathToFileURL(join(import.meta.dirname, 'helpers.mjs')).href;
+    const script = `import { makeTempDir } from ${JSON.stringify(helpers)};
+      console.log(JSON.stringify([makeTempDir('full-checkout-'), makeTempDir('no-repo-')]));
+      process.exitCode = 1;`;
+    let out = '';
+    try {
+      execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp }, encoding: 'utf8', stdio: 'pipe' });
+    } catch (e) {
+      out = String(e.stdout);
+    }
+    const made = JSON.parse(out.trim().split('\n').pop());
+    assert.equal(made.length, 2);
+    assert.ok(made[0].includes('full-checkout-'), 'the name keeps its prefix, so the clean-up tool can tell whose it is');
+    assert.deepEqual(readdirSync(temp), [], 'entries left in the temp folder');
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});

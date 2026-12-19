@@ -459,3 +459,45 @@ fn an_unmarked_repository_or_a_marker_outside_a_test_temp_folder_is_still_kept()
     let r = paddock_dev::safe_remove::check_with(&elsewhere, std::slice::from_ref(&fx.root), Ok(Vec::new()));
     assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "{r:?}");
 }
+
+/// A test temp folder holding a plain clone-less repository with a commit, named `entry` directly inside it (as `mkdtempSync` made
+/// `full-checkout-AbC123`), owned by `owner`.
+fn test_tmp_with_named_repo(fx: &Fixture, name: &str, owner: &str, entry: &str) -> PathBuf {
+    let dir = fx.root.join("tt").join(name);
+    let repo = dir.join(entry);
+    std::fs::create_dir_all(&repo).unwrap();
+    paddock_dev::disk::record::write(
+        &dir,
+        &paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Build, owner),
+    )
+    .unwrap();
+    fx.git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    fx.git(&repo, &["add", "a.txt"]);
+    fx.git(&repo, &["commit", "-qm", "init"]);
+    dir
+}
+
+/// 7,217 `full-checkout-*` repositories (a conformance test's own, never pushed) made `worktree clean` keep the whole test temp folder.
+#[test]
+fn a_repository_named_by_temp_prefixes_inside_a_test_temp_folder_is_the_tests_own_and_may_be_removed() {
+    let fx = Fixture::new();
+    let dir = test_tmp_with_named_repo(&fx, "c1", paddock_dev::kept_folders::TEST_TMP_OWNER, "full-checkout-AbC123");
+    let proof = paddock_dev::safe_remove::check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+    assert!(proof.is_ok(), "{proof:?}");
+}
+
+/// Positive controls: today's protection is unchanged for everything else.
+#[test]
+fn an_undeclared_clone_or_a_declared_name_outside_a_test_temp_folder_or_with_the_wrong_suffix_is_still_kept() {
+    let fx = Fixture::new();
+    let someone = test_tmp_with_named_repo(&fx, "d1", paddock_dev::kept_folders::TEST_TMP_OWNER, "my-feature-AbC123");
+    let r = paddock_dev::safe_remove::check_with(&someone, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "an undeclared clone with unpushed commits keeps the folder: {r:?}");
+    let elsewhere = test_tmp_with_named_repo(&fx, "d2", "implementer:probe", "full-checkout-AbC123");
+    let r = paddock_dev::safe_remove::check_with(&elsewhere, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "{r:?}");
+    let wrong = test_tmp_with_named_repo(&fx, "d3", paddock_dev::kept_folders::TEST_TMP_OWNER, "full-checkout-work");
+    let r = paddock_dev::safe_remove::check_with(&wrong, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "a name that mkdtemp could not have made is not claimed: {r:?}");
+}

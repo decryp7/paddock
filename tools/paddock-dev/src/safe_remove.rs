@@ -10,7 +10,9 @@
 //!   files), has no stash, has a remote, and has no commit that is on no remote; a linked worktree is also not locked and not
 //!   claimed by an agent. The one exception: inside a worktree's test temp folder (owner record
 //!   [`crate::kept_folders::TEST_TMP_OWNER`]), a repository the test kit marked as a fixture (`paddock_env::test_fixture`) is the
-//!   kit's scratch, rebuilt from its recipe, and needs no git proof (landings kept those folders with "N commits that are on no remote").
+//!   kit's scratch, rebuilt from its recipe, and needs no git proof (landings kept those folders with "N commits that are on no remote");
+//!   so is a full repository below an entry of that folder whose name `disk/temp-prefixes.toml` declares as a test's own
+//!   (`full-checkout-AbC123`: a test's throw-away clone, never pushed).
 //!
 //! [`remove_under`] (in `safe_remove/guard.rs`) is the lighter entry the CI host steps use for paths that are not recorded folders
 //! (a file, a link, a cache folder): strictly under an explicit root that is not a home folder, a drive root or a top-level
@@ -76,14 +78,31 @@ pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, 
         return Err("a process has its current folder inside".into());
     }
     let repos = find_repos(&real, limit, entries)?;
+    let declared = if test_tmp { crate::disk::temp::declared().ok() } else { None };
     for r in &repos {
         if test_tmp && paddock_env::test_fixture::is_marked(r) {
+            continue;
+        }
+        if declared.as_ref().is_some_and(|d| is_declared_test_clone(d, &real, r)) {
             continue;
         }
         repo_proof(r, &real)?;
     }
     let linked_worktree = std::fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_file());
     Ok(Proof { linked_worktree, repos })
+}
+
+/// Whether `repo`, found inside a worktree's own test temp folder `top`, is a test's own leftover: a full repository (not a linked
+/// worktree) below an entry of `top` whose name `temp-prefixes.toml` claims as exactly what `mkdtemp` makes (`full-checkout-AbC123`; a loose `any` prefix such as `paddock-` proves nothing). Such a
+/// clone has no remote by construction and is nobody's work; any other repository keeps the git proof.
+fn is_declared_test_clone(declared: &crate::disk::temp::Decl, top: &Path, repo: &Path) -> bool {
+    let is_full_repo = std::fs::symlink_metadata(repo.join(".git")).is_ok_and(|m| m.is_dir());
+    let entry = repo
+        .strip_prefix(top)
+        .ok()
+        .and_then(|rel| rel.components().next())
+        .and_then(|c| c.as_os_str().to_str());
+    is_full_repo && entry.is_some_and(|name| declared.claim(name).is_some_and(|p| p.suffix == crate::disk::temp::Suffix::Mkdtemp))
 }
 
 /// The home folder as the environment names it, when it does.
