@@ -4853,3 +4853,33 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Folder size:** the incremental caches of macOS slot 1 are 2.2 to 2.3 GiB on a 19.7 GiB folder, 22 GiB in all, over the 20 GiB cap of
   `prune-build-folder`; slots 2 to 4 had not run the leg and hold none. Windows folder size: not measured.
 - **Not measured:** Windows incremental cache size and Defender effect; the `crate` legs (their trials rebuilt nothing); a landing run.
+
+### 2026-12-20, a plan reads its revision in process, places OS code on demand and keeps what it parsed (perf/plan-process-starts)
+
+- **Question:** where does the time of one plan and of one `read_graph` go, and what does each cut save?
+- **Commit:** d6f0b522f7 against 12905f3ae3 (main 95dca8df6e plus one commit that changes tests and a comment)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.3; 1-minute load 18 to 31 for the release runs and the first debug round, up to
+  69 in the second debug round (an indication, not a quiet run)
+- **Command:** prebuilt binaries, run in turn (before, after), one at a time: `paddock-dev plan origin/main` on d6f0b522f7, and the test binary with
+  `--exact golden::<test> --nocapture`; memory is "peak memory footprint" of `/usr/bin/time -l`
+- **Counts before** (this repository, about 17,000 files): one plan of `origin/main..HEAD` made 3,964 round trips to `git cat-file` and read
+  3,960 files, 48 MB, each time; `read_graph` started `cargo metadata` 24 times (0.5 s) and read 4,286 Rust files, 54 MB, for the OS
+  placement: 92% of its time, for an answer only the CI matrix, the narrowed legs, the test cache and the push gate ask for.
+- **Counts after:** 2 round trips per plan (base and head to commit ids); the placement is derived at the first question, once per graph;
+  a second plan on one graph parses only the blobs it has not seen (two plans of one tree: 0 Rust sources and 0 scripts).
+
+  | What | Release before | Release after | Debug before | Debug after |
+  |---|---|---|---|---|
+  | `plan origin/main` (3 runs) | 2.86 to 2.89 s | 1.72 to 2.32 s | 9.74 to 9.88 s | 3.54 to 4.63 s |
+  | `read_graph` (4 runs release, 2 debug) | 1.0 to 1.8 s | 0.4 s | 6.6 to 7.0 s | 0.5 s |
+  | `graph_guard_edits_mark_conformance` (4 plans) | 8.2 to 9.2 s | 2.7 s | 23.7 s | 6.8 s |
+  | `graph_workflow_action_and_script_edits_narrow_the_plan` (19 plans) | 19.1 to 19.2 s | 5.2 s | 36.7 s | 10.2 s |
+
+  The debug columns of the last three rows are the first round; in the second, at a load that rose to 69, the two tests took 48.3 and
+  55.1 s before, 12.2 and 19.0 s after. A later plan on the same graph took 0.2 to 0.3 s (release) against 1.7 s.
+- **Answers:** the two binaries printed the same bytes for `plan origin/main`; the recorded goldens are unchanged.
+- **Memory:** the kept answers are 3.4 MB after one plan and 3.5 MB after a plan over 40 commits. The whole plan process peaks at 181 to 199 MB
+  (release; 161 to 187 MB before), mostly the object cache of gix (16 MB for each reader) and the trees kept by it. The workflow test,
+  four plans at once, peaks at 690 to 714 MB (539 to 559 MB before).
+- **Not cut:** the 24 `cargo metadata` starts (0.5 s of the Mac's time one after another; more on Windows, where the split is not measured).
+- **Not measured:** Windows and Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
