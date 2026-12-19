@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-testkit`: a copied git fixture holds the repository's files only
+- `git_fixture::copy_tree` leaves out the template's `.ready` marker, which `git add -A` in a test committed. An evicted template is renamed
+  away before it is deleted, so a process that dies meanwhile leaves no half of it under its name. A template the system refuses to rename
+  into place fails with that reason; before, the test got a folder that was not there.
+
 ### `paddock-chromium`: a browser closed right after a download quits by itself
 - `Page::navigate` on an address that turns into a download returns its error only once the browser reported the denied download ended (within
   the load's timeout, and at once when the tab or the connection goes). When the browser reported any download,

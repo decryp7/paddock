@@ -4889,3 +4889,20 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   test; run 11082 (3ae6ad60b8) took 22.2 s and 25.3 s: copy 5.9 s, `read_graph` 2.6 s, the first plan 7.6 s, each later one 1.4 to 2.1 s.
   In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
 - **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
+
+## 2026-12-20: The planner's fixture repository built once per machine (`golden::fixture_repo`, chore/c174-tests-it)
+
+- **Machine:** Apple M4 Pro, macOS 27.3; debug test binaries of a8def12b9d (before) and of this branch (after)
+- **Command:** each test alone with `--exact`, with a wrapper named `git` first in `PATH` that writes one line per start. The starts the program
+  under test makes itself (`dev plan`) are not in the counts: its environment is cleared.
+- **Counts:** one fixture was 42 starts, 35 of them for the 11 `step-*` commits that only the tests of `cases.json` read.
+
+  | Test | git starts before | After, template there | After, first test of the build |
+  |---|---|---|---|
+  | `recorded_command_line_cases_…` (9 fixtures) | 431 | 53 | 95 |
+  | `ci_plan_declares_a_scope_…` (9) | 387 | 9 | 51 |
+  | `a_member_run_narrows_nextest_…` (6) | 276 | 24 | 66 |
+  | `the_plan_job_log_and_outputs_…` (7) | 336 | 42 | 84 |
+- **Windows before** (run 11084, a8def12b9d, the four side by side, quiet): 52.8, 43.6, 32.1 and 40.4 s.
+- **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
+  775 and 583 s in nightly 11079.
