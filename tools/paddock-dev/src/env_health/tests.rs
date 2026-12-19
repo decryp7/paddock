@@ -676,7 +676,9 @@ mod real {
         };
         let dir = crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE));
         let held = crate::disk::self_clean::take_lock(&dir).unwrap();
-        let e = super::super::prune_lock(&s).err().expect("the lock is held");
+        let Err(e) = super::super::prune_lock(&s) else {
+            panic!("the lock is held")
+        };
         assert!(e.contains("holds the lock"), "{e}");
         drop(held);
         assert!(super::super::prune_lock(&s).is_ok(), "free once the first ends");
@@ -719,7 +721,9 @@ mod real {
         if readable {
             return; // running as a user that ignores permissions: the unreadable folder cannot be made here
         }
-        let p = held.err().expect("a folder that cannot be read is not proved free");
+        let Err(p) = held else {
+            panic!("a folder that cannot be read is not proved free")
+        };
         assert!(p.ends_with("debug"), "the unreadable folder is named: {p:?}");
     }
 
