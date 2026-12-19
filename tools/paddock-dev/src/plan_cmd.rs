@@ -262,13 +262,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
     let reference = env("GITHUB_REF").unwrap_or_default();
     let plan_app = env("PLAN_APP").filter(|a| !a.is_empty());
-    // The one line that says which role the run was read as (ci_runs::role, the one reader): a landing that is read as another role
-    // switches off the records, the publish, the landing scope and the yielding, and this line is where that shows first.
-    log(&crate::ci_runs::role::describe(
-        &event,
-        &reference,
-        env(crate::ci_runs::role::DISPATCH_ID_ENV).as_deref(),
-    ));
     let mut http = CurlHttp;
     let green = if event == "push" && reference == "refs/heads/main" {
         // A workflow command is read from standard output; with `--app` standard output is the answer, so it goes to the log.
@@ -418,6 +411,13 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         Some(p) => log(&format!("base: only {p}, every leg (a tag's gates)")),
         None => log(&format!("base: {reason}")),
     }
+    // The one line that says which role the run was read as (ci_runs::role, the one reader): a landing that is read as another role
+    // switches off the records, the publish, the landing scope and the yielding, and this line is where that shows first.
+    log(&crate::ci_runs::role::describe(
+        &event,
+        &reference,
+        env(crate::ci_runs::role::DISPATCH_ID_ENV).as_deref(),
+    ));
     log("planner: graph");
     // A workflow command is read from standard output; with `--app` standard output is the answer, so there it goes to the log (the
     // app's job summary says it).

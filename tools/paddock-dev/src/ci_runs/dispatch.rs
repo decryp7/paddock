@@ -986,13 +986,16 @@ pub fn declares_dispatch_id(workflow: &str, read: ReadWorkflow<'_>) -> bool {
         .is_some_and(|t| t.takes_input(DISPATCH_ID))
 }
 
+/// The inputs of a dispatch and the token it carries, if the workflow declares one.
+pub type Tokened = (Vec<(String, String)>, Option<String>);
+
 /// The inputs with a new [`DISPATCH_ID`] added when the workflow declares it (a caller's own non-empty one is kept); the token, if any.
 pub fn with_dispatch_id(
     workflow: &str,
     read: ReadWorkflow<'_>,
     mut inputs: Vec<(String, String)>,
     landing: bool,
-) -> Result<(Vec<(String, String)>, Option<String>), String> {
+) -> Result<Tokened, String> {
     if let Some(id) = inputs
         .iter()
         .find(|(k, v)| k == DISPATCH_ID && !v.is_empty())
