@@ -1,6 +1,6 @@
 // ci-runs-reader: ci schedule-skip: is a train in CI (queued or running dispatch runs)
 //! `ci schedule-skip`: whether a scheduled run on `main` ends early because a train is in CI (user, 2026-11-12; ADR 0093
-//! amendment). A train's runs are `workflow_dispatch` runs on a `train/*` branch; while one is queued or running, `main` is about
+//! amendment). A landing's runs are `workflow_dispatch` runs that declared themselves one (`ci dispatch --landing`; a train's too); while one is queued or running, `main` is about
 //! to move, so a scheduled full suite on today's `main` measures a tree that is about to be replaced and takes runner slots
 //! from the train.
 //!
@@ -297,18 +297,19 @@ pub fn yield_notice(trains: &[TrainRun]) -> String {
     )
 }
 
-/// The train branch a run's `path` names (`ci.yml@refs/heads/train/x` is `train/x`), `None` for any other ref.
-pub fn train_branch(path: &str) -> Option<&str> {
-    path.split_once('@')
-        .and_then(|(_, r)| r.strip_prefix("refs/heads/"))
-        .filter(|b| b.starts_with("train/"))
+/// The branch of a landing run (`ci.yml@refs/heads/ci/x` declared a landing is `ci/x`; a train's too), `None` for any other run: the
+/// role is [`super::role::of_run`]'s to say.
+pub fn landing_branch(r: &RunInfo) -> Option<&str> {
+    (super::role::of_run(r) == super::role::Role::Landing)
+        .then(|| r.git_ref().strip_prefix("refs/heads/"))
+        .flatten()
 }
 
 /// The queued or running dispatch runs on train branches among `runs`, split into the ones that count and the stale ones.
 pub fn trains_in_ci(runs: &[RunInfo], now_ms: f64) -> (Vec<TrainRun>, Vec<TrainRun>) {
     let (mut live, mut stale) = (Vec::new(), Vec::new());
     for r in runs.iter().filter(|r| r.event == "workflow_dispatch" && !r.finished()) {
-        let Some(branch) = train_branch(&r.path) else { continue };
+        let Some(branch) = landing_branch(r) else { continue };
         let t = TrainRun {
             id: r.id,
             branch: branch.to_string(),
@@ -674,8 +675,25 @@ mod tests {
             50,
             "a page of runs older than a day ends the reading"
         );
-        assert_eq!(train_branch("ci.yml@refs/heads/train/a"), Some("train/a"));
-        assert_eq!(train_branch("ci.yml@refs/heads/main"), None);
-        assert_eq!(train_branch("ci.yml@refs/tags/train/a"), None);
+        let at = |path: &str, event: &str, title: &str| {
+            let mut r = run(1, path, event, "queued", NOW);
+            r.title = title.into();
+            r
+        };
+        assert_eq!(landing_branch(&at("ci.yml@refs/heads/train/a", "workflow_dispatch", "")), Some("train/a"));
+        assert_eq!(landing_branch(&at("ci.yml@refs/heads/main", "workflow_dispatch", "")), None);
+        assert_eq!(landing_branch(&at("ci.yml@refs/tags/train/a", "workflow_dispatch", "")), None);
+    }
+
+    #[test]
+    fn a_declared_landing_run_on_a_branch_skips_a_scheduled_run_and_an_undeclared_dispatch_does_not() {
+        let mut landing = run(5, "ci.yml@refs/heads/ci/landing-run-role", "workflow_dispatch", "in_progress", NOW);
+        landing.title = "ci [dispatch 0123456789abcdef.full.landing]".into();
+        let (live, _) = trains_in_ci(&[landing.clone()], now());
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].branch, "ci/landing-run-role");
+        let mut plain = landing;
+        plain.title = "ci [dispatch 0123456789abcdef.full]".into();
+        assert!(trains_in_ci(&[plain], now()).0.is_empty(), "a trial or a manual run is no landing");
     }
 }

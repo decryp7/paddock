@@ -1147,7 +1147,7 @@ pub fn dispatch_held(
     log: &mut dyn std::io::Write,
 ) -> Result<Sent, String> {
     // The landing dispatch (a full ci.yml run on the train) tests the train's diff from main's last complete commit (ADR 0117 WP-8).
-    let inputs = crate::ci_runs::landing::with_real_landing_base(http, &d.target, d.root, workflow, d.git_ref, inputs.to_vec());
+    let inputs = crate::ci_runs::landing::with_real_landing_base(http, &d.target, d.root, workflow, d.git_ref, false, inputs.to_vec());
     let kv: Vec<String> = inputs.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let mut req = dispatch::parse_request(workflow, d.git_ref, &kv, &format!("{}s", d.max_wait.as_secs().max(1)), None)?;
     let root = d.root.to_path_buf();
@@ -1160,7 +1160,7 @@ pub fn dispatch_held(
         });
     }
     req.quiet = d.quiet;
-    let (with_id, id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs));
+    let (with_id, id) = dispatch::with_dispatch_id(&req.workflow, &read, std::mem::take(&mut req.inputs), false);
     req.inputs = with_id;
     let Some(id) = id else {
         return Err(format!(

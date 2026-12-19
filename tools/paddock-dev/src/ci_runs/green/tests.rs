@@ -840,11 +840,23 @@ fn the_search_with_a_touched_measure_reads_the_run_list_once() {
 // ---- ADR 0117 WP-8: the base of a train's landing dispatch (G1, G14) ----
 
 fn landing_inputs(f: &mut Fake, git_ref: &str, inputs: &[(&str, &str)], chain: &[String]) -> (Vec<(String, String)>, Vec<String>) {
+    landing_inputs_as(f, git_ref, false, inputs, chain)
+}
+
+/// [`landing_inputs`] for a dispatch that declares itself a landing (`ci dispatch --landing`) or not.
+fn landing_inputs_as(
+    f: &mut Fake,
+    git_ref: &str,
+    landing: bool,
+    inputs: &[(&str, &str)],
+    chain: &[String],
+) -> (Vec<(String, String)>, Vec<String>) {
     let given: Vec<(String, String)> = inputs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let mut said = Vec::new();
     let got = super::super::landing::with_landing_base(
         "ci.yml",
         git_ref,
+        landing,
         given,
         &mut || Ok(base(f, chain, touched(&[])).map(|b| (b.sha, b.run))),
         &mut |l| said.push(l.to_string()),
@@ -875,7 +887,7 @@ fn a_train_dispatch_without_a_complete_base_stays_as_it_was_and_the_run_tests_ev
     assert!(got.is_empty(), "{got:?}");
     assert!(said.iter().any(|l| l.contains("tests everything")), "{said:?}");
     let mut said = Vec::new();
-    let got = super::super::landing::with_landing_base("ci.yml", "train/x", vec![], &mut || Err("HTTP 500".into()), &mut |l| {
+    let got = super::super::landing::with_landing_base("ci.yml", "train/x", false, vec![], &mut || Err("HTTP 500".into()), &mut |l| {
         said.push(l.to_string())
     });
     assert!(got.is_empty() && said.iter().any(|l| l.contains("HTTP 500")), "{got:?} {said:?}");
@@ -902,6 +914,7 @@ fn only_a_full_ci_dispatch_on_a_train_is_a_landing_run_nightly_tags_and_the_othe
         let got = super::super::landing::with_landing_base(
             "ci.yml",
             git_ref,
+            false,
             given.clone(),
             &mut || {
                 asked = true;
@@ -912,8 +925,21 @@ fn only_a_full_ci_dispatch_on_a_train_is_a_landing_run_nightly_tags_and_the_othe
         assert!(!asked && got == given, "{git_ref} {inputs:?}: asked={asked} got={got:?}");
     }
     // Another workflow (an app's own) is not ci.yml.
-    let got = super::super::landing::with_landing_base("dyno.yml", "train/x", vec![], &mut || Ok(Some(("a".into(), 1))), &mut |_| {});
+    let got = super::super::landing::with_landing_base("dyno.yml", "train/x", false, vec![], &mut || Ok(Some(("a".into(), 1))), &mut |_| {});
     assert!(got.is_empty());
+}
+
+#[test]
+fn a_dispatch_that_declares_a_landing_on_a_branch_carries_the_landing_base_and_an_undeclared_one_does_not() {
+    // `./dev land` dispatches the branch itself (no train ref): the declaration is what makes it a landing run.
+    let tip = sha(2);
+    let mut f = server(&[Run::train(8554, &tip, "success")]);
+    let chain = std::slice::from_ref(&tip);
+    let (got, _) = landing_inputs_as(&mut f, "ci/landing-run-role", true, &[], chain);
+    assert_eq!(got, vec![("landing_base".to_string(), tip.clone())]);
+    assert!(landing_inputs_as(&mut f, "ci/landing-run-role", false, &[], chain).0.is_empty(), "no declaration, no landing");
+    assert!(landing_inputs_as(&mut f, "main", true, &[], chain).0.is_empty(), "main is no landing");
+    assert!(landing_inputs_as(&mut f, "ci/x", true, &[("base", "abc")], chain).0 == vec![("base".to_string(), "abc".to_string())]);
 }
 
 #[test]

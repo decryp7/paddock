@@ -210,7 +210,7 @@ fn real_record() -> Record {
         run: "9350".into(),
         job: "crate (windows-latest)".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/2026-11-28-ab".into(),
+        git_ref: "refs/heads/main".into(),
         commit: "0123456789abcdef0123456789abcdef01234567".into(),
         tests: 412,
         secs: 38.5,

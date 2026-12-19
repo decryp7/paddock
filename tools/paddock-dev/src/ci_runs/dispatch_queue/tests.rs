@@ -131,7 +131,22 @@ fn only_a_builders_trial_is_queued_not_a_member_trial_or_a_train() {
         "an integrator's member trial is train work"
     );
     assert!(!is_builder_trial("train/2026-12-12-bk") && !is_builder_trial("main"));
-    assert!(goes_first("train/x") && goes_first("throwaway/rule54-train-x-abc-1") && !goes_first("trial/x"));
+    let run = |git_ref: &str, title: &str| crate::ci_runs::client::RunInfo {
+        id: 1,
+        path: format!("ci.yml@{git_ref}"),
+        event: "workflow_dispatch".into(),
+        status: "queued".into(),
+        conclusion: String::new(),
+        head_sha: "h".into(),
+        head_branch: String::new(),
+        created_at: String::new(),
+        run_attempt: 1,
+        title: title.into(),
+    };
+    let landing = "ci [dispatch 0123456789abcdef.full.landing]";
+    assert!(goes_first(&run("refs/heads/train/x", "")) && goes_first(&run("refs/heads/throwaway/rule54-train-x-abc-1", "")));
+    assert!(goes_first(&run("refs/heads/ci/x", landing)), "a declared landing goes first");
+    assert!(!goes_first(&run("refs/heads/ci/x", "")) && !goes_first(&run("refs/heads/trial/x", landing)));
 }
 
 #[test]

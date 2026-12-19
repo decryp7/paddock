@@ -104,7 +104,7 @@ pub fn outranks(r: &RunInfo) -> bool {
     if r.finished() || is_gate_ref(r.git_ref()) {
         return false;
     }
-    super::dispatch::goes_first(r.git_ref())
+    super::dispatch::goes_first(r)
         || r.event == "schedule"
         || (r.event == "push" && r.git_ref().strip_prefix("refs/heads/") == Some("main"))
 }

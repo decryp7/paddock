@@ -545,7 +545,7 @@ impl Ports for Real {
         let ran = self.own(
             "dispatch",
             &wt,
-            &["ci", "dispatch", "ci.yml", "--ref", branch, "--max", &max],
+            &["ci", "dispatch", "ci.yml", "--ref", branch, "--landing", "--max", &max],
             self.max,
         )?;
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
@@ -621,7 +621,7 @@ impl Ports for Real {
         let ran = self.own(
             "round",
             &wt,
-            &["ci", "dispatch", "ci.yml", "--ref", branch, "--input", &input, "--max", &max],
+            &["ci", "dispatch", "ci.yml", "--ref", branch, "--landing", "--input", &input, "--max", &max],
             self.max,
         )?;
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch (failed-only round)"))

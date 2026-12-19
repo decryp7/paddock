@@ -198,15 +198,15 @@ fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
     Ok(Report::new(serde_json::Value::Object(data), lines.join("\n")))
 }
 
-/// The apps a train's landing run switches on: the ones its plan reaches (every app when the plan is everything), when the run is a
-/// full dispatch of a `train/*` ref with a landing base. Anything else (a topic ref, a member run, no landing base) switches none on.
+/// The apps a landing run switches on: the ones its plan reaches (every app when the plan is everything), when the run's role is landing
+/// ([`crate::ci_runs::role`]) and it has a landing base. Anything else (a trial, a member run, no landing base) switches none on.
 fn landing_reached_apps(
-    reference: &str,
+    role: crate::ci_runs::role::Role,
     landing_base: &str,
     planned: &serde_json::Value,
     apps: &std::collections::BTreeSet<String>,
 ) -> Vec<String> {
-    if !reference.starts_with("refs/heads/train/") || landing_base.trim().is_empty() {
+    if role != crate::ci_runs::role::Role::Landing || landing_base.trim().is_empty() {
         return Vec::new();
     }
     if planned["all"] == serde_json::Value::Bool(true) {
@@ -332,7 +332,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // A train's landing run tests the inactive apps the train reaches (user decision 382, rule 54 (a3)): the counting run is on the exact
     // commit that lands, so rule 54 builds only their installers. Any other run leaves the set alone.
     let landing_apps = if plan_app.is_none() && !every {
-        landing_reached_apps(&reference, &env("PLAN_LANDING_BASE").unwrap_or_default(), &planned, &graph.apps)
+        landing_reached_apps(crate::ci_runs::role::of_env(&env), &env("PLAN_LANDING_BASE").unwrap_or_default(), &planned, &graph.apps)
     } else {
         Vec::new()
     };
@@ -939,6 +939,21 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_landing_run_with_a_landing_base_switches_on_the_apps_its_plan_reaches() {
+        use crate::ci_runs::role::Role;
+        let apps: std::collections::BTreeSet<String> = ["dyno", "debrief"].iter().map(|a| a.to_string()).collect();
+        let planned = serde_json::json!({"all": false, "apps": ["dyno", "not-an-app"]});
+        assert_eq!(landing_reached_apps(Role::Landing, "abc", &planned, &apps), ["dyno"]);
+        let everything = serde_json::json!({"all": true});
+        assert_eq!(landing_reached_apps(Role::Landing, "abc", &everything, &apps).len(), 2);
+        // Every other role, and a landing with no base, switches none on.
+        for role in [Role::Trial, Role::Main, Role::Scheduled, Role::Rule54, Role::Other] {
+            assert!(landing_reached_apps(role, "abc", &planned, &apps).is_empty(), "{role:?}");
+        }
+        assert!(landing_reached_apps(Role::Landing, " ", &planned, &apps).is_empty());
+    }
 
     struct Fake {
         pages: Vec<Result<Value, String>>,

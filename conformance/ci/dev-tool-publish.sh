@@ -22,15 +22,15 @@ phase() { local now; now=$(date +%s); echo "dev-tool: $1 ($((now - phase_t0)) s 
 summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$*" >>"$GITHUB_STEP_SUMMARY"; }
 
 # ---- CI tier: `dev-tool-publish.sh --ci-tier <file>` (ADR 0126, decisions 2 and 4) ------------------------------
-# Uploads the tool a train run's prebuild job holds (<file>, built or found by ./dev) to the CI tier, the generic package `paddock-dev`
+# Uploads the tool a landing run's prebuild job holds (<file>, built or found by ./dev) to the CI tier, the generic package `paddock-dev`
 # of the organisation `paddock-build-ci`, in the layout of the main store. It builds nothing. It never fails the job: every refusal and
 # every failure is one `::warning::`, one outcome line (`dev-tool-prebuild: published yes | already (...) | skipped: ... | failed: ...`)
 # and exit 0, because the Windows legs build the tool themselves when the tier lacks it.
 #
 # Environment: CI_PUBLISH_TOKEN (the secret DEV_TOOL_CI_PUBLISH_TOKEN: a bot that can write only `paddock-build-ci`; the only token this
 # mode uses: PUBLISH_TOKEN, the main store's, is never read here), PADDOCK_DEV_CI_PACKAGES (the tier's base URL), PADDOCK_DEV_PACKAGES
-# and PADDOCK_DEV_TOKEN (the main store and the read token: a hash the main store holds is not uploaded), GITHUB_REF (a `train/*`
-# branch only).
+# and PADDOCK_DEV_TOKEN (the main store and the read token: a hash the main store holds is not uploaded), GITHUB_REF, GITHUB_EVENT_NAME and PADDOCK_DISPATCH_ID (the tool reads the run's
+# role from them: landing runs only).
 ci_tier() {
   local file=$1 ci_base main_base code stored name hash out vv host exe sum have sha
   local ci_def=https://dev.decryptology.net/api/packages/paddock-build-ci/generic
@@ -50,10 +50,8 @@ ci_tier() {
     echo "::warning::$verb: $2"
     done_with "$1"
   }
-  case "${GITHUB_REF:-}" in
-    refs/heads/train/*) ;;
-    *) done_with "skipped: the ref ${GITHUB_REF:-<none>} is not a train/* branch, and only train runs write the CI tier" ;;
-  esac
+  # The run's role is the tool's to say (`ci_runs::role`, the one reader), never a branch name tested here.
+  "$file" ci role --is landing >/dev/null 2>&1 || done_with "skipped: this run is not a landing run (\`$file ci role\`), and only landing runs write the CI tier"
   # The CI tier is never the main store: not by its owner name, and not by being the address the main mode would write.
   case "$ci_base" in
     *paddock-build-inputs*) warn_with "skipped: PADDOCK_DEV_CI_PACKAGES names paddock-build-inputs, the main store" "PADDOCK_DEV_CI_PACKAGES ($ci_base) is the main store, which only main writes. Next step: set it to the paddock-build-ci package URL." ;;

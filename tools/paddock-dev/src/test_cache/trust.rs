@@ -1,7 +1,7 @@
-// ci-runs-reader: test-cache trust: is the run a cached pass rests on a main or train run whose job ended success (not a verdict on a commit)
+// ci-runs-reader: test-cache trust: is the run a cached pass rests on a main or landing run whose job ended success (not a verdict on a commit)
 //! The reader side of trust (ADR 0116 §7, amended by user decision 97), independent of who wrote a record. Before a record is counted, the
-//! run it names is asked of the Gitea API (through [`crate::ci_runs::client`], the one run reader): the run's ref must be `main` or a
-//! `train/*` branch, and the record's own job (its display name, in the attempt it ran in) must have ended `success`. The run's other jobs
+//! run it names is asked of the Gitea API (through [`crate::ci_runs::client`], the one run reader): the run's role must be main or landing
+//! ([`crate::ci_runs::role`]: a dispatch that declared a landing, or a train), and the record's own job (its display name, in the attempt it ran in) must have ended `success`. The run's other jobs
 //! do not matter: a red or flaky job of the run never takes the passing jobs' records with it. Fail closed: a record that names no job or
 //! no attempt, a job the attempt does not have, or two jobs of one name is untrusted. One call per distinct run attempt, remembered for the
 //! plan job. A record that fails is ignored and reported by the caller. A record of a local run (a non-numeric run id) is never trusted
@@ -22,6 +22,8 @@ use std::collections::HashMap;
 pub struct RunFacts {
     /// The ref the workflow ran on (`refs/heads/main`).
     pub git_ref: String,
+    /// What the run is for, read by [`crate::ci_runs::role`] from its ref, event and dispatch token.
+    pub role: crate::ci_runs::role::Role,
     /// Each job of the attempt: its display name and its outcome (a job still running is [`JobOutcome::Unfinished`]).
     pub jobs: Vec<(String, JobOutcome)>,
 }
@@ -38,12 +40,22 @@ pub fn facts(client: &mut Client, id: u64, attempt: u64) -> Result<Option<RunFac
         client.attempt_jobs(id, Some(attempt))?
     };
     let jobs = jobs.ok_or_else(|| format!("run {id} has no job list for attempt {attempt}"))?;
+    let mut role = crate::ci_runs::role::of_run(&run);
+    let git_ref = if run.git_ref().is_empty() {
+        // A run with no ref in its path: its branch names it, and the role is read again from that.
+        let git_ref = format!("refs/heads/{}", run.head_branch);
+        role = crate::ci_runs::role::of_facts(
+            &git_ref,
+            &run.event,
+            crate::ci_runs::dispatch::DispatchTag::of_title(&run.title).as_ref(),
+        );
+        git_ref
+    } else {
+        run.git_ref().to_string()
+    };
     Ok(Some(RunFacts {
-        git_ref: if run.git_ref().is_empty() {
-            format!("refs/heads/{}", run.head_branch)
-        } else {
-            run.git_ref().to_string()
-        },
+        git_ref,
+        role,
         jobs: jobs.iter().map(|j| (j.name.clone(), j.outcome.clone())).collect(),
     }))
 }
@@ -89,8 +101,8 @@ impl<'a> Provenance<'a> {
         let facts = facts
             .map_err(|e| Distrust::Unknown(format!("run {run} could not be read: {e}")))?
             .ok_or_else(|| Distrust::from(format!("run {run} does not exist")))?;
-        if !(facts.git_ref == "refs/heads/main" || facts.git_ref.starts_with("refs/heads/train/")) {
-            return Err(format!("run {run} is on `{}`, not main or a train", facts.git_ref).into());
+        if !facts.role.writes_records() {
+            return Err(format!("run {run} is on `{}` ({} run), not main or a landing", facts.git_ref, facts.role.name()).into());
         }
         let mut named = facts.jobs.iter().filter(|(name, _)| *name == r.job);
         match (named.next(), named.next()) {

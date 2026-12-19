@@ -32,6 +32,7 @@ pub mod logfind;
 pub mod members;
 pub mod nightly_hold;
 pub mod record;
+pub mod role;
 pub mod remote_driver;
 pub mod remote_driver_real;
 pub mod remote_log;

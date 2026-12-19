@@ -1052,9 +1052,9 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
         Ok(None) => return not_measured(format!("run {id} does not exist")),
         Err(e) => return not_measured(format!("run {id} could not be read: {e}")),
     };
-    if run.workflow() != "ci.yml" || !run.git_ref().starts_with("refs/heads/train/") || run.conclusion != "success" {
+    if run.workflow() != "ci.yml" || crate::ci_runs::role::of_run(&run) != crate::ci_runs::role::Role::Landing || run.conclusion != "success" {
         return not_measured(format!(
-            "run {id} is not a green ci.yml run on a train ({} on {}, {})",
+            "run {id} is not a green ci.yml landing run ({} on {}, {})",
             run.workflow(),
             run.git_ref(),
             run.conclusion
