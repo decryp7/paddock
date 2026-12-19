@@ -267,7 +267,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     log(&crate::ci_runs::role::describe(
         &event,
         &reference,
-        env("PADDOCK_DISPATCH_ID").as_deref(),
+        env(crate::ci_runs::role::DISPATCH_ID_ENV).as_deref(),
     ));
     let mut http = CurlHttp;
     let green = if event == "push" && reference == "refs/heads/main" {
