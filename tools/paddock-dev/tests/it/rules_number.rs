@@ -125,7 +125,10 @@ fn every_form_of_a_citation_is_replaced_an_adr_one_stays_and_bad_input_is_refuse
     let p = plan(
         &files(&[
             (RULES_FILE, RULES),
-            ("a.md", "The NEW-alpha rule (NEW-beta), ADR NEW-beta, `rule NEW-alpha`.\nrules NEW-alpha and NEW-beta.\n"),
+            (
+                "a.md",
+                "The NEW-alpha rule (NEW-beta), ADR NEW-beta, `rule NEW-alpha`.\nrules NEW-alpha and NEW-beta.\n",
+            ),
             ("b.toml", "why = \"rule NEW-beta\"\n"),
         ]),
         &none(),
@@ -139,7 +142,11 @@ fn every_form_of_a_citation_is_replaced_an_adr_one_stays_and_bad_input_is_refuse
     let twice = format!("{RULES}NEW-alpha. **Again.** x\n");
     assert!(plan(&files(&[(RULES_FILE, &twice)]), &none()).unwrap_err().contains("NEW-alpha"));
     let two = "/// rule NEW-alpha and rule NEW-beta\nconst RULE: u32 = 0;\n";
-    let e = plan(&files(&[(RULES_FILE, RULES), ("tools/paddock-dev/src/check/c902.rs", two)]), &none()).unwrap_err();
+    let e = plan(
+        &files(&[(RULES_FILE, RULES), ("tools/paddock-dev/src/check/c902.rs", two)]),
+        &none(),
+    )
+    .unwrap_err();
     assert!(e.contains("c902.rs") && e.contains("more than one"), "{e}");
     assert_eq!(
         plan(&files(&[(RULES_FILE, "1. **One.** x\n")]), &none()).unwrap(),
@@ -154,7 +161,11 @@ fn a_number_taken_on_another_branch_is_never_handed_out() {
     let taken: BTreeSet<u32> = [2, 3, 6].into();
     let p = plan(&files(&[(RULES_FILE, RULES), ("a.md", "rule NEW-alpha, rule NEW-beta\n")]), &taken).unwrap();
     let numbers: Vec<(&str, u32)> = p.numbered.iter().map(|n| (n.slug.as_str(), n.number)).collect();
-    assert_eq!(numbers, [("alpha", 7), ("beta", 8)], "above the highest taken number, not the first gap");
+    assert_eq!(
+        numbers,
+        [("alpha", 7), ("beta", 8)],
+        "above the highest taken number, not the first gap"
+    );
     assert_eq!(p.edits["a.md"], "rule 7, rule 8\n");
 }
 
@@ -171,7 +182,11 @@ fn the_taken_numbers_are_those_of_origin_main_and_of_every_open_origin_branch() 
     git(work.path(), &["commit", "-q", "-m", "main"]);
     git(work.path(), &["push", "-q", "origin", "main"]);
     git(work.path(), &["checkout", "-q", "-b", "other"]);
-    put(work.path(), RULES_FILE, "1. **One.** a\n2. **Two.** b\n9. **Nine.** c\nNEW-x. **X.** d\n");
+    put(
+        work.path(),
+        RULES_FILE,
+        "1. **One.** a\n2. **Two.** b\n9. **Nine.** c\nNEW-x. **X.** d\n",
+    );
     git(work.path(), &["commit", "-q", "-am", "other"]);
     git(work.path(), &["push", "-q", "origin", "other"]);
     git(work.path(), &["checkout", "-q", "-b", "norules"]);
@@ -183,7 +198,11 @@ fn the_taken_numbers_are_those_of_origin_main_and_of_every_open_origin_branch() 
     git(clone.path(), &["init", "-q", "-b", "main"]);
     git(clone.path(), &["remote", "add", "origin", &origin.path().display().to_string()]);
     let taken = taken_numbers(&paddock_dev::input_hash::Real, clone.path()).unwrap();
-    assert_eq!(taken, BTreeSet::from([1, 2, 9]), "a placeholder holds no number; a branch without the file holds none");
+    assert_eq!(
+        taken,
+        BTreeSet::from([1, 2, 9]),
+        "a placeholder holds no number; a branch without the file holds none"
+    );
 }
 
 #[test]

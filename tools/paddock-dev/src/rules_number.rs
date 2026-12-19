@@ -83,10 +83,15 @@ fn replace_mentions(text: &str, mention: &Regex, number_of: &BTreeMap<&str, u32>
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for c in mention.captures_iter(text) {
-        let (Some(whole), Some(slug)) = (c.get(0), c.get(1)) else { continue };
+        let (Some(whole), Some(slug)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
         let Some(number) = number_of.get(slug.as_str()) else { continue };
         let before = &text[..whole.start()];
-        let glued_before = before.chars().next_back().is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+        let glued_before = before
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
         let glued_after = text[whole.end()..]
             .chars()
             .next()
@@ -214,7 +219,12 @@ pub fn taken_numbers(exec: &dyn Exec, root: &Path) -> Result<BTreeSet<u32>, Stri
     let numbered = numbered_rule();
     let taken: BTreeSet<u32> = texts
         .values()
-        .flat_map(|t| numbered.captures_iter(t).filter_map(|c| c[1].parse::<u32>().ok()).collect::<Vec<_>>())
+        .flat_map(|t| {
+            numbered
+                .captures_iter(t)
+                .filter_map(|c| c[1].parse::<u32>().ok())
+                .collect::<Vec<_>>()
+        })
         .collect();
     eprintln!(
         "rules number: read {RULES_FILE} of {} distinct branch tip(s) of {remote} ({} branch(es)) in {} ms: {} number(s) taken, highest {}",
@@ -298,7 +308,11 @@ pub fn number_tree(exec: &dyn Exec, root: &Path, dry_run: bool) -> Result<(Plan,
     let files = read_tree(root)?;
     let has_placeholder = files.get(RULES_FILE).is_some_and(|t| placeholder().is_match(t));
     // No placeholder, no need to read the remote.
-    let taken = if has_placeholder { taken_numbers(exec, root)? } else { BTreeSet::new() };
+    let taken = if has_placeholder {
+        taken_numbers(exec, root)?
+    } else {
+        BTreeSet::new()
+    };
     let plan = plan(&files, &taken)?;
     if !dry_run && !plan.numbered.is_empty() {
         apply(root, &files, &plan)?;
@@ -329,8 +343,10 @@ pub fn command(root: Option<PathBuf>, dry_run: bool, follow_up: bool) -> Result<
             PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
         }
     };
-    let (plan, _) = number_tree(&crate::input_hash::Real, &root, dry_run)
-        .map_err(|e| fail(e).with_hint("Fix what it names (docs/rules.md, the network, or a rustfmt error: the files may be written), then run it again."))?;
+    let (plan, _) = number_tree(&crate::input_hash::Real, &root, dry_run).map_err(|e| {
+        fail(e)
+            .with_hint("Fix what it names (docs/rules.md, the network, or a rustfmt error: the files may be written), then run it again.")
+    })?;
     let list: Vec<String> = plan.numbered.iter().map(|n| format!("NEW-{} -> {}", n.slug, n.number)).collect();
     let data = json!({ "numbered": list, "files": plan.edits.keys().collect::<Vec<_>>(), "dryRun": dry_run });
     if plan.numbered.is_empty() {
