@@ -1,4 +1,4 @@
-use super::check::{Ground, Kept, Outcome, run as run_with};
+use super::check::{Failed, Ground, Kept, Outcome, run as run_with};
 use super::config::{self, Config};
 use super::judge::{Item, Level, judge, worst};
 use super::read::{DiskUse, Memory, Reading};
@@ -120,6 +120,8 @@ struct Fake {
     per_removal: u8,
     removed: Vec<(PathBuf, &'static str)>,
     fail: bool,
+    /// Every removal stops half way, having freed this many bytes.
+    partial: Option<u64>,
     /// The n-th read of the disk (1 is the first) fails.
     fail_read: Option<usize>,
     reads: usize,
@@ -133,13 +135,20 @@ impl Fake {
             per_removal: 5,
             removed: Vec::new(),
             fail: false,
+            partial: None,
             fail_read: None,
             reads: 0,
         }
     }
-    fn gone(&mut self, k: &Kept, what: &'static str, bytes: u64) -> Result<u64, String> {
+    fn gone(&mut self, k: &Kept, what: &'static str, bytes: u64) -> Result<u64, Failed> {
+        if let Some(freed) = self.partial {
+            return Err(Failed {
+                freed,
+                why: "the disk refused the rest".into(),
+            });
+        }
         if self.fail {
-            return Err("busy".into());
+            return Err("busy".to_string().into());
         }
         self.removed.push((k.path.clone(), what));
         self.used = self.used.saturating_sub(self.per_removal);
@@ -171,13 +180,10 @@ impl Ground for Fake {
         }
         Ok(self.used)
     }
-    fn remove_incremental(&mut self, k: &Kept) -> Result<u64, String> {
+    fn remove_incremental(&mut self, k: &Kept) -> Result<u64, Failed> {
         self.gone(k, "incremental", GIB)
     }
-    fn remove_stale(&mut self, k: &Kept, _: std::time::Duration) -> Result<u64, String> {
-        self.gone(k, "stale", GIB)
-    }
-    fn remove_folder(&mut self, k: &Kept) -> Result<u64, String> {
+    fn remove_folder(&mut self, k: &Kept) -> Result<u64, Failed> {
         self.gone(k, "folder", 2 * GIB)
     }
 }
@@ -273,26 +279,20 @@ fn the_prune_stops_at_the_prune_to_percent_which_defaults_to_80() {
 }
 
 #[test]
-fn stale_files_go_after_every_incremental_cache_and_whole_folders_last_never_the_jobs_own_or_one_in_use() {
+fn whole_folders_go_last_after_every_incremental_cache_and_never_the_jobs_own_or_one_in_use() {
     let mut folders = four();
     folders.push(kept("own-30", 10, true, false));
     let mut g = Fake::new(99, folders);
     g.per_removal = 1;
     let o = run(&reading(99), &to70(), &mut g, true);
     let w = names(&g);
-    let order: Vec<_> = w.iter().take(9).cloned().collect();
     let incr = "incremental";
-    let stale = "stale";
     assert_eq!(
-        order,
+        w.iter().take(5).cloned().collect::<Vec<_>>(),
         [
             ("old-22".to_string(), incr),
             ("mid-9".to_string(), incr),
             ("new-3".to_string(), incr),
-            ("old-22".to_string(), stale),
-            ("mid-9".to_string(), stale),
-            ("new-3".to_string(), stale),
-            ("own-30".to_string(), stale),
             ("own-30".to_string(), incr),
             ("old-22".to_string(), "folder"),
         ]
@@ -301,6 +301,21 @@ fn stale_files_go_after_every_incremental_cache_and_whole_folders_last_never_the
     assert!(whole.iter().all(|(n, _)| n != "own-30" && n != "busy-7"), "{w:?}");
     assert!(
         o.notes.iter().any(|n| n.contains("still") && n.contains("./dev disk report")),
+        "{:?}",
+        o.notes
+    );
+}
+
+#[test]
+fn a_removal_that_stops_half_way_reports_what_it_removed_before_the_error() {
+    let mut g = Fake::new(90, vec![kept("old-22", 100, false, false)]);
+    g.partial = Some(3 * GIB);
+    let o = run(&reading(90), &Config::default(), &mut g, true);
+    assert!(o.removed.iter().any(|r| r.bytes == 3 * GIB), "{:?}", o.removed);
+    assert!(
+        o.notes
+            .iter()
+            .any(|n| n.contains("after removing 3.0 GiB") && n.contains("refused the rest")),
         "{:?}",
         o.notes
     );
@@ -421,11 +436,7 @@ fn defaults_live_in_code_and_need_no_file_or_git_setting() {
     assert_eq!(r.config, Config::default());
     assert!(r.notes.is_empty());
     assert_eq!((r.config.disk_warn_percent, r.config.disk_emergency_percent), (70, 85));
-    assert_eq!(
-        (r.config.disk_prune_to_percent, r.config.stale_days),
-        (80, 7),
-        "kubelet's 85 to 80, and a week"
-    );
+    assert_eq!(r.config.disk_prune_to_percent, 80, "kubelet's 85 to 80");
 }
 
 #[test]
@@ -438,11 +449,8 @@ fn git_config_beats_the_machine_file_which_beats_the_default() {
     assert_eq!(r.config.load_warn, Some(9.5));
     assert_eq!(r.config.swap_used_percent, 50, "the rest are the defaults");
     assert!(r.notes.is_empty(), "{:?}", r.notes);
-    let r = config::resolve(
-        &git_of(&[("paddock.health.disk-prune-to-percent", "75"), ("paddock.health.stale-days", "3")]),
-        None,
-    );
-    assert_eq!((r.config.disk_prune_to_percent, r.config.stale_days), (75, 3));
+    let r = config::resolve(&git_of(&[("paddock.health.disk-prune-to-percent", "75")]), None);
+    assert_eq!(r.config.disk_prune_to_percent, 75);
     let r = config::resolve(&git_of(&[("paddock.health.disk-prune-to-percent", "90")]), None);
     assert_eq!(
         r.config.disk_prune_to_percent, 80,
@@ -512,7 +520,7 @@ fn git_config_keys_are_read_from_the_machines_git_configuration() {
 
 #[cfg(unix)]
 mod real {
-    use super::super::check::{Ground, Kept, run};
+    use super::super::check::{Failed, Ground, Kept, run};
     use super::super::config::Config;
     use super::super::folders::{IN_USE_SECS, RealGround, in_use_with};
     use super::super::judge::Level;
@@ -594,26 +602,151 @@ mod real {
     }
 
     #[test]
-    fn pruning_removes_incremental_data_stale_files_then_the_folder_under_its_root() {
+    fn pruning_removes_incremental_data_then_sets_the_folder_aside_and_deletes_it() {
         let tmp = tempfile::tempdir().unwrap();
         let dt = tmp.path().join("dev-targets");
         let old = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        std::fs::write(old.join("debug/stale.rlib"), b"stale").unwrap();
-        age(&old.join("debug/stale.rlib"), 30 * 86_400);
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &old);
         assert!(g.remove_incremental(&k).unwrap() >= 4096);
         assert!(!old.join("debug/incremental").exists());
         assert!(old.join("debug/keep.rlib").exists(), "only the incremental caches go first");
-        assert!(g.remove_stale(&k, Duration::from_secs(7 * 86_400)).unwrap() > 0);
-        assert!(!old.join("debug/stale.rlib").exists(), "a file untouched for 30 days is swept");
-        assert!(
-            old.join("debug/keep.rlib").exists() && old.join("debug/.cargo-build-lock").exists(),
-            "a fresh file and cargo's lock stay"
-        );
         assert!(g.remove_folder(&k).unwrap() > 0);
         assert!(!old.exists() && dt.exists());
+        let leftovers: Vec<_> = std::fs::read_dir(&dt).unwrap().flatten().collect();
+        assert!(
+            leftovers.is_empty(),
+            "nothing is left set aside after a removal that worked: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_set_aside_keeps_its_owner_record_and_disk_clean_finds_it() {
+        // If the delete stops after the rename, what is left is a sibling under the same root with its record: the scan `disk clean`
+        // runs lists it as a build folder, so it is cleaned later.
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let aside = super::super::folders::aside_path(&dir);
+        assert_eq!(aside.parent(), dir.parent(), "under the same root");
+        std::fs::rename(&dir, &aside).unwrap();
+        let found = crate::disk::scan::discover_in(std::slice::from_ref(&dt), &[]);
+        let f = found.iter().find(|f| f.path == aside).expect("the leftover is found");
+        assert_eq!(f.record.as_ref().map(|r| r.kind), Some(Kind::Build));
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        assert!(
+            g.kept().iter().any(|k| k.path == aside),
+            "health lists it too and can finish the job"
+        );
+    }
+
+    #[test]
+    fn a_whole_folder_that_cannot_be_deleted_is_left_set_aside_with_its_record_not_half_removed_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let r = g.remove_folder(&k);
+        let aside = super::super::folders::aside_path(&dir);
+        std::fs::set_permissions(aside.join("debug"), std::fs::Permissions::from_mode(0o755)).ok();
+        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o755)).ok();
+        let Err(e) = r else {
+            return; // running as a user that ignores permissions
+        };
+        assert!(e.why.contains("set aside"), "{}", e.why);
+        assert!(!dir.exists(), "the folder is not left half-deleted under its own name");
+        assert!(record::read(&aside).unwrap().is_some(), "the owner record is with the leftover");
+    }
+
+    #[test]
+    fn a_second_scheduled_prune_does_not_run_while_one_holds_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        std::fs::create_dir_all(&dt).unwrap();
+        let s = super::super::setup(HashMap::new(), tmp.path(), Some(&dt));
+        let s = super::super::Setup {
+            dev_targets: Some(dt.clone()),
+            ..s
+        };
+        let dir = crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE));
+        let held = crate::disk::self_clean::take_lock(&dir).unwrap();
+        let e = super::super::prune_lock(&s).err().expect("the lock is held");
+        assert!(e.contains("holds the lock"), "{e}");
+        drop(held);
+        assert!(super::super::prune_lock(&s).is_ok(), "free once the first ends");
+    }
+
+    #[test]
+    fn a_removal_that_fails_half_way_reports_what_it_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        // `debug/incremental` goes first (sorted); `release/` is read-only, so its `incremental` cannot be removed.
+        std::fs::create_dir_all(dir.join("release/incremental/y")).unwrap();
+        std::fs::write(dir.join("release/incremental/y/blob"), b"x").unwrap();
+        std::fs::set_permissions(dir.join("release"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        age(&dir, 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let r = g.remove_incremental(&k);
+        std::fs::set_permissions(dir.join("release"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let Err(Failed { freed, why }) = r else {
+            return; // running as a user that ignores permissions: the failure cannot be made here
+        };
+        assert!(freed >= 4096, "the first folder went and is reported: {freed}");
+        assert!(!why.is_empty());
+        assert!(!dir.join("debug/incremental").exists());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_holds_its_locks_unproven() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let held = super::super::folders::hold_locks(&dir);
+        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if let Err(p) = held {
+            assert!(p.ends_with("debug"), "the unreadable folder is named: {p:?}");
+        } else {
+            // running as a user that ignores permissions
+            assert!(std::fs::read_dir(dir.join("debug")).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_folder_where_git_fails_is_in_use() {
+        // The record names a worktree that is there, but git cannot read it (it is no repository): its state is unknown, so busy.
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let not_a_repo = tmp.path().join("plain-folder");
+        std::fs::create_dir_all(&not_a_repo).unwrap();
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let mut r = record::read(&dir).unwrap().unwrap();
+        r.link = not_a_repo.display().to_string();
+        record::write(&dir, &r).unwrap();
+        age(&dir, 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let e = g.remove_incremental(&k).unwrap_err();
+        assert!(e.why.contains("git could not be read"), "{}", e.why);
+        assert!(dir.join("debug/incremental/x/blob").exists());
+        // A link to a folder that is gone is a build folder with no worktree: nothing to lose, so it may go.
+        let mut r = record::read(&dir).unwrap().unwrap();
+        r.link = tmp.path().join("gone").display().to_string();
+        record::write(&dir, &r).unwrap();
+        age(&dir, 10 * IN_USE_SECS);
+        assert!(g.remove_incremental(&k).is_ok());
     }
 
     #[test]
@@ -630,12 +763,8 @@ mod real {
             .open(dir.join("debug/.cargo-build-lock"))
             .unwrap();
         let held = HeldLock::lock(lock, Mode::Exclusive).unwrap();
-        for e in [
-            g.remove_incremental(&k).unwrap_err(),
-            g.remove_stale(&k, Duration::ZERO).unwrap_err(),
-            g.remove_folder(&k).unwrap_err(),
-        ] {
-            assert!(e.contains("held by a build"), "{e}");
+        for e in [g.remove_incremental(&k).unwrap_err(), g.remove_folder(&k).unwrap_err()] {
+            assert!(e.why.contains("held by a build"), "{}", e.why);
         }
         assert!(dir.join("debug/incremental/x/blob").exists() && dir.join("debug/keep.rlib").exists());
         drop(held);
@@ -654,7 +783,7 @@ mod real {
         assert!(!k.in_use, "idle at the listing");
         assert!(record::touch(&dir));
         let e = g.remove_incremental(&k).unwrap_err();
-        assert!(e.contains("was used"), "{e}");
+        assert!(e.why.contains("was used"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").exists());
     }
 
@@ -704,7 +833,7 @@ mod real {
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
-        assert!(e.contains("worktree it serves is live"), "{e}");
+        assert!(e.why.contains("worktree it serves is live"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").exists());
     }
 
@@ -741,7 +870,6 @@ mod real {
     struct Sim<'a> {
         inner: RealGround<'a>,
         total: u64,
-        other: u64,
         folder: PathBuf,
     }
 
@@ -753,36 +881,32 @@ mod real {
             self.inner.size_of(p)
         }
         fn used_percent(&mut self) -> Result<u8, String> {
-            let held = self.inner.size_of(&self.folder) + self.other;
-            Ok((held * 100 / self.total) as u8)
+            Ok((self.inner.size_of(&self.folder) * 100 / self.total) as u8)
         }
-        fn remove_incremental(&mut self, k: &Kept) -> Result<u64, String> {
+        fn remove_incremental(&mut self, k: &Kept) -> Result<u64, Failed> {
             self.inner.remove_incremental(k)
         }
-        fn remove_stale(&mut self, k: &Kept, d: Duration) -> Result<u64, String> {
-            self.inner.remove_stale(k, d)
-        }
-        fn remove_folder(&mut self, k: &Kept) -> Result<u64, String> {
+        fn remove_folder(&mut self, k: &Kept) -> Result<u64, Failed> {
             self.inner.remove_folder(k)
         }
     }
 
     #[test]
-    fn a_ci_folder_that_grew_past_its_old_size_is_bounded_at_the_emergency_level_by_sweeping_stale_files() {
-        // The job's own folder holds a little incremental data and a lot of old dependency builds that cargo never collects.
-        // Without the age sweep the emergency prune could only drop the incremental data and the disk stayed over the level.
+    fn in_ci_the_emergency_prune_takes_only_the_jobs_own_incremental_data_and_never_old_files_or_the_record() {
+        // The runner's folders are bounded by the slot acquire (its 14-day sweep, the idle eviction under 30 GB free, the refusal under
+        // 50 GiB). Health deletes no file by age: an old file of a build script's OUT_DIR that cargo thinks fresh must stay, and so
+        // must the folder's own owner record.
         let tmp = crate::ci_host::canonical_tempdir();
         let home = paddock_env::winpath::real(tmp.path()).unwrap().join("home");
         let own = home.join(".paddock-ci/target-app-app-s1");
-        std::fs::create_dir_all(own.join("debug/artifacts")).unwrap();
+        std::fs::create_dir_all(own.join("debug/build/x-1/out")).unwrap();
         std::fs::create_dir_all(own.join("debug/incremental/x")).unwrap();
-        std::fs::write(own.join("debug/incremental/x/blob"), vec![1u8; 20_000]).unwrap();
-        for i in 0..40 {
-            let f = own.join(format!("debug/artifacts/old-{i}.rlib"));
-            std::fs::write(&f, vec![2u8; 20_000]).unwrap();
-            age(&f, 30 * 86_400);
-        }
-        std::fs::write(own.join("debug/artifacts/fresh.rlib"), vec![3u8; 20_000]).unwrap();
+        std::fs::write(own.join("debug/incremental/x/blob"), vec![1u8; 200_000]).unwrap();
+        std::fs::write(own.join("debug/build/x-1/out/generated.rs"), vec![2u8; 20_000]).unwrap();
+        age(&own.join("debug/build/x-1/out/generated.rs"), 30 * 86_400);
+        let mut rec = Record::new(Kind::Build, "ci:test");
+        rec.last_used = now() - 30 * 86_400;
+        record::write(&own, &rec).unwrap();
         let env: HashMap<String, String> = [
             ("HOME", home.display().to_string()),
             ("RUNNER_OS", "macOS".to_string()),
@@ -799,26 +923,23 @@ mod real {
             disk_path: own.clone(),
             df: "df".into(),
         };
-        let total = 1_000_000;
         let mut sim = Sim {
             inner,
-            total,
-            other: 0,
+            total: 250_000,
             folder: own.clone(),
         };
-        let before = sim.inner.size_of(&own);
-        assert!(before * 100 / total >= 85, "the fixture is over the emergency level: {before}");
-        let c = Config::default();
-        let reading = super::reading(90);
-        let o = run(&reading, &c, &mut sim, true, Level::Warn);
-        let after = sim.inner.size_of(&own);
         assert!(
-            after * 100 / total < u64::from(c.disk_prune_to_percent),
-            "bounded: {before} -> {after} bytes; {:?}",
-            o.notes
+            sim.inner.size_of(&own) * 100 / 250_000 >= 85,
+            "the fixture is over the emergency level"
         );
-        assert!(o.removed.iter().any(|r| r.what == "stale files"), "{:?}", o.removed);
-        assert!(own.join("debug/artifacts/fresh.rlib").exists(), "a fresh file stays");
+        let o = run(&super::reading(90), &Config::default(), &mut sim, true, Level::Warn);
+        assert!(
+            !own.join("debug/incremental").exists(),
+            "the incremental data went: {:?}",
+            o.removed
+        );
+        assert!(own.join("debug/build/x-1/out/generated.rs").exists(), "an old OUT_DIR file stays");
+        assert!(record::path_of(&own).exists(), "the folder's owner record stays");
         assert!(own.exists(), "the job's own folder is never removed whole");
     }
 }

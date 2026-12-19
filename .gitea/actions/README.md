@@ -174,7 +174,7 @@ release: the folders of idle slots above `PADDOCK_CI_KEEP_SLOTS` (default `PADDO
 asked for in `PADDOCK_CI_ORPHAN_DAYS` (default 14; `path` renews a folder's time stamp, so folders no workflow names any
 more age out, old-layout ones too). At acquire, below `PADDOCK_CI_MIN_FREE_GB` (default 30) free on the CI home's disk,
 idle slots' folders go from the highest slot down until the floor is met; if it cannot be, the job fails with that
-message. Each build folder's size is judged by `./dev health check`, which the `build-folder` action runs at the start of the job (decision 805; no fixed cap: it warns at 70% disk and at 85% sweeps incremental data, then files untouched for `stale-days`, of the job's own slot only); `prune-build-folder` only drops uploaded installers. The first job in slot
+message. Each build folder's size is judged by `./dev health check`, which the `build-folder` action runs at the start of the job (decision 805; no fixed cap: it warns at 70% disk and at 85% removes the job's own incremental data); what bounds the runners' disks is the slot acquire (it sweeps folders unused for 14 days, evicts idle slots under 30 GB free and refuses a job under 50 GiB free, `ci_isolation/slotflow.rs`, `conformance/ci/job-isolation.sh`); `prune-build-folder` only drops uploaded installers. The first job in slot
 `s1` renames a kept folder of the old unslotted layout (`target-<name>`, `src/<name>`, `angular/<name>`,
 `test-browser-<name>`, `libduckdb/<name>`, `sccache`, `npm`) to its `-s1` name, so the switch keeps the caches warm and adds no
 copy. Left for a one-time manual removal: the crate job's old `test-browser` folder and Debrief's old `~/.debrief-ci` on

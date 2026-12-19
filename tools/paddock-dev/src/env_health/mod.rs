@@ -51,6 +51,9 @@ pub enum HealthCommand {
         /// Only warn, even at the emergency level.
         #[arg(long)]
         no_prune: bool,
+        /// Started by a heavy `./dev` step at the emergency level: takes the lock the disk clean holds (one at a time), prunes, ends.
+        #[arg(long, hide = true)]
+        scheduled: bool,
     },
 }
 
@@ -167,7 +170,21 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("the current folder cannot be read: {e}")))?;
     let s = setup(paddock_env::vars().collect(), &cwd, a.path.as_deref());
     match &a.command {
-        Some(HealthCommand::Check { no_prune }) => {
+        Some(HealthCommand::Check { no_prune, scheduled }) => {
+            // A scheduled prune holds the clean's lock for its whole run: one prune or clean at a time per machine (ER-51).
+            let _lock = if *scheduled {
+                match prune_lock(&s) {
+                    Ok(l) => Some(l),
+                    Err(why) => {
+                        return Ok(Report::new(
+                            serde_json::json!({"skipped": why}),
+                            format!("health: scheduled prune not run: {why}"),
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
             let o = check_here(&s, !no_prune, false, judge::Level::Warn);
             Ok(report(&o, false, &[]))
         }
@@ -219,9 +236,49 @@ fn report(o: &Outcome, status: bool, extra: &[String]) -> Report {
     Report::new(data, text).with_exit(Exit::Ok)
 }
 
-/// The first heavy `./dev` step of a process on a developer machine: one check, beside the disk self-clean. Skipped in CI (the
-/// `build-folder` action runs the check there) and under tests, like the clean. Prints only what needs a person, to standard error;
-/// never fails and never waits long (one `df`, one read of the load and memory).
+/// The lock a scheduled prune holds: the disk clean's own (`self_clean::take_lock`), so a prune and a clean never run together.
+fn prune_lock(s: &Setup) -> Result<crate::wait_lock::WaitLock, String> {
+    let dt = s.dev_targets.as_ref().ok_or("the dev-targets folder cannot be derived")?;
+    let dir = crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE));
+    crate::disk::self_clean::take_lock(&dir).map_err(|e| match e {
+        crate::wait_lock::LockError::Held { pid, .. } => format!("another prune or clean holds the lock (pid {pid})"),
+        crate::wait_lock::LockError::Io(e) => format!("the lock cannot be taken: {e}"),
+    })
+}
+
+/// Starts `./dev health check --scheduled` detached at nice 10, its output appended to the disk clean's log (rule 52: bulk work nobody
+/// waits on).
+#[cfg(unix)]
+fn start_prune(s: &Setup) -> Result<u32, String> {
+    let dt = s.dev_targets.as_ref().ok_or("the dev-targets folder cannot be derived")?;
+    let log = dt.join(crate::disk::self_clean::LOG_FILE);
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .map_err(|e| format!("the log {} cannot be written: {e}", log.display()))?;
+    let err = out.try_clone().map_err(|e| format!("the log cannot be shared: {e}"))?;
+    let exe = crate::tool_cache::self_exe().map_err(|e| format!("this program's own path is unknown: {e}"))?;
+    let mut cmd = paddock_proc::command("nice");
+    cmd.args(["-n", "10"])
+        .arg(exe)
+        .args(["health", "check", "--scheduled"])
+        .current_dir(dt)
+        .stdin(std::process::Stdio::null())
+        .stdout(out)
+        .stderr(err);
+    crate::disk::self_clean::start_detached(&mut cmd).map(|c| c.id())
+}
+
+#[cfg(not(unix))]
+fn start_prune(_: &Setup) -> Result<u32, String> {
+    Err("the scheduled prune runs on Unix only".to_string())
+}
+
+/// The first heavy `./dev` step of a process on a developer machine: one read-only check, beside the disk self-clean. Skipped in CI
+/// (the `build-folder` action runs the check there) and under tests, like the clean. Prints only what needs a person, to standard
+/// error. It reads `df`, the load and the memory and never prunes inline: at the emergency level the prune is started detached
+/// (`health check --scheduled`, nice 10, one at a time under the clean's lock) and this step goes on at once.
 pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outcome> {
     static ASKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     ASKED.set(()).ok()?;
@@ -231,9 +288,29 @@ pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outco
         return None;
     }
     let s = setup(env.clone(), root, None);
-    let o = check_here(&s, true, false, judge::Level::Emergency);
+    let o = check_here(&s, false, false, judge::Level::Emergency);
     for l in lines(&o, false) {
         eprintln!("{l}");
+    }
+    let emergency = o
+        .findings
+        .iter()
+        .any(|f| f.item == judge::Item::Disk && f.level == judge::Level::Emergency);
+    if emergency && s.dev_targets.is_some() {
+        let dir = s
+            .dev_targets
+            .as_ref()
+            .map(|dt| crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE)));
+        if dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
+            match start_prune(&s) {
+                Ok(pid) => eprintln!(
+                    "health: the disk is at the emergency level: pruning the oldest build output in the background (pid {pid}, nice 10)."
+                ),
+                Err(e) => eprintln!("::warning::health: the prune could not be started ({e}). Next: run `./dev health check` by hand."),
+            }
+        } else {
+            eprintln!("health: the disk is at the emergency level; a prune or clean is already running.");
+        }
     }
     Some(o)
 }

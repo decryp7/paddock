@@ -6,10 +6,13 @@
 //! Pruning order at the emergency level, oldest `last_used` first, stopping as soon as the disk is below the prune-to level
 //! (`disk-prune-to-percent`, 80: kubelet's 85 to 80):
 //! 1. the `incremental` folders of every kept build folder that is not in use (cheap to rebuild);
-//! 2. the stale files (untouched for `stale-days`, cargo-sweep style) of every idle kept folder, then of the job's own: cargo never
-//!    collects stale dependency builds, so this is what bounds a CI host's folder;
-//! 3. the job's own `incremental` folders (a job's own folder is never removed whole);
-//! 4. whole kept build folders that are not in use.
+//! 2. the job's own `incremental` folders (a job's own folder is never removed whole);
+//! 3. whole kept build folders that are not in use.
+//!
+//! A CI host's folders are bounded by the slot acquire, not here (`ci_isolation/slotflow.rs`, `conformance/ci/job-isolation.sh`): it
+//! sweeps folders unused for 14 days, evicts idle slots under 30 GB free and refuses a job under 50 GiB free. In CI health prunes only
+//! the job's own incremental data at the emergency level, and warns. It deletes no file inside a folder by age: a build script's
+//! `OUT_DIR` that cargo still believes fresh would be left without its files.
 //!
 //! Every removal asks the ground, which judges the folder again and holds its cargo locks (`folders::in_use`); a disk that cannot be
 //! read stops the prune with a note (ER-33).
@@ -45,11 +48,24 @@ pub trait Ground {
     /// How full the disk is now, percent.
     fn used_percent(&mut self) -> Result<u8, String>;
     /// Removes the `incremental` folders of a kept folder; the bytes freed.
-    fn remove_incremental(&mut self, k: &Kept) -> Result<u64, String>;
-    /// Removes the files of a kept folder not written for `older_than`; the bytes freed.
-    fn remove_stale(&mut self, k: &Kept, older_than: std::time::Duration) -> Result<u64, String>;
+    fn remove_incremental(&mut self, k: &Kept) -> Result<u64, Failed>;
     /// Removes a kept folder whole; the bytes freed.
-    fn remove_folder(&mut self, k: &Kept) -> Result<u64, String>;
+    fn remove_folder(&mut self, k: &Kept) -> Result<u64, Failed>;
+}
+
+/// A removal that stopped: why, and what it had removed before it did (a half-made removal is reported, never hidden).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    /// Bytes freed before the error.
+    pub freed: u64,
+    /// The cause.
+    pub why: String,
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed { freed: 0, why }
+    }
 }
 
 /// What the emergency prune removed.
@@ -57,7 +73,7 @@ pub trait Ground {
 pub struct Removed {
     /// The kept folder.
     pub path: PathBuf,
-    /// `incremental caches`, `stale files` or `the folder`.
+    /// `incremental caches` or `the folder`.
     pub what: &'static str,
     /// Bytes freed.
     pub bytes: u64,
@@ -119,7 +135,6 @@ pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool, 
 #[derive(Clone, Copy)]
 enum Step {
     Incremental,
-    Stale,
     Whole,
 }
 
@@ -130,12 +145,9 @@ fn emergency_prune(c: &Config, ground: &mut dyn Ground, out: &mut Outcome) {
     let own = || kept.iter().filter(|k| k.own);
     let steps: Vec<(Kept, Step)> = others()
         .map(|k| (k.clone(), Step::Incremental))
-        .chain(others().map(|k| (k.clone(), Step::Stale)))
-        .chain(own().map(|k| (k.clone(), Step::Stale)))
         .chain(own().map(|k| (k.clone(), Step::Incremental)))
         .chain(others().map(|k| (k.clone(), Step::Whole)))
         .collect();
-    let stale = std::time::Duration::from_secs(c.stale_days.saturating_mul(86_400));
     for (k, step) in steps {
         match ground.used_percent() {
             Ok(p) if p < c.disk_prune_to_percent => return,
@@ -149,17 +161,26 @@ fn emergency_prune(c: &Config, ground: &mut dyn Ground, out: &mut Outcome) {
         }
         let (what, result) = match step {
             Step::Incremental => ("incremental caches", ground.remove_incremental(&k)),
-            Step::Stale => ("stale files", ground.remove_stale(&k, stale)),
             Step::Whole => ("the folder", ground.remove_folder(&k)),
         };
-        match result {
-            Ok(0) => {}
-            Ok(bytes) => out.removed.push(Removed {
+        let (bytes, error) = match result {
+            Ok(bytes) => (bytes, None),
+            Err(Failed { freed, why }) => (freed, Some(why)),
+        };
+        if bytes > 0 {
+            out.removed.push(Removed {
                 path: k.path.clone(),
                 what,
                 bytes,
-            }),
-            Err(e) => out.notes.push(format!("left {what} of {} alone: {e}", k.path.display())),
+            });
+        }
+        if let Some(why) = error {
+            let part = if bytes > 0 {
+                format!(" after removing {}", gib(bytes))
+            } else {
+                String::new()
+            };
+            out.notes.push(format!("left {what} of {} alone{part}: {why}", k.path.display()));
         }
     }
     match ground.used_percent() {

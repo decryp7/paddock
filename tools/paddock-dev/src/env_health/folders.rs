@@ -7,14 +7,14 @@
 //!   `./dev worktree build-dir` makes); not in CI, where that walk is no business of a job (as `self_clean::skip_reason`).
 //!
 //! **[`in_use`] is the one judgement** (ER-22), called by every removal here, right before it and while it holds the folder's cargo
-//! locks: a held `.cargo-build-lock` or `.cargo-lock` (a running build, as `pre_push/kept.rs` proves it), a record used within
+//! locks: a held `.cargo-build-lock` or `.cargo-lock` (a running build; an unreadable folder in the tree counts as held too), a record used within
 //! [`IN_USE_SECS`] (the later of the record's `last_used` and the folder's own time), a worktree the folder serves that
 //! `disk::state::inspect` calls live (locked, owned, a train, a process inside), a process inside the folder, and anything that cannot be
 //! read (ER-33: unknown is busy). A removal is refused when it says busy. Every delete goes through
-//! [`crate::safe_remove::remove_under`] (only under the folder's root, never through a link), and `tests/it/kept_remove_lint.rs`
+//! [`crate::safe_remove::remove_under`] (only under the folder's root, never through a link), and `tests/it/safe_remove_lint.rs`
 //! bans `remove_under` on a kept build folder from anywhere else.
 
-use super::check::{Ground, Kept};
+use super::check::{Failed, Ground, Kept};
 use crate::ci_host::prune::{incremental_folders, sizes};
 use crate::disk::record::{self, Kind};
 use crate::disk::state::{self, Context, State};
@@ -23,7 +23,6 @@ use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 /// A kept folder used within this many seconds may have a build running in it.
 pub const IN_USE_SECS: u64 = 2 * 3600;
@@ -66,6 +65,11 @@ pub fn in_use_with(k: &Kept, now: u64, process_folders: &dyn Fn() -> Result<Vec<
         let seen = state::inspect(&k.path, Some(&rec), &ctx);
         if seen.state == State::Live {
             return Err("the worktree it serves is live (locked, owned, a train, used lately, or a process is inside it)".into());
+        }
+        // A worktree the record names that is there, but whose git state could not be read, is not known to be idle (ER-33): without this
+        // a failing git would classify it as work with nothing to lose.
+        if !rec.link.is_empty() && Path::new(&rec.link).is_dir() && !seen.facts.git_ok {
+            return Err(format!("git could not be read for the worktree it serves ({})", rec.link));
         }
     }
     Ok(Idle { _locks: locks })
@@ -147,74 +151,83 @@ impl Ground for RealGround<'_> {
         super::read::used_percent(&self.disk_path, &self.df)
     }
 
-    fn remove_incremental(&mut self, k: &Kept) -> Result<u64, String> {
+    fn remove_incremental(&mut self, k: &Kept) -> Result<u64, Failed> {
         let _idle = in_use(k, self.now)?;
         let home = self.home();
         let mut freed = 0;
         for f in incremental_folders(&k.path) {
             let (a, b) = sizes(&f);
-            remove_under(&k.path, &f, home.as_deref()).map_err(|e| e.to_string())?;
+            if let Err(e) = remove_under(&k.path, &f, home.as_deref()) {
+                // Part of it may be gone: what is left is measured, and what went is reported with the error.
+                let (a2, b2) = sizes(&f);
+                return Err(Failed {
+                    freed: freed + (a.max(b)).saturating_sub(a2.max(b2)),
+                    why: e.to_string(),
+                });
+            }
             freed += a.max(b);
         }
         Ok(freed)
     }
 
-    fn remove_stale(&mut self, k: &Kept, older_than: Duration) -> Result<u64, String> {
-        let _idle = in_use(k, self.now)?;
-        let home = self.home();
-        let cutoff = SystemTime::UNIX_EPOCH + Duration::from_secs(self.now.saturating_sub(older_than.as_secs()));
-        let mut freed = 0;
-        for f in stale_files(&k.path, cutoff) {
-            let len = std::fs::symlink_metadata(&f).map_or(0, |m| m.len());
-            remove_under(&k.path, &f, home.as_deref()).map_err(|e| e.to_string())?;
-            freed += len;
-        }
-        Ok(freed)
-    }
-
-    fn remove_folder(&mut self, k: &Kept) -> Result<u64, String> {
+    fn remove_folder(&mut self, k: &Kept) -> Result<u64, Failed> {
         if k.own {
-            return Err("the job's own folder is never removed whole".into());
+            return Err("the job's own folder is never removed whole".to_string().into());
         }
         if cfg!(windows) {
-            return Err("a folder is not removed whole on Windows: its open cargo lock files cannot be deleted".into());
+            return Err(
+                "a folder is not removed whole on Windows: its open cargo lock files cannot be deleted"
+                    .to_string()
+                    .into(),
+            );
         }
         let _idle = in_use(k, self.now)?;
         let (a, b) = sizes(&k.path);
-        remove_under(&k.root, &k.path, self.home().as_deref()).map_err(|e| e.to_string())?;
-        Ok(a.max(b))
-    }
-}
-
-/// The regular files below `dir` last written before `cutoff`, never through a link and never cargo's lock files.
-pub fn stale_files(dir: &Path, cutoff: SystemTime) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
-        for e in entries.flatten() {
-            let Ok(t) = e.file_type() else { continue };
-            if t.is_dir() {
-                stack.push(e.path());
-            } else if t.is_file()
-                && !e.file_name().to_string_lossy().starts_with(".cargo-")
-                && e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < cutoff)
-            {
-                found.push(e.path());
+        let before = a.max(b);
+        // Renamed aside under its root while the locks are held, then deleted: a build that starts the moment the locks go finds no
+        // folder, not half of one. The owner record goes with it, and a leftover after an error is still a folder with its record in the
+        // dev-targets folder, which `./dev disk clean` finds and cleans.
+        let aside = aside_path(&k.path);
+        let rec = record::read(&k.path).ok().flatten();
+        std::fs::rename(&k.path, &aside).map_err(|e| format!("it could not be set aside ({e}); nothing was removed"))?;
+        match remove_under(&k.root, &aside, self.home().as_deref()) {
+            Ok(_) => Ok(before),
+            Err(e) => {
+                // The delete may have taken the owner record before it stopped: put it back, so the leftover is a tracked folder that
+                // `./dev disk clean` finds, not an orphan.
+                if let Some(r) = rec
+                    && record::read(&aside).ok().flatten().is_none()
+                {
+                    let _ = record::write(&aside, &r);
+                }
+                let (a2, b2) = sizes(&aside);
+                Err(Failed {
+                    freed: before.saturating_sub(a2.max(b2)),
+                    why: format!(
+                        "it was set aside as {} and is left there for `./dev disk clean`: {e}",
+                        aside.display()
+                    ),
+                })
             }
         }
     }
-    found.sort();
-    found
+}
+
+/// Where a folder is set aside while it is deleted: a sibling under the same root (one file system, so the rename is atomic), named
+/// after the folder and this process.
+pub fn aside_path(dir: &Path) -> PathBuf {
+    let name = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    dir.with_file_name(format!("{name}.removing-{}", std::process::id()))
 }
 
 /// The cargo lock files cargo takes in a build folder.
 pub const LOCK_FILES: [&str; 2] = [".cargo-build-lock", ".cargo-lock"];
 
-/// Takes every cargo lock in `ws` exclusively, without waiting; the first one another process holds is the error.
+/// Takes every cargo lock in `ws` exclusively, without waiting; the first one another process holds is the error, and so is a folder
+/// that cannot be read (what is in it cannot be proved free).
 pub fn hold_locks(ws: &Path) -> Result<Vec<HeldLock>, PathBuf> {
     let mut held = Vec::new();
-    for lock in lock_files(ws) {
+    for lock in lock_files(ws)? {
         let Ok(f) = OpenOptions::new().read(true).write(true).open(&lock) else {
             // It went away (another prune) or cannot be opened: then it cannot be proved free.
             return Err(lock);
@@ -227,14 +240,16 @@ pub fn hold_locks(ws: &Path) -> Result<Vec<HeldLock>, PathBuf> {
     Ok(held)
 }
 
-/// The cargo lock files below `ws` (a profile folder is at most four levels down: `xwin/<target>/debug`), never through a link.
-pub fn lock_files(ws: &Path) -> Vec<PathBuf> {
+/// The cargo lock files below `ws` (a profile folder is at most four levels down: `xwin/<target>/debug`), never through a link. `Err`
+/// names a folder (or entry) that could not be read: a lock inside it may exist, so the folder is in use until it can be read.
+pub fn lock_files(ws: &Path) -> Result<Vec<PathBuf>, PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![(ws.to_path_buf(), 0usize)];
     while let Some((d, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
-        for e in entries.flatten() {
-            let Ok(t) = e.file_type() else { continue };
+        let entries = std::fs::read_dir(&d).map_err(|_| d.clone())?;
+        for e in entries {
+            let e = e.map_err(|_| d.clone())?;
+            let t = e.file_type().map_err(|_| e.path())?;
             let name = e.file_name();
             if t.is_file() && LOCK_FILES.iter().any(|l| name == *l) {
                 found.push(e.path());
@@ -244,5 +259,5 @@ pub fn lock_files(ws: &Path) -> Vec<PathBuf> {
         }
     }
     found.sort();
-    found
+    Ok(found)
 }
