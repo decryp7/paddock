@@ -778,7 +778,9 @@ fn nightly_tier_skip(root: &Path, applies: bool, history: &GitHistory, req: &Req
             filter
         }
         Err(e) => {
-            log(&format!("::warning::nightly tier: {e}; every paddock-dev test runs in this run. Next: fix the register"));
+            log(&format!(
+                "::warning::nightly tier: {e}; every paddock-dev test runs in this run. Next: fix the register"
+            ));
             String::new()
         }
     }

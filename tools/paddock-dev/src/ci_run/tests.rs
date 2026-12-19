@@ -665,7 +665,12 @@ fn the_nightly_sweeps_the_hosts_temp_folder() {
 fn a_skipped_check_is_taken_out_of_both_conformance_lines_and_the_rest_stay() {
     let contract = r#"{"conformance": {"app": "paddock", "root": ".", "only": ["C23", "C30"], "strict": [], "rust": ["C06", "C15"]}, "paddock": ["echo \"$PADDOCK_CONFORMANCE_ARGS\" > args", "echo \"$PADDOCK_CONFORMANCE_RUST_ARGS\" > rust-args"]}"#;
     let repo = Repo::new("conformance", contract);
-    let (code, out) = repo.run("conformance", "paddock", |a| a.skip_checks = ["C30".to_string(), "C15".to_string()].into(), &[]);
+    let (code, out) = repo.run(
+        "conformance",
+        "paddock",
+        |a| a.skip_checks = ["C30".to_string(), "C15".to_string()].into(),
+        &[],
+    );
     assert_eq!(code, 0, "{out}");
     let args = std::fs::read_to_string(repo.root().join("args")).unwrap();
     let rust = std::fs::read_to_string(repo.root().join("rust-args")).unwrap();

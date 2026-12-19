@@ -495,9 +495,11 @@ jobs:
   installers-shell-demo:
     name: installers (Shell demo, no publish)
     needs: [installers-gate]
-    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'shell-demo') }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     uses: ./.gitea/workflows/shell-demo-release.yml
     with:
+      # Not the gate's `run` in this job's own condition (C100 cannot decide it): the call itself ends without building when the gate says so.
+      skip: ${{ needs.installers-gate.outputs.run != 'true' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'shell-demo') }}
       # The nightly's own ci.yml run tests the demo on this commit; this job builds and checks the bundles only (user decision 797).
       gates: "false"
     secrets:
@@ -506,9 +508,11 @@ jobs:
   installers-workbench-demo:
     name: installers (Workbench demo, no publish)
     needs: [installers-gate]
-    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'workbench-demo') }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     uses: ./.gitea/workflows/workbench-demo-release.yml
     with:
+      # Not the gate's `run` in this job's own condition (C100 cannot decide it): the call itself ends without building when the gate says so.
+      skip: ${{ needs.installers-gate.outputs.run != 'true' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'workbench-demo') }}
       # The nightly's own ci.yml run tests the demo on this commit; this job builds and checks the bundles only (user decision 797).
       gates: "false"
     secrets:

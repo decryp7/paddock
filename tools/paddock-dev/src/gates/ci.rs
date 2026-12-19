@@ -1260,10 +1260,7 @@ fn base_scope_clone<'a>(s: &Scope<'a>) -> Scope<'a> {
 /// ledger, docs/plans/merge-queue.md; the contract test `no_workflow_runs_on_a_pull_request`), so a branch run of these is a dispatch on the branch's ref, and ADR 0060 §2.4
 /// counts it at the `branch` level ("pull requests and branch runs"). Every other dispatch stays `manual`. These are the
 /// workflows that had the `pull_request` trigger until the ledger; a test checks each one has `workflow_dispatch`.
-pub const BRANCH_DISPATCH: &[&str] = &[
-    ".gitea/workflows/ci.yml",
-    ".gitea/workflows/debrief.yml",
-];
+pub const BRANCH_DISPATCH: &[&str] = &[".gitea/workflows/ci.yml", ".gitea/workflows/debrief.yml"];
 
 fn contexts(wf: &Workflow) -> Vec<Context> {
     let mut out = Vec::new();

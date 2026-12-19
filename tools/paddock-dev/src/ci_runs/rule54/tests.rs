@@ -48,7 +48,11 @@ pub(super) fn register() -> Register {
 /// rule 54 (`phase_release_apps` absent). The mechanism tests below use it; decision 797's own state has its tests at the end.
 pub(super) fn demos_register() -> Register {
     let text = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
-    let kept: String = text.lines().filter(|l| !l.starts_with("phase_release_apps")).map(|l| format!("{l}\n")).collect();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.starts_with("phase_release_apps"))
+        .map(|l| format!("{l}\n"))
+        .collect();
     assert_ne!(kept.len(), text.len(), "the register has the line the tests take out");
     Register::parse(&kept).expect("the register without the decision 797 line")
 }
@@ -2087,14 +2091,24 @@ fn a_landing_builds_no_installer_and_requires_no_rule_54_record_while_the_regist
     let reg = register();
     let p = reg.phase.as_ref().unwrap();
     assert!(p.release_apps.is_empty(), "decision 797: the phase builds no installer");
-    assert_eq!(p.apps.len(), 2, "the demos stay the phase's apps: a landing's ci.yml run still tests them");
+    assert_eq!(
+        p.apps.len(),
+        2,
+        "the demos stay the phase's apps: a landing's ci.yml run still tests them"
+    );
     let release: BTreeMap<String, Target> = ["dyno", "shell-demo", "workbench-demo"].iter().map(|a| target(a, true)).collect();
-    assert!(reg.release_in_phase(release.clone()).is_empty(), "no release workflow is required of a landing");
+    assert!(
+        reg.release_in_phase(release.clone()).is_empty(),
+        "no release workflow is required of a landing"
+    );
     // The train's rule 54 plans nothing, and says why for each app it leaves out.
     let reached: BTreeSet<String> = ["shell-demo", "dyno"].iter().map(|a| a.to_string()).collect();
     let (kept, left) = reg.in_phase(&reached);
     assert!(kept.is_empty());
-    assert!(left.iter().all(|(_, why)| why.contains("nightly") && why.contains("797")), "{left:?}");
+    assert!(
+        left.iter().all(|(_, why)| why.contains("nightly") && why.contains("797")),
+        "{left:?}"
+    );
     // landing-held: a train that reaches a demo needs no record (the counting run's own green is ER-49's other half).
     let dir = tempfile::tempdir().unwrap();
     let phased = reg.release_in_phase(release);
@@ -2104,18 +2118,37 @@ fn a_landing_builds_no_installer_and_requires_no_rule_54_record_while_the_regist
     let built: Vec<String> = reg.installers_planned("refs/heads/main").into_iter().collect();
     assert_eq!(built, ["shell-demo", "workbench-demo"]);
     // Positive control: the register before decision 797 builds the demos on a landing.
-    assert_eq!(demos_register().release_in_phase(["shell-demo"].iter().map(|a| target(a, true)).collect()).len(), 1);
+    assert_eq!(
+        demos_register()
+            .release_in_phase(["shell-demo"].iter().map(|a| target(a, true)).collect())
+            .len(),
+        1
+    );
 }
 
 #[test]
 fn the_phase_release_apps_key_defaults_to_the_phase_apps_and_names_only_phase_apps() {
     let base = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
     let with = |line: &str| Register::parse(&base.replace("phase_release_apps = []", line));
-    assert_eq!(with("phase_release_apps = [\"shell-demo\"]").unwrap().phase.unwrap().release_apps.len(), 1);
+    assert_eq!(
+        with("phase_release_apps = [\"shell-demo\"]")
+            .unwrap()
+            .phase
+            .unwrap()
+            .release_apps
+            .len(),
+        1
+    );
     assert!(with("phase_release_apps = [\"dyno\"]").unwrap_err().contains("not in `phase_apps`"));
-    assert!(with("").unwrap().phase.unwrap().release_apps.len() == 2, "absent: the phase's apps, as before");
+    assert!(
+        with("").unwrap().phase.unwrap().release_apps.len() == 2,
+        "absent: the phase's apps, as before"
+    );
     let no_phase = base.replace("phase = \"foundation\"\n", "");
-    assert!(Register::parse(&no_phase).unwrap_err().contains("without `phase`"), "the key needs the phase");
+    assert!(
+        Register::parse(&no_phase).unwrap_err().contains("without `phase`"),
+        "the key needs the phase"
+    );
 }
 
 #[test]
@@ -2291,7 +2324,10 @@ fn mutation_testing_runs_once_a_week_after_the_nightly_window_and_not_after_each
     assert!(hour * 60 + minute > 22 * 60 + 30, "{} starts after the quiet window", crons[0]);
     // One day of the week (not `*`), and the skip bound is the weekly one: a week and a day.
     assert_eq!(crons[0].split(' ').nth(4), Some("6"), "{}: weekly", crons[0]);
-    assert!(text.contains("max-gap-hours: \"192\""), "a weekly workflow is never skipped past 192 h");
+    assert!(
+        text.contains("max-gap-hours: \"192\""),
+        "a weekly workflow is never skipped past 192 h"
+    );
     assert!(
         text.contains("schedule-skip --any-event --workflow mutants.yml"),
         "the shards keep their own guard"

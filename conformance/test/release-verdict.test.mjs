@@ -159,7 +159,9 @@ test('the nightly builds the demos\' bundles by calling their release workflows 
     assert.equal(mine.uses, `./.gitea/workflows/${app}-release.yml`, app);
     assert.equal(mine.with.gates, 'false', `${app}: ci.yml's nightly run tests the demo; the call builds the bundles only`);
     assert.deepEqual(needsOf(mine), ['installers-gate'], app);
-    assert.deepEqual(conjuncts(mine.if), [GATE_IF, listed(app)], app);
+    // C100 cannot decide the gate's outputs in this job's own condition (a workflow only the nightly calls would be conditional): the call ends itself.
+    assert.equal(expr(mine.if), "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", app);
+    assert.equal(expr(mine.with.skip), `needs.installers-gate.outputs.run != 'true' || !${listed(app)}`, `${app}: the call builds nothing unless the gate says run and the app is listed`);
     assert.ok(needsOf(verdictJob).includes(`installers-${app}`), `${app}: in the verdict's needs`);
     assert.ok(calls.find((c) => c.with.app === app), `${app}: has a verdict step`);
     const callee = loadWorkflow(`${app}-release.yml`);

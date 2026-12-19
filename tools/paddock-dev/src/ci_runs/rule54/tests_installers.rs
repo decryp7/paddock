@@ -25,12 +25,17 @@ fn an_empty_release_preparation_plans_no_installers_in_the_nightly_or_on_main() 
 fn the_repositorys_release_preparation_is_the_two_demos_the_nightly_builds_and_a_landing_does_not() {
     let text = std::fs::read_to_string(repo_root().join(REGISTER)).expect("the register");
     assert!(
-        text.lines().any(|l| l.trim() == "release_preparation = [\"shell-demo\", \"workbench-demo\"]"),
+        text.lines()
+            .any(|l| l.trim() == "release_preparation = [\"shell-demo\", \"workbench-demo\"]"),
         "{REGISTER} lists the demos (build decision 797): the nightly builds their bundles"
     );
     let r = register();
     for git_ref in ["refs/heads/main", "refs/heads/ci/some-branch"] {
-        assert_eq!(names(r.installers_planned(git_ref)), ["shell-demo", "workbench-demo"], "{git_ref:?}");
+        assert_eq!(
+            names(r.installers_planned(git_ref)),
+            ["shell-demo", "workbench-demo"],
+            "{git_ref:?}"
+        );
     }
 }
 

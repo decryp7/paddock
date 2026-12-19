@@ -274,7 +274,9 @@ impl Register {
                     apps.clone()
                 };
                 if let Some(stray) = release_apps.iter().find(|a| !apps.contains(*a)) {
-                    return Err(format!("{REGISTER}: `phase_release_apps` names {stray:?}, which is not in `phase_apps`"));
+                    return Err(format!(
+                        "{REGISTER}: `phase_release_apps` names {stray:?}, which is not in `phase_apps`"
+                    ));
                 }
                 let decision = t
                     .get("phase_decision")

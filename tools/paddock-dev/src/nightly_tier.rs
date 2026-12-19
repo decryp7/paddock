@@ -57,7 +57,10 @@ impl Register {
         }
         let list = |table: &str, key: &str| -> Result<Vec<String>, String> {
             let what = format!("{REGISTER}: [{table}] {key}");
-            let t = t.get(table).and_then(toml::Value::as_table).ok_or_else(|| format!("{REGISTER}: the [{table}] table is missing"))?;
+            let t = t
+                .get(table)
+                .and_then(toml::Value::as_table)
+                .ok_or_else(|| format!("{REGISTER}: the [{table}] table is missing"))?;
             if let Some(k) = t.keys().find(|k| !["inputs", "checks", "reads"].contains(&k.as_str())) {
                 return Err(format!("{REGISTER}: [{table}] has an unknown key {k:?}"));
             }
@@ -70,7 +73,9 @@ impl Register {
                 .collect::<Option<_>>()
                 .ok_or_else(|| format!("{what} holds something that is not a word"))?;
             if out.is_empty() {
-                return Err(format!("{what} is empty (an empty tier would be a silent skip of nothing: remove the table instead)"));
+                return Err(format!(
+                    "{what} is empty (an empty tier would be a silent skip of nothing: remove the table instead)"
+                ));
             }
             Ok(out)
         };
@@ -102,20 +107,32 @@ pub fn applies_in(env: &dyn Fn(&str) -> Option<String>) -> bool {
 
 /// The first of `changed` that one of `globs` matches.
 pub fn first_match<'a>(globs: &[String], changed: &'a [String]) -> Option<&'a str> {
-    changed.iter().map(String::as_str).find(|f| globs.iter().any(|g| glob::matches(g, f)))
+    changed
+        .iter()
+        .map(String::as_str)
+        .find(|f| globs.iter().any(|g| glob::matches(g, f)))
 }
 
 /// Whether a landing runs paddock-dev's whole-tree tests: when the tier does not apply, when the change cannot be read (`None`), or when
 /// a changed file is one of the register's inputs.
 pub fn dev_tool(reg: &Register, applies: bool, changed: Option<&[String]>) -> Decision {
     if !applies {
-        return Decision { run: true, why: "this run is not a landing's: every test runs".into() };
+        return Decision {
+            run: true,
+            why: "this run is not a landing's: every test runs".into(),
+        };
     }
     let Some(changed) = changed else {
-        return Decision { run: true, why: "the change cannot be read (no base), so every test runs".into() };
+        return Decision {
+            run: true,
+            why: "the change cannot be read (no base), so every test runs".into(),
+        };
     };
     match first_match(&reg.dev_tool_inputs, changed) {
-        Some(f) => Decision { run: true, why: format!("{f} is one of the planner's, graph's or model's inputs ({REGISTER}), so the whole-tree tests run") },
+        Some(f) => Decision {
+            run: true,
+            why: format!("{f} is one of the planner's, graph's or model's inputs ({REGISTER}), so the whole-tree tests run"),
+        },
         None => Decision {
             run: false,
             why: format!(
@@ -142,7 +159,9 @@ pub fn skip_filter(nextest_toml: &str) -> Result<String, String> {
 
 /// The conformance checks a landing skips, each with why (empty when the tier does not apply or the change cannot be read).
 pub fn conformance_skips(reg: &Register, applies: bool, changed: Option<&[String]>) -> Vec<(String, String)> {
-    let (true, Some(changed)) = (applies, changed) else { return Vec::new() };
+    let (true, Some(changed)) = (applies, changed) else {
+        return Vec::new();
+    };
     if first_match(&reg.conformance_reads, changed).is_some() {
         return Vec::new();
     }
@@ -171,7 +190,9 @@ pub fn conformance_skip_ids(root: &std::path::Path, env: &dyn Fn(&str) -> Option
     let changed = match paddock_repo_graph::History::changed_files(&history, &base, "HEAD") {
         Ok(c) => Some(c),
         Err(e) => {
-            say(&format!("::warning::nightly tier: the files changed since {base} cannot be read ({e}); every conformance check runs"));
+            say(&format!(
+                "::warning::nightly tier: the files changed since {base} cannot be read ({e}); every conformance check runs"
+            ));
             None
         }
     };
@@ -204,7 +225,10 @@ reads = ["**/*.rs", "conformance/**"]
         let r = Register::parse(TEXT).unwrap();
         assert_eq!(r.conformance_checks, ["C30", "C71"]);
         assert_eq!(r.dev_tool_inputs.len(), 2);
-        assert!(Register::parse("[dev_tool]\ninputs = []\n[conformance]\nchecks=[\"C1\"]\nreads=[\"x\"]").is_err(), "an empty list");
+        assert!(
+            Register::parse("[dev_tool]\ninputs = []\n[conformance]\nchecks=[\"C1\"]\nreads=[\"x\"]").is_err(),
+            "an empty list"
+        );
         assert!(Register::parse(&format!("{TEXT}\n[extra]\nx = 1")).is_err(), "an unknown table");
         assert!(Register::parse("[dev_tool]\ninputs = [\"a\"]").is_err(), "a missing table");
         assert!(Register::parse("not toml [").is_err());
@@ -222,7 +246,10 @@ reads = ["**/*.rs", "conformance/**"]
             "docs/repo-graph.toml",
             "tools/paddock-dev/.config/nextest.toml",
         ] {
-            assert!(first_match(&r.dev_tool_inputs, &files(&[f])).is_some(), "{f} makes a landing run the whole-tree tests");
+            assert!(
+                first_match(&r.dev_tool_inputs, &files(&[f])).is_some(),
+                "{f} makes a landing run the whole-tree tests"
+            );
         }
         assert!(first_match(&r.dev_tool_inputs, &files(&["apps/dyno/app/src/main.rs", "docs/lessons.md"])).is_none());
     }
@@ -231,7 +258,10 @@ reads = ["**/*.rs", "conformance/**"]
     fn the_tier_applies_to_a_landing_a_trial_and_main_and_never_to_a_full_run() {
         for role in [Role::Landing, Role::Trial, Role::Main] {
             assert!(applies(role, false), "{role:?}");
-            assert!(!applies(role, true), "{role:?} on a full-os run (a tag, a release gate) runs everything");
+            assert!(
+                !applies(role, true),
+                "{role:?} on a full-os run (a tag, a release gate) runs everything"
+            );
         }
         for role in [Role::Scheduled, Role::Rule54, Role::Other] {
             assert!(!applies(role, false), "{role:?}: the nightly and every other run test everything");
@@ -240,10 +270,19 @@ reads = ["**/*.rs", "conformance/**"]
 
     #[test]
     fn a_run_on_main_is_tiered_only_when_it_is_a_push() {
-        let env = |event: &'static str| move |k: &str| (k == "GITHUB_REF").then(|| "refs/heads/main".to_string()).or((k == "GITHUB_EVENT_NAME").then(|| event.to_string()));
+        let env = |event: &'static str| {
+            move |k: &str| {
+                (k == "GITHUB_REF")
+                    .then(|| "refs/heads/main".to_string())
+                    .or((k == "GITHUB_EVENT_NAME").then(|| event.to_string()))
+            }
+        };
         assert!(applies_in(&env("push")));
         for event in ["schedule", "workflow_dispatch"] {
-            assert!(!applies_in(&env(event)), "{event} on main is the nightly's (or a manual run's): everything runs");
+            assert!(
+                !applies_in(&env(event)),
+                "{event} on main is the nightly's (or a manual run's): everything runs"
+            );
         }
     }
 
@@ -265,8 +304,14 @@ reads = ["**/*.rs", "conformance/**"]
         let nextest = "[profile.member-audits]\ndefault-filter = '''\n(binary(it) & test(/^a::/))\n| test(/::no_source_file_/)\n'''\n";
         let f = skip_filter(nextest).unwrap();
         assert!(f.starts_with("not ("), "{f}");
-        assert!(f.contains("(graph|tree)_") && f.contains("test(/^a::/)") && f.contains("no_source_file_"), "{f}");
-        assert!(skip_filter("[profile.ci]\nretries = 1\n").is_err(), "no audit profile: the filter cannot be made (ER-33)");
+        assert!(
+            f.contains("(graph|tree)_") && f.contains("test(/^a::/)") && f.contains("no_source_file_"),
+            "{f}"
+        );
+        assert!(
+            skip_filter("[profile.ci]\nretries = 1\n").is_err(),
+            "no audit profile: the filter cannot be made (ER-33)"
+        );
         // The repository's own file gives a filter too.
         let own = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".config/nextest.toml")).unwrap();
         assert!(skip_filter(&own).unwrap().contains("check_c"), "the live audits are in it");
@@ -279,8 +324,14 @@ reads = ["**/*.rs", "conformance/**"]
         let skipped = conformance_skips(&r, true, Some(&docs));
         assert_eq!(skipped.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["C30", "C71"]);
         assert!(skipped[0].1.contains(SKIPPED), "{}", skipped[0].1);
-        assert!(conformance_skips(&r, true, Some(&files(&["crates/a/src/lib.rs"]))).is_empty(), "a source file is read by both");
+        assert!(
+            conformance_skips(&r, true, Some(&files(&["crates/a/src/lib.rs"]))).is_empty(),
+            "a source file is read by both"
+        );
         assert!(conformance_skips(&r, false, Some(&docs)).is_empty(), "the nightly runs every check");
-        assert!(conformance_skips(&r, true, None).is_empty(), "an unreadable change runs every check");
+        assert!(
+            conformance_skips(&r, true, None).is_empty(),
+            "an unreadable change runs every check"
+        );
     }
 }

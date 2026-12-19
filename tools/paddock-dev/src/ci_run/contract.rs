@@ -358,13 +358,26 @@ mod tests {
 
     #[test]
     fn dropping_a_check_leaves_the_rest_of_the_line_and_never_an_empty_list() {
-        let args: Vec<String> = "x.mjs --app paddock --only C23,C30,C71 --strict C30,C36".split(' ').map(String::from).collect();
+        let args: Vec<String> = "x.mjs --app paddock --only C23,C30,C71 --strict C30,C36"
+            .split(' ')
+            .map(String::from)
+            .collect();
         let skipped: std::collections::BTreeSet<String> = ["C30".to_string(), "C71".to_string()].into();
-        assert_eq!(drop_checks(&args, &skipped).unwrap().join(" "), "x.mjs --app paddock --only C23 --strict C36");
+        assert_eq!(
+            drop_checks(&args, &skipped).unwrap().join(" "),
+            "x.mjs --app paddock --only C23 --strict C36"
+        );
         let all: std::collections::BTreeSet<String> = ["C23", "C30", "C71"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(drop_checks(&args, &all), None, "no check left: the caller runs nothing, never a line that runs every check");
+        assert_eq!(
+            drop_checks(&args, &all),
+            None,
+            "no check left: the caller runs nothing, never a line that runs every check"
+        );
         let strict_only: Vec<String> = "x.mjs --only C23,C30 --strict C30".split(' ').map(String::from).collect();
-        assert_eq!(drop_checks(&strict_only, &["C30".to_string()].into()).unwrap().join(" "), "x.mjs --only C23");
+        assert_eq!(
+            drop_checks(&strict_only, &["C30".to_string()].into()).unwrap().join(" "),
+            "x.mjs --only C23"
+        );
     }
 
     #[test]

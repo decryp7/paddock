@@ -24,6 +24,10 @@ on:
         description: "Run the gates job before the bundles (a string: 'false' skips them)."
         type: string
         default: "true"
+      skip:
+        description: "'true' ends the call without building (the nightly's installers gate says main is unchanged or a train is in CI)."
+        type: string
+        default: "false"
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false
@@ -125,7 +129,7 @@ jobs:
     name: bundle (${{ matrix.os }})
     needs: [gates]
     # After the gates passed, or at once when a gates=false dispatch skipped them; never after a failed or cancelled gates job.
-    if: ${{ !cancelled() && (needs.gates.result == 'success' || (needs.gates.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
+    if: ${{ !cancelled() && inputs.skip != 'true' && (needs.gates.result == 'success' || (needs.gates.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
     strategy:
       fail-fast: false
       matrix:
