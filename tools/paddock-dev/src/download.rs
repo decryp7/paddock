@@ -102,13 +102,16 @@ pub fn fetch(
             // After the URL, so the positions of the others do not move (curl takes options anywhere).
             call = call.args(["--connect-timeout", CONNECT_TIMEOUT_SECS]);
         }
+        // Logged from the call itself, so the log shows the limit curl was really given.
+        let limit = call.limit();
         let ran = call.run(env, log).map_err(Failed::Start)?;
         let status = status_of(&ran.stdout);
         let present = dest.is_file();
         if ran.success && present {
             let _ = writeln!(
                 log,
-                "download: try {n}/{MAX_TRIES} of {shown}: {} and HTTP {status}; done.",
+                "download: try {n}/{MAX_TRIES} of {shown} (limit {} s): {} and HTTP {status}; done.",
+                limit.as_secs(),
                 ran.how
             );
             return Ok(());
@@ -131,7 +134,11 @@ pub fn fetch(
         } else {
             "not retried (not a transient error); check the URL, the tag and the access".to_string()
         };
-        let _ = writeln!(log, "download: try {n}/{MAX_TRIES} of {shown}: {how}, HTTP {status}; {next}.");
+        let _ = writeln!(
+            log,
+            "download: try {n}/{MAX_TRIES} of {shown} (limit {} s): {how}, HTTP {status}; {next}.",
+            limit.as_secs()
+        );
         if !again {
             let how = if out_of_time && transient(&how, status) && n < MAX_TRIES {
                 format!("{how}; total limit of {} s used up", total.as_secs())
@@ -310,6 +317,30 @@ mod tests {
                 }
                 other => panic!("{other:?}"),
             }
+        }
+
+        /// A clock that reads out `secs` one by one (the last one for ever), so a test says how long each try took.
+        struct Scripted(std::cell::RefCell<Vec<u64>>);
+        impl Clock for Scripted {
+            fn elapsed(&self) -> Duration {
+                let mut v = self.0.borrow_mut();
+                let now = if v.len() > 1 { v.remove(0) } else { v[0] };
+                Duration::from_secs(now)
+            }
+            fn sleep(&mut self, _: Duration) {}
+        }
+
+        #[test]
+        fn a_try_gets_only_what_is_left_of_the_total() {
+            let d = tempfile::tempdir().unwrap();
+            let base = curl(d.path(), "exit 28").timeout(Duration::from_secs(10));
+            // Reads: the start; try 1's limit; the check after try 1 (4 s spent); try 2's limit (4 s); the check after try 2.
+            let mut clock = Scripted(std::cell::RefCell::new(vec![0, 0, 4, 4, 100]));
+            let mut log = Vec::new();
+            let _ = fetch(&HashMap::new(), &base, "https://h/x", &d.path().join("g"), &mut clock, &mut log);
+            let log = String::from_utf8(log).unwrap();
+            assert!(log.contains("try 1/4 of https://h/x (limit 10 s)"), "{log}");
+            assert!(log.contains("try 2/4 of https://h/x (limit 6 s)"), "{log}");
         }
 
         #[test]
