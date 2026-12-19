@@ -127,6 +127,7 @@ fn tree_this_working_tree_gives_a_sound_report() {
         today: check::today_utc(),
         base_ref: Some(live),
         ci: Some(false),
+        main_run: false,
     };
     crate::recorded::assert_live_tree_sound("engine", &run_checks(&opts, &check::registry()).unwrap().json());
     assert!(r.stdout.contains("paddock: 3 checks"), "{}", r.stdout);
@@ -408,6 +409,7 @@ fn a_new_check_gets_inline_waivers_from_the_engine_without_any_waiver_code() {
         today: "2026-11-13".into(),
         base_ref: None,
         ci: Some(false),
+        main_run: false,
     };
     let r = run_checks(&opts, &[Box::new(Todo)]).unwrap();
     let lines: Vec<usize> = r.findings.iter().map(|f| f.line).collect();

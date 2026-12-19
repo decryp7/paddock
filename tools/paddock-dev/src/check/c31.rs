@@ -1,7 +1,8 @@
 //! C31: ADR and rule numbers are unique (rule 40; problem B18: parallel branches each took "the next number"). Files in `docs/adr/`
 //! named `NNNN-title.md` (four digits) must not share a number, and a number is written the same way in every name. Rules in
-//! `docs/rules.md` (`N. **Title.**` lines) use a number once. A branch writes a new rule as `NEW-<slug>. **...` and the train integrator
-//! numbers it at landing (user, 2026-11-25), so a placeholder is a warning here, never an error. A `rule NEW-<slug>` citation whose
+//! `docs/rules.md` (`N. **Title.**` lines) use a number once. A branch writes a new rule as `NEW-<slug>. **...` and `./dev land` numbers it
+//! on the merged tree (`./dev rules number`), so a placeholder is a warning on a branch and an error on main: the run's role is read with
+//! `ci_runs::role`, the one reader (the caller passes `RunOptions::main_run`; this layer cannot use it), never from a branch name. A `rule NEW-<slug>` citation whose
 //! placeholder is gone is an error: the rule was numbered by hand and the citation missed (`./dev rules number` does both, user decision
 //! 332); test folders are not read.
 //!
@@ -155,6 +156,11 @@ fn rule_numbers(ctx: &Ctx) -> Vec<Finding> {
     let Some(text) = ctx.read(RULES) else {
         return Vec::new();
     };
+    rule_numbers_of(&text, ctx.main_run())
+}
+
+/// The findings of one rules file for a run of `role`: a placeholder is an error on the main role's run, a warning anywhere else.
+fn rule_numbers_of(text: &str, main_run: bool) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut at: BTreeMap<u64, (f64, Vec<usize>)> = BTreeMap::new();
     for (i, l) in text.split('\n').enumerate() {
@@ -163,14 +169,19 @@ fn rule_numbers(ctx: &Ctx) -> Vec<Finding> {
             at.entry(key(n)).or_insert_with(|| (n, Vec::new())).1.push(i + 1);
         }
         if PLACEHOLDER.is_match(l) {
-            out.push(Finding::warn(
-                "C31",
-                40,
-                RULES,
-                i + 1,
-                "a NEW- rule placeholder is on the tree",
-                "The train integrator assigns the next free number at landing and replaces every `rule NEW-<slug>` citation; it must not reach main.",
-            ));
+            let fix = "`./dev land` numbers it on the merged tree and replaces every `rule NEW-<slug>` citation; it must not reach main. On main: run `./dev rules number` on a branch and land it.";
+            out.push(if main_run {
+                Finding::error(
+                    "C31",
+                    40,
+                    RULES,
+                    i + 1,
+                    "a NEW- rule placeholder is on main: it was never numbered",
+                    fix,
+                )
+            } else {
+                Finding::warn("C31", 40, RULES, i + 1, "a NEW- rule placeholder is on the tree", fix)
+            });
         }
     }
     for (n, ls) in at.values() {
@@ -240,6 +251,20 @@ fn dangling_citations(ctx: &Ctx) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::finding::Severity;
+
+    #[test]
+    fn a_placeholder_is_an_error_on_the_main_role_and_a_warning_on_every_other_role() {
+        let text = "# Rules\n\n1. **A.** x\nNEW-test-hooks. **B.** y\n";
+        let f = rule_numbers_of(text, false);
+        assert_eq!((f.len(), f[0].severity), (1, Severity::Warn), "a branch");
+        let f = rule_numbers_of(text, true);
+        assert_eq!((f.len(), f[0].severity, f[0].line), (1, Severity::Error, 4), "main");
+        assert!(
+            rule_numbers_of("# Rules\n\n1. **A.** x\n", true).is_empty(),
+            "a numbered tree is clean on main"
+        );
+    }
 
     #[test]
     fn numbers_read_and_write_as_javascript_does() {

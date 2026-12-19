@@ -80,6 +80,7 @@ fn findings(root: &Path) -> Vec<(Severity, String, String, Option<BaseFinding>)>
         today: "2026-11-27".into(),
         base_ref: Some("main".into()),
         ci: Some(false),
+        main_run: false,
     };
     let r = run_checks(&o, &registry()).unwrap();
     r.findings

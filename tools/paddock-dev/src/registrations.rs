@@ -49,6 +49,7 @@ pub fn missing(root: PathBuf, names: &[&str]) -> Result<Vec<Missing>, CliError> 
         today: check::today_utc(),
         base_ref: None,
         ci: None,
+        main_run: false,
     };
     let run = check::run_checks(&options, &check::registry())
         .map_err(|e| CliError::failure(format!("::error::check registrations: {e:?}. Next step: fix the checks' registry.")))?;

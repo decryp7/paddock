@@ -26,11 +26,6 @@ const READER: &str = "tools/paddock-dev/src/ci_runs/role.rs";
 /// The train code that remains, each with what removes it. Shrink-only.
 const TRAIN_CODE: &[(&str, usize, &str)] = &[
     (
-        "tools/paddock-dev/src/ci_runs/dispatch.rs",
-        3,
-        "runner-wait, the train reservation and the rule-54 pairing (audit 2c, 3a)",
-    ),
-    (
         "tools/paddock-dev/src/ci_runs/dispatch_guards.rs",
         1,
         "the green-main and train-audits guards (audit 3d)",
@@ -65,11 +60,6 @@ const TRAIN_CODE: &[(&str, usize, &str)] = &[
     ("tools/paddock-dev/src/pre_push/mod.rs", 1, "the push's candidate bases (audit 2b)"),
     ("tools/paddock-dev/src/queue/ports.rs", 1, "the parked merge queue (audit item 1)"),
     (
-        ".gitea/actions/runner-wait/action.yml",
-        1,
-        "the runner-wait action (audit 3a, decision 783)",
-    ),
-    (
         "crates/paddock-approvals/src/stage.rs",
         1,
         "the approval stage of a train ref is the member gate; a landing branch is the strictest, `landing` (audit 2b)",
@@ -85,7 +75,7 @@ fn hits(text: &str, rust: bool) -> Vec<usize> {
     } else {
         Regex::new(r"refs/heads/train/").unwrap()
     };
-    // Test items are blanked one by one by the shared reader (rule NEW-test-items-by-item), never the rest of the file after the first.
+    // Test items are blanked one by one by the shared reader (rule 131), never the rest of the file after the first.
     let all: Vec<(usize, String)> = if rust {
         paddock_dev::check::lex::rust::production_lines(text)
             .into_iter()

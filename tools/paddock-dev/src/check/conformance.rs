@@ -111,7 +111,7 @@ fn abs(root: Option<&str>) -> PathBuf {
 }
 
 /// Runs the command line `argv` (without the program name), writing to `out` and `err`; returns the exit status.
-pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn Fn(&str) -> Option<String>) -> i32 {
+pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn Fn(&str) -> Option<String>, main_run: bool) -> i32 {
     let usage_error = |err: &mut dyn Write, m: &str| {
         let _ = writeln!(err, "paddock-conformance: {m}");
         outcome::USAGE
@@ -178,6 +178,7 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         today: today_utc(),
         base_ref: None,
         ci: None,
+        main_run,
     };
     let reg = registry();
     // The push gate and the member gate say where the run is; a caller that says nothing (CI) gets landing, the strictest stage.

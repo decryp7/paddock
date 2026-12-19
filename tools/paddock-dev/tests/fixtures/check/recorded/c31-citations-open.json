@@ -11,7 +11,7 @@
    "file": "docs/rules.md",
    "line": 4,
    "message": "a NEW- rule placeholder is on the tree",
-   "fix": "The train integrator assigns the next free number at landing and replaces every `rule NEW-<slug>` citation; it must not reach main."
+   "fix": "`./dev land` numbers it on the merged tree and replaces every `rule NEW-<slug>` citation; it must not reach main. On main: run `./dev rules number` on a branch and land it."
   },
   {
    "check": "C31",

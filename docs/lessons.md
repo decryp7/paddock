@@ -5679,7 +5679,7 @@ files still define a `wait(ms)` helper and nothing checks for it.
   gap between two of its own looks longer than 1 s out of the idle time. Both ways: SIGSTOP for 11.6 s mid-test gave `Stalled`
   in 20 of 48 runs before, 0 of 32 after. **Class: a watchdog that counts time in which nothing it watches could run.**
 
-- **A scanner that cuts Rust source at the first `#[cfg(test)]` (2026-12-19, decision 785, rule NEW-test-items-by-item).** C172, a blocking
+- **A scanner that cuts Rust source at the first `#[cfg(test)]` (2026-12-19, decision 785, rule 131).** C172, a blocking
   gate, read only the text before the first `#[cfg(test)]` and so missed 42 files, where a `#[cfg(test)] mod tests;` or a test `use`
   near the top hid all production code below it (a container start there would have passed rule 101). The temp-prefix scan of
   ci-actions.test.mjs missed 35 files the same way, C123 judged production code below a test item as test code, and the role-single-reader

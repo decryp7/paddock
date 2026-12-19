@@ -40,5 +40,6 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
         root,
         app,
         out,
+        main_run: crate::ci_runs::role::on_main_env(),
     }))
 }
