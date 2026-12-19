@@ -112,8 +112,12 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // One line of the machine's health (decision 805): read-only, it prunes nothing and never changes the exit.
     let s = crate::env_health::setup(paddock_env::vars().collect(), &cwd, None);
     r.text.push('\n');
-    r.text
-        .push_str(&crate::env_health::summary_line(&crate::env_health::check_here(&s, false, false, crate::env_health::judge::Level::Emergency)));
+    r.text.push_str(&crate::env_health::summary_line(&crate::env_health::check_here(
+        &s,
+        false,
+        false,
+        crate::env_health::judge::Level::Emergency,
+    )));
     Ok(r)
 }
 

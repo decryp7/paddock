@@ -170,7 +170,7 @@ fn a_kept_build_folder_is_removed_only_through_env_health_or_a_listed_caller() {
             continue;
         }
         let text = std::fs::read_to_string(&f).unwrap();
-        let production = text.split("#[cfg(test)]").next().unwrap_or("");
+        let production = paddock_dev::check::lex::rust::production_lines(&text).join("\n");
         let touches_kept = [".cargo-build-lock", "PADDOCK_BUILD_FOLDER", "incremental_folders("]
             .iter()
             .any(|w| production.contains(w));
