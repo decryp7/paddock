@@ -291,15 +291,19 @@ fn download(i: &Install, work: &Path, file: &str) -> Result<PathBuf, String> {
         &url,
         &dest,
         &mut crate::wait::SystemClock::new(),
-        &mut std::io::sink(),
+        &mut std::io::stderr(),
     );
     // The config, and with it the token, is gone as soon as curl has ended, whatever the outcome.
     let _ = std::fs::remove_file(work.join("curl.cfg"));
     match ran {
         Ok(()) => Ok(dest),
         Err(crate::download::Failed::Start(e)) => Err(error(&format!("cannot start curl ({e})."), "install curl.")),
-        Err(crate::download::Failed::Tries { how, stderr, .. }) => Err(error(
-            &format!("cannot download {url} ({how}): {}", stderr.trim()),
+        Err(crate::download::Failed::Tries { how, stderr, tries }) => Err(error(
+            &format!(
+                "cannot download {url} ({how}, after {tries} {}): {}",
+                if tries == 1 { "try" } else { "tries" },
+                stderr.trim()
+            ),
             "check that the tag exists and has this asset (throttle-release.yml), that PADDOCK_DEV_TOKEN can read the repository, and run it again.",
         )),
     }
