@@ -53,7 +53,30 @@ pub fn register_at_merge_base(ctx: &Ctx, path: &str) -> Option<String> {
 
 /// What `check`'s growth finding does given the additions (`fresh` of the growth, their exact keys) and the register of this run's tree.
 pub fn standing(ctx: &Ctx, check: &str, added: &[String]) -> Standing {
-    judged(check, added, &records(ctx), ctx.stage())
+    // On a branch (HEAD is not its own merge base) a record the base already carries is spent: it approved growth that landed, and the
+    // same digest (a count going 2 to 3 on the same key) must not approve a repeat. New growth is judged on the records the base
+    // lacks. On main the record landed with its growth, so nothing is filtered there.
+    let all = records(ctx);
+    let own = match inherited_records(ctx) {
+        Some(base) => paddock_approvals::not_used_up(&base, &all),
+        None => all,
+    };
+    judged(check, added, &own, ctx.stage())
+}
+
+/// The growth records the plain merge base carries, when HEAD is not that base itself (a branch); `None` on main, or when the base
+/// cannot be read (the stricter reading: nothing is treated as spent here, for new growth).
+fn inherited_records(ctx: &Ctx) -> Option<Vec<paddock_approvals::GrowthRecord>> {
+    if ctx.is_in_memory() || !super::baseline::is_work_tree(ctx.root()) {
+        return None;
+    }
+    let base = crate::base_ref::plain_merge_base(ctx.root(), &ctx.base_ref()).ok()?;
+    let head = super::baseline::git(ctx.root(), &["rev-parse", "HEAD"]).ok()?;
+    if head.trim() == base {
+        return None;
+    }
+    let text = super::baseline::git(ctx.root(), &["show", &format!("{base}:{REGISTER}")]).ok()?;
+    parse_gates(&text).ok().map(|g| g.growth)
 }
 
 /// [`standing`] over `records` at `stage`.

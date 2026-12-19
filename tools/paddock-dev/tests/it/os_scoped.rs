@@ -625,3 +625,43 @@ fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
         assert!(stale(stage).is_empty(), "{stage:?}");
     }
 }
+
+/// An inherited approval is silent only while the contract still has the entry it approves: when the branch removes the entry, the
+/// approval is stale at landing (it would otherwise stay on main and approve the same removal coming back, with no user).
+#[test]
+fn tree_an_inherited_os_removal_approval_is_stale_when_the_branch_removes_its_entry() {
+    use paddock_approvals::Stage;
+    let d = scratch_of(&["crates"]);
+    let root = d.path();
+    git(root, &["init", "-q", "-b", "work"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "chore: base"]);
+    edit_contract(root, "crates/paddock.ci.json", |v| {
+        v["hostTests"]["only"] =
+            serde_json::json!([{"os": "macos-latest", "name": "paddock-proc", "reason": "a control for the unsafe direction"}]);
+    });
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(
+        root.join("docs/os-removals.toml"),
+        "version = 1\n[[approved]]\ncontract = \"crates/paddock.ci.json\"\nby = \"user\"\ndate = \"2026-11-23\"\nwhy = \"a control\"\nentries = [\"only macos-latest paddock-proc\"]\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "chore: an approved only (landed)"]);
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    // The branch removes only the entry; main keeps the entry and its approval.
+    edit_contract(root, "crates/paddock.ci.json", |v| {
+        v["hostTests"]["only"] = serde_json::json!([]);
+    });
+    git(root, &["commit", "-qam", "chore: the branch drops the only entry"]);
+    let stale: Vec<bool> = run_at(root, Stage::Landing)
+        .into_iter()
+        .filter(|(f, m, _)| f == "docs/os-removals.toml" && m.contains("stale approval"))
+        .map(|(_, _, error)| error)
+        .collect();
+    assert_eq!(
+        stale,
+        [true],
+        "the approval of an entry the contract no longer has is stale at landing"
+    );
+}
