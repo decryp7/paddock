@@ -13,14 +13,21 @@ function fixtureRoot() {
   if (!fixtures) {
     fixtures = mkdtempSync(join(tmpdir(), 'x9-fixture-'));
     const root = fixtures;
-    process.on('exit', () => rmSync(root, { recursive: true, force: true }));
+    // A folder that cannot be removed is a warning, never a red file: the removal is housekeeping after the tests have run.
+    process.on('exit', () => {
+      try {
+        rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      } catch (e) {
+        console.warn(`helpers: could not remove ${root}: ${e.message}`);
+      }
+    });
   }
   return fixtures;
 }
 
 /** A new empty folder named `<prefix>XXXXXX` for a test that needs its own (a repository, a scratch tree), removed when the process
  *  exits, also when a test fails. Never a bare `mkdtempSync(join(tmpdir(), ...))`: 7,217 `full-checkout-*` repositories piled up that way.
- *  Keep the prefix: the clean-up tool tells a test's own folder from somebody's work by it (`temp-prefixes.toml`). */
+ *  The prefix names the folder in a failure message; the folders sit in this process's `x9-fixture-` root, which `temp-prefixes.toml` declares. */
 export function makeTempDir(prefix) {
   return mkdtempSync(join(fixtureRoot(), prefix));
 }

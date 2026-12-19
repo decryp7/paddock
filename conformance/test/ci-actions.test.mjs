@@ -3,8 +3,7 @@
 // (The scripts themselves are tested in ci-scripts.test.mjs, tools/test and the release tests.)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, lstatSync, statSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, existsSync, lstatSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
@@ -13,7 +12,7 @@ import { isMain } from '../src/util/is-main.mjs';
 import { productionLines } from '../src/util/rust-test-items.mjs';
 import { parseSteps } from '../src/util/workflows.mjs';
 import { conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, parseYaml, stepsOf } from './lib/workflow.mjs';
-import { PADDOCK, testLimitClass } from './helpers.mjs';
+import { makeTempDir, PADDOCK, testLimitClass } from './helpers.mjs';
 import { parse as parseYamlPackage } from 'yaml';
 
 const ACTIONS = join(PADDOCK, '.gitea', 'actions');
@@ -213,10 +212,10 @@ test('the sccache step uses the local disk: the runner home on a host, /sccache 
   assert.match(host, /^CARGO_INCREMENTAL=0$/m);
   assert.doesNotMatch(host, /REDIS/);
   // The mount path is injected: the test never looks at the runner's real /sccache.
-  const nomount = join(tmpdir(), 'paddock-nomount');
+  const nomount = makeTempDir('paddock-nomount-');
   const linux = runSccacheStep({ RUNNER_OS: 'Linux', RUNNER_TEMP: nomount, PADDOCK_SCCACHE_MOUNT: join(nomount, 'absent-mount') });
-  assert.match(linux, /^SCCACHE_DIR=.*paddock-nomount\/sccache$/m, 'no mount: a folder of the container');
-  const mount = mkdtempSync(join(tmpdir(), 'paddock-mount-'));
+  assert.match(linux, /^SCCACHE_DIR=.*paddock-nomount-\w+\/sccache$/m, 'no mount: a folder of the container');
+  const mount = makeTempDir('paddock-mount-');
   const mounted = runSccacheStep({ RUNNER_OS: 'Linux', RUNNER_TEMP: nomount, PADDOCK_SCCACHE_MOUNT: mount });
   const escaped = mount.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   assert.match(mounted, new RegExp(`^SCCACHE_DIR=${escaped}/sccache-s1$`, 'm'), 'a writable mount gives the job its lane folder (ADR 0111)');
@@ -241,7 +240,7 @@ test('a sccache server that cannot start or answer leaves RUSTC_WRAPPER unset an
 // exit 127 and no message (Git Bash reports 127 for a program Windows ended with an NTSTATUS crash code), the same step that
 // passed 17 minutes earlier. Run the real step with a shim rustup.
 function runToolchainStep(env, { toolchains = '', components = '', targets = '', installRc = 0 } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'paddock-rustup-'));
+  const dir = makeTempDir('paddock-rustup-');
   const text = read(join(ACTIONS, 'setup-rust', 'action.yml'));
   const at = text.indexOf('- name: Rust toolchain\n');
   const block = text.slice(at, text.indexOf('    # ./dev\'s own binary through the Actions cache', at));
@@ -289,7 +288,7 @@ test('setup-rust takes its toolchain from rust-toolchain.toml unless the job nam
   const channel = /^channel\s*=\s*"(\d+\.\d+\.\d+)"/m.exec(pin)?.[1];
   assert.ok(channel, 'rust-toolchain.toml pins an exact version, not a moving channel');
   assert.match(pin, /components\s*=\s*\[[^\]]*"rustfmt"[^\]]*"clippy"|components\s*=\s*\[[^\]]*"clippy"[^\]]*"rustfmt"/);
-  const ws = mkdtempSync(join(tmpdir(), 'paddock-pin-'));
+  const ws = makeTempDir('paddock-pin-');
   writeFileSync(join(ws, 'rust-toolchain.toml'), pin);
   const fromFile = runToolchainStep({ TOOLCHAIN: '', GITHUB_WORKSPACE: ws, RUNNER_OS: 'Linux' });
   assert.equal(fromFile.status, 0, fromFile.out);
@@ -297,7 +296,7 @@ test('setup-rust takes its toolchain from rust-toolchain.toml unless the job nam
   assert.match(fromFile.calls, new RegExp(`default ${channel.replace(/\./g, '\\.')}`));
   const named = runToolchainStep({ TOOLCHAIN: 'nightly', GITHUB_WORKSPACE: ws, RUNNER_OS: 'Linux' });
   assert.match(named.calls, /toolchain install nightly /, 'a job that names a toolchain keeps it');
-  const none = runToolchainStep({ TOOLCHAIN: '', GITHUB_WORKSPACE: mkdtempSync(join(tmpdir(), 'paddock-nopin-')), RUNNER_OS: 'Linux' });
+  const none = runToolchainStep({ TOOLCHAIN: '', GITHUB_WORKSPACE: makeTempDir('paddock-nopin-'), RUNNER_OS: 'Linux' });
   assert.match(none.calls, /toolchain install stable /, 'no file: stable, as before');
 });
 
@@ -307,9 +306,9 @@ test('setup-rust takes its toolchain from rust-toolchain.toml unless the job nam
 test('setup-rust settles the toolchain every later step runs through RUSTUP_TOOLCHAIN', () => {
   const pin = read(join(PADDOCK, 'rust-toolchain.toml'));
   const channel = /^channel\s*=\s*"(\d+\.\d+\.\d+)"/m.exec(pin)[1];
-  const ws = mkdtempSync(join(tmpdir(), 'paddock-pin-'));
+  const ws = makeTempDir('paddock-pin-');
   writeFileSync(join(ws, 'rust-toolchain.toml'), pin);
-  const ghEnv = () => join(mkdtempSync(join(tmpdir(), 'paddock-ghenv-')), 'env');
+  const ghEnv = () => join(makeTempDir('paddock-ghenv-'), 'env');
   const image = join(ws, 'release');
   writeFileSync(image, 'paddock-ci image\n');
   const envOf = (f) => (existsSync(f) ? read(f) : '');
@@ -579,7 +578,7 @@ test('the strict reader check catches the sccache-stats mistake and leaves block
 // sccache puts every CARGO_* variable into its cache key. The host runners' build folder differs per checkout, so CARGO_TARGET_DIR
 // alone made every key unique (2% hits on macOS, 0% on Windows, 95-99% in containers). Run the real step with a shim sccache.
 function runSccacheStep(env, shim = 'true') {
-  const dir = mkdtempSync(join(tmpdir(), 'paddock-sccache-'));
+  const dir = makeTempDir('paddock-sccache-');
   const action = join(ACTIONS, 'setup-rust');
   const text = read(join(action, 'action.yml'));
   const at = text.indexOf('- name: sccache\n');
@@ -699,7 +698,7 @@ test('every job that builds Rust on a host sets its build folder with the build-
 // printed nothing. Node gives the main module's import.meta.url its real path, so `import.meta.url === pathToFileURL(argv[1])`
 // was false and main() never ran; the real-browser test then failed with "CHROMIUM_TEST_PATH names no Chrome for Testing".
 test('the test-browser installer runs, prints and exports the browser when it is started through a linked folder', () => {
-  const root = mkdtempSync(join(tmpdir(), 'paddock-linked-'));
+  const root = makeTempDir('paddock-linked-');
   symlinkSync(PADDOCK, join(root, 'work'), 'dir');
   const dir = join(root, 'browser');
   const id = platformId();
@@ -724,7 +723,7 @@ test('the test-browser installer runs, prints and exports the browser when it is
 test('install-test-browser fails when the installer printed no CHROMIUM_TEST_PATH', () => {
   const text = read(join(ACTIONS, 'install-test-browser', 'action.yml'));
   const body = text.slice(text.indexOf('run: |\n') + 'run: |\n'.length).split('\n').map((l) => l.slice(8)).join('\n');
-  const root = mkdtempSync(join(tmpdir(), 'paddock-itb-'));
+  const root = makeTempDir('paddock-itb-');
   mkdirSync(join(root, 'bin'));
   const run = (out) => {
     writeFileSync(join(root, 'bin', 'node'), `#!/bin/sh\n${out}\nexit 0\n`);
@@ -755,7 +754,7 @@ test('every Node script decides it is the main module with isMain, which resolve
   const naive = /import\.meta\.url\s*===|===\s*import\.meta\.url|fileURLToPath\(import\.meta\.url\)\s*===|===\s*fileURLToPath\(import\.meta\.url\)(?!\))|pathToFileURL\(process\.argv\[1\]/;
   const bad = files.filter((f) => naive.test(read(join(PADDOCK, f))) && !f.endsWith('ci-actions.test.mjs'));
   assert.deepEqual(bad, [], 'compare real paths: isMain(import.meta.url) from conformance/src/util/is-main.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'paddock-ismain-'));
+  const root = makeTempDir('paddock-ismain-');
   writeFileSync(join(root, 'a.mjs'), '');
   symlinkSync(join(root, 'a.mjs'), join(root, 'b.mjs'));
   const url = pathToFileURL(realpathSync(join(root, 'a.mjs'))).href;
@@ -777,7 +776,7 @@ function runStableWorkspace(os, root, over = {}) {
 }
 
 function stableFixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-stable-')));
+  const root = realpathSync(makeTempDir('paddock-stable-'));
   mkdirSync(join(root, 'home'));
   mkdirSync(join(root, 'work', 'abc', 'hostexecutor'), { recursive: true });
   writeFileSync(join(root, 'work', 'abc', 'hostexecutor', 'Cargo.toml'), 'x');
@@ -1000,7 +999,7 @@ test('paddock-dev has the same nextest ci profile as the crates, with no time li
 
 /** Runs host-tools' script with a PATH of shims; `nextest` is the version the shim `cargo-nextest` reports. */
 function runHostTools(os, { kept = null, onPath = null } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-host-tools-')));
+  const root = realpathSync(makeTempDir('paddock-host-tools-'));
   const body = read(join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh'));
   const version = /^VERSION=(\S+)$/m.exec(body)[1];
   const shim = (dir, v) => {
@@ -1048,7 +1047,7 @@ const ciContract = (app) => JSON.parse(read(join(PADDOCK, 'apps', app, 'paddock.
 
 /** Runs conformance/ci/build-folder.sh for `os` on a scratch Cargo workspace; returns what it wrote. */
 function runBuildFolder(os, { include = true, name = 'spotter-rust', slot = 's1' } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-build-folder-')));
+  const root = realpathSync(makeTempDir('paddock-build-folder-'));
   const ws = join(root, 'ws');
   mkdirSync(join(ws, '.cargo'), { recursive: true });
   writeFileSync(join(ws, '.cargo', 'config.toml'), include ? 'include = [{ path = "ci.toml", optional = true }]\n' : '[alias]\n');
@@ -1284,7 +1283,7 @@ test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared
 });
 
 function runNodeCaches(os, env = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-node-caches-')));
+  const root = realpathSync(makeTempDir('paddock-node-caches-'));
   mkdirSync(join(root, 'ws', 'ui', '.angular', 'cache'), { recursive: true });
   writeFileSync(join(root, 'ws', 'ui', '.angular', 'cache', 'stale'), '');
   const r = spawnSync('bash', ['-e', '-o', 'pipefail', join(PADDOCK, 'conformance', 'ci', 'host', 'node-caches.sh')], {
@@ -1590,7 +1589,7 @@ test("app-gates runs every command list through `./dev ci run <app> <phase>` (th
  * Runs conformance/ci/job-tmpdir.sh (the one implementation: the job-tmpdir action and job-isolation's acquire and release
  * call it) in a fake runner folder. The socket base goes under a scratch folder (PADDOCK_SOCKET_ROOT), never the real /tmp.
  */
-function runJobTmpdir(mode, { os = 'macOS', root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-'))), extra = {} } = {}) {
+function runJobTmpdir(mode, { os = 'macOS', root = realpathSync(makeTempDir('paddock-job-tmpdir-')), extra = {} } = {}) {
   if (mode !== 'sweep') mkdirSync(join(root, 'runner-temp'), { recursive: true });
   mkdirSync(join(root, 'sockets'), { recursive: true });
   const envFile = join(root, 'github-env');
@@ -1645,7 +1644,7 @@ function fakeDiskutil(root, internal) {
 }
 
 test('job-tmpdir: on macOS an external work volume gets the job folder on the internal disk, logged with its reason, removed and swept', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-')));
+  const root = realpathSync(makeTempDir('paddock-job-tmpdir-'));
   const bin = fakeDiskutil(root, 'false');
   const internal = join(root, 'internal-tmp');
   const extra = { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_INTERNAL_TMP_ROOT: internal };
@@ -1678,7 +1677,7 @@ test('job-tmpdir: on macOS an external work volume gets the job folder on the in
 });
 
 test('job-tmpdir: on macOS an internal volume keeps the runner folder, on other systems the check never runs', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-')));
+  const root = realpathSync(makeTempDir('paddock-job-tmpdir-'));
   const bin = fakeDiskutil(root, 'true');
   const extra = { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_INTERNAL_TMP_ROOT: join(root, 'internal-tmp') };
   const r = runJobTmpdir('setup', { root, extra });
@@ -1686,7 +1685,7 @@ test('job-tmpdir: on macOS an internal volume keeps the runner folder, on other 
   assert.equal(r.exported.TMPDIR, join(root, 'runner-temp'));
   assert.ok(!existsSync(join(root, 'internal-tmp')));
   assert.match(r.stderr, /is the runner's own: its volume is internal/);
-  const ext = fakeDiskutil(realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-'))), 'false');
+  const ext = fakeDiskutil(realpathSync(makeTempDir('paddock-job-tmpdir-')), 'false');
   for (const os of ['Linux', 'Windows']) {
     const o = runJobTmpdir('setup', { os, extra: { PATH: `${ext}:/usr/bin:/bin`, PADDOCK_INTERNAL_TMP_ROOT: join(root, 'other') } });
     assert.equal(o.exported.TMPDIR, join(o.root, 'runner-temp'), `${os} is unchanged`);
@@ -1860,7 +1859,7 @@ test('ci-home.sh is always assigned first: no workflow or action line takes it i
 });
 
 test('ci-home: PADDOCK_CI_HOME relocates the CI home, a missing relocated home stops the job, and nothing hard-codes the default', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-ci-home-')));
+  const root = realpathSync(makeTempDir('paddock-ci-home-'));
   const run = (env) => spawnSync('bash', [join(PADDOCK, 'conformance', 'ci', 'ci-home.sh')], { env: { PATH: '/usr/bin:/bin', ...env }, encoding: 'utf8' });
   const def = run({ HOME: join(root, 'home') });
   assert.equal(def.status, 0, def.stderr);
@@ -2075,7 +2074,7 @@ test('build-jobs sets no job, thread or worker number for any runner class, spli
   ];
   for (const env of cases) {
     for (const args of [[], ['3']]) {
-      const dir = mkdtempSync(join(tmpdir(), 'build-jobs-'));
+      const dir = makeTempDir('build-jobs-');
       const envFile = join(dir, 'github-env');
       const r = buildJobs({ ...env, GITHUB_ENV: envFile }, args);
       assert.equal(r.status, 0, r.stderr);
@@ -2277,7 +2276,7 @@ test('the plan job guard keeps CI green under the documented C100 rollback (--wa
   assert.ok(at > 0, 'the guard step exists');
   const block = /run: \|\n((?: {10}.*\n|\n)+)/.exec(ci.slice(at))[1].replace(/^ {10}/gm, '');
   const run = (line) => {
-    const dir = mkdtempSync(join(tmpdir(), 'guard-'));
+    const dir = makeTempDir('guard-');
     mkdirSync(join(dir, '.gitea', 'workflows'), { recursive: true });
     for (const f of ['ci.yml', 'nightly.yml']) writeFileSync(join(dir, '.gitea', 'workflows', f), `jobs:\n  x:\n    steps:\n${line}\n`);
     const r = spawnSync('bash', ['-c', block], { cwd: dir, encoding: 'utf8' });

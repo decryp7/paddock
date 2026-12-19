@@ -3,12 +3,11 @@
 // and 736), with the same inputs as the app's own release workflow.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { failedJobNames, verdict } from '../ci/release-verdict.mjs';
-import { PADDOCK } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
 import { conjuncts, expr, job, loadAction, loadWorkflow, needsOf, stepsOf, stepsUsing, withs } from './lib/workflow.mjs';
 
 const read = (...p) => readFileSync(join(PADDOCK, ...p), 'utf8');
@@ -86,7 +85,7 @@ test('a push the plan said to build, with no installers, is a warning that says 
 /** Runs a workflow's shell snippet with bash and only `env` (and PATH); what it wrote to $GITHUB_OUTPUT (a file in a temporary folder of
  *  its own, removed after: in the CI container of run 10806 the same writes to /dev/stdout came back empty). */
 function runSnippet(snippet, env) {
-  const dir = mkdtempSync(join(tmpdir(), 'release-verdict-'));
+  const dir = makeTempDir('release-verdict-');
   try {
     const out = join(dir, 'output');
     const r = spawnSync('bash', ['-c', snippet], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env, GITHUB_OUTPUT: out } });
