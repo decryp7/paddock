@@ -4885,4 +4885,7 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   (release; 161 to 187 MB before), mostly the object cache of gix (16 MB for each reader) and the trees kept by it. The workflow test,
   four plans at once, peaks at 690 to 714 MB (539 to 559 MB before).
 - **Not cut:** the 24 `cargo metadata` starts (0.5 s of the Mac's time one after another; more on Windows, where the split is not measured).
-- **Not measured:** Windows and Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
+- **Windows** (debug, one iteration each, the two tests side by side): run 11074 (before) took 408 s for the guard test and 425 s for the workflow
+  test; run 11082 (3ae6ad60b8) took 22.2 s and 25.3 s: copy 5.9 s, `read_graph` 2.6 s, the first plan 7.6 s, each later one 1.4 to 2.1 s.
+  In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
+- **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
