@@ -21,13 +21,13 @@ pub fn passes_retry(path: &str, line: &str) -> bool {
         let before = line[..at].chars().next_back();
         before.is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '[' | ',' | '(' | '=' | '`'))
     });
-    // `retry = x` is an assignment in code; it is a curl setting only in a file that is not source code.
-    let code = [".rs", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".py", ".json"]
-        .iter()
-        .any(|e| path.ends_with(e));
-    let config = !code
+    // `retry = x` is a curl setting only in a curl config file (`.curlrc`, `curl.cfg`, a file with `curl` in its name); in code, shell,
+    // YAML or TOML it is a variable (`retry=0`, `retryable = true`).
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let curl_config = name.contains("curl") || name.ends_with(".cfg") || name.ends_with(".conf");
+    let config = curl_config
         && t.strip_prefix("retry").is_some_and(|rest| {
-            let rest = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
+            let rest = rest.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '-');
             rest.trim_start().starts_with('=')
         });
     flag || config || line.contains("line(\"retry")
@@ -54,8 +54,6 @@ fn the_lint_sees_every_form_of_the_flag_and_not_a_comment() {
         r#"x=$(curl (--retry 3 -o a b)"#,
         r#"OPTS=--retry"#,
         r#"  *) curl --retry 3 -o a b ;;"#,
-        r#"retry = 3"#,
-        r#"  retry-delay=2"#,
         r#"    crate::curl_config::line("retry", "3"),"#,
     ] {
         assert!(passes_retry("x.sh", yes), "{yes}");
@@ -73,14 +71,20 @@ fn the_lint_sees_every_form_of_the_flag_and_not_a_comment() {
     }
 }
 
-/// The positive control on a real input: the lint finds the flag in the text of a file as it was before the fix (ER-33).
 #[test]
 fn a_retry_assignment_in_source_code_is_not_a_curl_setting() {
     assert!(!passes_retry("a.ts", "  retry = vi.fn();"));
     assert!(!passes_retry("a.rs", "            retry = None;"));
     assert!(passes_retry("curlrc", "retry = 3"));
+    assert!(passes_retry("home/.curlrc", "retry-delay = 2"));
+    for innocent in ["retry=0", "retry=$((retry+1))", "retryable = true"] {
+        for file in ["x.sh", "a.yml", "Cargo.toml"] {
+            assert!(!passes_retry(file, innocent), "{file}: {innocent}");
+        }
+    }
 }
 
+/// The positive control on a real input: the lint finds the flag in the text of a file as it was before the fix (ER-33).
 #[test]
 fn the_lint_finds_the_flag_in_a_whole_file_and_the_tree_has_none() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
