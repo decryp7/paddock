@@ -83,7 +83,10 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
     });
     let mut resolved = config::resolve(&git, file.as_deref());
     resolved.notes.extend(file_note);
-    let dev_targets = crate::places::dev_targets(cwd, &get).ok();
+    // A CI job names only its own kept folder: walking the dev-targets folder is a developer machine's business (as `self_clean`).
+    let dev_targets = (!crate::disk::self_clean::in_ci(&get))
+        .then(|| crate::places::dev_targets(cwd, &get).ok())
+        .flatten();
     let disk_path = path
         .map(Path::to_path_buf)
         .or_else(|| {
@@ -114,29 +117,48 @@ pub fn ground<'a>(s: &'a Setup) -> folders::RealGround<'a> {
 }
 
 /// Checks the real machine: reads it through the one reader, judges it and (when `prune`) prunes at the emergency level.
-pub fn check_here(s: &Setup, prune: bool, wait_for_cpu: bool) -> Outcome {
+pub fn check_here(s: &Setup, prune: bool, wait_for_cpu: bool, name_from: judge::Level) -> Outcome {
     let machine = RealMachine { env: &s.env, wait_for_cpu };
     let mut g = ground(s);
-    let mut o = check::check_machine(&machine, &s.disk_path, &s.config, &mut g, prune);
+    let mut o = check::check_machine(&machine, &s.disk_path, &s.config, &mut g, prune, name_from);
     o.notes.splice(0..0, s.notes.iter().cloned());
     o
 }
 
 /// One line: what `./dev land` ends its summary with. Read-only (it prunes nothing).
 pub fn summary_line(o: &Outcome) -> String {
-    let bad: Vec<&str> = o
+    let named = |level: judge::Level| -> Vec<&str> {
+        o.findings
+            .iter()
+            .filter(|f| f.level == level && f.item.in_a_job_line())
+            .map(|f| f.item.name())
+            .collect()
+    };
+    let warned: Vec<&str> = o
         .findings
         .iter()
-        .filter(|f| f.level >= judge::Level::Warn)
+        .filter(|f| f.level >= judge::Level::Warn && f.item.in_a_job_line())
         .map(|f| f.item.name())
         .collect();
+    let unread = named(judge::Level::NotMeasured);
     let disk = o.findings.iter().find(|f| f.item == judge::Item::Disk).map_or(String::new(), |f| {
         format!(" (disk: {})", f.text.split(" free").next().unwrap_or(""))
     });
-    if bad.is_empty() {
-        format!("health: ok{disk}")
+    // A warning first, then what could not be read, and "ok" only when everything was read and inside its limit (ER-33).
+    if !warned.is_empty() {
+        let more = if unread.is_empty() {
+            String::new()
+        } else {
+            format!("; not measured: {}", unread.join(", "))
+        };
+        format!("health: WARN {}{more}{disk}; run `./dev health` for the detail", warned.join(", "))
+    } else if !unread.is_empty() {
+        format!(
+            "health: not measured: {}{disk}; run `./dev health` for the detail",
+            unread.join(", ")
+        )
     } else {
-        format!("health: WARN {}{disk}; run `./dev health` for the detail", bad.join(", "))
+        format!("health: ok{disk}")
     }
 }
 
@@ -146,11 +168,11 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
     let s = setup(paddock_env::vars().collect(), &cwd, a.path.as_deref());
     match &a.command {
         Some(HealthCommand::Check { no_prune }) => {
-            let o = check_here(&s, !no_prune, false);
+            let o = check_here(&s, !no_prune, false, judge::Level::Warn);
             Ok(report(&o, false, &[]))
         }
         None => {
-            let o = check_here(&s, false, true);
+            let o = check_here(&s, false, true, judge::Level::Warn);
             let mut g = ground(&s);
             let kept: Vec<(PathBuf, u64)> = g.kept().into_iter().map(|k| (k.path.clone(), g.size_of(&k.path))).collect();
             let server = server_line();
@@ -209,7 +231,7 @@ pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outco
         return None;
     }
     let s = setup(env.clone(), root, None);
-    let o = check_here(&s, true, false);
+    let o = check_here(&s, true, false, judge::Level::Emergency);
     for l in lines(&o, false) {
         eprintln!("{l}");
     }

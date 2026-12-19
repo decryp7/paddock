@@ -138,3 +138,48 @@ fn a_checkout_under_a_folder_named_src_does_not_change_what_is_scanned() {
     rel.sort();
     assert_eq!(rel, ["tools/x/src/lib.rs", "tools/x/src/tests/unit.rs"]);
 }
+
+/// A kept build folder is removed from only through `env_health::folders` (decision 805: `in_use` re-reads the folder's state and
+/// holds its cargo locks for the whole removal). A production file that calls `remove_under` and reads a kept build folder (cargo's
+/// lock files, `PADDOCK_BUILD_FOLDER`, the incremental folders) must be listed with its reason; the list only shrinks (ER-41).
+const KEPT_FOLDER_REMOVERS: &[(&str, &str)] = &[
+    (
+        "tools/paddock-dev/src/env_health/folders.rs",
+        "the one judgement (`in_use`) and the removals under it",
+    ),
+    (
+        "tools/paddock-dev/src/pre_push/kept.rs",
+        "the push gate's prune takes every cargo lock of the folder exclusively through `hold_locks` first",
+    ),
+    (
+        "tools/paddock-dev/src/ci_host/prune.rs",
+        "the explicit `ci prune-folder` and `prune-build-folder --max-gb` commands and the uploaded installers' removal; FOLLOW-UP: route the cap through `in_use`",
+    ),
+];
+
+#[test]
+fn a_kept_build_folder_is_removed_only_through_env_health_or_a_listed_caller() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    rust_files(&repo, &repo.join("tools/paddock-dev/src"), &mut files);
+    assert!(files.len() > 30, "the scan found only {} files: wrong root?", files.len());
+    let mut unlisted = Vec::new();
+    for f in files {
+        let rel = paddock_testkit::path::text(f.strip_prefix(&repo).unwrap());
+        if rel.ends_with("tests.rs") || rel.contains("/tests/") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&f).unwrap();
+        let production = text.split("#[cfg(test)]").next().unwrap_or("");
+        let touches_kept = [".cargo-build-lock", "PADDOCK_BUILD_FOLDER", "incremental_folders("]
+            .iter()
+            .any(|w| production.contains(w));
+        if production.contains("remove_under(") && touches_kept && !KEPT_FOLDER_REMOVERS.iter().any(|(a, _)| *a == rel) {
+            unlisted.push(rel);
+        }
+    }
+    assert!(
+        unlisted.is_empty(),
+        "these files remove from a kept build folder without `env_health::folders::in_use`: {unlisted:?}. Remove through `RealGround` (it judges the folder again and holds its locks)."
+    );
+}

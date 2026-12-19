@@ -147,15 +147,23 @@ pub fn open_file_limit() -> Result<Option<u64>, String> {
     Ok(None)
 }
 
+/// How full a disk is, in percent rounded up as df does, from its free and total bytes. A total of 0 is an error: a disk that reports no
+/// size says nothing about how full it is, and "empty" would let a prune read a full disk as fine (ER-33).
+pub fn percent_used(free: u64, total: u64) -> Result<u8, String> {
+    if total == 0 {
+        return Err("the disk reported a size of 0".into());
+    }
+    let used = total.saturating_sub(free);
+    Ok((u128::from(used) * 100).div_ceil(u128::from(total)).min(100) as u8)
+}
+
 /// The disk holding `path`: how full it is and what is free. On Unix `df -Pk` (`df` is the program: `PADDOCK_DF` overrides it, as the
 /// CI kit's scripts have it); on Windows one `GetDiskFreeSpaceExW`.
 pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
     #[cfg(windows)]
     if df == "df" {
         let (free, total) = crate::ci_isolation::slotflow::windows_disk_space(&path.to_string_lossy())?;
-        let used = total.saturating_sub(free);
-        // Rounded up, as df does; a disk that reports no size reads as empty (the percentage is then not meaningful).
-        let percent = (u128::from(used) * 100).div_ceil(u128::from(total).max(1)).min(100) as u8;
+        let percent = percent_used(free, total)?;
         return Ok(DiskUse {
             path: path.to_path_buf(),
             used_percent: percent,
@@ -170,12 +178,20 @@ pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
     })
 }
 
+/// How long `df` may take: a hung network volume must not hang a verdict (`./dev load`'s 10 s).
+pub const DF_SECONDS: u64 = 10;
+
 fn df_text(path: &Path, df: &str) -> Result<String, String> {
-    let mut cmd = command(df);
-    cmd.arg("-Pk").arg(path);
-    let out = run_bounded(cmd, Limits::new(Duration::from_secs(30)).max_output(1 << 16)).map_err(|e| format!("df did not run: {e}"))?;
+    run_text(df, &["-Pk", &path.to_string_lossy()], Duration::from_secs(DF_SECONDS))
+}
+
+/// The standard output of `program`, ended and reported as an error when it takes longer than `limit`.
+pub fn run_text(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
+    let mut cmd = command(program);
+    cmd.args(args);
+    let out = run_bounded(cmd, Limits::new(limit).max_output(1 << 16)).map_err(|e| format!("{program} did not run: {e}"))?;
     if !out.success() {
-        return Err(format!("df failed: {}", out.stderr_text().trim()));
+        return Err(format!("{program} failed: {}", out.stderr_text().trim()));
     }
     Ok(out.stdout_text())
 }
@@ -216,4 +232,39 @@ pub fn free_bytes(path: &Path, df: &str) -> Result<u64, String> {
 /// How full the disk holding `path` is, in percent.
 pub fn used_percent(path: &Path, df: &str) -> Result<u8, String> {
     disk_use(path, df).map(|d| d.used_percent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_used_percent_reads_the_capacity_column() {
+        let df =
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk7s1 3906000000 1900000000 2000000000 49% /Volumes/v\n";
+        assert_eq!(parse_used_percent(df), Ok(49));
+        assert!(parse_used_percent("Filesystem\n").is_err());
+        assert!(parse_used_percent("h\n/dev/x 1 2 3 mounted\n").is_err());
+    }
+
+    #[test]
+    fn df_output_in_posix_format_is_read_even_when_the_names_have_spaces() {
+        let text =
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk9s1 3906000000 3200000000 538000000 86% /srv/disk-b\n";
+        assert_eq!(parse_df(text).unwrap(), 538_000_000 * 1024);
+        let spaced = "Filesystem 1024-blocks Used Available Capacity Mounted on\nmy disk 100 50 25 50% /Volumes/gog games\n";
+        assert_eq!(parse_df(spaced).unwrap(), 25 * 1024);
+        assert!(parse_df("Filesystem\n").is_err());
+        assert!(parse_df("h\nno capacity here\n").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_that_hangs_is_cut_off_with_a_reason() {
+        // `sleep 30` stands for a df on a dead network volume; the call must come back in about its limit, not 30 s.
+        let started = std::time::Instant::now();
+        let e = run_text("sleep", &["30"], Duration::from_secs(1)).unwrap_err();
+        assert!(e.contains("did not run") || e.contains("failed"), "{e}");
+        assert!(started.elapsed().as_secs() < 20);
+    }
 }

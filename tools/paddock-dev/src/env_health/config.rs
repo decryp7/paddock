@@ -6,7 +6,8 @@
 //!    `sccache-s3.env` lives in), a TOML table whose keys are the same names;
 //! 3. the default below.
 //!
-//! The keys: `disk-warn-percent` (70), `disk-emergency-percent` (85), `load-warn` (the machine limit of `./dev load`, scaled to the
+//! The keys: `disk-warn-percent` (70), `disk-emergency-percent` (85), `disk-prune-to-percent` (80: the emergency prune stops below it),
+//! `stale-days` (7: files of a kept folder untouched this long are swept at the emergency level), `load-warn` (the machine limit of `./dev load`, scaled to the
 //! core count), `memory-low-mib` (2048), `swap-used-percent` (50), `open-files-min` (4096). A value that is not a number, or a warn
 //! level not under the emergency level, is ignored with a note and the default is used: a wrong setting never stops a job (decision 805).
 
@@ -16,6 +17,10 @@ use std::path::PathBuf;
 pub const DEFAULT_DISK_WARN_PERCENT: u8 = 70;
 /// The disk level at which health prunes the oldest build output.
 pub const DEFAULT_DISK_EMERGENCY_PERCENT: u8 = 85;
+/// The emergency prune stops once the disk is below this (kubelet's 85 to 80), percent.
+pub const DEFAULT_DISK_PRUNE_TO_PERCENT: u8 = 80;
+/// A file of a kept build folder untouched for this many days is stale: the emergency prune sweeps it (cargo-sweep style).
+pub const DEFAULT_STALE_DAYS: u64 = 7;
 /// Memory a new step could use, below which health warns, MiB.
 pub const DEFAULT_MEMORY_LOW_MIB: u64 = 2048;
 /// Swap in use, as a share of all swap, above which health warns.
@@ -34,9 +39,11 @@ pub fn machine_load_limit(cores: usize) -> f64 {
 }
 
 /// The names of the settings, as git config keys (after `paddock.health.`) and as keys of the file.
-pub const KEYS: [&str; 6] = [
+pub const KEYS: [&str; 8] = [
     "disk-warn-percent",
     "disk-emergency-percent",
+    "disk-prune-to-percent",
+    "stale-days",
     "load-warn",
     "memory-low-mib",
     "swap-used-percent",
@@ -50,6 +57,10 @@ pub struct Config {
     pub disk_warn_percent: u8,
     /// Prune the oldest build output at or above this disk use, percent.
     pub disk_emergency_percent: u8,
+    /// The emergency prune stops once the disk is below this, percent.
+    pub disk_prune_to_percent: u8,
+    /// A file of a kept build folder untouched for this many days is swept at the emergency level.
+    pub stale_days: u64,
     /// Warn above this 5-minute load; `None`: the machine limit of `./dev load` for this core count.
     pub load_warn: Option<f64>,
     /// Warn below this much available memory, MiB.
@@ -65,6 +76,8 @@ impl Default for Config {
         Config {
             disk_warn_percent: DEFAULT_DISK_WARN_PERCENT,
             disk_emergency_percent: DEFAULT_DISK_EMERGENCY_PERCENT,
+            disk_prune_to_percent: DEFAULT_DISK_PRUNE_TO_PERCENT,
+            stale_days: DEFAULT_STALE_DAYS,
             load_warn: None,
             memory_low_mib: DEFAULT_MEMORY_LOW_MIB,
             swap_used_percent: DEFAULT_SWAP_USED_PERCENT,
@@ -144,6 +157,10 @@ pub fn resolve(git: &dyn Fn(&str) -> Option<String>, file: Option<&str>) -> Reso
     };
     let warn = number("disk-warn-percent", &mut notes);
     let emergency = number("disk-emergency-percent", &mut notes);
+    let prune_to = number("disk-prune-to-percent", &mut notes);
+    if let Some(n) = number("stale-days", &mut notes) {
+        c.stale_days = n as u64;
+    }
     c.load_warn = number("load-warn", &mut notes);
     if let Some(n) = number("memory-low-mib", &mut notes) {
         c.memory_low_mib = n as u64;
@@ -156,13 +173,16 @@ pub fn resolve(git: &dyn Fn(&str) -> Option<String>, file: Option<&str>) -> Reso
     }
     let w = warn.map_or(c.disk_warn_percent, |n| n.min(100.0) as u8);
     let e = emergency.map_or(c.disk_emergency_percent, |n| n.min(100.0) as u8);
-    if w >= 1 && w < e && e <= 100 {
+    let p = prune_to.map_or(c.disk_prune_to_percent, |n| n.min(100.0) as u8);
+    // The warn level is under the emergency level, and the prune stops between them or at the warn level.
+    if w >= 1 && w < e && e <= 100 && p >= w && p < e {
         c.disk_warn_percent = w;
         c.disk_emergency_percent = e;
+        c.disk_prune_to_percent = p;
     } else {
         notes.push(format!(
-            "disk-warn-percent {w} and disk-emergency-percent {e} must satisfy 1 <= warn < emergency <= 100; the defaults {} and {} are used",
-            DEFAULT_DISK_WARN_PERCENT, DEFAULT_DISK_EMERGENCY_PERCENT
+            "disk-warn-percent {w}, disk-prune-to-percent {p} and disk-emergency-percent {e} must satisfy 1 <= warn <= prune-to < emergency <= 100; the defaults {}, {} and {} are used",
+            DEFAULT_DISK_WARN_PERCENT, DEFAULT_DISK_PRUNE_TO_PERCENT, DEFAULT_DISK_EMERGENCY_PERCENT
         ));
     }
     Resolved { config: c, notes }

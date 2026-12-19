@@ -48,6 +48,12 @@ pub enum Item {
 }
 
 impl Item {
+    /// Whether a job's or a heavy step's output may carry this resource: the open-file limit, the idle share and the sccache server are
+    /// shown by the status only (a runner's limit would be said in every job).
+    pub fn in_a_job_line(self) -> bool {
+        matches!(self, Item::Disk | Item::Load | Item::Memory | Item::Swap)
+    }
+
     /// The name printed in a line.
     pub fn name(self) -> &'static str {
         match self {
@@ -170,9 +176,10 @@ pub fn judge(r: &Reading, c: &Config) -> Vec<Finding> {
     } else {
         f(
             Item::Sccache,
-            Level::Warn,
+            // The wrapper starts the server on the first build: not listening at the start of a job is the normal state.
+            Level::Ok,
             format!(
-                "no server listens on port {}; the wrapper starts one on the first build (`./dev sccache env` sets it up)",
+                "no server listens on port {} yet; the wrapper starts one on the first build (`./dev sccache env` sets it up)",
                 r.sccache_port
             ),
         )

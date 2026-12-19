@@ -3,10 +3,16 @@
 //! It never turns a code check red (decision 805): the outcome has no failing exit, a problem in reading or pruning is a line of its
 //! own, and the caller prints it and goes on.
 //!
-//! Pruning order at the emergency level, oldest `last_used` first, stopping as soon as the disk is below the warning level again:
+//! Pruning order at the emergency level, oldest `last_used` first, stopping as soon as the disk is below the prune-to level
+//! (`disk-prune-to-percent`, 80: kubelet's 85 to 80):
 //! 1. the `incremental` folders of every kept build folder that is not in use (cheap to rebuild);
-//! 2. the folder of the job running now, its `incremental` folders last (a job's own folder is never removed whole);
-//! 3. whole kept build folders that are not in use.
+//! 2. the stale files (untouched for `stale-days`, cargo-sweep style) of every idle kept folder, then of the job's own: cargo never
+//!    collects stale dependency builds, so this is what bounds a CI host's folder;
+//! 3. the job's own `incremental` folders (a job's own folder is never removed whole);
+//! 4. whole kept build folders that are not in use.
+//!
+//! Every removal asks the ground, which judges the folder again and holds its cargo locks (`folders::in_use`); a disk that cannot be
+//! read stops the prune with a note (ER-33).
 //!
 //! A warning level only names the biggest kept folders and deletes nothing.
 
@@ -40,6 +46,8 @@ pub trait Ground {
     fn used_percent(&mut self) -> Result<u8, String>;
     /// Removes the `incremental` folders of a kept folder; the bytes freed.
     fn remove_incremental(&mut self, k: &Kept) -> Result<u64, String>;
+    /// Removes the files of a kept folder not written for `older_than`; the bytes freed.
+    fn remove_stale(&mut self, k: &Kept, older_than: std::time::Duration) -> Result<u64, String>;
     /// Removes a kept folder whole; the bytes freed.
     fn remove_folder(&mut self, k: &Kept) -> Result<u64, String>;
 }
@@ -49,7 +57,7 @@ pub trait Ground {
 pub struct Removed {
     /// The kept folder.
     pub path: PathBuf,
-    /// `incremental caches` or `the folder`.
+    /// `incremental caches`, `stale files` or `the folder`.
     pub what: &'static str,
     /// Bytes freed.
     pub bytes: u64,
@@ -80,7 +88,9 @@ pub const NAMED: usize = 5;
 
 /// Judges `reading`; at the emergency disk level and with `prune` set, removes the oldest build output until the disk is below the
 /// warning level.
-pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool) -> Outcome {
+/// `name_from` is the lowest disk level at which the biggest kept folders are measured and named: measuring walks them, so a caller that
+/// must be quick asks for `Emergency` only.
+pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool, name_from: Level) -> Outcome {
     let findings = judge(reading, c);
     let disk_level = findings.iter().find(|f| f.item == Item::Disk).map_or(Level::Ok, |f| f.level);
     let mut out = Outcome {
@@ -89,7 +99,7 @@ pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool) 
         removed: Vec::new(),
         notes: Vec::new(),
     };
-    if disk_level >= Level::Warn {
+    if disk_level >= name_from {
         // Sizes only now: walking a 22 GiB folder is not free, and an ok disk needs none.
         let mut sized: Vec<(PathBuf, u64)> = ground
             .kept()
@@ -106,25 +116,41 @@ pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool) 
     out
 }
 
+#[derive(Clone, Copy)]
+enum Step {
+    Incremental,
+    Stale,
+    Whole,
+}
+
 fn emergency_prune(c: &Config, ground: &mut dyn Ground, out: &mut Outcome) {
     let mut kept = ground.kept();
     kept.sort_by(|a, b| a.last_used.cmp(&b.last_used).then_with(|| a.path.cmp(&b.path)));
-    let below = |ground: &mut dyn Ground| matches!(ground.used_percent(), Ok(p) if p < c.disk_warn_percent);
-    let steps: Vec<(Kept, bool)> = kept
-        .iter()
-        .filter(|k| !k.own && !k.in_use)
-        .map(|k| (k.clone(), false))
-        .chain(kept.iter().filter(|k| k.own).map(|k| (k.clone(), false)))
-        .chain(kept.iter().filter(|k| !k.own && !k.in_use).map(|k| (k.clone(), true)))
+    let others = || kept.iter().filter(|k| !k.own && !k.in_use);
+    let own = || kept.iter().filter(|k| k.own);
+    let steps: Vec<(Kept, Step)> = others()
+        .map(|k| (k.clone(), Step::Incremental))
+        .chain(others().map(|k| (k.clone(), Step::Stale)))
+        .chain(own().map(|k| (k.clone(), Step::Stale)))
+        .chain(own().map(|k| (k.clone(), Step::Incremental)))
+        .chain(others().map(|k| (k.clone(), Step::Whole)))
         .collect();
-    for (k, whole) in steps {
-        if below(ground) {
-            return;
+    let stale = std::time::Duration::from_secs(c.stale_days.saturating_mul(86_400));
+    for (k, step) in steps {
+        match ground.used_percent() {
+            Ok(p) if p < c.disk_prune_to_percent => return,
+            Ok(_) => {}
+            Err(e) => {
+                out.notes.push(format!(
+                    "the disk could not be read ({e}): not measured, so the prune stopped before removing anything more"
+                ));
+                return;
+            }
         }
-        let (what, result) = if whole {
-            ("the folder", ground.remove_folder(&k))
-        } else {
-            ("incremental caches", ground.remove_incremental(&k))
+        let (what, result) = match step {
+            Step::Incremental => ("incremental caches", ground.remove_incremental(&k)),
+            Step::Stale => ("stale files", ground.remove_stale(&k, stale)),
+            Step::Whole => ("the folder", ground.remove_folder(&k)),
         };
         match result {
             Ok(0) => {}
@@ -133,29 +159,36 @@ fn emergency_prune(c: &Config, ground: &mut dyn Ground, out: &mut Outcome) {
                 what,
                 bytes,
             }),
-            Err(e) => out.notes.push(format!("could not remove {what} of {}: {e}", k.path.display())),
+            Err(e) => out.notes.push(format!("left {what} of {} alone: {e}", k.path.display())),
         }
     }
-    if let Ok(p) = ground.used_percent()
-        && p >= c.disk_warn_percent
-    {
-        out.notes.push(format!(
+    match ground.used_percent() {
+        Ok(p) if p >= c.disk_prune_to_percent => out.notes.push(format!(
             "the disk is still {p}% used after the prune: nothing more is safe to remove here. Next: `./dev disk report`, then `./dev disk clean --dry-run`"
-        ));
+        )),
+        Ok(_) => {}
+        Err(e) => out.notes.push(format!("the disk could not be read after the prune ({e}): not measured")),
     }
 }
 
 /// Reads the machine and checks it: the one entry the command, the heavy-step hook and the CI step share.
-pub fn check_machine(machine: &dyn Machine, disk_path: &Path, c: &Config, ground: &mut dyn Ground, prune: bool) -> Outcome {
+pub fn check_machine(
+    machine: &dyn Machine,
+    disk_path: &Path,
+    c: &Config,
+    ground: &mut dyn Ground,
+    prune: bool,
+    name_from: Level,
+) -> Outcome {
     let reading = machine.read(disk_path);
-    run(&reading, c, ground, prune)
+    run(&reading, c, ground, prune, name_from)
 }
 
 /// The lines of an outcome: warnings as `::warning::` annotations (CI shows them), the rest plain. Only what needs a person is
 /// printed by `check`; `status` prints every finding.
 pub fn lines(o: &Outcome, everything: bool) -> Vec<String> {
     let mut v = Vec::new();
-    for f in o.findings.iter().filter(|f| everything || f.item != Item::Cpu) {
+    for f in o.findings.iter().filter(|f| everything || f.item.in_a_job_line()) {
         match f.level {
             Level::Ok if !everything => {}
             Level::Warn | Level::Emergency => v.push(format!("::warning::health: {}: {} {}", f.item.name(), f.level.word(), f.text)),

@@ -1,29 +1,81 @@
-//! The kept build folders of this machine, and the one way health removes from them.
+//! The kept build folders of this machine, the one judgement of whether one is in use, and the one way health removes from them.
 //!
 //! - **In a CI job** the job's own folder (`$PADDOCK_BUILD_FOLDER`, only when `ci isolation owns <folder> target` says it is a
 //!   `target-<name>-<slot>` folder of this job's slot). Another slot's folder belongs to a job that may be running: it is never named
 //!   here.
 //! - **On a developer machine** the folders with an owner record of kind `build` directly in the dev-targets folder (what
-//!   `./dev worktree build-dir` makes). One whose record was used in the last [`IN_USE_SECS`] seconds, or with a process inside, is
-//!   in use and is not pruned.
+//!   `./dev worktree build-dir` makes); not in CI, where that walk is no business of a job (as `self_clean::skip_reason`).
 //!
-//! Every delete goes through [`crate::safe_remove::remove_under`] (only under the folder's root, never through a link).
+//! **[`in_use`] is the one judgement** (ER-22), called by every removal here, right before it and while it holds the folder's cargo
+//! locks: a held `.cargo-build-lock` or `.cargo-lock` (a running build, as `pre_push/kept.rs` proves it), a record used within
+//! [`IN_USE_SECS`] (the later of the record's `last_used` and the folder's own time), a worktree the folder serves that
+//! `disk::state::inspect` calls live (locked, owned, a train, a process inside), a process inside the folder, and anything that cannot be
+//! read (ER-33: unknown is busy). A removal is refused when it says busy. Every delete goes through
+//! [`crate::safe_remove::remove_under`] (only under the folder's root, never through a link), and `tests/it/kept_remove_lint.rs`
+//! bans `remove_under` on a kept build folder from anywhere else.
 
 use super::check::{Ground, Kept};
 use crate::ci_host::prune::{incremental_folders, sizes};
 use crate::disk::record::{self, Kind};
+use crate::disk::state::{self, Context, State};
 use crate::safe_remove::remove_under;
+use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::HashMap;
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// A kept folder used within this many seconds may have a build running in it.
 pub const IN_USE_SECS: u64 = 2 * 3600;
+
+/// A folder found idle, with its cargo locks held: dropping it lets a build start again.
+pub struct Idle {
+    _locks: Vec<HeldLock>,
+}
+
+/// The one judgement: `Ok` when `k` is idle (its locks are held until the result is dropped, so no build starts meanwhile), else why it
+/// is in use or why that could not be established. It re-reads everything now; a [`Kept`] from an earlier listing is only a hint.
+pub fn in_use(k: &Kept, now: u64) -> Result<Idle, String> {
+    in_use_with(k, now, &|| crate::worktree::procs::process_folders())
+}
+
+/// [`in_use`] with the scan of the folders processes are in given (a test gives its own). It is asked only for a folder that is not the
+/// job's own, and an `Err` answer means busy.
+pub fn in_use_with(k: &Kept, now: u64, process_folders: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<Idle, String> {
+    let locks = hold_locks(&k.path).map_err(|lock| format!("{} is held by a build", lock.display()))?;
+    if !k.own {
+        let rec = record::read(&k.path)
+            .map_err(|e| format!("its owner record cannot be read ({e})"))?
+            .ok_or("it has no owner record now")?;
+        if rec.kind != Kind::Build {
+            return Err("its owner record is no longer a build folder's".into());
+        }
+        let last_used = rec.last_used.max(state::mtime(&k.path));
+        if now.saturating_sub(last_used) < IN_USE_SECS {
+            return Err(format!("it was used {} s ago", now.saturating_sub(last_used)));
+        }
+        let procs = process_folders().map_err(|e| format!("which processes run where cannot be read ({e})"))?;
+        if crate::worktree::procs::any_inside(&procs, &k.path) {
+            return Err("a process is inside it".into());
+        }
+        let ctx = Context {
+            now,
+            live_secs: IN_USE_SECS,
+            process_folders: Some(procs),
+        };
+        let seen = state::inspect(&k.path, Some(&rec), &ctx);
+        if seen.state == State::Live {
+            return Err("the worktree it serves is live (locked, owned, a train, used lately, or a process is inside it)".into());
+        }
+    }
+    Ok(Idle { _locks: locks })
+}
 
 /// The real machine.
 pub struct RealGround<'a> {
     /// The process environment.
     pub env: &'a HashMap<String, String>,
-    /// The dev-targets folder, when it can be derived.
+    /// The dev-targets folder, when it can be derived (and this is not a CI job).
     pub dev_targets: Option<PathBuf>,
     /// Now, seconds since the epoch.
     pub now: u64,
@@ -42,7 +94,8 @@ impl RealGround<'_> {
             .map(PathBuf::from)
     }
 
-    fn own(&self) -> Option<Kept> {
+    /// The job's own kept folder: only one `ci isolation owns` accepts as this slot's.
+    pub fn own(&self) -> Option<Kept> {
         let dir = self
             .env
             .get(paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name)
@@ -54,22 +107,8 @@ impl RealGround<'_> {
             path: real,
             last_used: self.now,
             own: true,
-            in_use: true,
+            in_use: false,
         })
-    }
-
-    fn refuse_if_busy(&self, k: &Kept) -> Result<(), String> {
-        if k.in_use && !k.own {
-            return Err("a build may be running in it".into());
-        }
-        // A scan of other processes' folders is where one can be told; where the platform has none, the time of last use decides.
-        if !k.own
-            && let Ok(folders) = crate::worktree::procs::process_folders()
-            && folders.iter().any(|f| f.starts_with(&k.path))
-        {
-            return Err("a process is inside it".into());
-        }
-        Ok(())
     }
 }
 
@@ -86,12 +125,13 @@ impl Ground for RealGround<'_> {
             if let Ok(Some(r)) = record::read(&path)
                 && r.kind == Kind::Build
             {
+                let last = r.last_used.max(state::mtime(&path));
                 v.push(Kept {
                     root: dt.clone(),
                     path,
-                    last_used: r.last_used,
+                    last_used: last,
                     own: false,
-                    in_use: self.now.saturating_sub(r.last_used) < IN_USE_SECS,
+                    in_use: self.now.saturating_sub(last) < IN_USE_SECS,
                 });
             }
         }
@@ -108,7 +148,7 @@ impl Ground for RealGround<'_> {
     }
 
     fn remove_incremental(&mut self, k: &Kept) -> Result<u64, String> {
-        self.refuse_if_busy(k)?;
+        let _idle = in_use(k, self.now)?;
         let home = self.home();
         let mut freed = 0;
         for f in incremental_folders(&k.path) {
@@ -119,13 +159,94 @@ impl Ground for RealGround<'_> {
         Ok(freed)
     }
 
+    fn remove_stale(&mut self, k: &Kept, older_than: Duration) -> Result<u64, String> {
+        let _idle = in_use(k, self.now)?;
+        let home = self.home();
+        let cutoff = SystemTime::UNIX_EPOCH + Duration::from_secs(self.now.saturating_sub(older_than.as_secs()));
+        let mut freed = 0;
+        for f in stale_files(&k.path, cutoff) {
+            let len = std::fs::symlink_metadata(&f).map_or(0, |m| m.len());
+            // A file another build made meanwhile is not stale: it is judged again when it is reached, not from the walk.
+            remove_under(&k.path, &f, home.as_deref()).map_err(|e| e.to_string())?;
+            freed += len;
+        }
+        Ok(freed)
+    }
+
     fn remove_folder(&mut self, k: &Kept) -> Result<u64, String> {
         if k.own {
             return Err("the job's own folder is never removed whole".into());
         }
-        self.refuse_if_busy(k)?;
-        let (a, b) = sizes(&k.path);
-        remove_under(&k.root, &k.path, self.home().as_deref()).map_err(|e| e.to_string())?;
-        Ok(a.max(b))
+        #[cfg(windows)]
+        {
+            return Err("a folder is not removed whole on Windows: its open cargo lock files cannot be deleted".into());
+        }
+        #[cfg(not(windows))]
+        {
+            let _idle = in_use(k, self.now)?;
+            let (a, b) = sizes(&k.path);
+            remove_under(&k.root, &k.path, self.home().as_deref()).map_err(|e| e.to_string())?;
+            Ok(a.max(b))
+        }
     }
+}
+
+/// The regular files below `dir` last written before `cutoff`, never through a link and never cargo's lock files.
+pub fn stale_files(dir: &Path, cutoff: SystemTime) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                stack.push(e.path());
+            } else if t.is_file() && !e.file_name().to_string_lossy().starts_with(".cargo-") {
+                if e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < cutoff) {
+                    found.push(e.path());
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The cargo lock files cargo takes in a build folder.
+pub const LOCK_FILES: [&str; 2] = [".cargo-build-lock", ".cargo-lock"];
+
+/// Takes every cargo lock in `ws` exclusively, without waiting; the first one another process holds is the error.
+pub fn hold_locks(ws: &Path) -> Result<Vec<HeldLock>, PathBuf> {
+    let mut held = Vec::new();
+    for lock in lock_files(ws) {
+        let Ok(f) = OpenOptions::new().read(true).write(true).open(&lock) else {
+            // It went away (another prune) or cannot be opened: then it cannot be proved free.
+            return Err(lock);
+        };
+        match HeldLock::try_lock(f, Mode::Exclusive) {
+            Ok(Some(h)) => held.push(h),
+            Ok(None) | Err(_) => return Err(lock),
+        }
+    }
+    Ok(held)
+}
+
+/// The cargo lock files below `ws` (a profile folder is at most four levels down: `xwin/<target>/debug`), never through a link.
+pub fn lock_files(ws: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![(ws.to_path_buf(), 0usize)];
+    while let Some((d, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            let name = e.file_name();
+            if t.is_file() && LOCK_FILES.iter().any(|l| name == *l) {
+                found.push(e.path());
+            } else if t.is_dir() && depth < 4 && name != "incremental" && name != "build" && name != "deps" {
+                stack.push((e.path(), depth + 1));
+            }
+        }
+    }
+    found.sort();
+    found
 }

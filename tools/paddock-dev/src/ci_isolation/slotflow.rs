@@ -76,46 +76,9 @@ fn pin_tool(ctx: &Ctx) -> Option<String> {
 /// Whole gigabytes free for this user on the folder's disk. `PADDOCK_DF` replaces the measurement with a `df -Pk`-shaped program (tests);
 /// else Windows asks `GetDiskFreeSpaceExW` and the others run `df -Pk`. `Err` says why it could not be measured.
 pub fn free_gb(ctx: &Ctx, folder: &str) -> Result<u64, String> {
-    #[cfg(windows)]
-    if ctx.get(PADDOCK_DF.name).is_none() {
-        return windows_free_gb(folder);
-    }
+    // The one reader of the machine's disk (decision 805): `df -Pk`, or `GetDiskFreeSpaceExW` on Windows.
     let df = ctx.get(PADDOCK_DF.name).unwrap_or("df");
-    let out = paddock_proc::command(df)
-        .arg("-Pk")
-        .arg(folder)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("{df} could not be run: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("{df} -Pk failed ({})", out.status));
-    }
-    parse_df(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// The free gigabytes of `df -Pk`'s second line (its fourth column is the available kilobytes).
-pub fn parse_df(text: &str) -> Result<u64, String> {
-    let kb = text
-        .lines()
-        .nth(1)
-        .and_then(|l| l.split_whitespace().nth(3))
-        .ok_or_else(|| "df printed no data line".to_string())?;
-    kb.parse::<u64>()
-        .map(|kb| kb / 1_048_576)
-        .map_err(|_| format!("df's available column is '{kb}', not a number"))
-}
-
-#[cfg(windows)]
-#[allow(unsafe_code)] // one Win32 call on a wide string this function owns
-fn windows_free_gb(folder: &str) -> Result<u64, String> {
-    windows_free_bytes(folder).map(|b| b / (1024 * 1024 * 1024))
-}
-
-/// The bytes available to the caller on the disk holding `folder` (also what `dev disk check` reads on Windows).
-#[cfg(windows)]
-pub(crate) fn windows_free_bytes(folder: &str) -> Result<u64, String> {
-    windows_disk_space(folder).map(|(available, _)| available)
+    crate::env_health::read::free_bytes(Path::new(folder), df).map(|b| b / (1024 * 1024 * 1024))
 }
 
 /// The bytes available to the caller and the size of the disk holding `folder` (what `./dev health` reads on Windows, where `df`
@@ -614,7 +577,7 @@ pub fn release(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{affinity_key, free_gb, parse_df};
+    use super::{affinity_key, free_gb};
     use crate::ci_isolation::testkit::{ctx, go};
 
     #[test]
@@ -641,19 +604,9 @@ mod tests {
     }
 
     #[test]
-    fn df_is_read_from_its_second_line_and_a_bad_answer_says_what_it_was() {
-        assert_eq!(
-            parse_df("Filesystem 1024-blocks Used Available Capacity Mounted\ndisk 1 1 31457280 1% /\n"),
-            Ok(30)
-        );
-        assert!(parse_df("Filesystem\n").unwrap_err().contains("no data line"));
-        assert!(parse_df("h\ndisk 1 1 lots 1% /\n").unwrap_err().contains("'lots'"));
-    }
-
-    #[test]
     fn a_program_that_is_not_df_is_an_unmeasured_disk_not_a_free_one() {
         let c = ctx(&[("PADDOCK_DF", "/nonexistent/df")]);
-        assert!(free_gb(&c, "/").unwrap_err().contains("could not be run"));
+        assert!(free_gb(&c, "/").unwrap_err().contains("did not run"));
     }
 
     #[test]

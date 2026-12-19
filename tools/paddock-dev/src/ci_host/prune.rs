@@ -381,35 +381,11 @@ pub fn run_agent(env: &HashMap<String, String>, a: &AgentArgs, out: &mut dyn Wri
 }
 
 /// The free space of the drive `p` is on, in GB (1 073 741 824 bytes); `None` where it cannot be read.
-#[cfg(unix)]
-#[allow(unsafe_code)] // one FFI call with a zeroed struct of the documented type
 pub fn free_gb(p: &Path) -> Option<f64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
-    // SAFETY: an all-zero statvfs is a valid value to pass for output; `c` is a live NUL-terminated path.
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are valid for the call.
-    let ok = unsafe { libc::statvfs(c.as_ptr(), &mut s) };
-    (ok == 0).then(|| s.f_bavail as f64 * s.f_frsize as f64 / 1_073_741_824.0)
-}
-
-/// The free space of the drive `p` is on, in GB; `None` where it cannot be read.
-#[cfg(windows)]
-#[allow(unsafe_code)] // one FFI call with documented out-pointers
-pub fn free_gb(p: &Path) -> Option<f64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let wide: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let mut free: u64 = 0;
-    // SAFETY: `wide` is a live NUL-terminated string and `free` a live u64; the other two out-pointers may be null.
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    (ok != 0).then(|| free as f64 / 1_073_741_824.0)
-}
-
-/// Not Unix or Windows: not known.
-#[cfg(not(any(unix, windows)))]
-pub fn free_gb(_: &Path) -> Option<f64> {
-    None
+    // The one reader of the machine's disk (decision 805).
+    crate::env_health::read::free_bytes(p, "df")
+        .ok()
+        .map(|b| b as f64 / 1_073_741_824.0)
 }
 
 #[cfg(test)]
