@@ -17,7 +17,7 @@ use super::client::RunInfo;
 use super::dispatch::{DispatchTag, RULE54_PREFIX};
 
 /// The environment variable that carries a run's dispatch token to the tool inside the run (ci.yml sets it from the `dispatch_id` input).
-pub const DISPATCH_ID_ENV: &str = "PADDOCK_DISPATCH_ID";
+pub const DISPATCH_ID_ENV: &str = paddock_ci_config::settings::PADDOCK_DISPATCH_ID.name;
 
 /// What a CI run is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
