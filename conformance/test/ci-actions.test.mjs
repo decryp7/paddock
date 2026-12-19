@@ -1613,6 +1613,25 @@ function runJobTmpdir(mode, { os = 'macOS', root = realpathSync(mkdtempSync(join
   return { ...r, root, exported };
 }
 
+test('job-tmpdir on macOS says Removable Volumes access first when the runner cannot look at its temp folder, not that it does not exist', { skip: process.getuid?.() === 0 }, () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-')));
+  const locked = join(root, 'locked');
+  mkdirSync(locked);
+  chmodSync(locked, 0o000);
+  let r;
+  try {
+    r = runJobTmpdir('setup', { root, extra: { RUNNER_TEMP: join(locked, 'runner-temp') } });
+  } finally {
+    chmodSync(locked, 0o755);
+  }
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Removable Volumes access lost for the runner: cannot look at .*locked\/runner-temp/, r.stderr);
+  assert.doesNotMatch(r.stderr, /does not exist/);
+  const missing = runJobTmpdir('setup', { root, extra: { RUNNER_TEMP: join(root, 'no-such-folder') } });
+  assert.match(missing.stderr, /does not exist/, 'a folder that is simply missing keeps its own message');
+  assert.doesNotMatch(missing.stderr, /Removable Volumes/);
+});
+
 test('job-tmpdir: the job\'s temp folder is the runner\'s per-job folder, and its sockets get a short private folder of their own', () => {
   const first = runJobTmpdir('setup');
   assert.equal(first.status, 0, first.stderr + first.stdout);
@@ -1791,36 +1810,62 @@ test('every job on a macOS or Windows host gets the job temp folder (job-isolati
 });
 
 /**
- * The host jobs whose script uses the machine's temp folder (`mktemp`, `/tmp`) before the job has its own: the first step that sets
- * the job's temp folder (job-tmpdir, job-isolation, or build-jobs, which starts with job-tmpdir) must come first. On a Windows host
- * Git bash's /tmp is the shared temp folder of the runner's user, and run 11070 (dev-tool-prebuild) lost it in the middle of a script
- * ("could not find /tmp, please create!", then `mktemp` failed): only the job's own folder is the job's to keep.
+ * What may run before a host job has its own temp folder. On a Windows host Git bash's /tmp is the shared temp folder of the runner's
+ * user, and run 11070 (dev-tool-prebuild) lost it in the middle of a script ("could not find /tmp, please create!", then `mktemp`
+ * failed): only the job's own folder is the job's to keep. So the rule is a short list, not a search for what a script uses (a script
+ * or an action that makes a temp file is not seen by a search of the workflow text: dev-tool-publish.sh, the gitleaks action).
+ * Before the step that sets the folder (job-tmpdir, job-isolation's acquire, or build-jobs, which starts with job-tmpdir) a host job may
+ * have only: a checkout, a `cmd` step (Git bash on PATH), and the named steps below, each with the reason it needs no temp file.
  */
-const TEMP_USE = /\bmktemp\b|\/tmp\b|\$\{?TMPDIR\b/;
-const TEMP_SETTER = /- uses: \.\/(?:\.paddock\/)?\.gitea\/actions\/(?:job-tmpdir|job-isolation|build-jobs)\n(?!\s+if: always\(\)\n\s+with:\n\s+mode: (?:release|remove))/;
-const tempBeforeOwnFolder = (jobText) => {
-  const use = jobText.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n').search(TEMP_USE);
-  const setter = jobText.search(TEMP_SETTER);
-  return use >= 0 && (setter < 0 || setter > use);
+const OWN_TEMP_STEP = /^\.\/(?:\.paddock\/)?\.gitea\/actions\/(?:job-tmpdir|job-isolation|build-jobs)$/;
+const setsOwnTemp = (step) => OWN_TEMP_STEP.test(step.uses ?? '') && !['release', 'remove'].includes(step.with?.mode);
+const stepLabel = (step) => step.name ?? step.uses ?? (step.run ?? '').trim().split('\n')[0].slice(0, 80);
+const EARLY_STEPS = new Map([
+  ['app-release.yml:bundle:Rehearsal guard', 'reads two environment variables and prints; no file'],
+  ['app-release.yml:bundle:The kit is this commit', 'compares two environment values; no file'],
+  ['run-test.yml:run-test:Check the inputs', 'validates inputs with `case`; no file'],
+  ['shell-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
+  ['workbench-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
+  ['shell-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
+  ['workbench-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
+]);
+/** The labels of the steps of a host job that come before its own temp folder and are not on the short list. */
+const stepsBeforeOwnTemp = (steps, where, allowed = EARLY_STEPS) => {
+  const at = steps.findIndex(setsOwnTemp);
+  return (at < 0 ? steps : steps.slice(0, at))
+    .filter((s) => !/^actions\/checkout@/.test(s.uses ?? '') && s.shell !== 'cmd')
+    .map(stepLabel)
+    .filter((label) => !allowed.has(`${where}:${label}`));
 };
 
-test('no host job script uses the shared temp folder before the job has its own (positive controls included)', () => {
-  const bad = `    runs-on: windows-latest\n    steps:\n      - run: |\n          blog=$(mktemp)\n      - uses: ./.gitea/actions/job-tmpdir\n`;
-  const good = `    runs-on: windows-latest\n    steps:\n      - uses: ./.gitea/actions/job-tmpdir\n      - run: |\n          blog=$(mktemp)\n`;
-  const never = `    runs-on: windows-latest\n    steps:\n      - run: |\n          blog=$(mktemp)\n`;
-  const commented = `    steps:\n      # mktemp is said here\n      - uses: ./.gitea/actions/job-tmpdir\n`;
-  assert.equal(tempBeforeOwnFolder(bad), true, 'positive control: mktemp before the setter is found');
-  assert.equal(tempBeforeOwnFolder(never), true, 'positive control: mktemp and no setter at all is found');
-  assert.equal(tempBeforeOwnFolder(good), false);
-  assert.equal(tempBeforeOwnFolder(commented), false, 'a comment is not a use');
-  const found = jobsWithHost()
-    .filter(({ kind }) => kind === 'host')
-    .filter(({ job }) => tempBeforeOwnFolder(job.text))
-    .map(({ where }) => where);
-  assert.deepEqual(found, [], 'a host job uses mktemp or /tmp before job-tmpdir, job-isolation or build-jobs');
+test('only a checkout, a cmd step and the named early steps come before a host job has its own temp folder (positive controls included)', () => {
+  const shaped = (...steps) => steps;
+  // The reviewer's two examples: a script that makes a temp file, and an action that does.
+  const publish = shaped({ run: 'bash conformance/ci/dev-tool-publish.sh --ci-tier x' }, { uses: './.gitea/actions/job-tmpdir' });
+  const gitleaks = shaped({ uses: './.gitea/actions/gitleaks' }, { uses: './.gitea/actions/build-jobs' });
+  const never = shaped({ run: 'blog=$(mktemp)' });
+  const fine = shaped({ uses: 'actions/checkout@abc' }, { name: 'Git bash on PATH (Windows)', shell: 'cmd', run: 'x' }, { uses: './.gitea/actions/job-isolation' }, { run: 'mktemp' });
+  assert.deepEqual(stepsBeforeOwnTemp(publish, 'x.yml:j'), ['bash conformance/ci/dev-tool-publish.sh --ci-tier x']);
+  assert.deepEqual(stepsBeforeOwnTemp(gitleaks, 'x.yml:j'), ['./.gitea/actions/gitleaks']);
+  assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j'), ['blog=$(mktemp)'], 'no step that sets the folder at all');
+  assert.deepEqual(stepsBeforeOwnTemp(fine, 'x.yml:j'), [], 'a checkout, a cmd step, then the folder: fine, and what follows is free');
+  assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j', new Map([['x.yml:j:blog=$(mktemp)', 'reason']])), [], 'a listed step is allowed');
+  assert.deepEqual(stepsBeforeOwnTemp(shaped({ uses: './.gitea/actions/job-isolation', with: { mode: 'release' } }), 'x.yml:j'), ['./.gitea/actions/job-isolation'], 'a release is not the setup');
+  const found = [];
+  const used = new Set();
+  for (const file of readdirSync(WORKFLOWS).filter((f) => f.endsWith('.yml'))) {
+    const jobs = parseYamlPackage(read(join(WORKFLOWS, file))).jobs ?? {};
+    for (const { where, kind, job } of jobsWithHost().filter((j) => j.file === file && j.kind === 'host')) {
+      const steps = jobs[job.id]?.steps ?? [];
+      for (const label of stepsBeforeOwnTemp(steps, where)) found.push(`${where}: ${label}`);
+      for (const s of steps) if (EARLY_STEPS.has(`${where}:${stepLabel(s)}`)) used.add(`${where}:${stepLabel(s)}`);
+    }
+  }
+  assert.deepEqual(found, [], 'a host job runs a step before its own temp folder that is not on the short list (EARLY_STEPS, with a reason)');
+  assert.deepEqual([...EARLY_STEPS.keys()].filter((k) => !used.has(k)), [], 'an entry of the short list names a step that is not there any more');
 });
 
-test('build-jobs, the first action of every host job, sets the job temp folder before any bash of its own, on macOS and Windows', () => {
+test('build-jobs starts with the job temp folder step (before its own bash and the ./dev tool cache), on macOS and Windows, never in a Linux container', () => {
   const steps = parseYamlPackage(read(join(ACTIONS, 'build-jobs', 'action.yml'))).runs.steps;
   assert.equal(steps[0].uses, './.gitea/actions/job-tmpdir', 'its first step');
   assert.equal(steps[0].if, "runner.os != 'Linux'", 'not in a Linux container (one job per host there; its TMPDIR is its own already)');
