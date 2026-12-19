@@ -192,6 +192,8 @@ pub fn throttle_command_for(
     // Every heavy step goes through here: the first one of the process may start the self-scheduled disk clean (detached, never
     // waited for, never fails this step; skipped in CI and under tests).
     let _ = crate::disk::self_clean::on_heavy_step(root, env);
+    // The same moment, the same skips: one environment check (disk, load, memory), warnings only; it never fails the step.
+    let _ = crate::env_health::on_heavy_step(root, env);
     if throttle::throttle_override(env).map(|v| v.trim()) == Some("off") {
         // Only a test may run without the slot: anything else is an override that makes the gate not measured.
         return if env.contains_key(throttle::TEST_THROTTLE_OFF) {

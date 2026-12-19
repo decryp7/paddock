@@ -5717,7 +5717,12 @@ version that looked only at close time still hung once in 60 runs: the event tha
 second version cancelled the known downloads but left the tabs open: a page that started 20 downloads still held the quit, because the next
 one began after the last look. So the source goes too: the tabs are closed before the last look (9 of 12 closes hung without that, 0 of 60 with it, same page).
 Nothing helps afterwards: once `Browser.close` has met a download, Chrome answers no DevTools command (a cancel sent 30 or 500 ms later: no
-answer and no exit, 10 of 10). The limit that stays is a browser's very first download beginning between the look and `Browser.close`.
+answer and no exit, 10 of 10). A browser's very first download can still
+begin between the look and `Browser.close`.
+**Open:** the page with 20 downloads still held the quit in 3 of 980 closes with all of this (2 of 60 and 1 of 120 with three and four
+browsers at once, 0 of 800 in other runs). The driver's log of one: all 8 reported downloads ended, no tab left after 48 ms, `Browser.close`
+answered, no exit. Not known: whether that browser sat in the same alert (none was sampled), or had a download it never reported. A 500 ms
+pause after the tabs closed showed no late report in 180 runs. The real-browser tests now print the driver's log when they fail.
 
 **Why the logs did not show it:** the close logged its result only; the driver now logs each download's begin and end and what a close ended.
 **Class: a DevTools answer comes before the browser has finished what the command started** (a new tab's own first navigation cancelling the

@@ -167,10 +167,6 @@ jobs:
       - if: ${{ always() && steps.save-results.outcome == 'failure' }}
         run: echo "::warning::run-test-results not uploaded (the artifact service failed or timed out); the job log still holds the run."
 
-      # The kept build folder stays within its cap (this job's own folder only, after the builds).
-      - uses: ./.gitea/actions/prune-build-folder
-        if: always() && runner.os != 'Linux'
-
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 

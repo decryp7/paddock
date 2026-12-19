@@ -11,8 +11,9 @@ Conventional Commits; one semver tag for the whole repo.
   sends `Browser.close` (a kept profile's open tabs may then not be offered for restoring). Chrome on macOS held a quit during a download on a modal alert nobody answers (CI
   run 11032). New on `Connection`: `downloads_in_progress`, `wait_downloads_ended` and `end_downloads`.
 - The whole close now fits in the one `grace` its caller gives: the downloads get at most half, and the answer to `Browser.close` and the exit
-  share the rest (before, the answer's up to 2 s came on top). Limit: a browser's very first download, begun between the look and
-  `Browser.close`, can still hold the quit on macOS; the tree is then ended when the grace is over.
+  share the rest (before, the answer's up to 2 s came on top). Known gap on macOS: a browser's very first download, begun between the look
+  and `Browser.close`, and, rarely (3 of 980 closes, cause open), a page that started many downloads can still hold the quit; the tree is
+  then ended when the grace is over.
 - The real-browser tests record "not measured" when no test browser is set, instead of passing (rule 109).
 
 ### `paddock-chromium`: commands are waited for while the browser makes progress (user decision 763)

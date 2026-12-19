@@ -42,7 +42,7 @@ Composite actions and reusable workflows of the Paddock apps (plan X10). An app'
 | `conformance` | `paddock-conformance` with the Paddock checkout, summary in the job | new |
 | `publish-release` | release notes with the First launch block (and an app's `notes-extra`), `latest.json`, the Gitea release for `v*` or `<app>-v*` tags, `latest.json` also on the moving `<app>-latest` release | the release job's steps |
 | `host-cleanup` | this job's stray processes (patterns anchored on `{tmp}`, `{build}` or `{slot}`), temp folders and build outputs on a host runner, never another job's | Pitwall `macos-cleanup.sh` |
-| `prune-build-folder` | caps the job's kept build folder (of its own slot) on a host runner (incremental caches first, then the folder) | Dyno `ci-prune.sh` |
+| `prune-build-folder` | drops the uploaded installers (`drop-bundles`) of the job's kept build folder (of its own slot) on a host runner; it applies no size cap by default (`max-gb: none`): the folder's size is `./dev health`'s (the `build-folder` action runs `./dev health check`: warn at 70% disk, prune the oldest build output at 85%) | Dyno `ci-prune.sh` |
 
 Reusable workflows: `app-release.yml` (bundles on three platforms, verify, publish; in the monorepo called from `<app>-release.yml`, see below) and
 `app-fuzz.yml` (cargo-fuzz in shards for a fuzz folder; `nightly.yml` calls it for the shared crates). The repositories that once called
@@ -174,7 +174,7 @@ release: the folders of idle slots above `PADDOCK_CI_KEEP_SLOTS` (default `PADDO
 asked for in `PADDOCK_CI_ORPHAN_DAYS` (default 14; `path` renews a folder's time stamp, so folders no workflow names any
 more age out, old-layout ones too). At acquire, below `PADDOCK_CI_MIN_FREE_GB` (default 30) free on the CI home's disk,
 idle slots' folders go from the highest slot down until the floor is met; if it cannot be, the job fails with that
-message. Each build folder is capped by `prune-build-folder` (20 GB by default, its own slot only). The first job in slot
+message. Each build folder's size is judged by `./dev health check`, which the `build-folder` action runs at the start of the job (decision 805; no fixed cap: it warns at 70% disk and at 85% removes the job's own incremental data); what bounds the runners' disks is the slot acquire (it sweeps folders unused for 14 days, evicts idle slots under 30 GB free and refuses a job under 50 GiB free, `ci_isolation/slotflow.rs`, `conformance/ci/job-isolation.sh`); `prune-build-folder` only drops uploaded installers. The first job in slot
 `s1` renames a kept folder of the old unslotted layout (`target-<name>`, `src/<name>`, `angular/<name>`,
 `test-browser-<name>`, `libduckdb/<name>`, `sccache`, `npm`) to its `-s1` name, so the switch keeps the caches warm and adds no
 copy. Left for a one-time manual removal: the crate job's old `test-browser` folder and Debrief's old `~/.debrief-ci` on

@@ -114,7 +114,7 @@ pub struct Inspected {
     pub facts: Facts,
 }
 
-fn mtime(dir: &Path) -> u64 {
+pub(crate) fn mtime(dir: &Path) -> u64 {
     std::fs::metadata(dir)
         .and_then(|m| m.modified())
         .ok()
