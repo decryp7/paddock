@@ -24,6 +24,7 @@
 use super::Step;
 use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
 use clap::Args as ClapArgs;
+use paddock_ci_config::settings::PADDOCK_BUILD_FOLDER_KEPT;
 use paddock_env::{Os, winpath};
 use std::collections::HashMap;
 use std::io::Write;
@@ -162,6 +163,14 @@ pub fn run_with(
     if let Err(e) = step.append_to("GITHUB_ENV", &format!("PADDOCK_BUILD_FOLDER={dir}")) {
         return step.fail(e, "run this step in a runner job.");
     }
+    // A host runner's folder outlives the job, the one case where incremental builds pay: the previous build is on disk. `ci setup-rust`
+    // reads this declared variable (settings::PADDOCK_BUILD_FOLDER_KEPT) and turns cargo's incremental builds on (a release or rule 54 run excepted); a Linux container's
+    // `target/` is new every run and sets nothing.
+    if os != "Linux"
+        && let Err(e) = step.append_to("GITHUB_ENV", &format!("{}=1", PADDOCK_BUILD_FOLDER_KEPT.name))
+    {
+        return step.fail(e, "run this step in a runner job.");
+    }
     step.say(format!("build folder: {dir}"));
     0
 }
@@ -244,12 +253,16 @@ mod tests {
             format!("[build]\ntarget-dir = '{kept}'\n[target.'cfg(all())']\nrustflags = ['--remap-path-prefix={kept}=/paddock-target']\n"),
             "the remap names the slot's own folder and one fixed target, so two slots compile the same bytes"
         );
-        assert_eq!(env, format!("PADDOCK_BUILD_FOLDER={kept}\n"));
+        assert_eq!(
+            env,
+            format!("PADDOCK_BUILD_FOLDER={kept}\n{}=1\n", PADDOCK_BUILD_FOLDER_KEPT.name),
+            "a kept folder says so: incremental builds pay there"
+        );
         assert!(Path::new(&kept).is_dir());
         assert_eq!(out, format!("build folder: {kept}\n"));
         let (_, _, env2, _) = go(d.path(), &ws, "macOS", "spotter-rust", "s2");
         assert!(
-            env2.ends_with("/.paddock-ci/target-spotter-rust-s2\n"),
+            env2.contains("/.paddock-ci/target-spotter-rust-s2\n"),
             "a concurrent job builds in its own slot: {env2}"
         );
     }

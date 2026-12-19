@@ -4826,3 +4826,30 @@ gates-register 14 s: 164 s) and the hook of `push-main` ran `goldens` again (65 
 
 The record has scope `land` (`known::Scope`): it stands for a developer push of that commit and gives a push to main the rows it passed;
 a full-set push, `has_record` and the base chain read only full records (ER-33). Not measured: a real landing end to end.
+
+### 2026-12-19, Blobless plan checkout and incremental builds on kept build folders (perf/ci-setup-speed, build decisions 792a and 792b)
+
+- **Question:** what do a blobless checkout of the plan and test-cache jobs, and cargo's incremental builds on the legs that keep their
+  build folder (macOS, Windows), save in `ci.yml`?
+- **Source:** job logs of landing runs 10974 and 10982 (before) and trial runs 10991, 10992, 10993, 10997, 11017 and 11018 of
+  `perf/ci-setup-speed` on the same runners (after); Windows and macOS compile lines are cargo's `Finished` lines of the Clippy and
+  nextest build steps of the `paddock-dev` leg; the incremental folder size is `du` of the kept build folder of macOS slot 1.
+- **Plan job (a):** 164 s and 162 s before; 101 s after with the tool rebuilt (run 10991), 35 to 41 s when the tool hash was already
+  built (runs 10992, 10993). Checkout 91 to 94 s before, about 25 s after; the planner's prefetch of 145 to 163 older file versions took
+  0.3 to 0.4 s. Test-cache shadow job: 182 s and 141 s before, 58 to 61 s after. The tool build (57 to 63 s) is unchanged: the hash is
+  new whenever the tool's inputs change, so the stores miss correctly (`tools/paddock-dev/tests/` is part of the hash; narrowing is
+  decision 803).
+- **Incremental (b):** cargo switches incremental builds off when `CI` is set (`CI=true` gives no `-C incremental`, `CARGO_INCREMENTAL=1`
+  does), so the first two trials (runs 10997 to 11016) with the pin merely removed measured no gain (Windows Clippy 106 s, test build
+  141 s). With `CARGO_INCREMENTAL=1` and `SCCACHE_ALLOW_INCREMENTAL=1` and a source change between two runs (run 11018 after 11017):
+
+  | Leg | Clippy before | Clippy after | Test build before | Test build after |
+  |---|---|---|---|---|
+  | Windows `paddock-dev` | 80 s (58 s) | 39 s | 147 s (106 s) | 56 s |
+  | macOS `paddock-dev` | 20 to 22 s | 7 s | 31 s | 12.5 s |
+
+  (Before: run 10974, in brackets run 10982.) Windows compile 227 s before, 96 s after. Whole `paddock-dev` Windows job 506 s and 385 s
+  before, 450 s in run 11018 (a slow test phase, 222 s of nextest against 160 s).
+- **Folder size:** the incremental caches of macOS slot 1 are 2.2 to 2.3 GiB on a 19.7 GiB folder, 22 GiB in all, over the 20 GiB cap of
+  `prune-build-folder`; slots 2 to 4 had not run the leg and hold none. Windows folder size: not measured.
+- **Not measured:** Windows incremental cache size and Defender effect; the `crate` legs (their trials rebuilt nothing); a landing run.
