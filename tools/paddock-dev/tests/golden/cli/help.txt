@@ -1867,7 +1867,7 @@ Options:
           - all:  Every row (a developer's push, the member gate as before)
           - fast: Everything but the slow rows (the rows `gate_rows.rs` marks `slow`) and the merge-check rows. Run first; CI is dispatched when it is green
           - slow: The slow rows: the host tests (`tests <ws>`). Run beside CI after the dispatch
-          - land: `./dev land`'s push check: the fast rows run, and each slow row is shown as skipped with the reason that the landing CI run runs the host tests once on the exact commit (ER-8, ER-33), never dropped from the table and never passed. Leaves no pass record
+          - land: `./dev land`'s push check: the fast rows run, and each slow row is shown as skipped with the reason that the landing CI run runs the host tests once on the exact commit (ER-8, ER-33), never dropped from the table and never passed. Leaves a pass record of scope `land` (`known::Scope`): it stands for the same commit's developer push (the same rows) and gives a push to main the rows it passed, and counts as no full-set pass
           
           [default: all]
 
