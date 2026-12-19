@@ -343,6 +343,16 @@ pub trait Ports {
     /// The tool binaries the steps since the last call ran (each with its hash and whose it is: main's, or the merged tree's own,
     /// decision 766 a), for the step's end event; the list is emptied.
     fn take_tools(&mut self) -> Vec<String>;
+    /// The hash of the tool's own inputs (`tools/paddock-dev`) at `rev`: which tool a push check at that tree would run with. Two worlds
+    /// that hash alike checked with the same tool. A world with no tool of its own answers the same for every rev.
+    fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
+        let _ = rev;
+        Ok(String::new())
+    }
+    /// The landing worktree this world made, for a report that names what is left behind (`None`: none was made).
+    fn leftover_worktree(&mut self) -> Option<String> {
+        None
+    }
     /// A second world for the preparation of the next branch (decision 788 a): its own landing worktree, step counter and log folder
     /// (`label`), the same repository, server and tools. Not every world can be forked: the queue then goes one branch after another.
     fn fork(&mut self, label: &str) -> Result<Box<dyn Ports + Send>, String> {
@@ -491,11 +501,36 @@ fn traced<T>(
     }
 }
 
+/// The first two queued branches whose names make the same worktree name (`fix/a-b` and `fix-a/b` are both `land-fix-a-b`).
+pub fn slug_clash(branches: &[String]) -> Option<(&str, &str)> {
+    branches.iter().enumerate().find_map(|(i, a)| {
+        branches[..i]
+            .iter()
+            .find(|b| real::slug(b) == real::slug(a))
+            .map(|b| (b.as_str(), a.as_str()))
+    })
+}
+
 /// Lands `branches` one by one, in the given order, each merging the newest main. A branch that conflicts with main is skipped and the
 /// queue goes on (user decision 772 b); the first branch that stops (a red, a refusal, not measured) ends the queue, and the branches
 /// after it are not touched (they are reported as not started).
 pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], dry_run: bool) -> Vec<Ended> {
     let mut out = Vec::new();
+    if let Some((first, second)) = slug_clash(branches) {
+        // Both would use the one landing worktree `land-<slug>`: the second's preparation would check out its commit inside the first's.
+        let why = format!(
+            "{first} and {second} give the same landing worktree name ({}): the second would be checked out inside the first's worktree",
+            real::slug(first)
+        );
+        ev.note(&format!("refusing the queue: {why}"));
+        return vec![Ended::Stopped {
+            branch: second.to_string(),
+            step: Step::Prepare,
+            kind: StopKind::Refused,
+            why,
+            next: format!("land {first} and {second} in separate runs, or rename one of them; nothing was started"),
+        }];
+    }
     ev.note(&format!(
         "landing {} branch(es) in this order: {}{}",
         branches.len(),
@@ -542,13 +577,22 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
                     prepared = ov.finish(ev, &ended);
                     ended
                 }
-                Err(s) => Ended::Stopped {
-                    branch: branch.clone(),
-                    step: s.step,
-                    kind: s.kind,
-                    why: s.why,
-                    next: s.next,
-                },
+                Err(s) => {
+                    if let Some(p) = prepared.take() {
+                        ev.note(&format!(
+                            "overlap: the preparation of {branch} (merge {}) is dropped, the queue stops before it; its landing worktree land-{} stays clean and is reused when it is landed (`./dev worktree drop` removes it)",
+                            short(&p.head),
+                            real::slug(branch)
+                        ));
+                    }
+                    Ended::Stopped {
+                        branch: branch.clone(),
+                        step: s.step,
+                        kind: s.kind,
+                        why: s.why,
+                        next: s.next,
+                    }
+                }
             }
         };
         let stopped = matches!(ended, Ended::Stopped { .. });
@@ -918,6 +962,10 @@ pub struct Prepared {
     pub main: String,
     /// The merge commit.
     pub head: String,
+    /// The hash of main's tool when the push check ran (origin/main as it was then).
+    pub tool_main: String,
+    /// The hash of the tool at the head of the branch being landed, which is main's tool once that one has landed.
+    pub tool_head: String,
 }
 
 /// Why a preparation may not be used for `branch` now that main is `main` and `origin/<branch>` is `head`; `Ok` when it may (decision 788 a):
@@ -940,6 +988,13 @@ pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str) -> Result<(), 
             short(&p.from)
         ));
     }
+    if p.tool_main != p.tool_head {
+        return Err(format!(
+            "the branch before it changes the tool: the push check ran with main's tool {} and main's tool is now {}",
+            short(&p.tool_main),
+            short(&p.tool_head)
+        ));
+    }
     Ok(())
 }
 
@@ -950,6 +1005,9 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str)
     if ports.holds(&from, main).map_err(not_measured(Step::Head))? || ports.holds(main, &from).map_err(not_measured(Step::Head))? {
         return Ok(None);
     }
+    // Main's tool runs the push check below: the one of origin/main now, and the one main will have once the branch before it has landed.
+    let tool_main = ports.tool_hash_at("origin/main").map_err(not_measured(Step::PushCheck))?;
+    let tool_head = ports.tool_hash_at(main).map_err(not_measured(Step::PushCheck))?;
     traced(
         ports,
         ev,
@@ -968,6 +1026,8 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str)
         from,
         main: main.to_string(),
         head,
+        tool_main,
+        tool_head,
     }))
 }
 
@@ -975,7 +1035,7 @@ struct Running {
     branch: String,
     main: String,
     span: events::Span,
-    handle: std::thread::JoinHandle<Result<Option<Prepared>, Stop>>,
+    handle: std::thread::JoinHandle<(Result<Option<Prepared>, Stop>, Option<String>)>,
 }
 
 /// The preparation of the branch queued after the one being landed (decision 788 a): started once, when that branch's head is final, and
@@ -1029,10 +1089,11 @@ impl Overlap {
             ),
         );
         let (mut ev2, b, m) = (ev.clone(), next.clone(), head.to_string());
-        match std::thread::Builder::new()
-            .name(format!("land-overlap-{next}"))
-            .spawn(move || prepare_job(&mut *world, &mut ev2, &b, &m))
-        {
+        match std::thread::Builder::new().name(format!("land-overlap-{next}")).spawn(move || {
+            let r = prepare_job(&mut *world, &mut ev2, &b, &m);
+            let left = world.leftover_worktree();
+            (r, left)
+        }) {
             Ok(handle) => {
                 self.running = Some(Running {
                     branch: next,
@@ -1054,16 +1115,23 @@ impl Overlap {
     pub fn finish(&mut self, ev: &mut Events, ended: &Ended) -> Option<Prepared> {
         let r = self.running.take()?;
         ev.note(&format!("overlap: waiting for the preparation of {} to end", r.branch));
-        match r.handle.join() {
+        let (res, left) = match r.handle.join() {
+            Ok(done) => done,
             Err(_) => {
                 ev.end(
                     r.span,
                     Outcome::NotMeasured,
                     "the preparation thread panicked: dropped; the branch is merged when its turn comes",
                 );
-                None
+                return None;
             }
-            Ok(Err(s)) => {
+        };
+        // What a dropped preparation leaves: its landing worktree, clean, reused by the branch's next landing.
+        let left = left.map_or(String::new(), |w| {
+            format!("; its landing worktree {w} stays (clean, reused when the branch is landed; remove it with `./dev worktree drop {w}`)")
+        });
+        match res {
+            Err(s) => {
                 let outcome = match s.kind {
                     StopKind::NotMeasured => Outcome::NotMeasured,
                     StopKind::Skipped | StopKind::Held => Outcome::Skipped,
@@ -1073,7 +1141,7 @@ impl Overlap {
                     r.span,
                     outcome,
                     &format!(
-                        "{} at {}: {}; dropped, the branch is merged and checked again when its turn comes",
+                        "{} at {}: {}; dropped, the branch is merged and checked again when its turn comes{left}",
                         s.kind.word(),
                         s.step,
                         s.why
@@ -1081,7 +1149,7 @@ impl Overlap {
                 );
                 None
             }
-            Ok(Ok(None)) => {
+            Ok(None) => {
                 ev.end(
                     r.span,
                     Outcome::Ok,
@@ -1089,7 +1157,7 @@ impl Overlap {
                 );
                 None
             }
-            Ok(Ok(Some(p))) => match ended {
+            Ok(Some(p)) => match ended {
                 Ended::Landed { sha, .. } if *sha == p.main => {
                     ev.end(
                         r.span,
@@ -1109,7 +1177,7 @@ impl Overlap {
                         r.span,
                         Outcome::Skipped,
                         &format!(
-                            "dropped: the branch before landed {}, not the {} it merged; {} is merged again onto the real main",
+                            "dropped: the branch before landed {}, not the {} it merged; {} is merged again onto the real main{left}",
                             short(sha),
                             short(&p.main),
                             r.branch
@@ -1127,7 +1195,7 @@ impl Overlap {
                         r.span,
                         Outcome::Skipped,
                         &format!(
-                            "dropped: the branch before it {why}, so main did not move to {}; {} is merged again onto the real main",
+                            "dropped: the branch before it {why}, so main did not move to {}; {} is merged again onto the real main{left}",
                             short(&p.main),
                             r.branch
                         ),
@@ -1135,6 +1203,16 @@ impl Overlap {
                     None
                 }
             },
+        }
+    }
+}
+
+/// A queue that ends early (a stop, a panic) never leaves the preparation running: its thread is joined (nothing it made is pushed).
+impl Drop for Overlap {
+    fn drop(&mut self) {
+        if let Some(r) = self.running.take() {
+            // silent: the queue is already ending; the join only keeps the thread from outliving it
+            let _ = r.handle.join();
         }
     }
 }

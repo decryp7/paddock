@@ -910,6 +910,18 @@ impl Ports for Real {
         std::mem::take(&mut self.tools_used)
     }
 
+    fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
+        let env = |k: &str| std::env::var(k).ok();
+        let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+        input_hash::compute_at(&input_hash::Real, &env, &vars, &self.root, "tools/paddock-dev", rev)
+            .map(|h| h.hash)
+            .map_err(|e| format!("the hash of the tool at {rev} could not be computed: {}", e.text()))
+    }
+
+    fn leftover_worktree(&mut self) -> Option<String> {
+        self.worktree.as_ref().map(|w| w.display().to_string())
+    }
+
     fn fork(&mut self, label: &str) -> Result<Box<dyn Ports + Send>, String> {
         // Its own log folder (the step logs are numbered per world) and its own landing worktree, made by its `prepare`.
         Ok(Box::new(Real::new(

@@ -4790,9 +4790,11 @@ landing: the dry run and the fakes cannot produce wall time.
 |---|---|
 | before: one after the other, full push check | 4802 s |
 | (b) only: slim push check (about 300 s of merge, checks and branch push per branch instead of 819 s) | about 3766 s, 22% less |
-| (a) and (b): the second branch's merge, merge check and slim push check (about 300 s) run during the first branch's CI and rule 54 (1414 s) | about 3475 s, 28% less |
+| (a) and (b): the second branch's merge, merge check and slim push check (about 300 s) run during the first branch's CI and rule 54 (1414 s) | about 3475 s, 28% less (MODELLED, unproven) |
 | (a) only: full push check hidden behind CI | about 3993 s, 17% less |
 
 The overlap hides at most the second branch's preparation, so its gain after (b) is the 300 s that is left of it. A release branch
 with rule 54 gates on (about 1250 s) hides the same 300 s. Not measured live: the effect of the preparation's heavy rows on the CI
 run's own speed when both use the same machine; the next real two-branch `./dev land` shows it in `events.clef` (the `overlap` step).
+
+**The 28% is modelled from recorded step times, not measured.** It stays unproven until the first live two-branch `./dev land` records the `overlap` step and both branches' step durations in `events.clef`; replace the figure with that run's.

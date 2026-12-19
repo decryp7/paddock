@@ -20,6 +20,15 @@ struct Fake {
     trace: Arc<Trace>,
     /// Whether the queue's `wait` holds until the forked world's push check has run (so a test proves the overlap, never a race).
     await_prep: bool,
+    /// The call of the forked world the queue's `wait` holds for.
+    await_call: &'static str,
+    /// What the forked world differs in: the heads it reads, its merge, its push check, and whether it panics at its merge.
+    prep_heads: Vec<(String, String)>,
+    prep_merge: Option<Result<Merge, String>>,
+    prep_push_check: Option<Result<(), String>>,
+    prep_panics: bool,
+    /// The tool hash at a rev (default `t1`).
+    tool_by_rev: Vec<(String, String)>,
     /// The head of each branch named here, before the `heads` queue.
     head_of: Vec<(String, String)>,
     /// The merge made for a given main (its sha), before `merge`.
@@ -62,6 +71,12 @@ impl Default for Fake {
             world: "main",
             trace: Arc::new(Trace::default()),
             await_prep: false,
+            await_call: "prep: push-check",
+            prep_heads: Vec::new(),
+            prep_merge: None,
+            prep_push_check: None,
+            prep_panics: false,
+            tool_by_rev: Vec::new(),
             head_of: Vec::new(),
             merge_by_main: Vec::new(),
             push_detail: "passed".into(),
@@ -141,6 +156,9 @@ impl Ports for Fake {
     }
     fn merge_main(&mut self, _: &str, main: &str) -> Result<Merge, String> {
         self.log(format!("merge {}", &main[..1]));
+        if self.world == "prep" && self.prep_panics {
+            panic!("the preparation's merge panicked (a test)");
+        }
         match self.merge_by_main.iter().find(|(m, _)| m == main) {
             Some((_, r)) => r.clone(),
             None => self.merge.clone(),
@@ -172,9 +190,7 @@ impl Ports for Fake {
         self.log(format!("wait {run}"));
         if self.await_prep {
             // The shared hang detector (no clock of its own, ER-12): it ends at once when the other world has run its push check.
-            paddock_testkit::wait::wait_until("the preparation's push check", || {
-                self.trace().iter().any(|c| c == "prep: push-check")
-            });
+            paddock_testkit::wait::wait_until("the preparation's push check", || self.trace().iter().any(|c| c == self.await_call));
         }
         self.log(format!("waited {run}"));
         Ok(())
@@ -245,17 +261,35 @@ impl Ports for Fake {
     fn take_tools(&mut self) -> Vec<String> {
         std::mem::take(&mut self.tools)
     }
+    fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
+        Ok(self
+            .tool_by_rev
+            .iter()
+            .find(|(r, _)| r == rev)
+            .map_or("t1".to_string(), |(_, h)| h.clone()))
+    }
     fn fork(&mut self, label: &str) -> Result<Box<dyn Ports + Send>, String> {
         if !self.can_fork {
             return Err("the fake cannot fork".into());
         }
         self.log(format!("fork {label}"));
-        Ok(Box::new(Fake {
+        let mut world = Fake {
             world: "prep",
             calls: Vec::new(),
             tools: Vec::new(),
             ..self.clone()
-        }))
+        };
+        if !self.prep_heads.is_empty() {
+            world.head_of = self.prep_heads.clone();
+        }
+        if let Some(m) = self.prep_merge.clone() {
+            world.merge_by_main.clear();
+            world.merge = m;
+        }
+        if let Some(c) = self.prep_push_check.clone() {
+            world.push_check = c;
+        }
+        Ok(Box::new(world))
     }
 }
 
@@ -1065,6 +1099,8 @@ fn a_preparation_is_usable_only_for_its_branch_on_exactly_the_main_it_merged_and
         from: HEAD_B.into(),
         main: MERGED.into(),
         head: MERGED_B.into(),
+        tool_main: "t1".into(),
+        tool_head: "t1".into(),
     };
     assert_eq!(usable(&p, "b", MERGED, HEAD_B), Ok(()));
     assert!(usable(&p, "c", MERGED, HEAD_B).unwrap_err().contains("made for b"));
@@ -1073,6 +1109,12 @@ fn a_preparation_is_usable_only_for_its_branch_on_exactly_the_main_it_merged_and
         moved.contains("main is 9999999999") && moved.contains("main moved another way"),
         "{moved}"
     );
+    let retooled = Prepared {
+        tool_head: "t2".into(),
+        ..p.clone()
+    };
+    let why = usable(&retooled, "b", MERGED, HEAD_B).unwrap_err();
+    assert!(why.contains("changes the tool"), "{why}");
     let pushed = usable(&p, "b", MERGED, MAIN3).unwrap_err();
     assert!(pushed.contains("pushed again"), "{pushed}");
 }
@@ -1151,4 +1193,161 @@ fn the_push_check_step_says_which_rows_were_skipped_and_never_that_they_passed()
             "{d}"
         );
     }
+}
+
+fn log_of(ev: &Events) -> String {
+    ev.lines().join("\n")
+}
+
+fn landed(out: &[Ended], branch: &str) -> bool {
+    out.iter().any(|e| matches!(e, Ended::Landed { branch: b, .. } if b == branch))
+}
+
+#[test]
+fn a_branch_pushed_again_during_the_overlap_is_merged_again_onto_the_real_main() {
+    let mut f = two_branches();
+    // The preparation read HEAD_B; when b's turn comes origin/b is another commit.
+    f.prep_heads = vec![("a".into(), HEAD.into()), ("b".into(), HEAD_B.into())];
+    f.head_of = vec![("a".into(), HEAD.into()), ("b".into(), MAIN3.into())];
+    f.merge_by_main.push((MERGED.into(), Ok(Merge::Made(MERGED_B.into()))));
+    let (out, ev) = queue(&mut f);
+    assert!(landed(&out, "b"), "{out:?}");
+    assert!(
+        f.trace().contains(&"main: merge d".to_string()),
+        "b was merged on the queue's world: {:#?}",
+        f.trace()
+    );
+    assert!(log_of(&ev).contains("was pushed again"), "{}", log_of(&ev));
+}
+
+#[test]
+fn a_branch_that_landed_at_another_commit_after_a_second_round_drops_the_preparation() {
+    let mut f = two_branches();
+    // Main moves while a is tested: a merges MAIN2 first, then MAIN3, and lands the second merge.
+    f.mains = VecDeque::from([MAIN2.to_string(), MAIN3.to_string(), MAIN3.to_string()]);
+    f.merge_by_main
+        .push((MAIN3.into(), Ok(Merge::Made("7777777777777777777777777777777777777777".into()))));
+    f.ci = VecDeque::from([
+        CiState::NoRun("n".into()),
+        CiState::Green { run: 9 },
+        CiState::NoRun("n".into()),
+        CiState::Green { run: 10 },
+        CiState::NoRun("n".into()),
+        CiState::Green { run: 11 },
+    ]);
+    let (out, ev) = queue(&mut f);
+    assert!(
+        matches!(&out[0], Ended::Landed { branch, sha, .. } if branch == "a" && sha.starts_with("7777")),
+        "{out:?}"
+    );
+    assert!(
+        log_of(&ev).contains("dropped: the branch before landed 7777777777, not the dddddddddd it merged"),
+        "{}",
+        log_of(&ev)
+    );
+    assert!(
+        f.trace()
+            .iter()
+            .any(|c| c.starts_with("main: merge") && c != "main: merge c" && c != "main: merge 9"),
+        "{:#?}",
+        f.trace()
+    );
+}
+
+#[test]
+fn the_forks_own_merge_failing_is_dropped_and_the_branch_is_merged_in_its_turn() {
+    let mut f = two_branches();
+    f.await_call = "prep: merge d";
+    f.prep_merge = Some(Err("the fork's merge broke".into()));
+    let (out, ev) = queue(&mut f);
+    assert!(landed(&out, "b"), "{out:?}");
+    let log = log_of(&ev);
+    assert!(
+        log.contains("the fork's merge broke") && log.contains("dropped, the branch is merged and checked again"),
+        "{log}"
+    );
+    assert!(f.trace().contains(&"main: merge d".to_string()));
+}
+
+#[test]
+fn the_forks_own_push_check_failing_is_dropped_and_the_branch_is_checked_in_its_turn() {
+    let mut f = two_branches();
+    f.prep_push_check = Some(Err("clippy red in the fork".into()));
+    let (out, ev) = queue(&mut f);
+    assert!(landed(&out, "b"), "{out:?}");
+    assert!(log_of(&ev).contains("clippy red in the fork"), "{}", log_of(&ev));
+    assert_eq!(
+        f.trace().iter().filter(|c| c.ends_with("push-check")).count(),
+        3,
+        "a, the fork's, and b again in its turn"
+    );
+}
+
+#[test]
+fn a_panic_in_the_preparation_thread_is_logged_and_the_branch_is_merged_in_its_turn() {
+    let mut f = two_branches();
+    f.await_call = "prep: merge d";
+    f.prep_panics = true;
+    let (out, ev) = queue(&mut f);
+    assert!(landed(&out, "b"), "{out:?}");
+    assert!(log_of(&ev).contains("the preparation thread panicked"), "{}", log_of(&ev));
+}
+
+#[test]
+fn a_next_branch_that_already_holds_main_has_nothing_to_prepare_and_nothing_to_merge_or_push() {
+    let mut f = two_branches();
+    f.await_call = "prep: head b";
+    f.holds.push((HEAD_B.into(), MERGED.into()));
+    let (out, ev) = queue(&mut f);
+    assert!(landed(&out, "b"), "{out:?}");
+    assert!(log_of(&ev).contains("nothing to prepare"), "{}", log_of(&ev));
+    let t = f.trace();
+    assert!(
+        !t.iter()
+            .any(|c| c.starts_with("prep: merge") || c.starts_with("main: push-branch b")),
+        "{t:#?}"
+    );
+}
+
+#[test]
+fn a_prepared_push_check_is_refused_when_the_branch_before_it_changes_the_tool() {
+    let mut f = two_branches();
+    // Main's tool is t1 now; at the head of the branch being landed it is t2: the push check ran with the old tool.
+    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
+    let (out, ev) = queue(&mut f);
+    assert!(landed(&out, "b"), "{out:?}");
+    assert!(log_of(&ev).contains("changes the tool"), "{}", log_of(&ev));
+    assert!(
+        f.trace().contains(&"main: merge d".to_string()),
+        "merged and checked again with the new tool"
+    );
+}
+
+#[test]
+fn two_names_that_make_one_worktree_name_are_refused_before_anything_starts() {
+    let mut f = two_branches();
+    let (mut ev, _) = events();
+    let out = land_queue(&mut f, &mut ev, &["fix/a-b".to_string(), "fix-a/b".to_string()], false);
+    assert_eq!(out.len(), 1);
+    assert!(
+        matches!(&out[0], Ended::Stopped { branch, kind: StopKind::Refused, why, .. } if branch == "fix-a/b" && why.contains("(fix-a-b)")),
+        "{out:?}"
+    );
+    assert!(f.trace().is_empty(), "nothing was fetched, forked or merged: {:#?}", f.trace());
+    assert_eq!(slug_clash(&["x/y".to_string(), "x-y".to_string()]), Some(("x/y", "x-y")));
+    assert_eq!(slug_clash(&["a".to_string(), "b".to_string()]), None);
+}
+
+#[test]
+fn a_queue_that_ends_early_never_leaves_the_preparation_running() {
+    let mut f = two_branches();
+    let (mut ev, _) = events();
+    let mut ov = Overlap::for_next(Some("b"));
+    ov.start(&mut f, &mut ev, MERGED);
+    drop(ov);
+    assert!(
+        f.trace().iter().any(|c| c == "prep: push-check"),
+        "the thread was joined, so its work is all there: {:#?}",
+        f.trace()
+    );
 }
