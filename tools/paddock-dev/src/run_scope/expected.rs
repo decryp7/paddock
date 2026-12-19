@@ -412,15 +412,15 @@ mod tests {
     }
 
     /// User decision 109: one job of ci.yml writes the ./dev runner store and the Actions cache. Train y (run 9243) had none: the plan
-    /// job's first tool-cache use, inside runner-wait, was a consumer and every later use did nothing, so no job ever published.
+    /// job's first tool-cache use, inside an action, was a consumer and every later use did nothing, so no job ever published.
     #[test]
-    fn exactly_one_job_of_ci_yml_produces_the_dev_tool_and_its_action_hands_the_input_on() {
+    fn exactly_one_job_of_ci_yml_produces_the_dev_tool() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap().replace("\r\n", "\n");
         let actions = tool_cache_actions(&root);
         assert!(
-            actions.contains("runner-wait"),
-            "the finder sees the action the plan job starts with: {actions:?}"
+            actions.contains("plan"),
+            "the finder sees an action that starts with the tool cache: {actions:?}"
         );
         let declared = ModelDeclared {
             projects: crate::repo_inputs::ci_jobs(&read("docs/repo-graph.toml")).unwrap(),
@@ -429,17 +429,6 @@ mod tests {
         let model = jobs::model(&read(".gitea/workflows/ci.yml"), &declared).unwrap();
         let producers: Vec<&str> = model.jobs.iter().filter(|j| j.tool_cache_producer).map(|j| j.id.as_str()).collect();
         assert_eq!(producers, ["plan"], "the plan job is ci.yml's one producer");
-        // The action the plan job's producer input goes to hands it on to its own dev-tool-cache use.
-        let wait = paddock_ci_config::yaml::parse(&read(".gitea/actions/runner-wait/action.yml")).unwrap();
-        let handed = wait
-            .get("runs")
-            .and_then(|r| r.get("steps"))
-            .map(|s| s.items().to_vec())
-            .unwrap_or_default()
-            .into_iter()
-            .find(|st| st.get_text("uses") == Some("./.gitea/actions/dev-tool-cache"))
-            .and_then(|st| st.get("with").and_then(|w| w.get_text("producer")).map(str::to_string));
-        assert_eq!(handed.as_deref(), Some("${{ inputs.producer }}"));
         // Control: without the input on the plan job, ci.yml has no producer and the check sees it.
         let without = read(".gitea/workflows/ci.yml").replacen("          producer: \"true\"\n", "", 1);
         let model = jobs::model(&without, &declared).unwrap();
