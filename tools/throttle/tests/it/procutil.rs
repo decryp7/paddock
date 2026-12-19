@@ -3,6 +3,8 @@
 
 use paddock_proc::command;
 use paddock_testkit::{TestChild, TestCommand};
+use paddock_throttle::lock::TICKET_PREFIX;
+use paddock_throttle::record::{Ticket, parse_ticket};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -120,8 +122,34 @@ impl World {
             .unwrap_or("")
             .to_string()
     }
+    /// The queue tickets in the folder, whole ones only (never a `.tmp` that is still being written). A ticket that vanished between the
+    /// listing and the read is no ticket; any other error ends the test, or a wait would read "cannot look" as "not there".
+    fn tickets(&self) -> Vec<Ticket> {
+        let there = |what: &Path, e: std::io::Error| {
+            assert!(e.kind() == std::io::ErrorKind::NotFound, "cannot read {}: {e}", what.display());
+        };
+        let root = self.root();
+        let entries = std::fs::read_dir(&root).unwrap_or_else(|e| panic!("cannot list {}: {e}", root.display()));
+        entries
+            .filter_map(|e| e.map_err(|e| there(&root, e)).ok())
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with(TICKET_PREFIX) && !n.ends_with(".tmp")
+            })
+            .filter_map(|e| std::fs::read(e.path()).map_err(|err| there(&e.path(), err)).ok())
+            .map(|b| parse_ticket(&b))
+            .collect()
+    }
+    /// The run `name` has its place in the queue. Waits ask for the run by name, never for a number of tickets: a run that was just
+    /// admitted keeps its ticket for a moment beside its lock record (lock.rs removes it after the take), so a count takes the
+    /// holder's ticket for the next run's (CI run 11053: C was started before B had queued, and was rightly served first).
+    pub fn queued(&self, name: &str) -> bool {
+        self.tickets().iter().any(|t| t.name == name)
+    }
+    /// Some run holds the slot and has left the queue: its record is written and its own ticket is gone.
     pub fn locked(&self) -> bool {
-        std::fs::metadata(self.lock_dir()).is_ok_and(|m| m.len() > 0)
+        let holder = self.owner_line(0);
+        !holder.is_empty() && !self.tickets().iter().any(|t| t.pid_text == holder)
     }
     pub fn read(&self, p: impl AsRef<Path>) -> String {
         std::fs::read_to_string(p).unwrap_or_default()
