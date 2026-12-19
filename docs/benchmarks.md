@@ -4771,3 +4771,19 @@ between both halves; the Linux idle share across a day.
   passing test ends when its condition holds: the value costs time only on a real hang.
 - **Not measured:** the slowest single wait over a whole nightly (no per-wait record exists; the bound is set from a whole test, which is
   an upper bound of each wait in it).
+
+## paddock-dev blind reads and how often a change reaches it without changing its code (2026-12-19, docs/adr-paddock-dev-test-cache, base f34090ff7c)
+
+Read-only (no test was run). **Blind sites:** `./dev ci test-cache blind --workspace tools/paddock-dev` (main's tool, wrapper hash
+`a57626d95c`) reports 249 sites in 177 files, none covered by `test-reads`: `current_dir` 57, a literal `/../..` join that reaches the root 54,
+`CARGO_MANIFEST_DIR` outside a literal chain 37, `.ancestors()` 36, `git ls-files` 31, a non-literal join 10, an environment-built path 8,
+`current_exe` 8, `home_dir` 4, `CARGO_MANIFEST_PATH` 2, a format placeholder 2. 129 sites are in test files, 120 in production files. C179's
+first count (2026-11-27, docs/gates.toml) was 143. 30 test or source files define their own `fn repo_root`. Of 4,642 `#[test]` functions, 2,205
+sit in a file with a blind site or a `repo_root()` call (an upper bound of the tests that read the repository). **Churn** (`git log` on
+`origin/main` since 2026-11-19; "code" = `tools/paddock-dev` sources, tests, build script, manifests and lockfile, the path dependencies of
+`tools/paddock-dev/inputs.txt` plus `paddock-testkit` and `paddock-testkit-start`, `crates/Cargo.*`, `.cargo/config.toml`, `rust-toolchain*`):
+395 train members (`Merge <member> into train/...`): 320 (81%) changed that code; of the other 75, `./dev plan <merge>^1 <merge>` sends 25 to
+the paddock-dev job (`.gitea/` workflows through the `ci-files-planner` input, `docs/gates.toml`, app manifests and the like) and 50 not at all.
+514 first-parent train merges: 406 (79%) changed that code. **Limits:** a member is its merge commit's diff, not its trial's diff to main; the
+file-level count of reading tests overstates them; no per-test time was read for this note. Quoted by ADR
+[0133](adr/0133-paddock-dev-tests-declare-what-they-read-through-one-function-and-the-cache-keys-each-on-what-it-declared.md).
