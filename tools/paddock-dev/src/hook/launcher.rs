@@ -50,7 +50,7 @@ pub fn command(a: &LauncherArgs) -> Result<Report, CliError> {
                 .trim(),
         ),
     };
-    let env: HashMap<String, String> = std::env::vars().collect();
+    let env: HashMap<String, String> = paddock_env::vars().collect();
     let home = crate::tool_cache::home(&env)
         .map_err(|e| CliError::failure(e).with_hint("Set PADDOCK_DEV_HOME or HOME, then run ./dev hooks install-launcher."))?;
     install(&Real, &root, &a.base, a.local, &home)
