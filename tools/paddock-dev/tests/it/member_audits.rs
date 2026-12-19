@@ -95,6 +95,7 @@ fn every_clause_of_the_profile_selects_at_least_one_test() {
     for audit in [
         "dev_bin::a_spawned_binary_has_the_wrapper_off",
         "cargo_target_lint::only_the_listed_files_set_the_build_folder_as_a_variable",
+        "download_lint::the_lint_finds_the_flag_in_a_whole_file_and_the_tree_has_none",
         "inputs::inputs_txt_matches_cargo_metadata",
         // The dev-tool workflow's push paths against inputs.txt: a missing path pulled a member of train af from the slow row.
         "dev_tool_workflow::the_publish_workflow_runs_when_an_input_of_the_tool_changes",

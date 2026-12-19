@@ -5723,3 +5723,26 @@ answer and no exit, 10 of 10). The limit that stays is a browser's very first do
 **Class: a DevTools answer comes before the browser has finished what the command started** (a new tab's own first navigation cancelling the
 load, Spotter Windows runs 6473 and 6563; the replaced navigation's barrier in `Page::navigate`; now a denied download). **Rule:** wait for
 the browser's own report of the end, never for the answer. Spotter's and Debrief's driver copies have the same gap (docs/known-copies.toml, `browser-driver`).
+
+## A tool's exit code changed with the OS: curl `--retry` exits 0 after a failed transfer (2026-12-19, fix/download-honest-exit, ER-12, ER-22, ER-33)
+
+The Mac was updated to macOS 27.3 at 21:34 on 2026-12-19; the Mac CI runner is the same machine. Its `/usr/bin/curl` 8.14.1 exits 0
+after a FAILED transfer when `--retry N` (N > 0) is given and the error is not one curl retries. Measured on that machine:
+
+| Case | Without `--retry` | With `-f --retry 1..3` |
+|---|---|---|
+| HTTP 404 (`-f`) | 22 | **0** |
+| Refused port | 7 | **0** |
+| Missing `file://` | 37 | **0** |
+| Unknown host | 6 | 6 |
+
+`%{exitcode}` in `-w` also said 0. Every download of ours read a failure as a success and went on to a checksum of a file that was not
+there: `heavy_install::a_bad_checksum_is_refused_with_an_error_line_and_installs_nothing` and
+`setup_rust::without_sccache_the_job_builds_without_the_cache` went red on main's code, and so did every landing and the nightly on macOS.
+
+**Class: a program's exit code trusted as the whole verdict.** An OS update changed what a tool's exit code means, and no line of ours had
+changed. The fix is one function, `paddock_dev::download::fetch` (ER-22): no `--retry`, one curl per try, our own bounded retry (4 tries,
+1, 2 and 4 s through the `Clock`) only for what curl calls transient (timeouts, connection errors, HTTP 408, 429, 5xx), success only when
+curl exits 0 AND the file exists, no partial file left, every try logged. The shell sites use a small bounded loop with the same file check.
+`tests/it/download_lint.rs` refuses a `--retry` in tracked source (positive control on a real file's text). A fake curl that prints an
+error, writes no file and exits 0 is a failure in `download::tests::fake`.
