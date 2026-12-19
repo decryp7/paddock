@@ -169,7 +169,7 @@ describe('fetch-verified.sh', () => {
   writeFileSync(join(stubs, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const env = { PATH: `${stubs}:${process.env.PATH}` };
 
-  test('a curl that exits 0 and writes no file is a failed download (the macOS 27.3 --retry behaviour)', () => {
+  test('a curl that exits 0 and writes no file is a failed download (the macOS 27.3 behaviour with a retry option)', () => {
     const only = join(dir, 'liar');
     mkdirSync(only, { recursive: true });
     writeFileSync(join(only, 'curl'), '#!/bin/sh\necho "curl: (22) 404" >&2\nexit 0\n', { mode: 0o755 });
