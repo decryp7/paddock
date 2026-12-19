@@ -152,7 +152,12 @@ pub fn check_here(s: &Setup, prune: bool, wait_for_cpu: bool, name_from: Option<
     let mut o = check::check_machine(&machine, &s.disk_path, &s.config, &mut g, prune, name_from);
     o.notes.splice(0..0, s.notes.iter().cloned());
     if let Some(note) = &s.disk_note {
-        for f in o.findings.iter_mut().filter(|f| f.item == judge::Item::Disk) {
+        // Only when the disk was really read: a reading that failed says why in its own words, and no parent was measured.
+        for f in o
+            .findings
+            .iter_mut()
+            .filter(|f| f.item == judge::Item::Disk && f.level != judge::Level::NotMeasured)
+        {
             f.text = format!("{} ({note})", f.text);
         }
     }
@@ -251,9 +256,12 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
         None => {
             let o = check_here(&s, false, true, Some(judge::Level::Warn));
             let mut g = ground(&s);
-            let kept: Vec<(PathBuf, u64)> = g.kept().into_iter().map(|k| (k.path.clone(), g.size_of(&k.path))).collect();
+            let kept_text = match g.kept() {
+                Ok(k) => kept_lines(&k.into_iter().map(|k| (k.path.clone(), g.size_of(&k.path))).collect::<Vec<_>>()),
+                Err(e) => vec![format!("health: kept build folders: not measured ({e})")],
+            };
             let server = server_line();
-            Ok(report(&o, true, &[kept_lines(&kept), vec![server]].concat()))
+            Ok(report(&o, true, &[kept_text, vec![server]].concat()))
         }
     }
 }

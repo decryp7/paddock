@@ -125,6 +125,8 @@ struct Fake {
     /// The n-th read of the disk (1 is the first) fails.
     fail_read: Option<usize>,
     reads: usize,
+    /// Listing the kept folders fails with this.
+    list_error: Option<String>,
 }
 
 impl Fake {
@@ -138,6 +140,7 @@ impl Fake {
             partial: None,
             fail_read: None,
             reads: 0,
+            list_error: None,
         }
     }
     fn gone(&mut self, k: &Kept, what: &'static str, bytes: u64) -> Result<u64, Failed> {
@@ -157,8 +160,11 @@ impl Fake {
 }
 
 impl Ground for Fake {
-    fn kept(&mut self) -> Vec<Kept> {
-        self.kept.clone()
+    fn kept(&mut self) -> Result<Vec<Kept>, String> {
+        match &self.list_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.kept.clone()),
+        }
     }
     fn size_of(&mut self, path: &Path) -> u64 {
         // The folder name's digit is its size in GiB.
@@ -579,7 +585,15 @@ mod real {
     }
 
     fn kept_of(g: &mut RealGround<'_>, dir: &Path) -> Kept {
-        g.kept().into_iter().find(|k| k.path == dir).unwrap()
+        g.kept().unwrap().into_iter().find(|k| k.path == dir).unwrap()
+    }
+
+    #[test]
+    fn a_dev_targets_folder_that_cannot_be_listed_is_an_error_from_the_real_ground() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = HashMap::new();
+        let mut g = ground(&env, &tmp.path().join("no-such-dev-targets"));
+        assert!(g.kept().is_err(), "a folder that is not there is not an empty list");
     }
 
     #[test]
@@ -591,7 +605,7 @@ mod real {
         std::fs::create_dir_all(dt.join("not-a-build/target")).unwrap();
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
-        let mut kept = g.kept();
+        let mut kept = g.kept().unwrap();
         kept.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(kept.iter().map(|k| k.path.clone()).collect::<Vec<_>>(), [old.clone(), recent]);
         assert_eq!(kept.iter().map(|k| k.in_use).collect::<Vec<_>>(), [false, true]);
@@ -648,7 +662,7 @@ mod real {
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         assert!(
-            g.kept().iter().any(|k| k.path == aside),
+            g.kept().unwrap().iter().any(|k| k.path == aside),
             "health lists it too and can finish the job"
         );
     }
@@ -889,7 +903,7 @@ mod real {
     }
 
     impl Ground for Sim<'_> {
-        fn kept(&mut self) -> Vec<Kept> {
+        fn kept(&mut self) -> Result<Vec<Kept>, String> {
             self.inner.kept()
         }
         fn size_of(&mut self, p: &Path) -> u64 {
@@ -1139,4 +1153,61 @@ fn a_reading_that_could_not_be_read_is_never_a_figure_the_judge_can_pass() {
     for item in [Item::Disk, Item::Load, Item::Cpu, Item::Memory, Item::Swap, Item::OpenFiles] {
         assert_eq!(f.iter().find(|f| f.item == item).unwrap().level, Level::NotMeasured, "{item:?}");
     }
+}
+
+#[test]
+fn kept_folders_that_cannot_be_listed_are_not_measured_never_none_found_and_an_emergency_prune_says_so() {
+    let mut g = Fake::new(90, vec![kept("a-1", 10, false, false)]);
+    g.list_error = Some("/dt cannot be listed: permission denied".into());
+    let o = run_with(&reading(90), &Config::default(), &mut g, true, Some(Level::Warn));
+    assert!(g.removed.is_empty() && o.removed.is_empty(), "nothing removed on a guess");
+    assert!(o.biggest.is_empty());
+    let notes = o.notes.join("\n");
+    assert!(
+        notes.contains("could not be listed") && notes.contains("not measured") && notes.contains("nothing was pruned"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn the_measured_on_note_reaches_the_printed_line_and_only_for_a_disk_that_was_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("target");
+    let key = paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name.to_string();
+    let env = HashMap::from([(key.clone(), folder.display().to_string())]);
+    let s = super::setup(env, tmp.path(), None);
+    let o = super::check_here(&s, false, false, None);
+    let printed = super::check::ok_line(&o).unwrap_or_default() + &super::check::lines(&o, true).join("\n");
+    assert!(printed.contains("measured on") && printed.contains("is not made yet"), "{printed}");
+    // A reading that failed names nothing it did not measure.
+    let env = HashMap::from([
+        (key, folder.display().to_string()),
+        (
+            paddock_ci_config::settings::PADDOCK_DF.name.to_string(),
+            "/no/such/df-program".to_string(),
+        ),
+    ]);
+    let s = super::setup(env, tmp.path(), None);
+    let o = super::check_here(&s, false, false, None);
+    let disk = o.findings.iter().find(|f| f.item == Item::Disk).unwrap();
+    assert_eq!(disk.level, Level::NotMeasured, "{}", disk.text);
+    assert!(!disk.text.contains("measured on"), "{}", disk.text);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_folder_in_an_unreadable_parent_keeps_its_own_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let locked = tmp.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let folder = locked.join("target");
+    let got = super::build_folder_disk(&folder);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        got,
+        (folder, None),
+        "PermissionDenied is not NotFound: the folder itself, then `not measured`"
+    );
 }
