@@ -741,7 +741,8 @@ impl Shared {
             None if own_folder => (crate::helper_os::centre(), local_memory()),
             None => {
                 log::info!(Folder = dirs.kind(); "Helper not used: this agent runs on a data folder of its own");
-                (crate::helper_os::off_centre(), local_memory())
+                // Nor does it read this computer's memory slots: that starts powershell.exe or system_profiler (ER-14).
+                (crate::helper_os::off_centre(), crate::helper_readers::memory::fixed_local())
             }
         };
         let host = helper_centre.host();

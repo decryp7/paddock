@@ -11,6 +11,20 @@ use dyno_core::metrics::Reading;
 /// Reads the layout on this computer for a total in bytes (the platform's reader in the agent, a fixed one in tests).
 pub type LocalMemory = Box<dyn Fn(u64) -> MemoryLayout + Send + Sync>;
 
+/// Why an agent on a data folder of its own (a test or a development agent) shows the total only: it never reads this computer's
+/// slot table, which runs `powershell.exe` or `system_profiler` (ER-14).
+pub fn not_read_here() -> Unavailable {
+    Unavailable::failed("This agent runs on a data folder of its own and does not read this computer's memory slots.")
+}
+
+/// The local reader of an agent that must not touch this computer: the total only, with [`not_read_here`] as the reason.
+pub fn fixed_local() -> LocalMemory {
+    Box::new(|total| MemoryLayout::TotalOnly {
+        total,
+        reason: not_read_here(),
+    })
+}
+
 /// The memory layout: the helper's, else this computer's.
 pub struct MemoryModules {
     host: HelperHost,

@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-const NEEDLES: [&str; 24] = [
+const NEEDLES: [&str; 25] = [
     "OsVolumes",
     "DiskPorts::os",
     "start_os",
@@ -26,6 +26,8 @@ const NEEDLES: [&str; 24] = [
     "KeyringSecrets",
     // The helper's production readers (helper-wiring plan section 4.2): the rig serves fakes, so no test builds these.
     "SystemMemory",
+    // The local memory-slot reader runs powershell.exe twice on Windows, system_profiler on macOS: a test agent serves a fixed one.
+    "read_memory_layout",
     "tools::smart_reader",
     "tools::process_sweeper",
     "tools::holder_source",
@@ -37,7 +39,8 @@ const NEEDLES: [&str; 24] = [
 ];
 
 /// Where the real ones are defined or chosen: the production code of exactly these files.
-const ALLOWED: [&str; 5] = [
+const ALLOWED: [&str; 6] = [
+    "crates/dyno-agent/src/agent.rs",
     "crates/dyno-agent/src/disk/volumes.rs",
     "crates/dyno-agent/src/disk/mod.rs",
     "crates/dyno-agent/src/disk/centre.rs",
@@ -118,15 +121,43 @@ fn the_check_catches_what_it_is_meant_to() {
     assert_eq!(offenders(&[f("app/src-tauri/src/link.rs", "Running::start_os(a, b)")]).len(), 1);
     // An allowed file may use them in production code ...
     let prod = "fn real() { OsVolumes::default(); }\n";
-    assert!(offenders(&[f(ALLOWED[0], prod)]).is_empty());
+    assert!(offenders(&[f(ALLOWED[1], prod)]).is_empty());
     // ... but not in its test module.
     let declared = "#[cfg(test)]\npub(crate) mod testing;\nfn real() { OsVolumes::default(); }\n";
     assert!(
-        offenders(&[f(ALLOWED[1], declared)]).is_empty(),
+        offenders(&[f(ALLOWED[2], declared)]).is_empty(),
         "a test module declared early does not hide the code after it"
     );
     let with_test = format!("{prod}#[cfg(test)]\nmod tests {{ fn t() {{ OsAccess; }} }}\n");
-    assert_eq!(offenders(&[f(ALLOWED[0], &with_test)]).len(), 1);
+    assert_eq!(offenders(&[f(ALLOWED[1], &with_test)]).len(), 1);
     // A similarly named file elsewhere is not on the list.
     assert_eq!(offenders(&[f("crates/dyno-agent/src/other/volumes.rs", prod)]).len(), 1);
+}
+
+/// ER-14 at run time, as the needles cannot see a reader chosen in production code: an agent started on a data folder of its own
+/// (every test) reads no memory slots from this machine. The real reader runs `powershell.exe` twice on Windows (about 8 s each at
+/// most, one at a time per process), so a test run that warms the inventory in many agents at once waited minutes on it
+/// (nightly 11079, job 79895).
+#[test]
+fn a_test_agent_reads_no_memory_slots_from_this_machine() {
+    use dyno_agent::cli::ask_within;
+    use dyno_agent::paths::Dirs;
+    use dyno_agent::Running;
+    use dyno_core::inventory::MemoryLayout;
+    use dyno_core::protocol::{Reply, Request};
+    use dyno_platform::fake::Fake;
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = Dirs::at(tmp.path().join("data"));
+    let fake = Fake::new();
+    let running = Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+    let (peer, _) = dyno_agent::cli::connect(&dirs).unwrap();
+    let Reply::Inventory(inv) = ask_within(&peer, Request::Inventory, std::time::Duration::from_secs(60)).unwrap() else {
+        panic!("inventory")
+    };
+    running.stop();
+    assert!(
+        matches!(&inv.memory, MemoryLayout::TotalOnly { reason, .. } if *reason == dyno_agent::helper_readers::memory::not_read_here()),
+        "this agent read the machine's memory slots: {:?}",
+        inv.memory
+    );
 }
