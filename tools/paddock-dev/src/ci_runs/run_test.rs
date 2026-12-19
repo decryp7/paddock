@@ -20,8 +20,12 @@
 //! there. Green only when every planned iteration ran and passed; any failed iteration is red; anything else (no stress summary, fewer
 //! iterations, the job failing outside the tests, no job at all) is not measured, never a pass (ER-33). Exit 0, 5 red, 6 not measured.
 //!
+//! With `--app`, `--spec` and `--project` it repeats one browser test of an app instead ([`browser`]): the same workflow, dispatch, reader and
+//! verdict; the kit's repeat reporter prints each repeat in nextest's form.
+//!
 //! Never on `main` or a train: those runs are what a landing reads, and this one tests a branch's question, not a landing.
 
+pub mod browser;
 #[cfg(test)]
 mod tests;
 
@@ -40,9 +44,9 @@ pub const WORKFLOW: &str = "run-test.yml";
 
 /// The inputs the command sends, besides the `dispatch_id` the dispatch adds: the workflow declares exactly these (a tree test holds
 /// the two equal, `tests/it/run_test_workflow.rs`).
-pub const INPUTS: [&str; 4] = ["os", "workspace", "filter", "stress"];
+pub const INPUTS: [&str; 7] = ["os", "workspace", "filter", "stress", "app", "spec", "project"];
 
-/// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
+/// The artifact the workflow uploads: the nextest log and the JUnit report of the run; for a browser test its log and the failed repeats' traces.
 pub const ARTIFACT: &str = "run-test-results";
 
 /// How often the run is looked at while it runs: a poll interval, not a time limit (the one limit is --max).
@@ -84,13 +88,24 @@ pub struct RunTestArgs {
     pub os: Os,
     /// The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a
     /// `Cargo.toml` with `[workspace]` and a `.config/nextest.toml` with a `ci` profile at the ref).
-    #[arg(long)]
-    pub workspace: String,
+    #[arg(long, required_unless_present = "app", requires = "filter")]
+    pub workspace: Option<String>,
     /// The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`.
-    #[arg(long)]
-    pub filter: String,
-    /// How many times nextest runs the selection (`--stress-count`), 1 to 1000.
-    #[arg(long)]
+    #[arg(long, requires = "workspace")]
+    pub filter: Option<String>,
+    /// A browser test instead: the app (its folder under `apps/`) whose `playwright.config.ts` has it. Linux only (the CI image holds
+    /// Playwright's browsers).
+    #[arg(long, requires_all = ["spec", "project"], conflicts_with_all = ["workspace", "filter"])]
+    pub app: Option<String>,
+    /// The browser test: its spec file relative to the folder of the app's Playwright config, and its line, for example
+    /// `e2e/flows.spec.ts:743`.
+    #[arg(long, value_name = "FILE:LINE", requires = "app")]
+    pub spec: Option<String>,
+    /// The Playwright project (the browser) it runs in, for example `webkit`.
+    #[arg(long, requires = "app")]
+    pub project: Option<String>,
+    /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`).
+    #[arg(long, visible_alias = "repeat")]
     pub stress: u32,
     /// The pushed branch to run on (never `main` or `train/*`).
     #[arg(long = "ref", value_name = "BRANCH")]
@@ -114,10 +129,12 @@ pub struct RunTestArgs {
 pub struct Request {
     /// The OS.
     pub os: Os,
-    /// The workspace folder, without a trailing `/`.
+    /// The workspace folder, without a trailing `/`; empty for a browser test.
     pub workspace: String,
-    /// The filterset.
+    /// The filterset; empty for a browser test.
     pub filter: String,
+    /// The browser test, when the request is for one.
+    pub browser: Option<browser::BrowserTest>,
     /// The iterations.
     pub stress: u32,
     /// The branch, without `refs/heads/`.
@@ -129,13 +146,25 @@ pub struct Request {
 impl Request {
     /// The workflow inputs, in [`INPUTS`]' order.
     pub fn inputs(&self) -> Vec<(String, String)> {
+        let b = self.browser.clone().unwrap_or_default();
         let values = [
             self.os.input().to_string(),
             self.workspace.clone(),
             self.filter.clone(),
             self.stress.to_string(),
+            b.app,
+            b.spec,
+            b.project,
         ];
         INPUTS.iter().map(|k| k.to_string()).zip(values).collect()
+    }
+
+    /// What runs, for the log lines.
+    fn what(&self) -> String {
+        match &self.browser {
+            Some(b) => format!("{} {} in {}", b.app, b.spec, b.project),
+            None => format!("{} {}", self.workspace, self.filter),
+        }
     }
 }
 
@@ -185,8 +214,20 @@ pub fn filter(f: &str) -> Result<String, String> {
 
 /// Checks the command line (nothing is read or sent).
 pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
-    if a.stress == 0 || a.stress > MAX_STRESS {
-        return Err(format!("--stress {} is out of range: use 1 to {MAX_STRESS}", a.stress));
+    let given = |v: &Option<String>| v.clone().unwrap_or_default();
+    let browser = match &a.app {
+        Some(app) => Some(browser::parse(app, &given(&a.spec), &given(&a.project))?),
+        None => None,
+    };
+    let most = if browser.is_some() { browser::MAX_REPEATS } else { MAX_STRESS };
+    if a.stress == 0 || a.stress > most {
+        return Err(format!("--stress {} is out of range: use 1 to {most}", a.stress));
+    }
+    if browser.is_some() && a.os != Os::Linux {
+        return Err(format!(
+            "--os {} has no Playwright browsers: a browser test runs with --os linux (the CI image holds them)",
+            a.os.input()
+        ));
     }
     let max = crate::wait::parse_duration(&a.max)?;
     if max.is_zero() || max > crate::wait::MAX_LIMIT {
@@ -194,8 +235,17 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     }
     Ok(Request {
         os: a.os,
-        workspace: workspace(&a.workspace)?,
-        filter: filter(&a.filter)?,
+        workspace: if browser.is_some() {
+            String::new()
+        } else {
+            workspace(&given(&a.workspace))?
+        },
+        filter: if browser.is_some() {
+            String::new()
+        } else {
+            filter(&given(&a.filter))?
+        },
+        browser,
         stress: a.stress,
         git_ref: branch(&a.git_ref)?,
         max,
@@ -206,7 +256,8 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
 pub type ReadAtRef<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 
 /// Whether the ref's tree can run the request: it has the workflow, the workspace is a Cargo workspace, and the workspace's nextest
-/// configuration has the `ci` profile (the hang guard the workflow runs under). `Err` names what is missing and the next step.
+/// configuration has the `ci` profile (the hang guard the workflow runs under); for a browser test, the app's Playwright config, the kit's
+/// repeat reporter and the spec's line. `Err` names what is missing and the next step.
 pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<(), String> {
     let wf = format!(".gitea/workflows/{WORKFLOW}");
     if read(&wf)?.is_none() {
@@ -214,6 +265,9 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<(), String> {
             "{wf} is not on {}: merge origin/main into the branch (the workflow landed there) and push it",
             req.git_ref
         ));
+    }
+    if let Some(b) = &req.browser {
+        return browser::check_tree(read, b, &req.git_ref);
     }
     let manifest = format!("{}/Cargo.toml", req.workspace);
     let text = read(&manifest)?.ok_or_else(|| format!("{manifest} is not on {}: --workspace names no Cargo workspace", req.git_ref))?;
@@ -260,6 +314,14 @@ pub struct TestRuns {
     pub failures: Vec<Failure>,
 }
 
+impl TestRuns {
+    /// The iterations of `asked` that gave no result of this test.
+    pub fn not_run(&self, asked: u32) -> u32 {
+        let failed = u32::try_from(self.failures.len()).unwrap_or(u32::MAX);
+        asked.saturating_sub(self.passed.saturating_add(failed))
+    }
+}
+
 /// nextest's own count of the iterations (`Summary [..] 3/3 stress run iterations: 3 passed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Summary {
@@ -294,6 +356,8 @@ static STATUS: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// nextest's last line of a stress run.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Summary \[[^\]]*\]\s+(\d+)/(\d+) stress run iterations?: (.*)$"));
+/// The error of a failed repeat of a browser test (the kit's repeat-reporter.ts), whole on its line.
+static REPEAT_ERROR: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*repeat error: (.+?)\s*$"));
 /// Where a panic is reported; its message is the next line that is not empty.
 static PANIC: LazyLock<Regex> = LazyLock::new(|| re(r"panicked at (.+?):?\s*$"));
 /// A line that ends one test's output (the next status line, an iteration's summary, the run's summary).
@@ -369,6 +433,11 @@ pub fn read_stress(log: &str) -> StressLog {
             }
             open = None;
             panic_at = None;
+        } else if let Some(c) = REPEAT_ERROR.captures(&line) {
+            if let Some(f) = out.tests.get_mut(id).and_then(|t| t.failures.get_mut(*i)) {
+                f.error = Some(c[1].to_string());
+            }
+            open = None;
         } else if let Some(c) = PANIC.captures(text) {
             panic_at = Some(c[1].to_string());
         }
@@ -429,7 +498,7 @@ pub fn judge(stress: &StressLog, asked: u32, job_failed: bool, job_error: Option
     let why = match stress.summary {
         None => "the log has no stress run summary (the run did not reach or finish the tests)".to_string(),
         Some(_) if stress.tests.is_empty() => "the filter selected no test".to_string(),
-        Some(s) if s.total != asked || s.done != asked => format!("{} of {asked} iterations ran (nextest planned {})", s.done, s.total),
+        Some(s) if s.total != asked || s.done != asked => format!("{} of {asked} iterations ran (the run planned {})", s.done, s.total),
         Some(_) if job_failed => format!(
             "every iteration passed but the job failed outside the tests: {}",
             job_error.unwrap_or("first error not found")
@@ -517,9 +586,10 @@ impl RunReport {
         );
         for ((bin, test), r) in &self.stress.tests {
             t.push_str(&format!(
-                "{bin} {test}: {} passed, {} failed of {}\n",
+                "{bin} {test}: {} passed, {} failed, {} not run of {}\n",
                 r.passed,
                 r.failures.len(),
+                r.not_run(self.asked),
                 self.asked
             ));
             for f in &r.failures {
@@ -567,6 +637,7 @@ impl RunReport {
                     "test": test,
                     "passed": r.passed,
                     "failed": r.failures.len(),
+                    "not_run": r.not_run(self.asked),
                     "failures": r.failures.iter().map(|f| json!({"iteration": f.iteration, "status": f.status, "error": f.error})).collect::<Vec<_>>(),
                 })
             })
@@ -618,14 +689,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         })?;
     check_tree(&|p| git.text_at(&at, p), &req).map_err(|e| CliError::usage(e).with_hint(hint))?;
     // ER-27: one start and one end line, sharing the request as their key.
-    let key = format!(
-        "{} {} {} on {} x{}",
-        req.os.input(),
-        req.workspace,
-        req.filter,
-        req.git_ref,
-        req.stress
-    );
+    let key = format!("{} {} on {} x{}", req.os.input(), req.what(), req.git_ref, req.stress);
     eprintln!("run-test: start {key} (max {}, {})", crate::wait::fmt_duration(req.max), utc_now());
     let end = |outcome: &str| {
         eprintln!(
@@ -744,6 +808,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     let mut data = report.data();
     data["request"] = json!({
         "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress, "ref": req.git_ref,
+        "browser": req.browser.as_ref().map(|b| json!({"app": b.app, "spec": b.spec, "project": b.project})),
     });
     Ok(Report::new(data, report.text()).with_exit(report.verdict.exit()))
 }

@@ -53,7 +53,14 @@ fn problems(text: &str) -> Vec<String> {
         let mut all = Vec::new();
         strings(&job, &mut all);
         let env = &job["env"];
-        for (input, var) in [("workspace", "WORKSPACE"), ("filter", "FILTER"), ("stress", "STRESS")] {
+        for (input, var) in [
+            ("workspace", "WORKSPACE"),
+            ("filter", "FILTER"),
+            ("stress", "STRESS"),
+            ("app", "APP"),
+            ("spec", "SPEC"),
+            ("project", "PROJECT"),
+        ] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
                 p.push(format!("job env {var} is not the input {input}"));
             }
@@ -94,6 +101,30 @@ fn problems(text: &str) -> Vec<String> {
             }
             other => p.push(format!("{} nextest lines; one runs the stress", other.len())),
         }
+        let browser: Vec<(&str, &str)> = steps
+            .iter()
+            .filter_map(|s| Some((s["if"].as_str().unwrap_or_default(), s["run"].as_str()?)))
+            .flat_map(|(cond, run)| run.lines().map(move |l| (cond, l)))
+            .filter(|(_, l)| l.contains("ci browser-repeat"))
+            .collect();
+        match browser.as_slice() {
+            [(cond, line)] => {
+                for want in [
+                    "--app \"$APP\"",
+                    "--spec \"$SPEC\"",
+                    "--project \"$PROJECT\"",
+                    "--repeats \"$STRESS\"",
+                ] {
+                    if !line.contains(want) {
+                        p.push(format!("the browser-repeat line lacks {want}"));
+                    }
+                }
+                if !cond.contains("success()") || !cond.contains("inputs.app != ''") {
+                    p.push(format!("the browser step's condition {cond:?} is not a checked browser request"));
+                }
+            }
+            other => p.push(format!("{} browser-repeat lines; one repeats the browser test", other.len())),
+        }
         let uploads: Vec<&Yaml> = steps
             .iter()
             .filter(|s| s["uses"].as_str().is_some_and(|u| u.contains("upload-artifact")))
@@ -124,6 +155,11 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         (
             real.replacen("-E \"$FILTER\"", "-E \"${{ inputs.filter }}\"", 1),
             "splices an expression",
+        ),
+        (real.replacen("SPEC: ${{ inputs.spec }}", "SPEC: x", 1), "job env SPEC"),
+        (
+            real.replacen("--repeats \"$STRESS\"", "--repeats 1", 1),
+            "the browser-repeat line lacks",
         ),
         (
             real.replacen(&format!("name: {ARTIFACT}"), "name: results", 1),
@@ -351,4 +387,88 @@ fn a_reader_of_the_workflow_text_sees_the_contract_s_flags_in_place() {
         leg.lines()
             .any(|l| l.contains("cargo nextest run") && l.contains(NEXTEST_ARGS_SPLICE))
     );
+}
+
+/// The workflow's own check of its inputs (a run can be started by hand), run as the job runs it, against the tool's: both take and refuse
+/// the same browser requests.
+#[cfg(unix)]
+#[test]
+fn the_workflows_input_check_takes_and_refuses_the_browser_requests_the_tool_does() {
+    use paddock_dev::ci_runs::run_test::browser;
+    let script = step_script(&workflow(), Some("run-test"), "Check the inputs").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    // per-item: each request is one start of the script under test
+    let taken = |os: &str, ws: &str, app: &str, spec: &str, project: &str, count: &str| {
+        let mut cmd = paddock_proc::command("bash");
+        cmd.args(["-eo", "pipefail", "-c", &script]).current_dir(dir.path()).envs([
+            ("OS", os),
+            ("WORKSPACE", ws),
+            ("FILTER", ""),
+            ("APP", app),
+            ("SPEC", spec),
+            ("PROJECT", project),
+            ("STRESS", count),
+        ]);
+        let out = cmd.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.success(),
+            !said.contains("::error::"),
+            "a refusal says why: {said} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.status.success()
+    };
+    let good = ("dyno", "e2e/flows.spec.ts:743", "webkit");
+    assert!(taken("linux", "", good.0, good.1, good.2, "100"));
+    let requests = [
+        good,
+        ("shell-demo", "a.mjs:1", "gallery-webkit"),
+        ("", good.1, good.2),
+        ("../dyno", good.1, good.2),
+        ("-dyno", good.1, good.2),
+        ("dy/no", good.1, good.2),
+        ("dyno;id", good.1, good.2),
+        (good.0, "", good.2),
+        (good.0, "e2e/flows.spec.ts", good.2),
+        (good.0, "e2e/flows.spec.ts:", good.2),
+        (good.0, "e2e/flows.spec.ts:0", good.2),
+        (good.0, "e2e/flows.spec.ts:07", good.2),
+        (good.0, "e2e/flows.spec.ts:7x", good.2),
+        (good.0, "e2e/flows.spec.ts:7:8", good.2),
+        (good.0, "e2e/flows.md:7", good.2),
+        (good.0, "/e2e/flows.spec.ts:7", good.2),
+        (good.0, "e2e/../flows.spec.ts:7", good.2),
+        (good.0, "e2e//flows.spec.ts:7", good.2),
+        (good.0, "e2e/.x/flows.spec.ts:7", good.2),
+        (good.0, "e2e/-x.spec.ts:7", good.2),
+        (good.0, "--config=x.ts:7", good.2),
+        (good.0, "e2e/$(id).spec.ts:7", good.2),
+        (good.0, "e2e/a b.spec.ts:7", good.2),
+        (good.0, "e2e/a\nb.spec.ts:7", good.2),
+        (good.0, good.1, ""),
+        (good.0, good.1, "web kit"),
+        (good.0, good.1, "-x"),
+        (good.0, good.1, "*"),
+    ];
+    for (app, spec, project) in requests {
+        assert_eq!(
+            taken("linux", "", app, spec, project, "3"),
+            browser::parse(app, spec, project).is_ok(),
+            "{app:?} {spec:?} {project:?}"
+        );
+    }
+    let most = browser::MAX_REPEATS;
+    for (count, ok) in [
+        (most.to_string(), true),
+        ((most + 1).to_string(), false),
+        ("0".into(), false),
+        ("-1".into(), false),
+        ("3x".into(), false),
+        ("99999999999999999999".into(), false),
+    ] {
+        assert_eq!(taken("linux", "", good.0, good.1, good.2, &count), ok, "{count}");
+    }
+    assert!(!taken("macos", "", good.0, good.1, good.2, "3"), "no Playwright browser there");
+    assert!(!taken("linux", "crates", good.0, good.1, good.2, "3"), "both kinds at once");
 }
