@@ -556,13 +556,13 @@ jobs:
           app: shell-demo
           plan-run: ${{ needs.installers-gate.outputs.run }}
           skip-reason: ${{ needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), 'shell-demo') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
-          release-result: ${{ needs.installers-shell-demo.result }}
+          release-result: ${{ needs.installers-shell-demo.outputs.built }}
       - uses: ./.gitea/actions/release-verdict
         with:
           app: workbench-demo
           plan-run: ${{ needs.installers-gate.outputs.run }}
           skip-reason: ${{ needs.installers-gate.result == 'success' && !contains(fromJSON(needs.installers-gate.outputs.apps || '[]'), 'workbench-demo') && 'not-preparing' || needs.gate.outputs.train_skip == 'true' && 'train' || '' }}
-          release-result: ${{ needs.installers-workbench-demo.result }}
+          release-result: ${{ needs.installers-workbench-demo.outputs.built }}
 
   # Keyed on the list too, and skipped while it is empty (installers-gate's run is false then). Not success(): an installer job of an app
   # outside the list is skipped, so each need is read by its own result: built, or not asked for.

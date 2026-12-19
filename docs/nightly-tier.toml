@@ -1,50 +1,37 @@
 # The nightly tier's register (build decision 797, 2026-12-19), read only through tools/paddock-dev/src/nightly_tier.rs (ER-22).
 #
 # A landing's ci.yml run (also a trial of one and a push to main) leaves two kinds of whole-tree work to the nightly, which runs everything
-# fresh (ER-8) and whose red stops the line (ER-63). A skip is said in the run (`skipped: nightly tier: ...`), never a pass (ER-33), and a
-# change that cannot be read runs everything. Widening an entry (more files, a check removed from the list) needs no approval; narrowing
-# one is the unsafe direction (ER-46).
+# fresh (ER-8) and whose red stops the line (ER-63). The plan job decides once from the diff it plans and hands the answer to both halves
+# (`tier_skip` on the paddock-dev legs, the `tier_skip_checks` output). A skip is said in the run (`skipped: nightly tier: ...`), recorded in the
+# scope line (`tiered`, which `ci verdict --tag` refuses) and never a pass (ER-33); an empty or unreadable diff runs everything. Widening an
+# entry (more `inputs`, fewer `inert`, a check removed) needs no approval; narrowing one is the unsafe direction (ER-46).
 
-# paddock-dev's whole-tree tests: the `graph_` and `tree_` cost classes (ADR 0121) and the `member-audits` profile of
-# tools/paddock-dev/.config/nextest.toml. A landing runs them only when a changed file matches one of these globs: the planner, the
-# repository graph and its model, the declarations they read and the profile that selects the tests.
+# paddock-dev's repository-wide audits: the `member-audits` profile of tools/paddock-dev/.config/nextest.toml. The `graph_` and `tree_` cost
+# classes are not here: they are many modules' own unit tests and always run. A landing runs the audits when a changed file matches one of
+# these globs, or when any file is new.
 [dev_tool]
 inputs = [
-  "tools/paddock-dev/src/plan*.rs",
-  "tools/paddock-dev/src/plan_graph/**",
-  "tools/paddock-dev/src/repo_model.rs",
-  "tools/paddock-dev/src/repo_model/**",
-  "tools/paddock-dev/src/repo_inputs.rs",
-  "tools/paddock-dev/src/test_cost.rs",
-  "tools/paddock-dev/src/nightly_tier.rs",
-  "tools/paddock-dev/.config/nextest.toml",
-  "tools/paddock-dev/tests/golden/**",
-  "crates/paddock-repo-graph/**",
-  "crates/paddock-repo-files/**",
-  "docs/repo-graph.toml",
-  "docs/nightly-tier.toml",
+  "tools/paddock-dev/**",
+  "crates/paddock-repo-*/**",
+  ".gitea/**",
+  "**/paddock.ci.json",
+  "**/Cargo.toml",
+  "**/Cargo.lock",
+  "docs/*.toml",
 ]
 
 # The conformance checks that scan every source file (the slowest ones, measured 2026-12-19 on the dev Mac: C30 and C71 each over 25 s, C36,
-# C115, C54 and C37 over 8 s). A landing runs one of them only when a changed file matches `reads`: any source file or manifest, a CI
-# workflow or contract, the checks and their lists, the baselines. A check not listed here always runs on a landing.
+# C115, C54 and C37 over 8 s). A landing leaves them out only when every changed file is `inert`: prose and pictures, which none of them
+# reads (they read sources, manifests, workflows, scripts, units and contracts). Not a list of what they read: a file type missed there
+# would let a skip hide a finding, so the list names only what they never read. A check not listed always runs.
 [conformance]
 checks = ["C30", "C36", "C37", "C54", "C71", "C115"]
-reads = [
-  "**/*.rs",
-  "**/*.ts",
-  "**/*.mjs",
-  "**/*.js",
-  "**/*.sh",
-  "**/Cargo.toml",
-  "**/Cargo.lock",
-  "**/paddock.conformance.json",
-  "**/paddock.ci.json",
-  "**/paddock.waivers.toml",
-  "**/.config/**",
-  ".gitea/**",
-  "conformance/**",
-  "docs/gates.toml",
-  "lint/**",
-  "tools/paddock-dev/tests/fixtures/**",
+inert = [
+  "**/*.md",
+  "**/*.png",
+  "**/*.jpg",
+  "**/*.jpeg",
+  "**/*.gif",
+  "**/*.webp",
+  "**/*.ico",
 ]

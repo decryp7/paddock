@@ -164,6 +164,13 @@ test('the nightly builds the demos\' bundles by calling their release workflows 
     assert.equal(expr(mine.with.skip), `needs.installers-gate.outputs.run != 'true' || !${listed(app)}`, `${app}: the call builds nothing unless the gate says run and the app is listed`);
     assert.ok(needsOf(verdictJob).includes(`installers-${app}`), `${app}: in the verdict's needs`);
     assert.ok(calls.find((c) => c.with.app === app), `${app}: has a verdict step`);
+    // A call told to build nothing is a success (its keychain job passes), so the verdict reads the bundle jobs' own result, never the call's.
+    const verdictCall = calls.find((c) => c.with.app === app);
+    assert.equal(expr(verdictCall.with['release-result']), `needs.installers-${app}.outputs.built`, `${app}: the verdict reads the bundle result`);
+    const callee0 = loadWorkflow(`${app}-release.yml`);
+    assert.equal(expr(callee0.on.workflow_call.outputs.built.value), 'jobs.built.outputs.result', app);
+    assert.equal(expr(job(callee0, 'built').outputs.result), 'needs.bundle.result', app);
+    assert.equal(expr(job(callee0, 'keychain').if), "inputs.skip != 'true'", `${app}: a call that builds nothing runs no keychain job`);
     const callee = loadWorkflow(`${app}-release.yml`);
     assert.ok(callee.on.workflow_call, `${app}: callable`);
     assert.ok(!JSON.stringify(callee.concurrency).includes('github.workflow'), `${app}: a named concurrency group, never the caller's`);
@@ -277,4 +284,14 @@ test('release-verdict.mjs exits 6, the not-measured code, for an inactive app on
 test('the release-verdict action is documented and runs the script', () => {
   assert.ok(stepsOf(loadAction('release-verdict').runs).some((st) => /conformance\/ci\/release-verdict\.mjs/.test(st.run ?? '')));
   assert.match(read('.gitea', 'actions', 'README.md'), /\| `release-verdict` \|/);
+});
+
+test('a call that built nothing (the bundle jobs skipped) is never "built", whatever the call itself came to', () => {
+  const skipped = verdict({ app: 'shell-demo', event: 'schedule', ref: 'refs/heads/main', planRun: 'false', releaseResult: 'skipped' });
+  assert.doesNotMatch(skipped.line, /installers: built/);
+  assert.equal(skipped.ok, true);
+  const notListed = verdict({ app: 'shell-demo', event: 'schedule', ref: 'refs/heads/main', planRun: 'true', skipReason: 'not-preparing', releaseResult: 'skipped' });
+  assert.match(notListed.line, /not in release preparation/);
+  // Control: the call's own success is what the old wiring read, and it said built.
+  assert.match(verdict({ app: 'shell-demo', event: 'schedule', releaseResult: 'success' }).line, /^installers: built/);
 });

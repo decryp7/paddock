@@ -72,7 +72,20 @@ fn the_app_job_edit_holds_for_a_crlf_checkout() {
 
 /// What the plan job of a dispatch with the parent as its base logs and writes, after one commit that writes `edit`.
 fn plan_job(edit: &[(&str, &str)]) -> Value {
+    plan_job_with(edit, &[], &[])
+}
+
+/// [`plan_job`] with files committed into the fixture before the change (`base`) and environment given the run (`env`, after the defaults).
+fn plan_job_with(edit: &[(&str, &str)], base: &[(&str, String)], env: &[(&str, &str)]) -> Value {
     let (_keep, root) = fixture();
+    if !base.is_empty() {
+        for (path, text) in base {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        crate::golden::git(&root, &["add", "-A"]);
+        crate::golden::git(&root, &["commit", "-q", "-m", "base files"]);
+    }
     for (path, text) in edit {
         std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
         std::fs::write(root.join(path), text).unwrap();
@@ -92,6 +105,9 @@ fn plan_job(edit: &[(&str, &str)]) -> Value {
         .env("GITHUB_EVENT_NAME", "workflow_dispatch")
         .env("GITHUB_REF", "refs/heads/topic")
         .env("PLAN_BASE", "HEAD~1");
+    for (k, v) in env {
+        program.env(k, v);
+    }
     let out = program.output().unwrap();
     let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let sha = regex::Regex::new(r"\b[0-9a-f]{40}\b").unwrap();
@@ -253,4 +269,77 @@ fn the_real_tree_declares_the_publisher_as_an_input_of_uis_publish_dry_run() {
         !reaches_ui("tools/paddock-dev/src/plan.rs"),
         "a control: another file of paddock-dev is not an input of ui"
     );
+}
+
+/// The tier's registers as the repository has them, committed into the fixture: the audits' profile and the register.
+fn tier_files() -> Vec<(&'static str, String)> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    ["docs/nightly-tier.toml", "tools/paddock-dev/.config/nextest.toml"]
+        .iter()
+        .map(|f| (*f, std::fs::read_to_string(repo.join(f)).unwrap()))
+        .collect()
+}
+
+/// A landing's plan job (its token declares the landing, the base is the parent): what the paddock-dev legs and the output carry.
+fn landing_tier(edit: &[(&str, &str)]) -> (Vec<Value>, String) {
+    let got = plan_job_with(
+        edit,
+        &tier_files(),
+        &[
+            ("PADDOCK_DISPATCH_ID", "0345e2da38202bb6.full.landing"),
+            ("PLAN_LANDING_BASE", "HEAD~1"),
+            ("PLAN_BASE", ""),
+        ],
+    );
+    let out = &got["outputs"];
+    let legs: Vec<Value> = serde_json::from_str(out["paddock_dev_legs"].as_str().expect("the plan emits paddock-dev legs")).unwrap();
+    (legs, out["tier_skip_checks"].as_str().unwrap_or_default().to_string())
+}
+
+#[test]
+fn a_landing_of_prose_leaves_the_audits_and_the_scanning_checks_to_the_nightly_and_names_them_in_its_scope_line() {
+    let (legs, checks) = landing_tier(&[("docs/readme.md", "# readme, edited again\n")]);
+    assert!(!legs.is_empty());
+    for leg in &legs {
+        let skip = leg["tier_skip"].as_str().unwrap();
+        assert!(skip.starts_with("not (") && skip.contains("check_c"), "{leg}");
+    }
+    assert_eq!(checks, "C30,C36,C37,C54,C71,C115");
+    // The scope line names what was left out, so a tag refuses the run.
+    let got = plan_job_with(
+        &[("docs/readme.md", "# readme, edited again\n")],
+        &tier_files(),
+        &[
+            ("PADDOCK_DISPATCH_ID", "0345e2da38202bb6.full.landing"),
+            ("PLAN_LANDING_BASE", "HEAD~1"),
+            ("PLAN_BASE", ""),
+        ],
+    );
+    let scope = got["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|l| l.starts_with("plan scope:"))
+        .unwrap()
+        .to_string();
+    assert!(
+        scope.contains("\"tiered\":[") && scope.contains("dev-tool-audits") && scope.contains("conformance:C30"),
+        "{scope}"
+    );
+}
+
+#[test]
+fn a_landing_of_source_or_a_new_file_runs_the_audits_and_the_checks() {
+    // A source file: the audits stay out (no input), the checks run.
+    let (legs, checks) = landing_tier(&[("apps/x/app/src/main.ts", "export const changed = 2;\n")]);
+    assert!(legs.iter().all(|l| l["tier_skip"].as_str().unwrap().starts_with("not (")));
+    assert_eq!(checks, "");
+    // A new file, even a doc: the audits run (a new file can break an ownership audit), the prose checks are still left out.
+    let (legs, checks) = landing_tier(&[("docs/new-register.toml", "x = 1\n")]);
+    assert!(
+        legs.iter().all(|l| l["tier_skip"] == ""),
+        "a new file and a docs/*.toml input run the audits: {legs:?}"
+    );
+    assert_eq!(checks, "");
 }

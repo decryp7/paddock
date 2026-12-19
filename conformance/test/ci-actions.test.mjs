@@ -2218,9 +2218,7 @@ test('a job that builds several mutants at once splits its build jobs between th
       assert.equal(split[2], want, `${file} ${job.id}: the split is the --jobs number`);
     }
   }
-  // debrief-mutants.yml, the one workflow that ran `cargo mutants --jobs`, is deleted (build decision 797: it never ran); mutants.yml goes through
-  // `./dev mutants gate`. The rule stays for the next job that does: none today is no failure, a job that does is checked above.
-  assert.ok(seen >= 0);
+  assert.ok(seen >= 1, 'the mutants workflow is found');
 });
 
 test('every job that runs cargo sets its build jobs (build-jobs or setup-rust); a host job before it takes a slot', () => {
@@ -2782,3 +2780,23 @@ test('the unreported-step finder sees a cache step with no report after it (posi
   assert.deepEqual(unreportedCacheSteps([['x', ok]]), []);
 });
 
+
+test('the nightly tier: the paddock-dev job leaves its audits out only through TIER_SKIP, keeps the leg\'s no-tests setting and records no cache pass for such a log', () => {
+  const ci = read(join(WORKFLOWS, 'ci.yml'));
+  const job = parseJobs(ci).find((j) => j.id === 'paddock-dev');
+  assert.ok(job, 'the paddock-dev job is found');
+  const t = uncommented(job.text);
+  assert.match(t, /TIER_SKIP: \$\{\{ matrix\.tier_skip \}\}/, 'the leg\'s filter reaches the test step');
+  // The block says so (never a pass) and does not touch a rerun of named failed tests.
+  assert.match(t, /\[ -n "\$TIER_SKIP" \] && \[ -z "\$FILTER" \]/);
+  assert.match(t, /::notice::skipped: nightly tier:/);
+  // A host leg's `--no-tests=fail` survives the combination (review P2-7): the old setting is re-used, not replaced by a warning.
+  assert.match(t, /filter=\(-E "\(\$\{filter\[1\]\}\) & \(\$TIER_SKIP\)" "\$\{filter\[2\]\}"\)/);
+  assert.doesNotMatch(t, /TIER_SKIP\)" --no-tests=warn/);
+  // The test-cache record of a log that left tests out would store a pass of the whole package.
+  const record = /- name: Record test results \(test cache\)[^]*?\n      - name:/.exec(t)?.[0] ?? '';
+  assert.match(record, /if: [^\n]*matrix\.tier_skip == ''/, 'the record step is off for a tiered leg');
+  // The conformance job reads the plan job's one decision.
+  assert.match(ci, /tier_skip_checks: \$\{\{ steps\.plan\.outputs\.tier_skip_checks \}\}/);
+  assert.match(ci, /PADDOCK_TIER_SKIP_CHECKS: \$\{\{ needs\.plan\.outputs\.tier_skip_checks \}\}/);
+});

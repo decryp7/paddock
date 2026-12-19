@@ -539,7 +539,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let mut emitted_legs: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     // The nightly tier (user decision 797, docs/nightly-tier.toml): a landing leaves paddock-dev's whole-tree tests to the nightly unless
     // the change touches the planner, the graph or the model. Said here, once, and carried to the legs as `tier_skip`.
-    let tier_skip = nightly_tier_skip(root, crate::nightly_tier::applies_in(env), &history, &req, &log);
+    let tier = nightly_tier_plan(root, crate::nightly_tier::applies_in(env), &history, &req, &log);
+    let tier_skip = tier.dev_filter.clone();
+    outputs.push(("tier_skip_checks".into(), tier.checks.join(",")));
     for (name, contract, key, workspace_dir) in [
         ("crate_legs", CRATES_CONTRACT, "crates", "crates"),
         ("paddock_dev_legs", PADDOCK_DEV_CONTRACT, "paddockDev", "tools/paddock-dev"),
@@ -696,6 +698,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .with_expected(expected)
         .with_base(need_base)
         .with_inactive(inactive.clone())
+        .with_tiered(tier.tiered())
         .with_reused(cache_reused)
         .line();
     log(&scope_line);
@@ -751,37 +754,73 @@ fn graph_reach(
     Ok((world, reached))
 }
 
-/// The nextest filterset that leaves out paddock-dev's whole-tree tests in this run (empty: none left out), by the nightly tier's register
-/// ([`crate::nightly_tier`]): a landing's run, its trial and a push to main skip them unless a changed file is one of the register's
-/// inputs. A register, a profile or a change that cannot be read runs every test, said in the log (fail closed, ER-33).
-fn nightly_tier_skip(root: &Path, applies: bool, history: &GitHistory, req: &Request, log: &dyn Fn(&str)) -> String {
+/// What the nightly tier leaves out of this run ([`crate::nightly_tier`]), decided once from the planned diff for both halves.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TierPlan {
+    /// The nextest filterset that leaves out paddock-dev's repository-wide audits (empty: none left out).
+    dev_filter: String,
+    /// The conformance check ids left out (empty: none).
+    checks: Vec<String>,
+}
+
+impl TierPlan {
+    /// What the scope line names as left to the nightly (`tiered`).
+    fn tiered(&self) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = self.checks.iter().map(|c| format!("conformance:{c}")).collect();
+        if !self.dev_filter.is_empty() {
+            out.insert("dev-tool-audits".into());
+        }
+        out
+    }
+}
+
+/// The tier's decision for this run: a landing's run, its trial and a push to main leave paddock-dev's repository-wide audits and the
+/// scanning conformance checks to the nightly unless the planned diff says otherwise. A register, a profile or a diff that cannot be read
+/// (or is empty, or has no base) leaves nothing out, said in the log (fail closed, ER-33).
+fn nightly_tier_plan(root: &Path, applies: bool, history: &GitHistory, req: &Request, log: &dyn Fn(&str)) -> TierPlan {
     if !applies {
-        return String::new();
+        return TierPlan::default();
     }
     let changed = (!req.all).then(|| crate::repo_model::changed_files(history, req).ok()).flatten();
-    let outcome = crate::nightly_tier::Register::read(root).and_then(|reg| {
-        let decision = crate::nightly_tier::dev_tool(&reg, true, changed.as_deref());
-        if decision.run {
-            return Ok((decision.why, String::new()));
-        }
-        let nextest = std::fs::read_to_string(root.join("tools/paddock-dev/.config/nextest.toml"))
-            .map_err(|e| format!("tools/paddock-dev/.config/nextest.toml cannot be read: {e}"))?;
-        Ok((decision.why, crate::nightly_tier::skip_filter(&nextest)?))
+    // A new file needs a base to be told from a changed one: without one, none is known and the audits run.
+    let added = match (&changed, &req.base) {
+        (Some(c), Some(base)) => crate::nightly_tier::added_files(history, base, c),
+        (Some(c), None) => c.clone(),
+        _ => Vec::new(),
+    };
+    decide_tier(root, changed.as_deref(), &added, log)
+}
+
+/// [`nightly_tier_plan`] over a diff already read: the changed files (`None`: unreadable) and the new ones among them.
+fn decide_tier(root: &Path, changed: Option<&[String]>, added: &[String], log: &dyn Fn(&str)) -> TierPlan {
+    let decided = crate::nightly_tier::Register::read(root).and_then(|reg| {
+        let dev = crate::nightly_tier::dev_tool(&reg, true, changed, added);
+        let filter = if dev.run {
+            String::new()
+        } else {
+            let nextest = std::fs::read_to_string(root.join("tools/paddock-dev/.config/nextest.toml"))
+                .map_err(|e| format!("tools/paddock-dev/.config/nextest.toml cannot be read: {e}"))?;
+            crate::nightly_tier::skip_filter(&nextest)?
+        };
+        let skipped = crate::nightly_tier::conformance_skips(&reg, true, changed);
+        Ok((dev, filter, skipped))
     });
-    match outcome {
-        Ok((why, filter)) if filter.is_empty() => {
-            log(&format!("::notice::nightly tier: {why}"));
-            filter
-        }
-        Ok((why, filter)) => {
-            log(&format!("::notice::{why}"));
-            filter
+    match decided {
+        Ok((dev, filter, skipped)) => {
+            log(&format!("::notice::nightly tier: {}", dev.why));
+            for (_, why) in &skipped {
+                log(&format!("::notice::{why}"));
+            }
+            TierPlan {
+                dev_filter: filter,
+                checks: skipped.into_iter().map(|(id, _)| id).collect(),
+            }
         }
         Err(e) => {
             log(&format!(
-                "::warning::nightly tier: {e}; every paddock-dev test runs in this run. Next: fix the register"
+                "::warning::nightly tier: {e}; every paddock-dev test and conformance check runs in this run. Next: fix the register"
             ));
-            String::new()
+            TierPlan::default()
         }
     }
 }
@@ -1065,53 +1104,79 @@ mod tests {
 
     // ---- the nightly tier (user decision 797): which paddock-dev tests a landing leaves to the nightly ----
 
-    fn tier_request(files: &[&str], all: bool) -> Request {
-        Request {
-            files: files.iter().map(|f| f.to_string()).collect(),
-            all,
+    fn tier_of(files: &[&str], added: &[&str]) -> (TierPlan, String) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let said = std::cell::RefCell::new(String::new());
+        let own = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let plan = decide_tier(&root, Some(&own(files)), &own(added), &|l: &str| said.borrow_mut().push_str(l));
+        (plan, said.into_inner())
+    }
+
+    #[test]
+    fn a_landing_that_touches_only_prose_leaves_the_audits_and_the_scanning_checks_to_the_nightly_and_says_so() {
+        let (plan, said) = tier_of(&["docs/lessons.md", "apps/dyno/README.md"], &[]);
+        assert!(
+            plan.dev_filter.starts_with("not (") && !plan.dev_filter.contains("graph|tree"),
+            "{}",
+            plan.dev_filter
+        );
+        assert_eq!(plan.checks, ["C30", "C36", "C37", "C54", "C71", "C115"]);
+        assert!(said.contains("skipped: nightly tier"), "{said}");
+        assert_eq!(plan.tiered().len(), 7, "the audits and the six checks are named in the scope line");
+    }
+
+    #[test]
+    fn a_landing_that_changes_source_leaves_the_checks_in_and_the_audits_out_unless_it_touches_the_tool() {
+        let (plan, _) = tier_of(&["apps/dyno/app/src/main.rs"], &[]);
+        assert!(plan.dev_filter.starts_with("not ("), "an app source file is no input of the audits");
+        assert!(plan.checks.is_empty(), "a source file is read by the scanning checks");
+        for file in [
+            "tools/paddock-dev/src/ci_runs/role.rs",
+            ".gitea/workflows/ci.yml",
+            "apps/dyno/paddock.ci.json",
+            "crates/Cargo.lock",
+            "docs/known-copies.toml",
+        ] {
+            let (plan, said) = tier_of(&["docs/lessons.md", file], &[]);
+            assert_eq!(plan.dev_filter, "", "{file}");
+            assert!(
+                said.contains(file) && !said.contains("skipped: nightly tier: paddock-dev"),
+                "{said}"
+            );
+        }
+        let (plan, said) = tier_of(&["apps/x/new.rs"], &["apps/x/new.rs"]);
+        assert_eq!(plan.dev_filter, "", "a new file runs the audits: {said}");
+    }
+
+    #[test]
+    fn an_unreadable_or_empty_diff_and_a_run_the_tier_does_not_apply_to_leave_nothing_out() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert_eq!(decide_tier(&root, None, &[], &|_| {}), TierPlan::default());
+        assert_eq!(
+            decide_tier(&root, Some(&[]), &[], &|_| {}),
+            TierPlan::default(),
+            "a push to main whose base is its head"
+        );
+        let history = GitHistory::new(&root, TIMEOUT);
+        let req = Request {
+            files: vec!["docs/a.md".into()],
+            all: false,
             explain: false,
             root: None,
             base: None,
             head: "HEAD".into(),
-        }
-    }
-
-    fn tier_skip_of(applies: bool, files: &[&str], all: bool) -> (String, String) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let said = std::cell::RefCell::new(String::new());
-        let history = GitHistory::new(&root, TIMEOUT);
-        let skip = nightly_tier_skip(&root, applies, &history, &tier_request(files, all), &|l: &str| {
-            said.borrow_mut().push_str(l);
-        });
-        (skip, said.into_inner())
-    }
-
-    #[test]
-    fn a_landing_that_touches_no_planner_graph_or_model_file_leaves_the_whole_tree_tests_to_the_nightly_and_says_so() {
-        let (skip, said) = tier_skip_of(true, &["apps/dyno/app/src/main.rs", "docs/lessons.md"], false);
-        assert!(skip.starts_with("not (") && skip.contains("(graph|tree)_"), "{skip}");
-        assert!(said.contains("skipped: nightly tier"), "{said}");
-    }
-
-    #[test]
-    fn a_landing_that_touches_the_planner_the_graph_or_the_model_runs_every_test() {
-        for file in [
-            "tools/paddock-dev/src/plan_graph.rs",
-            "tools/paddock-dev/src/repo_model/mod.rs",
-            "crates/paddock-repo-graph/src/model/mod.rs",
-            "docs/repo-graph.toml",
-        ] {
-            let (skip, said) = tier_skip_of(true, &["docs/lessons.md", file], false);
-            assert_eq!(skip, "", "{file}");
-            assert!(said.contains(file) && !said.contains("skipped"), "{said}");
-        }
-    }
-
-    #[test]
-    fn a_run_the_tier_does_not_apply_to_and_a_plan_of_everything_leave_nothing_out() {
-        // The nightly, a tag and a release gate (not applying), and a plan with no base (everything): positive controls of the skip above.
-        assert_eq!(tier_skip_of(false, &["docs/lessons.md"], false), (String::new(), String::new()));
-        assert_eq!(tier_skip_of(true, &[], true).0, "");
+        };
+        assert_eq!(
+            nightly_tier_plan(&root, false, &history, &req, &|_| {}),
+            TierPlan::default(),
+            "the nightly and a tag"
+        );
+        let all = Request { all: true, ..req };
+        assert_eq!(
+            nightly_tier_plan(&root, true, &history, &all, &|_| {}),
+            TierPlan::default(),
+            "a plan of everything"
+        );
     }
 
     #[test]

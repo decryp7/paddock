@@ -230,7 +230,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   (`tier_skip`) and the job says `skipped: nightly tier`, never a pass; a leg that skipped records no test-cache pass. (b) A landing builds no installer: `phase_release_apps = []`
   in [docs/ci-rule54.toml](docs/ci-rule54.toml) leaves `./dev land`'s rule 54 step nothing to dispatch and `landing-held` no record to require; the nightly builds the demos' bundles.
   (c) Six scanning conformance checks (`[conformance] checks`) run on a landing only when a changed file matches `reads`; the conformance job's `./dev ci run conformance paddock`
-  drops them from its lines and says `skipped: nightly tier` for each. (d) `mutants.yml` runs weekly (user decision 784d); `debrief-mutants.yml` is deleted. Every skip is the nightly's
+  drops them from its lines and says `skipped: nightly tier` for each. (d) `mutants.yml` runs weekly (user decision 784d); `debrief-mutants.yml` stays (already weekly). Every skip is the nightly's
   to run, and a red nightly stops the line (ER-63). A change that cannot be read runs everything.
 - **The foundation phase: minimum CI until the foundation is done (user decisions 431 and 432, 2026-12-16).** One switch, `phase = "foundation"` in
   [docs/ci-rule54.toml](docs/ci-rule54.toml) (read only through `rule54::Register`, with its apps, decision and day; remove the keys to ask the full rule 54 again).

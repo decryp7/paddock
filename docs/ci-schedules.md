@@ -10,7 +10,7 @@ local held every slot of the then three for about 30 minutes).
 progress, the scheduled run ends early with one `::notice::skipped: train <branch> in CI ...` line, runs nothing and
 writes no green marker; it runs again on the next schedule after the train lands. Such a run is not measured, never green
 (ADR 0093, amendment 2026-11-12), and the nightly's installers verdict warns so. A workflow is never skipped twice in a row,
-nor when its last measured scheduled run is older than 36 h (`mutants`, weekly: 192 h), so a long train costs at
+nor when its last measured scheduled run is older than 36 h (`debrief-mutants`, weekly: 192 h), so a long train costs at
 most one skipped night. When the Actions API cannot be read the run proceeds (fail open) and says so in its summary. A run still listed as running after 24 h is named but not counted, so a lost runner cannot stop every schedule.
 
 **A landing run tests the apps the train reaches (user decision 382, 2026-12-11).** The planner switches on, for a landing run (its role, `ci_runs/role.rs`; a `train/*` run too) with
@@ -79,6 +79,7 @@ The Linux runner runs as many jobs at once as its own configuration says (`capac
 
 | Workflow | Cron (UTC) | Local (UTC+8) | OS legs | Typical duration | Linux slots at most |
 | --- | --- | --- | --- | --- | --- |
+| debrief-mutants | `3 12 * * 6` | Saturday 20:03 | Linux | not measured (never ran on schedule) | 1 |
 | debrief-bench | `3 14 * * *` | 22:03 | Linux | 5-13 min | 1 |
 | debrief-corpus | `43 14 * * *` | 22:43 | Linux | 0-21 min | 1 |
 | debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once (measured before the cap of 2 was removed) | the runner's capacity, alone in its window |
@@ -120,7 +121,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   run, with the train yield and the 192 h bound of schedule-skip; (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
   and its job summary says `NOT MEASURED: nothing ran, the green mark of this run is its plan job only`. Every reader of this repository
   already counts such a run as not complete (its scope line declares `ran` as nothing); only Gitea's own conclusion says success, so read
-  a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25): those of debrief-bench, debrief-fuzz, debrief-corpus, pass `app: debrief` to the schedule-skip
+  a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25): those of debrief-bench, debrief-fuzz, debrief-corpus and debrief-mutants, pass `app: debrief` to the schedule-skip
   action (`./dev ci schedule-skip --app debrief`), which ends it with a notice while Debrief is inactive. Making the app active again
   turns its schedule back on with no edit of the workflow.
 - **Text audits of an inactive app (user decision 270, 2026-12-05).** The set above stays: CI plans nothing of an inactive app. A test of an app that

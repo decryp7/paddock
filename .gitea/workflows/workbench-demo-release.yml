@@ -31,6 +31,10 @@ on:
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false
+    outputs:
+      built:
+        description: "The result of the bundle jobs (success, failure, cancelled or skipped): the caller's verdict reads it, since a skipped bundle leaves the call itself a success."
+        value: ${{ jobs.built.outputs.result }}
   # Builds and verifies the installers without releasing (the "one CI build with bundles" before a tag).
   workflow_dispatch:
     inputs:
@@ -232,6 +236,8 @@ jobs:
   # waits for it. Tags and manual runs only (this workflow runs on nothing else).
   keychain:
     name: C99 (no Keychain in a macOS build)
+    # Not for a call that builds nothing (`skip`): its result would make the call a success.
+    if: ${{ inputs.skip != 'true' }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -241,6 +247,19 @@ jobs:
       - uses: ./.gitea/actions/keychain
         with:
           scope: apps/workbench-demo
+
+  # What the bundle jobs came to, for a caller (the nightly's verdict): `needs.bundle.result` is `skipped` when the call was told to build nothing.
+  built:
+    name: bundle result
+    needs: [bundle]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    outputs:
+      result: ${{ needs.bundle.result }}
+    steps:
+      - run: echo "bundle result ${{ needs.bundle.result }}"
 
   release:
     name: release

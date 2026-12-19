@@ -132,6 +132,10 @@ pub struct Declared {
     /// foundation and the active apps, never for these ([`Declared::covers_app`]). Written only when some are inactive; a line without
     /// the key (written before the set existed, or by a run that planned every app) has none.
     pub inactive: BTreeSet<String>,
+    /// What the nightly tier left out of this run (`dev-tool-audits`, `conformance:C30`; build decision 797, docs/nightly-tier.toml): a
+    /// tiered run is a landing's, never the complete run a tag needs ([`Declared::complete_for_tag`]). Written only when non-empty, so a
+    /// line without the key has none.
+    pub tiered: BTreeSet<String>,
     /// The jobs the plan switched off because every one of their test targets reuses a trusted pass of the same key (ADR 0116 §6), with
     /// one note per target (`rust:crates/a@Linux-X64 from run 8635`). A job here counts as covered in [`Declared::complete`] and is
     /// not expected to have run; a job that runs only some of its targets is in `ran` as usual and its reused targets are named in
@@ -168,6 +172,9 @@ impl Declared {
         }
         if !self.inactive.is_empty() {
             v["inactive"] = json!(self.inactive);
+        }
+        if !self.tiered.is_empty() {
+            v["tiered"] = json!(self.tiered);
         }
         if !self.reused.is_empty() {
             v["reused"] = json!(self.reused);
@@ -253,6 +260,12 @@ impl Declared {
         if !self.need_whole {
             return Err("its need was the diff of a push or a landing, not the whole tree; a tag needs a run planned for the whole tree (a dispatch without a base, the nightly or a release's gates)".into());
         }
+        if !self.tiered.is_empty() {
+            return Err(format!(
+                "it was a landing's run with the nightly tier on ({} left to the nightly, docs/nightly-tier.toml); a tag needs a run that tested all of it (a dispatch without a base, the nightly or a release's gates)",
+                self.tiered.iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
         if self.ran.os_full {
             Ok(())
         } else {
@@ -278,6 +291,11 @@ impl Declared {
     /// This declaration with the apps its tree's active set left out.
     pub fn with_inactive(self, inactive: BTreeSet<String>) -> Declared {
         Declared { inactive, ..self }
+    }
+
+    /// This declaration naming what the nightly tier left out of the run (empty: nothing).
+    pub fn with_tiered(self, tiered: BTreeSet<String>) -> Declared {
+        Declared { tiered, ..self }
     }
 
     /// `Ok` when the run planned `app` (it was active, or every app ran: the nightly); `Err` names the set. A tag of an app rests only
@@ -381,6 +399,15 @@ fn parse(text: &str) -> Result<Declared, String> {
             Value::Null => BTreeSet::new(),
             Value::Array(a) if a.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())) => set(&v["inactive"]),
             other => return Err(format!("the scope line's inactive is {other}, not a list of apps")),
+        },
+        tiered: match &v["tiered"] {
+            Value::Null => BTreeSet::new(),
+            Value::Array(a) if a.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())) => set(&v["tiered"]),
+            other => {
+                return Err(format!(
+                    "the scope line's tiered is {other}, not a list of what the nightly tier left out"
+                ));
+            }
         },
         expected: parse_expected(&v["expected"])?,
         reused: match &v["reused"] {
@@ -511,6 +538,7 @@ pub fn ci_scope(ran: Scope, rerun: bool, need: Scope, need_whole: bool) -> Decla
         need_whole,
         base: None,
         inactive: BTreeSet::new(),
+        tiered: BTreeSet::new(),
         reused: BTreeMap::new(),
         expected: ExpectedMap::new(),
     }
@@ -554,6 +582,7 @@ pub fn app_scope(workflow: &str, app: &str, full: bool, run: bool, since_run: bo
         need_whole: true,
         base: None,
         inactive: BTreeSet::new(),
+        tiered: BTreeSet::new(),
         reused: BTreeMap::new(),
         expected: ExpectedMap::new(),
     }
@@ -950,6 +979,25 @@ mod tests {
     }
 
     #[test]
+    fn a_tiered_run_is_never_the_run_a_tag_counts_and_its_line_names_what_was_left_out() {
+        let mut d = declared(true, &[]);
+        d.need_whole = true;
+        d.ran.os_full = true;
+        assert!(d.complete_for_tag().is_ok(), "control: the same run untiered counts for a tag");
+        let t = d.with_tiered(["dev-tool-audits".to_string()].into());
+        let why = t.complete_for_tag().unwrap_err();
+        assert!(why.contains("nightly tier") && why.contains("dev-tool-audits"), "{why}");
+        let line = t.line();
+        assert!(line.contains(r#""tiered":["dev-tool-audits"]"#), "{line}");
+        assert_eq!(read(&line).unwrap().unwrap().tiered, t.tiered);
+        assert!(
+            read(&declared(true, &[]).line()).unwrap().unwrap().tiered.is_empty(),
+            "no key: nothing left out"
+        );
+        assert!(read_err(&line.replace(r#"["dev-tool-audits"]"#, "7")).contains("tiered"));
+    }
+
+    #[test]
     fn a_scope_with_inactive_apps_names_them_is_complete_for_the_rest_and_never_covers_them() {
         // The planner leaves the inactive apps out of both `ran` and `need`: the foundation run is complete, and its line names them.
         let d = declared(true, &[]).with_inactive(["pitwall".to_string()].into());
@@ -1018,6 +1066,7 @@ mod tests {
             need_whole: true,
             base: None,
             inactive: BTreeSet::new(),
+            tiered: BTreeSet::new(),
             reused: BTreeMap::new(),
             expected: ExpectedMap::new(),
         };

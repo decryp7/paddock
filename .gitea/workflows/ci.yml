@@ -111,6 +111,8 @@ jobs:
       ui: ${{ steps.plan.outputs.ui }}
       eslint: ${{ steps.plan.outputs.eslint }}
       conformance: ${{ steps.plan.outputs.conformance }}
+      # The conformance checks the nightly tier leaves out of this run (docs/nightly-tier.toml), decided once by the plan with the paddock-dev legs' `tier_skip`.
+      tier_skip_checks: ${{ steps.plan.outputs.tier_skip_checks }}
       c99: ${{ steps.plan.outputs.c99 }}
       tools: ${{ steps.plan.outputs.tools }}
       icons: ${{ steps.plan.outputs.icons }}
@@ -423,8 +425,8 @@ jobs:
           TEST_CACHE_EXCLUDE: ${{ matrix.test_cache_exclude }}
           # The Linux partition (`, 2/3`, empty on the other legs): nextest's hash partition of the whole package's tests.
           PART_LABEL: ${{ matrix.part_label }}
-          # The nightly tier (user decision 797, docs/nightly-tier.toml; `./dev plan --ci`): the filterset that leaves out paddock-dev's whole-tree
-          # tests in a landing's run unless the change touches the planner, the graph or the model. Empty: every test runs.
+          # The nightly tier (user decision 797, docs/nightly-tier.toml; `./dev plan --ci`): the filterset that leaves out paddock-dev's repository-wide
+          # audits in a landing's run unless the change touches the tool, CI, a manifest or a register, or adds a file. Empty: every test runs.
           TIER_SKIP: ${{ matrix.tier_skip }}
           PADDOCK_TEST_COST_REPORT: ${{ runner.temp }}/test-cost-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
           # A failed-only round (since_run): each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
@@ -448,8 +450,9 @@ jobs:
           fi
           # The nightly tier: the whole-tree tests are left out of this run, said here and never a pass (ER-33); a rerun of named failed tests keeps its own filter.
           if [ -n "$TIER_SKIP" ] && [ -z "$FILTER" ]; then
-            echo "::notice::skipped: nightly tier: paddock-dev's whole-tree tests (the graph_ and tree_ classes and the member-audits profile) run in the nightly; no changed file is one of docs/nightly-tier.toml [dev_tool] inputs"
-            if [ "${#filter[@]}" -gt 1 ]; then filter=(-E "(${filter[1]}) & ($TIER_SKIP)" --no-tests=warn); else filter=(-E "$TIER_SKIP" --no-tests=warn); fi
+            echo "::notice::skipped: nightly tier: paddock-dev's repository-wide audits (the member-audits profile) run in the nightly; no changed file matches docs/nightly-tier.toml [dev_tool] inputs and none is new"
+            # The leg's own no-tests setting stays (a host leg's `--no-tests=fail`); a Linux leg with no filter selects the audits' complement, which is never empty.
+            if [ "${#filter[@]}" -gt 1 ]; then filter=(-E "(${filter[1]}) & ($TIER_SKIP)" "${filter[2]}"); else filter=(-E "$TIER_SKIP" --no-tests=fail); fi
           fi
           # A partition runs its share of the tests the filters select; a rerun of named failed tests (FILTER) runs those whole.
           part=()
@@ -888,6 +891,8 @@ jobs:
       # queue passes the commit of main the train is built on), else origin/main. This workflow has no pull_request trigger. One reader:
       # check::baseline::target_ref.
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
+      # The checks the nightly tier leaves out (the plan job's decision; empty: none). `./dev ci run conformance` reads it and says so.
+      PADDOCK_TIER_SKIP_CHECKS: ${{ needs.plan.outputs.tier_skip_checks }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
