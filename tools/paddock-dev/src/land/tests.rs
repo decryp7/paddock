@@ -889,12 +889,26 @@ fn the_new_rules_of_the_merged_tree_are_numbered_before_the_push_check_and_the_n
     let e = land_one(&mut f, &mut ev, "fix/x");
     assert!(matches!(&e, Ended::Landed { sha, .. } if sha == NUMBERED), "{e:?}");
     let order: Vec<&str> = f.calls.iter().map(String::as_str).collect();
-    let pos = |c: &str| order.iter().position(|x| *x == c).unwrap_or_else(|| panic!("{c} missing: {order:?}"));
-    assert!(pos("merge-check") < pos("number-rules d") && pos("number-rules d") < pos("push-check"), "{order:?}");
+    let pos = |c: &str| {
+        order
+            .iter()
+            .position(|x| *x == c)
+            .unwrap_or_else(|| panic!("{c} missing: {order:?}"))
+    };
+    assert!(
+        pos("merge-check") < pos("number-rules d") && pos("number-rules d") < pos("push-check"),
+        "{order:?}"
+    );
     assert!(order.contains(&"push-branch fix/x e"), "the new head is pushed: {order:?}");
     assert!(order.contains(&"landing-held e"), "{order:?}");
     let log = ev.lines().join("\n");
-    for want in ["\"Number\":122", "\"Slug\":\"alpha\"", "\"Number\":123", "\"Slug\":\"beta\"", "\"Event\":\"rule-number\""] {
+    for want in [
+        "\"Number\":122",
+        "\"Slug\":\"alpha\"",
+        "\"Number\":123",
+        "\"Slug\":\"beta\"",
+        "\"Event\":\"rule-number\"",
+    ] {
         assert!(log.contains(want), "events.clef lacks {want}: {log}");
     }
 }
