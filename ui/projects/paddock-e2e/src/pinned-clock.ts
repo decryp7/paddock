@@ -1,4 +1,5 @@
 import type { Browser, BrowserContext, BrowserContextOptions, PlaywrightTestArgs, PlaywrightTestOptions, PlaywrightWorkerArgs, PlaywrightWorkerOptions, TestType } from '@playwright/test';
+import { FailureLog } from './failure-log.ts';
 
 /**
  * The default instant of every pinned page, and of the documentation screenshots (`FROZEN_AT` in doc-screens.ts is this value): a
@@ -14,6 +15,9 @@ export const PINNED_LOCALE = 'en-US';
 
 /** The environment variable that moves the pin (an ISO instant), to run a suite at another time of day. */
 export const PINNED_NOW_ENV = 'PADDOCK_E2E_NOW';
+
+/** The browser log of the attempt that runs in this worker (a worker runs one test at a time). */
+let attemptLog: FailureLog | undefined;
 
 /** What an app asks of {@link pinnedClockTest}. */
 export interface PinnedClockOptions {
@@ -84,22 +88,39 @@ export function reportTimerErrors(): void {
  * ticks on from the instant, so timers and animation frames keep working; a spec that calls `page.clock.install` or
  * `setFixedTime` itself still can (the later call wins, Playwright 1.64). A throw from a timer callback is reported as in a real browser ({@link reportTimerErrors}). `PADDOCK_E2E_NOW` moves the pin for a sweep.
  * Wrap once per app and export the result as the app's `test`; specs import it from there.
+ * A failed attempt also leaves its browser log (failure-log.ts), which the reporter of `resultsReporters` prints: here, because every app's
+ * `test` is made here.
  */
 export function pinnedClockTest<T extends object, W extends object>(
   base: TestType<T, W>,
   options: PinnedClockOptions = {},
 ): TestType<T & PinnedClockFixtures, W> {
   // Typed on the plain Playwright test: the base's own fixtures stay, and the result is typed back to them below.
-  const extended = (base as unknown as TestType<PlaywrightTestArgs & PlaywrightTestOptions, PlaywrightWorkerArgs & PlaywrightWorkerOptions>).extend<PinnedClockFixtures>({
+  const extended = (base as unknown as TestType<PlaywrightTestArgs & PlaywrightTestOptions, PlaywrightWorkerArgs & PlaywrightWorkerOptions>).extend<PinnedClockFixtures & { failureLog: void }>({
+    failureLog: [
+      // eslint-disable-next-line no-empty-pattern -- Playwright reads the fixtures a function needs from its first parameter, which must be a destructuring pattern
+      async ({}, use, info) => {
+        const log = new FailureLog();
+        attemptLog = log;
+        await use();
+        // For a test that made its own context, and a failure in a teardown.
+        await log.attachIfFailed(info);
+        attemptLog = undefined;
+      },
+      { auto: true },
+    ],
     pinnedClock: [options, { option: true }],
     timezoneId: options.timezoneId ?? PINNED_ZONE,
     locale: options.locale ?? PINNED_LOCALE,
-    context: async ({ context, pinnedClock }, use) => {
+    context: async ({ context, pinnedClock }, use, info) => {
+      attemptLog?.watch(context);
       if (pinnedClock) {
         await context.clock.install({ time: pinnedInstant(pinnedClock) });
         await context.addInitScript(reportTimerErrors);
       }
       await use(context);
+      // Before the context closes: a browser that hangs while it closes must not take the log with it.
+      await attemptLog?.attachIfFailed(info);
     },
   });
   return extended as unknown as TestType<T & PinnedClockFixtures, W>;
@@ -116,8 +137,13 @@ export async function newPinnedContext(
   options: BrowserContextOptions & { readonly pin?: PinnedClockSetting } = {},
 ): Promise<BrowserContext> {
   const { pin = {}, ...contextOptions } = options;
-  if (pin === false) return browser.newContext(contextOptions);
+  if (pin === false) {
+    const plain = await browser.newContext(contextOptions);
+    attemptLog?.watch(plain);
+    return plain;
+  }
   const context = await browser.newContext({ timezoneId: pin.timezoneId ?? PINNED_ZONE, locale: pin.locale ?? PINNED_LOCALE, ...contextOptions });
+  attemptLog?.watch(context);
   await context.clock.install({ time: pinnedInstant(pin) });
   await context.addInitScript(reportTimerErrors);
   return context;

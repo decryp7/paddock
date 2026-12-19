@@ -15,6 +15,7 @@ export function hashString(text: string): number {
 
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { kitFile } from './kit-file.ts';
 
 /** The top level of the git checkout (worktree) holding `start`: the nearest folder with a `.git` (a folder, or a file in a worktree); `start` itself when none. */
 export function repoRoot(start: string = process.cwd()): string {
@@ -70,14 +71,19 @@ export function isOn(value: string | undefined): boolean {
   return value !== undefined && value !== '' && value !== '0';
 }
 
+/** The reporter that prints a failed attempt's page snapshot and browser log (failure-context-reporter.ts), as a config names it. */
+export function failureContextReporter(): [string] {
+  return [kitFile('failure-context-reporter')];
+}
+
 /**
- * Playwright's JSON reporter for the CI results file (user decision 398): in a CI job (`RUNNER_TEMP` set by the runner, on every OS and
- * every job) one `playwright-<pid>.json` in `<runner temp>/test-results`, the one folder `./dev ci test-results write --runner-reports`
- * reads (`ci_build_jobs::test_results_folder`; a test ties the two names) and turns into `results.jsonl` for the `job-record` action to
- * upload; nothing locally. Spread it into `reporter`; the `list` reporter stays for the log.
+ * The reporters every e2e config adds after `list` (spread it into `reporter`; `tests/it/test_results_producers.rs` checks that each does):
+ * {@link failureContextReporter} everywhere, and in CI Playwright's JSON reporter for the results file (user decision 398): in a CI job
+ * (`RUNNER_TEMP` set by the runner, on every OS and every job) one `playwright-<pid>.json` in `<runner temp>/test-results`, the one folder
+ * `./dev ci test-results write --runner-reports` reads (`ci_build_jobs::test_results_folder`; a test ties the two names) and turns into
+ * `results.jsonl` for the `job-record` action to upload. The `list` reporter stays for the log.
  */
-export function resultsReporters(env: NodeJS.ProcessEnv = process.env): [string, { outputFile: string }][] {
+export function resultsReporters(env: NodeJS.ProcessEnv = process.env): ([string] | [string, { outputFile: string }])[] {
   const dir = env['RUNNER_TEMP'];
-  if (!dir) return [];
-  return [['json', { outputFile: join(dir, 'test-results', `playwright-${process.pid}.json`) }]];
+  return [failureContextReporter(), ...(dir ? [['json', { outputFile: join(dir, 'test-results', `playwright-${process.pid}.json`) }] as [string, { outputFile: string }]] : [])];
 }
