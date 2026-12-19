@@ -66,16 +66,18 @@ pub fn install(exec: &dyn Exec, root: &Path, base: &str, local: bool, home: &Pat
         (text, blob.trim().to_string(), String::new())
     } else {
         let spec = format!("{base}:{SOURCE_PATH}");
-        let text = exec.run("git", &["show", &spec], root, None).map_err(|e| {
-            CliError::failure(format!("{spec} cannot be read ({}).", e.message.trim())).with_hint(next)
-        })?;
+        let text = exec
+            .run("git", &["show", &spec], root, None)
+            .map_err(|e| CliError::failure(format!("{spec} cannot be read ({}).", e.message.trim())).with_hint(next))?;
         let blob = exec.run("git", &["rev-parse", "--verify", &spec], root, None)?;
         let commit = exec.run("git", &["rev-parse", "--verify", &format!("{base}^{{commit}}")], root, None)?;
         (text, blob.trim().to_string(), commit.trim().to_string())
     };
     if !text.starts_with("#!") {
-        return Err(CliError::failure(format!("{SOURCE_PATH} does not start with a shebang line, so it is not the launcher."))
-            .with_hint("Check the path and the base revision."));
+        return Err(CliError::failure(format!(
+            "{SOURCE_PATH} does not start with a shebang line, so it is not the launcher."
+        ))
+        .with_hint("Check the path and the base revision."));
     }
     let dest = dest_of(home);
     let dir = dest.parent().unwrap_or(home);
@@ -85,12 +87,22 @@ pub fn install(exec: &dyn Exec, root: &Path, base: &str, local: bool, home: &Pat
         .map_err(|e| CliError::failure(format!("cannot write {}: {e}.", dest.display())).with_hint("Fix the folder's permissions."))?;
     let stamp_path = dir.join(STAMP_NAME);
     let stamp = json!({ "source": SOURCE_PATH, "base": if local { "working tree" } else { base }, "commit": commit, "blob": blob });
-    paddock_env::write_atomic(&stamp_path, format!("{stamp:#}\n").as_bytes(), false)
-        .map_err(|e| CliError::failure(format!("cannot write {}: {e}.", stamp_path.display())).with_hint("Fix the folder's permissions."))?;
-    let kind = if local { "working tree".to_string() } else { format!("{base} ({})", commit.get(..9).unwrap_or(&commit)) };
+    paddock_env::write_atomic(&stamp_path, format!("{stamp:#}\n").as_bytes(), false).map_err(|e| {
+        CliError::failure(format!("cannot write {}: {e}.", stamp_path.display())).with_hint("Fix the folder's permissions.")
+    })?;
+    let kind = if local {
+        "working tree".to_string()
+    } else {
+        format!("{base} ({})", commit.get(..9).unwrap_or(&commit))
+    };
     Ok(Report::new(
         json!({ "launcher": dest.display().to_string(), "stamp": stamp_path.display().to_string(), "blob": blob, "commit": commit, "local": local }),
-        format!("launcher  {} ({} bytes, from {kind}, object {})\n", dest.display(), text.len(), blob.get(..9).unwrap_or(&blob)),
+        format!(
+            "launcher  {} ({} bytes, from {kind}, object {})\n",
+            dest.display(),
+            text.len(),
+            blob.get(..9).unwrap_or(&blob)
+        ),
     ))
 }
 
