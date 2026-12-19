@@ -2,7 +2,7 @@
 """Stop hook (ADVISORY, never blocks): when a subagent report names a recurring class and nothing followed, tell the
 model through hookSpecificOutput.additionalContext (ER-21).
 Reads the transcript backwards just far enough to reach the last human message."""
-import json, os, re, sys
+import hashlib, json, os, re, sys, tempfile, time
 
 NAME = "recurring-guard"
 CHUNK = 2 * 1024 * 1024
@@ -16,6 +16,12 @@ NONE = re.compile(r"^(none|no new|no\b|n/?a\b|nothing)", re.I)
 NEGATIVE = re.compile(r"\bonly instance\b|\bfirst (?:instance|time)\b|\bnot (?:yet )?a (?:recurring )?class\b|\bno (?:other|earlier|prior) instance", re.I)
 POSITIVE = re.compile(r"\btwice\b|\b(?:second|third|fourth|2nd|3rd) (?:instance|time|occurrence)\b|\bagain\b|\b(?:two|three|four|\d+) (?:earlier |prior |previous )?(?:instances|times|occurrences)\b|\bearlier:", re.I)
 FOLLOW = {"AskUserQuestion", "Agent", "SendMessage"}
+# One reminder per report line (ER-21): the hashes of the lines already flagged live per session in a small file beside the
+# transcript (the harness's own folder, never the repository). Bounded: the newest KEEP hashes; files of other sessions
+# older than STALE_DAYS are removed.
+STATE_SUFFIX = ".recurring-guard.json"
+KEEP = 200
+STALE_DAYS = 30
 
 
 class TooLarge(Exception):
@@ -85,6 +91,59 @@ def recurring_value(report):
     return found.strip("*_` ")
 
 
+class StateBroken(Exception):
+    pass
+
+
+def line_key(text):
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def state_path(tp):
+    return os.path.splitext(tp)[0] + STATE_SUFFIX
+
+
+def load_flagged(path):
+    """The list of flagged hashes; [] when no file yet; StateBroken when it cannot be read as one."""
+    if not os.path.lexists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            v = json.load(f)
+        if isinstance(v, list) and all(isinstance(x, str) for x in v):
+            return v
+    except (OSError, ValueError) as e:
+        raise StateBroken(str(e))
+    raise StateBroken("not a list of hashes")
+
+
+def save_flagged(path, hashes):
+    """Atomic replace (two sessions at once never see a half-written file; a lost update only repeats one reminder)."""
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".rg-", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(hashes[-KEEP:], f)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def evict_stale(path):
+    d, cutoff = os.path.dirname(path) or ".", time.time() - STALE_DAYS * 86400
+    try:
+        for n in os.listdir(d):
+            q = os.path.join(d, n)
+            if n.endswith(STATE_SUFFIX) and q != path and os.path.isfile(q) and os.path.getmtime(q) < cutoff:
+                os.unlink(q)
+    except OSError:
+        pass
+
+
 def decide(data):
     tp = data.get("transcript_path")
     if not tp or not os.path.isfile(tp):
@@ -120,9 +179,22 @@ def decide(data):
                 continue
             seen.add(txt)
             events.append(("report", recurring_value(txt)))
+    sp = state_path(tp)
+    flagged = None
     for k, e in enumerate(events):
         if e[0] == "report" and e[1]:
             if not any(x[0] == "follow" for x in events[k + 1:]):
+                if flagged is None:
+                    try:
+                        flagged = load_flagged(sp)
+                    except StateBroken as ex:
+                        sys.stderr.write("%s: state file unreadable (%s); staying silent\n" % (NAME, ex))
+                        return None
+                key = line_key(e[1])
+                if key in flagged:
+                    continue
+                save_flagged(sp, flagged + [key])
+                evict_stale(sp)
                 return ("Notice: a report named a recurring class (%s) — propose its fix now (ER-21): ask the user or start it "
                         "under an earlier approval." % e[1][:80])
     return None

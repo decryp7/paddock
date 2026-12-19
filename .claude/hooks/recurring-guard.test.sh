@@ -15,6 +15,7 @@ tool() { jq -nc --arg n "$1" '{type:"assistant",message:{role:"assistant",conten
 say() { jq -nc '{type:"assistant",message:{role:"assistant",content:[{type:"text",text:"ok"}]}}'; }
 check() { # name want transcript-file [extra-json]
   extra=${4:-"{}"}
+  rm -f "$(dirname "$3")"/*.recurring-guard.json  # one reminder per line is tested apart below
   out=$(jq -nc --arg p "$3" --argjson extra "$extra" '{transcript_path:$p,hook_event_name:"Stop"} + $extra' | "$H" 2>/dev/null)
   case "$out" in *'additionalContext'*) got=block ;; *) got=allow ;; esac
   if [ "$got" != "$2" ]; then echo "FAIL: $1 (want $2, got $got)"; fail=1; else echo "ok: $1"; fi
@@ -38,6 +39,7 @@ check "stop_hook_active true allows" allow "$T/class.jsonl" '{"stop_hook_active"
 check "a subagent stop (agent_id) allows" allow "$T/class.jsonl" '{"agent_id":"a1"}'
 check "a malformed line allows" allow "$T/bad.jsonl"
 check "a missing transcript allows" allow "$T/none-such.jsonl"
+rm -f "$T"/*.recurring-guard.json
 out=$(jq -nc --arg p "$T/class.jsonl" '{transcript_path:$p}' | "$H")
 case "$out" in *"flaky waits via sleep"*"propose its fix now (ER-21)"*) echo "ok: reason names the class" ;; *) echo "FAIL: reason: $out"; fail=1 ;; esac
 # Speed: a 20 MB transcript with the report at the end.
@@ -59,6 +61,7 @@ $1
 </agent-message>" '{type:"queue-operation",operation:"enqueue",content:$c}'; }
 tool() { jq -nc --arg n "$1" '{type:"assistant",message:{role:"assistant",content:[{type:"tool_use",id:"t",name:$n,input:{}}]}}'; }
 t() { # want name file [extra]
+  rm -f "$(dirname "$3")"/*.recurring-guard.json
   out=$(jq -nc --arg p "$3" --argjson x "${4:-null}" '{transcript_path:$p}+($x//{})' | "$H" 2>/dev/null)
   case "$out" in *additionalContext*) g=block;; *) g=allow;; esac
   if [ "$g" = "$1" ]; then echo "ok: $2"; else echo "FAIL: $2 (want $1, got $g)"; fail=1; fi
@@ -97,6 +100,36 @@ out=$(jq -nc --arg p "$R/nohuman.jsonl" '{transcript_path:$p}' | RECURRING_GUARD
 case "$out" in *additionalContext*) echo "FAIL: too large to scan must allow"; fail=1 ;; *) grep -q "too large to scan" "$R/err.txt" && echo "ok: too large to scan allows with a warning" || { echo "FAIL: no warning"; fail=1; } ;; esac
 
 # Advisory only: the output never carries a block decision, and names the class and the next step.
+rm -f "$T"/*.recurring-guard.json
 out=$(jq -nc --arg p "$T/class.jsonl" '{transcript_path:$p}' | "$H")
 if printf '%s' "$out" | jq -e 'has("decision") | not' >/dev/null && printf '%s' "$out" | jq -e '.hookSpecificOutput.hookEventName == "Stop" and (.hookSpecificOutput.additionalContext | test("flaky waits via sleep") and test("ER-21"))' >/dev/null; then echo "ok: advisory notice, no block decision"; else echo "FAIL: notice shape: $out"; fail=1; fi
+# One reminder per report line, kept per session in a state file beside the transcript (not in the repository).
+S="$T/state"; mkdir -p "$S"
+run() { jq -nc --arg p "$1" '{transcript_path:$p}' | "$H" 2>/dev/null; }
+n() { case "$1" in *additionalContext*) echo block ;; *) echo allow ;; esac; }
+st() { # want name got
+  if [ "$1" = "$3" ]; then echo "ok: $2"; else echo "FAIL: $2 (want $1, got $3)"; fail=1; fi
+}
+{ echo "$human"; report "stale pid kills again"; say; } >"$S/s1.jsonl"
+st block "same line: first stop reminds" "$(n "$(run "$S/s1.jsonl")")"
+st allow "same line: second stop is silent" "$(n "$(run "$S/s1.jsonl")")"
+st allow "same line: third stop is silent" "$(n "$(run "$S/s1.jsonl")")"
+{ echo "$human"; report "stale pid kills again"; say; report "port clash seen twice"; say; } >"$S/s2.jsonl"
+st block "two lines: first stop reminds" "$(n "$(run "$S/s2.jsonl")")"
+out=$(run "$S/s2.jsonl")
+case "$out" in *"port clash"*) echo "ok: two lines: the second line reminds on its own" ;; *) echo "FAIL: second line not flagged: $out"; fail=1 ;; esac
+st allow "two lines: both flagged, silent" "$(n "$(run "$S/s2.jsonl")")"
+# a new session (another transcript) with the same line reminds again
+cp "$S/s1.jsonl" "$S/s3.jsonl"
+st block "a new session reminds again" "$(n "$(run "$S/s3.jsonl")")"
+# a broken or unwritable state file stays silent and exits 0
+{ echo "$human"; report "fresh class seen twice"; say; } >"$S/s4.jsonl"
+printf 'not json{{' >"$S/s4.recurring-guard.json"
+out=$(jq -nc --arg p "$S/s4.jsonl" '{transcript_path:$p}' | "$H" 2>/dev/null); rc=$?
+st 0 "a broken state file exits 0" "$rc"
+st allow "a broken state file is silent" "$(n "$out")"
+{ echo "$human"; report "unwritable class seen twice"; say; } >"$S/s5.jsonl"
+mkdir "$S/s5.recurring-guard.json"
+jq -nc --arg p "$S/s5.jsonl" '{transcript_path:$p}' | "$H" >/dev/null 2>&1; rc=$?
+st 0 "an unwritable state path exits 0" "$rc"
 exit $fail
