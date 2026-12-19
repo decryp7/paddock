@@ -284,6 +284,11 @@ impl Reader {
         self.round_trips
     }
 
+    /// How many trees were read in process to find files by path: each tree once, however many of its files are asked for.
+    pub fn trees_read(&self) -> usize {
+        self.gix.as_ref().map_or(0, |g| g.trees_read.get())
+    }
+
     fn session(&mut self) -> Result<&mut Session, GitError> {
         if self.session.is_none() {
             let mut cmd = (self.make)();
@@ -471,6 +476,8 @@ struct Gix {
     repo: gix::Repository,
     /// The entries of the trees on the way to a path, by tree id: the files of one folder read its tree once.
     trees: RefCell<HashMap<gix::ObjectId, HashMap<String, String>>>,
+    /// How many trees [`Gix::keep_tree`] read (a budget test reads it).
+    trees_read: std::cell::Cell<usize>,
 }
 
 /// How many trees [`Gix::trees`] keeps before it starts again (this repository has about 2,600 folders).
@@ -500,6 +507,7 @@ impl Gix {
         Some(Gix {
             repo,
             trees: RefCell::default(),
+            trees_read: std::cell::Cell::new(0),
         })
     }
 
@@ -617,6 +625,7 @@ impl Gix {
             return Err(Said::Absent);
         }
         let entries = parse_tree(&o.data, id.as_slice().len()).map_err(|_| Said::AskGit)?;
+        self.trees_read.set(self.trees_read.get() + 1);
         let mut trees = self.trees.borrow_mut();
         if trees.len() >= MAX_TREES {
             trees.clear();

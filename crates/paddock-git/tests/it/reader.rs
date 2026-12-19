@@ -378,3 +378,24 @@ fn a_mode_never_panics_on_hostile_bytes() {
         paddock_git::Mode::parse(b)
     });
 }
+
+/// Reading files by path in process reads each tree on the way once, however many files are asked for (a plan asks for thousands of
+/// one commit, and parsing the root tree for each of them cost more than asking git).
+#[test]
+fn files_of_one_commit_read_each_tree_once_and_ask_git_nothing() {
+    let (d, first, _) = repo();
+    let mut r = Reader::open(d.path(), || std::process::Command::new("no-such-git"));
+    let one = [
+        (first.as_str(), "a.txt"),
+        (first.as_str(), "d/b.txt"),
+        (first.as_str(), "d/e/c.bin"),
+        (first.as_str(), "d/gone.txt"),
+    ];
+    let many: Vec<(&str, &str)> = one.iter().copied().cycle().take(40).collect();
+    let got: Vec<Option<Vec<u8>>> = r.files_at(&many).into_iter().map(Result::unwrap).collect();
+    assert_eq!(got[1].as_deref(), Some(b"bee\n".as_slice()));
+    assert_eq!(got[3], None);
+    assert!(got.chunks(4).all(|c| c == &got[..4]));
+    // The root, `d` and `d/e`.
+    assert_eq!((r.trees_read(), r.round_trips(), r.starts()), (3, 0, 0));
+}
