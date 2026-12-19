@@ -183,7 +183,10 @@ pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
 
 /// `path` itself when it exists, else its nearest existing parent (the disk a folder not made yet will be on).
 fn nearest_existing(path: &Path) -> PathBuf {
-    path.ancestors().find(|p| !p.as_os_str().is_empty() && p.exists()).unwrap_or(path).to_path_buf()
+    path.ancestors()
+        .find(|p| !p.as_os_str().is_empty() && p.exists())
+        .unwrap_or(path)
+        .to_path_buf()
 }
 
 /// How long `df` may take: a hung network volume must not hang a verdict (`./dev load`'s 10 s).

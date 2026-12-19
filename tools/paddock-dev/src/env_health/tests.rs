@@ -1040,7 +1040,11 @@ fn a_job_with_everything_inside_its_limits_prints_one_ok_line_naming_the_disk() 
     let o = run(&reading(40), &Config::default(), &mut Fake::new(40, vec![]), false);
     let job = super::check::lines(&o, false);
     assert_eq!(job.len(), 1, "one short line tells `ok` from `not looked at`: {job:?}");
-    assert!(job[0].starts_with("health: ok: disk") && !job[0].contains("::warning"), "{}", job[0]);
+    assert!(
+        job[0].starts_with("health: ok: disk") && !job[0].contains("::warning"),
+        "{}",
+        job[0]
+    );
 }
 
 #[test]
