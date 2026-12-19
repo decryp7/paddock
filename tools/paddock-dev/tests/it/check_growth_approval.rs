@@ -50,16 +50,16 @@ fn repo(base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
     let t = paddock_testkit::git_fixture::template_with(&name, include_str!("check_growth_approval.rs"), &inputs, |b, _, inputs| {
         let (count, files) = inputs.split_first().unwrap();
         let (base, now) = files.split_at(2 * count.parse::<usize>().unwrap());
-        for f in base.chunks_exact(2) {
-            write(b, f[0], f[1]);
+        for [path, text] in base.as_chunks().0 {
+            write(b, path, text);
         }
         git(b, &["init", "-q", "-b", "main"]);
         paddock_testkit::git_fixture::lf_only(b);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "base"]);
         git(b, &["checkout", "-q", "-b", "topic"]);
-        for f in now.chunks_exact(2) {
-            write(b, f[0], f[1]);
+        for [path, text] in now.as_chunks().0 {
+            write(b, path, text);
         }
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "topic"]);
