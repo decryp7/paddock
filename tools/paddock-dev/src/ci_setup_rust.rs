@@ -32,9 +32,9 @@ use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
 use paddock_ci_config::settings::sccache::{S3Ci, S3Off};
 use paddock_ci_config::settings::{
-    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB, PADDOCK_CI_SLOT,
-    PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT, PADDOCK_SCCACHE_RELEASES,
-    PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
+    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB,
+    PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
+    PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
 };
 use paddock_env::Vars;
 use sha2::{Digest, Sha256};
@@ -402,10 +402,6 @@ pub fn seen_by_the_job() -> String {
 /// mozilla/sccache#2787, open fixes #2789 and #3026). sccache hashes `CARGO_*` variables only, so this one leaves its keys alone.
 /// Remove it once the pinned sccache passes a response file to rustc; cargo may drop the variable in a later release.
 pub const LEGACY_BUILD_DIR_LAYOUT: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1";
-
-/// The variable `ci build-folder` exports when the job's build folder outlives the job (a host runner's kept folder, never a fresh
-/// container's `target/`): the one fact "incremental builds pay" is read from ([`env_lines`]).
-pub use crate::ci_host::build_folder::KEPT_FOLDER_VAR;
 
 /// The lines for `$GITHUB_ENV`, in the shell's order: on Windows [`LEGACY_BUILD_DIR_LAYOUT`] follows the wrapper settings.
 ///
@@ -968,9 +964,11 @@ impl Step<'_> {
         // sccache itself is the wrapper, never a script around it (Windows starts a .cmd through cmd.exe, whose 8191-character
         // command line rustc's arguments for a large crate exceed). Cached builds are not incremental.
         let windows = self.os() == "Windows";
-        let kept = self.get(KEPT_FOLDER_VAR) == Some("1");
+        let kept = self.get(PADDOCK_BUILD_FOLDER_KEPT.name) == Some("1");
         if kept {
-            self.say("setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL is not pinned to 0).");
+            self.say(
+                "setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL is not pinned to 0).",
+            );
         }
         self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows, kept))
     }
@@ -1607,10 +1605,19 @@ mod tests {
     fn a_kept_build_folder_leaves_incremental_to_cargo_and_a_fresh_one_pins_it_off() {
         let key = |lines: &[String]| lines.iter().any(|l| l.starts_with("CARGO_INCREMENTAL"));
         let fresh = env_lines(&Endpoint::Port(4227), &[], false, false);
-        assert!(fresh.contains(&"CARGO_INCREMENTAL=0".to_string()), "a fresh folder: sccache serves the crates, {fresh:?}");
+        assert!(
+            fresh.contains(&"CARGO_INCREMENTAL=0".to_string()),
+            "a fresh folder: sccache serves the crates, {fresh:?}"
+        );
         let kept = env_lines(&Endpoint::Port(4227), &[], false, true);
-        assert!(!key(&kept), "a kept folder: no CARGO_INCREMENTAL at all (never =1: sccache refuses it), {kept:?}");
-        assert!(kept.contains(&"CARGO_TERM_COLOR=always".to_string()), "the other key variable stays: {kept:?}");
+        assert!(
+            !key(&kept),
+            "a kept folder: no CARGO_INCREMENTAL at all (never =1: sccache refuses it), {kept:?}"
+        );
+        assert!(
+            kept.contains(&"CARGO_TERM_COLOR=always".to_string()),
+            "the other key variable stays: {kept:?}"
+        );
         assert_eq!(kept[0], "RUSTC_WRAPPER=sccache");
     }
 

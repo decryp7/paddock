@@ -24,6 +24,7 @@
 use super::Step;
 use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
 use clap::Args as ClapArgs;
+use paddock_ci_config::settings::PADDOCK_BUILD_FOLDER_KEPT;
 use paddock_env::{Os, winpath};
 use std::collections::HashMap;
 use std::io::Write;
@@ -40,11 +41,6 @@ pub struct BuildFolderArgs {
 
 /// The short name the CLI uses.
 pub type Args = BuildFolderArgs;
-
-/// Exported to `$GITHUB_ENV` when the build folder outlives the job (a host runner's kept folder; never in a Linux container, whose `target/`
-/// is new every run). `ci setup-rust` reads it and leaves cargo's incremental builds on: the one place that knows whether the folder is
-/// kept, so no workflow and no OS names the rule by hand.
-pub const KEPT_FOLDER_VAR: &str = "PADDOCK_BUILD_FOLDER_KEPT";
 
 /// The text of `ci.toml`: the build folder (`None` in a Linux container, which builds in `target/`) and the remap of the folder.
 pub fn ci_toml_text(target_dir: Option<&str>, build_folder: &str) -> String {
@@ -167,9 +163,11 @@ pub fn run_with(
     if let Err(e) = step.append_to("GITHUB_ENV", &format!("PADDOCK_BUILD_FOLDER={dir}")) {
         return step.fail(e, "run this step in a runner job.");
     }
-    // A kept folder is the one case where incremental builds pay: the previous build is on disk (setup-rust reads this marker).
+    // A host runner's folder outlives the job, the one case where incremental builds pay: the previous build is on disk. `ci setup-rust`
+    // reads this declared variable (settings::PADDOCK_BUILD_FOLDER_KEPT) and leaves cargo's incremental builds on; a Linux container's
+    // `target/` is new every run and sets nothing.
     if os != "Linux"
-        && let Err(e) = step.append_to("GITHUB_ENV", &format!("{KEPT_FOLDER_VAR}=1"))
+        && let Err(e) = step.append_to("GITHUB_ENV", &format!("{}=1", PADDOCK_BUILD_FOLDER_KEPT.name))
     {
         return step.fail(e, "run this step in a runner job.");
     }
@@ -257,7 +255,7 @@ mod tests {
         );
         assert_eq!(
             env,
-            format!("PADDOCK_BUILD_FOLDER={kept}\n{KEPT_FOLDER_VAR}=1\n"),
+            format!("PADDOCK_BUILD_FOLDER={kept}\n{}=1\n", PADDOCK_BUILD_FOLDER_KEPT.name),
             "a kept folder says so: incremental builds pay there"
         );
         assert!(Path::new(&kept).is_dir());

@@ -308,7 +308,10 @@ fn jobs_with_a_problem(text: &str) -> Vec<String> {
         .filter_map(|(id, t)| {
             // The step, or the planner's own call: `./dev plan --ci` fetches the older versions of the base it chose (plan_cmd.rs, the plan
             // job, whose base is known only to the planner).
-            let step = ["./.gitea/actions/old-versions", "./dev plan --ci"].iter().filter_map(|a| t.find(a)).min();
+            let step = ["./.gitea/actions/old-versions", "./dev plan --ci"]
+                .iter()
+                .filter_map(|a| t.find(a))
+                .min();
             // The tool is there after setup-rust (the other jobs), job-isolation (paddock-dev builds it there) or dev-tool-cache (the plan
             // job's runner-wait uses it first; the test-cache job restores it alone).
             let tool = [
@@ -317,9 +320,9 @@ fn jobs_with_a_problem(text: &str) -> Vec<String> {
                 "./.gitea/actions/dev-tool-cache",
                 "./.gitea/actions/runner-wait",
             ]
-                .iter()
-                .filter_map(|a| t.find(a))
-                .min();
+            .iter()
+            .filter_map(|a| t.find(a))
+            .min();
             match (step, tool) {
                 (Some(s), Some(d)) if s > d => None,
                 (None, _) => Some(format!("{id}: no old-versions step")),
@@ -359,5 +362,9 @@ fn positive_control_a_job_without_the_step_or_with_it_before_the_tool_is_found()
     let planner = format!("{base}      - uses: ./.gitea/actions/runner-wait\n      - run: ./dev plan --ci\n");
     assert!(jobs_with_a_problem(&planner).is_empty());
     let planner_first = format!("{base}      - run: ./dev plan --ci\n      - uses: ./.gitea/actions/runner-wait\n");
-    assert_eq!(jobs_with_a_problem(&planner_first).len(), 1, "the planner before the tool is restored is a problem");
+    assert_eq!(
+        jobs_with_a_problem(&planner_first).len(),
+        1,
+        "the planner before the tool is restored is a problem"
+    );
 }
