@@ -4,7 +4,6 @@ use super::decision::Denial;
 use super::input::ToolCall;
 use super::lex::Script;
 
-mod no_dev_pipe;
 mod no_force_push;
 mod no_kill_by_name;
 mod no_pgrep_wait;
@@ -27,13 +26,15 @@ pub trait Rule {
 
 /// Every rule, in the order they are asked. A new rule is a new file and one line here.
 pub fn all() -> Vec<Box<dyn Rule>> {
-    vec![
+    let mut rules: Vec<Box<dyn Rule>> = vec![
         Box::new(no_pgrep_wait::NoPgrepWait),
-        Box::new(no_dev_pipe::NoDevPipe),
         Box::new(no_force_push::NoForcePush),
         Box::new(no_unbounded_wait::NoUnboundedWait),
         Box::new(no_unscoped_cleanup::NoUnscopedCleanup),
         Box::new(no_kill_by_name::NoKillByName),
         Box::new(no_plain_cargo_test::NoPlainCargoTest),
-    ]
+    ];
+    // The rules that are data (docs/agent-command-rules.toml), after the hard-coded ones.
+    rules.extend(super::config::data_rules().iter().cloned().map(|r| Box::new(r) as Box<dyn Rule>));
+    rules
 }
