@@ -164,13 +164,14 @@ mod tests {
     fn reports_flock_holders() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let f = dir.path().join("locked.db");
-        let file = std::fs::File::create(&f).unwrap();
-        // An advisory flock, held until the file is closed.
-        file.lock().unwrap();
+        // An advisory flock, held until `held` is dropped (the family's one lock holder, user decision 747).
+        let held =
+            paddock_env::held_lock::HeldLock::lock(std::fs::File::create(&f).unwrap(), paddock_env::held_lock::Mode::Exclusive).unwrap();
         let lockers = real().lockers(&f).unwrap();
         let me = lockers.iter().find(|l| l.process.pid == std::process::id()).unwrap();
         let kind = me.kind.as_deref().unwrap();
         assert!(kind.contains("Has it open") && kind.to_lowercase().contains("lock"), "{kind}");
+        drop(held);
     }
 
     #[test]
