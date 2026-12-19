@@ -56,6 +56,8 @@ pub struct Page {
     pub(crate) initial: Option<(Initial, u64)>,
     /// Set once `initial` has settled (its events may since have left the bounded event log).
     pub(crate) initial_settled: AtomicBool,
+    /// The browser took the request to deny downloads and report them (`Browser.setDownloadBehavior`).
+    reports_downloads: bool,
 }
 
 /// A navigation of the tab's main frame that `Page.enable` reported as running.
@@ -168,6 +170,7 @@ impl Page {
             born,
             initial: None,
             initial_settled: AtomicBool::new(false),
+            reports_downloads: false,
         };
         let enabling = p.conn.mark();
         p.first_call(ask, "Page.enable", json!({}))?;
@@ -195,12 +198,19 @@ impl Page {
             json!({"enabled": true}),
         );
         p.first_call(ask, "Network.enable", json!({}))?;
-        // Downloads are never wanted from a page that is only read.
-        let _ = ask(
+        // Downloads are never wanted from a page that is only read. Chrome still starts a download it denies and cancels it a
+        // moment later; with `eventsEnabled` it reports both (`Browser.downloadWillBegin`, `Browser.downloadProgress`), so the
+        // connection knows which are still in progress and a close ends them first (`Chromium::close_gracefully`).
+        match ask(
             None,
             "Browser.setDownloadBehavior",
-            json!({"behavior": "deny"}),
-        );
+            json!({"behavior": "deny", "eventsEnabled": true}),
+        ) {
+            Ok(_) => p.reports_downloads = true,
+            Err(e) => log::warn!(
+                "The browser did not take Browser.setDownloadBehavior ({e}): downloads are not denied, and this page's are not reported"
+            ),
+        }
         Ok(p)
     }
 
@@ -360,6 +370,12 @@ impl Page {
         let Some(e) = r.get("errorText").and_then(Value::as_str) else {
             return self.wait_load(since, left());
         };
+        if r.get("isDownload").and_then(Value::as_bool) == Some(true) {
+            self.await_denied_download(&r, since, left());
+            if self.is_closed() {
+                return Err(Error::Closed);
+            }
+        }
         // Chrome cancels this navigation in the same step that starts the one replacing it, and sends that start just
         // after this reply. Any later reply comes after it, so one more (browser-side) call is the barrier.
         let _ = self.call("Page.getNavigationHistory", json!({}));
@@ -385,6 +401,55 @@ impl Page {
             }
         }
         Err(not_loaded(e, &r, newer.as_deref(), &trace))
+    }
+
+    /// Waits, at most `timeout`, until the browser reported the download this load turned into (`reply`, the answer to
+    /// `Page.navigate`) begun and ended, or the page is gone: the page denies downloads, but Chrome starts a denied download and
+    /// cancels it only a moment after `Page.navigate` has answered, and reports it with events that may come later than the
+    /// answer. Until then a close would find a download in progress ([`crate::Chromium::close_gracefully`]). A download the
+    /// browser does not report in time is logged; the load's error stands either way. Nothing is waited for when the browser did
+    /// not take the request for the events.
+    fn await_denied_download(&self, reply: &Value, since: u64, timeout: Duration) {
+        if !self.reports_downloads {
+            return;
+        }
+        let start = Instant::now();
+        let frame = reply.get("frameId").and_then(Value::as_str);
+        let began = self.conn.wait_event_or_lost(since, timeout, |e| {
+            download_begun(e, frame).is_some() || ends(e, &self.session, &self.target)
+        });
+        let guids = match &began {
+            // The page is gone: a download it left behind is the close's to end.
+            _ if self.is_closed() => return,
+            Waited::Found(e) => match download_begun(e, frame) {
+                Some(guid) => vec![guid.to_string()],
+                None => return,
+            },
+            // The report may have left the bounded log unseen: every download still in progress may be this load's.
+            Waited::Lost => self.conn.downloads_in_progress(),
+            Waited::TimedOut => {
+                log::warn!(
+                    "The load turned into a download the browser did not report within {timeout:?} (frame {frame:?})"
+                );
+                return;
+            }
+        };
+        let left =
+            self.conn
+                .wait_downloads_ended(&guids, timeout.saturating_sub(start.elapsed()), || {
+                    self.is_closed()
+                });
+        if left.is_empty() {
+            log::debug!(
+                "The download {guids:?} of this load ended after {:?}",
+                start.elapsed()
+            );
+        } else {
+            log::warn!(
+                "The download {left:?} of this load was still in progress after {:?}; a close cancels it",
+                start.elapsed()
+            );
+        }
     }
 
     /// Goes back one entry in the page's history and waits for it to load (a slow load is not an error).
@@ -644,6 +709,14 @@ fn network_service_in(reply: &Value) -> Option<u32> {
         .get("id")?
         .as_u64()
         .and_then(|id| u32::try_from(id).ok())
+}
+
+/// The guid of the download that `e` reports begun in `frame`.
+fn download_begun<'a>(e: &'a Event, frame: Option<&str>) -> Option<&'a str> {
+    let p = |k: &str| e.params.get(k).and_then(Value::as_str);
+    (e.method == "Browser.downloadWillBegin" && p("frameId") == frame)
+        .then(|| p("guid"))
+        .flatten()
 }
 
 /// An event that ends the page with this session and target.
