@@ -3,7 +3,7 @@ import { pinnedClockTest } from '../../src/pinned-clock.ts';
 
 const test = pinnedClockTest(base);
 
-const BOX = '<label><input type="checkbox" checked> Planted box</label>';
+const BOX = '<label><input type="checkbox" checked> Planted box</label><input type="password" aria-label="Planted password" value="planted-secret"><a href="/m?filter=(a)&token=planted-secret">Planted link</a>';
 // The page itself makes the three errors, as an app would (an error from a script of no address may lose its message in WebKit).
 const ERRORS = `<script>console.error('planted console error'); fetch('/missing?token=planted-secret'); throw new Error('planted page error');</script>`;
 

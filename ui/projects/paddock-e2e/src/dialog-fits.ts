@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import type { Browser, Page } from '@playwright/test';
+import { watched } from './failure-log.ts';
 import { dialogWindowUrl, type DialogContractEntry } from './shell.ts';
 
 /** The scales and work areas of ADR 0016 check 1 (ADR 0026 §6). */
@@ -36,7 +37,7 @@ export async function dialogFitProblems(browser: Browser, id: string, contract: 
         const where = `${id} at ${scale}x on ${area.width}x${area.height}`;
         const capH = Math.floor(area.height * CAP);
         const width = Math.min(contract.width, Math.floor(area.width * CAP));
-        const context = await browser.newContext({ baseURL: options.baseURL, deviceScaleFactor: scale, viewport: { width, height: capH } });
+        const context = watched(await browser.newContext({ baseURL: options.baseURL, deviceScaleFactor: scale, viewport: { width, height: capH } }));
         try {
           const page = await context.newPage();
           await page.goto(dialogWindowUrl(id, input, { title: id }));
