@@ -18,6 +18,13 @@ function fixtureRoot() {
   return fixtures;
 }
 
+/** A new empty folder named `<prefix>XXXXXX` for a test that needs its own (a repository, a scratch tree), removed when the process
+ *  exits, also when a test fails. Never a bare `mkdtempSync(join(tmpdir(), ...))`: 7,217 `full-checkout-*` repositories piled up that way.
+ *  Keep the prefix: the clean-up tool tells a test's own folder from somebody's work by it (`temp-prefixes.toml`). */
+export function makeTempDir(prefix) {
+  return mkdtempSync(join(fixtureRoot(), prefix));
+}
+
 /** Writes `files` ({ path: string | Buffer }) into a new temp folder and returns it; it is removed when the process exits. */
 export function makeApp(files) {
   const root = mkdtempSync(join(fixtureRoot(), 'app-'));

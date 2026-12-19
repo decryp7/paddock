@@ -3,8 +3,7 @@
 // Every control here is paired with its positive control: the check is shown to go red when the thing it watches is removed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +12,7 @@ import { rehearse, requireRehearsal } from '../ci/rehearse-release.mjs';
 import { runChecks, summary } from '../ci/request-tag.mjs';
 import { makeApp } from './helpers.mjs';
 import { expr, job, loadAction, loadWorkflow, needsOf, stepsOf } from './lib/workflow.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CI = join(HERE, '..', 'ci');
@@ -113,7 +113,7 @@ test('rehearsal on a real tag fails closed in the build script, before anything 
 for (const [label, stub] of [['exits 1', 'process.exit(1);'], ['throws', "throw new Error('boom');"], ['is a syntax error', 'this is not javascript'], ['says "not a tag" (3)', 'process.exit(3);']]) {
   test(`rehearsal: an is-tag-run.mjs that ${label} fails the rehearsal, never a pass`, () => {
     const root = bundleRepo();
-    const ci = join(mkdtempSync(join(tmpdir(), 'paddock-rehearsal-ci-')), 'conformance');
+    const ci = join(makeTempDir('paddock-rehearsal-ci-'), 'conformance');
     for (const d of ['ci', 'release', 'src/util']) cpSync(join(CI, '..', d), join(ci, d), { recursive: true });
     writeFileSync(join(ci, 'src/util/is-tag-run.mjs'), `${stub}\n`);
     const r = bundle(root, { ...REHEARSE, TAURI_UPDATER_PUBKEY: PUB }, join(ci, 'ci'));
@@ -293,7 +293,7 @@ test('verdict: a skipped night skips the job (never green); cancelled, failed an
   assert.equal(expr(v.if), "always() && needs.guard.outputs.skip != 'true'");
   const script = stepsOf(v)[0].run;
   const needsOf_ = (o) => Object.fromEntries(Object.entries(o).map(([k, r]) => [k, { result: r, outputs: {} }]));
-  const dir = mkdtempSync(join(tmpdir(), 'rehearsal-verdict-'));
+  const dir = makeTempDir('rehearsal-verdict-');
   const run = (o) => {
     const sum = join(dir, 'summary.md');
     writeFileSync(sum, '');
