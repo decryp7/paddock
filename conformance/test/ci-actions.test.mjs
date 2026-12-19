@@ -1509,7 +1509,7 @@ test('every host job that keeps a build folder caps it at the end, with the shar
 
 // host-cleanup removes $TMPDIR/<prefix>* on a user's Mac: a kit app's prefix must name only what its tests create.
 // Product code only: the test items of a file are read item by item (withoutTestItems), never from the first `#[cfg(test)]` on
-// (rule NEW-test-items-by-item).
+// (rule 131).
 function tempPrefixesIn(text) {
   const found = [];
   const lines = productionLines(text).join('\n');
@@ -2499,40 +2499,6 @@ test('no workflow or composite action step runs ./dev disk scan or ./dev disk re
   assert.deepEqual(found, [], 'remove these steps: run `./dev disk report` locally instead');
 });
 
-// 2026-11-15 review (P1-3): a train run is dispatched at once and its first job waits for the single-machine runner
-// (./dev ci runner-wait). That holds only if the wait runs before every macOS or Windows job of the run.
-test('a workflow that runs runner-wait runs it in a first job that every macOS or Windows job needs', () => {
-  const single = (j, seen = new Set()) => {
-    if (typeof j.uses === 'string') {
-      const m = /^\.\/\.gitea\/workflows\/([\w.-]+)$/.exec(j.uses.trim());
-      if (!m || seen.has(m[1])) return false;
-      seen.add(m[1]);
-      return Object.values(loadWorkflow(m[1]).jobs ?? {}).some((x) => single(x, seen));
-    }
-    return /macos|windows/i.test(JSON.stringify([j['runs-on'] ?? '', j.strategy?.matrix ?? null]));
-  };
-  const users = [];
-  for (const f of readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x))) {
-    const jobs = loadWorkflow(f).jobs ?? {};
-    const waiters = Object.entries(jobs).filter(([, j]) => stepsOf(j).some((s) => s.uses === './.gitea/actions/runner-wait')).map(([id]) => id);
-    if (!waiters.length) continue;
-    users.push(f);
-    for (const w of waiters) assert.deepEqual(needsOf(jobs[w]), [], `${f}: ${w} runs runner-wait, so it must be a first job (no needs): ./dev ci dispatch reads it that way`);
-    const upstream = (id, acc = new Set()) => {
-      for (const n of needsOf(jobs[id])) if (!acc.has(n)) { acc.add(n); upstream(n, acc); }
-      return acc;
-    };
-    for (const [id, j] of Object.entries(jobs)) {
-      // An optional job (`continue-on-error: true` on the job) starts with the plan job on purpose: the early build of ./dev
-      // (ADR 0126). It is one build the Windows legs would make anyway, and nothing waits for it.
-      if (waiters.includes(id) || !single(j) || j['continue-on-error'] === true) continue;
-      const up = upstream(id);
-      assert.ok(waiters.some((w) => up.has(w)), `${f}: job ${id} runs on macOS or Windows but does not need ${waiters.join(' or ')} (the runner-wait job)`);
-    }
-  }
-  assert.ok(users.includes('ci.yml') && users.includes('debrief.yml') && users.includes('dyno-release.yml'), `the train workflows wait in their first job: ${users}`);
-});
-
 /** The workflow, action and template files under .gitea, each with its text. */
 function giteaYaml() {
   const out = [];
@@ -2713,10 +2679,10 @@ test('the breaker: the probe comes first, and every actions/cache step of dev-to
   assert.doesNotMatch("runner.os == 'Linux'", down);
 });
 
-// No action or workflow step hard-codes `producer: true` but the plan action: runner-wait hands its input on (`${{ inputs.producer }}`),
-// and which job of ci.yml produces is checked through the job model in Rust (tools/paddock-dev/src/run_scope/expected.rs,
-// exactly_one_job_of_ci_yml_produces_the_dev_tool_and_its_action_hands_the_input_on).
-test('only the plan action passes producer: true to dev-tool-cache (the one writer)', () => {
+// No action or workflow step hard-codes `producer: true` but the plan action and ci.yml's plan job (its first step is the dev-tool-cache
+// use), and which job of ci.yml produces is checked through the job model in Rust (tools/paddock-dev/src/run_scope/expected.rs,
+// exactly_one_job_of_ci_yml_produces_the_dev_tool).
+test('only the plan action and ci.yml plan job pass producer: true to dev-tool-cache (the one writer)', () => {
   const producers = [];
   for (const n of names) {
     for (const s of stepsOf(loadAction(n))) if (usesToolCache(s) && String(s.with?.producer) === 'true') producers.push(`actions/${n}`);
@@ -2726,7 +2692,7 @@ test('only the plan action passes producer: true to dev-tool-cache (the one writ
       for (const s of stepsOf(job)) if (usesToolCache(s) && String(s.with?.producer) === 'true') producers.push(`${file}:${id}`);
     }
   }
-  assert.deepEqual(producers, ['actions/plan'], 'the plan action is the one hard-coded producer');
+  assert.deepEqual(producers, ['actions/plan', 'ci.yml:plan'], 'the plan action and ci.yml plan job are the hard-coded producers');
 });
 
 // ADR 0115: every `actions/cache` step is followed, in its own job, by a step that reports it (the cache-report action, or for the

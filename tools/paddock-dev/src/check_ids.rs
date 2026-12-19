@@ -270,7 +270,7 @@ pub fn scan(exec: &dyn Exec, root: &Path) -> Result<Scan, CliError> {
 }
 
 /// The remote whose branches every parallel branch is pushed to.
-const REMOTE: &str = "origin";
+pub(crate) const REMOTE: &str = "origin";
 /// Where a reservation lives on [`REMOTE`]: one ref `refs/paddock/check-ids/C<n>` per id, pointing at a blob that says who took it.
 /// A push that creates a ref fails when the ref exists, so the server decides atomically who gets an id, at once, before any branch
 /// is pushed.
@@ -344,7 +344,7 @@ fn claim_on_remote(exec: &dyn Exec, root: &Path, mut max: u32, text_for: &dyn Fn
 
 /// The branches of [`REMOTE`] as the remote has them now: `(sha, branch name)` from one `git ls-remote --heads`. A failure is an
 /// error: the cached `origin/*` refs may miss a branch pushed since the last fetch, and a scan without it could hand out its id.
-fn remote_branches(exec: &dyn Exec, root: &Path) -> Result<Vec<(String, String)>, CliError> {
+pub(crate) fn remote_branches(exec: &dyn Exec, root: &Path) -> Result<Vec<(String, String)>, CliError> {
     let out = git(exec, root, &["ls-remote", "--heads", REMOTE], None).map_err(|e| {
         CliError::failure(format!(
             "::error::check new-id: the branches of {REMOTE} could not be read live (git ls-remote --heads {REMOTE}): {e}"
@@ -362,7 +362,7 @@ fn remote_branches(exec: &dyn Exec, root: &Path) -> Result<Vec<(String, String)>
 
 /// Fetches the remote tips this clone does not have yet (one `git cat-file --batch-check`, then at most one `git fetch` into
 /// their `origin/*` refs), so `ls-tree` can read them. A tip that is still missing afterwards fails the `ls-tree` that follows.
-fn fetch_missing(exec: &dyn Exec, root: &Path, tips: &BTreeMap<String, String>) -> Result<(), CliError> {
+pub(crate) fn fetch_missing(exec: &dyn Exec, root: &Path, tips: &BTreeMap<String, String>) -> Result<(), CliError> {
     let prefix = format!("{REMOTE}/");
     let remote: Vec<(&String, &str)> = tips.iter().filter_map(|(sha, n)| Some((sha, n.strip_prefix(&prefix)?))).collect();
     if remote.is_empty() {
@@ -399,7 +399,7 @@ fn fetch_missing(exec: &dyn Exec, root: &Path, tips: &BTreeMap<String, String>) 
 }
 
 /// The text of each blob, by one `git cat-file --batch`.
-fn read_blobs(exec: &dyn Exec, root: &Path, blobs: &[&String]) -> Result<BTreeMap<String, String>, CliError> {
+pub(crate) fn read_blobs(exec: &dyn Exec, root: &Path, blobs: &[&String]) -> Result<BTreeMap<String, String>, CliError> {
     let mut texts = BTreeMap::new();
     if blobs.is_empty() {
         return Ok(texts);

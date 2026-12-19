@@ -149,13 +149,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
-      # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
-      # needs (./dev ci runner-wait); the queued run is what scheduled runs yield to. Other events: nothing.
+      # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
       # Its dev-tool-cache use is this job's first, so it is ci.yml's one producer of the ./dev runner store and the Actions cache.
-      - uses: ./.gitea/actions/runner-wait
+      - uses: ./.gitea/actions/dev-tool-cache
         with:
-          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
           producer: "true"
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The job's start marker (ci build-jobs: `$RUNNER_TEMP/.job-start`): the result-record step reads this job's test reports against it.
       - uses: ./.gitea/actions/build-jobs
         env:

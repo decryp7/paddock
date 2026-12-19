@@ -90,6 +90,7 @@ fn options(root: &Path) -> RunOptions {
         today: "2026-11-10".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     }
 }
 
@@ -281,6 +282,7 @@ fn tree_live_tree_run_is_sound() {
                 today: paddock_dev::check::today_utc(),
                 base_ref: Some(live_base(&root)),
                 ci: Some(false),
+                main_run: false,
                 ..options(&root)
             };
             let tree = Tree::open(&root).with_progress(move || progress.tick());
@@ -1171,6 +1173,7 @@ fn lister_run(files: Option<Vec<String>>, root: &Path) -> Vec<(String, String)> 
         today: "2026-12-01".into(),
         base_ref: Some("origin/main".into()),
         ci: Some(false),
+        main_run: false,
     };
     let registry: Vec<Box<dyn Check>> = vec![Box::new(Lister)];
     let r = run_checks_in(&Tree::open(root), &opts, &registry).unwrap();

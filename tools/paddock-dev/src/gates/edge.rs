@@ -187,7 +187,7 @@ fn count_findings(root: &Path, id: &str) -> super::register::Count {
         .collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let env = |n: &str| std::env::var(n).ok();
-    let code = crate::check::conformance::run(&argv, &mut out, &mut err, &env);
+    let code = crate::check::conformance::run(&argv, &mut out, &mut err, &env, false);
     let (out, err) = (
         String::from_utf8_lossy(&out).into_owned(),
         String::from_utf8_lossy(&err).into_owned(),

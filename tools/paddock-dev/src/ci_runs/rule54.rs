@@ -902,8 +902,8 @@ pub trait Ports {
 
 /// Runs the targets at once (user decision 381): every target is dispatched first, in the declared order (`last`: Pitcrew), and its run
 /// id held; then each held run is waited on, read, and rerun at most once for an infra fault. The runs of one throwaway ref are one
-/// integration branch's CI (ER-24): the dispatcher counts them as one reservation ([`super::dispatch::train_identity`]), so a later
-/// dispatch never waits for an earlier app's run. The slowest app, not the sum, sets the time. Rows keep the targets' order.
+/// integration branch's CI (ER-24): the dispatcher waits for no run on a runner (decision 783), so a later dispatch never waits for an
+/// earlier app's run. The slowest app, not the sum, sets the time. Rows keep the targets' order.
 ///
 /// `max` is ONE deadline for the whole wait phase (least astonishment): set once when the last dispatch is sent, each later wait gets
 /// only what is left, and a run reached after the deadline is `not measured` without another wait. Stalled runs end at `max`, never at

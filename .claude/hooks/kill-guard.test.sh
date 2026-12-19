@@ -23,7 +23,7 @@ export KILL_GUARD_ROOT_PID=$$
 expect() { # name want who cwd command
   if [ "$3" = agent ]; then x='{"agent_id":"a1"}'; else x='{}'; fi
   out=$(jq -nc --arg c "$5" --arg d "$4" --argjson x "$x" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}+$x' | "$H" 2>/dev/null)
-  case "$out" in *'"deny"'*) got=deny ;; *) got=allow ;; esac
+  case "$out" in *'"deny"'*"BLOCKED: nothing in this command ran"*) got=deny ;; *) got=allow ;; esac
   if [ "$got" != "$2" ]; then echo "FAIL: $1 (want $2, got $got)"; fail=1; else echo "ok: $1"; fi
 }
 

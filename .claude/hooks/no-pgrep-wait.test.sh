@@ -10,7 +10,7 @@ trap 'rm -rf "${TMP:?}"' EXIT
 export NO_PGREP_WAIT_PS_FILE="$TMP/ps-none"
 expect() { # name want(deny|warn|allow) command
   out=$(jq -nc --arg c "$3" '{tool_name:"Bash",tool_input:{command:$c}}' | "$H" 2>/dev/null); rc=$?
-  case "$out" in *'"deny"'*) got=deny ;; *'"additionalContext"'*) got=warn ;; *) got=allow ;; esac
+  case "$out" in *'"deny"'*"BLOCKED: nothing in this command ran"*) got=deny ;; *'"additionalContext"'*) got=warn ;; *) got=allow ;; esac
   if [ "$got" != "$2" ] || [ "$rc" != 0 ]; then echo "FAIL: $1 (want $2, got $got, exit $rc)"; fail=1; else echo "ok: $1"; fi
 }
 expect "while loop on the dash-f pattern" deny 'while pgrep -f "cargo build"; do sleep 5; done'
