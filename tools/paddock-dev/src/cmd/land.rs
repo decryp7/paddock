@@ -113,10 +113,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let s = crate::env_health::setup(paddock_env::vars().collect(), &cwd, None);
     r.text.push('\n');
     r.text.push_str(&crate::env_health::summary_line(&crate::env_health::check_here(
-        &s,
-        false,
-        false,
-        None,
+        &s, false, false, None,
     )));
     Ok(r)
 }
