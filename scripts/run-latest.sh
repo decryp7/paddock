@@ -57,7 +57,7 @@ log_event() {
 
 locked=0
 lock=""
-release() { [ "$locked" = 1 ] && rm -rf "$lock" && locked=0; return 0; }
+release() { [ "$locked" = 1 ] && rm -rf "${lock:?}" && locked=0; return 0; }
 trap release EXIT
 lstart() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' '; }
 acquire() { # one lock for the whole fetch and fill; a holder is judged by pid AND start time (pid reuse)
@@ -67,7 +67,7 @@ acquire() { # one lock for the whole fetch and fill; a holder is judged by pid A
     holder=$(cat "$lock/owner" 2>/dev/null) || holder=""
     pid=${holder%% *} st=${holder#* }
     if [ -n "$pid" ] && { ! kill -0 "$pid" 2>/dev/null || [ "$(lstart "$pid")" != "$st" ]; }; then
-      rm -rf "$lock"; continue # the holder is gone
+      rm -rf "${lock:?}"; continue # the holder is gone
     fi
     waited=$((waited + 1))
     [ "$waited" -le "$max" ] || return 1
