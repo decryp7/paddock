@@ -18,6 +18,7 @@
 //! named for the landmark (`is_cfg_test`) are not seen; a finding is a place to read. Rust host only.
 
 use super::finding::Finding;
+use super::jsre::rx;
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use regex::Regex;
@@ -86,11 +87,11 @@ const FIX: &str = "Rule NEW-test-items-by-item: read production code through `pa
 
 /// A cut of a text: a search or a split.
 static CUT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\.(?:split|split_once|rsplit_once|splitn|rsplit|find|rfind|indexOf|lastIndexOf|search|take_while|position)\s*\(").unwrap()
+    rx(r"\.(?:split|split_once|rsplit_once|splitn|rsplit|find|rfind|indexOf|lastIndexOf|search|take_while|position)\s*\(")
 });
 
 /// The landmark text, plain or written as a regular expression.
-static LANDMARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#\\?\[\s*cfg\\?\(\s*test|cfg\\?\(all\\?\(test|\bmod\s+tests\b").unwrap());
+static LANDMARK: LazyLock<Regex> = LazyLock::new(|| rx(r"#\\?\[\s*cfg\\?\(\s*test|cfg\\?\(all\\?\(test|\bmod\s+tests\b"));
 
 /// The 1-based lines of `text` that cut at a landmark.
 pub fn scan(text: &str) -> Vec<usize> {
