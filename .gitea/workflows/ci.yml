@@ -496,7 +496,7 @@ jobs:
         run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
       # The kept build folder stays within its cap (this job's own folder only, after the builds). The cap leaves room for the incremental
-      # caches (user decision 792b): the folder is 19 GiB without them (macOS, run 10997), and over the cap the prune removes them first.
+      # caches (user decision 792b): measured cause (decision 803, run 11017, macOS slot 1): 2.3 GiB of incremental caches on a 19.7 GiB folder, 22 GiB in all, so the default 20 GiB removes them first.
       - uses: ./.gitea/actions/prune-build-folder
         if: always() && runner.os != 'Linux'
         with:
