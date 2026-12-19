@@ -166,7 +166,6 @@ impl Ground for RealGround<'_> {
         let mut freed = 0;
         for f in stale_files(&k.path, cutoff) {
             let len = std::fs::symlink_metadata(&f).map_or(0, |m| m.len());
-            // A file another build made meanwhile is not stale: it is judged again when it is reached, not from the walk.
             remove_under(&k.path, &f, home.as_deref()).map_err(|e| e.to_string())?;
             freed += len;
         }
@@ -177,17 +176,13 @@ impl Ground for RealGround<'_> {
         if k.own {
             return Err("the job's own folder is never removed whole".into());
         }
-        #[cfg(windows)]
-        {
+        if cfg!(windows) {
             return Err("a folder is not removed whole on Windows: its open cargo lock files cannot be deleted".into());
         }
-        #[cfg(not(windows))]
-        {
-            let _idle = in_use(k, self.now)?;
-            let (a, b) = sizes(&k.path);
-            remove_under(&k.root, &k.path, self.home().as_deref()).map_err(|e| e.to_string())?;
-            Ok(a.max(b))
-        }
+        let _idle = in_use(k, self.now)?;
+        let (a, b) = sizes(&k.path);
+        remove_under(&k.root, &k.path, self.home().as_deref()).map_err(|e| e.to_string())?;
+        Ok(a.max(b))
     }
 }
 
@@ -201,10 +196,11 @@ pub fn stale_files(dir: &Path, cutoff: SystemTime) -> Vec<PathBuf> {
             let Ok(t) = e.file_type() else { continue };
             if t.is_dir() {
                 stack.push(e.path());
-            } else if t.is_file() && !e.file_name().to_string_lossy().starts_with(".cargo-") {
-                if e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < cutoff) {
-                    found.push(e.path());
-                }
+            } else if t.is_file()
+                && !e.file_name().to_string_lossy().starts_with(".cargo-")
+                && e.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < cutoff)
+            {
+                found.push(e.path());
             }
         }
     }

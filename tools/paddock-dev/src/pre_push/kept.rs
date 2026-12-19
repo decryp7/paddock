@@ -11,7 +11,9 @@
 //! 3acc79c0c): a build running in it, another agent's push, is never pulled from under it. A busy folder is skipped and said so.
 
 use crate::ci_host::prune;
-use crate::env_health::folders::{LOCK_FILES, hold_locks};
+#[cfg(all(test, unix))]
+use crate::env_health::folders::LOCK_FILES;
+use crate::env_health::folders::hold_locks;
 use crate::safe_remove;
 #[cfg(all(test, unix))]
 use paddock_env::held_lock::{HeldLock, Mode};
