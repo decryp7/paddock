@@ -5746,3 +5746,19 @@ changed. The fix is one function, `paddock_dev::download::fetch` (ER-22): no `--
 curl exits 0 AND the file exists, no partial file left, every try logged. The shell sites use a small bounded loop with the same file check.
 `tests/it/download_lint.rs` refuses a `--retry` in tracked source (positive control on a real file's text). A fake curl that prints an
 error, writes no file and exits 0 is a failure in `download::tests::fake`.
+
+## The throttle queue test took the holder's ticket for the next run's, and a slot given back could be overtaken (2026-12-20, fix/throttle-queue-order, ER-12, ER-21, ER-28, ER-44)
+
+- **What happened.** `contenders_are_served_in_queue_order_whatever_their_poll_rate` (tools/throttle/tests/it/real.rs) was served A, C, B once in CI run
+  11053 (Linux) and passed on the retry. Its log has the cause: "B queued" was true 33 microseconds after its wait began, before a new process can queue.
+- **Causes listed, each with what ruled it out.** (1) The branch under test changed the load reader: ruled out, it adds a method this program never calls, and the
+  test runs with `--no-gate`. (2) C overtook a queued B: not needed to explain the run, and refuted by the gated runs below, where the same product code serves A, B, C once
+  the wait is right. (3) The wait for B was met by something else: confirmed, below.
+- **Cause.** A take writes the lock record first and removes the run's ticket after it. The test waited for the record, then for "at least one ticket", which A's own
+  ticket met, so B and C started together. With both steps held 300 ms the old test failed 20 of 20 times with CI's output; with the fix it passed 20 of 20.
+  Held the same way, `a_queued_run_stopped_by_sigterm_leaves_no_ticket` failed too (B was signalled before it had queued and died of the signal).
+- **Found beside it, in the product.** `Acquirer::step_back` (a slot taken just as the load rose) freed the slot and then wrote the ticket back; a younger run that
+  polled between the two overtook. The ticket now comes back first.
+- **Fix.** `World::queued("B")` asks for the ticket by the run's name, and `World::locked()` also needs the holder's own ticket to be gone, so every test that uses them
+  waits for the settled state. `53d53b41c2` (2026-12-18) had fixed the same window in one shim test only; that special case is now the shared helper.
+- **Rule.** A wait names the thing it waits for (whose ticket, whose lock), never a count that something else can meet (ER-12).
