@@ -70,7 +70,7 @@ Ranked. Gains are for paddock-dev's test step in runs that reach it, before the 
 | (B) as (A), with a tracer instead of the fence | same declarations; a nightly Linux run under `strace` or an `LD_PRELOAD` tracer compares opened paths with the declarations | 1 is answered a day late: an undeclared read is found by the nightly, after reuse may have used it | as (A) | 7.5 to 10.5 | yes, but detection lags reuse by up to a day |
 | (C) snapshot sandbox (Pants-style) | the function copies the declared files into a fresh root (a git repository when git is declared) and the test runs there | 1 on every OS, by construction | as (A), plus macOS and Windows tests that read declared files | 12 to 18 | yes, but slower tests (copies, git fixtures) and a large migration |
 | (D) keep always-run (0125 D1) | nothing changes | not needed | 0 | 0 | yes |
-| (Q) the quick option: one crate-level `test-reads` (C179's existing path) with the whole-repository classes filtered out by name | **no**: reason 1 stands (a name proves nothing), and a glob list that covers `git ls-files` is `**`, which never hits | 0 sound | 0.5, then a rewrite into (A) or a false pass later | no |
+| (Q) the quick option | one crate-level `test-reads` (C179's existing path), the whole-repository classes filtered out by name | **no**: reason 1 stands (a name proves nothing), and a glob list that covers `git ls-files` is `**`, which never hits | 0 sound | 0.5, then a rewrite into (A) or a false pass later | no |
 
 **Recommended: (A), in two stages.** Stage 1 (WP-1, WP-2) makes reads declared and enforced. It is worth having on its own: it removes the 30
 copies of `repo_root` and the growing blind class, and the same fence can check the 47 crates that declared `test-reads` by hand. Stage 2
