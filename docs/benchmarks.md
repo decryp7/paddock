@@ -4772,6 +4772,33 @@ between both halves; the Linux idle share across a day.
 - **Not measured:** the slowest single wait over a whole nightly (no per-wait record exists; the bound is set from a whole test, which is
   an upper bound of each wait in it).
 
+## `./dev land`: slim push check and overlap (2026-12-19, perf/land-overlap, decision 788 a and b)
+
+Measured on the Mac mini (shared; `uptime` not recorded per run), tools/paddock-dev at the branch head, `--no-reuse` so no row was reused.
+Recorded flows are the `events.clef` files of the earlier `./dev land` runs under `paddock-pre-push/land/`.
+
+| what | before | after |
+|---|---|---|
+| push check on this tree, wall (`./dev check --pre-push --no-reuse` against `--set land --no-reuse`) | 480 s (`tests tools/paddock-dev` 367 s, `goldens` 104 s) | 180 s (the host tests listed as `skip`, reason "left to the landing CI run") |
+| push-check step in seven earlier land runs | 145 s to 794 s, mean about 450 s | the same rows without the host tests: about 180 to 205 s on this tree |
+
+Two-branch queue, modelled from the recorded steps of one typical branch (run land-20261219041639: merge 5 s, merge check 94 s,
+push check 718 s, push branch 2 s, dispatch 15 s, wait 736 s, rule 54 663 s, the rest 168 s; total 2401 s). Not a live two-branch
+landing: the dry run and the fakes cannot produce wall time.
+
+| queue of 2 | wall |
+|---|---|
+| before: one after the other, full push check | 4802 s |
+| (b) only: slim push check (about 300 s of merge, checks and branch push per branch instead of 819 s) | about 3766 s, 22% less |
+| (a) and (b): the second branch's merge, merge check and slim push check (about 300 s) run during the first branch's CI and rule 54 (1414 s) | about 3475 s, 28% less (MODELLED, unproven) |
+| (a) only: full push check hidden behind CI | about 3993 s, 17% less |
+
+The overlap hides at most the second branch's preparation, so its gain after (b) is the 300 s that is left of it. A release branch
+with rule 54 gates on (about 1250 s) hides the same 300 s. Not measured live: the effect of the preparation's heavy rows on the CI
+run's own speed when both use the same machine; the next real two-branch `./dev land` shows it in `events.clef` (the `overlap` step).
+
+**The 28% is modelled from recorded step times, not measured.** It stays unproven until the first live two-branch `./dev land` records the `overlap` step and both branches' step durations in `events.clef`; replace the figure with that run's.
+
 ### 2026-12-19, Dispatch wait before the runner-busy guard was removed (perf/remove-dispatch-guard, build decision 783)
 
 - **Question:** how long did `./dev ci dispatch` wait for another run on a runner class (the guard of user decision 2026-11-15, D-1),

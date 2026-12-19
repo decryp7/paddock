@@ -121,7 +121,7 @@ pub struct PrePushArgs {
     /// The rows this run takes (the train's ER-53 split, [`train_split`]): `fast` is everything but the host tests, run before CI is
     /// dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI; `all` (default) is every row. A `slow` run
     /// records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the
-    /// pass record of a whole run.
+    /// pass record of a whole run. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run.
     #[arg(long, value_enum, default_value_t = train_split::RowSet::All)]
     pub set: train_split::RowSet,
     /// With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed).
@@ -652,6 +652,13 @@ fn command_in(
     let mut planned = gates::plan_gates(&plan, &change, &facts);
     planned = select_rows(planned, &args.only)?;
     planned = train_split::select(planned, args.set);
+    if args.set == train_split::RowSet::Land {
+        let (rest, left_out) = push_shape::skip_for_landing(std::mem::take(&mut planned));
+        planned = rest;
+        notes.push(format!(
+            "land push check: {left_out} slow row(s) (the host tests) are left to the landing CI run, which runs them once on the exact commit (ER-8); they are skipped here, never passed, and this run leaves no pass record"
+        ));
+    }
     if let Some(sha) = &args.slow_held_by {
         let (rest, held) = train_split::hold(std::mem::take(&mut planned), &train_split::held_rows(&state, sha), sha);
         planned = rest;

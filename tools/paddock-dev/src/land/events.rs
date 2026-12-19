@@ -8,6 +8,7 @@ use super::Step;
 use serde_json::{Map, Value, json};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 /// The most bytes one event's text keeps (a long error line is cut, never the whole log).
 pub const MAX_TEXT: usize = 4000;
@@ -45,14 +46,21 @@ pub struct Span {
     start_us: u64,
 }
 
-/// The event writer of one `./dev land` run.
+/// What the writers of one run share: the counter of event ids, the clock, the console and the lines written so far.
+struct Inner {
+    seq: u32,
+    clock: Box<dyn Fn() -> u64 + Send>,
+    console: Box<dyn FnMut(&str) + Send>,
+    lines: Vec<String>,
+}
+
+/// The event writer of one `./dev land` run. Cloning gives another handle on the same run (one id, one counter, one file): the overlap
+/// of the next branch's preparation writes its steps from its own thread (decision 788 a).
+#[derive(Clone)]
 pub struct Events {
     id: String,
-    seq: u32,
-    clock: Box<dyn Fn() -> u64>,
     file: Option<PathBuf>,
-    console: Box<dyn FnMut(&str)>,
-    lines: Vec<String>,
+    inner: Arc<Mutex<Inner>>,
 }
 
 fn cut(s: &str) -> String {
@@ -66,36 +74,8 @@ fn cut(s: &str) -> String {
     format!("{}... ({} bytes cut)", &s[..end], s.len() - end)
 }
 
-impl Events {
-    /// The writer of run `id`: `clock` gives UTC microseconds since the epoch, `file` the CLEF file (None: none), `console` takes each
-    /// short line.
-    pub fn new(id: String, clock: Box<dyn Fn() -> u64>, file: Option<PathBuf>, console: Box<dyn FnMut(&str)>) -> Events {
-        Events {
-            id,
-            seq: 0,
-            clock,
-            file,
-            console,
-            lines: Vec::new(),
-        }
-    }
-
-    /// The correlation id of this run.
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// The CLEF file, if any.
-    pub fn file(&self) -> Option<&PathBuf> {
-        self.file.as_ref()
-    }
-
-    /// Every CLEF line written so far (tests read them).
-    pub fn lines(&self) -> &[String] {
-        &self.lines
-    }
-
-    fn write(&mut self, level: Option<&str>, msg: &str, props: &[(&str, Value)]) {
+impl Inner {
+    fn write(&mut self, id: &str, file: Option<&PathBuf>, level: Option<&str>, msg: &str, props: &[(&str, Value)]) {
         let now = (self.clock)();
         let mut m = Map::new();
         m.insert("@t".into(), json!(paddock_throttle::timefmt::rfc3339_micros(now)));
@@ -107,12 +87,12 @@ impl Events {
         m.insert("Application".into(), json!("paddock-dev"));
         m.insert("Version".into(), json!(env!("CARGO_PKG_VERSION")));
         m.insert("ProcessId".into(), json!(std::process::id()));
-        m.insert("SessionId".into(), json!(self.id));
+        m.insert("SessionId".into(), json!(id));
         for (k, v) in props {
             m.insert((*k).to_string(), v.clone());
         }
         let line = Value::Object(m).to_string();
-        if let Some(path) = &self.file {
+        if let Some(path) = file {
             if let Some(dir) = path.parent() {
                 // silent: the console line below still says it; a log that cannot be written never stops a landing
                 let _ = std::fs::create_dir_all(dir);
@@ -128,15 +108,55 @@ impl Events {
         }
         self.lines.push(line);
     }
+}
+
+impl Events {
+    /// The writer of run `id`: `clock` gives UTC microseconds since the epoch, `file` the CLEF file (None: none), `console` takes each
+    /// short line.
+    pub fn new(id: String, clock: Box<dyn Fn() -> u64 + Send>, file: Option<PathBuf>, console: Box<dyn FnMut(&str) + Send>) -> Events {
+        Events {
+            id,
+            file,
+            inner: Arc::new(Mutex::new(Inner {
+                seq: 0,
+                clock,
+                console,
+                lines: Vec::new(),
+            })),
+        }
+    }
+
+    /// The correlation id of this run.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The CLEF file, if any.
+    pub fn file(&self) -> Option<&PathBuf> {
+        self.file.as_ref()
+    }
+
+    /// Every CLEF line written so far (tests read them).
+    pub fn lines(&self) -> Vec<String> {
+        self.lock().lines.clone()
+    }
+
+    /// The shared state; a thread that panicked while writing leaves it usable (the lines are plain text).
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     /// Opens `step` for `branch`: a start event and a console line.
     pub fn start(&mut self, step: Step, branch: &str, what: &str) -> Span {
-        self.seq += 1;
-        let id = format!("{}.{}", self.id, self.seq);
-        let start_us = (self.clock)();
+        let mut g = self.lock();
+        g.seq += 1;
+        let id = format!("{}.{}", self.id, g.seq);
+        let start_us = (g.clock)();
         let t = paddock_throttle::timefmt::rfc3339_micros(start_us);
-        (self.console)(&format!("land[{id}] {branch} {step} start {t}: {what}"));
-        self.write(
+        (g.console)(&format!("land[{id}] {branch} {step} start {t}: {what}"));
+        g.write(
+            &self.id,
+            self.file.as_ref(),
             None,
             &format!("{step} start: {what}"),
             &[
@@ -162,7 +182,8 @@ impl Events {
 
     /// [`Events::end`], naming the tool binaries the step ran (which tool and its hash, decision 766 a) in a `Tools` field.
     pub fn end_with_tools(&mut self, span: Span, outcome: Outcome, detail: &str, tools: &[String]) {
-        let now = (self.clock)();
+        let mut g = self.lock();
+        let now = (g.clock)();
         let ms = now.saturating_sub(span.start_us) / 1000;
         let Span { id, step, branch, .. } = span;
         let with = if tools.is_empty() {
@@ -170,7 +191,7 @@ impl Events {
         } else {
             format!(" [with {}]", tools.join("; "))
         };
-        (self.console)(&format!(
+        (g.console)(&format!(
             "land[{id}] {branch} {step} end {}: {} after {:.1} s{}{with}",
             paddock_throttle::timefmt::rfc3339_micros(now),
             outcome.word(),
@@ -186,7 +207,9 @@ impl Events {
             Outcome::NotMeasured | Outcome::Skipped => Some("Warning"),
             Outcome::Failed => Some("Error"),
         };
-        self.write(
+        g.write(
+            &self.id,
+            self.file.as_ref(),
             level,
             &format!("{step} end: {}", outcome.word()),
             &[
@@ -206,8 +229,11 @@ impl Events {
     /// got which number on which landing.
     pub fn assignment(&mut self, branch: &str, slug: &str, number: u32) {
         let msg = format!("rule NEW-{slug} numbered {number}");
-        (self.console)(&format!("land[{}] {msg}", self.id));
-        self.write(
+        let mut g = self.lock();
+        (g.console)(&format!("land[{}] {msg}", self.id));
+        g.write(
+            &self.id,
+            self.file.as_ref(),
             None,
             &msg,
             &[
@@ -221,7 +247,8 @@ impl Events {
 
     /// A decision or a fact between steps: an Information event and a console line.
     pub fn note(&mut self, msg: &str) {
-        (self.console)(&format!("land[{}] {msg}", self.id));
-        self.write(None, msg, &[("Event", json!("note"))]);
+        let mut g = self.lock();
+        (g.console)(&format!("land[{}] {msg}", self.id));
+        g.write(&self.id, self.file.as_ref(), None, msg, &[("Event", json!("note"))]);
     }
 }

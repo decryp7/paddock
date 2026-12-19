@@ -251,7 +251,16 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **One command lands a branch: `./dev land <branch>... [--max <dur>] [--dry-run]` (user decision 758).** Run it from a checkout of main (its
   binary is then main's tool), with `GITEA_TOKEN` (write scope); `--dry-run` shows what each branch would take. Per branch, in the order given:
   fetch; when the branch lacks main, merge it in the landing worktree `<worktree root>/land-<branch>`, run the merge check, the push check with
-  MAIN's tool binary (`<tool cache>/bin/<hash of origin/main's tool>/`, never the branch's `./dev`) and push the branch (fast-forward); reuse the
+  MAIN's tool binary (`<tool cache>/bin/<hash of origin/main's tool>/`, never the branch's `./dev`) and push the branch (fast-forward). **The push check is
+  slim (decision 788 b, build 2026-12-19):** `check --pre-push --set land` runs the fast rows only (the rows `gate_rows.rs` does not mark `slow`); each host-test
+  row is listed as `skip` with the reason "left to the landing CI run" and the step's end event names it as SKIPPED, never passed (ER-33), because the landing
+  CI run runs those tests once on the exact commit (ER-8); a builder's own push is unchanged. **The next branch is prepared while this one is in CI (decision 788 a):**
+  once this branch's head is final, a second world (`Ports::fork`: its own landing worktree and log folder `overlap-<branch>/`) merges THAT head (the tip main will
+  have if it lands) into the next branch, runs the merge check and the slim push check, and pushes and dispatches nothing. When this branch has landed, the
+  prepared merge is used only if main is exactly the head it merged and the next branch has not moved (`land::usable`, which also refuses it when the branch before it changes the tool the push check ran with); a queue whose branch names make one worktree name (`fix/a-b`, `fix-a/b`) is refused before anything starts; a red or skipped branch before it,
+  a main that moved another way or a branch pushed again sends the next branch back to a merge of the real main, as before. The next branch's push and its CI
+  dispatch come after the landing, so its counting run is on its exact final merged commit and one branch is pushed to main at a time; the overlap's
+  events (`overlap` step, `Branch` of the prepared branch) are in `events.clef`; reuse the
   exact head's green landing verdict, wait on its run still going, or dispatch ONE full `ci.yml` run (after a red full run on the branch, its
   failed-only round first, user decision 759); a red whose failed jobs are all infrastructure faults is rerun once, any other red stops with its
   job, first error and link; rule 54 once, with `--gates` unless the counting run tested every app it builds (the reading `landing-held`

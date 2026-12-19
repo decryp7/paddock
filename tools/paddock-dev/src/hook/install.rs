@@ -387,7 +387,7 @@ fn place(from: &Path, to: &Path, executable: bool) -> std::io::Result<u64> {
     Ok(bytes.len() as u64)
 }
 
-fn place_bytes(bytes: &[u8], to: &Path, executable: bool) -> std::io::Result<()> {
+pub(crate) fn place_bytes(bytes: &[u8], to: &Path, executable: bool) -> std::io::Result<()> {
     Ok(paddock_env::write_atomic_created(to, bytes, &mut |tmp| {
         let f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
         if executable {

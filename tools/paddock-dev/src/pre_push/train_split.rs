@@ -27,6 +27,9 @@ pub enum RowSet {
     Fast,
     /// The slow rows: the host tests (`tests <ws>`). Run beside CI after the dispatch.
     Slow,
+    /// `./dev land`'s push check: the fast rows run, and each slow row is shown as skipped with the reason that the landing CI run runs
+    /// the host tests once on the exact commit (ER-8, ER-33), never dropped from the table and never passed. Leaves no pass record.
+    Land,
 }
 
 fn id_of(p: &Planned) -> &str {
@@ -44,6 +47,7 @@ pub fn select(planned: Vec<Planned>, set: RowSet) -> Vec<Planned> {
             RowSet::All => true,
             RowSet::Fast => !is_slow(id_of(p)),
             RowSet::Slow => is_slow(id_of(p)),
+            RowSet::Land => true,
         })
         .collect()
 }
@@ -190,6 +194,47 @@ mod tests {
             "conformance-tests is fast, not a `tests` row"
         );
         assert_eq!(ids(RowSet::All).len(), 6);
+        assert_eq!(
+            ids(RowSet::Land).len(),
+            6,
+            "the land set keeps every row in the table; the slow ones are turned into skips after"
+        );
+    }
+
+    /// `./dev land`'s slim push check (decision 788 b): the fast rows stay runnable, every slow row becomes a skip that names the landing CI
+    /// run, and none is dropped from the table or passed (ER-33).
+    #[test]
+    fn the_land_set_runs_the_fast_rows_and_shows_each_host_test_row_as_skipped_for_the_landing_run() {
+        use crate::pre_push::gates::gate;
+        use crate::pre_push::push_shape::skip_for_landing;
+        use crate::pre_push::skip::{LANDING_CI_PREFIX, NotHere, SkipReason};
+        let run = |id: &str| Planned::Run(gate(id.into(), "", "true", &[], 0, String::new()));
+        let plan = vec![
+            run("fmt crates"),
+            run("tests crates"),
+            run("tests tools/paddock-dev"),
+            run("conformance-tests"),
+            run("clippy crates"),
+            run("member-audits"),
+        ];
+        let (out, left_out) = skip_for_landing(select(plan, RowSet::Land));
+        assert_eq!(left_out, 2, "tests crates and tests tools/paddock-dev");
+        let ran: Vec<&str> = out
+            .iter()
+            .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.as_str()) } else { None })
+            .collect();
+        assert_eq!(ran, ["fmt crates", "conformance-tests", "clippy crates", "member-audits"]);
+        for id in ["tests crates", "tests tools/paddock-dev"] {
+            let p = out
+                .iter()
+                .find(|p| id_of(p) == id)
+                .unwrap_or_else(|| panic!("{id} vanished from the table"));
+            let Planned::Skip { reason, .. } = p else {
+                panic!("{id} is not a skip: it would read as run or passed")
+            };
+            assert_eq!(reason, &SkipReason::NotHere(NotHere::LandingCi));
+            assert!(reason.text().starts_with(LANDING_CI_PREFIX), "{}", reason.text());
+        }
     }
 
     #[test]
