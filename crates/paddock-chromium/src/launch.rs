@@ -905,6 +905,8 @@ impl Chromium {
     /// Closes the browser the way a user would: sends `Browser.close` and waits for the exit, all within the one `grace`; then ends
     /// what is left of the tree and removes a throwaway profile. A browser that reported a download has its tabs closed and its
     /// downloads ended first, in at most half of the grace whatever their number, so one that does not comply still has time to quit.
+    /// For a kept profile this means that after any reported download the open tabs are closed before the browser quits, so Chrome
+    /// may not offer to restore them at its next start.
     ///
     /// Chrome on macOS holds a quit that finds a download in progress on a modal alert nobody answers (`NSAlert runModal`; CI run
     /// 11032 waited 300 s), and from then on answers no DevTools command, so a cancel after `Browser.close` cannot help. The limit
@@ -918,24 +920,27 @@ impl Chromium {
         self.stop.cancel();
         let mut exited = !self.proc().is_running();
         if !exited && !self.conn.is_closed() {
-            self.end_downloads(grace / 2);
-            let answer = self.conn.call(
-                None,
-                "Browser.close",
-                json!({}),
-                end.saturating_duration_since(Instant::now())
-                    .min(Duration::from_secs(2)),
-            );
-            self.close_answered = Some(answer.is_ok());
-            if let Err(e) = answer {
-                // Not an error to the caller (a closing browser may drop the connection before it answers), but the
-                // reason a close was slow or forced.
-                log::debug!("Browser.close was not answered: {e}");
+            let tabs = self.end_downloads(grace / 2);
+            let left = || end.saturating_duration_since(Instant::now());
+            if tabs != Tabs::BrowserQuit {
+                let answer = self.conn.call(
+                    None,
+                    "Browser.close",
+                    json!({}),
+                    left().min(Duration::from_secs(2)),
+                );
+                self.close_answered = match &answer {
+                    // It quit on its own once its tabs were closed, before it read the command.
+                    Err(Error::Closed) if tabs != Tabs::Kept => None,
+                    answer => Some(answer.is_ok()),
+                };
+                if let Err(e) = answer {
+                    // Not an error to the caller (a closing browser may drop the connection before it answers), but the
+                    // reason a close was slow or forced.
+                    log::debug!("Browser.close was not answered: {e}");
+                }
             }
-            while !exited && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(25));
-                exited = !self.proc().is_running();
-            }
+            exited = self.wait_exit(left());
         }
         if !exited {
             log::warn!(
@@ -951,47 +956,77 @@ impl Chromium {
         exited
     }
 
-    /// Makes sure the `Browser.close` that follows finds no download in progress, within `budget`: closes the tabs, so that no page
-    /// starts another one, and then cancels what is left. Only for a browser that reported a download at all. What is left when
-    /// the budget is over is logged and the close goes on.
-    fn end_downloads(&self, budget: Duration) {
-        let begun = self.conn.downloads_begun();
-        if begun == 0 {
-            return;
-        }
-        let start = Instant::now();
-        let left = || budget.saturating_sub(start.elapsed());
-        log::info!(
-            "{begun} download(s) began in this browser: closing its tabs and ending the downloads in progress before Browser.close, at most {budget:?}"
-        );
-        let open = self.close_tabs(&left);
-        let live = self.conn.end_downloads(left());
-        if live.is_empty() && open == 0 {
-            log::info!("No tab and no download is left after {:?}", start.elapsed());
-        } else {
-            log::warn!(
-                "{open} tab(s) and {} download(s) are left after {:?}; Browser.close may not end the browser: {live:?}",
-                live.len(),
-                start.elapsed()
-            );
+    /// Waits, at most `allowed`, until the browser's process ended; whether it did.
+    fn wait_exit(&self, allowed: Duration) -> bool {
+        let end = Instant::now() + allowed;
+        loop {
+            if !self.proc().is_running() {
+                return true;
+            }
+            if Instant::now() >= end {
+                self.conn.ran_out(allowed);
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
 
-    /// Closes every tab, the ones that open meanwhile too, while there is time `left`; returns how many the last look still saw.
-    fn close_tabs(&self, left: &dyn Fn() -> Duration) -> usize {
+    /// Makes sure the `Browser.close` that follows finds no download in progress, within `budget`: cancels the downloads in
+    /// progress, closes the tabs, so that no page starts another one, and cancels what began meanwhile. The tabs get at most half
+    /// of the budget, so one that does not close leaves time for the downloads. Only for a browser that reported a download at
+    /// all. What is left when the budget is over is logged and the close goes on. Returns how the tabs ended.
+    fn end_downloads(&self, budget: Duration) -> Tabs {
+        let begun = self.conn.downloads_begun();
+        if begun == 0 {
+            return Tabs::Kept;
+        }
+        let start = Instant::now();
+        log::info!(
+            "{begun} download(s) began in this browser: ending the ones in progress and closing its tabs before Browser.close, at most {budget:?}"
+        );
+        self.conn.cancel_downloads();
+        let tabs = self.close_tabs(budget / 2);
+        if tabs == Tabs::BrowserQuit {
+            log::info!(
+                "The browser quit with its last tab after {:?}",
+                start.elapsed()
+            );
+            return tabs;
+        }
+        let live = self
+            .conn
+            .end_downloads(budget.saturating_sub(start.elapsed()));
+        if live.is_empty() && tabs == Tabs::Closed {
+            log::info!("No tab and no download is left after {:?}", start.elapsed());
+        } else {
+            log::warn!(
+                "Before Browser.close, after {:?}: tabs {tabs:?}, {} download(s) in progress {live:?}; it may not end the browser",
+                start.elapsed(),
+                live.len()
+            );
+        }
+        tabs
+    }
+
+    /// Closes every tab, the ones that open meanwhile too, in at most `budget`.
+    fn close_tabs(&self, budget: Duration) -> Tabs {
+        let start = Instant::now();
+        let left = || budget.saturating_sub(start.elapsed());
         let mut asked = std::collections::HashSet::new();
         loop {
-            let seen = self.conn.call(None, "Target.getTargets", json!({}), left());
-            let pages = match &seen {
-                Ok(r) => page_targets(r),
+            let pages = match self.conn.call(None, "Target.getTargets", json!({}), left()) {
+                Ok(r) => page_targets(&r),
+                Err(Error::Closed) => return Tabs::BrowserQuit,
                 Err(e) => {
-                    // A browser that quit with its last tab ends here too.
                     log::debug!("The tabs could not be listed before the close: {e}");
-                    return 0;
+                    return Tabs::Unknown;
                 }
             };
-            if pages.is_empty() || left().is_zero() {
-                return pages.len();
+            if pages.is_empty() {
+                return Tabs::Closed;
+            }
+            if left().is_zero() {
+                return Tabs::Open(pages.len());
             }
             // per-item: `Target.closeTarget` takes one tab and DevTools has no bulk form; no answer is waited for, the next list is.
             for id in pages
@@ -1015,7 +1050,7 @@ impl Chromium {
     }
 
     /// Whether the browser answered the last `Browser.close` that [`close_gracefully`](Self::close_gracefully) sent
-    /// (`None` when none was sent: the browser or its connection had ended already). For a slow or forced close it tells
+    /// (`None` when none was sent: the browser or its connection had ended already, or it quit when its last tab was closed). For a slow or forced close it tells
     /// "the browser never took the request" from "it took it and was slow to exit".
     pub fn close_answered(&self) -> Option<bool> {
         self.close_answered
@@ -1046,6 +1081,21 @@ impl Drop for Chromium {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// How the tabs of a browser about to be closed ended ([`Chromium::end_downloads`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tabs {
+    /// None was closed: the browser never reported a download.
+    Kept,
+    /// All are closed.
+    Closed,
+    /// This many were still open at the last look.
+    Open(usize),
+    /// The browser did not list them in time: how many are open is not known.
+    Unknown,
+    /// The connection ended while they were being closed: the browser quit with its last tab.
+    BrowserQuit,
 }
 
 /// The pages (tabs and windows) in an answer to `Target.getTargets`.

@@ -5712,10 +5712,10 @@ download and the close, and the longest cancel measured here was 86 ms, so why i
 
 **Both ways (pinned Chrome 156, one Mac, one worker, interleaved):** close on the answer of the load: 7 of 20 never exited; close after the
 browser's own `canceled` report: 0 of 20. **Fix:** the page asks for download events, a load that became a download returns only once the
-browser reported that download ended, and `close_gracefully` closes the tabs and cancels what is still downloading before `Browser.close`. A first
+browser reported that download ended, and `close_gracefully` cancels the downloads in progress, closes the tabs and cancels what began meanwhile, before `Browser.close`. A first
 version that looked only at close time still hung once in 60 runs: the event that a download began can come after the answer too. A
 second version cancelled the known downloads but left the tabs open: a page that started 20 downloads still held the quit, because the next
-one began after the last look. So the source goes first: the tabs are closed, then the downloads ended (40 of 40 exits on the same page).
+one began after the last look. So the source goes too: the tabs are closed before the last look (9 of 12 closes hung without that, 0 of 60 with it, same page).
 Nothing helps afterwards: once `Browser.close` has met a download, Chrome answers no DevTools command (a cancel sent 30 or 500 ms later: no
 answer and no exit, 10 of 10). The limit that stays is a browser's very first download beginning between the look and `Browser.close`.
 

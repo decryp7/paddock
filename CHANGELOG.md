@@ -7,7 +7,8 @@ Conventional Commits; one semver tag for the whole repo.
 ### `paddock-chromium`: a browser closed right after a download quits by itself
 - `Page::navigate` on an address that turns into a download returns its error only once the browser reported the denied download ended (within
   the load's timeout, and at once when the tab or the connection goes). When the browser reported any download,
-  `Chromium::close_gracefully` closes the tabs and then cancels what is still downloading, all together, before it sends `Browser.close`. Chrome on macOS held a quit during a download on a modal alert nobody answers (CI
+  `Chromium::close_gracefully` cancels what is still downloading, all together, closes the tabs and cancels what began meanwhile, before it
+  sends `Browser.close` (a kept profile's open tabs may then not be offered for restoring). Chrome on macOS held a quit during a download on a modal alert nobody answers (CI
   run 11032). New on `Connection`: `downloads_in_progress`, `wait_downloads_ended` and `end_downloads`.
 - The whole close now fits in the one `grace` its caller gives: the downloads get at most half, and the answer to `Browser.close` and the exit
   share the rest (before, the answer's up to 2 s came on top). Limit: a browser's very first download, begun between the look and

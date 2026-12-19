@@ -91,6 +91,8 @@ pub enum UserAction {
     StartDownload,
     /// The page starts another download by itself whenever none is in progress, until its tab is closed.
     KeepDownloading,
+    /// The browser quits when its last tab is closed over DevTools (as Chrome may outside macOS).
+    QuitWithLastTab,
     /// `Browser.cancelDownload` is never answered nor carried out (a wedged browser).
     IgnoreCancels,
     /// `Browser.cancelDownload` is refused as Chrome refuses one whose download ended already, and no event says that it ended.
@@ -126,6 +128,7 @@ impl UserAction {
             UserAction::FinishDownloads => "finish-downloads",
             UserAction::StartDownload => "start-download",
             UserAction::KeepDownloading => "keep-downloading",
+            UserAction::QuitWithLastTab => "quit-with-last-tab",
             UserAction::IgnoreCancels => "ignore-cancels",
             UserAction::RefuseCancels => "refuse-cancels",
             UserAction::SilentDownloads => "silent-downloads",
@@ -384,6 +387,7 @@ static DOWNLOADS_FINISHED: AtomicBool = AtomicBool::new(false);
 /// How many downloads the page was told to start by itself so far.
 static PAGE_DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
 static PAGE_KEEPS_DOWNLOADING: AtomicBool = AtomicBool::new(false);
+static QUITS_WITH_LAST_TAB: AtomicBool = AtomicBool::new(false);
 static CANCELS_IGNORED: AtomicBool = AtomicBool::new(false);
 static CANCELS_REFUSED: AtomicBool = AtomicBool::new(false);
 static DOWNLOADS_SILENT: AtomicBool = AtomicBool::new(false);
@@ -481,6 +485,7 @@ fn apply_control() {
             "slow-downloads" => DOWNLOADS_SLOW.store(true, Ordering::SeqCst),
             "finish-downloads" => DOWNLOADS_FINISHED.store(true, Ordering::SeqCst),
             "keep-downloading" => PAGE_KEEPS_DOWNLOADING.store(true, Ordering::SeqCst),
+            "quit-with-last-tab" => QUITS_WITH_LAST_TAB.store(true, Ordering::SeqCst),
             "ignore-cancels" => CANCELS_IGNORED.store(true, Ordering::SeqCst),
             "refuse-cancels" => CANCELS_REFUSED.store(true, Ordering::SeqCst),
             "silent-downloads" => DOWNLOADS_SILENT.store(true, Ordering::SeqCst),
@@ -802,6 +807,12 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         if loads && !closed && !LOADS_STALLED.load(Ordering::SeqCst) {
             let ev = json!({"method": "Page.loadEventFired", "sessionId": "S1", "params": {}});
             let _ = ws.send(Message::text(ev.to_string()));
+        }
+        if method == "Target.closeTarget"
+            && QUITS_WITH_LAST_TAB.load(Ordering::SeqCst)
+            && closed_targets().len() >= tabs + CREATED.load(Ordering::SeqCst)
+        {
+            std::process::exit(0);
         }
         if method == "Browser.close" && !live_downloads().is_empty() {
             // Chrome on macOS: the quit waits on a modal "download in progress" alert that nobody answers.

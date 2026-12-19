@@ -59,6 +59,8 @@ struct Events {
     begun: u64,
     /// The `Browser.cancelDownload` commands not answered yet: command id to the download's guid ([`Connection::end_downloads`]).
     cancels: HashMap<u64, String>,
+    /// The downloads in progress that were asked to end already, so none is cancelled twice.
+    asked: HashSet<String>,
 }
 
 struct Inner {
@@ -265,7 +267,7 @@ impl Connection {
         Duration::from_micros(self.inner.expired_us.load(Ordering::Acquire))
     }
 
-    fn ran_out(&self, allowed: Duration) {
+    pub(crate) fn ran_out(&self, allowed: Duration) {
         let us = u64::try_from(allowed.as_micros()).unwrap_or(u64::MAX);
         self.inner.expired_us.fetch_add(us, Ordering::AcqRel);
     }
@@ -454,36 +456,46 @@ impl Connection {
         }
     }
 
-    /// Cancels every download in progress, the ones that begin meanwhile too, and waits until none is left: at most `timeout` for
-    /// all of it, however many there are and whether or not the browser answers. The cancels go out together and only the
-    /// downloads' ends are waited for, never an answer. Returns the downloads still in progress.
+    /// Asks the browser to cancel every download in progress that was not asked to end yet, all together; waits for nothing.
+    pub fn cancel_downloads(&self) {
+        self.ask_cancels(&mut lock(&self.inner.events));
+    }
+
+    fn ask_cancels(&self, g: &mut Events) {
+        let fresh: Vec<String> = g
+            .downloads
+            .iter()
+            .filter(|guid| !g.asked.contains(*guid))
+            .cloned()
+            .collect();
+        // per-item: `Browser.cancelDownload` takes one guid and DevTools has no bulk form; nothing is waited for in between.
+        for guid in fresh {
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            let msg =
+                json!({"id": id, "method": "Browser.cancelDownload", "params": {"guid": guid}});
+            log::debug!("Cancelling the download {guid} (id {id})");
+            g.cancels.insert(id, guid.clone());
+            g.asked.insert(guid);
+            // A failure means the writer ended; it marks the connection closed, which ends every wait.
+            let _ = self.out.send(msg.to_string());
+        }
+    }
+
+    /// [`Connection::cancel_downloads`], for the ones that begin meanwhile too, and waits until none is left: at most `timeout` for
+    /// all of it, however many there are and whether or not the browser answers. Only the downloads' ends are waited for, never an
+    /// answer. Returns the downloads still in progress (each asked to end, even with no time left).
     pub fn end_downloads(&self, timeout: Duration) -> Vec<String> {
         let end = Instant::now() + timeout;
-        let mut asked: HashSet<String> = HashSet::new();
         let mut g = lock(&self.inner.events);
         loop {
-            let live: Vec<String> = g.downloads.iter().cloned().collect();
-            if live.is_empty() || self.is_closed() {
-                return live;
+            if g.downloads.is_empty() || self.is_closed() {
+                return g.downloads.iter().cloned().collect();
             }
+            self.ask_cancels(&mut g);
             let Some(left) = end.checked_duration_since(Instant::now()) else {
                 self.ran_out(timeout);
-                return live;
+                return g.downloads.iter().cloned().collect();
             };
-            // per-item: `Browser.cancelDownload` takes one guid and DevTools has no bulk form; nothing is waited for in between.
-            for guid in live {
-                if asked.contains(&guid) {
-                    continue;
-                }
-                let id = self.next.fetch_add(1, Ordering::Relaxed);
-                let msg =
-                    json!({"id": id, "method": "Browser.cancelDownload", "params": {"guid": guid}});
-                log::debug!("Cancelling the download {guid} (id {id})");
-                g.cancels.insert(id, guid.clone());
-                asked.insert(guid);
-                // A failure means the writer ended; it marks the connection closed, which ends this wait.
-                let _ = self.out.send(msg.to_string());
-            }
             self.inner.download_waits.fetch_add(1, Ordering::AcqRel);
             g = self
                 .inner
@@ -711,6 +723,7 @@ fn cancel_answered(inner: &Inner, id: u64, error: Option<&Value>) {
     log::info!("The browser refused to cancel the download {guid}: {message}");
     if message.contains("No download item found") {
         g.downloads.remove(&guid);
+        g.asked.remove(&guid);
         drop(g);
         inner.cv.notify_all();
     }
@@ -738,6 +751,7 @@ fn track_download(inner: &Inner, method: &str, params: &Value) -> bool {
             Some("inProgress") | None => false,
             Some(state) => {
                 let ended = g.downloads.remove(guid);
+                g.asked.remove(guid);
                 if ended {
                     log::debug!("A download ended ({state}): {guid}");
                 }

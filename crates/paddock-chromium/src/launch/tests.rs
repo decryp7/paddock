@@ -561,11 +561,64 @@ fn a_close_stays_within_its_grace_however_many_downloads_a_wedged_browser_has() 
     let grace = Duration::from_millis(200);
     let before = b.conn.expired_waits();
     assert!(!b.close_gracefully(grace), "it had to be ended");
+    // Ten downloads that never ended were there to wait for, and the wait for the exit ran out as well: each wait counts the time
+    // it was allowed, so a second budget for any of them shows here however slow the machine is.
+    assert_eq!(b.conn.downloads_in_progress().len(), 10);
     let waited_out = b.conn.expired_waits() - before;
     assert!(
-        waited_out > Duration::ZERO && waited_out <= grace,
-        "the waits that ran out add up to {waited_out:?}, over the grace of {grace:?}"
+        waited_out <= grace,
+        "the waits that ran out were allowed {waited_out:?}, over the grace of {grace:?}"
     );
+}
+
+/// The known downloads are cancelled before the tabs are closed, so a tab that takes long to close cannot keep a cancel back; and
+/// the look after the tabs cancels what began meanwhile even when the time is over.
+#[test]
+fn a_close_cancels_the_downloads_before_the_tabs_and_again_with_no_time_left() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    let _p = b.start_page().unwrap();
+    page_downloads(&f, &b, 1);
+    let _ = b.conn.end_downloads(Duration::ZERO);
+    wait_until(
+        "the cancel ends the download, sent with no time left",
+        || b.conn.downloads_in_progress().is_empty(),
+    );
+    f.fake.act(UserAction::StartDownload).unwrap();
+    wait_until("the next download begins", || b.downloads_begun() == 2);
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    let calls = f.fake.calls();
+    let last_cancel = calls.iter().rposition(|c| c == "Browser.cancelDownload");
+    let tab = calls.iter().position(|c| c == "Target.closeTarget");
+    assert!(last_cancel.is_some() && last_cancel < tab, "{calls:?}");
+}
+
+/// A browser that quits when its last tab is closed exited by itself, and no `Browser.close` was sent to go unanswered.
+#[test]
+fn a_browser_that_quits_with_its_last_tab_was_not_asked_to_close() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    f.fake.act(UserAction::SlowDownloads).unwrap();
+    f.fake.act(UserAction::QuitWithLastTab).unwrap();
+    let _p = b.start_page().unwrap();
+    page_downloads(&f, &b, 1);
+    // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    assert_eq!(b.close_answered(), None, "{:?}", f.fake.calls());
+}
+
+/// A list of the tabs that did not come in time says nothing about them: never "no tab is left".
+#[test]
+fn tabs_that_could_not_be_listed_are_unknown_not_closed() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let mut b = f.launch();
+    let _p = b.start_page().unwrap();
+    f.fake.act(UserAction::HoldPageList).unwrap();
+    // conformance: expiry-under-test — the fake holds the list back, so the wait for it runs out
+    assert_eq!(b.close_tabs(Duration::from_millis(50)), Tabs::Unknown);
+    b.kill();
 }
 
 /// Many downloads are all cancelled, and the browser then exits by itself.
@@ -661,11 +714,15 @@ fn a_load_whose_download_never_ends_or_is_never_reported_ends_with_its_time() {
         let e = p.navigate("https://a.test/z.zip", time);
         let e = e.unwrap_err().to_string();
         assert!(e.contains("file download"), "{act:?}: {e}");
-        assert_eq!(b.conn.downloads_in_progress().len(), left, "{act:?}");
+        // There was a download to wait for (the report may come after a load whose time is over), and nothing ended it.
+        wait_until("the fake's download begins and is as reported", || {
+            f.fake.calls().iter().any(|c| c == "download began")
+                && b.conn.downloads_in_progress().len() == left
+        });
         let waited_out = b.conn.expired_waits();
         assert!(
-            waited_out > Duration::ZERO && waited_out <= time,
-            "{act:?}: waited {waited_out:?} of the load's {time:?}"
+            waited_out <= time,
+            "{act:?}: its waits were allowed {waited_out:?}, over the load's {time:?}"
         );
     }
 }
