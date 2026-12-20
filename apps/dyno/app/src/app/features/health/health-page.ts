@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, OnInit, computed, effect, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, computed, effect, inject, linkedSignal } from '@angular/core';
 import { isNotBuilt } from '../../core/command-error';
 import { ReadingSource } from '../../core/reading-source';
 import { PdCell, PdTable, type PdColumn } from '@decryp7/paddock-ui/table';
@@ -44,8 +44,8 @@ const IMPACT_ORDER: Record<ImpactRating, number> = { notMeasured: 0, low: 1, med
           <h2><dy-icon name="power" /> Start-up items</h2>
           <span class="spacer"></span>
           <div class="filters" role="group" aria-label="Hide from the list">
-            <mat-checkbox [checked]="filter().hideOs" (change)="toggle('hideOs')">Hide system entries <span class="num">{{ store.startupCounts().os }}</span></mat-checkbox>
-            <mat-checkbox [checked]="store.startupSignerRead() && filter().hideSigned" [disabled]="!store.startupSignerRead()" [aria-describedby]="store.startupSignerRead() ? '' : 'signer-not-read'" (change)="toggle('hideSigned')" data-testid="hide-signed">Hide signed apps <span class="num">{{ store.startupCounts().signed }}</span></mat-checkbox>
+            <mat-checkbox [checked]="filter().hideOs" [disabled]="!settled()" (change)="toggle('hideOs')">Hide system entries <span class="num">{{ store.startupCounts().os }}</span></mat-checkbox>
+            <mat-checkbox [checked]="store.startupSignerRead() && filter().hideSigned" [disabled]="!settled() || !store.startupSignerRead()" [aria-describedby]="store.startupSignerRead() ? '' : 'signer-not-read'" (change)="toggle('hideSigned')" data-testid="hide-signed">Hide signed apps <span class="num">{{ store.startupCounts().signed }}</span></mat-checkbox>
           </div>
         </div>
         @if (startupGap(); as gap) {
@@ -104,6 +104,17 @@ export class HealthPage implements OnInit {
     const e = this.store.startupError();
     return isNotBuilt(e) ? e : null;
   });
+  /** The start-up list has answered once. It stays true while the list is read again, so a filter in use is never disabled under the keyboard. */
+  private readonly startupAnswered = linkedSignal<boolean, boolean>({
+    source: () => this.store.startupLoaded() || this.store.startupError() !== null,
+    computation: (now, previous) => now || (previous?.value ?? false),
+  });
+  /**
+   * Nothing that arrives can move the start-up filters any more: the score above them (as tall as its reasons, so no space can be kept for it)
+   * and the counts in their labels are there, or failed. Until then they are disabled: a click pressed on a filter and released after the score
+   * pushed it down is lost (nightlies 10038 and 11079; Debrief's ADR 0061 has the rule).
+   */
+  protected readonly settled = computed(() => (this.store.report() !== null || this.store.reportError() !== null) && this.startupAnswered());
   protected readonly hidden = computed(() => this.store.startupCounts().total - this.store.startup().length);
   protected readonly emptyTitle = computed(() => (this.hidden() > 0 ? 'Everything is hidden by the filter' : 'No startup items'));
   protected readonly emptyText = computed(() =>
