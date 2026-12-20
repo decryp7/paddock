@@ -284,7 +284,7 @@ mod tests {
         );
         let note = fix_items::note_path(dir.path());
         assert!(
-            !note.starts_with(dir.path().join("docs")) && !note.to_string_lossy().contains("/docs/"),
+            !note.starts_with(dir.path().join("docs")) && !note.components().any(|c| c.as_os_str() == "docs"),
             "{note:?}"
         );
         let text = std::fs::read_to_string(&note).unwrap();
@@ -296,11 +296,14 @@ mod tests {
         ] {
             assert!(text.contains(want), "the note lacks {want}: {text}");
         }
-        let said = format!("{report:?}");
+        // The report's own text and data, never its Debug form: Debug doubles every backslash, so a Windows path would never match.
+        let where_ = note.display().to_string();
         assert!(
-            said.contains(&note.display().to_string()) && said.contains("copies these bullets"),
-            "{said}"
+            report.text.contains(&where_) && report.text.contains("copies these bullets"),
+            "{}",
+            report.text
         );
+        assert_eq!(report.data["note"].as_str(), Some(where_.as_str()), "{}", report.data);
         // Once: the same run again writes nothing more.
         record_landing(dir.path(), "ci.yml", sha, v(), true).unwrap();
         assert_eq!(std::fs::read_to_string(&note).unwrap(), text);
