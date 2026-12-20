@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { main } from '../src/cli.mjs';
 import { inMonorepoApp } from '../src/sync/main.mjs';
-import { blockFiles, PADDOCK } from './helpers.mjs';
+import { blockFiles, makeTempDir, PADDOCK } from './helpers.mjs';
 
 const write = (root, files) => {
   for (const [p, c] of Object.entries(files)) {
@@ -19,7 +18,7 @@ const snapshot = (root, dir = '') =>
 // ER-14: temp trees only. An app folder in a monorepo carries no per-repository baseline (C28 is not run there), so `sync --write`
 // there must touch only the shared blocks whose source changed, and leave every other file byte for byte as it was.
 test('sync --write in a monorepo app folder rewrites only the outdated block, not the baseline files', async () => {
-  const mono = mkdtempSync(join(tmpdir(), 'sync-blocks-'));
+  const mono = makeTempDir('sync-blocks-');
   try {
     for (const d of [join('.gitea'), join('tools', 'paddock-dev')]) mkdirSync(join(mono, d), { recursive: true });
     const root = join(mono, 'apps', 'demo');
@@ -44,7 +43,7 @@ test('sync --write in a monorepo app folder rewrites only the outdated block, no
 });
 
 test('--blocks-only skips the baseline anywhere; a folder outside a monorepo is not a monorepo app', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'sync-blocks-'));
+  const root = makeTempDir('sync-blocks-');
   try {
     assert.equal(inMonorepoApp(root), false);
     write(root, { ...blockFiles('demo'), 'cliff.toml': 'own\n' });
@@ -57,7 +56,7 @@ test('--blocks-only skips the baseline anywhere; a folder outside a monorepo is 
 });
 
 test('an unmarked whole-file block keeps the app\'s own text below it', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'sync-blocks-'));
+  const root = makeTempDir('sync-blocks-');
   try {
     write(root, { ...blockFiles('demo'), 'docs/suite-lessons.md': '# Lessons shared across the suite\n\n- An app lesson that must survive.\n' });
     const code = await main(['sync', '--app', 'demo', '--root', root, '--paddock', PADDOCK, '--write', '--blocks-only'], { log: () => {}, err: () => {} });

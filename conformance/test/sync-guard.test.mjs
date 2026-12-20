@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { main } from '../src/cli.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 // Only ever a temp tree shaped like the monorepo root (ER-14): if the guard broke, `sync --write` would write there, not here.
 test('sync --write refuses a monorepo root and names the next step; nothing is written', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'sync-guard-'));
+  const root = makeTempDir('sync-guard-');
   try {
     for (const d of ['apps', '.gitea', join('tools', 'paddock-dev')]) mkdirSync(join(root, d), { recursive: true });
     const before = readdirSync(root).sort();
@@ -22,7 +22,7 @@ test('sync --write refuses a monorepo root and names the next step; nothing is w
 });
 
 test('a folder that is not a monorepo root is not refused by the guard', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'sync-guard-'));
+  const root = makeTempDir('sync-guard-');
   try {
     const errs = [];
     await main(['sync', '--app', 'x', '--root', root, '--paddock', root], { log: () => {}, err: (m) => errs.push(m) });

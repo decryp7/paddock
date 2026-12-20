@@ -94,7 +94,7 @@ fn config_digest(exec: &dyn Exec, root: &Path, text: &str) -> Result<String, Cli
     Ok(out.trim().to_string())
 }
 
-/// Whether a config sets nothing but the build folder (`target-dir` in `[build]`, or a top-level dotted `build.target-dir`, and the
+/// Whether a config sets nothing but the build folder or the compile wrapper (`target-dir` or `rustc-wrapper` in `[build]`, or the top-level dotted `build.` forms, and the
 /// path remap of that folder that `ci_host::build_folder` writes next to it), besides blank lines and comments: such a file is not
 /// hashed, because the build folder never changes the binary (as `CARGO_TARGET_DIR` does not; the remap only renames the folder in
 /// the paths the binary embeds), and CI's build-folder action writes one next to the tool in the middle of a job. The remap is the one
@@ -124,8 +124,10 @@ pub fn only_names_build_folder(config: &str) -> bool {
             }
             continue;
         }
-        let build_folder = (section == "[build]" && assigns(line, "target-dir"))
-            || (section.is_empty() && assigns(line, "build.target-dir"))
+        // `rustc-wrapper` (the local sccache's machine file names its shim there) changes which program compiles, never what it
+        // compiles to: it does not count either. Mirrored in the `dev` wrapper's `only_build_folder`.
+        let build_folder = (section == "[build]" && (assigns(line, "target-dir") || assigns(line, "rustc-wrapper")))
+            || (section.is_empty() && (assigns(line, "build.target-dir") || assigns(line, "build.rustc-wrapper")))
             || (section == REMAP_TABLE && remap_line(line));
         if !build_folder {
             return false;
@@ -506,6 +508,22 @@ mod tests {
         assert_eq!(compiler_lines(&other_host), compiler_lines(a));
         assert_ne!(compiler_lines(&a.replace("1.99.0", "1.99.1")), compiler_lines(a));
         assert_ne!(compiler_lines(&a.replace("abc", "abd")), compiler_lines(a));
+    }
+
+    #[test]
+    fn a_config_that_only_names_the_compile_wrapper_or_the_build_folder_is_not_hashed_and_anything_else_is() {
+        let wrapper = |p: &str| format!("# Written by a tool\n[build]\nrustc-wrapper = \"{p}\"\n");
+        assert!(only_names_build_folder(&wrapper("/a/0.20.1/shim/sccache")));
+        assert!(only_names_build_folder(&wrapper("/b/0.22.0/shim/sccache")));
+        assert!(only_names_build_folder("build.rustc-wrapper = \"/w\"\nbuild.target-dir = \"t\"\n"));
+        // Another target, a flag, a job count or any other table still counts.
+        assert!(!only_names_build_folder(&format!(
+            "{}target = \"wasm32-unknown-unknown\"\n",
+            wrapper("/w")
+        )));
+        assert!(!only_names_build_folder(&format!("{}rustflags = [\"-Cx\"]\n", wrapper("/w"))));
+        assert!(!only_names_build_folder(&format!("{}[target.x]\nlinker = \"l\"\n", wrapper("/w"))));
+        assert!(!only_names_build_folder("[build]\nrustc-wrapperx = \"w\"\n"));
     }
 
     #[test]

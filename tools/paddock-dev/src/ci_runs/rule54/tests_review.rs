@@ -196,6 +196,7 @@ fn a_row_knows_whether_its_gates_were_on_and_a_workflow_without_a_gates_input_al
             expected_minutes: None,
         },
         own_workflow: false,
+        bundled: false,
     };
     let rows = execute(
         &[t(true), t(false)],
@@ -352,16 +353,6 @@ fn a_green_run_is_green_only_when_the_gates_and_an_installer_show_in_its_passed_
     // With the gates off (an active app's run, rule 54 (a3)) only the installers are asked.
     assert_eq!(
         judge(&read_with("success", &["bundle (macos-latest)"]), &t, false, &register()),
-        Verdict::Green
-    );
-    // Since decision 509 the demos take `gates`: gates off asks only the installers.
-    assert_eq!(
-        judge(
-            &read_with("success", &["bundle (macos-latest)"]),
-            &real_target("shell-demo"),
-            false,
-            &register()
-        ),
         Verdict::Green
     );
     // An app with no `gates` input always runs them, so they are always asked (the demo's proof on a workflow without the input).
