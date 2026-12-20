@@ -1328,6 +1328,15 @@ fn functions(text: &str) -> Vec<Func> {
     out
 }
 
+/// Whether `body` calls the free function `name` (`name(` not preceded by an identifier character, `::` or `.`: `Command::new(` is not a
+/// call of a helper called `new`).
+fn calls(body: &str, name: &str) -> bool {
+    let needle = format!("{name}(");
+    body.match_indices(&needle).any(|(i, _)| {
+        body[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':' || c == '.'))
+    })
+}
+
 /// The tests of one file's text that read the real tree's model and are named for no class: a test whose body (or the body of a helper
 /// of the same file it calls) both builds the model (`read_graph(`, `build_world(`) and names the real tree's root.
 fn unclassed_whole_tree_tests(text: &str) -> Vec<String> {
@@ -1338,20 +1347,10 @@ fn unclassed_whole_tree_tests(text: &str) -> Vec<String> {
     let helpers: Vec<&str> = fns.iter().filter(|f| !f.test && reads(&f.body)).map(|f| f.name.as_str()).collect();
     fns.iter()
         .filter(|f| f.test && paddock_dev::test_cost::declared(&f.name).is_none() && !f.name.starts_with(NOT_IN_THE_CLASS))
-        .filter(|f| reads(&f.body) || helpers.iter().any(|h| f.body.contains(&format!("{h}("))))
+        .filter(|f| reads(&f.body) || helpers.iter().any(|h| calls(&f.body, h)))
         .map(|f| f.name.clone())
         .collect()
 }
-
-/// The tests that read the real tree and are not named for the class today. Shrink-only (ER-41): a new one is renamed, never added here.
-/// They are the golden planner tests, which copy the checked-out files of the real tree; renaming moves their recorded identity
-/// (docs/gates.toml, the golden records), so they join the class by their own change.
-const NOT_YET_IN_THE_CLASS: [&str; 4] = [
-    "recorded_command_line_cases_match_the_planners_answers_on_the_fixture_repository",
-    "a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does",
-    "a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches",
-    "an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active",
-];
 
 #[test]
 fn tree_a_test_that_reads_the_real_tree_model_is_named_for_the_whole_tree_class() {
@@ -1376,14 +1375,11 @@ fn tree_a_test_that_reads_the_real_tree_model_is_named_for_the_whole_tree_class(
             found.push((f.strip_prefix(manifest).unwrap().display().to_string(), name));
         }
     }
-    let new: Vec<_> = found.iter().filter(|(_, n)| !NOT_YET_IN_THE_CLASS.contains(&n.as_str())).collect();
     assert!(
-        new.is_empty(),
+        found.is_empty(),
         "a test that builds the repository model of the real tree must start with `graph_` or `tree_` (src/test_cost.rs), because the \
-         whole-tree class runs in every diff run (NEW-whole-tree-tests-always-run): {new:?}"
+         whole-tree class runs in every diff run (NEW-whole-tree-tests-always-run); no exception list exists: {found:?}"
     );
-    let gone: Vec<_> = NOT_YET_IN_THE_CLASS.iter().filter(|n| !found.iter().any(|(_, f)| f == *n)).collect();
-    assert!(gone.is_empty(), "these are in the class or gone now: remove them from NOT_YET_IN_THE_CLASS: {gone:?}");
 }
 
 #[test]
@@ -1395,6 +1391,8 @@ fn tree_the_whole_tree_audit_sees_a_planted_test_and_a_helper_of_one_level_and_i
     assert!(unclassed_whole_tree_tests(&planted.replace("plan_reads_everything", "tree_plan_reads_everything")).is_empty());
     let helper = "fn world() {\n    build_world(&repo_root(), &h);\n}\n#[test]\nfn uses_it() {\n    world();\n}\n";
     assert_eq!(unclassed_whole_tree_tests(helper), ["uses_it"]);
+    let method = "fn new() {\n    read_graph(&root(), &h);\n}\n#[test]\nfn builds_a_command() {\n    Command::new(\"git\");\n}\n";
+    assert!(unclassed_whole_tree_tests(method).is_empty(), "a path call of another `new` is not the helper");
     let fixture = "#[test]\nfn reads_a_fixture() {\n    let g = read_graph(d.path(), &h).unwrap();\n}\n";
     assert!(unclassed_whole_tree_tests(fixture).is_empty(), "a fixture repository is not the real tree");
     assert!(unclassed_whole_tree_tests(&planted.replace("plan_reads_everything", "live_plan")).is_empty());
