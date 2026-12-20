@@ -878,6 +878,7 @@ mod tests {
             head: head.into(),
             apps: BTreeMap::from([("shell-demo".to_string(), BundleEntry::Due("its tauri.conf.json changed".into()))]),
             note: String::new(),
+            none: String::new(),
         };
         let line = declared(true, &[]).with_bundles(Some(record.clone())).line();
         assert!(

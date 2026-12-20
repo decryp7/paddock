@@ -16,18 +16,12 @@ inputs:
 runs:
   using: composite
   steps:
+    # On Windows the caller's job puts Git bash on PATH before this action (a `cmd` step: bash there is WSL until it does).
     # The Linux leg runs in the garage image (only `stable`): use it as it is, instead of downloading the pinned version named by
     # rust-toolchain.toml on every run. First, because build-jobs and job-isolation build ./dev (RUSTUP_TOOLCHAIN outranks the file).
     - if: runner.os == 'Linux'
       shell: bash
       run: echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
-
-    - name: Git bash on PATH (Windows)
-      if: runner.os == 'Windows'
-      shell: cmd
-      run: |
-        if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
-        echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
     - name: Build folder of the job (macOS)
       if: runner.os == 'macOS'

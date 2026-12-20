@@ -396,8 +396,9 @@ adds = true
 # What an app's installers are made from besides its code (rule 54 narrowed, user decision 2026-11-23; the counting run builds them when
 # one of these changes, user decision 784 (e)): the Tauri configurations, the icons, the bundler crate's manifest, lockfile and build script,
 # the sidecar (`agent/`, its `binaries/` and the `externalBin` it feeds) and the installer hooks of macOS and Windows. The app is the
-# second path segment, as in `icon-sources`; `release` makes it its installers, never its suite alone (a code change is the suite's).
-# A change the planner cannot place is everything, which makes every installer due; this list only says what is certain.
+# second path segment, as in `icon-sources`; `release` makes it its installers. The app's own code, a shared crate and a UI package reach the
+# app itself, and the planner builds the installers of an app so reached too (rule 54 (a0), (a6)): this list names what reaches the INSTALLERS
+# without reaching the app's suite. A change the planner cannot place is everything, which makes every installer due.
 name = "app-installers"
 files = ["apps/*/src-tauri/tauri.conf.json", "apps/*/src-tauri/tauri.*.conf.json", "apps/*/src-tauri/Cargo.toml", "apps/*/src-tauri/Cargo.lock", "apps/*/src-tauri/build.rs", "apps/*/src-tauri/icons/**", "apps/*/src-tauri/binaries/**", "apps/*/src-tauri/agent/**", "apps/*/src-tauri/macos/**", "apps/*/src-tauri/windows/**", "apps/*/app/src-tauri/tauri.conf.json", "apps/*/app/src-tauri/tauri.*.conf.json", "apps/*/app/src-tauri/Cargo.toml", "apps/*/app/src-tauri/Cargo.lock", "apps/*/app/src-tauri/build.rs", "apps/*/app/src-tauri/icons/**", "apps/*/app/src-tauri/binaries/**", "apps/*/app/src-tauri/windows/**"]
 reaches = ["app:{1}"]

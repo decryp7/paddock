@@ -168,6 +168,48 @@ fn the_bundle_action_and_its_script_reach_each_apps_installers_and_a_setup_only_
     assert!(!r.contains_key("app:dyno") && !r.contains_key("app:spotter"), "{r:?}");
 }
 
+/// Review P1-2 of 784e: an edit to the `bundle` job's own text in ci.yml seeds that job (not the whole workflow), and the job reaches every
+/// app as its INSTALLERS (`Release`): the job is a release job (it uses the release action `bundle-app`) that runs for every app
+/// (`any_bundle`). Positive control: the `ui` job beside it reaches no app's installers.
+#[test]
+fn an_edit_to_the_bundle_jobs_own_text_reaches_every_apps_installers() {
+    let ci = format!(
+        "{CI}  bundle:\n    if: ${{{{ needs.plan.outputs.any_bundle == 'true' }}}}\n    steps:\n      - uses: ./.gitea/actions/bundle-app\n"
+    );
+    let m = repo(true)
+        .with(".gitea/workflows/ci.yml", &ci)
+        .with(
+            ".gitea/actions/bundle-app/action.yml",
+            "runs:\n  using: composite\n  steps:\n    - run: bash scripts/demo/bundle.sh\n",
+        )
+        .with("scripts/demo/bundle.sh", "#!/bin/sh\necho bundle\n");
+    let mut a = adapter();
+    a.decl.release_actions.insert("bundle-app".to_string());
+    let adapters: Vec<Box<dyn Extractor>> = vec![Box::new(a)];
+    let b = build(&m.paths(), &m, &adapters);
+    assert!(b.errors.is_empty(), "{:?}", b.errors);
+    let model = b.model;
+    let from = |job: &str| {
+        let mut out: BTreeMap<String, BTreeSet<Reach>> = BTreeMap::new();
+        for (id, h) in model.reach_from(&[(job_id("ci.yml", job), format!("{job} changed in ci.yml"))]) {
+            for p in model.targets(&id, EdgeKind::Runs).into_iter().filter(|p| p.starts_with("app:")) {
+                out.entry(p.to_string()).or_default().extend(h.kinds.iter().copied());
+            }
+        }
+        out
+    };
+    let bundle = from("bundle");
+    for app in ["app:dyno", "app:spotter"] {
+        assert_eq!(
+            bundle[app],
+            set(&[Reach::Release]),
+            "{app}: the bundle job's own edit makes its installers due: {bundle:?}"
+        );
+    }
+    let ui = from("ui");
+    assert!(ui.is_empty() || ui.values().all(|k| !k.contains(&Reach::Release)), "{ui:?}");
+}
+
 #[test]
 fn every_ci_node_kind_is_emitted_and_owns_its_files() {
     let m = model(&repo(true));

@@ -1678,6 +1678,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
+      - name: Git bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
       - uses: ./.gitea/actions/bundle-app
         with:
           app: ${{ matrix.app }}

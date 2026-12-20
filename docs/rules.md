@@ -398,20 +398,17 @@ every open origin branch), which replaces every citation and sets the rule field
     records the plan output in the landing report. The counting full `ci.yml` run always runs. This is also how rule 50's train
     sequence reads. *Why:* each unaffected release gate cost up to 34 minutes of the single Mac runner per train (train 12:
     runs 8164, 8165, 8167, 8169, about 77 minutes in total).
-    (a3) (decision 509, 2026-12-17; the demo part is replaced by (a6)) A demo is no longer dispatched. Any app the counting full `ci.yml` run of the exact commit has tested (a4): it builds and
-    checks the installers, which is what rule 54 needs, and does not rerun the tests `ci.yml` runs on that sha. Only the demos get
-    it before that run has finished; a product keeps `gates=true` until then, an active one too. `./dev ci landing-held` needs **both** on that exact commit (ER-49; the slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows
-    the app's legs ran (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or
-    unfinished is not held, and a gates-off record of an app the counting run did not test is not held. Any other app gets
-    `gates=true`. Checked 2026-11-16 in the workflows: in `dyno-`, `pitwall-`,
-    `pitcrew-` and `spotter-release.yml` the `installers` job does not need the `gates` job, and calls `app-release.yml`
-    with the same inputs either way, so the bundle check, the Windows bundle and installer checks and the macOS verify
-    (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
-    tag, so a dispatch never ran them with `gates` on or off. `shell-demo-release.yml` and `workbench-demo-release.yml` take a
-    `gates` input since decision 509 (default `true` for a hand dispatch; a tag always runs them): with `gates=false` their `gates`
-    job is skipped and `bundle` runs at once. *Why:* the demos' `gates` job repeated the `ci.yml` demo legs of the same commit and
-    ran 6 to 11 minutes before the bundles (runs 10445, 10455, 10458); after the counting run it made rule 54 the longest branch
-    of the landing.
+    (a3) (decision 509, 2026-12-17; the demos are replaced by (a6): they are no longer dispatched and take no `gates` input) Any other
+    app whose tests the counting full `ci.yml` run of the exact commit has run (a4) gets its release gate with `gates=false`: it builds
+    and checks the installers, which is what rule 54 needs, and does not rerun the tests `ci.yml` runs on that sha. A product keeps
+    `gates=true` until that run has finished, an active one too. `./dev ci landing-held` needs **both** on that exact commit (ER-49; the
+    slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows the app's legs ran
+    (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or unfinished is not held,
+    and a gates-off record of an app the counting run did not test is not held. Any other app gets `gates=true`. Checked 2026-11-16 in
+    the workflows: in `dyno-`, `pitwall-`, `pitcrew-` and `spotter-release.yml` the `installers` job does not need the `gates` job, and
+    calls `app-release.yml` with the same inputs either way, so the bundle check, the Windows bundle and installer checks and the macOS
+    verify (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
+    tag, so a dispatch never ran them with `gates` on or off. *Why:* each release gate repeated the tests of the same commit's counting run.
     (a4) (user decision 382, 2026-12-11) The train's counting full `ci.yml` run tests the apps the train reaches, an inactive one
     included: the planner switches on, for a landing run (`train/*` ref with `PLAN_LANDING_BASE`), every inactive app the diff
     reaches, as a member's apps-on trial does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
@@ -424,11 +421,15 @@ every open origin branch), which replaces every citation and sets the rule field
     (a6) **The demos' installers are built in the counting `ci.yml` run (decision 784 (e) of 2026-12-19).** An app whose `paddock.ci.json`
     has a `bundle` block (its runners, bundle kinds and sidecars; no app is named in the tool) has its installers built by `ci.yml`'s
     `bundle <app> (<os>)` job, which runs the `bundle-app` action beside the tests and takes no secret. The planner decides per app, for
-    the exact `base..head`: **due** when the change reaches what the installers are made from (the generic input `app-installers` of
+    the exact `base..head`: **due** when the change reaches **the app itself** (its code, a shared crate or a UI package it builds from, its
+    contract, its package manifest, its Tauri capabilities: the installers hold that code, so (a0) keeps building them), or what the
+    installers are made from (the generic inputs `app-installers`, `installer-npm-tree` and `installer-build-image` of
     [docs/repo-graph.toml](repo-graph.toml): the Tauri configurations, icons, the bundler manifest, lockfile and build script, the sidecar,
-    the installer hooks; the `bundle-app` action, `scripts/demo/bundle.sh` and the `bundle` job itself), **or whenever the plan is everything**,
-    which includes a model that could not be read; the planner never answers "not due" when it cannot decide. A landing that reaches none of
-    them pays nothing extra. Which apps are judged comes from [docs/ci-rule54.toml](ci-rule54.toml) (`phase_apps` and `release_preparation`);
+    the installer hooks, the root npm manifest and lockfile, the CI image; the `bundle-app` action, `scripts/demo/bundle.sh` and the `bundle`
+    job itself), **or whenever the plan is everything**, which includes a model that could not be read; the planner never answers "not due"
+    when it cannot decide. A change that reaches neither the app nor its installers (the dev tool, conformance, docs) pays nothing extra.
+    A run that builds none (a member run, a tag run of `ci.yml`, an app's own release gate) records that once as `none`, which `landing-held`
+    refuses, never as a per-app "not due". Which apps are judged comes from [docs/ci-rule54.toml](ci-rule54.toml) (`phase_apps` and `release_preparation`);
     when that is empty the scope line says "judges no installer" instead of a silent nothing. The scope line carries a `bundles` record with the
     head commit (one entry per wanted app: due, or not due with the reason). `./dev ci landing-held` refuses a green run unless that record
     names the commit that lands, has an entry for each wanted app, and, for each due app, the run expected its `bundle` legs, which the run

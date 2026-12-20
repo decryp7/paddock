@@ -510,6 +510,9 @@ pub struct BundleAsk<'a> {
     pub everything: bool,
     /// The apps whose installers the change reaches (`Selection.installers`).
     pub installers: &'a std::collections::BTreeSet<String>,
+    /// The apps the change reaches at all: their code, a shared crate or a UI package they build from (the plan's `apps`). The installers
+    /// hold that code, so an app so reached is due too (rule 54 (a0): the installers of what a change reaches are built).
+    pub reached: &'a std::collections::BTreeSet<String>,
     /// Why this run builds no installers at all (a member run: the final head's run builds them), when it does not.
     pub none_because: Option<&'a str>,
     /// The commit the plan runs for.
@@ -517,22 +520,28 @@ pub struct BundleAsk<'a> {
 }
 
 /// The record of a run's installers (one entry per wanted app) and the apps that are due. Due: the plan is everything, or the change
-/// reaches the app's installers; otherwise not due, with the reason. A run that builds none says so for every wanted app.
+/// reaches the app's installers; otherwise not due, with the reason. A run that builds none says so once (`Bundles::none`), for no app.
 pub fn bundle_record(a: &BundleAsk) -> (crate::run_scope::Bundles, std::collections::BTreeSet<String>) {
     use crate::run_scope::{BundleEntry, Bundles};
     let mut apps = std::collections::BTreeMap::new();
     let mut due = std::collections::BTreeSet::new();
     for app in a.wanted {
-        let entry = if let Some(why) = a.none_because {
-            BundleEntry::NotDue(why.to_string())
+        let entry = if a.none_because.is_some() {
+            // A run that builds none records no per-app decision: `Bundles::none` says so once.
+            continue;
         } else if a.everything {
             due.insert(app.clone());
             BundleEntry::Due("the plan is everything (the whole tree, or the repository graph could not be read)".into())
         } else if a.installers.contains(app) {
             due.insert(app.clone());
             BundleEntry::Due("the change reaches what its installers are made from (the repository graph's release reach)".into())
+        } else if a.reached.contains(app) {
+            due.insert(app.clone());
+            BundleEntry::Due(
+                "the change reaches the app (its code, a shared crate or a UI package it builds from), and its installers hold that".into(),
+            )
         } else {
-            BundleEntry::NotDue("the change reaches nothing its installers are made from".into())
+            BundleEntry::NotDue("the change reaches neither the app nor anything its installers are made from".into())
         };
         apps.insert(app.clone(), entry);
     }
@@ -546,6 +555,7 @@ pub fn bundle_record(a: &BundleAsk) -> (crate::run_scope::Bundles, std::collecti
             head: a.head.to_string(),
             apps,
             note,
+            none: a.none_because.map(str::to_string).unwrap_or_default(),
         },
         due,
     )
@@ -1691,9 +1701,11 @@ mod tests {
         assert_eq!(ok.sidecars, ["the-agent"]);
     }
 
+    /// `installers` are the apps whose installers' inputs changed, `reached` the apps the change reaches at all.
     fn ask<'a>(
         wanted: &'a std::collections::BTreeSet<String>,
         installers: &'a std::collections::BTreeSet<String>,
+        reached: &'a std::collections::BTreeSet<String>,
         everything: bool,
         none_because: Option<&'a str>,
     ) -> BundleAsk<'a> {
@@ -1701,37 +1713,57 @@ mod tests {
             wanted,
             everything,
             installers,
+            reached,
             none_because,
             head: "0123456789abcdef0123456789abcdef01234567",
         }
     }
 
     #[test]
-    fn an_app_is_due_when_the_change_reaches_its_installers_or_the_plan_is_everything_and_never_otherwise() {
+    fn an_app_is_due_when_the_change_reaches_it_or_its_installers_or_the_plan_is_everything_and_never_otherwise() {
         use crate::run_scope::BundleEntry;
-        let wanted = apps_of(&["alpha", "beta"]);
-        let reached = apps_of(&["alpha"]);
+        let wanted = apps_of(&["alpha", "beta", "gamma"]);
         let none = apps_of(&[]);
-        let (rec, due) = bundle_record(&ask(&wanted, &reached, false, None));
+        // Its installers' inputs changed.
+        let (rec, due) = bundle_record(&ask(&wanted, &apps_of(&["alpha"]), &none, false, None));
         assert_eq!(due, apps_of(&["alpha"]));
         assert!(matches!(rec.apps["alpha"], BundleEntry::Due(_)) && matches!(rec.apps["beta"], BundleEntry::NotDue(_)));
         assert_eq!(rec.head, "0123456789abcdef0123456789abcdef01234567");
-        assert!(rec.note.is_empty());
-        // The planner cannot decide (everything, an unreadable model): every wanted app is due.
-        let (rec, due) = bundle_record(&ask(&wanted, &none, true, None));
-        assert_eq!(due, wanted);
-        assert!(rec.apps.values().all(|e| matches!(e, BundleEntry::Due(_))));
-        // An app that is reached but not wanted is not recorded (the register's wish decides what is judged).
-        let (rec, due) = bundle_record(&ask(&apps_of(&["beta"]), &reached, false, None));
-        assert!(due.is_empty() && rec.apps.len() == 1 && rec.apps.contains_key("beta"));
-        // A run that builds none (a member run) says so for every wanted app, even for everything.
-        let (rec, due) = bundle_record(&ask(&wanted, &reached, true, Some("a member run builds none")));
+        assert!(rec.note.is_empty() && rec.none.is_empty());
+        // The app itself is reached (its code, a shared crate, a UI package): the installers hold that code, so it is due (rule 54 (a0)).
+        let (rec, due) = bundle_record(&ask(&wanted, &none, &apps_of(&["beta"]), false, None));
+        assert_eq!(due, apps_of(&["beta"]));
+        assert!(
+            matches!(&rec.apps["beta"], BundleEntry::Due(w) if w.contains("reaches the app")),
+            "{rec:?}"
+        );
+        // A change that reaches neither (tools/paddock-dev, conformance, docs): not due, and it says what it did not reach.
+        let (rec, due) = bundle_record(&ask(&wanted, &none, &none, false, None));
         assert!(due.is_empty());
         assert!(
             rec.apps
                 .values()
-                .all(|e| matches!(e, BundleEntry::NotDue(w) if w.contains("member run")))
+                .all(|e| matches!(e, BundleEntry::NotDue(w) if w.contains("neither the app"))),
+            "{rec:?}"
         );
+        // The planner cannot decide (everything, an unreadable model): every wanted app is due.
+        let (rec, due) = bundle_record(&ask(&wanted, &none, &none, true, None));
+        assert_eq!(due, wanted);
+        assert!(rec.apps.values().all(|e| matches!(e, BundleEntry::Due(_))));
+        // An app that is reached but not wanted is not recorded (the register's wish decides what is judged).
+        let (rec, due) = bundle_record(&ask(&apps_of(&["beta"]), &apps_of(&["alpha"]), &apps_of(&["alpha"]), false, None));
+        assert!(due.is_empty() && rec.apps.len() == 1 && rec.apps.contains_key("beta"));
+    }
+
+    /// Review P1-3: a run that builds no installers (a member run, a tag run of ci.yml, an app's own gates) is a state of its own, `none`,
+    /// never a per-app "not due" that `covers` would accept. Even a plan that is everything builds nothing there.
+    #[test]
+    fn a_run_that_builds_none_says_so_once_and_records_no_decision_for_an_app() {
+        let wanted = apps_of(&["alpha", "beta"]);
+        let reached = apps_of(&["alpha"]);
+        let (rec, due) = bundle_record(&ask(&wanted, &reached, &reached, true, Some("a member run builds none")));
+        assert!(due.is_empty() && rec.apps.is_empty(), "{rec:?}");
+        assert!(rec.none.contains("member run"), "{rec:?}");
     }
 
     #[test]

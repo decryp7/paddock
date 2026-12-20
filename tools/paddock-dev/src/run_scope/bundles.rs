@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Entry {
     /// Its installers are built by this run; why (what reached them).
     Due(String),
-    /// Nothing this run's change reaches is in its installers, or the run is not one that builds them; why.
+    /// Nothing this run's change reaches is in the app or its installers; why.
     NotDue(String),
 }
 
@@ -37,6 +37,9 @@ pub struct Bundles {
     /// A sentence when no app is wanted at all (the phase's list and the register's release preparation are both empty): the line says
     /// that nothing is judged, so an empty list is never read as "all fine" in silence.
     pub note: String,
+    /// Set when this run is not one that builds installers at all (a member run, a tag run of ci.yml): the reason. It is a state of its
+    /// own, never a per-app "not due": [`Bundles::covers`] refuses such a record, so a landing is never settled by a run that built none.
+    pub none: String,
 }
 
 impl Bundles {
@@ -50,6 +53,9 @@ impl Bundles {
         let mut v = json!({"head": self.head, "apps": apps});
         if !self.note.is_empty() {
             v["note"] = json!(self.note);
+        }
+        if !self.none.is_empty() {
+            v["none"] = json!(self.none);
         }
         v
     }
@@ -79,7 +85,12 @@ impl Bundles {
             Value::String(s) => s.clone(),
             other => return Err(format!("the scope line's bundles.note is {other}, not text")),
         };
-        Ok(Bundles { head, apps, note })
+        let none = match &v["none"] {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            other => return Err(format!("the scope line's bundles.none is {other}, not text")),
+        };
+        Ok(Bundles { head, apps, note, none })
     }
 
     /// `Ok` when this record settles the installers of every app in `wanted` for the commit `head`: the record is for that commit,
@@ -91,6 +102,12 @@ impl Bundles {
             return Err(format!(
                 "the run's bundles record is for commit {}, not {head}: it cannot settle this commit's installers",
                 self.head
+            ));
+        }
+        if !self.none.is_empty() {
+            return Err(format!(
+                "the run's bundles record says it builds no installers ({}): only the landing run of the final head settles them, so this run cannot: not measured",
+                self.none
             ));
         }
         for app in wanted {
@@ -142,6 +159,7 @@ mod tests {
                 ),
             ]),
             note: String::new(),
+            none: String::new(),
         }
     }
 
@@ -187,6 +205,7 @@ mod tests {
             json!({"head": HEAD, "apps": {"a": {"due": true}}}),
             json!({"head": HEAD, "apps": {"a": {"why": "x"}}}),
             json!({"head": HEAD, "apps": {}, "note": 3}),
+            json!({"head": HEAD, "apps": {}, "none": 3}),
         ] {
             assert!(Bundles::parse(&bad).is_err(), "{bad}");
         }
@@ -230,5 +249,23 @@ mod tests {
         assert!(said.contains("no phase apps"), "{said}");
         // A register that wants an app the record never heard of is not satisfied by a record that wanted none.
         assert!(none.covers(HEAD, &wanted(), &ExpectedMap::new()).is_err());
+    }
+
+    /// Review P1-3: the record of a run that builds no installers (a member run, a tag run of ci.yml, an app's own gates) is a state of its
+    /// own that `covers` refuses, whoever is wanted and whatever else it says, and it survives the scope line.
+    #[test]
+    fn a_record_of_a_run_that_builds_none_settles_nothing() {
+        let none = Bundles {
+            head: HEAD.into(),
+            none: "a member run builds no installers".into(),
+            ..Bundles::default()
+        };
+        assert_eq!(Bundles::parse(&none.json()).unwrap(), none);
+        let err = none
+            .covers(HEAD, &wanted(), &expected(&["shell-demo", "workbench-demo"]))
+            .unwrap_err();
+        assert!(err.contains("builds no installers") && err.contains("member run"), "{err}");
+        // Even when nothing at all is wanted: a run that built none is not the run that settles it.
+        assert!(none.covers(HEAD, &BTreeSet::new(), &ExpectedMap::new()).is_err());
     }
 }

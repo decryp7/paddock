@@ -1,8 +1,9 @@
 //! Rule 54, user decision 784 (e): the counting CI run builds an app's installers when the change reaches what they are made from, and
 //! when the planner cannot decide. These tests plan single files of the real tree through the repository graph and read the plan's
 //! `installers` (and `all`), the two answers the `bundle` job's due-ness is made of (`plan_ci::bundle_record`). Each file an installer is
-//! made from makes it due; a plain code change of the app does not (that is the suite's, rule 54 narrowed, 2026-11-23), which is the
-//! positive control that the plan can say "not due" at all.
+//! made from makes it due, and so does a change that reaches the app itself (its code, a shared crate, a UI package: the installers hold
+//! that code, rule 54 (a0)); a change that reaches neither (the dev tool, conformance, docs) does not, which is the positive control that
+//! the plan can say "not due" at all.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::plan::{Request, planned_on_graph, read_graph};
 use paddock_repo_graph::GitHistory;
@@ -23,9 +24,10 @@ fn plan_of(root: &std::path::Path, file: &str) -> Value {
     planned_on_graph(root, &history, &req, &graph).unwrap()
 }
 
-/// What `plan_ci::bundle_record` reads: everything, or the app named among the installers.
+/// What `plan_ci::bundle_record` reads: everything, or the app named among the installers, or the app reached at all.
 fn due(plan: &Value, app: &str) -> bool {
-    plan["all"] == Value::Bool(true) || plan["installers"].as_array().unwrap().iter().any(|a| a == app)
+    let named = |key: &str| plan[key].as_array().unwrap().iter().any(|a| a == app);
+    plan["all"] == Value::Bool(true) || named("installers") || named("apps")
 }
 
 fn tracked(root: &std::path::Path, prefix: &str) -> Vec<String> {
@@ -38,7 +40,7 @@ fn tracked(root: &std::path::Path, prefix: &str) -> Vec<String> {
 }
 
 #[test]
-fn graph_every_file_an_installer_is_made_from_makes_it_due_and_a_code_change_does_not() {
+fn graph_every_file_an_installer_is_made_from_or_holds_makes_it_due() {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
@@ -80,16 +82,17 @@ fn graph_every_file_an_installer_is_made_from_makes_it_due_and_a_code_change_doe
                 wrong.push(format!("{app}: a change to {file} does not make its installers due"));
             }
         }
-        // A plain code change reaches the app's suite, never its installers.
-        let code = tracked(&root, &in_ws("src/"))
-            .into_iter()
-            .find(|f| f.ends_with(".rs"))
-            .expect("the app has a Rust source");
-        let plan = plan_of(&root, &code);
-        if plan["all"] == Value::Bool(true) || !plan["apps"].as_array().unwrap().iter().any(|a| a == app) || due(&plan, app) {
-            wrong.push(format!(
-                "{app}: a code change to {code} must run its suite and leave its installers not due: {plan}"
-            ));
+        // The app's own files besides its installers' inputs: its contract (the bundle block itself), its package manifest, its Tauri
+        // capabilities, its code. The installers hold or are built by each, so each makes them due (review P1-2, P1-4).
+        let mut own = vec![format!("apps/{app}/paddock.ci.json"), format!("apps/{app}/package.json")];
+        own.extend(tracked(&root, &in_ws("capabilities/")).into_iter().take(1));
+        own.extend(tracked(&root, &in_ws("src/")).into_iter().filter(|f| f.ends_with(".rs")).take(1));
+        assert!(own.len() >= 4, "positive control: {app} has its own files to plan: {own:?}");
+        for file in own {
+            let plan = plan_of(&root, &file);
+            if !due(&plan, app) {
+                wrong.push(format!("{app}: a change to {file} does not make its installers due: {plan}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -109,6 +112,9 @@ fn graph_the_toolchain_and_the_build_image_make_every_installer_due() {
         "ci-image/Dockerfile",
         "package.json",
         "package-lock.json",
+        ".cargo/config.toml",
+        ".nvmrc",
+        "crates/Cargo.toml",
     ] {
         let plan = plan_of(&root, file);
         for app in &capable {
@@ -217,7 +223,16 @@ fn graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due(
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
-    for file in ["docs/rules.md", "README.md"] {
+    // Neither the app nor anything its installers are made from: the docs, the dev tool, the conformance checks.
+    let tool = tracked(&root, "tools/paddock-dev/src/")
+        .into_iter()
+        .find(|f| f.ends_with("/slots.rs"))
+        .expect("the dev tool's own source");
+    let check = tracked(&root, "conformance/src/")
+        .into_iter()
+        .find(|f| f.ends_with(".mjs"))
+        .expect("a conformance source");
+    for file in ["docs/rules.md", "README.md", tool.as_str(), check.as_str()] {
         let plan = plan_of(&root, file);
         for app in paddock_dev::plan_ci::bundle_capable(&graph) {
             assert!(

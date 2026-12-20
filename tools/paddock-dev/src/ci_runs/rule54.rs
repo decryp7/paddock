@@ -1436,8 +1436,8 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     let (targets, mut skipped) = select(&reached, &release, &register);
     skipped.extend(phased_out);
     skipped.extend(bundled.into_iter().map(|app| {
-        let why = format!(
-            "its installers are built by the counting ci.yml run's `bundle` job beside the tests (rule 54, user decision 784 (e)); nothing to dispatch here"
+        let why = String::from(
+            "its installers are built by the counting ci.yml run's `bundle` job beside the tests (rule 54, decision 784 (e)); nothing to dispatch here"
         );
         (app, why)
     }));
