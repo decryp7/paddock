@@ -28,7 +28,9 @@ use crate::tool_cache;
 use paddock_ci_config::settings::declared::{
     PADDOCK_SCCACHE_S3_BUCKET, PADDOCK_SCCACHE_S3_ENDPOINT, PADDOCK_SCCACHE_S3_PREFIX, PADDOCK_SCCACHE_S3_REGION, PADDOCK_SCCACHE_S3_SSL,
 };
-use paddock_ci_config::settings::sccache::{CI_KEY_ENV, basedir_vars, ci_prefix, multilevel_settings, s3_endpoint, survival_vars};
+use paddock_ci_config::settings::sccache::{
+    CI_KEY_ENV, CLIENT_ENV, basedir_vars, ci_prefix, multilevel_settings, s3_endpoint, survival_vars,
+};
 use paddock_ci_config::settings::{EnvMap, Layered, Settings};
 use paddock_ci_config::settings::{PADDOCK_SCCACHE, PADDOCK_SCCACHE_BACKEND, PADDOCK_SCCACHE_ENV_FILE, PADDOCK_SCCACHE_RELEASES};
 use paddock_env::MapVars;
@@ -621,7 +623,9 @@ impl Server<'_> {
 /// through it): `settings` (what the server runs with), [`survival_vars`] when `survive`, and the credentials in `creds`, which only
 /// the server gets and the logged command masks. `s3` turns the metadata lookup off.
 pub(crate) fn server_env(mut c: ToolCall, settings: &[(String, String)], survive: bool, s3: bool, creds: &[(String, String)]) -> ToolCall {
-    c = c.env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1");
+    for (k, v) in CLIENT_ENV {
+        c = c.env(k, v);
+    }
     for (k, v) in settings {
         c = c.env(k.as_str(), v.as_str());
     }
@@ -850,7 +854,12 @@ fn shim_format_of(text: &str) -> u32 {
 
 fn shim_text(bin: &Path) -> String {
     let real = bin.display().to_string().replace('\'', r"'\''");
-    let key_env: String = CI_KEY_ENV.iter().map(|(k, v)| format!("export {k}={v}; ")).collect();
+    // The key variables and the client variables of the one list (CI's setup-rust uses the same CLIENT_ENV).
+    let key_env: String = CI_KEY_ENV
+        .iter()
+        .chain(CLIENT_ENV.iter())
+        .map(|(k, v)| format!("export {k}={v}; "))
+        .collect();
     format!(
         "#!/bin/bash\n\
 # paddock-sccache-shim-format: {format}\n\
@@ -1091,7 +1100,7 @@ fn ready_vars(bin: &Path, backend: &Backend, basedirs: &[(String, String)]) -> V
     let mut vars = vec![("RUSTC_WRAPPER".to_string(), rustc_wrapper_for(bin).display().to_string())];
     vars.extend(backend.build_vars());
     vars.extend(basedirs.iter().cloned());
-    vars.push(("SCCACHE_IGNORE_SERVER_IO_ERROR".into(), "1".into()));
+    vars.extend(CLIENT_ENV.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
     vars.extend(survival_vars(matches!(backend, Backend::S3(_) | Backend::Tiered { .. })));
     vars
 }
@@ -4398,6 +4407,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// One list of client variables (`CLIENT_ENV`, with the key variables): the shim exports each of them before it runs sccache and
+    /// `./dev sccache env` hands each to a build, so the shim path and the eval path cannot drift apart again (errno 49 of 2026-12-20: only
+    /// the eval path had SCCACHE_IGNORE_SERVER_IO_ERROR).
+    #[test]
+    fn the_shim_and_the_ready_variables_carry_every_client_variable_of_the_shared_list() {
+        let bin = Path::new("tools-home/sccache/0.22.0/sccache");
+        let shim = shim_text(bin);
+        let vars = ready_vars(
+            bin,
+            &Backend::Local {
+                dir: "d".into(),
+                size: "1G".into(),
+            },
+            &[],
+        );
+        assert!(!CLIENT_ENV.is_empty(), "the list is not empty: the test looks at something");
+        for (k, v) in CLIENT_ENV {
+            assert!(shim.contains(&format!("export {k}={v}; ")), "the shim does not export {k}");
+            assert!(vars.iter().any(|(n, x)| n == k && x == v), "ready_vars does not hand {k} to builds");
+        }
+        for (k, v) in CI_KEY_ENV {
+            assert!(shim.contains(&format!("export {k}={v}; ")), "the shim does not export {k}");
+        }
+        // Exported before the one `exec` of a rustc compile.
+        assert!(shim.find("export SCCACHE_IGNORE_SERVER_IO_ERROR").unwrap() < shim.find("exec 'tools-home").unwrap());
     }
 
     /// The pair (release, setup format) changes together: a release pin of 0.22.0 or later carries format 3 or later.

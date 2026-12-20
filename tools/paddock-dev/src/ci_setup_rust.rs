@@ -441,11 +441,13 @@ pub fn wants_incremental(kept_folder: Option<&str>, release_run: Option<&str>) -
 /// or `build.incremental` brings them back, so merely not pinning 0 gives nothing (trial run 11016: the kept folder's incremental
 /// cache stayed empty). One rule for every OS and every leg (`docs/benchmarks.md`, "Incremental builds on kept build folders").
 pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bool, incremental: bool) -> Vec<String> {
-    let mut lines = vec![
-        "RUSTC_WRAPPER=sccache".to_string(),
-        "SCCACHE_IGNORE_SERVER_IO_ERROR=1".to_string(),
-        endpoint.env_line(),
-    ];
+    let mut lines = vec!["RUSTC_WRAPPER=sccache".to_string()];
+    lines.extend(
+        paddock_ci_config::settings::sccache::CLIENT_ENV
+            .iter()
+            .map(|(k, v)| format!("{k}={v}")),
+    );
+    lines.push(endpoint.env_line());
     // After the wrapper: the `CARGO_*` variables sccache hashes into every key, one definition with the agents' shim.
     lines.splice(
         1..1,
