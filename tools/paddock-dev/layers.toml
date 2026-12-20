@@ -131,6 +131,7 @@ modules = [
     "subject",
     "test_features",
     "text_audits",
+    "unresolved_new",
 ]
 
 [[layer]]

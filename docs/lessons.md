@@ -5871,3 +5871,21 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **"It is loaded" is not "this visit has its answer".** The first fix asked the shared store whether there is a score. Coming from the Dashboard there is one, and Health
   reads it again: the filters were usable at once and the new score could still push them. A page waits for the end of its own read, and the store ends a read only when the
   newest one has answered: an older answer that arrives last is dropped (it used to win).
+
+## A computed import in a spec turned a landing red though no push row could see it (2026-12-20, landing run 11113; ER-21, ER-33)
+
+- **What happened:** a frame-check spec loaded `jsdom` through `await import(/* @vite-ignore */ NAME_VAR)`. The planner's model counts a computed
+  `import()` as an unresolved reference of its file, so the plan runs everything, and four `tree::graph_` tests of paddock-dev failed on the
+  landing. The push of that change had no Rust file, so no row ran those tests, and they are too dear for the push (about 185 s plus a build).
+- **Class (second sight of "a change the planner cannot read widens the plan, and only the landing finds out"):** the planner's unresolved
+  references were read by the plan and by those tests, and by no row of the push.
+- **Fix:** the row `unresolved-imports` (`./dev check unresolved --range <base>..<head>`) reads the planner's own model
+  (`repo_model::build_world`, no second reader) at the merge base and at the tip; a reference only the tip has is red with file, line, the
+  import and the next step (a literal import, or `graph.reads`); one main already has does not block; an unreadable side is not measured. It
+  runs for every push that has a commit, so also for a change with no Rust file and in `./dev land`'s push check. No conformance check could
+  carry it: none builds the model, and one would add the model build to every CI conformance run. Cost: `docs/benchmarks.md`, 2026-12-20.
+- **Review rounds (6e90d38b0f):** a model builder does not fail when one of its readers does, it lists the file in `world.errors` and returns a
+  model with a hole, so the row reads `errors` and a side with one is not measured (a Rust file that was not UTF-8 had turned a new computed
+  import green); the count of computed imports is compared per file (removing one of two is not red); a file the range only renamed keeps what the
+  base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
+  test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
