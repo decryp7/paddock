@@ -5798,6 +5798,30 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `paddock-dev (windows-latest)` (nightly run 11079): error: test run failed (step "Tests" exited with code 100). Fix on main: a8def12b9d.
   `app dyno (windows-latest)` (nightly run 11079): failed (exit 100): cargo nextest run --workspace --profile ci. Fix on main: c40fc09eed.
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
+  Open, cause unknown: `flows.spec.ts:743` passed on the retry (as `page-layout.spec.ts:59` did in run 11064). A failed attempt now leaves its page and browser errors in the log.
+  Next: a failing reproduction for the open one first.
+
+## A spec file left a dead requestAnimationFrame for the next file of the worker, and the dock lazy-import wait is open (2026-12-20, fix/debrief-unit-waits, ER-12, ER-21, ER-28, ER-33)
+
+- **What was found.** Debrief's spec files share one jsdom window per worker (`isolate: false`). `dialog-windows/dialog-fit-fonts.spec.ts` stubbed `requestAnimationFrame` under
+  `vi.useFakeTimers()` and ended with `vi.useRealTimers()` before `vi.unstubAllGlobals()`: the stub's saved original was the fake frame function, so it was written back
+  after the fake clock was gone and no later frame in the worker ran. `throttle.spec.ts:51` then waited 1 s for a frame (nightly run 11095, 1006 ms, event loop alive).
+  Reproduced both ways: the old fonts spec followed by the old throttle test fails with the same assertion after 1002 ms; with the order swapped it passes. The earlier
+  guess (a busy runner) and the jsdom-interval route (a first frame requested while only `setInterval` is faked) did not explain it; the second is a real route of the same
+  class and has a control test, but no Debrief spec takes it.
+- **Rule.** Every app and `paddock-ui` now call `installTestKit()` from `test-setup.ts` (before `installLeakDetector`). The kit puts back any replaced timer global after
+  every test and fails that very test, so the wrong order is named at once and no later file sees a dead frame function; it now also unstubs globals before it puts real
+  timers back. It also installs `installFrameCheck()`: after each file one real frame must still come, whatever the route, and the first file after which none does is
+  named (its hook unstubs first, so a file that never undoes its stub is judged like the next one). Debrief had not used the kit; its own hooks do the same jobs, and the
+  kit adds only what is missing (matchMedia, ResizeObserver, pointer capture), so adopting it needed no spec change. Controls: `frames.spec.ts` (a window with only
+  `setInterval` faked and a closed window, each on a window of its own; the stub order; the hook with an injected `afterAll`: order, limit, blame once, throw without
+  `afterAll`), and in each of Debrief, Dyno, Pitwall, Pitcrew, Spotter, `paddock-ui` and workbench-demo a throwaway spec that closes the shared window failed with the
+  check's message. The old fonts spec under the kit fails its own two tests with "left requestAnimationFrame replaced". Unstub globals before restoring real timers.
+- **Open fix item (cause not proven, ER-28).** `dock-features.spec.ts:630` waited 1 s for a lazy chunk (`import('./dock-commands')`) in run 11095. The dead frame function does
+  not explain it: that file finished before `dialog-fit-fonts.spec.ts` in the run. Warm, the import takes 11 to 160 ms; its cold time on the runner was not measured. The
+  spec now loads the chunk before the wait, so a slow import shows as a slow test: if the test is slow again, read its duration in the run and the time of the
+  `await import('./dock-commands')` line, not the wait that follows it.
+- **Other apps, full unit suites with the kit and the check (one run each).** Dyno 168 files, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1 and Debrief 474: all green, no file named, no spec changed. Not found in one run each; the throwaway specs above show the check was live in each run's setup. Re-run on the final commit with the final ui/dist (setup of Debrief and the four apps reduced to what the kit does not cover): Debrief 474 files, Dyno 168, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1, all green (logs in the agent's scratch folder).
   `flows.spec.ts:743` passed on the retry: cause found, next entry. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
 
 ## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
