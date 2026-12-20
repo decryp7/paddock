@@ -943,13 +943,17 @@ pub(crate) fn record_own_launch(bin: &Path, exe: &Path) -> std::io::Result<(Path
     if current {
         return Ok((dest, false));
     }
-    let tmp = bin.with_file_name(format!("launch.{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    std::fs::copy(exe, &tmp)?;
-    if let Err(e) = std::fs::rename(&tmp, &dest) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
+    // A temporary name of its own per write, renamed over the target (never rewritten in place: rule 112, rule 55).
+    let bytes = std::fs::read(exe)?;
+    paddock_env::write_atomic_created(&dest, &bytes, &mut |tmp| {
+        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(f)
+    })?;
     Ok((dest, true))
 }
 
