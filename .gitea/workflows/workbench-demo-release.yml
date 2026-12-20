@@ -126,9 +126,9 @@ jobs:
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
     env:
-      # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # An installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache), so it
+      # holds no read credential (ER-54). The steps are the `bundle-app` action's, the ones ci.yml's `bundle` job runs for a landing.
+      PADDOCK_DEV_DOWNLOAD: "0"
     # Linux runs in the garage image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5' || '' }}
     defaults:
@@ -136,81 +136,15 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      # The Linux leg runs in the garage image (only `stable`): use it as it is, instead of downloading the pinned version named by
-      # rust-toolchain.toml on every run. First, because build-jobs and job-isolation build ./dev (RUSTUP_TOOLCHAIN outranks the file).
-      - if: runner.os == 'Linux'
-        run: echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
-
-      - name: Git bash on PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
-
-      - name: Build folder of the job (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-workbench-demo" >> "$GITHUB_ENV"
-
-      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
-      - uses: ./.gitea/actions/build-jobs
-
-      # A slot of the host (job isolation; after Git bash on Windows); on Windows the build folder is the slot's kept one.
-      - uses: ./.gitea/actions/job-isolation
-
-      - name: Kept build folder (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          dir="$(bash conformance/ci/kit.sh isolation path target workbench-demo)"
-          echo "CARGO_TARGET_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: runner.os == 'Linux'
         with:
-          node-version: 24
+          persist-credentials: false
 
-      # The About page's commit and date (plan X10): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for option_env!.
-      - uses: ./.gitea/actions/build-env
-
-      # The host Windows leg installs the family's one Rust version, the `channel` of rust-toolchain.toml (rule 55), with the pinned
-      # action's `toolchain` input (that revision has no default).
-      - name: Rust version of the family (Windows)
-        id: rust
-        if: runner.os == 'Windows'
-        run: echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        if: runner.os == 'Windows'
+      - uses: ./.gitea/actions/bundle-app
         with:
-          toolchain: ${{ steps.rust.outputs.toolchain }}
-
-      - name: Toolchain present
-        run: rustc --version && cargo --version && node --version
-
-      - name: Build the installers
-        env:
-          CI: "true"
-        run: |
-          bash scripts/demo/bundle.sh workbench-demo "${{ matrix.bundles }}"
-
-      # Rule 23: sealed ad-hoc, hardened runtime off, `codesign --verify --deep --strict` on the .app and on the app inside
-      # the DMG, every Mach-O with the app's TeamIdentifier. The demo bundles no sidecar; the app is never started.
-      - name: Verify the .app and the DMG (macOS)
-        if: runner.os == 'macOS'
-        run: bash scripts/demo/verify-macos.sh workbench-demo
-
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        with:
-          name: paddock-workbench-demo-${{ runner.os }}
-          path: apps/workbench-demo/dist/*
-          if-no-files-found: error
-
-      - uses: ./.gitea/actions/job-isolation
-        if: always()
-        with:
-          mode: release
+          app: workbench-demo
+          bundles: ${{ matrix.bundles }}
+          sidecars: ""
+          upload: "true"
 
   # Conformance C99 (ADR 0057 §3.4, rule 72): the shared keychain action, scoped to this app and crates/ (ER-31); the release
   # waits for it. Tags and manual runs only (this workflow runs on nothing else).
