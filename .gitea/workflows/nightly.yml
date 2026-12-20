@@ -729,6 +729,16 @@ jobs:
       - uses: ./.gitea/actions/job-isolation
       - name: Sweep the user temp folder
         run: ./dev disk temp --apply --root "$(getconf DARWIN_USER_TEMP_DIR)"
+      # The conformance tests that only run on macOS (c99-clippy-fixture, ci-scripts, dyno-helper-sign, macos-verify-bundle; the Linux
+      # `conformance` job skips them), on the merged tree: the one command of that job (`./dev ci run conformance tests`, ER-62), after its install.
+      # A builder's push runs them on its Mac for the branch as pushed (`gate_rows::LANDING_CI_HOMES`).
+      - uses: ./.gitea/actions/setup-node
+        with:
+          app-dir: .
+      - name: Conformance tests (macOS)
+        run: |
+          npm ci --ignore-scripts -w conformance
+          ./dev ci run conformance tests
       - uses: ./.gitea/actions/job-isolation
         if: always()
         with:
