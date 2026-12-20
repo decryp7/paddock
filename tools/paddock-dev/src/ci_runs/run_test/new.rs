@@ -749,7 +749,7 @@ mod tests {
             found
                 .left_out
                 .iter()
-                .any(|l| l.contains("ws/b/src/other.rs") && l.contains("moved test tests::old")),
+                .any(|l| l.contains("ws/b/src/other.rs") && l.contains("moved test other::tests::old")),
             "{:?}",
             found.left_out
         );
