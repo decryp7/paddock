@@ -90,10 +90,45 @@ static CANCELLING: LazyLock<Regex> = LazyLock::new(|| re(r"Cancelling due to"));
 // `ABORT` and `LEAK-FAIL` have no capture (nor `SIG*`): they are taken as failure labels without a real log to check them.
 // The position in the parentheses is anything: a try that is not the last prints `(───)` (a retry has no number), so `TRY 1 FAIL` and
 // `TMT` lines are read too; only [`POSITION`] (digits, for the stress status lines of `ci run-test`) is stricter.
+/// The final status words of a test that passed, as cargo-nextest 0.9.154 prints them (read from the installed binary's strings; its
+/// source and docs are not on this machine, so the meaning is the word's own): `PASS`; `LEAK` (passed, leaked handles); `TMPASS` and
+/// its long form `TIMEOUT-PASS` (passed with a timeout).
+pub const PASSED_WORDS: &[&str] = &["PASS", "LEAK", "TMPASS", "TIMEOUT-PASS"];
+/// The final status words of a test that did not pass, same source: `FAIL`; `LKFAIL` and `LEAK-FAIL`, `FL+LK` and `FAIL + LEAK` (failed,
+/// leaked handles); `TMT` and `TIMEOUT` (timed out); `ABORT` (and `SIG*`, below); `XFAIL`, whose meaning is not verified here, so it
+/// counts as not passed (never a quiet green, ER-33).
+pub const FAILED_WORDS: &[&str] = &[
+    "FAIL + LEAK",
+    "FL+LK",
+    "LEAK-FAIL",
+    "LKFAIL",
+    "XFAIL",
+    "FAIL",
+    "TIMEOUT",
+    "TMT",
+    "ABORT",
+];
+/// A line with these labels is a test still running or being ended, never its last status line.
+pub const NON_FINAL_WORDS: &[&str] = &["SLOW", "TRMNTG", "TERMINATING"];
+
+/// Whether a final status word is a pass.
+pub fn passed(word: &str) -> bool {
+    PASSED_WORDS.contains(&word)
+}
+
+/// The one list of final status words as a regex alternation (no capture group), for every reader of a status line (ER-22): the plain
+/// run's [`LINE`] and the stress run's reader.
+pub static STATUS_WORDS: LazyLock<String> = LazyLock::new(|| {
+    let mut words: Vec<String> = FAILED_WORDS.iter().chain(PASSED_WORDS).map(|w| regex::escape(w)).collect();
+    words.push("SIG[A-Z0-9]+".into());
+    words.push("(?:FLAKY|FLKY)[-A-Z]*".into());
+    words.join("|")
+});
+
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"^\s*(TRY \d+ )?(PASS|FAIL|TIMEOUT|TMT|SIG[A-Z]+|ABORT|LEAK-FAIL|(?:FLAKY|FLKY)[-A-Z]*)(?: \d+/\d+)?",
-        r"\s+\[([^\]]*)\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)\s*$"
+    re(&format!(
+        r"^\s*(TRY \d+ )?({})(?: \d+/\d+)?\s+\[([^\]]*)\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)\s*$",
+        &*STATUS_WORDS
     ))
 });
 
@@ -139,7 +174,7 @@ fn last_of(m: &regex::Captures) -> Last {
     let label = &m[2];
     if label.starts_with("FLAKY") || label.starts_with("FLKY") {
         Last::Flaky
-    } else if label == "PASS" {
+    } else if passed(label) {
         if m.get(1).is_some() { Last::PassedOnRetry } else { Last::Passed }
     } else {
         Last::Failed

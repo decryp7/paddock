@@ -372,9 +372,14 @@ fn re(p: &str) -> Regex {
 static STATUS: LazyLock<Regex> = LazyLock::new(|| {
     use crate::nextest_log::{ITERATION, POSITION};
     re(&format!(
-        r"^\s*(PASS|LEAK|FAIL|LEAK-FAIL|TIMEOUT|TMT|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]*\]\s+{ITERATION}\s+{POSITION}\s+(\S+)\s+(\S.*?)\s*$"
+        r"^\s*({})\s+\[[^\]]*\]\s+{ITERATION}\s+{POSITION}\s+(\S+)\s+(\S.*?)\s*$",
+        &*crate::nextest_log::STATUS_WORDS
     ))
 });
+/// Whether `line` is a test's end line of a stress run, the one question of the test over the recorded logs.
+pub fn is_stress_status_line(line: &str) -> bool {
+    STATUS.is_match(line)
+}
 /// nextest's last line of a stress run.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Summary \[[^\]]*\]\s+(\d+)/(\d+) stress run iterations?: (.*)$"));
 /// The error of a failed repeat of a browser test (the kit's repeat-reporter.ts), whole on its line.
@@ -415,7 +420,7 @@ pub fn read_stress(log: &str) -> StressLog {
                 continue;
             }
             let t = out.tests.entry(id.clone()).or_default();
-            if status == "PASS" || status == "LEAK" {
+            if crate::nextest_log::passed(&status) {
                 t.passed += 1;
             } else {
                 t.failures.push(Failure {
@@ -486,7 +491,7 @@ fn without_passing_output(log: &str) -> String {
     for raw in log.lines() {
         let line = plain(raw);
         if let Some(c) = STATUS.captures(&line) {
-            passed = matches!(&c[1], "PASS" | "LEAK");
+            passed = crate::nextest_log::passed(&c[1]);
         } else if BOUNDARY.is_match(&line) {
             passed = false;
         } else if passed && line.starts_with("    ") {
@@ -615,7 +620,7 @@ pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Out
 
 /// Why a green read cannot stand when the counts come from the results file (ER-33): a test with fewer results than asked iterations, or
 /// one the log shows and the file lacks, was not measured as asked.
-pub fn counts_gap(stress: &StressLog, asked: u32, missing_from_file: &[TestId]) -> Option<String> {
+pub fn counts_gap(stress: &StressLog, asked: u32, missing_from_file: &[TestId], source: &str) -> Option<String> {
     if let Some((bin, test)) = missing_from_file.first() {
         return Some(format!(
             "{bin} {test} is in the log and not in the results file ({} such tests)",
@@ -628,7 +633,7 @@ pub fn counts_gap(stress: &StressLog, asked: u32, missing_from_file: &[TestId]) 
         .filter(|(_, t)| t.not_run(asked) > 0)
         .map(|((bin, test), t)| format!("{bin} {test}: {} of {asked} results", t.passed + t.failed()))
         .collect();
-    (!short.is_empty()).then(|| format!("fewer results than asked in the results file: {}", short.join("; ")))
+    (!short.is_empty()).then(|| format!("fewer results than asked in {source}: {}", short.join("; ")))
 }
 
 /// The verdict of a stress log, for `asked` iterations, from a job that ended `job_failed` (or not).
@@ -708,11 +713,11 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     let (counts, differences, gap) = match &results {
         Ok(r) => {
             let found = reconcile(&mut stress, r);
-            let gap = counts_gap(&stress, asked, &found.missing_from_file);
+            let gap = counts_gap(&stress, asked, &found.missing_from_file, "the results file");
             (Counts::Results, found.differences, gap)
         }
         // The log alone (a browser run has no results file): a test with fewer results than asked is not measured either.
-        Err(why) => (Counts::Log(why.clone()), Vec::new(), counts_gap(&stress, asked, &[])),
+        Err(why) => (Counts::Log(why.clone()), Vec::new(), counts_gap(&stress, asked, &[], "the job log")),
     };
     let ran = results.map(|r| ran_names(&r));
     // A test's failure is the error; a step that failed for another reason is read without what passing tests printed.

@@ -656,6 +656,13 @@ fn run_test_prepares_what_the_full_run_prepares_before_its_tests() {
         root.join(folder).join("Cargo.toml").is_file(),
         "{folder} is a Cargo workspace folder"
     );
+    // The tests this step serves are the tool's own, and the whole condition is the one the step is meant to have: it runs only while the
+    // job is healthy, never for an app's run, and for that one workspace (a changed folder or a dropped clause would be red here).
+    assert_eq!(folder, "tools/paddock-dev", "the step prepares the tool's own workspace");
+    assert_eq!(
+        guard, "${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' && inputs.workspace == 'tools/paddock-dev' }}",
+        "the whole condition of the step"
+    );
     for action in PREPARATION {
         let (full, short) = (used(&ci, "paddock-dev", action), used(&rt, "run-test", action));
         assert_eq!(full.len(), 1, "ci.yml's paddock-dev job uses {action} once");

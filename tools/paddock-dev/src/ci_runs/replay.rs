@@ -1382,6 +1382,33 @@ fn the_run_test_reader_reads_a_recorded_browser_repeat_as_green_with_its_counts(
     assert!(matches!(r.verdict, super::run_test::Verdict::NotMeasured(_)), "{:?}", r.verdict);
 }
 
+/// A log with no results file (the browser run 11104) that shows one repeat fewer than asked is a gap, never green, and says it came from
+/// the job log (ER-33): the recorded log with one `PASS` line taken out, 100 asked.
+#[test]
+fn a_log_alone_with_one_result_fewer_than_asked_is_not_measured_and_names_the_log() {
+    let dir = dir_of(RUN_TEST_BROWSER_SHAPE);
+    let text = std::fs::read_to_string(dir.join("log-80141.txt")).unwrap();
+    let mut dropped = false;
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            let hit = !dropped && crate::ci_runs::run_test::is_stress_status_line(&crate::log_text::plain(l));
+            dropped |= hit;
+            !hit
+        })
+        .collect();
+    assert!(dropped, "the control: the recorded log has a status line to take out");
+    let mut f = Fake::from_dir(&dir, "example/paddock");
+    f.log(80141, &kept.join("\n"));
+    let r = super::run_test::read(&mut client(&mut f), 11104, 100).unwrap();
+    assert!(
+        matches!(&r.verdict, super::run_test::Verdict::NotMeasured(w) if w.contains("99 of 100 results") && w.contains("the job log")),
+        "{:?}\n{}",
+        r.verdict,
+        r.text()
+    );
+}
+
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on
 /// main, names each red job with its first error, and the hold holds until each has a fix branch.
 const NIGHTLY_HOLD_SHAPE: &str = "nightly-red-scheduled";
