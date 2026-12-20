@@ -359,7 +359,7 @@ organisations).
 |---|---|
 | `PADDOCK_DEV_PACKAGES` | the main store's base URL |
 | `PADDOCK_DEV_CI_PACKAGES` | the CI tier's base URL; unset: never read |
-| `DEV_TOOL_PUBLISH_TOKEN` (secret) | write token of the main store, `dev-tool.yml` only |
+| `DEV_TOOL_PUBLISH_TOKEN` (secret) | write token of the main store: only the upload step of `dev-tool.yml`'s `publish` job, which compiles and installs nothing |
 | `DEV_TOOL_CI_PUBLISH_TOKEN` (secret) | write token of the CI tier (a bot in `paddock-build-ci` only), the one publish step of the prebuild job |
 
 User decisions of 2026-11-29 (in chat, relayed by the coordinator): the `[ci.jobs]` entry `dev-tool-prebuild = ["paddock-dev"]` in docs/repo-graph.toml and the optional-job exemptions in conformance/test/ci-actions.test.mjs, ci-reuse-wiring.test.mjs and tests/it/tree.rs are approved growth (ER-46); the prebuild job starting without waiting for `runner-wait` (so it may overlap an older run's Windows jobs) is accepted.
