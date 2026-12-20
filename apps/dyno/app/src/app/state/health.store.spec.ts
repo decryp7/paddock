@@ -80,23 +80,21 @@ describe('HealthStore', () => {
       };
       return { answers, call };
     }
-    const flush = () => new Promise<void>((r) => setTimeout(r));
 
     it('the score', async () => {
       const { store, mock } = setup();
       const real = await mock.health();
       const { answers, call } = byHand((i) => ({ ...real, score: 10 * (i + 1) }));
       vi.spyOn(mock, 'health').mockImplementation(call);
-      const ended: string[] = [];
-      const first = store.loadReport().then(() => ended.push('first'));
-      const second = store.loadReport().then(() => ended.push('second'));
+      // The score each caller finds when its call ends.
+      const found: (number | undefined)[] = [];
+      const calls = [1, 2].map(() => store.loadReport().then(() => found.push(store.report()?.score)));
       answers[0]!();
-      await flush();
-      expect(ended).toEqual([]);
+      await store.loadStartup();
       expect(store.report()).toBeNull();
       answers[1]!();
-      await Promise.all([first, second]);
-      expect(store.report()?.score).toBe(20);
+      await Promise.all(calls);
+      expect(found).toEqual([20, 20]);
     });
 
     it('an older start-up list that answers last changes nothing, whether it is a list or a failure', async () => {
@@ -113,7 +111,7 @@ describe('HealthStore', () => {
         answers[1]!();
         await Promise.all(loads);
         answers[0]!();
-        await flush();
+        await store.loadReport();
         expect(store.startupCounts().total).toBe(101);
         expect(store.startupError()).toBeNull();
       }
