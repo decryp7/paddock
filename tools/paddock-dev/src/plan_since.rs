@@ -859,7 +859,14 @@ impl SincePlan {
         let mut reruns = Vec::new();
         for j in jobs.iter().filter(|j| j.reruns()) {
             let text = log(j.id);
-            reruns.push(classify(j, text.as_deref().map_err(String::as_str), &workflow, &expected));
+            let mut r = classify(j, text.as_deref().map_err(String::as_str), &workflow, &expected);
+            // A job that never started (its matrix was empty, run 11180) keeps the name template the workflow wrote, `${{ matrix.app }}`
+            // unexpanded: neither the scope line's names nor a log know it. Its job is the one whose template it is, and it has no leg,
+            // so every leg of that job reruns (never none, and never "an unknown job": the whole run).
+            if r.key.is_none() && j.name.contains("${{") {
+                r.key = templates.iter().find(|(_, t)| *t == j.name).map(|(k, _)| k.clone());
+            }
+            reruns.push(r);
         }
         let everything = if let Some(r) = reruns.iter().find(|r| r.key.as_deref() == Some("plan")) {
             Some(format!("the plan job failed ({}): nothing after it ran", r.name))
@@ -2148,6 +2155,72 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!((out["bundle_legs"].as_str(), out["any_bundle"].as_str()), ("[]", "false"));
+    }
+
+    /// Run 11180: the plan named six installer legs but the runner dropped the output, so `bundle` had an empty matrix and its one job
+    /// failed under the unexpanded name `bundle ${{ matrix.app }} (${{ matrix.os }})`. That name is in no scope line and its log names no
+    /// job. The rerun must map it to the `bundle` job and run all six legs (a failed-only round of the run), never none and never
+    /// the whole run as "an unknown job".
+    #[test]
+    fn a_bundle_job_that_never_started_reruns_every_installer_leg() {
+        let bundle = |app: &str, os: &str| json!({"app": app, "os": os, "bundles": "x", "sidecars": ""});
+        let all: Vec<Value> = ["shell-demo", "workbench-demo"]
+            .iter()
+            .flat_map(|a| ["ubuntu-latest", "windows-latest", "macos-latest"].map(|o| bundle(a, o)))
+            .collect();
+        let expected: ExpectedMap = all
+            .iter()
+            .map(|l| {
+                let (a, o) = (l["app"].as_str().unwrap(), l["os"].as_str().unwrap());
+                let leg = BTreeMap::from([("app".to_string(), a.to_string()), ("os".to_string(), o.to_string())]);
+                (
+                    format!("bundle {a} ({o})"),
+                    crate::run_scope::Expected {
+                        job: "bundle".into(),
+                        leg,
+                        projects: BTreeSet::new(),
+                    },
+                )
+            })
+            .collect();
+        let plan_log = format!(
+            "{}\n",
+            crate::run_scope::ci_scope(crate::run_scope::Scope::default(), false, crate::run_scope::Scope::default(), true)
+                .with_expected(expected)
+                .line()
+        );
+        let template = "bundle ${{ matrix.app }} (${{ matrix.os }})";
+        let templates = vec![
+            ("plan".to_string(), "plan (affected projects)".to_string()),
+            ("bundle".to_string(), template.to_string()),
+        ];
+        let job = |id: u64, name: &str, outcome: JobOutcome| RunJob {
+            id,
+            name: name.into(),
+            outcome,
+            failed_steps: vec![],
+        };
+        let jobs = [
+            job(1, "plan (affected projects)", JobOutcome::Passed),
+            job(2, template, JobOutcome::Failed),
+        ];
+        let run = json!({"id": 11180, "status": "completed", "path": "ci.yml@refs/heads/x", "head_sha": "h"});
+        let mut logs = |id: u64| {
+            if id == 1 {
+                Ok(plan_log.clone())
+            } else {
+                Err("a job that never started has no log".to_string())
+            }
+        };
+        let plan = SincePlan::new(&run, &jobs, &templates, &mut logs);
+        assert_eq!(plan.everything, None, "the unexpanded name is the bundle job's, not an unknown job");
+        let out: BTreeMap<String, String> = plan.ci_outputs(&[], &all, &mut |w| panic!("{w}")).into_iter().collect();
+        assert_eq!(out["rerun_jobs"], r#"["bundle"]"#);
+        let legs: Vec<Value> = serde_json::from_str(&out["bundle_legs"]).unwrap();
+        assert_eq!(legs, all, "all six legs, in the register's order");
+        // Positive control: the same name with no template for it is an unknown job, and the run is planned whole.
+        let none = SincePlan::new(&run, &jobs, &templates[..1], &mut logs);
+        assert!(none.everything.is_some_and(|e| e.contains("not a job of this ci.yml")));
     }
 
     #[test]
