@@ -264,6 +264,19 @@ impl Real {
         }
     }
 
+    /// A git call that must succeed, whose whole output is a list: read in full, never through the 64 KiB tail of [`Self::git_ok`]
+    /// (a tail cuts the start of a long list silently).
+    fn git_list(&mut self, name: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
+        let ran = self.git(name, cwd, args, GIT_MAX)?;
+        if ran.code == Some(0) {
+            Ok(String::from_utf8_lossy(&std::fs::read(&ran.log).unwrap_or_default())
+                .trim()
+                .to_string())
+        } else {
+            Err(ran.why(&format!("git {}", args.join(" "))))
+        }
+    }
+
     fn own(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
         let tool = self.tool.clone();
         self.used(format!(
@@ -488,7 +501,7 @@ impl Ports for Real {
             Merged::Made { head, .. } | Merged::Unchanged(head) => Ok(Merge::Made(head)),
             Merged::Refused(ran) => {
                 let conflicted = self
-                    .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
+                    .git_list("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
                     .unwrap_or_default();
                 // The merge is undone, so the worktree is left as it was: the queue goes on past a conflict (user decision 772 b), and
                 // the next landing uses this worktree again only when it is clean.
@@ -519,32 +532,55 @@ impl Ports for Real {
 
     fn prerequisites_ready(&mut self, main: &str, head: &str) -> Result<String, String> {
         let wt = self.wt()?.to_path_buf();
-        let changed = self.git_ok("changed-files", &wt, &["diff", "--name-only", main, head])?;
-        let mut files: Vec<String> = changed.lines().map(String::from).collect();
+        // The paths come from the one lister the merge check uses, in full (no tail of a log: a long change was cut silently) and with both
+        // names of a rename.
+        let git = crate::git::Git::new(&wt);
+        let own_files = git
+            .changed_paths(main, head)
+            .map_err(|e| format!("the paths {head} changes against {main} could not be listed: {e}"))?;
         // The merge check makes generators due by what the merge changed against its FIRST parent (the branch before main came in), so
         // what main brought in counts too: a branch that touches no UI still has `i18n-paddock-ui` due when main moved the UI (landing
         // 20261220084451: ui/dist was missing in the merge check). A head that is no merge (the branch already holds main) has one parent.
         let parents = self.git_ok("parents", &wt, &["rev-list", "--parents", "-n", "1", head])?;
-        if let [_, first, _second] = parents.split_whitespace().collect::<Vec<_>>().as_slice() {
-            let more = self.git_ok("changed-files-first-parent", &wt, &["diff", "--name-only", first, head])?;
-            files.extend(more.lines().map(String::from));
-            files.sort();
-            files.dedup();
-        }
+        let first_files = match parents.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [_, first, _second] => git
+                .changed_paths(first, head)
+                .map_err(|e| format!("the paths the merge changed against its first parent {first} could not be listed: {e}"))?,
+            _ => Vec::new(),
+        };
         // What the generators the change makes due `need`, from the one register (docs/generators.toml `needs` naming ids of
-        // docs/prerequisites.toml); the eager ones (node_modules, the cache wrapper) are made whatever is due.
-        let (needs, why) = crate::generators::needs_of(&wt, &|| Ok(files.clone()));
-        if let Some(why) = &why {
-            eprintln!("land: prerequisites: {why}; making the eager ones only");
+        // docs/prerequisites.toml). The branch's own change makes every generator due; the merge check defers a heavy one for what main
+        // brought in, so only the others count there. A register that cannot be read is no ready tree: not measured, never "ready".
+        let unreadable =
+            |why: String| format!("what the checks need could not be read: {why}. Next step: run `./dev gen check` for the cause");
+        let (mut needs, why) = crate::generators::needs_of(&wt, &|| Ok(own_files.clone()));
+        if let Some(why) = why {
+            return Err(unreadable(why));
         }
-        let mut runs: Vec<Vec<String>> = vec![vec!["worktree".into(), "ready".into()]];
+        if !first_files.is_empty() {
+            let keep =
+                |g: &crate::generators::registry::Generator| !(g.cost == crate::generators::registry::Cost::Heavy && g.manual.is_none());
+            let (more, why) = crate::generators::needs_where(&wt, &|| Ok(first_files.clone()), &keep);
+            if let Some(why) = why {
+                return Err(unreadable(why));
+            }
+            for n in more {
+                if !needs.contains(&n) {
+                    needs.push(n);
+                }
+            }
+        }
+        // The eager prerequisites go through main's tool, as `worktree add` makes them: the merged tree's own tool must not rewrite the
+        // shared wt/.cargo/config.toml of every worktree for a branch that has not landed. Only the `--needs` of this tree go through its tool.
+        let ran = self.own("prerequisites", &wt, &["worktree", "ready"], self.max)?;
+        if ran.code != Some(0) {
+            return Err(ran.why("./dev worktree ready"));
+        }
         if !needs.is_empty() {
-            runs.push(vec!["worktree".into(), "ready".into(), "--needs".into(), needs.join(",")]);
-        }
-        for args in runs {
-            let ran = self.tree_run("prerequisites", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
+            let joined = needs.join(",");
+            let ran = self.tree_run("prerequisites-needs", &wt, &["worktree", "ready", "--needs", &joined], self.max)?;
             if ran.code != Some(0) {
-                return Err(ran.why(&format!("./dev {}", args.join(" "))));
+                return Err(ran.why(&format!("./dev worktree ready --needs {joined}")));
             }
         }
         Ok(format!(
@@ -991,7 +1027,7 @@ impl Ports for Real {
 
     fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String> {
         let root = self.root.clone();
-        let out = self.git_ok("ls-remote-heads", &root, &["ls-remote", "--heads", "origin"])?;
+        let out = self.git_list("ls-remote-heads", &root, &["ls-remote", "--heads", "origin"])?;
         Ok(leftover_refs(&out, branch))
     }
 
@@ -1292,6 +1328,7 @@ a7\trefs/heads/main
             let head = git_in(dir, &["rev-parse", "HEAD"]);
             let _ = std::fs::remove_file(&calls);
             let mut r = ports_at(dir, logs.path());
+            r.tool = tool.clone();
             let said = r.prerequisites_ready(&main, &head).unwrap();
             assert_eq!(said.contains("--needs ui-dist"), wants_needs, "{what}: {said}");
             let log = std::fs::read_to_string(&calls).unwrap_or_default();
@@ -1300,6 +1337,157 @@ a7\trefs/heads/main
                 wants_needs,
                 "{what}: {log}"
             );
+        }
+    }
+
+    /// A landing worktree for the prerequisites tests: stand-in tools that record every call (ER-14: nothing builds), a `./dev` wrapper that
+    /// names the stand-in, and `docs/generators.toml` (`generators`) beside the real prerequisites register, committed on `side`.
+    /// Returns the calls file and the commit.
+    #[cfg(unix)]
+    fn prerequisites_fixture(dir: &Path, generators: &str, committed: &[(&str, &str)]) -> (PathBuf, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let calls = dir.join("calls.log");
+        let tool = dir.join("stand-in-tool");
+        std::fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = self ]; then echo 'embedded abc123'; fi\nexit 0\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("dev"), format!("#!/bin/sh\necho '{}'\nexit 0\n", tool.display())).unwrap();
+        std::fs::set_permissions(dir.join("dev"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        git_in(dir, &["checkout", "-q", "-b", "side", "main"]);
+        std::fs::create_dir_all(dir.join("docs/g")).unwrap();
+        std::fs::write(dir.join("docs/generators.toml"), generators).unwrap();
+        std::fs::write(
+            dir.join("docs/prerequisites.toml"),
+            include_str!("../../../../docs/prerequisites.toml"),
+        )
+        .unwrap();
+        let mut add = vec!["add", "docs/generators.toml", "docs/prerequisites.toml"];
+        for (path, text) in committed {
+            std::fs::write(dir.join(path), text).unwrap();
+            add.push(path);
+        }
+        git_in(dir, &add);
+        git_in(dir, &["commit", "-q", "-m", "chore: registry"]);
+        (calls, git_in(dir, &["rev-parse", "HEAD"]))
+    }
+
+    #[cfg(unix)]
+    const GENERATOR_G: &str = "version = 1\n\n[[generator]]\nid = \"g\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g/**\"]\ncost = \"fast\"\nneeds = [\"ui-dist\"]\n";
+
+    /// The paths of a long change are read in full and a rename counts under both names (the merge check's own lister): 1,300 files whose
+    /// marked one sorts first (a tail of 64 KiB of `git diff --name-only` cut it silently, so `ui-dist` was never asked for), and a file
+    /// moved out of a marked folder, whose old path only a rename-aware diff hides.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_change_and_a_rename_still_name_the_prerequisites_their_paths_make_due() {
+        let logs = tempfile::tempdir().unwrap();
+        // 1,300 names of about 60 bytes are over 64 KiB; `docs/g/` sorts before `docs/many/`.
+        let long = |dir: &Path| {
+            std::fs::create_dir_all(dir.join("docs/many")).unwrap();
+            for i in 0..1300 {
+                std::fs::write(
+                    dir.join(format!(
+                        "docs/many/file-{i:04}-with-a-long-name-to-pad-the-list-out-over-the-limit.txt"
+                    )),
+                    "x",
+                )
+                .unwrap();
+            }
+            std::fs::write(dir.join("docs/g/first.txt"), "x").unwrap();
+        };
+        let d = repo();
+        let dir = d.path();
+        let (calls, base) = prerequisites_fixture(dir, GENERATOR_G, &[]);
+        long(dir);
+        git_in(dir, &["add", "-A", "docs"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: many files"]);
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        let mut r = ports_at(dir, logs.path());
+        r.tool = dir.join("stand-in-tool");
+        let said = r.prerequisites_ready(&base, &head).unwrap();
+        assert!(
+            said.contains("--needs ui-dist"),
+            "the marked file of a long list was not seen: {said}"
+        );
+        assert!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .lines()
+                .any(|l| l.trim() == "worktree ready --needs ui-dist")
+        );
+        // The rename: the old path is in the marked folder, the new one is not.
+        let d = repo();
+        let dir = d.path();
+        let (_calls, base) = prerequisites_fixture(
+            dir,
+            GENERATOR_G,
+            &[("docs/g/old.txt", "same text\nover several lines\nso git sees a rename\n")],
+        );
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        git_in(dir, &["mv", "docs/g/old.txt", "elsewhere/new.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "refactor: move it out"]);
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        let mut r = ports_at(dir, logs.path());
+        r.tool = dir.join("stand-in-tool");
+        let said = r.prerequisites_ready(&base, &head).unwrap();
+        assert!(said.contains("--needs ui-dist"), "the old name of a rename was not seen: {said}");
+    }
+
+    /// A register that cannot be read is no ready tree: the step ends not measured with the reason, never as "ready". Control: the same
+    /// change with a readable register is made.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_generator_register_ends_the_step_as_an_error_not_as_ready() {
+        let logs = tempfile::tempdir().unwrap();
+        let d = repo();
+        let dir = d.path();
+        let (calls, base) = prerequisites_fixture(dir, "this is not toml [[", &[]);
+        std::fs::write(dir.join("docs/g/x.txt"), "x").unwrap();
+        git_in(dir, &["add", "docs/g/x.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: x"]);
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        let mut r = ports_at(dir, logs.path());
+        r.tool = dir.join("stand-in-tool");
+        let err = r.prerequisites_ready(&base, &head).unwrap_err();
+        assert!(err.contains("could not be read") && err.contains("gen check"), "{err}");
+        assert!(!calls.exists(), "nothing was made: {:?}", std::fs::read_to_string(&calls));
+    }
+
+    /// What main brought in counts only for the generators the merge check runs: a heavy one is deferred there, so its prerequisite is not
+    /// made for main's change, while the branch's own change makes every generator due (control).
+    #[cfg(unix)]
+    #[test]
+    fn a_heavy_generator_makes_its_prerequisite_due_for_the_branchs_own_change_not_for_what_main_brought() {
+        let logs = tempfile::tempdir().unwrap();
+        let heavy = GENERATOR_G.replace("cost = \"fast\"", "cost = \"heavy\"");
+        for (own_side, wants) in [(false, false), (true, true)] {
+            let d = repo();
+            let dir = d.path();
+            let (_calls, side) = prerequisites_fixture(dir, &heavy, &[]);
+            // main moves the marked folder; the branch touches it only when `own_side`
+            git_in(dir, &["checkout", "-q", "-B", "main-now", "main"]);
+            std::fs::create_dir_all(dir.join("docs/g")).unwrap();
+            std::fs::write(dir.join("docs/g/main.txt"), "m").unwrap();
+            git_in(dir, &["add", "docs/g/main.txt"]);
+            git_in(dir, &["commit", "-q", "-m", "feat: main moves"]);
+            let main = git_in(dir, &["rev-parse", "HEAD"]);
+            git_in(dir, &["checkout", "-q", "-B", "work", &side]);
+            let file = if own_side { "docs/g/own.txt" } else { "other.txt" };
+            std::fs::write(dir.join(file), "b").unwrap();
+            git_in(dir, &["add", file]);
+            git_in(dir, &["commit", "-q", "-m", "fix: branch"]);
+            git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main", "main-now"]);
+            let head = git_in(dir, &["rev-parse", "HEAD"]);
+            let mut r = ports_at(dir, logs.path());
+            r.tool = dir.join("stand-in-tool");
+            let said = r.prerequisites_ready(&main, &head).unwrap();
+            assert_eq!(said.contains("--needs ui-dist"), wants, "own side {own_side}: {said}");
         }
     }
 
@@ -1340,8 +1528,20 @@ a7\trefs/heads/main
         let mut r = ports_at(dir, logs.path());
         let said = r.tree_tool_ready(&head).unwrap();
         assert!(said.contains("abc123"), "{said}");
+        // The eager prerequisites go through main's tool (`self.tool`), never the merged tree's: a stand-in records what it is asked.
+        let own_calls = dir.join("own-calls.log");
+        let own_tool = dir.join("stand-in-main-tool");
+        write_exec(&own_tool, &format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 0\n", own_calls.display()));
+        r.tool = own_tool;
         let made = r.prerequisites_ready(&main, &head).unwrap();
         assert!(made.contains("worktree ready"), "{made}");
+        assert!(
+            std::fs::read_to_string(&own_calls)
+                .unwrap()
+                .lines()
+                .any(|l| l.trim() == "worktree ready"),
+            "the eager prerequisites are made with main's tool"
+        );
         r.tree_tool_ready(&head).unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
         assert_eq!(
@@ -1350,8 +1550,8 @@ a7\trefs/heads/main
             "the tool is asked once per head: {log}"
         );
         assert!(
-            log.lines().any(|l| l.trim() == "worktree ready"),
-            "the eager prerequisites are made through the tool: {log}"
+            !log.lines().any(|l| l.trim() == "worktree ready"),
+            "the merged tree's tool makes no eager prerequisite (it would rewrite the shared cargo config for an unlanded branch): {log}"
         );
     }
 }
