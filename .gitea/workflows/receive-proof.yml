@@ -17,10 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    timeout-minutes: 60
+    timeout-minutes: 20
     env:
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:
+      - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: d7e5a5a92ea16efc2bd1789b33d90a1e85f77281
@@ -40,15 +41,18 @@ jobs:
             !/apps/*/docs/screenshots/
             !/apps/*/docs/images/
             !/apps/*/docs/design/
+      - run: echo "checkout took $(( $(date +%s) - JOB_START )) s"
       - uses: ./.gitea/actions/setup-rust
 
       - name: Build every crate from its package
         shell: bash
         run: |
           echo "image dev.decryptology.net/decryp7/paddock-ci:v3, commit $(git rev-parse HEAD)"
+          echo "everything before this step took $(( $(date +%s) - JOB_START )) s"
           started=$SECONDS
           ./dev ci run crates packaged
-          echo "packaged: $((SECONDS - started)) s"
+          took=$((SECONDS - started))
+          echo "packaged phase: $took s ($((took / 60)) min $((took % 60)) s)"
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
