@@ -43,7 +43,14 @@ out() { echo "$1=$2" >> "${GITHUB_OUTPUT:-/dev/null}"; echo "dev-tool-cache: $1=
 # decides itself (conformance/test/kit.test.mjs, "a Linux job whose tool was restored", counts the builds of a simulated job). An explicit PADDOCK_DEV_DOWNLOAD=0
 # always wins.
 cmd_no_download() {
-  [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ] && return 0
+  # `local` (a landing's bundle job, ADR 0022 amendment "local"): the shared cache is read and nothing is downloaded, so this is not the
+  # build-from-source answer: no store is asked and no token is sent by the wrapper (download_enabled), whatever the job's environment holds.
+  # An unknown value counts as 0, the strict side.
+  case "${PADDOCK_DEV_DOWNLOAD:-}" in
+    local) return 1 ;;
+    '' | 1) ;;
+    *) return 0 ;;
+  esac
   [ "${PADDOCK_DEV_JOB_DOWNLOAD:-}" = yes ] && return 1
   [ -z "${PADDOCK_DEV_TOKEN-}${GITHUB_TOKEN-}" ] && return 0
   if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${GITHUB_ENV:-}" ]; then

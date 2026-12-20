@@ -12,10 +12,11 @@
 // This script runs from the DISPATCH ref's checkout (main). The tree being tagged is only read as data (`git show <sha>:path`), never run.
 // A guard rail against mistakes, not a security boundary: any repo writer can dispatch from their own ref.
 // The token for the Actions API is read from GITEA_TOKEN by ./dev (the job's own read token; the bot's token is used only by the push job).
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { isMain } from '../src/util/is-main.mjs';
+import { parseYaml } from '../src/util/workflows.mjs';
 import { checkTag } from './check-tag.mjs';
 
 export const TAG_RE = /^(?:([a-z0-9]+(?:-[a-z0-9]+)*)-)?v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/;
@@ -74,6 +75,79 @@ export function gateWorkflow(app, read) {
   return (text && JSON.parse(text).workflow) || 'ci.yml';
 }
 
+/** The workflow a tag starts: `publish.yml` for a `v*` tag, else `<app>-release.yml`, else the app's own workflow (Debrief's is debrief.yml). */
+export function releaseWorkflow(app, read) {
+  if (!app) return 'publish.yml';
+  const own = `${app}-release.yml`;
+  const gate = gateWorkflow(app, read);
+  // ci.yml releases nothing: an app with neither file is named as missing by the reader below.
+  return read(`.gitea/workflows/${own}`) || gate === 'ci.yml' ? own : gate;
+}
+
+const CANNOT_PUBLISH = JSON.parse(readFileSync(new URL('./cannot-publish.json', import.meta.url), 'utf8')).secrets;
+
+/**
+ * Whether a job can write or publish: it names a write permission or a secret that is not in cannot-publish.json, in its own text or in the
+ * workflow's `env`. The same definition as can_publish in tools/paddock-dev/tests/it/write_jobs.rs; both are held to
+ * conformance/test/fixtures/publishing-jobs.json.
+ */
+export function canPublish(doc, job) {
+  const names = (part) => {
+    const text = JSON.stringify(part ?? null);
+    const whole = [...text.matchAll(/\$\{\{(.*?)\}\}/g)].some((m) => /(?<![\w.-])secrets(?!\.)/i.test(m[1]));
+    return whole || [...text.matchAll(/secrets\.(\w*)/gi)].some((m) => !Object.hasOwn(CANNOT_PUBLISH, m[1]));
+  };
+  const granted = JSON.stringify(job?.permissions ?? doc?.permissions ?? null);
+  return granted.includes('write') || job?.secrets === 'inherit' || names(job) || names(doc?.env);
+}
+
+/**
+ * The places where a workflow unpacks files it did not make with an action, the local workflows and actions it calls included. Such an action
+ * lets the archive choose the paths, so a file in it can replace a script that gets the release token. Two kinds: another job's artifact, in any
+ * job (the same rule as in tools/paddock-dev/tests/it/workflow_steps.rs: any action with "artifact" in its name but the pinned upload), and the
+ * shared cache (actions/cache, actions/cache/restore) in a job that can publish ([canPublish]). Throws when something cannot be read: a file that
+ * is missing at this commit, YAML the reader does not know, a workflow or action of another repository's making that a path names, an action that
+ * is not `composite`, whose program this does not read.
+ * Not seen: what a `run:` line unpacks (tar, unzip, curl), and a cache restored in a job without a secret whose result is then published: publish.yml's
+ * `gates` makes the npm packages with a `./dev` that may come from the shared cache, until release builds leave that cache.
+ */
+export function unpackingSteps(workflow, read) {
+  const found = [];
+  const seen = new Set();
+  const visit = (path, via, publishes) => {
+    // An action two jobs use is read once for each answer.
+    const key = `${publishes} ${path}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const text = read(path);
+    const name = [...via, path.replace(/^\.gitea\/(workflows\/)?/, '')].join(' > ');
+    if (!text) throw new Error(`not measured: ${name} is missing at this commit, so what the release unpacks cannot be read`);
+    let doc;
+    try {
+      doc = parseYaml(text);
+    } catch (e) {
+      throw new Error(`not measured: ${name} cannot be read: ${e.message}`);
+    }
+    const jobs = doc?.jobs ?? (doc?.runs ? { action: doc.runs } : null);
+    if (!jobs) throw new Error(`not measured: ${name} has neither jobs nor an action's steps`);
+    if (doc.runs && doc.runs.using !== 'composite') throw new Error(`not measured: ${name} is an action of the kind ${doc.runs.using}, whose program this check does not read`);
+    for (const [id, job] of Object.entries(jobs)) {
+      const can = doc.runs ? publishes : canPublish(doc, job);
+      const uses = [job?.uses, ...(job?.steps ?? []).map((s) => s?.uses)].filter((u) => u != null).map(String);
+      for (const u of uses) {
+        // `.paddock` is the second checkout of this repository in the release jobs.
+        const local = /^\.\/(?:\.paddock\/)?(\.gitea\/(?:workflows|actions)\/[\w.-]+)$/.exec(u)?.[1];
+        if (local) visit(/\.ya?ml$/.test(local) ? local : `${local}/action.yml`, [name], can);
+        else if (u.startsWith('.') || u === job?.uses) throw new Error(`not measured: ${name}, job ${id}, calls ${u}, which this check does not follow`);
+        else if (/artifact/i.test(u) && !/^ChristopherHX\/gitea-upload-artifact@[0-9a-f]{40}$/.test(u)) found.push(`${name}, job ${id}: ${u}`);
+        else if (can && /^actions\/cache(\/restore)?@/.test(u)) found.push(`${name}, job ${id}: ${u} (the shared cache, in a job that can publish)`);
+      }
+    }
+  };
+  visit(`.gitea/workflows/${workflow}`, [], false);
+  return found;
+}
+
 /**
  * Throws unless `./dev ci verdict` (spawnSync's result) said full green. Exit 5 is red or partial runs only, 6 is not measured,
  * anything else (the tool missing, killed, unreadable output) is also not measured: nothing here ever turns a failure into a pass.
@@ -127,6 +201,13 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     if (have) throw new Error(`${tag} already exists on origin; a tag is never moved: bump the version and request a new tag`);
   });
   await step('version matches the tag', () => `version ${checkVersion(parsed.app, tag, read)}`);
+  // Read at the tagged commit, so a commit from before the repair stays refused.
+  await step('the release unpacks no artifact', () => {
+    const bad = unpackingSteps(releaseWorkflow(parsed.app, read), read);
+    if (!bad.length) return 'no action does; what a `run:` line unpacks is not read';
+    const missing = parsed.app && !(parsed.app in TOOL_VERSION_SOURCES) && !parsed.app.endsWith('-demo') ? 'the signing job of its own (decision 819 of 2026-12-20), which brings the repair for this app' : 'the repair of these downloads (fix/release-downloads)';
+    throw new Error(`the release unpacks files it did not make with an action, so one of them could replace a script that gets the release token: ${bad.join('; ')} (what a \`run:\` line unpacks is not read). Missing at this commit: ${missing}. Until it has landed this check is red for every tag of this app, in the tag rehearsal too, and that is expected. Next step: land it (each download through conformance/ci/receive-artifacts.mjs), then tag a commit that has it`);
+  });
   await step('CI is green on exactly this commit', async () => {
     const wf = gateWorkflow(parsed.app, read);
     // An app's tag names the app: the deciding run must have planned it (docs/ci-active-apps.toml; `./dev ci verdict --app`).
@@ -136,7 +217,8 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
   // in a train, nothing else has built the app's installers on the commit, so its own release workflow must have a full green run on it.
   // An app whose gate workflow is its release workflow (Debrief's debrief.yml) is checked above already.
   const release = parsed.app && `${parsed.app}-release.yml`;
-  if (release && read(`.gitea/workflows/${release}`) != null && release !== gateWorkflow(parsed.app, read)) {
+  const text = release && read(`.gitea/workflows/${release}`);
+  if (release && text != null && release !== gateWorkflow(parsed.app, read)) {
     await step(`full rule 54 of ${parsed.app} on exactly this commit`, async () => `${release} full run ${checkVerdict(await verdict(release, sha, parsed.app))}`);
   }
   return results;
