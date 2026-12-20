@@ -358,6 +358,15 @@ fn each_hand_made_form_is_found_and_the_allowed_forms_are_not() {
         [(2, true)],
         "a file under tests/ is test code"
     );
+    // The shape of a retention test (branch feat/runs-timeline, 2026-12-21): a closure inside a test, the chain split over lines, the
+    // folder in a variable named `d`. It went through the push hook and the touched tests unflagged only because this audit is
+    // report-only ([`REPORT_ONLY`]); the detector sees it.
+    let split = "#[test]\nfn t() {\n    let make = |name: &str| {\n        let d = root.join(name);\n        std::fs::File::open(&d)\n            .unwrap()\n            .set_modified(now)\n            .unwrap();\n        d\n    };\n}\n";
+    assert_eq!(
+        hand_made(split, false).unwrap(),
+        [(7, true)],
+        "the split chain in a closure is not found"
+    );
     let allowed = [
         // Product code gated off Windows.
         "#[cfg(unix)]\nfn touch(p: &Path) {\n    let _ = File::open(p).and_then(|f| f.set_modified(t));\n}\n",
