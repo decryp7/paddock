@@ -770,8 +770,15 @@ fn the_version_check_of_a_tag_stops_on_a_changed_crate_and_when_the_registry_giv
                 "metadata" => json!({"workspace_members": ["a"], "packages": [{"id": "a", "name": "paddock-jobs", "version": "0.1.0",
                     "publish": ["decryp7"], "dependencies": [], "manifest_path": "/r/crates/paddock-jobs/Cargo.toml"}]})
                 .to_string(),
-                "tag" => "v0.1.0\n".into(),
-                "ls-tree" => format!("040000 tree {}\tcrates/paddock-jobs\n", if head { self.0 } else { "aaaa" }),
+                "tag" => "v0.0.9\nv0.1.0\n".into(),
+                // The oldest real tag has a crates/ folder without a crate, and git grep without a match is an error.
+                "ls-tree" if a.contains(&"v0.0.9") => "100644 blob cccc\tcrates/README.md\n".into(),
+                "grep" if a.contains(&"v0.0.9") && a.contains(&"crates/Cargo.toml") => "v0.0.9:crates/Cargo.toml:[workspace]\n".into(),
+                "grep" if a.contains(&"v0.0.9") => return Err("git grep failed (exit status: 1)".into()),
+                "ls-tree" => format!(
+                    "040000 tree {}\tcrates/paddock-jobs\n100644 blob dddd\tcrates/paddock-jobs/Cargo.toml\n",
+                    if head { self.0 } else { "aaaa" }
+                ),
                 _ => format!(
                     "{0}:crates/paddock-jobs/Cargo.toml:[package]\n{0}:crates/paddock-jobs/Cargo.toml:version = \"0.1.0\"\n",
                     if head { "HEAD" } else { "v0.1.0" }

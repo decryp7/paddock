@@ -401,7 +401,7 @@ pub fn unbumped_crates(
     }
     let mut at = |commit: &str| -> Result<_, String> {
         let trees = procs.capture("git", &["ls-tree", commit, "crates/"], root)?;
-        // `[package]` is there in every manifest: without a match git grep ends with an error.
+        // git grep ends with an error when nothing matches, and v0.1.0 had a workspace without a crate: its own manifest always matches.
         let versions = procs.capture(
             "git",
             &[
@@ -409,9 +409,10 @@ pub fn unbumped_crates(
                 "-e",
                 "^version = ",
                 "-e",
-                "^\\[package\\]",
+                "^\\[workspace",
                 commit,
                 "--",
+                "crates/Cargo.toml",
                 "crates/*/Cargo.toml",
             ],
             root,
