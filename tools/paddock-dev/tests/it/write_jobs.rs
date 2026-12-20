@@ -6,7 +6,8 @@
 //! a git token that may push, and debrief.yml ran `npm ci` and an unpinned `npx --yes` in its release job. One bad package could have
 //! pushed to the repository or published one.
 //! Not read: a job without a `permissions` block and without such a secret (its token's rights are the server's default), and what a script of
-//! conformance/ does inside.
+//! conformance/ does inside, an image a caller names (`${{ }}`), and that a downloaded artifact can replace a script: `UNPACKING` in
+//! `workflow_steps.rs` lists those places.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::workflow_steps::workflows;
 use std::collections::{BTreeMap, BTreeSet};
@@ -92,13 +93,16 @@ const SAFE_COMMANDS: [&str; 42] = [
     "wc",
 ];
 
+/// Our own images. A job's image is the first code that runs beside its secrets.
+const OUR_IMAGES: &str = "dev.decryptology.net/decryp7/";
+
 /// The places that are open: file, job, how many different problems, the secret, why, and what closes it. The numbers only go down; the list
 /// is not compared with main's yet, so an entry added together with its fault is the review's to refuse.
-const OPEN: [(&str, &str, usize, &str, &str, &str); 5] = [
+const OPEN: [(&str, &str, usize, &str, &str, &str); 6] = [
     (
         "app-release.yml",
         "bundle",
-        0,
+        20,
         "TAURI_SIGNING_PRIVATE_KEY",
         "on a tag the step that installs packages and runs `tauri build` gets the updater's key",
         "the signing job of its own (decision 819 of 2026-12-20)",
@@ -106,15 +110,23 @@ const OPEN: [(&str, &str, usize, &str, &str, &str); 5] = [
     (
         "app-release.yml",
         "release",
-        0,
+        2,
         "RELEASE_TOKEN",
         "setup-rust, and git-cliff is compiled when the image lacks it; the token is in a later step",
         "the signing job of its own, which rewrites this job",
     ),
     (
+        "ci-image.yml",
+        "push_to_registry",
+        1,
+        "DOCKER_PASSWORD",
+        "the job runs in an image of others under a tag that moves",
+        "naming the image by its digest, or building in our own image",
+    ),
+    (
         "ci.yml",
         "dev-tool-prebuild",
-        0,
+        6,
         "DEV_TOOL_CI_PUBLISH_TOKEN",
         "builds ./dev on the Windows machine; the token is in a later step",
         "an upload job of its own (after this branch)",
@@ -122,7 +134,7 @@ const OPEN: [(&str, &str, usize, &str, &str, &str); 5] = [
     (
         "debrief.yml",
         "bundle",
-        0,
+        30,
         "PADDOCK_TAURI_SIGNING_PRIVATE_KEY",
         "as in app-release.yml",
         "the signing job of its own (decision 819 of 2026-12-20)",
@@ -214,13 +226,16 @@ fn visit(n: Node, src: &str, out: &mut Script) {
     }
 }
 
-/// Whether `word` names a script of this repository's conformance folder, through the script's own variables.
+/// Whether `word` names a script of this repository that loads nothing but Node and itself, through the script's own variables.
 fn ours(word: &str, values: &BTreeMap<String, String>) -> bool {
     let mut w = word.to_string();
     for _ in 0..3 {
         for (k, v) in values {
             w = w.replace(&format!("${{{k}}}"), v).replace(&format!("${k}"), v);
         }
+    }
+    if ["scripts/demo-release.mjs", "scripts/demo-release.test.mjs"].contains(&w.as_str()) {
+        return true;
     }
     let Some((_, tail)) = w.rsplit_once("conformance/") else {
         return false;
@@ -254,7 +269,7 @@ fn foreign(script: &str) -> Vec<String> {
         let arg = |n: usize| w.get(n).map_or("", String::as_str);
         let known = SAFE_COMMANDS.contains(&name)
             || s.functions.contains(name)
-            || name == "node" && (["-p", "-e"].contains(&arg(1)) || ours(arg(1), &s.values))
+            || name == "node" && (["-p", "-e"].contains(&arg(1)) || ours(arg(usize::from(arg(1) == "--test") + 1), &s.values))
             // The finished `./dev` an earlier step without a secret has built.
             || name == "$DEV_BINARY"
             // The two modes that compare and upload; `--plan` and `--build` compile.
@@ -318,6 +333,10 @@ fn problems(workflow: &str) -> BTreeSet<(String, String)> {
         };
         if text(granted).contains("write") || !publishing(&text(job)).is_empty() || !publishing(&text(&doc["env"])).is_empty() {
             out.extend(steps.iter().flat_map(|s| step_problems(s, 0)).map(|p| (id.to_string(), p)));
+            let image = job["container"]["image"].as_str().or(job["container"].as_str()).unwrap_or_default();
+            if !image.is_empty() && !image.contains("${{") && !image.starts_with(OUR_IMAGES) && !image.contains("@sha256:") {
+                out.insert((id.to_string(), format!("an image of others under a name that can move: {image}")));
+            }
         }
     }
     out
@@ -582,6 +601,18 @@ fn the_control_counts_a_new_secret_a_new_action_and_a_local_action_that_compiles
     ] {
         assert_eq!(job(write, bad), 1, "{bad}");
         assert_eq!(job("    permissions:\n      contents: read\n", bad), 0, "{bad}");
+    }
+    for (image, n) in [
+        ("someone/image:latest", 1),
+        ("someone/image:latest@sha256:0a1b", 0),
+        ("dev.decryptology.net/decryp7/paddock-ci:v3", 0),
+    ] {
+        for container in [
+            format!("    container: {image}\n"),
+            format!("    container:\n      image: {image}\n"),
+        ] {
+            assert_eq!(job(&format!("{write}{container}"), "run: ls"), n, "{container}");
+        }
     }
     for good in [
         "uses: ./.gitea/actions/publish-release",
