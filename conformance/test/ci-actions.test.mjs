@@ -1773,7 +1773,7 @@ function jobsWithHost() {
   for (const file of readdirSync(WORKFLOWS).filter((f) => f.endsWith('.yml'))) {
     for (const job of parseJobs(read(join(WORKFLOWS, file)))) {
       const runsOn = /^ {4}runs-on: (.+)$/m.exec(job.text)?.[1] ?? '';
-      const kind = !runsOn ? 'none' : /macos|windows|matrix\.os|inputs\./.test(runsOn) ? 'host' : 'container';
+      const kind = !runsOn ? 'none' : runsOn.trim() === 'ubuntu-latest' ? 'container' : 'host';
       out.push({ file, job, kind, where: `${file}:${job.id}` });
     }
   }
@@ -1831,10 +1831,18 @@ const OWN_TEMP_STEP = /^\.\/(?:\.paddock\/)?\.gitea\/actions\/(?:job-tmpdir|job-
 // build-jobs is in the action, not on the job's step).
 const setsOwnTemp = (step) => OWN_TEMP_STEP.test(step.uses ?? '') && !['release', 'remove'].includes(step.with?.mode) && step.if === undefined;
 const GIT_BASH_STEP = 'Git bash on PATH (Windows)';
+// The step is early only while it is this one: its name alone could hide any script behind the name.
+const GIT_BASH_RUN = [
+  'if not exist "%ProgramFiles%\\Git\\bin\\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)',
+  'echo %ProgramFiles%\\Git\\bin>>"%GITHUB_PATH%"',
+].join('\n');
+const isGitBashStep = (s) => s.name === GIT_BASH_STEP && s.shell === 'cmd' && (s.run ?? '').trim() === GIT_BASH_RUN;
 const stepLabel = (step) => step.name ?? step.uses ?? (step.run ?? '').trim().split('\n')[0].slice(0, 80);
 const EARLY_STEPS = new Map([
   ['app-release.yml:bundle:Rehearsal guard', 'reads two environment variables and prints; no file'],
   ['app-release.yml:bundle:The kit is this commit', 'compares two environment values; no file'],
+  ['debrief.yml:tauri-smoke:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file'],
+  ['debrief.yml:bundle:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file'],
   ['run-test.yml:run-test:Check the inputs', 'validates inputs with `case`; no file'],
   ['shell-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
   ['workbench-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
@@ -1845,7 +1853,7 @@ const EARLY_STEPS = new Map([
 const stepsBeforeOwnTemp = (steps, where, allowed = EARLY_STEPS) => {
   const at = steps.findIndex(setsOwnTemp);
   return (at < 0 ? steps : steps.slice(0, at))
-    .filter((s) => !/^actions\/checkout@/.test(s.uses ?? '') && s.name !== GIT_BASH_STEP)
+    .filter((s) => !/^actions\/checkout@/.test(s.uses ?? '') && !isGitBashStep(s))
     .map(stepLabel)
     .filter((label) => !allowed.has(`${where}:${label}`));
 };
@@ -1856,7 +1864,10 @@ test('only a checkout, a cmd step and the named early steps come before a host j
   const publish = shaped({ run: 'bash conformance/ci/dev-tool-publish.sh --ci-tier x' }, { uses: './.gitea/actions/job-tmpdir' });
   const gitleaks = shaped({ uses: './.gitea/actions/gitleaks' }, { uses: './.gitea/actions/build-jobs' });
   const never = shaped({ run: 'blog=$(mktemp)' });
-  const fine = shaped({ uses: 'actions/checkout@abc' }, { name: 'Git bash on PATH (Windows)', shell: 'cmd', run: 'x' }, { uses: './.gitea/actions/job-isolation' }, { run: 'mktemp' });
+  const fine = shaped({ uses: 'actions/checkout@abc' }, { name: 'Git bash on PATH (Windows)', shell: 'cmd', run: GIT_BASH_RUN }, { uses: './.gitea/actions/job-isolation' }, { run: 'mktemp' });
+  // The right name with another script, or another shell, is not the Git bash step.
+  const named = shaped({ name: 'Git bash on PATH (Windows)', shell: 'cmd', run: 'bash -c mktemp > %TEMP%\\x' }, { uses: './.gitea/actions/job-tmpdir' });
+  const otherShell = shaped({ name: 'Git bash on PATH (Windows)', shell: 'bash', run: GIT_BASH_RUN }, { uses: './.gitea/actions/job-tmpdir' });
   // A cmd step that starts bash and writes to %TEMP% is not the Git bash step.
   const cmdBash = shaped({ name: 'Make a temp file', shell: 'cmd', run: 'bash -c mktemp > %TEMP%\\x' }, { uses: './.gitea/actions/job-tmpdir' });
   // A setter that may be skipped does not count.
@@ -1865,6 +1876,8 @@ test('only a checkout, a cmd step and the named early steps come before a host j
   assert.deepEqual(stepsBeforeOwnTemp(gitleaks, 'x.yml:j'), ['./.gitea/actions/gitleaks']);
   assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j'), ['blog=$(mktemp)'], 'no step that sets the folder at all');
   assert.deepEqual(stepsBeforeOwnTemp(cmdBash, 'x.yml:j'), ['Make a temp file']);
+  assert.deepEqual(stepsBeforeOwnTemp(named, 'x.yml:j'), ['Git bash on PATH (Windows)'], 'the name alone is not enough');
+  assert.deepEqual(stepsBeforeOwnTemp(otherShell, 'x.yml:j'), ['Git bash on PATH (Windows)'], 'nor is the name with another shell');
   assert.deepEqual(stepsBeforeOwnTemp(skipped, 'x.yml:j'), ['./.gitea/actions/job-isolation', 'mktemp'], 'a setter with an if is not the setup');
   assert.deepEqual(stepsBeforeOwnTemp(fine, 'x.yml:j'), [], 'a checkout, a cmd step, then the folder: fine, and what follows is free');
   assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j', new Map([['x.yml:j:blog=$(mktemp)', 'reason']])), [], 'a listed step is allowed');

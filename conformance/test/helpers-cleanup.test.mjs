@@ -78,23 +78,27 @@ test('makeTempDir folders are removed when the process ends, also when it fails'
 // Keeps the class closed: no conformance test makes its own folder in the system temp folder. `makeTempDir` removes the folders of a
 // process when it ends (also on failure); a test that truly needs a folder of its own says why on the line before or on the line
 // itself: `// own-temp: <reason>`.
-const BARE = /\bmkdtemp(?:Sync)?\s*\(/g;
+const BARE = /(?<![\w-])(?:tmpdir|mkdtemp\w*)(?![\w-])/g;
 const bareTempFolders = (text) => {
   const lines = text.split('\n');
   const found = [];
   for (const m of text.matchAll(BARE)) {
     const line = text.slice(0, m.index).split('\n').length - 1;
     const reason = /own-temp: \S/;
-    if (!reason.test(lines[line]) && !(line > 0 && reason.test(lines[line - 1]))) found.push(line + 1);
+    if (!reason.test(lines[line]) && !(line > 0 && reason.test(lines[line - 1])) && !found.includes(line + 1)) found.push(line + 1);
   }
   return found;
 };
 
 test('the guard finds a bare mkdtemp however it is written, and honours a reason (positive control)', () => {
   assert.deepEqual(bareTempFolders("const d = mkdtempSync(join(tmpdir(), 'x-'));\n"), [1]);
-  assert.deepEqual(bareTempFolders("const d = fs.mkdtempSync(\n  path.join(os.tmpdir(), 'x-'));\n"), [1]);
+  assert.deepEqual(bareTempFolders("const d = fs.mkdtempSync(\n  path.join(os.tmpdir(), 'x-'));\n"), [1, 2]);
   assert.deepEqual(bareTempFolders("const d = await mkdtemp (join(os.tmpdir(), 'x-'));\n"), [1]);
+  assert.deepEqual(bareTempFolders("import { mkdtempSync as m } from 'node:fs';\n"), [1], 'an aliased import');
+  assert.deepEqual(bareTempFolders("mkdirSync(join(tmpdir(), 'x'));\n"), [1], 'a plain mkdir in the system temp folder');
+  assert.deepEqual(bareTempFolders("const d = mkdtempDisposableSync(join(os.tmpdir(), 'x-'));\n"), [1], 'the disposable form');
   assert.deepEqual(bareTempFolders("const d = makeTempDir('x-');\n"), []);
+  assert.deepEqual(bareTempFolders("spawn('bash', ['job-tmpdir.sh']);\n"), [], 'a script name is not the folder');
   assert.deepEqual(bareTempFolders("// own-temp: the test sets TMPDIR to it\nconst d = mkdtempSync(join(tmpdir(), 'x-'));\n"), []);
   assert.deepEqual(bareTempFolders("const d = mkdtempSync(join(tmpdir(), 'x-')); // own-temp: reason\n"), []);
   assert.deepEqual(bareTempFolders("// own-temp:\nconst d = mkdtempSync(join(tmpdir(), 'x-'));\n"), [2], 'a reason is text, not an empty tag');
@@ -110,5 +114,5 @@ test('no conformance test file makes its own folder in the system temp folder (u
   const offenders = testFiles(import.meta.dirname)
     .filter((f) => !f.endsWith(`${'/'}helpers.mjs`) && !f.endsWith('helpers-cleanup.test.mjs'))
     .flatMap((f) => bareTempFolders(readFileSync(f, 'utf8')).map((n) => `${f.slice(import.meta.dirname.length + 1)}:${n}`));
-  assert.deepEqual(offenders, [], 'use makeTempDir from ./helpers.mjs instead of mkdtempSync (or say why: // own-temp: <reason>)');
+  assert.deepEqual(offenders, [], 'use makeTempDir from ./helpers.mjs instead of tmpdir or mkdtemp (or say why: // own-temp: <reason>)');
 });
