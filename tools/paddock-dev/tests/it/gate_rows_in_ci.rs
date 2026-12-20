@@ -203,6 +203,12 @@ const HOME_CONDITIONS: &[(&str, &str, &str, &str)] = &[
         "${{ needs.plan.outputs.paddock_dev == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"paddock-dev\"]'), 'paddock-dev') }}",
         "${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}",
     ),
+    (
+        "app",
+        "./.gitea/actions/app-gates",
+        "${{ needs.plan.outputs.any_app == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"app\"]'), 'app') }}",
+        "",
+    ),
 ];
 
 fn conditions_of(workflow: &str, job: &str, step: &str) -> (String, String) {

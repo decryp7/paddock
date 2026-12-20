@@ -298,7 +298,8 @@ pub const CI_HOMES: &[CiHome] = &[
 ///
 /// What CI's Linux job does not run: a few conformance tests run on macOS only (`c99-clippy-fixture.test.mjs:70`, `ci-scripts.test.mjs:171` and
 /// `:532`, `dyno-helper-sign.test.mjs:197`, `macos-verify-bundle.test.mjs`). They run in a builder's push only when the change reaches conformance, on
-/// the branch as pushed. On a merge made by `land` they don't run.
+/// the branch as pushed; on a merge made by `land` they don't run. The place that covers the merged tree is the macOS leg of the nightly's full
+/// run (ci.yml, the `crate` job, step "Conformance tests that run on macOS only (the nightly)"; first proof: the next nightly).
 pub const LANDING_CI_HOMES: &[CiHome] = &[CiHome {
     kind: "conformance-tests",
     workspace: "",

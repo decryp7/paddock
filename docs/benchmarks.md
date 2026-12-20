@@ -5020,4 +5020,4 @@ estimated 4 to 6 minutes after dispatch (not measured: the job times were not re
 landing like 50 (205 to 220 s) falls to about 90 s with `goldens` (71 s) as the longest row. **Measured:** not yet; the next landings' `row-timings.tsv` show
 `conformance-tests` as skipped ("left to the landing CI run") and the check's total. **Not covered by CI's Linux job:** a few conformance tests run on macOS
 only (`c99-clippy-fixture:70`, `ci-scripts:171` and `:532`, `dyno-helper-sign:197`, `macos-verify-bundle`); they run in a builder's push only when the change reaches conformance, on the
-branch as pushed. On a merge made by `land` they don't run.
+branch as pushed. On a merge made by `land` they don't run; the nightly's macOS crate leg (`os_full`) runs them on the merged tree.

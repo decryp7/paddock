@@ -1426,6 +1426,20 @@ jobs:
           cargo nextest run -p paddock-repo-graph --profile ci || rc=1
           exit $rc
 
+      # The conformance tests that only run on macOS (c99-clippy-fixture, ci-scripts, dyno-helper-sign, macos-verify-bundle; the Linux
+      # `conformance` job skips them). A builder's push runs them on its Mac for the branch as pushed; this is the place that sees the merged tree:
+      # the macOS leg of the nightly's full run (`os_full`). `gate_rows::LANDING_CI_HOMES` says the same.
+      - uses: ./.gitea/actions/setup-node
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'macOS' && (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true') }}
+        with:
+          app-dir: .
+      - name: Conformance tests that run on macOS only (the nightly)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'macOS' && (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true') }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        run: |
+          npm ci --ignore-scripts -w conformance
+          node --test conformance/test/c99-clippy-fixture.test.mjs conformance/test/ci-scripts.test.mjs conformance/test/dyno-helper-sign.test.mjs conformance/test/macos-verify-bundle.test.mjs
+
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
