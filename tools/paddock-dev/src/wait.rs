@@ -213,6 +213,12 @@ pub trait Probe {
     fn poll(&mut self) -> Result<Poll, String>;
     /// What to try when the limit passes, for the `::error::` line.
     fn next_step(&self) -> String;
+    /// How long a run of failed looks must last before the wait gives up, on top of [`MAX_CONSECUTIVE_ERRORS`] of them: `None` (the
+    /// default) gives up at that many, however fast the polling is. A probe that polls every second sets a time, so a 429 or a page
+    /// that is not JSON is waited out for seconds, not for the first five looks.
+    fn error_window(&self) -> Option<Duration> {
+        None
+    }
     /// Lines the probe wants in the log (a service went down or came back): [`wait_for`] writes them after each look.
     fn take_notes(&mut self) -> Vec<String> {
         Vec::new()
@@ -264,6 +270,7 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
     );
     let mut last: String;
     let mut errors = 0u32;
+    let mut first_error: Option<Duration> = None;
     let mut next_report = REPORT_EVERY;
     loop {
         let looked = probe.poll();
@@ -283,13 +290,15 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
             }
             Ok(Poll::Pending(detail)) => {
                 errors = 0;
+                first_error = None;
                 last = detail;
             }
             Err(error) => {
                 errors += 1;
+                let since = clock.elapsed().saturating_sub(*first_error.get_or_insert(clock.elapsed()));
                 let _ = writeln!(log, "wait: look failed ({errors} of {MAX_CONSECUTIVE_ERRORS}): {error}");
                 last = format!("look failed: {error}");
-                if errors >= MAX_CONSECUTIVE_ERRORS {
+                if errors >= MAX_CONSECUTIVE_ERRORS && probe.error_window().is_none_or(|w| since >= w) {
                     return Outcome::Broken {
                         error,
                         elapsed: clock.elapsed(),
@@ -1193,6 +1202,19 @@ impl Http for CurlHttp {
     fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
         CurlHttp::retrying().get_json(url, token)
     }
+    fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Result<Value, String>> {
+        // One curl each, all at once (a handful: the pages of one list); each keeps the shared retry layer of a single read.
+        std::thread::scope(|s| {
+            let handles: Vec<_> = urls
+                .iter()
+                .map(|u| s.spawn(move || CurlHttp::retrying().get_json(u, token)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("a read of the server ended unexpectedly".into())))
+                .collect()
+        })
+    }
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
         CurlHttp::retrying().get_text(url, token)
     }
@@ -2042,6 +2064,74 @@ mod tests {
         let got = CurlHttp.get_bytes(&format!("http://127.0.0.1:{port}/zip"), "", 1024).unwrap();
         assert_eq!(got, b"PK!");
         server.join().unwrap();
+    }
+
+    /// The real bulk reader (`get_json_many`) asks together: three requests are held by the server until all three have arrived, so a
+    /// reader that asked one after the other would never get its first answer. A failed url fails only its own slot.
+    #[test]
+    fn the_real_bulk_reader_asks_all_urls_at_once_and_keeps_the_order_and_each_error() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let arrived = std::sync::Arc::new(AtomicUsize::new(0));
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
+        let held_too_long = std::sync::Arc::new(AtomicUsize::new(0));
+        let server = std::thread::spawn({
+            let (arrived, held_too_long, gate) = (arrived.clone(), held_too_long.clone(), gate.clone());
+            move || {
+                let mut handlers = Vec::new();
+                for _ in 0..3 {
+                    let (mut c, _) = listener.accept().unwrap();
+                    let (arrived, held_too_long, gate) = (arrived.clone(), held_too_long.clone(), gate.clone());
+                    handlers.push(std::thread::spawn(move || {
+                        let mut buf = [0u8; 2048];
+                        let n = c.read(&mut buf).unwrap();
+                        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                        arrived.fetch_add(1, Ordering::SeqCst);
+                        // Held until all three have arrived (a condition variable, never a sleep); a reader that asks one after the
+                        // other never gets here: the test then hangs and nextest's one hang guard fails it (ER-12).
+                        {
+                            let (count, cv) = &*gate;
+                            let mut n = count.lock().unwrap();
+                            *n += 1;
+                            cv.notify_all();
+                            let _held = cv.wait_while(n, |n| *n < 3).unwrap();
+                        }
+                        if arrived.load(Ordering::SeqCst) < 3 {
+                            held_too_long.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let reply = if req.starts_with("GET /bad ") {
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                        } else {
+                            let page = req.split(' ').nth(1).unwrap_or("").trim_start_matches('/').to_string();
+                            let body = format!("{{\"page\":\"{page}\"}}");
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        };
+                        c.write_all(reply.as_bytes()).unwrap();
+                    }));
+                }
+                for h in handlers {
+                    h.join().unwrap();
+                }
+            }
+        });
+        let urls: Vec<String> = ["a", "bad", "c"].iter().map(|p| format!("http://127.0.0.1:{port}/{p}")).collect();
+        let got = CurlHttp.get_json_many(&urls, "");
+        server.join().unwrap();
+        assert_eq!(arrived.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            held_too_long.load(Ordering::SeqCst),
+            0,
+            "the three requests were not in flight together"
+        );
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].as_ref().unwrap()["page"], "a", "{got:?}");
+        assert!(got[1].as_ref().unwrap_err().contains("404"), "{got:?}");
+        assert_eq!(got[2].as_ref().unwrap()["page"], "c", "{got:?}");
     }
 
     #[test]

@@ -3,11 +3,10 @@
 // CI home. Fakes stand in for ./dev, the two scripts and rustc, in a scratch checkout (never the real runner or a real tool).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PADDOCK } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
 
 const exe = (p, body) => {
   writeFileSync(p, `#!/bin/sh\n${body}\n`);
@@ -16,7 +15,7 @@ const exe = (p, body) => {
 
 /** A scratch checkout with kit.sh, a fake ./dev (it logs its arguments and the variables that steer it), and fake scripts. */
 function checkout({ tools = true, rustc = true } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'kit-')));
+  const root = realpathSync(makeTempDir('kit-'));
   mkdirSync(join(root, 'conformance', 'ci'), { recursive: true });
   mkdirSync(join(root, 'bin'));
   copyFileSync(join(PADDOCK, 'conformance', 'ci', 'kit.sh'), join(root, 'conformance', 'ci', 'kit.sh'));
@@ -93,7 +92,7 @@ test('where ./dev cannot run the shell runs: no tool in the checkout, no rustc',
 
 test('another repository using the actions (its checkout has no tools/paddock-dev) keeps the shell; a kept clone of this one gets Rust', () => {
   const c = checkout();
-  const other = realpathSync(mkdtempSync(join(tmpdir(), 'kit-other-')));
+  const other = realpathSync(makeTempDir('kit-other-'));
   const run = (cwd) =>
     spawnSync('sh', [join(c.root, 'conformance', 'ci', 'kit.sh'), 'which'], {
       cwd,
@@ -452,7 +451,7 @@ test('after a failed toolchain install the job is marked, later steps neither re
 // GNU (`-c`; its `-f` prints file-system lines, the shape that once summed to about 1.2e10) or as BSD (`-f`; no `-c`). Both must sum
 // the readable files only, a hard link once: the flavour is probed from the tool, never taken from a failed call.
 test('portable file-bytes and file-allocated: an unreadable folder counts 0 with GNU and with BSD stat, whatever find exits', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'kit-portable-')));
+  const root = realpathSync(makeTempDir('kit-portable-'));
   try {
     const bin = join(root, 'bin');
     const tree = join(root, 'tree');
@@ -524,7 +523,7 @@ const HOST = 'x86_64-unknown-linux-gnu';
  * is removed when the test `t` ends, passed or failed: it holds a git repository with no remote, which `./dev worktree clean` keeps
  * ("it has no remote branch"), so a left one stranded under tt/ after every landing (six on 2026-12-18). */
 function linuxJob(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dev-tool-lookup-')));
+  const root = realpathSync(makeTempDir('dev-tool-lookup-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo');
   mkdirSync(join(repo, 'conformance', 'ci'), { recursive: true });

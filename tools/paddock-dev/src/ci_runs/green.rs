@@ -643,8 +643,23 @@ pub fn grade_run_for(
     tag: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
 ) -> Outcome {
+    grade_run_with(client, run, scope_decisive, tag, false, touched)
+}
+
+/// [`grade_run_for`] with `base_search` given: the search for a base ([`find_base_in_for`]) only ever takes a [`Scope::Complete`] run
+/// ([`Outcome::is_base`]), so a run whose declared scope is a landing's is left unproven there: its jobs' logs (about 11 a run, 487 of
+/// the 541 requests of a 190 s landing dispatch) are not read to show it finished, and its outcome is `NotMeasured` with the reason,
+/// never a pass. Every other reader (a verdict, a tag, the landing queue, a push's reuse) passes `false` and grades in full.
+pub fn grade_run_with(
+    client: &mut Client,
+    run: &RunInfo,
+    scope_decisive: bool,
+    tag: bool,
+    base_search: bool,
+    touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
+) -> Outcome {
     let mut landing_base = None;
-    let mut o = grade_run_inner(client, run, scope_decisive, tag, touched, &mut landing_base);
+    let mut o = grade_run_inner(client, run, scope_decisive, tag, base_search, touched, &mut landing_base);
     if o.scope == Scope::Landing {
         o.landing_base = landing_base;
     }
@@ -656,6 +671,7 @@ fn grade_run_inner(
     run: &RunInfo,
     scope_decisive: bool,
     tag: bool,
+    base_search: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
     landing_base: &mut Option<String>,
 ) -> Outcome {
@@ -691,6 +707,13 @@ fn grade_run_inner(
             return o;
         }
     };
+    if base_search && scope == Scope::Landing {
+        let w = format!(
+            "run {} ran a landing's own diff: not read further, only a complete run can be a base",
+            run.id
+        );
+        return Outcome::of(scope, GradedResult::NotMeasured(w)).noted(why);
+    }
     if !run.finished() {
         let w = format!("run {} is {}", run.id, run.status);
         return Outcome::of(scope, GradedResult::NotMeasured(w)).noted(why);
@@ -807,12 +830,25 @@ pub fn commit_outcome_for(
     landing: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
 ) -> Option<CommitOutcome> {
+    commit_outcome_in(client, runs, scope_decisive, tag, landing, false, touched)
+}
+
+/// [`commit_outcome_for`] with `base_search` given ([`grade_run_with`]): only [`find_base_in_for`] passes `true`.
+fn commit_outcome_in(
+    client: &mut Client,
+    runs: &[&RunInfo],
+    scope_decisive: bool,
+    tag: bool,
+    landing: bool,
+    base_search: bool,
+    touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
+) -> Option<CommitOutcome> {
     let mut newest = runs.to_vec();
     newest.sort_by_key(|r| std::cmp::Reverse(r.id));
     let mut partial = Vec::new();
     let mut fallback: Option<(u64, Outcome)> = None;
     for r in newest {
-        let o = grade_run_for(client, r, scope_decisive, tag, touched);
+        let o = grade_run_with(client, r, scope_decisive, tag, base_search, touched);
         if o.unreadable || o.blocking || o.scope == Scope::Complete || (landing && o.scope == Scope::Landing) {
             return Some(CommitOutcome {
                 run: r.id,
@@ -852,10 +888,27 @@ impl Runs {
     /// Reads the list.
     pub fn read(client: &mut Client, workflow: &str) -> Result<Runs, String> {
         let mut by_sha: BTreeMap<String, Vec<RunInfo>> = BTreeMap::new();
-        for page in 1..=MAX_PAGES {
-            let p = client
-                .runs_page(page)
-                .map_err(|e| format!("the runs of {workflow} could not be listed: {e}"))?;
+        let listed = |e: String| format!("the runs of {workflow} could not be listed: {e}");
+        // Page 1 alone first: it says how many runs there are (`total_count`), so the other pages that exist go in one bulk call: two
+        // round trips, not six, and never a request for a page past the end. The count is only a hint to how many pages to ask for
+        // together: while the last page read is full and the limit is not reached, the list is read on page by page (a count that is
+        // too low, or none at all, loses no run).
+        let first = client.runs_page(1).map_err(listed)?;
+        let total = first.total;
+        let mut pages = vec![first];
+        if pages[0].runs.len() >= 50 && total > 0 {
+            let last = u32::try_from(total.div_ceil(50)).unwrap_or(MAX_PAGES).min(MAX_PAGES);
+            let rest: Vec<u32> = (2..=last).collect();
+            for p in client.runs_pages(&rest) {
+                // A page that cannot be read fails the whole list: a newer red run could be the one that is missing.
+                pages.push(p.map_err(listed)?);
+            }
+        }
+        while pages.last().is_some_and(|p| p.runs.len() >= 50) && pages.len() < MAX_PAGES as usize {
+            let page = u32::try_from(pages.len() + 1).unwrap_or(MAX_PAGES);
+            pages.push(client.runs_page(page).map_err(listed)?);
+        }
+        for p in pages {
             let n = p.runs.len();
             for r in p.runs.into_iter().filter(|r| workflow_file(&r.path) == workflow) {
                 by_sha.entry(r.head_sha.clone()).or_default().push(r);
@@ -946,7 +999,7 @@ fn find_base_in_for(
         let Some(of_sha) = runs.0.get(sha) else { continue };
         let refs: Vec<&RunInfo> = of_sha.iter().collect();
         let mut t = |c: &mut Client| touched(c, runs, sha);
-        if let Some(CommitOutcome { run, outcome, .. }) = commit_outcome_for(client, &refs, scope_decisive, tag, false, &mut t)
+        if let Some(CommitOutcome { run, outcome, .. }) = commit_outcome_in(client, &refs, scope_decisive, tag, false, true, &mut t)
             && outcome.is_base()
             && (!tag || outcome.result == GradedResult::Green)
         {

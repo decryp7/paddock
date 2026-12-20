@@ -237,11 +237,13 @@ fn parse_matrix(n: &Node) -> Matrix {
                 {
                     m.axes.push(("shard".to_string(), vec!["1".to_string()]));
                 }
-                // The crate and paddock-dev legs of ci.yml: every OS unless a rerun of the earlier run's failures narrows them (the
-                // planner writes the whole set otherwise: plan_ci::OS_LEGS), so the model runs them on all three.
+                // The crate, paddock-dev and installer (`bundle`) legs of ci.yml: every OS unless a rerun of the earlier run's failures narrows
+                // them (the planner writes the whole set otherwise: plan_ci::OS_LEGS; an app declares the runners it bundles on, never more
+                // than these three), so the model runs them on all three.
                 Some(t)
                     if t.contains("fromJSON(needs.plan.outputs.crate_legs)")
-                        || t.contains("fromJSON(needs.plan.outputs.paddock_dev_legs)") =>
+                        || t.contains("fromJSON(needs.plan.outputs.paddock_dev_legs)")
+                        || t.contains("fromJSON(needs.plan.outputs.bundle_legs)") =>
                 {
                     m.axes.push(("os".to_string(), crate::plan_ci::os_legs()));
                 }

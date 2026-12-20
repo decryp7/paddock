@@ -5,14 +5,14 @@
 // step the key reaches `tauri build` only (updater-key.sh, tested in ci-scripts.test.mjs). The tag's other inputs are fresh:
 // no kept npm or Angular cache, no kept node_modules (rule 78; tag-node-caches.sh).
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseSteps } from '../src/util/workflows.mjs';
 import { expr, job, loadWorkflow, stepsOf } from './lib/workflow.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const WORKFLOWS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.gitea', 'workflows');
 const SECRET = /secrets\.(?:PADDOCK_)?TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)?\b/;
@@ -122,7 +122,7 @@ test('the bundle jobs read no kept npm or Angular cache and no kept node_modules
 });
 
 test('tag-node-caches.sh: a new npm cache in the job folder, and a kept Angular cache link removed as a link', { skip: process.platform === 'win32' && 'POSIX links' }, () => {
-  const root = mkdtempSync(join(tmpdir(), 'paddock-tag-caches-'));
+  const root = makeTempDir('paddock-tag-caches-');
   const kept = join(root, 'kept-angular');
   mkdirSync(join(kept, 'x'), { recursive: true });
   writeFileSync(join(kept, 'x', 'entry'), 'a kept cache entry');
