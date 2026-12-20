@@ -45,6 +45,11 @@ describe('the version', () => {
   });
 });
 
+// The `app:` input of every step that uses the shared bundle-app action in a workflow's text.
+const bundleAppInputs = (text) =>
+  [...text.matchAll(/uses: \.\/\.gitea\/actions\/bundle-app\s*\n\s*with:\s*\n(?:\s+[a-z]+:.*\n)*?\s+app: ([\w-]+)/g)].map((m) => m[1]);
+const bundleAction = readFileSync(join(root, '.gitea/actions/bundle-app/action.yml'), 'utf8');
+
 describe('the tag', () => {
   for (const app of Object.values(APPS)) {
     test(`of ${app.id} must be ${app.id}-v<the app version>`, () => {
@@ -61,8 +66,15 @@ describe('the tag', () => {
       for (const other of Object.values(APPS)) if (other !== app) assert.match(tagProblems(app, `${tagPrefix(other)}1.2.3`, '1.2.3')[0], /not a/);
       const workflow = readFileSync(join(root, `.gitea/workflows/${app.id}-release.yml`), 'utf8');
       assert.match(workflow, new RegExp(`tags: \\["${app.id}-v\\*"\\]`));
-      assert.match(workflow, new RegExp(`scripts/demo/bundle\\.sh ${app.id} `));
-      assert.match(workflow, new RegExp(`scripts/demo/verify-macos\\.sh ${app.id}`));
+      // The bundle and verify calls live in the shared `bundle-app` action (rule 54, decision 784 (e)); the workflow names its own app in
+      // the action's `app:` input, and the action hands that input, unchanged, to both scripts.
+      assert.deepEqual(bundleAppInputs(workflow), [app.id], `${app.id}-release.yml must call bundle-app for its own app`);
+      const wrong = workflow.replace(`app: ${app.id}`, 'app: some-other-app');
+      assert.deepEqual(bundleAppInputs(wrong), ['some-other-app'], 'control: the reader sees another app');
+      assert.notDeepEqual(bundleAppInputs(wrong), [app.id], 'control: the wrong app is red');
+      assert.match(bundleAction, /APP: \$\{\{ inputs\.app \}\}/);
+      assert.match(bundleAction, /scripts\/demo\/bundle\.sh "\$APP" /);
+      assert.match(bundleAction, /scripts\/demo\/verify-macos\.sh "\$APP"/);
     });
   }
 });

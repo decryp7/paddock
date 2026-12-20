@@ -374,7 +374,13 @@ impl Model {
             let Some(n) = self.nodes.get(id) else {
                 continue;
             };
-            let own = own_reach(n.kind);
+            // A release job (one that uses a bundle, sign, notarise or publish action) whose own text changed is itself a change to the
+            // installers it makes (rule 54, decision 784 (e)): it arrives as release, not as the code of a gate.
+            let own = if n.kind == NodeKind::Job && n.release {
+                Reach::Release
+            } else {
+                own_reach(n.kind)
+            };
             let grew = put(&mut hits, &n.id, own, why.clone());
             let new_free = !n.setup_only && free.insert(n.id.clone());
             if grew || new_free {
