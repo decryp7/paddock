@@ -694,6 +694,7 @@ job	e2e			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	e2e			echo "setup-rust: compile cache through the $kit implementation"
 job	e2e			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	e2e			else
+job	e2e			env -u ACTIONS_RUNTIME_TOKEN npm ci
 job	e2e			exit 0
 job	e2e			exit 1
 job	e2e			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -718,7 +719,6 @@ job	e2e			missing=1
 job	e2e			mkdir -p "$DEST"
 job	e2e			mkdir -p "$DIR"
 job	e2e			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
-job	e2e			npm ci
 job	e2e			ok=0
 job	e2e			ok=1
 job	e2e			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
@@ -1147,6 +1147,7 @@ job	ui			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	ui			echo "setup-rust: compile cache through the $kit implementation"
 job	ui			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	ui			else
+job	ui			env -u ACTIONS_RUNTIME_TOKEN npm ci
 job	ui			exit 0
 job	ui			exit 1
 job	ui			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -1172,7 +1173,6 @@ job	ui			mkdir -p "$DEST"
 job	ui			mkdir -p "$DIR"
 job	ui			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	ui			node icons/tools/install.mjs --check
-job	ui			npm ci
 job	ui			ok=0
 job	ui			ok=1
 job	ui			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
