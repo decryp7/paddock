@@ -1058,6 +1058,19 @@ impl Http for CurlHttp {
     fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
         CurlHttp::retrying().get_json(url, token)
     }
+    fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Result<Value, String>> {
+        // One curl each, all at once (a handful: the pages of one list); each keeps the shared retry layer of a single read.
+        std::thread::scope(|s| {
+            let handles: Vec<_> = urls
+                .iter()
+                .map(|u| s.spawn(move || CurlHttp::retrying().get_json(u, token)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("a read of the server ended unexpectedly".into())))
+                .collect()
+        })
+    }
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
         CurlHttp::retrying().get_text(url, token)
     }

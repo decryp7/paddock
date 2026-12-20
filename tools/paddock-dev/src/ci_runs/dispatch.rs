@@ -654,7 +654,7 @@ pub fn with_dispatch_id(
 /// How long [`find_run`] looks for the run a dispatch made: the server lists a dispatched run within seconds.
 pub const FIND_MAX: Duration = Duration::from_secs(120);
 /// How often [`find_run`] looks.
-pub const FIND_INTERVAL: Duration = Duration::from_secs(5);
+pub const FIND_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Looks for the run whose title carries exactly `id` among the newest dispatch runs of `workflow`.
 struct RunFinder<'a, 'b> {
