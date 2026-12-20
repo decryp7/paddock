@@ -5963,3 +5963,12 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   import green); the count of computed imports is compared per file (removing one of two is not red); a file the range only renamed keeps what the
   base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
   test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
+
+## A wait ended on five failed looks while the server was only slow (2026-12-21, fix/wait-survives-slow-server, ER-12, ER-21, ER-27)
+- **What happened.** Landing 53's `wait --ci-run 11228` ended "not measured" after five looks that each timed out after 20 s (about 2m55s of failed looks, 17m57s into
+  the wait); Gitea's healthz and version answered at once while every read of the repository took up to 28 s (00:01 to 00:10), and the reads worked again about two minutes later.
+  The landing needed a hand for a run that was fine. Second time a count of failed looks, not their duration, ended a wait (2026-11-28 was the 401 version).
+- **Fix.** For a CI run the wait gives up on failed looks by time (`wait::CI_OUTAGE_BOUND`, 30 minutes: at least double the longest outage measured, about 5 minutes, always cut by
+  `--max`), with pauses that double from the interval to 60 s; 401, 403 and 404 end at once. The first failed look of an outage asks `/api/healthz` once and logs "server slow" or
+  "server down"; the answer after an outage logs how long the server was gone. `land` waits on the same run again by itself (three waits in all, `MAX_OUTAGE_WAITS`) and its
+  not-measured stop names `./dev land <branch>` and `./dev wait --ci-run <run>`. Other probes keep the count of five.
