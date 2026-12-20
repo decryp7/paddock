@@ -1250,8 +1250,17 @@ fn left_clean(r: &mut Real, wt: &Path) -> Result<(), String> {
     }
 }
 
-/// The run folders kept under `<state>/land/` (docs/kept-folders.toml, entry pre-push-state): older ones are pruned at each start.
+/// The run folders under `<state>/land/` that always stay (docs/kept-folders.toml, entry pre-push-state).
 pub const KEEP_RUNS: usize = 20;
+
+/// What `<state>/land/` keeps (decision 618; decision 834 of 2026-12-20): the newest [`KEEP_RUNS`] always, and older ones for 14 days,
+/// while all of them together take at most 4 GiB. It keeps more than "the newest 20", never fewer; a folder goes at each start of a
+/// landing, and a landing that is running is never pruned.
+pub const RETENTION: crate::pre_push::exec::Retention = crate::pre_push::exec::Retention {
+    newest: KEEP_RUNS,
+    max_age: std::time::Duration::from_secs(14 * 24 * 3600),
+    max_bytes: Some(4 * 1024 * 1024 * 1024),
+};
 
 /// Where a run's step logs and events go: `<state>/land/<run id>/`.
 pub fn run_folder(root: &Path, id: &str) -> PathBuf {
@@ -1259,11 +1268,11 @@ pub fn run_folder(root: &Path, id: &str) -> PathBuf {
 }
 
 /// Claims this run's folder (its owner file holds this process's pid, so no prune takes it while it runs) and prunes the folders beyond
-/// the newest [`KEEP_RUNS`], through the push gate's own pruner (ER-22, ER-51: a kept folder has a cap and an eviction).
+/// the [`RETENTION`], through the push gate's own pruner (ER-22, ER-51: a kept folder has a cap and an eviction).
 pub fn claim_and_prune(folder: &Path) {
     crate::pre_push::exec::claim_run_logs(folder);
     if let Some(parent) = folder.parent() {
-        crate::pre_push::exec::prune_run_logs(parent, KEEP_RUNS);
+        crate::pre_push::exec::prune_run_logs_aged(parent, &RETENTION);
     }
 }
 

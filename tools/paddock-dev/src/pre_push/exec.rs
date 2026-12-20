@@ -1277,9 +1277,73 @@ fn step_name() -> String {
     format!("pre-push-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))
 }
 
+/// What a folder of run logs keeps. The newest `newest` folders always stay. Of the older ones a folder stays while it is younger than
+/// `max_age`, and while all the folders together are not over `max_bytes` (when there is a limit): the oldest go first. It only ever
+/// keeps MORE than "the newest `newest`", never fewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retention {
+    /// The folders that always stay.
+    pub newest: usize,
+    /// How old a folder beyond them may be and stay (`ZERO`: none stays).
+    pub max_age: std::time::Duration,
+    /// The most bytes all the folders together may take before the oldest go (beyond the newest `newest`); `None`: no limit.
+    pub max_bytes: Option<u64>,
+}
+
+impl Retention {
+    /// Only the newest `newest` folders stay (the push gate's rule).
+    pub const fn newest_only(newest: usize) -> Retention {
+        Retention {
+            newest,
+            max_age: std::time::Duration::ZERO,
+            max_bytes: None,
+        }
+    }
+}
+
+/// The indexes of `entries` (oldest first: modified time and size in bytes) that `r` lets go at `now`. Pure: the clock is passed in.
+pub fn retention_drops(entries: &[(std::time::SystemTime, u64)], r: &Retention, now: std::time::SystemTime) -> Vec<usize> {
+    let candidates = entries.len().saturating_sub(r.newest);
+    let mut dropped = vec![false; entries.len()];
+    for (i, (modified, _)) in entries.iter().enumerate().take(candidates) {
+        let age = now.duration_since(*modified).unwrap_or_default();
+        dropped[i] = age >= r.max_age;
+    }
+    if let Some(cap) = r.max_bytes {
+        let mut total: u64 = entries.iter().zip(&dropped).filter(|(_, d)| !**d).map(|(e, _)| e.1).sum();
+        for (i, (_, size)) in entries.iter().enumerate().take(candidates) {
+            if total <= cap {
+                break;
+            }
+            if !dropped[i] {
+                dropped[i] = true;
+                total = total.saturating_sub(*size);
+            }
+        }
+    }
+    dropped.iter().enumerate().filter(|(_, d)| **d).map(|(i, _)| i).collect()
+}
+
+/// The bytes under `dir` (files only; a link is not followed). Best effort: what cannot be read counts as nothing.
+fn folder_bytes(dir: &Path) -> u64 {
+    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
+    read.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => folder_bytes(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// Deletes all but the newest `keep` run folders under `root` (each push run has its own log folder): a folder at a time, by exact
 /// path, through the one guarded remover. Best effort: a folder that cannot be removed stays.
 pub fn prune_run_logs(root: &Path, keep: usize) {
+    prune_run_logs_aged(root, &Retention::newest_only(keep));
+}
+
+/// [`prune_run_logs`] with a [`Retention`]: the newest folders and the younger ones stay, within the size limit.
+pub fn prune_run_logs_aged(root: &Path, keep: &Retention) {
     prune_run_logs_with(
         root,
         keep,
@@ -1293,7 +1357,7 @@ pub fn prune_run_logs(root: &Path, keep: usize) {
 
 fn prune_run_logs_with(
     root: &Path,
-    keep: usize,
+    keep: &Retention,
     recorded: &dyn Fn(u32, i64) -> paddock_proc::Presence,
     alive: &dyn Fn(u32) -> paddock_proc::Presence,
     linux: bool,
@@ -1328,12 +1392,17 @@ fn prune_run_logs_with(
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     dirs.sort();
-    let drop = dirs.len().saturating_sub(keep);
-    for (_, d) in dirs.into_iter().take(drop) {
-        if owner_runs(&d) {
+    // The sizes are measured only when there is a limit to hold (the push gate's folders are not walked).
+    let sizes: Vec<(std::time::SystemTime, u64)> = dirs
+        .iter()
+        .map(|(t, d)| (*t, if keep.max_bytes.is_some() { folder_bytes(d) } else { 0 }))
+        .collect();
+    for i in retention_drops(&sizes, keep, now) {
+        let d = &dirs[i].1;
+        if owner_runs(d) {
             continue;
         }
-        let _ = crate::safe_remove::remove_under(root, &d, None);
+        let _ = crate::safe_remove::remove_under(root, d, None);
     }
 }
 
@@ -1939,6 +2008,56 @@ pub(crate) fn test_subject() -> Subject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Folders `(age in days, size in GiB)`, oldest first, as `retention_drops` reads them at a fixed clock.
+    fn folders(now: std::time::SystemTime, spec: &[(u64, u64)]) -> Vec<(std::time::SystemTime, u64)> {
+        spec.iter()
+            .map(|(days, gib)| (now - Duration::from_secs(days * 24 * 3600), gib * 1024 * 1024 * 1024))
+            .collect()
+    }
+
+    const LAND: Retention = Retention {
+        newest: 2,
+        max_age: Duration::from_secs(14 * 24 * 3600),
+        max_bytes: Some(4 * 1024 * 1024 * 1024),
+    };
+
+    /// Decision 834 of 2026-12-20: the newest folders always stay, a younger one stays, an older one goes, and the oldest go when the
+    /// folders together are over the limit. The clock is passed in.
+    #[test]
+    fn retention_keeps_the_newest_and_the_young_and_drops_the_old_and_the_oversize() {
+        let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 24 * 3600);
+        // Ages 40, 20, 10, 3, 1 days; 2 newest always stay; the 20- and 40-day ones are over 14 days.
+        let f = folders(now, &[(40, 0), (20, 0), (10, 0), (3, 0), (1, 0)]);
+        assert_eq!(retention_drops(&f, &LAND, now), vec![0, 1], "older than 14 days, beyond the newest 2");
+        // The newest 2 stay whatever their age or size.
+        let f = folders(now, &[(90, 5), (80, 5)]);
+        assert_eq!(retention_drops(&f, &LAND, now), Vec::<usize>::new());
+        // Over the limit: the oldest of the young ones go until the total fits (sizes 3 + 3 + 3 + 1 + 1 = 11 GiB, limit 4).
+        let f = folders(now, &[(10, 3), (8, 3), (6, 3), (3, 1), (1, 1)]);
+        assert_eq!(retention_drops(&f, &LAND, now), vec![0, 1, 2], "11 GiB: the oldest go until 4 GiB fit; the newest 2 stay");
+        let f = folders(now, &[(10, 1), (8, 1), (6, 1), (3, 1), (1, 1)]);
+        assert_eq!(retention_drops(&f, &LAND, now), vec![0], "5 young folders of 1 GiB: 5 > 4 drops the oldest one only");
+    }
+
+    #[test]
+    fn retention_never_keeps_fewer_than_the_newest_n_rule_of_before() {
+        let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 24 * 3600);
+        let before = Retention::newest_only(2);
+        for spec in [
+            vec![(40, 1), (20, 1), (10, 1), (3, 1), (1, 1)],
+            vec![(5, 9), (4, 9), (3, 9), (2, 9), (1, 9), (0, 9)],
+            vec![(1, 0)],
+            vec![],
+        ] {
+            let f = folders(now, &spec);
+            let drops_before: Vec<usize> = retention_drops(&f, &before, now);
+            for d in retention_drops(&f, &LAND, now) {
+                assert!(drops_before.contains(&d), "{spec:?}: folder {d} would go now but stayed before");
+            }
+        }
+        assert_eq!(retention_drops(&folders(now, &[(0, 0), (0, 0), (0, 0)]), &before, now), vec![0], "the push gate's rule is unchanged");
+    }
 
     /// An executor whose heavy step got no slot: `throttle` exited 79 and its log says who held the slot.
     struct NoSlot {
@@ -2945,7 +3064,7 @@ exit $rc
                     .unwrap();
                 let new = d.path().join("new");
                 std::fs::create_dir(&new).unwrap();
-                prune_run_logs_with(d.path(), 1, &gone, alive, linux, std::time::SystemTime::now());
+                prune_run_logs_with(d.path(), &Retention::newest_only(1), &gone, alive, linux, std::time::SystemTime::now());
                 old.exists()
             };
             assert!(run(6 * day, true, &running), "Linux, under a week: kept");

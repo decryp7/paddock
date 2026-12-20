@@ -221,6 +221,121 @@ impl TimedJob {
     }
 }
 
+/// The times of one run (`GET .../runs/<id>`), microseconds since the epoch, for the run timeline ([`crate::runs`]): what the server
+/// sends and the other readers drop. A time the server did not send is `None`, never a made-up one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RunTimes {
+    /// The run's id.
+    pub id: u64,
+    /// The title the list shows.
+    pub title: String,
+    /// `push`, `workflow_dispatch`...
+    pub event: String,
+    /// `completed`, `in_progress`, `queued`...
+    pub status: String,
+    /// `success`, `failure`, `cancelled`... (empty while it runs).
+    pub conclusion: String,
+    /// The branch (empty for a tag run).
+    pub head_branch: String,
+    /// When it was created (the dispatch or the push).
+    pub created: Option<i64>,
+    /// When it started.
+    pub started: Option<i64>,
+    /// When it ended.
+    pub completed: Option<i64>,
+}
+
+impl RunTimes {
+    pub(super) fn from_json(v: &Value) -> RunTimes {
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        RunTimes {
+            id: v["id"].as_u64().unwrap_or(0),
+            title: s("display_title"),
+            event: s("event"),
+            status: s("status"),
+            conclusion: s("conclusion"),
+            head_branch: s("head_branch"),
+            created: micros(v, "created_at"),
+            started: micros(v, "started_at"),
+            completed: micros(v, "completed_at"),
+        }
+    }
+}
+
+/// One step of a job with its times.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepTimes {
+    /// The step's name.
+    pub name: String,
+    /// Its conclusion (empty when it has none).
+    pub conclusion: String,
+    /// When it started.
+    pub started: Option<i64>,
+    /// When it ended.
+    pub completed: Option<i64>,
+}
+
+/// One job with the times the timeline draws: created (it entered the queue), started, ended, and each step's.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct JobTimes {
+    /// The job's id.
+    pub id: u64,
+    /// Its name.
+    pub name: String,
+    /// The runner that ran it, when one did.
+    pub runner: Option<String>,
+    /// `queued`, `in_progress`, `completed`...
+    pub status: String,
+    /// Its conclusion (empty while it runs).
+    pub conclusion: String,
+    /// When it was created.
+    pub created: Option<i64>,
+    /// When a runner took it.
+    pub started: Option<i64>,
+    /// When it ended.
+    pub completed: Option<i64>,
+    /// Its steps, in order.
+    pub steps: Vec<StepTimes>,
+}
+
+impl JobTimes {
+    pub(super) fn from_json(j: &Value) -> JobTimes {
+        JobTimes {
+            id: j["id"].as_u64().unwrap_or(0),
+            name: j["name"].as_str().unwrap_or("").to_string(),
+            runner: j["runner_name"]
+                .as_str()
+                .filter(|r| !r.is_empty() && *r != "undefined")
+                .map(str::to_string),
+            status: j["status"].as_str().unwrap_or("").to_string(),
+            conclusion: j["conclusion"].as_str().unwrap_or("").to_string(),
+            created: micros(j, "created_at"),
+            started: micros(j, "started_at"),
+            completed: micros(j, "completed_at"),
+            steps: j["steps"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|s| StepTimes {
+                            name: s["name"].as_str().unwrap_or("").to_string(),
+                            conclusion: s["conclusion"].as_str().unwrap_or("").to_string(),
+                            started: micros(s, "started_at"),
+                            completed: micros(s, "completed_at"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// A time field of `v` in microseconds; `None` when it is missing, empty or not a time (Gitea writes `0001-01-01` for "never").
+fn micros(v: &Value, key: &str) -> Option<i64> {
+    let ms = ts(v[key].as_str().unwrap_or(""))?;
+    // The year 1 of an unset time is no time.
+    (ms > 0.0).then(|| (ms * 1000.0).round() as i64)
+}
+
 /// How the server says a path is missing (curl's `--fail-with-body` text).
 fn is_not_found(e: &str) -> bool {
     e.contains("error: 404") || e.contains("HTTP 404")
@@ -295,6 +410,37 @@ impl<'a> Client<'a> {
     pub fn run(&mut self, id: u64) -> Result<Option<RunInfo>, String> {
         let url = format!("{}/runs/{id}", self.api());
         Ok(self.retry(|c| c.http.get_json(&url, &c.token))?.map(|v| RunInfo::from_json(&v)))
+    }
+
+    /// The times of one run, for the timeline; `Ok(None)` when the server has no such run (404).
+    pub fn run_times(&mut self, id: u64) -> Result<Option<RunTimes>, String> {
+        let url = format!("{}/runs/{id}", self.api());
+        Ok(self.retry(|c| c.http.get_json(&url, &c.token))?.map(|v| RunTimes::from_json(&v)))
+    }
+
+    /// The jobs of a run's last attempt with their times, for the timeline (up to four pages of 50); `Ok(None)` when the server has no
+    /// job list (404).
+    pub fn job_times(&mut self, run: u64) -> Result<Option<Vec<JobTimes>>, String> {
+        let mut jobs = Vec::new();
+        for page in 1..=4 {
+            let url = format!("{}/runs/{run}/jobs?limit=50&page={page}", self.api());
+            let Some(body) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
+                if page == 1 {
+                    return Ok(None);
+                }
+                break;
+            };
+            let batch: Vec<JobTimes> = body["jobs"]
+                .as_array()
+                .map(|a| a.iter().map(JobTimes::from_json).collect())
+                .unwrap_or_default();
+            let n = batch.len();
+            jobs.extend(batch);
+            if n < 50 {
+                break;
+            }
+        }
+        Ok(Some(jobs))
     }
 
     /// The head commit of a branch (`GET .../branches/<branch>`); `Ok(None)` when the branch is gone (404) or names no commit.

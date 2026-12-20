@@ -1781,6 +1781,8 @@ fn window_note(ports: &mut dyn Ports, ev: &mut Events, branch: &str) {
 }
 
 fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
+    // The run id as a field of its own: `./dev runs open` finds the landing that waited on a run by it.
+    ev.run(branch, run);
     traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
         p.wait(run)
             .map(|()| ((), format!("run {run} ended")))

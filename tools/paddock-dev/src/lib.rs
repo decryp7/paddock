@@ -143,6 +143,7 @@ pub mod repo_inputs;
 pub mod repo_root;
 pub mod rfc3339;
 pub mod rules_number;
+pub mod runs;
 pub mod scaffold;
 pub mod sccache_endpoint;
 pub mod setup;
