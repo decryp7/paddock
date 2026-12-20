@@ -77,6 +77,19 @@ pub struct RunsPage {
     pub total: u64,
 }
 
+impl RunsPage {
+    /// The page of a `GET .../runs` answer (`Null`: an empty page).
+    fn from_json(body: &Value) -> RunsPage {
+        RunsPage {
+            runs: body["workflow_runs"]
+                .as_array()
+                .map(|a| a.iter().map(RunInfo::from_json).collect())
+                .unwrap_or_default(),
+            total: body["total_count"].as_u64().unwrap_or(0),
+        }
+    }
+}
+
 /// A job of a run with its times (`GET .../runs/<id>/jobs`): what the timings need.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimedJob {
@@ -318,13 +331,23 @@ impl<'a> Client<'a> {
         let query = if query.is_empty() { String::new() } else { format!("{query}&") };
         let url = format!("{}/runs?{query}limit=50&page={page}", self.api());
         let body = self.retry(|c| c.http.get_json(&url, &c.token))?.unwrap_or(Value::Null);
-        Ok(RunsPage {
-            runs: body["workflow_runs"]
-                .as_array()
-                .map(|a| a.iter().map(RunInfo::from_json).collect())
-                .unwrap_or_default(),
-            total: body["total_count"].as_u64().unwrap_or(0),
-        })
+        Ok(RunsPage::from_json(&body))
+    }
+
+    /// Pages `pages` of the run list, asked together ([`Http::get_json_many`]): one result per page, in order, an empty page for a
+    /// missing one. A bulk read, so its request count is `pages.len()`, whatever the server's latency.
+    pub fn runs_pages(&mut self, pages: &[u32]) -> Vec<Result<RunsPage, String>> {
+        let api = self.api();
+        let urls: Vec<String> = pages.iter().map(|p| format!("{api}/runs?limit=50&page={p}")).collect();
+        self.http
+            .get_json_many(&urls, &self.token)
+            .into_iter()
+            .map(|r| match r {
+                Ok(body) => Ok(RunsPage::from_json(&body)),
+                Err(e) if is_not_found(&e) => Ok(RunsPage::from_json(&Value::Null)),
+                Err(e) => Err(e),
+            })
+            .collect()
     }
 
     /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
