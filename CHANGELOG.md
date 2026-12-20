@@ -11,6 +11,18 @@ Conventional Commits; one semver tag for the whole repo.
   Before this, CI's slot holder and the guard in front of the compile cache kept the download token, the runner's token and the
   store's keys in their environment until the job ended.
 
+### `paddock-ipc`: a connection this side closes is logged and reported as closed by this side
+- `Peer::close` and every other close this side decides record their reason before the outgoing queue shuts. Before, the reader could see the
+  end first and record "the other side closed" (`code=closed` in the end line, and the error every pending call got); a send in that moment
+  got "the connection is gone" and now gets the reason.
+
+### `@decryp7/paddock-ui/testing`: `installTestKit()` also checks that animation frames still come after each spec file
+- `installTestKit()` now installs `installFrameCheck()` (also exported, with `windowHasFrames`, `noFramesMessage`, `FrameSource`, `FrameCheckEnvironment`): after each spec
+  file it asks for one real `requestAnimationFrame` and fails the first file after which none comes (a timer global stubbed under fake timers and unstubbed after
+  `vi.useRealTimers()`, a frame requested while only `setInterval` is faked, `window.close()` on the shared window). The kit unstubs globals before it puts real timers
+  back. Debrief, Dyno, Pitwall, Pitcrew and Spotter now call `installTestKit()` (their other setup is unchanged). It found `dialog-fit-fonts.spec.ts`, which left a
+  dead frame function for `throttle.spec.ts` (nightly 11095).
+
 ### `./dev ci run-test`: one browser test N times
 - `--app <app> --spec <file:line> --project <browser> --repeat <1..200>` (Linux) repeats one Playwright test of an app on a pushed branch with the
   app's own end-to-end commands, no retry and one worker, and reports passed, failed and not run. A failed repeat is red; fewer repeats
