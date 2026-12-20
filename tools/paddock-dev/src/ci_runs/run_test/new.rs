@@ -113,14 +113,33 @@ fn locate(git: &Git, rev: &str, path: &str) -> Result<Option<(String, String, St
                     }
                     p.join("::")
                 };
-                return Ok(if let Some(r) = rel.strip_prefix("src/") {
-                    Some((dir.to_string(), pkg, module(r)))
+                let id = |kind: &str, name: &str| {
+                    paddock_repo_graph::CargoTarget {
+                        package: pkg.clone(),
+                        dir: pkg_dir.to_string(),
+                        name: name.to_string(),
+                        kinds: vec![kind.to_string()],
+                        src_path: String::new(),
+                        doctest: false,
+                    }
+                    .binary_id()
+                };
+                // The naming is the graph's own (`CargoTarget::binary_id`): `pkg`, `pkg::it`, `pkg::bin/name`. A module of a package that
+                // has a binary only is read as the library's: its test shows as "did not run" when that is wrong.
+                let (binary, module) = if let Some(r) = rel.strip_prefix("src/bin/") {
+                    let (name, rest) = r.split_once('/').unwrap_or((r.trim_end_matches(".rs"), ""));
+                    (id("bin", name), module(rest))
+                } else if rel == "src/main.rs" {
+                    (id("bin", &pkg), String::new())
+                } else if let Some(r) = rel.strip_prefix("src/") {
+                    (id("lib", &pkg), module(r))
                 } else if let Some(r) = rel.strip_prefix("tests/") {
-                    let (bin, rest) = r.split_once('/').unwrap_or((r.trim_end_matches(".rs"), ""));
-                    Some((dir.to_string(), format!("{pkg}::{bin}"), module(rest)))
+                    let (name, rest) = r.split_once('/').unwrap_or((r.trim_end_matches(".rs"), ""));
+                    (id("test", name), module(rest))
                 } else {
-                    None
-                });
+                    (None, String::new())
+                };
+                return Ok(binary.map(|b| (dir.to_string(), b, module)));
             }
         }
         dir = dir.rsplit_once('/').map_or("", |(d, _)| d);
@@ -130,6 +149,13 @@ fn locate(git: &Git, rev: &str, path: &str) -> Result<Option<(String, String, St
 
 fn bare(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
+}
+
+/// The commit the branch left `base` at: the diff is taken from there, never from today's `base`, which may hold other people's tests.
+pub fn fork_point(git: &Git, base: &str, head: &str) -> Result<String, String> {
+    git.text(&["merge-base", base, head])
+        .map(|s| s.trim().to_string())
+        .map_err(|e| format!("no merge base of {base} and {head}: {e}"))
 }
 
 /// A changed Rust file: where it runs and its test paths at the base and at the head.
@@ -186,8 +212,10 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
     for (i, f) in files.iter().enumerate() {
         let mut left = 0;
         for path in &f.after {
-            if f.before.contains(path) || lost.iter().enumerate().any(|(j, l)| j != i && l.contains(bare(path))) {
+            if f.before.contains(path) {
                 left += 1;
+            } else if lost.iter().enumerate().any(|(j, l)| j != i && l.contains(bare(path))) {
+                found.left_out.push(format!("{}: moved test {path} (not new)", f.path));
             } else {
                 found.new.push(NewTest {
                     ws: f.place.0.clone(),
@@ -232,6 +260,8 @@ pub fn filter_for(tests: &[&NewTest], ws: &str) -> Result<String, String> {
 pub enum Outcome {
     /// The run could not be made or read.
     NotMeasured(String),
+    /// The run finished and the filter selected no test: nothing ran on this system (the tests may be compiled out or ignored there).
+    NothingRan(u64),
     /// A run finished.
     Ran {
         /// The run id.
@@ -261,7 +291,7 @@ pub struct Cell {
 }
 
 /// The lines and the exit of the whole command: red (5) before not measured (6) before ok. A named test that ran on no system is not
-/// measured; one that is missing on a system only is a line of its own at the end.
+/// measured; one that is missing on a system only is a line of its own, and the last line sums up where the tests ran.
 pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
     let (mut lines, mut red, mut bad) = (Vec::new(), false, false);
     for c in cells {
@@ -270,6 +300,10 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
                 bad = true;
                 lines.push(format!("{} {}: not measured: {why}", c.os, c.ws));
             }
+            Outcome::NothingRan(run) => lines.push(format!(
+                "{} {}: nothing ran (run {run}): the filter selected no test there (compiled out or ignored? check)",
+                c.os, c.ws
+            )),
             Outcome::Ran {
                 run,
                 verdict,
@@ -289,29 +323,34 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
         }
     }
     let ran_on = |c: &Cell, t: &(String, String)| matches!(&c.outcome, Outcome::Ran { ran, .. } if ran.contains(t));
+    // Where each named test (by workspace, binary and path) ran, in the order of the cells.
+    let mut tests: Vec<(&str, &(String, String), Vec<&str>)> = Vec::new();
     for c in cells {
-        let named = cells
-            .iter()
-            .filter(|o| o.ws == c.ws)
-            .flat_map(|o| o.named.iter())
-            .collect::<BTreeSet<_>>();
-        let nowhere: Vec<&str> = named
-            .iter()
-            .filter(|t| !cells.iter().any(|o| o.ws == c.ws && ran_on(o, t)))
-            .map(|t| t.1.as_str())
-            .collect();
-        if c.os == SYSTEMS[0].input() && !nowhere.is_empty() {
-            bad = true;
-            lines.push(format!("{}: ran on no system: {}", c.ws, nowhere.join(", ")));
+        for t in &c.named {
+            if !tests.iter().any(|(w, n, _)| *w == c.ws && *n == t) {
+                let on = cells.iter().filter(|o| o.ws == c.ws && ran_on(o, t)).map(|o| o.os).collect();
+                tests.push((c.ws.as_str(), t, on));
+            }
         }
     }
-    for c in cells.iter().filter(|c| matches!(c.outcome, Outcome::Ran { .. })) {
-        let somewhere = |t: &(String, String)| cells.iter().any(|o| o.ws == c.ws && ran_on(o, t));
-        let missing: Vec<&str> = c
-            .named
+    let shown = |t: &(String, String)| format!("{} {}", t.0, t.1);
+    let nowhere: Vec<String> = tests
+        .iter()
+        .filter(|t| t.2.is_empty())
+        .map(|t| format!("{}: {}", t.0, shown(t.1)))
+        .collect();
+    if !nowhere.is_empty() {
+        bad = true;
+        lines.push(format!("ran on no system: {}", nowhere.join(", ")));
+    }
+    for c in cells
+        .iter()
+        .filter(|c| matches!(c.outcome, Outcome::Ran { .. } | Outcome::NothingRan(_)))
+    {
+        let missing: Vec<String> = tests
             .iter()
-            .filter(|t| !ran_on(c, t) && somewhere(t))
-            .map(|t| t.1.as_str())
+            .filter(|t| t.0 == c.ws && !t.2.is_empty() && !t.2.contains(&c.os))
+            .map(|t| shown(t.1))
             .collect();
         if !missing.is_empty() {
             lines.push(format!(
@@ -321,6 +360,20 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
             ));
         }
     }
+    let oses: BTreeSet<&str> = cells.iter().map(|c| c.os).collect();
+    let both = tests.iter().filter(|t| t.2.len() == oses.len()).count();
+    let mut sum = format!("{} new tests: {both} ran on both systems", tests.len());
+    for os in &oses {
+        let only = tests.iter().filter(|t| t.2 == [*os]).count();
+        if only > 0 {
+            let other: Vec<&str> = oses.iter().filter(|o| *o != os).copied().collect();
+            sum.push_str(&format!(", {only} on {os} only (not checked on {})", other.join(" and ")));
+        }
+    }
+    if !nowhere.is_empty() {
+        sum.push_str(&format!(", {} on no system", nowhere.len()));
+    }
+    lines.push(sum);
     (
         lines,
         if red {
@@ -371,7 +424,8 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
         ));
     }
     let base = a.base.clone().unwrap_or_else(|| "origin/main".to_string());
-    let found = added_tests(&git, &base, &head)
+    let fork = fork_point(&git, &base, &head).map_err(|e| not_measured(e, "Fetch the base (`git fetch origin`) and run it again."))?;
+    let found = added_tests(&git, &fork, &head)
         .map_err(|e| not_measured(e, "Fix the file it names, or run the tests by hand with `ci run-test --filter`."))?;
     let left: Vec<String> = found.left_out.iter().map(|l| format!("left out: {l}")).collect();
     if found.new.is_empty() {
@@ -393,12 +447,31 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
             .filter(|t| t.ws == ws)
             .map(|t| (t.binary.clone(), t.path.clone()))
             .collect();
-        for os in SYSTEMS {
-            let outcome = match (filter_for(&all, ws), max.checked_sub(started.elapsed()).filter(|d| !d.is_zero())) {
-                (Err(e), _) => Outcome::NotMeasured(e),
-                (_, None) => Outcome::NotMeasured("--max passed before this run could start".to_string()),
-                (Ok(f), Some(time_left)) => run_one(a, os, ws, &f, time_left, &head),
-            };
+        // The two systems run at the same time, inside the one deadline (run-test.yml's group holds the OS).
+        let outcomes: Vec<Outcome> = match (filter_for(&all, ws), max.checked_sub(started.elapsed()).filter(|d| !d.is_zero())) {
+            (Err(e), _) => SYSTEMS.iter().map(|_| Outcome::NotMeasured(e.clone())).collect(),
+            (_, None) => SYSTEMS
+                .iter()
+                .map(|_| Outcome::NotMeasured("--max passed before this run could start".to_string()))
+                .collect(),
+            (Ok(f), Some(time_left)) => {
+                let (f, head) = (&f, &head);
+                std::thread::scope(|sc| {
+                    let handles: Vec<_> = SYSTEMS
+                        .iter()
+                        .map(|&os| sc.spawn(move || run_one(a, os, ws, f, time_left, head)))
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| {
+                            h.join()
+                                .unwrap_or_else(|_| Outcome::NotMeasured("the run's thread panicked".to_string()))
+                        })
+                        .collect()
+                })
+            }
+        };
+        for (os, outcome) in SYSTEMS.iter().zip(outcomes) {
             cells.push(Cell {
                 os: os.input(),
                 ws: ws.to_string(),
@@ -407,8 +480,12 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
             });
         }
     }
-    let (mut lines, exit) = judge(&cells);
-    lines.extend(left);
+    let (judged, exit) = judge(&cells);
+    // What is left out comes first, the summary stays the last line.
+    let (summary, middle) = judged
+        .split_last()
+        .map_or((String::new(), Vec::new()), |(l, m)| (l.clone(), m.to_vec()));
+    let lines: Vec<String> = left.into_iter().chain(middle).chain([summary]).collect();
     Ok(Report::new(json!({"results": lines}), lines.join("\n")).with_exit(exit))
 }
 
@@ -449,6 +526,9 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
             })
         })
         .collect();
+    if tests.is_empty() && failures.is_empty() && r.data["verdict"].as_str() != Some("red") {
+        return Outcome::NothingRan(r.data["run"].as_u64().unwrap_or(0));
+    }
     Outcome::Ran {
         run: r.data["run"].as_u64().unwrap_or(0),
         verdict: r.data["verdict"]
@@ -503,8 +583,19 @@ mod tests {
             w("ws/a/src/lib.rs", &tests(&["same_name", "extra"]));
             w("ws/b/src/lib.rs", &tests(&["same_name"]));
             w("ws/b/src/other.rs", &tests(&["old"]));
+            let bare = |n: &str| format!("#[test]\nfn {n}() {{}}\n");
+            w("ws/a/src/deep/inner.rs", &bare("deep_one"));
+            w("ws/a/src/deep/mod.rs", &bare("deep_mod"));
+            w("ws/a/src/bin/tool.rs", &bare("bin_one"));
+            w("ws/b/tests/it/main.rs", &bare("root_it"));
+            w("ws/b/tests/it/tree.rs", &bare("it_one"));
             git_in(build, &["add", "-A"]);
             git_in(build, &["commit", "-qm", "feat: more"]);
+            // main moves on after the fork with a test of its own (the branch must not be credited with it).
+            git_in(build, &["checkout", "-q", "main"]);
+            w("ws/b/src/later.rs", &tests(&["main_moved_on"]));
+            git_in(build, &["add", "-A"]);
+            git_in(build, &["commit", "-qm", "feat: main moves"]);
         });
         let d = tempfile::tempdir().unwrap();
         paddock_testkit::git_fixture::copy_tree(&t, d.path());
@@ -514,23 +605,38 @@ mod tests {
     #[test]
     fn a_namesake_in_another_package_is_new_and_a_move_is_not() {
         let d = repo();
-        let found = added_tests(&Git::new(d.path()), "main", "fix/x").unwrap();
+        let git = Git::new(d.path());
+        // from the fork point: main's later test is not the branch's, and the base is not today's main.
+        let fork = fork_point(&git, "main", "fix/x").unwrap();
+        assert_ne!(fork, git.text(&["rev-parse", "main"]).unwrap().trim());
+        let found = added_tests(&git, &fork, "fix/x").unwrap();
         let ids: Vec<(&str, &str, &str)> = found
             .new
             .iter()
             .map(|t| (t.ws.as_str(), t.binary.as_str(), t.path.as_str()))
             .collect();
-        assert_eq!(ids, [("ws", "a", "tests::extra"), ("ws", "b", "tests::same_name")]);
+        assert_eq!(
+            ids,
+            [
+                ("ws", "a", "deep::deep_mod"),
+                ("ws", "a", "deep::inner::deep_one"),
+                ("ws", "a", "tests::extra"),
+                ("ws", "a::bin/tool", "bin_one"),
+                ("ws", "b", "tests::same_name"),
+                ("ws", "b::it", "root_it"),
+                ("ws", "b::it", "tree::it_one"),
+            ]
+        );
         assert!(
             found
                 .left_out
                 .iter()
-                .any(|l| l.contains("ws/b/src/other.rs") && l.contains("1 test")),
+                .any(|l| l.contains("ws/b/src/other.rs") && l.contains("moved test tests::old")),
             "{:?}",
             found.left_out
         );
         // the positive control: the same ref on both sides changes no test.
-        assert_eq!(added_tests(&Git::new(d.path()), "main", "main").unwrap(), Found::default());
+        assert_eq!(added_tests(&git, "main", "main").unwrap(), Found::default());
     }
 
     #[test]
@@ -579,15 +685,21 @@ mod tests {
             judge(&[cell("linux", both[0].clone()), cell("windows", both[1].clone())]).1,
             Exit::Ok
         );
-        // `t::y` ran on linux only: exit 0, a line of its own at the end.
+        // `t::y` ran on linux only: exit 0, a line of its own, and the sum is the last line.
         let one = judge(&[
             cell("linux", ran("green", &["t::x", "t::y"], true, &[])),
             cell("windows", ran("green", &["t::x"], true, &[])),
         ]);
         assert_eq!(one.1, Exit::Ok);
+        assert!(
+            one.0
+                .contains(&"did not run on windows: a t::y (compiled out or ignored there? check)".to_string()),
+            "{:?}",
+            one.0
+        );
         assert_eq!(
             one.0.last().map(String::as_str),
-            Some("did not run on windows: t::y (compiled out or ignored there? check)")
+            Some("2 new tests: 1 ran on both systems, 1 on linux only (not checked on windows)")
         );
         // `t::y` ran nowhere: not measured.
         let none = judge(&[
@@ -595,7 +707,23 @@ mod tests {
             cell("windows", ran("green", &["t::x"], true, &[])),
         ]);
         assert_eq!(none.1, Exit::NotMeasured);
-        assert!(none.0.iter().any(|l| l == "ws: ran on no system: t::y"), "{:?}", none.0);
+        assert!(none.0.contains(&"ran on no system: ws: a t::y".to_string()), "{:?}", none.0);
+        // a system where the filter selected no test is an outcome of its own: the other system's run decides.
+        let unix_only = judge(&[
+            cell("linux", ran("green", &["t::x", "t::y"], true, &[])),
+            cell("windows", Outcome::NothingRan(9)),
+        ]);
+        assert_eq!(unix_only.1, Exit::Ok);
+        assert!(
+            unix_only.0.iter().any(|l| l.starts_with("windows ws: nothing ran (run 9)")),
+            "{:?}",
+            unix_only.0
+        );
+        // nothing ran on any system: still not measured.
+        assert_eq!(
+            judge(&[cell("linux", Outcome::NothingRan(8)), cell("windows", Outcome::NothingRan(9))]).1,
+            Exit::NotMeasured
+        );
         // another commit, or a run that could not be read: not measured.
         assert_eq!(
             judge(&[cell("linux", ran("green", &["t::x", "t::y"], false, &[]))]).1,
