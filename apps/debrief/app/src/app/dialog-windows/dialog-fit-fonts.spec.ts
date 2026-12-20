@@ -69,8 +69,10 @@ describe('fontsSettled', () => {
 
 describe('nextFrame', () => {
   afterEach(() => {
-    vi.useRealTimers();
+    // Unstub first: a global stubbed under fake timers keeps the fake as its original, so `useRealTimers()` before `unstubAllGlobals()`
+    // wrote the fake requestAnimationFrame back for every later spec file of the worker (its frames never ran: run 11095).
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it('follows the drawn frame, not the timer', async () => {

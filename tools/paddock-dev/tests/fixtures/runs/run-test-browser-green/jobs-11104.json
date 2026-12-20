@@ -1,0 +1,180 @@
+{
+  "jobs": [
+    {
+      "id": 80141,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/80141",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11104/jobs/80141",
+      "run_id": 11104,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11104",
+      "name": "run-test (ubuntu-latest)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "0fb0104a5f426315d2a89376ae4e23695e2e79a3",
+      "head_branch": "throwaway/dyno-webkit-repeat",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:19:36Z",
+          "completed_at": "2026-12-20T01:20:02Z"
+        },
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-20T01:20:02Z",
+          "completed_at": "2026-12-20T01:20:02Z"
+        },
+        {
+          "name": "Git bash on PATH (Windows)",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-20T01:20:02Z",
+          "completed_at": "2026-12-20T01:20:02Z"
+        },
+        {
+          "name": "Check the inputs",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:20:02Z",
+          "completed_at": "2026-12-20T01:20:02Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:20:02Z",
+          "completed_at": "2026-12-20T01:20:57Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:20:57Z",
+          "completed_at": "2026-12-20T01:20:57Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/kept-clone",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-20T01:20:57Z",
+          "completed_at": "2026-12-20T01:20:57Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-folder",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-20T01:20:57Z",
+          "completed_at": "2026-12-20T01:20:57Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:20:57Z",
+          "completed_at": "2026-12-20T01:20:59Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:20:59Z",
+          "completed_at": "2026-12-20T01:20:59Z"
+        },
+        {
+          "name": "Tests (stress)",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-20T01:20:59Z",
+          "completed_at": "2026-12-20T01:20:59Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/node-caches",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:20:59Z",
+          "completed_at": "2026-12-20T01:21:01Z"
+        },
+        {
+          "name": "Install",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:21:01Z",
+          "completed_at": "2026-12-20T01:21:36Z"
+        },
+        {
+          "name": "Browser test (repeats)",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:21:36Z",
+          "completed_at": "2026-12-20T01:25:43Z"
+        },
+        {
+          "name": "Collect the results",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-20T01:25:43Z",
+          "completed_at": "2026-12-20T01:25:43Z"
+        },
+        {
+          "name": "Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:25:43Z",
+          "completed_at": "2026-12-20T01:25:44Z"
+        },
+        {
+          "name": "Run echo \"::warning::run-test-results not uploaded (the artifact service failed or timed out); the job log still holds the run.\"",
+          "number": 16,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-20T01:25:44Z",
+          "completed_at": "2026-12-20T01:25:44Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 17,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:25:44Z",
+          "completed_at": "2026-12-20T01:25:44Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-isolation",
+          "number": 18,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-20T01:25:44Z",
+          "completed_at": "2026-12-20T01:25:44Z"
+        }
+      ],
+      "created_at": "2026-12-20T01:19:33Z",
+      "started_at": "2026-12-20T01:19:34Z",
+      "completed_at": "2026-12-20T01:25:47Z"
+    }
+  ],
+  "total_count": 1
+}
