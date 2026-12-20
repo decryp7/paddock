@@ -1,6 +1,6 @@
-# Throwaway: prints what our Linux runner mounts into a job's container. Never merged.
-# It reads facts only: it does not talk to the Docker socket, starts nothing, writes nothing, checks out nothing and names no secret. No
-# value of the environment and no host path is printed. It runs on a push of this ref only.
+# Throwaway: builds every shared crate from its package on our Linux runner, with the checkout and the command of ci.yml's crates job. Never
+# merged. It names no secret, so ./dev is built from source and the compile cache has no S3 store; it publishes nothing. It runs on a push of this
+# ref only. The facts about the runner are printed by this file at commit f31abd107c.
 
 name: receive-proof
 
@@ -12,27 +12,43 @@ permissions:
   contents: read
 
 jobs:
-  facts:
-    name: what the runner mounts (Linux)
+  packaged:
+    name: every crate from its package (Linux)
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    timeout-minutes: 5
+    timeout-minutes: 60
+    env:
+      PADDOCK_DEV_DOWNLOAD: "0"
     steps:
-      - name: Facts
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: d7e5a5a92ea16efc2bd1789b33d90a1e85f77281
+          persist-credentials: false
+          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
+          # A job that reads one of them is listed there as `reads` and is never given these lines.
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/ui/docs/review/
+            !/ui/docs/screenshots/
+            !/icons/archive/
+            !/icons/screenshots/
+            !/icons/alternative/
+            !/docs/design/
+            !/apps/*/docs/screenshots/
+            !/apps/*/docs/images/
+            !/apps/*/docs/design/
+      - uses: ./.gitea/actions/setup-rust
+
+      - name: Build every crate from its package
         shell: bash
         run: |
-          yes_no() { if "$@"; then echo yes; else echo no; fi; }
-          echo "fact: job image dev.decryptology.net/decryp7/paddock-ci:v3"
-          echo "fact: user id $(id -u)"
-          echo "fact: /.dockerenv is there: $(yes_no test -e /.dockerenv)"
-          for s in /var/run/docker.sock /run/docker.sock; do
-            echo "fact: $s is a socket: $(yes_no test -S "$s"), writable for this user: $(yes_no test -w "$s")"
-          done
-          echo "fact: DOCKER_HOST is set: $(yes_no test -n "${DOCKER_HOST:-}")"
-          d="${RUNNER_TOOL_CACHE:-/nowhere}"
-          echo "fact: the tool cache is a folder: $(yes_no test -d "$d"), writable for this user: $(yes_no test -w "$d")"
-          # Field 5 is the mount point, field 6 starts with ro or rw; field 4 and the source, which can hold host paths, are left out.
-          awk '{ split($6, o, ","); print $5, o[1] }' /proc/self/mountinfo | grep -vE '^/(proc|sys|dev)(/| )' | sort | while read -r at mode; do
-            echo "mount: $at $mode, writable for this user: $(yes_no test -w "$at")"
-          done
+          echo "image dev.decryptology.net/decryp7/paddock-ci:v3, commit $(git rev-parse HEAD)"
+          started=$SECONDS
+          ./dev ci run crates packaged
+          echo "packaged: $((SECONDS - started)) s"
+
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
