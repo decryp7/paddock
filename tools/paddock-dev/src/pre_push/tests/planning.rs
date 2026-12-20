@@ -717,6 +717,7 @@ fn every_lib_clause_of_the_member_audits_selects_a_test_of_the_lib() {
         .collect();
     assert!(!clauses.is_empty(), "the filter has a kind(lib) clause: {rest}");
     let src = root.join("src");
+    let inline_mod = regex::Regex::new(r"(?m)^\s*(?:pub(?:\([a-z]+\))? )?mod ([a-z0-9_]+)\s*\{").unwrap();
     let test_fn = regex::Regex::new(r"#\[test\]\s*(?:#\[[^\]]*\]\s*)*fn ([a-z0-9_]+)\(").unwrap();
     let mut names = Vec::new();
     let mut stack = vec![src.clone()];
@@ -736,10 +737,17 @@ fn every_lib_clause_of_the_member_audits_selects_a_test_of_the_lib() {
                 parts.pop();
             }
             let module = parts.join("::");
-            for c in test_fn.captures_iter(&std::fs::read_to_string(&p).unwrap()) {
+            let text = std::fs::read_to_string(&p).unwrap();
+            for c in test_fn.captures_iter(&text) {
                 let prefix = if module.is_empty() { String::new() } else { format!("{module}::") };
                 names.push(format!("{prefix}{}", &c[1]));
                 names.push(format!("{prefix}tests::{}", &c[1]));
+                // A test in an inline module of the file (`mod command_tree_snapshot { #[test] fn .. }` in cli.rs): the nearest inline
+                // module before it, by position (an approximation: a module that closed before the test is not tracked).
+                let before = &text[..c.get(0).map_or(0, |m| m.start())];
+                if let Some(m) = inline_mod.captures_iter(before).last() {
+                    names.push(format!("{prefix}{}::{}", &m[1], &c[1]));
+                }
             }
         }
     }
