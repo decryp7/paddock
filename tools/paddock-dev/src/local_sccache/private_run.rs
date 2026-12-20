@@ -5,6 +5,7 @@
 //! without its own credentials file reads the user's real one and configures a private server for the real store.
 
 use super::{DEFAULT_PORT, env_file, parse_env_file};
+use paddock_ci_config::settings::{PADDOCK_DEV_HOME, PADDOCK_SCCACHE_ENV_FILE};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -25,8 +26,8 @@ pub(crate) fn private_env(home: &Path, port: u16) -> Result<HashMap<String, Stri
         ("SCCACHE_SERVER_PORT".to_string(), port.to_string()),
         ("SCCACHE_DIR".to_string(), s(&home.join("cache"))),
         ("SCCACHE_ERROR_LOG".to_string(), s(&home.join("sccache.log"))),
-        ("PADDOCK_DEV_HOME".to_string(), s(home)),
-        ("PADDOCK_SCCACHE_ENV_FILE".to_string(), s(&creds)),
+        (PADDOCK_DEV_HOME.name.to_string(), s(home)),
+        (PADDOCK_SCCACHE_ENV_FILE.name.to_string(), s(&creds)),
     ]))
 }
 
@@ -39,7 +40,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let e = private_env(home.path(), 47001).unwrap();
         assert_eq!(e["SCCACHE_SERVER_PORT"], "47001");
-        for k in ["SCCACHE_DIR", "SCCACHE_ERROR_LOG", "PADDOCK_DEV_HOME", "PADDOCK_SCCACHE_ENV_FILE"] {
+        for k in [
+            "SCCACHE_DIR",
+            "SCCACHE_ERROR_LOG",
+            PADDOCK_DEV_HOME.name,
+            PADDOCK_SCCACHE_ENV_FILE.name,
+        ] {
             assert!(
                 Path::new(&e[k]).starts_with(home.path()),
                 "{k} stays under the private home: {}",
