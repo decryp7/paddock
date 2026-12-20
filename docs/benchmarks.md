@@ -4889,3 +4889,35 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   test; run 11082 (3ae6ad60b8) took 22.2 s and 25.3 s: copy 5.9 s, `read_graph` 2.6 s, the first plan 7.6 s, each later one 1.4 to 2.1 s.
   In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
 - **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
+
+## sccache 0.22.0 against 0.20.1: slots, store requests, hit rate, sharing (2026-12-20, perf/sccache-0.22.0, decision 826)
+
+- **What was measured.** Private servers of the two release binaries (each in a file named `sccache`: a copy named otherwise runs as a
+  compiler wrapper and forks without end) on their own ports, folders and a fake S3 store on loopback (path style, plain http, region
+  `auto`, dummy keys), never the machine's real server or store. Mac mini, 14 cores, rustc 1.100.0, one run each.
+- **Job slots (the leak, #3047).** The review's `leak2.sh` (a stand-in rustc that holds one extra jobserver slot, clients killed while it
+  holds it): free slots of 14 at the end of the normal wave, after 5 clients killed with KILL, after 4 more with TERM.
+
+  | Version | normal | after KILL x5 | after TERM x4 |
+  |---|---|---|---|
+  | 0.20.1 (control) | 14 | 9 | 5 |
+  | 0.22.0 | 14 | 14 | 14 |
+
+- **Store requests per cache-missing compile (#3122), two levels disk,s3.** 5 distinct misses, requests counted by the fake store after
+  the start: 0.20.1 20 (GET and PUT of `.sccache_check` plus the GET and PUT of the key: 4 each), 0.22.0 10 (the GET and the PUT of the
+  key: 2 each). The start check is 2 requests in both. On a store that needs 7 s a request, a miss costs 14 s instead of 28 s.
+- **Hit rate across two checkouts**, `cargo build --locked` of `tools/throttle` (219 packages, 105 compiles through the wrapper), the
+  second one from another path with the same sources, `SCCACHE_BASEDIRS` naming both, one server and one disk folder per version:
+  0.22.0 100 of 105 hits (95.2%), 0.20.1 91 of 105 (86.7%). The first build is all misses in both (0 of 105).
+- **Built results.** Of 103 rlibs, 13 differ between two builds of the same source into two target folders with no cache at all (crates
+  that embed the build path); the same 13 differ between the cached and the uncached build, and no other. So the cache changes nothing
+  that a build does not change itself.
+- **Old and new share entries, both ways, on the disk folder and on the S3 prefix.** A 0.22.0 server on the disk folder of a 0.20.1 run:
+  5 of 5 hits; on an empty disk and the 0.20.1 run's S3 prefix: 5 of 5; and the reverse, 5 of 5 both times (plain Rust metadata
+  compiles; a crate with an `OUT_DIR` env dependency was not separately measured, see #3051 below). A 0.20.1 client works against a
+  0.22.0 server and a 0.22.0 client against a 0.20.1 server; neither replaces the server.
+- **Keys.** `CARGO_INCREMENTAL`, `CARGO_TERM_COLOR` and `CARGO_PKG_NAME` still change the Rust key in 0.22.0 (so `CI_KEY_ENV` stays
+  needed); `CARGO_TRIM_PATHS_*` no longer does (#3114: a compile that differs only by it is a hit; in 0.20.1 a miss).
+- **S3 settings (opendal 0.59.4, #2902).** The two-level chain with `SCCACHE_ENDPOINT=host:port`, `SCCACHE_S3_USE_SSL=false`,
+  `SCCACHE_REGION=auto` and a key prefix wrote and read (GET 404 then PUT, later GET 200 as a hit) against the fake store.
+- **Not measured:** Linux and Windows binaries; the real store; a crate with an `OUT_DIR` env dependency across checkouts (#3051).
