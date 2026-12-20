@@ -5969,6 +5969,8 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   the wait); Gitea's healthz and version answered at once while every read of the repository took up to 28 s (00:01 to 00:10), and the reads worked again about two minutes later.
   The landing needed a hand for a run that was fine. Second time a count of failed looks, not their duration, ended a wait (2026-11-28 was the 401 version).
 - **Fix.** For a CI run the wait gives up on failed looks by time (`wait::CI_OUTAGE_BOUND`, 30 minutes: at least double the longest outage measured, about 5 minutes, always cut by
-  `--max`), with pauses that double from the interval to 60 s; 401, 403 and 404 end at once. The first failed look of an outage asks `/api/healthz` once and logs "server slow" or
-  "server down"; the answer after an outage logs how long the server was gone. `land` waits on the same run again by itself (three waits in all, `MAX_OUTAGE_WAITS`) and its
+  `--max`), with pauses that double from the interval to 60 s; 401, 403 and 404 end at once. The health gate (`health::Held`, the one reader of the server's health) logs "server slow" once per outage when the version
+  address answers while the read fails, and "server down" when it does not; a hold is no answer, so the outage clock runs through it; the answer after an outage logs how long the
+  server was gone. Every probe states its `wait::Policy` (no default), so a wrapper cannot drop it: the first version of this fix passed its own tests and never ran,
+  because the real command wraps the probe in the gate and the wrapper forwarded only four of the policy methods. A 401 before any good look keeps five looks; 403 and 404 end at once. `land` waits on the same run again by itself (three waits in all, `MAX_OUTAGE_WAITS`, sharing the one `--max` budget) and its
   not-measured stop names `./dev land <branch>` and `./dev wait --ci-run <run>`. Other probes keep the count of five.
