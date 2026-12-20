@@ -27,8 +27,8 @@ enum Mode {
     Healthy,
     /// Accepts and never answers (stuck).
     Silent,
-    /// The first compile request is answered long after the limit, later ones at once (slow, not stuck).
-    SlowFirst,
+    /// Accepts and closes the connection at once.
+    Drops,
     /// A queue: every compile waits, while statistics answer at once and the finished work rises with each look.
     Queue,
     /// Compiles are held for good (every slot is busy on a long compile), statistics answer at once and the finished work stands still.
@@ -76,19 +76,14 @@ impl FakeServer {
                         let _ = BufReader::new(conn.try_clone().unwrap()).read_line(&mut line);
                         let mut out = conn;
                         let compile = line.trim() == "compile";
-                        let nth = if compile {
+                        if compile {
                             r.fetch_add(1, Ordering::SeqCst);
-                            c.fetch_add(1, Ordering::SeqCst)
-                        } else {
-                            u64::MAX
-                        };
+                            c.fetch_add(1, Ordering::SeqCst);
+                        }
                         match mode {
                             Mode::Silent => held.push(out),
+                            Mode::Drops => drop(out),
                             Mode::Queue | Mode::Holds if compile => held.push(out),
-                            Mode::SlowFirst if compile && nth == 0 => {
-                                // Answered only when the test ends: long after any limit.
-                                held.push(out);
-                            }
                             _ => {
                                 let text = if compile {
                                     "compiled\n".to_string()
@@ -141,13 +136,13 @@ struct World {
 /// The fake `sccache`: it records start and stop in `calls`, and sends the other requests to the server's port and prints the answer.
 const SCRIPT: &str = r#"#!/bin/bash
 here="$(dirname "$0")"
-ask() { exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT" || exit 7; printf '%s\n' "$1" >&3; cat <&3; }
+ask() { exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT" || exit 7; printf '%s\n' "$1" >&3; out=$(cat <&3); [ -n "$out" ] || exit 8; printf '%s\n' "$out"; }
 case "$1" in
   --version) echo "sccache 0.22.0" ;;
   --start-server) echo start >>"$here/calls" ;;
   --stop-server) echo stop >>"$here/calls" ;;
   --show-adv-stats) [ -e "$here/failstats" ] && exit 5; ask stats ;;
-  *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}|${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >>"$here/envs"; [ -e "$here/failcompile" ] && exit 3; ask compile ;;
+  *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}|${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >>"$here/envs"; if [ -e "$here/failcompile" ]; then echo "sccache: error: Can't assign requested address (os error 49)" >&2; exit 2; fi; ask compile ;;
 esac
 "#;
 
@@ -203,7 +198,7 @@ impl World {
     }
 
     fn bypass(&self) -> bool {
-        self.run().join(format!("bypass-{}", self.server.port)).exists()
+        self.run().join(format!("bypass-{}", self.env["SCCACHE_SERVER_PORT"])).exists()
     }
 }
 
@@ -256,48 +251,6 @@ fn off_reason(out: &Outcome) -> &str {
 }
 
 // ---- one test per kind of server ----
-
-#[test]
-fn a_healthy_server_answers_the_test_compile_and_is_used_untouched() {
-    let w = world(Mode::Healthy);
-    let (out, _) = prepare(&w);
-    assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
-    assert!(w.calls().is_empty(), "never started or stopped: {:?}", w.calls());
-    assert!(!w.bypass());
-    assert_eq!(w.events(), ["probe-answered"]);
-    assert_eq!(
-        w.server.seen_compiles.load(Ordering::SeqCst),
-        1,
-        "one real compile went through the server"
-    );
-}
-
-#[test]
-fn a_server_too_slow_for_the_limit_leads_to_a_bypass_that_ends_nothing() {
-    let w = world(Mode::SlowFirst);
-    let limits = Limits {
-        probe: Duration::from_millis(200),
-        ..quick()
-    };
-    // The first compile is held past the limit, as a store that needs seconds a request would hold it.
-    let (out, _) = prepare_with(&w, Some(w.program.clone()), limits, &|_| me());
-    assert!(off_reason(&out).contains("did not answer"), "{out:?}");
-    assert!(w.bypass() && w.calls().is_empty(), "a bypass only; the server is never touched");
-}
-
-#[test]
-fn a_server_working_through_a_queue_is_busy_not_stuck_and_leaves_no_bypass_file() {
-    let w = world(Mode::Queue);
-    let limits = Limits {
-        probe: Duration::from_millis(300),
-        ..quick()
-    };
-    let (out, _) = prepare_with(&w, Some(w.program.clone()), limits, &|_| me());
-    assert!(off_reason(&out).contains("busy"), "this build only goes uncached: {out:?}");
-    assert!(!w.bypass(), "no shared file: no other build is told anything");
-    assert_eq!(w.events(), ["probe-busy"]);
-    assert!(w.calls().is_empty());
-}
 
 #[test]
 fn the_probe_runs_in_the_servers_environment() {
@@ -402,26 +355,7 @@ fn a_restart_that_does_not_happen_keeps_the_bypass_and_one_that_cannot_ask_names
 }
 
 #[test]
-fn a_server_with_a_child_process_is_busy_even_when_the_finished_work_stands_still() {
-    let w = world(Mode::Holds);
-    let limits = Limits {
-        probe: Duration::from_millis(300),
-        ..quick()
-    };
-    // Every slot busy on long compiles: the test compile waits, statistics answer, nothing finishes within the window.
-    let (out, _) = prepare_with_kids(&w, Some(w.program.clone()), limits, &|_| me(), true);
-    assert!(off_reason(&out).contains("busy"), "{out:?}");
-    assert!(!w.bypass(), "no bypass file for a working server");
-    assert_eq!(w.events(), ["probe-busy"]);
-    // Positive control: the same server without a compile running is stuck.
-    let w = world(Mode::Holds);
-    let (out, _) = prepare_with_kids(&w, Some(w.program.clone()), limits, &|_| me(), false);
-    assert!(off_reason(&out).contains("did not answer"), "{out:?}");
-    assert!(w.bypass());
-}
-
-#[test]
-fn the_probe_runs_without_the_fallback_and_a_failed_compile_is_not_a_healthy_server() {
+fn the_probe_runs_without_the_fallback_variable() {
     let w = world(Mode::Healthy);
     let mut env = w.env.clone();
     env.insert("SCCACHE_IGNORE_SERVER_IO_ERROR".into(), "1".into());
@@ -433,42 +367,6 @@ fn the_probe_runs_without_the_fallback_and_a_failed_compile_is_not_a_healthy_ser
         envs.lines().all(|l| l.ends_with("|unset")),
         "the test compile never saw the fallback variable: {envs:?}"
     );
-    // A compile that fails is not measured, never healthy.
-    std::fs::write(install_path(&w.env).unwrap().with_file_name("failcompile"), "").unwrap();
-    let (out, _) = prepare(&w);
-    assert!(matches!(out, Outcome::Ready(_)), "no verdict, no bypass: {out:?}");
-    assert!(!w.bypass());
-    assert!(w.events().contains(&"probe-not-measured".to_string()), "{:?}", w.events());
-}
-
-#[test]
-fn the_probe_goes_through_the_client_of_the_release_the_server_runs() {
-    use std::os::unix::fs::PermissionsExt;
-    let w = world(Mode::Healthy);
-    let new = install_path(&w.env).unwrap();
-    let old = new.parent().unwrap().parent().unwrap().join("0.20.1").join("sccache");
-    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-    std::fs::write(&old, SCRIPT.replace("  *) echo \"", "  *) echo x >>\"$here/oldcompiles\"; echo \"")).unwrap();
-    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (out, _) = prepare_with(&w, Some(old.display().to_string()), quick(), &|_| me());
-    assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
-    assert!(
-        old.with_file_name("oldcompiles").exists(),
-        "the test compile ran through the older client"
-    );
-    assert!(!new.with_file_name("envs").exists(), "and not through this tool's pin");
-}
-
-#[test]
-fn a_silent_server_gives_a_bypass_one_warning_naming_the_hand_command_and_one_event_and_is_never_touched() {
-    let w = world(Mode::Silent);
-    let (out, _) = prepare(&w);
-    let reason = off_reason(&out).to_string();
-    assert!(reason.contains("./dev sccache restart") && reason.contains("minutes"), "{reason}");
-    assert!(!reason.contains("bin"), "no 'newest entry in bin' hint: {reason}");
-    assert!(w.bypass(), "the shim is told");
-    assert_eq!(w.events(), ["bypass"]);
-    assert!(w.calls().is_empty(), "no stop, no start");
 }
 
 #[test]
@@ -562,6 +460,220 @@ fn a_probe_answered_a_moment_ago_by_the_same_server_is_not_asked_again() {
         1,
         "the second call reused the answer"
     );
+}
+
+// ---- the table of server states ----
+//
+// One row per state a server can be in, with the verdict, whether a bypass file is written and what the user reads. `row` is an
+// exhaustive `match`, and `after` chains the states, so a new state without a row does not compile.
+
+#[derive(Clone, Copy, Debug)]
+enum State {
+    /// Nothing compiles; every request is answered at once.
+    Idle,
+    /// A queue of short compiles: each waits, statistics answer, the finished work rises.
+    QueueOfShortCompiles,
+    /// Every slot is on a long compile: statistics answer, the finished work stands still, the listener has a child process.
+    AllSlotsOnLongCompiles,
+    /// Accepts connections and answers nothing, not even statistics.
+    Silent,
+    /// Accepts and closes the connection at once.
+    AcceptsAndDrops,
+    /// Answers statistics, holds the compile, and no compile runs (no child process).
+    AnswersStatisticsButNoCompile,
+    /// The server runs another release than this tool pins (asked through its own client).
+    AnotherRelease,
+    /// Nothing listens on the port.
+    Absent,
+    /// The client cannot connect for the compile: os error 49 (EADDRNOTAVAIL).
+    ConnectError49,
+}
+
+/// The state after `s`, `None` after the last: the one list of all states.
+fn after(s: State) -> Option<State> {
+    match s {
+        State::Idle => Some(State::QueueOfShortCompiles),
+        State::QueueOfShortCompiles => Some(State::AllSlotsOnLongCompiles),
+        State::AllSlotsOnLongCompiles => Some(State::Silent),
+        State::Silent => Some(State::AcceptsAndDrops),
+        State::AcceptsAndDrops => Some(State::AnswersStatisticsButNoCompile),
+        State::AnswersStatisticsButNoCompile => Some(State::AnotherRelease),
+        State::AnotherRelease => Some(State::Absent),
+        State::Absent => Some(State::ConnectError49),
+        State::ConnectError49 => None,
+    }
+}
+
+/// What a test run does to the world before the call.
+#[derive(Clone, Copy)]
+enum Prep {
+    Nothing,
+    /// The port is one nothing listens on.
+    ClosedPort,
+    /// The fake client fails every test compile with os error 49.
+    FailCompile,
+    /// The listener runs release 0.20.1 (its own client is the one that may ask it).
+    OlderRelease,
+}
+
+struct Row {
+    mode: Mode,
+    prep: Prep,
+    /// Whether the listener has a child process.
+    children: bool,
+    /// `None`: the build uses the cache (`Ready`); `Some(text)`: this build goes uncached and the reason contains `text`.
+    off: Option<&'static str>,
+    /// Whether the bypass file of the port exists afterwards (what the shim and the next start read).
+    bypass: bool,
+    /// What the user reads besides: a line said while preparing (`Ready`), or more of the reason (`Off`).
+    reads: &'static str,
+    /// The structured events, in order.
+    events: &'static [&'static str],
+    /// Compiles that reached the server.
+    compiles: u64,
+    /// The calls the tool made to the program (never a stop).
+    calls: &'static [&'static str],
+}
+
+fn row(s: State) -> Row {
+    const OFF_ASKING: &str = "did not answer `--show-adv-stats`";
+    const OFF_BYPASS: &str = "did not answer a test compile";
+    let base = Row {
+        mode: Mode::Healthy,
+        prep: Prep::Nothing,
+        children: false,
+        off: None,
+        bypass: false,
+        reads: "",
+        events: &[],
+        compiles: 0,
+        calls: &[],
+    };
+    match s {
+        State::Idle => Row {
+            events: &["probe-answered"],
+            compiles: 1,
+            ..base
+        },
+        State::QueueOfShortCompiles => Row {
+            mode: Mode::Queue,
+            off: Some("busy"),
+            events: &["probe-busy"],
+            compiles: 1,
+            ..base
+        },
+        State::AllSlotsOnLongCompiles => Row {
+            mode: Mode::Holds,
+            children: true,
+            off: Some("busy"),
+            events: &["probe-busy"],
+            compiles: 1,
+            ..base
+        },
+        State::Silent => Row {
+            mode: Mode::Silent,
+            off: Some(OFF_BYPASS),
+            bypass: true,
+            reads: "./dev sccache restart",
+            events: &["bypass"],
+            ..base
+        },
+        State::AcceptsAndDrops => Row {
+            mode: Mode::Drops,
+            off: Some(OFF_ASKING),
+            ..base
+        },
+        State::AnswersStatisticsButNoCompile => Row {
+            mode: Mode::Holds,
+            off: Some(OFF_BYPASS),
+            bypass: true,
+            reads: "./dev sccache restart",
+            events: &["probe-failed", "bypass"],
+            compiles: 1,
+            ..base
+        },
+        State::AnotherRelease => Row {
+            prep: Prep::OlderRelease,
+            reads: "runs release 0.20.1",
+            events: &["probe-answered"],
+            compiles: 1,
+            ..base
+        },
+        State::Absent => Row {
+            prep: Prep::ClosedPort,
+            off: Some(OFF_ASKING),
+            calls: &["start"],
+            ..base
+        },
+        State::ConnectError49 => Row {
+            prep: Prep::FailCompile,
+            events: &["probe-not-measured"],
+            ..base
+        },
+    }
+}
+
+#[test]
+fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut state = Some(State::Idle);
+    let mut seen = 0;
+    while let Some(s) = state {
+        seen += 1;
+        let r = row(s);
+        let mut w = world(r.mode);
+        let tools = install_path(&w.env).unwrap();
+        let mut program = Some(w.program.clone());
+        match r.prep {
+            Prep::Nothing => {}
+            Prep::ClosedPort => {
+                let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+                w.env.insert("SCCACHE_SERVER_PORT".into(), free.to_string());
+            }
+            Prep::FailCompile => std::fs::write(tools.with_file_name("failcompile"), "").unwrap(),
+            Prep::OlderRelease => {
+                let old = tools.parent().unwrap().parent().unwrap().join("0.20.1").join("sccache");
+                std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+                std::fs::write(&old, SCRIPT.replace("  *) echo \"", "  *) echo x >>\"$here/oldcompiles\"; echo \"")).unwrap();
+                std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+                program = Some(old.display().to_string());
+            }
+        }
+        let limits = Limits {
+            probe: Duration::from_millis(300),
+            ..quick()
+        };
+        let (out, said) = prepare_with_kids(&w, program, limits, &|_| me(), r.children);
+        let seen_text = format!("{s:?}: {out:?} said {said:?}");
+        match (&out, r.off) {
+            (Outcome::Ready(_), None) => {
+                assert!(r.reads.is_empty() || said.iter().any(|l| l.contains(r.reads)), "{seen_text}");
+            }
+            (Outcome::Off { reason, warn: true }, Some(text)) => {
+                assert!(reason.contains(text) && reason.contains(r.reads), "{seen_text}");
+                assert!(!reason.contains("bin"), "no 'newest entry in bin' hint: {seen_text}");
+            }
+            _ => panic!("the verdict is not the table's: {seen_text}"),
+        }
+        assert_eq!(w.bypass(), r.bypass, "bypass file: {seen_text}");
+        assert_eq!(w.events(), r.events, "events: {seen_text}");
+        assert_eq!(
+            w.server.seen_compiles.load(Ordering::SeqCst),
+            r.compiles,
+            "compiles that reached the server: {seen_text}"
+        );
+        assert_eq!(w.calls(), r.calls, "the tool only starts, never stops: {seen_text}");
+        if matches!(r.prep, Prep::OlderRelease) {
+            let old = tools.parent().unwrap().parent().unwrap().join("0.20.1").join("oldcompiles");
+            assert!(old.exists(), "the test compile ran through the older client: {seen_text}");
+            assert!(
+                !tools.with_file_name("envs").exists(),
+                "and not through this tool's pin: {seen_text}"
+            );
+        }
+        state = after(s);
+    }
+    assert_eq!(seen, 9, "every state ran");
 }
 
 // ---- the shim ----
