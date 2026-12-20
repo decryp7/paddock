@@ -13,32 +13,70 @@ use crate::plan::read_graph;
 use paddock_cli::{CliError, Exit, Report};
 use paddock_repo_graph::GitHistory;
 use paddock_repo_graph::model::Unresolved;
+use paddock_repo_graph::model::extract::ExtractError;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The longest one git call of the model may take (the planner's own limit, `plan_cmd`).
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// What to do next, said once.
-const NEXT: &str = "write a literal import, or declare what it loads (`graph.reads` in the project's paddock.ci.json)";
+/// What to do about a computed `import()`: the one kind this advice is right for.
+const NEXT_COMPUTED: &str = "write a literal import, or declare what it loads (`graph.reads` in the project's paddock.ci.json)";
 
-/// What a reference is: the file, the import as written and the planner's reason, the identity a reference keeps from base to tip.
-fn key(u: &Unresolved) -> (&str, &str) {
-    (&u.referrer, &u.reference)
+/// The planner's reason for an import that names no tracked file (`repo_model/code.rs`, `unresolved_of`).
+const NO_TRACKED_FILE: &str = "an import that resolves to no tracked file";
+
+/// The planner's reference for a file its parser could not read.
+const WHOLE_FILE: &str = "(the whole file)";
+
+/// How many computed `import()`s of one file the planner reports: its reference is `N dynamic import(s) with a computed specifier`.
+fn computed_count(u: &Unresolved) -> Option<usize> {
+    let (n, rest) = u.reference.split_once(' ')?;
+    rest.starts_with("dynamic import").then(|| n.parse().ok()).flatten()
 }
 
-/// The references of `head` that `base` does not have (same file and same reference), in the model's order.
-pub fn new_unresolved<'a>(base: &[Unresolved], head: &'a [Unresolved]) -> Vec<&'a Unresolved> {
-    let old: BTreeSet<(&str, &str)> = base.iter().map(key).collect();
-    head.iter().filter(|u| !old.contains(&key(u))).collect()
+/// What to do next for this kind of reference, by what the planner says it is; empty when only the reason can be given.
+pub fn advice(u: &Unresolved) -> String {
+    if computed_count(u).is_some() {
+        format!(" - {NEXT_COMPUTED}")
+    } else if u.reference == WHOLE_FILE {
+        " - make the file readable as source text (the planner cannot read it, so it cannot tell what the file imports)".into()
+    } else if u.why == NO_TRACKED_FILE {
+        " - correct the import's path, or track the file it names".into()
+    } else {
+        String::new()
+    }
+}
+
+/// The references of `head` that `base` does not have, in the model's order. Per file, computed imports are compared by their count (a
+/// file with fewer than before is not new, one with more is); every other reference by file and text. `renames` maps a path the range
+/// renamed to its new name, so a file that only moved keeps what main already knew of it.
+pub fn new_unresolved<'a>(base: &[Unresolved], head: &'a [Unresolved], renames: &BTreeMap<String, String>) -> Vec<&'a Unresolved> {
+    let moved = |f: &str| renames.get(f).cloned().unwrap_or_else(|| f.to_string());
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut known: BTreeSet<(String, &str)> = BTreeSet::new();
+    for u in base {
+        match computed_count(u) {
+            Some(n) => *counts.entry(moved(&u.referrer)).or_default() += n,
+            None => {
+                known.insert((moved(&u.referrer), u.reference.as_str()));
+            }
+        }
+    }
+    head.iter()
+        .filter(|u| match computed_count(u) {
+            Some(n) => n > counts.get(&u.referrer).copied().unwrap_or(0),
+            None => !known.contains(&(u.referrer.clone(), u.reference.as_str())),
+        })
+        .collect()
 }
 
 /// The 1-based line of `u` in `text`: the first computed `import(` for a computed import, else the first line that names the specifier,
 /// else line 1 (a file the parser cannot read, or a reference the text no longer shows).
 pub fn line_of(u: &Unresolved, text: &str) -> usize {
-    let computed = u.reference.contains("dynamic import");
+    let computed = computed_count(u).is_some();
     text.lines()
         .position(|l| {
             if computed {
@@ -53,10 +91,28 @@ pub fn line_of(u: &Unresolved, text: &str) -> usize {
         .map_or(1, |i| i + 1)
 }
 
+/// One side of the comparison from what the model said: its unresolved references, or why it cannot be trusted. The model builder does not
+/// fail when one of its readers does; it lists the file in `errors` and returns a model without that part (planner: `repo_model.rs`, the
+/// plan fails closed on them), so any error makes the side not measured (ER-33), never a model with a hole in it.
+pub fn side_of(errors: &[ExtractError], unresolved: Vec<Unresolved>) -> Result<Vec<Unresolved>, String> {
+    if errors.is_empty() {
+        return Ok(unresolved);
+    }
+    let shown: Vec<String> = errors.iter().take(3).map(|e| e.to_string()).collect();
+    let more = errors.len().saturating_sub(shown.len());
+    Err(format!(
+        "{} reader(s) could not read a file, so the model has a hole: {}{}",
+        errors.len(),
+        shown.join("; "),
+        if more > 0 { format!("; and {more} more") } else { String::new() }
+    ))
+}
+
 /// The verdict over what each side's model said: `Err` of a side is its reason for not being read.
 pub fn judge(
     base: Result<Vec<Unresolved>, String>,
     head: Result<Vec<Unresolved>, String>,
+    renames: &BTreeMap<String, String>,
     text_of: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Report, CliError> {
     let not_measured = |side: &str, why: String| {
@@ -68,7 +124,7 @@ pub fn judge(
     };
     let base = base.map_err(|e| not_measured("merge base", e))?;
     let head = head.map_err(|e| not_measured("pushed tip", e))?;
-    let fresh = new_unresolved(&base, &head);
+    let fresh = new_unresolved(&base, &head, renames);
     if fresh.is_empty() {
         return Ok(Report::new(
             json!({ "new": 0, "onBase": base.len(), "atTip": head.len() }),
@@ -85,8 +141,11 @@ pub fn judge(
         .map(|u| {
             let line = text_of(&u.referrer).map_or(1, |t| line_of(u, &t));
             format!(
-                "::error file={},line={line}::unresolved-imports: {} ({}) - {NEXT}",
-                u.referrer, u.reference, u.why
+                "::error file={},line={line}::unresolved-imports: {} ({}){}",
+                u.referrer,
+                u.reference,
+                u.why,
+                advice(u)
             )
         })
         .collect();
@@ -105,12 +164,51 @@ fn ends(range: &str) -> Result<(&str, &str), CliError> {
 
 fn world_unresolved(root: &Path, history: &GitHistory, graph: &crate::plan::RepoGraph, rev: &str) -> Result<Vec<Unresolved>, String> {
     let world = crate::repo_model::build_world(root, history, graph, Some(rev))?;
-    Ok(world.model.unresolved().into_iter().cloned().collect())
+    side_of(&world.errors, world.model.unresolved().into_iter().cloned().collect())
+}
+
+/// The check over the checkout at `root`: the range's merge base and tip, the files the range renamed (one `git diff -M`), and `read_side`,
+/// which gives the unresolved references of the model at a revision (the planner's own, [`world_unresolved`]).
+pub fn command_with(root: &Path, range: &str, read_side: &dyn Fn(&str) -> Result<Vec<Unresolved>, String>) -> Result<Report, CliError> {
+    let (a, b) = ends(range)?;
+    let merge_base = Real.run("git", &["merge-base", a, b], root, None).map(|s| s.trim().to_string());
+    let tip = Real
+        .run("git", &["rev-parse", "--verify", b], root, None)
+        .map(|s| s.trim().to_string());
+    let (base_side, tip_side) = (
+        merge_base.as_ref().map_err(|e| e.to_string()).and_then(|r| read_side(r)),
+        tip.as_ref().map_err(|e| e.to_string()).and_then(|r| read_side(r)),
+    );
+    // The renames of the range, one call: a file that only moved keeps what the base knew of it. Unreadable: not measured.
+    let renames: Result<BTreeMap<String, String>, String> = match (&merge_base, &tip) {
+        (Ok(m), Ok(t)) => crate::git::Git::new(root)
+            .moves(&[m.as_str(), t.as_str()])
+            .map(|v| {
+                v.into_iter()
+                    .filter_map(|m| match m {
+                        crate::git::Moved::Renamed { from, to } => Some((from, to)),
+                        crate::git::Moved::Deleted(_) => None,
+                    })
+                    .collect()
+            })
+            .map_err(|e| format!("the renames of {range} could not be read: {e}")),
+        _ => Ok(BTreeMap::new()),
+    };
+    let renames = match renames {
+        Ok(r) => r,
+        Err(why) => {
+            return Err(CliError::new(Exit::NotMeasured, format!("::error::unresolved-imports: {why}"))
+                .with_hint("This is not a finding in your change; fix what the message names and push again."));
+        }
+    };
+    let at = tip.unwrap_or_else(|_| b.to_string());
+    judge(base_side, tip_side, &renames, &|f| {
+        Real.run("git", &["show", &format!("{at}:{f}")], root, None).ok()
+    })
 }
 
 /// `./dev check unresolved`.
 pub fn command(range: &str, root: Option<PathBuf>) -> Result<Report, CliError> {
-    let (a, b) = ends(range)?;
     let root = match root {
         Some(r) => r,
         None => {
@@ -118,20 +216,12 @@ pub fn command(range: &str, root: Option<PathBuf>) -> Result<Report, CliError> {
             PathBuf::from(Real.run("git", &["rev-parse", "--show-toplevel"], &cwd, None)?.trim())
         }
     };
-    let merge_base = Real.run("git", &["merge-base", a, b], &root, None).map(|s| s.trim().to_string());
-    let tip = Real
-        .run("git", &["rev-parse", "--verify", b], &root, None)
-        .map(|s| s.trim().to_string());
     let history = GitHistory::new(&root, TIMEOUT);
     let graph = read_graph(&root, &history).map_err(|e| e.to_string());
-    let side = |rev: Result<String, CliError>| match (&graph, rev) {
-        (Ok(g), Ok(r)) => world_unresolved(&root, &history, g, &r),
-        (Err(e), _) => Err(format!("the repository graph: {e}")),
-        (_, Err(e)) => Err(e.to_string()),
-    };
-    let (base, head) = (side(merge_base), side(tip.clone()));
-    let at = tip.unwrap_or_else(|_| b.to_string());
-    judge(base, head, &|f| Real.run("git", &["show", &format!("{at}:{f}")], &root, None).ok())
+    command_with(&root, range, &|rev| match &graph {
+        Ok(g) => world_unresolved(&root, &history, g, rev),
+        Err(e) => Err(format!("the repository graph: {e}")),
+    })
 }
 
 #[cfg(test)]
@@ -187,6 +277,8 @@ mod tests {
         "const NAME_VAR = 'jsdom';\nit('x', async () => {\n  const m = await import(/* @vite-ignore */ NAME_VAR);\n});\n";
     const LITERAL: &str = "import { JSDOM } from 'jsdom-not-tracked-but-bare';\nimport { real } from './real';\n";
 
+    const NO_RENAMES: BTreeMap<String, String> = BTreeMap::new();
+
     fn no_text(_: &str) -> Option<String> {
         None
     }
@@ -195,12 +287,34 @@ mod tests {
     fn a_computed_import_the_base_lacks_is_red_with_file_line_and_next_step() {
         let head = found_in(COMPUTED);
         assert_eq!(head.len(), 1, "the planner calls the computed import unresolved: {head:?}");
-        let e = judge(Ok(vec![]), Ok(head), &|_| Some(COMPUTED.to_string())).err().unwrap();
+        let e = judge(Ok(vec![]), Ok(head), &NO_RENAMES, &|_| Some(COMPUTED.to_string()))
+            .err()
+            .unwrap();
         assert_eq!(e.exit, Exit::Refused);
         let said = format!("{e:?}{e}");
         assert!(said.contains("ui/src/a.spec.ts"), "{said}");
         assert!(said.contains("line=3"), "{said}");
         assert!(said.contains("write a literal import, or declare what it loads"), "{said}");
+        // The advice is for this kind only: an import of a missing file and an unreadable file get their own text.
+        let gone = Unresolved {
+            referrer: "a.ts".into(),
+            node: None,
+            reference: "./gone".into(),
+            why: NO_TRACKED_FILE.into(),
+        };
+        assert!(advice(&gone).contains("correct the import's path") && !advice(&gone).contains("literal import"));
+        let whole = Unresolved {
+            reference: WHOLE_FILE.into(),
+            why: "not UTF-8".into(),
+            ..gone.clone()
+        };
+        assert!(advice(&whole).contains("readable as source") && !advice(&whole).contains("literal import"));
+        let other = Unresolved {
+            reference: "scripts/x.sh".into(),
+            why: "a path that resolves to nothing".into(),
+            ..gone
+        };
+        assert_eq!(advice(&other), "", "only the reason when the kind is unknown");
     }
 
     #[test]
@@ -208,25 +322,27 @@ mod tests {
         let head = found_in(LITERAL);
         // Control: the same file with a computed import is red above, so the literal one being green is a verdict and not blindness.
         assert!(head.is_empty(), "{head:?}");
-        let ok = judge(Ok(vec![]), Ok(head), &no_text).unwrap();
+        let ok = judge(Ok(vec![]), Ok(head), &NO_RENAMES, &no_text).unwrap();
         assert_eq!(ok.json()["new"], 0);
     }
 
     #[test]
     fn an_unresolved_reference_main_already_has_does_not_block() {
         let on_main = found_in(COMPUTED);
-        let ok = judge(Ok(on_main.clone()), Ok(on_main), &no_text).unwrap();
+        let ok = judge(Ok(on_main.clone()), Ok(on_main), &NO_RENAMES, &no_text).unwrap();
         assert_eq!(ok.json()["new"], 0);
         assert_eq!(ok.json()["onBase"], 1);
-        // Control: a second computed import in the same file is a different reference and is new.
+        // Control: a second computed import in the same file makes the count grow, and that is new.
         let two = found_in(&format!("{COMPUTED}const n = await import(OTHER);\n"));
-        assert_eq!(new_unresolved(&found_in(COMPUTED), &two).len(), 1, "{two:?}");
+        assert_eq!(new_unresolved(&found_in(COMPUTED), &two, &NO_RENAMES).len(), 1, "{two:?}");
+        // Removing one of two is an improvement, never red.
+        assert!(new_unresolved(&two, &found_in(COMPUTED), &NO_RENAMES).is_empty());
     }
 
     #[test]
     fn a_side_that_cannot_be_read_is_not_measured_never_a_pass() {
         for (b, h) in [(Err("no tree".to_string()), Ok(vec![])), (Ok(vec![]), Err("no tree".to_string()))] {
-            let e = judge(b, h, &no_text).err().unwrap();
+            let e = judge(b, h, &NO_RENAMES, &no_text).err().unwrap();
             assert_eq!(e.exit, Exit::NotMeasured);
         }
     }
@@ -254,5 +370,119 @@ mod tests {
         assert_eq!(ends("a..b").unwrap(), ("a", "b"));
         assert_eq!(ends("a...b").unwrap(), ("a", "b"));
         assert!(ends("a").is_err() && ends("..b").is_err());
+    }
+    #[test]
+    fn a_model_with_a_failed_reader_is_not_a_side_never_a_green_one() {
+        let hole = ExtractError {
+            extractor: "code",
+            file: "crates/a/src/lib.rs".into(),
+            reason: "not UTF-8".into(),
+        };
+        // The base had no computed import and the tip has one, but a reader failed at the tip: the side is Err, so the row is not measured.
+        let tip = side_of(std::slice::from_ref(&hole), found_in(COMPUTED));
+        assert!(tip.as_ref().is_err_and(|e| e.contains("crates/a/src/lib.rs")), "{tip:?}");
+        let e = judge(Ok(vec![]), tip, &NO_RENAMES, &no_text).err().unwrap();
+        assert_eq!(e.exit, Exit::NotMeasured);
+        // Control: the same references with no failed reader are red.
+        let ok = side_of(&[], found_in(COMPUTED)).unwrap();
+        assert_eq!(judge(Ok(vec![]), Ok(ok), &NO_RENAMES, &no_text).err().unwrap().exit, Exit::Refused);
+    }
+
+    #[test]
+    fn a_pure_rename_of_a_file_main_already_has_is_not_new() {
+        let on_main = found_in(COMPUTED);
+        let mut moved = on_main.clone();
+        moved[0].referrer = "ui/src/b.spec.ts".into();
+        let renames: BTreeMap<String, String> = [("ui/src/a.spec.ts".to_string(), "ui/src/b.spec.ts".to_string())].into();
+        assert!(new_unresolved(&on_main, &moved, &renames).is_empty());
+        // Control: without the rename list the moved file reads as new.
+        assert_eq!(new_unresolved(&on_main, &moved, &NO_RENAMES).len(), 1);
+    }
+
+    /// A repository of four commits made by one `git fast-import` (two git starts): c0 a spec with no computed import; c1 adds one;
+    /// c2 renames the file; c3 drops the computed import.
+    fn history() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str], stdin: Option<&[u8]>| {
+            Real.run("git", args, dir.path(), stdin).unwrap();
+        };
+        git(&["init", "-q", "-b", "main"], None);
+        let file = |m: &mut String, path: &str, body: &str| m.push_str(&format!("M 100644 inline {path}\ndata {}\n{body}\n", body.len()));
+        let commit = |m: &mut String, mark: u32, from: Option<u32>, body: &dyn Fn(&mut String)| {
+            m.push_str(&format!(
+                "commit refs/heads/main\nmark :{mark}\ncommitter t <t@t> {mark} +0000\ndata 2\nc{}\n",
+                mark - 1
+            ));
+            if let Some(f) = from {
+                m.push_str(&format!("from :{f}\n"));
+            }
+            body(m);
+            m.push('\n');
+        };
+        let plain = "it('a', () => {});\nconst x = 1;\nconst y = 2;\nconst z = 3;\n";
+        let computed = format!("{plain}export const l = () => import(NAME);\n");
+        let mut s = String::new();
+        commit(&mut s, 1, None, &|m| file(m, "a.spec.ts", plain));
+        commit(&mut s, 2, Some(1), &|m| file(m, "a.spec.ts", &computed));
+        commit(&mut s, 3, Some(2), &|m| {
+            m.push_str("D a.spec.ts\n");
+            file(m, "b.spec.ts", &computed);
+        });
+        commit(&mut s, 4, Some(3), &|m| file(m, "b.spec.ts", plain));
+        for (n, name) in [(1, "c0"), (2, "c1"), (3, "c2"), (4, "c3")] {
+            s.push_str(&format!("reset refs/tags/{name}\nfrom :{n}\n\n"));
+        }
+        git(&["fast-import", "--quiet"], Some(s.as_bytes()));
+        dir
+    }
+
+    /// The model of the checkout at a revision as the check reads it, over a stand-in that counts each spec's computed imports there
+    /// (the planner's own count is tested above): `git ls-tree` and `git show` of that revision, so base and tip really are two trees.
+    fn read_at(root: &Path) -> impl Fn(&str) -> Result<Vec<Unresolved>, String> + '_ {
+        move |rev| {
+            let names = Real
+                .run("git", &["ls-tree", "-r", "--name-only", rev], root, None)
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for name in names.lines() {
+                let text = Real
+                    .run("git", &["show", &format!("{rev}:{name}")], root, None)
+                    .map_err(|e| e.to_string())?;
+                let n = text.lines().filter(|l| l.contains("import(NAME)")).count();
+                if n > 0 {
+                    out.push(Unresolved {
+                        referrer: name.to_string(),
+                        node: None,
+                        reference: format!("{n} dynamic import(s) with a computed specifier"),
+                        why: NO_TRACKED_FILE.into(),
+                    });
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    #[test]
+    fn the_command_reads_the_merge_base_and_the_tip_apart() {
+        let dir = history();
+        let read = read_at(dir.path());
+        let run = |range: &str| command_with(dir.path(), range, &read);
+        // Only at the tip: red, naming the file and its line.
+        let e = run("c0..c1").err().unwrap();
+        assert_eq!(e.exit, Exit::Refused);
+        assert!(format!("{e:?}{e}").contains("a.spec.ts,line=5"), "{e:?}");
+        // Only at the base: the change removes it, so it is green (and not the tip compared with itself, which would also be green:
+        // the controls above and below tell the two apart).
+        assert_eq!(run("c1..c3").unwrap().json()["new"], 0);
+        assert_eq!(run("c1..c3").unwrap().json()["onBase"], 1);
+        // On both sides: green.
+        assert_eq!(run("c1..c1").unwrap().json()["new"], 0);
+        // A pure rename of a file the base already has it for: green, by git's rename list for the range.
+        assert_eq!(run("c1..c2").unwrap().json()["new"], 0);
+        // Control: the same range read the other way round (the tip is the older commit) is green too, which is why the first line
+        // needs the tip to be the one that is read for the finding.
+        assert_eq!(run("c1..c0").unwrap().json()["new"], 0);
+        // Not measured: a revision git does not know.
+        assert_eq!(run("c0..nope").err().unwrap().exit, Exit::NotMeasured);
     }
 }

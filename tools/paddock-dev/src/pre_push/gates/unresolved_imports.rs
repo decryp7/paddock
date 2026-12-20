@@ -33,7 +33,7 @@ pub(super) fn unresolved_imports(change: &Change, facts: &Facts) -> Vec<Planned>
                         "",
                         &[],
                         0,
-                        "write a literal import, or declare what it loads (`graph.reads` in the project's paddock.ci.json); a computed import() makes the plan run everything (ADR 0117 §4)".into(),
+                        "the `::error` line names the file, the line, the reference and what to do for its kind (a computed import() needs a literal one or `graph.reads`; a missing file needs its path corrected); an unresolved reference makes the plan run everything (ADR 0117 §4)".into(),
                     )
                 },
             )

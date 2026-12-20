@@ -232,7 +232,7 @@ fn the_unresolved_imports_row_runs_for_a_change_without_rust_files() {
         .find(|g| g.id == "unresolved-imports")
         .unwrap_or_else(|| panic!("{:?}", ids(&planned)));
     assert_eq!(row.args, ["check", "unresolved", "--range", "abc..HEAD"]);
-    assert!(row.next.contains("literal import"), "{}", row.next);
+    assert!(row.next.contains("`::error` line names the file"), "{}", row.next);
     let none = Change {
         ranges: vec![],
         ..change(&["docs/x.md"])
