@@ -199,13 +199,13 @@ mod tests {
         touch(&root.join("ui/node_modules/y/.angular/vitest-results/vitest-9.json"));
         touch(&bf.join("nextest/ci/junit-b.xml"));
         // The places exist whatever `many` is, so that only their size differs between two trees.
-        touch(&root.join("crates/target/debug/deps/first/f.rlib"));
+        touch(&root.join("crates/target/debug/deps/first/f.rlib")); // conformance: layout-guess — fake build folder, never read as a layout
         touch(&root.join("node_modules/first/f.js"));
-        touch(&bf.join("debug/deps/first/f.rlib"));
+        touch(&bf.join("debug/deps/first/f.rlib")); // conformance: layout-guess — fake build folder, never read as a layout
         for i in 0..many {
-            touch(&root.join(format!("crates/target/debug/deps/d{i}/inner/f.rlib")));
+            touch(&root.join(format!("crates/target/debug/deps/d{i}/inner/f.rlib"))); // conformance: layout-guess — fake build folder, never read as a layout
             touch(&root.join(format!("node_modules/m{i}/lib/f.js")));
-            touch(&bf.join(format!("debug/deps/d{i}/inner/f.rlib")));
+            touch(&bf.join(format!("debug/deps/d{i}/inner/f.rlib"))); // conformance: layout-guess — fake build folder, never read as a layout
         }
         #[cfg(unix)]
         {
