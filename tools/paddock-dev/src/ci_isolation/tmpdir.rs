@@ -182,12 +182,11 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if !Path::new(&t).is_dir() {
         // macOS: a lost Removable Volumes grant makes the folder look missing; say that first, as job-tmpdir.sh does (this runs before
         // job-isolation's acquire, which used to be the first to look).
-        if ctx.get("RUNNER_OS") == Some("macOS") {
-            if let Err(e) = std::fs::metadata(&t) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    return Err(super::volume::lost(&format!("cannot look at {t}"), &e.to_string()));
-                }
-            }
+        if ctx.get("RUNNER_OS") == Some("macOS")
+            && let Err(e) = std::fs::metadata(&t)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(super::volume::lost(&format!("cannot look at {t}"), &e.to_string()));
         }
         return Err(die(format!("the per-job temp folder {t} of the runner does not exist")));
     }
