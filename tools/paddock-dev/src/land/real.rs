@@ -655,6 +655,34 @@ impl Ports for Real {
         ))
     }
 
+    fn main_merge(&mut self, head: &str, main: &str) -> Result<Option<String>, String> {
+        let wt = self.wt()?.to_path_buf();
+        // The merges of the branch's first-parent line that main does not hold: its own merges of main among them, newest first.
+        let lines = self.git_list(
+            "main-merges",
+            &wt,
+            &["rev-list", "--merges", "--first-parent", "--parents", head, &format!("^{main}")],
+        )?;
+        for line in lines.lines().take(50) {
+            let ids: Vec<&str> = line.split_whitespace().collect();
+            let [merge, _first, second] = ids.as_slice() else {
+                continue;
+            };
+            // per-item: the first merge whose second parent main holds is the answer, so the walk usually stops at the first line
+            let ran = self.git("is-ancestor", &wt, &["merge-base", "--is-ancestor", second, main], GIT_MAX)?;
+            if ran.code == Some(0) {
+                return Ok(Some(merge.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn pass_record(&mut self, head: &str) -> Result<Option<String>, String> {
+        let root = self.root.clone();
+        let state = crate::git::state_dir(&root);
+        Ok(crate::pre_push::known::has_record(&root, &state, head).then(|| format!("{}/records/{head}.json", state.display())))
+    }
+
     fn merge_check(&mut self, head: &str) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         let ran = self.own("merge-check", &wt, &["merge", "check", head], self.max)?;

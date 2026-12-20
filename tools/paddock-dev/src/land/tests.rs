@@ -43,6 +43,10 @@ struct Fake {
     holds: Vec<(String, String)>,
     merge: Result<Merge, String>,
     merge_check: Result<(), String>,
+    /// The newest merge of main on the head's first-parent line (`None`: there is none).
+    main_merge: Option<String>,
+    /// The recorded green pre-push of the head (`None`: no record).
+    record: Option<String>,
     tree_tool: Result<(), String>,
     prerequisites: Result<(), String>,
     push_check: Result<(), String>,
@@ -102,6 +106,8 @@ impl Default for Fake {
             ],
             merge: Ok(Merge::Made(MERGED.into())),
             merge_check: Ok(()),
+            main_merge: None,
+            record: Some("records/head.json".into()),
             tree_tool: Ok(()),
             prerequisites: Ok(()),
             push_check: Ok(()),
@@ -190,6 +196,14 @@ impl Ports for Fake {
     fn prerequisites_ready(&mut self, _: &str, _: &str) -> Result<String, String> {
         self.log("prerequisites");
         self.prerequisites.clone().map(|()| "worktree ready (eager)".into())
+    }
+    fn main_merge(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
+        self.log("main-merge");
+        Ok(self.main_merge.clone())
+    }
+    fn pass_record(&mut self, _: &str) -> Result<Option<String>, String> {
+        self.log("pass-record");
+        Ok(self.record.clone())
     }
     fn merge_check(&mut self, _: &str) -> Result<(), String> {
         self.log("merge-check");
@@ -398,8 +412,10 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
             "prepare fix/x b",
             "tree-tool",
             "prerequisites",
+            "main-merge",
             "number-rules b",
             "release-growth a b",
+            "pass-record",
             "verdict",
             "gates 7",
             "rule54 On",
@@ -1564,6 +1580,55 @@ fn a_branch_that_holds_main_has_the_tool_and_prerequisites_made_before_its_rules
         "{:?}",
         g.calls
     );
+}
+
+/// A branch that already holds main skipped its merge check, and nothing required it (it was run by hand twice). Now `land` checks the
+/// branch's newest merge of main: a bad one stops the landing red before anything is pushed; a clean one is checked once.
+#[test]
+fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_stops_it() {
+    let mut f = Fake {
+        main_merge: Some(MERGED.into()),
+        merge_check: Err("Hunks dropped".into()),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::MergeCheck, StopKind::Red)), "{e:?}");
+    assert!(
+        !f.calls.iter().any(|c| c.starts_with("push-") || c.starts_with("number-rules")),
+        "{:?}",
+        f.calls
+    );
+    // the control: the same branch with a clean merge is checked once and lands
+    let mut f = Fake {
+        main_merge: Some(MERGED.into()),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { merged: false, .. }), "{e:?}");
+    assert_eq!(f.calls.iter().filter(|c| *c == "merge-check").count(), 1, "{:?}", f.calls);
+}
+
+/// The push check of an unchanged head that holds main: it runs when no recorded green pre-push covers exactly this commit, and is
+/// skipped (with a line naming the record) when one does.
+#[test]
+fn a_branch_that_holds_main_runs_the_push_check_without_a_record_and_skips_it_with_one() {
+    let mut f = Fake {
+        record: None,
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { merged: false, .. }), "{e:?}");
+    assert!(has(&f, "push-check"), "no record: the push check runs: {:?}", f.calls);
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        record: Some("records/b.json".into()),
+        ..Fake::default()
+    };
+    let e = land_one(&mut f, &mut ev, "fix/x");
+    assert!(matches!(&e, Ended::Landed { merged: false, .. }), "{e:?}");
+    assert!(!has(&f, "push-check"), "a record covers this commit: {:?}", f.calls);
+    let said = ev.lines().join("\n");
+    assert!(said.contains("skipped") && said.contains("records/b.json"), "{said}");
 }
 
 /// A tool that cannot be built, or a prerequisite that cannot be made, ends the landing as not measured at its own step: the merge check
