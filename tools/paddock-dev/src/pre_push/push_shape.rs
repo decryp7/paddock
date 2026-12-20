@@ -20,7 +20,7 @@
 //! due and not measured refuses the push (ER-33); a push that carries main and another ref is refused (`main_guard`).
 //!
 //! A `./dev land` push check (`--set land`) leaves a pass record of scope `land` for its commit (`known::Scope`): the `Developer` push of that
-//! commit reuses it (it runs the same rows), and a push to main skips the rows it lists as passed ([`skip_for_landing_record`]), still judged
+//! commit accepts it (it left the host tests and `conformance-tests` to the landing CI run, and `known::report` names them), and a push to main skips the rows it lists as passed ([`skip_for_landing_record`]), still judged
 //! by the main guard; it is no full-set pass for any other push.
 //!
 //! A `Developer` push runs the fast rows and no host test: CI runs the host tests (`tests <ws>` with a [`rows::CI_HOMES`] entry) on the

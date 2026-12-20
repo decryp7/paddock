@@ -4983,5 +4983,5 @@ and 11 push checks had finished (the 12th was running): 0 of the 11 was red afte
 estimated 4 to 6 minutes after dispatch (not measured: the job times were not read), and the landing is refused before the push to main. **Expected.** The push check of a
 landing like 50 (205 to 220 s) falls to about 90 s with `goldens` (71 s) as the longest row. **Measured:** not yet; the next landings' `row-timings.tsv` show
 `conformance-tests` as skipped ("left to the landing CI run") and the check's total. **Not covered by CI's Linux job:** a few conformance tests run on macOS
-only (`c99-clippy-fixture:70`, `ci-scripts:171` and `:532`, `dyno-helper-sign:197`, `macos-verify-bundle`); they still run in the builder's push on the Mac, which tests the
-same tree since a branch holds the newest main when it lands.
+only (`c99-clippy-fixture:70`, `ci-scripts:171` and `:532`, `dyno-helper-sign:197`, `macos-verify-bundle`); they run in a builder's push only when the change reaches conformance, on the
+branch as pushed. On a merge made by `land` they don't run.

@@ -297,8 +297,8 @@ pub const CI_HOMES: &[CiHome] = &[
 /// first run (`land::dispatch_args`, a test).
 ///
 /// What CI's Linux job does not run: a few conformance tests run on macOS only (`c99-clippy-fixture.test.mjs:70`, `ci-scripts.test.mjs:171` and
-/// `:532`, `dyno-helper-sign.test.mjs:197`, `macos-verify-bundle.test.mjs`). They still run in the builder's push on this Mac, which tests the
-/// same tree (a branch holds the newest main when it lands), so the landing leaves nothing of them unrun.
+/// `:532`, `dyno-helper-sign.test.mjs:197`, `macos-verify-bundle.test.mjs`). They run in a builder's push only when the change reaches conformance, on
+/// the branch as pushed. On a merge made by `land` they don't run.
 pub const LANDING_CI_HOMES: &[CiHome] = &[CiHome {
     kind: "conformance-tests",
     workspace: "",
