@@ -367,7 +367,10 @@ fn a_link_to_the_script_file_names_the_tree_of_its_target() {
     let (code, out, err) = hash_from(&to_dev, b.root());
     assert_eq!(code, Some(2), "stdout: {out} stderr: {err}");
     let physical = |p: &Path| paddock_env::winpath::real(p).unwrap().display().to_string();
-    assert!(err.contains(&format!("cd \"{}\" && ./dev", physical(a.root()))), "names the target's tree: {err}");
+    assert!(
+        err.contains(&format!("cd \"{}\" && ./dev", physical(a.root()))),
+        "names the target's tree: {err}"
+    );
     assert!(!err.contains(&physical(links.path())), "not the folder of the link: {err}");
 }
 
