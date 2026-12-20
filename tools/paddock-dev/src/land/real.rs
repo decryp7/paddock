@@ -655,32 +655,61 @@ impl Ports for Real {
         ))
     }
 
-    fn main_merge(&mut self, head: &str, main: &str) -> Result<Option<String>, String> {
+    fn main_merges(&mut self, head: &str, main: &str) -> Result<Vec<String>, String> {
         let wt = self.wt()?.to_path_buf();
-        // The merges of the branch's first-parent line that main does not hold: its own merges of main among them, newest first.
+        // The merges of the branch's first-parent line that main does not hold, newest first: its own merges of main among them.
         let lines = self.git_list(
             "main-merges",
             &wt,
             &["rev-list", "--merges", "--first-parent", "--parents", head, &format!("^{main}")],
         )?;
-        for line in lines.lines().take(50) {
-            let ids: Vec<&str> = line.split_whitespace().collect();
-            let [merge, _first, second] = ids.as_slice() else {
-                continue;
-            };
-            // per-item: the first merge whose second parent main holds is the answer, so the walk usually stops at the first line
-            let ran = self.git("is-ancestor", &wt, &["merge-base", "--is-ancestor", second, main], GIT_MAX)?;
-            if ran.code == Some(0) {
-                return Ok(Some(merge.to_string()));
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        for line in lines.lines() {
+            if let [merge, _first, second] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
+                candidates.push((merge.to_string(), second.to_string()));
             }
         }
-        Ok(None)
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        // One call for all of them: a second parent is main's when it is not among the commits reachable from the second parents but not
+        // from main (it would be listed itself otherwise).
+        let mut args: Vec<String> = vec!["rev-list".into()];
+        args.extend(candidates.iter().map(|(_, second)| second.clone()));
+        args.push(format!("^{main}"));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let outside: std::collections::HashSet<String> =
+            self.git_list("main-merges-sides", &wt, &args)?.lines().map(String::from).collect();
+        Ok(candidates
+            .into_iter()
+            .filter(|(_, second)| !outside.contains(second))
+            .map(|(merge, _)| merge)
+            .collect())
     }
 
-    fn pass_record(&mut self, head: &str) -> Result<Option<String>, String> {
+    fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String> {
         let root = self.root.clone();
         let state = crate::git::state_dir(&root);
-        Ok(crate::pre_push::known::has_record(&root, &state, head).then(|| format!("{}/records/{head}.json", state.display())))
+        let Some((id, _rows)) = crate::pre_push::known::reusable_rows(&root, &state, head, main, crate::pre_push::known::Scope::Land)
+        else {
+            return Ok(None);
+        };
+        // A branch that changes the tool itself is not covered by a record made with another tool's rows (the record does not hold the
+        // tool's hash yet), so its push check runs.
+        let wt = self.wt()?.to_path_buf();
+        let changed = crate::git::Git::new(&wt)
+            .changed_paths(main, head)
+            .map_err(|e| format!("the paths {head} changes against {main} could not be listed: {e}"))?;
+        if changed.iter().any(|p| p.starts_with("tools/paddock-dev/")) {
+            return Ok(None);
+        }
+        Ok(Some(format!("record {id}")))
+    }
+
+    fn merge_check_only(&mut self, merge: &str) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        let ran = self.own("merge-check", &wt, &["merge", "check", merge, "--no-generators"], self.max)?;
+        if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
     }
 
     fn merge_check(&mut self, head: &str) -> Result<(), String> {
@@ -1641,6 +1670,105 @@ a7\trefs/heads/main
                 "{what}: {log}"
             );
         }
+    }
+
+    /// The merges of main on a branch's first-parent line, in a real scratch repository: two merges of main (the newer first), a merge of
+    /// something that is not main (left out), and a commit after the last merge (the head is not a merge itself).
+    #[test]
+    fn the_merges_of_main_are_all_found_newest_first_with_a_commit_after_and_a_merge_of_something_else_left_out() {
+        let logs = tempfile::tempdir().unwrap();
+        let d = repo();
+        let dir = d.path();
+        git_in(dir, &["checkout", "-q", "-b", "br", "main"]);
+        std::fs::write(dir.join("b1.txt"), "b1").unwrap();
+        git_in(dir, &["add", "b1.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: b1"]);
+        let b1 = git_in(dir, &["rev-parse", "HEAD"]);
+        let main_commit = |file: &str| {
+            git_in(dir, &["checkout", "-q", "main"]);
+            std::fs::write(dir.join(file), file).unwrap();
+            git_in(dir, &["add", file]);
+            git_in(dir, &["commit", "-q", "-m", &format!("chore: {file}")]);
+            git_in(dir, &["checkout", "-q", "br"]);
+        };
+        main_commit("m1.txt");
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main 1", "main"]);
+        let merge1 = git_in(dir, &["rev-parse", "HEAD"]);
+        git_in(dir, &["checkout", "-q", "-b", "side", &b1]);
+        std::fs::write(dir.join("s.txt"), "s").unwrap();
+        git_in(dir, &["add", "s.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: side"]);
+        git_in(dir, &["checkout", "-q", "br"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+        main_commit("m2.txt");
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main 2", "main"]);
+        let merge2 = git_in(dir, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("after.txt"), "after").unwrap();
+        git_in(dir, &["add", "after.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "fix: after the merge"]);
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        let main = git_in(dir, &["rev-parse", "main"]);
+        let mut r = ports_at(dir, logs.path());
+        assert_eq!(
+            r.main_merges(&head, &main).unwrap(),
+            [merge2, merge1],
+            "both merges of main, newest first, with a commit after"
+        );
+        // the control: a branch that has no merge of main
+        assert_eq!(r.main_merges(&b1, &main).unwrap(), Vec::<String>::new());
+    }
+
+    /// The recorded pass of a head: none, one measured from another base, the landing's own (land set), and a head that changes the tool.
+    #[test]
+    fn a_pass_record_stands_for_the_push_check_only_for_this_commit_this_base_and_a_head_that_leaves_the_tool_alone() {
+        let logs = tempfile::tempdir().unwrap();
+        let d = repo();
+        let dir = d.path();
+        let old = git_in(dir, &["rev-parse", "main"]);
+        git_in(dir, &["checkout", "-q", "main"]);
+        std::fs::write(dir.join("newer.txt"), "n").unwrap();
+        git_in(dir, &["add", "newer.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "chore: newer"]);
+        let newer = git_in(dir, &["rev-parse", "HEAD"]);
+        git_in(dir, &["checkout", "-q", "-b", "h1", &newer]);
+        std::fs::write(dir.join("h1.txt"), "h").unwrap();
+        git_in(dir, &["add", "h1.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: h1"]);
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        git_in(dir, &["checkout", "-q", "-b", "h2", &newer]);
+        std::fs::create_dir_all(dir.join("tools/paddock-dev/src")).unwrap();
+        std::fs::write(dir.join("tools/paddock-dev/src/x.rs"), "x").unwrap();
+        git_in(dir, &["add", "tools/paddock-dev/src/x.rs"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: the tool changes"]);
+        let tool_head = git_in(dir, &["rev-parse", "HEAD"]);
+        let state = crate::git::state_dir(dir);
+        let pass = |sha: &str| {
+            paddock_cli::measure(
+                paddock_cli::CheckId::new("pre-push"),
+                crate::subject::subject_of(dir, Some(sha)),
+                crate::pre_push::exec::tool(),
+                paddock_cli::outcome::UnixSeconds(1),
+                || Ok(Vec::new()),
+            )
+        };
+        let mut r = ports_at(dir, logs.path());
+        assert_eq!(r.pass_record(&head, &newer).unwrap(), None, "no record");
+        let known = crate::pre_push::known::write_record_scoped;
+        let land = crate::pre_push::known::Scope::Land;
+        known(dir, &state, &head, &newer, &[], 1, &pass(&head), land).unwrap();
+        let said = r.pass_record(&head, &newer).unwrap().expect("the landing's own record counts");
+        assert!(said.contains("record"), "{said}");
+        assert_eq!(
+            r.pass_record(&head, &old).unwrap(),
+            None,
+            "a record measured from a newer base does not stand for an older one"
+        );
+        known(dir, &state, &tool_head, &newer, &[], 1, &pass(&tool_head), land).unwrap();
+        assert_eq!(
+            r.pass_record(&tool_head, &newer).unwrap(),
+            None,
+            "a head that changes the tool is always checked"
+        );
     }
 
     /// A landing worktree for the prerequisites tests: stand-in tools that record every call (ER-14: nothing builds), a `./dev` wrapper that

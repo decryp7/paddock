@@ -43,8 +43,8 @@ struct Fake {
     holds: Vec<(String, String)>,
     merge: Result<Merge, String>,
     merge_check: Result<(), String>,
-    /// The newest merge of main on the head's first-parent line (`None`: there is none).
-    main_merge: Option<String>,
+    /// The merges of main on the head's first-parent line, newest first (empty: there is none).
+    main_merges: Vec<String>,
     /// The recorded green pre-push of the head (`None`: no record).
     record: Option<String>,
     tree_tool: Result<(), String>,
@@ -106,7 +106,7 @@ impl Default for Fake {
             ],
             merge: Ok(Merge::Made(MERGED.into())),
             merge_check: Ok(()),
-            main_merge: None,
+            main_merges: Vec::new(),
             record: Some("records/head.json".into()),
             tree_tool: Ok(()),
             prerequisites: Ok(()),
@@ -197,11 +197,15 @@ impl Ports for Fake {
         self.log("prerequisites");
         self.prerequisites.clone().map(|()| "worktree ready (eager)".into())
     }
-    fn main_merge(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
+    fn main_merges(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
         self.log("main-merge");
-        Ok(self.main_merge.clone())
+        Ok(self.main_merges.clone())
     }
-    fn pass_record(&mut self, _: &str) -> Result<Option<String>, String> {
+    fn merge_check_only(&mut self, _: &str) -> Result<(), String> {
+        self.log("merge-check");
+        self.merge_check.clone()
+    }
+    fn pass_record(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
         self.log("pass-record");
         Ok(self.record.clone())
     }
@@ -1587,7 +1591,7 @@ fn a_branch_that_holds_main_has_the_tool_and_prerequisites_made_before_its_rules
 #[test]
 fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_stops_it() {
     let mut f = Fake {
-        main_merge: Some(MERGED.into()),
+        main_merges: vec![MERGED.into()],
         merge_check: Err("Hunks dropped".into()),
         ..Fake::default()
     };
@@ -1600,12 +1604,17 @@ fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_s
     );
     // the control: the same branch with a clean merge is checked once and lands
     let mut f = Fake {
-        main_merge: Some(MERGED.into()),
+        main_merges: vec![MERGED.into(), NUMBERED.into()],
         ..Fake::default()
     };
     let e = land(&mut f);
     assert!(matches!(&e, Ended::Landed { merged: false, .. }), "{e:?}");
-    assert_eq!(f.calls.iter().filter(|c| *c == "merge-check").count(), 1, "{:?}", f.calls);
+    assert_eq!(
+        f.calls.iter().filter(|c| *c == "merge-check").count(),
+        2,
+        "every merge of main is checked: {:?}",
+        f.calls
+    );
 }
 
 /// The push check of an unchanged head that holds main: it runs when no recorded green pre-push covers exactly this commit, and is

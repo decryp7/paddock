@@ -344,11 +344,15 @@ pub trait Ports {
     /// The rule numbers taken on `origin/main` and on every open branch of origin now, read live with the one bulk reader
     /// ([`crate::rules_number::taken_numbers`]); `Err` when they cannot be read, so a number is never judged free by a partial read (ER-33).
     fn taken_rule_numbers(&mut self) -> Result<std::collections::BTreeSet<u32>, String>;
-    /// The newest merge of main on `head`'s first-parent line (a merge commit whose second parent is already in `main`), or `None` when the
-    /// line has none: what the merge check runs on when the branch already holds main.
-    fn main_merge(&mut self, head: &str, main: &str) -> Result<Option<String>, String>;
-    /// The recorded green pre-push of exactly `head`, as a line naming the record, or `None` when there is none.
-    fn pass_record(&mut self, head: &str) -> Result<Option<String>, String>;
+    /// Every merge of main on `head`'s first-parent line since the fork point (a merge commit whose second parent `main` already holds),
+    /// newest first: what the merge check runs on when the branch already holds main. Empty when there is none.
+    fn main_merges(&mut self, head: &str, main: &str) -> Result<Vec<String>, String>;
+    /// Whether a recorded green pre-push of exactly `head` stands for the landing push check (`main` is its base; a record of the land set
+    /// counts; a head that changes the tool itself never does): a line naming the record, or `None`.
+    fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String>;
+    /// The merge check of one merge of main that is not the checkout's head (a commit may follow it), without the generator checks: they
+    /// read the checkout, which is the merge itself only on the merge path.
+    fn merge_check_only(&mut self, merge: &str) -> Result<(), String>;
     /// The push check of `head` with main's tool binary (the fast rows; the host tests are left to the landing CI run and said so):
     /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<String, String>;
@@ -776,7 +780,7 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
             if numbered != head {
                 publish(ports, ev, branch, &numbered)?;
             } else {
-                recorded_or_checked(ports, ev, branch, &numbered)?;
+                recorded_or_checked(ports, ev, branch, &main, &numbered)?;
             }
             numbered
         } else if let Some(p) = ready {
@@ -1118,42 +1122,42 @@ fn publish(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> 
     push_branch(ports, ev, branch, head)
 }
 
-/// The merge check of a branch that already holds main: on its newest merge of main (the merge check reads a merge against both
-/// parents; a branch with no merge of main on its first-parent line has no merge to read).
+/// The merge check of a branch that already holds main: on every merge of main on its first-parent line since the fork point (each is read
+/// against both parents; without the generator checks, which need the checkout to be the merge). A branch with none has no merge to read.
 fn holds_merge_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<(), Stop> {
-    let merge = ports.main_merge(head, main).map_err(not_measured(Step::MergeCheck))?;
-    let Some(merge) = merge else {
+    let merges = ports.main_merges(head, main).map_err(not_measured(Step::MergeCheck))?;
+    if merges.is_empty() {
         ev.note(&format!(
             "{branch} holds main {} with no merge of main on its first-parent line: no merge to check",
             short(main)
         ));
         return Ok(());
-    };
-    traced(
-        ports,
-        ev,
-        Step::MergeCheck,
-        branch,
-        &format!(
-            "merge check {} (the branch's newest merge of main) against both parents",
-            short(&merge)
-        ),
-        |p| {
-            p.merge_check(&merge).map(|()| ((), "clean".into())).map_err(|e| {
-                stop(
-                    Step::MergeCheck,
-                    StopKind::Red,
-                    e,
-                    "the merge check found a dropped hunk, test or revert in the branch's merge of main: the branch's author answers it; nothing was pushed",
-                )
-            })
-        },
-    )
+    }
+    for merge in &merges {
+        traced(
+            ports,
+            ev,
+            Step::MergeCheck,
+            branch,
+            &format!("merge check {} (a merge of main in the branch) against both parents", short(merge)),
+            |p| {
+                p.merge_check_only(merge).map(|()| ((), "clean".into())).map_err(|e| {
+                    stop(
+                        Step::MergeCheck,
+                        StopKind::Red,
+                        e,
+                        "the merge check found a dropped hunk, test or revert in the branch's merge of main: the branch's author answers it; nothing was pushed",
+                    )
+                })
+            },
+        )?;
+    }
+    Ok(())
 }
 
 /// The push check of an unchanged head, skipped only when a recorded green pre-push covers exactly this commit (said in the log).
-fn recorded_or_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
-    match ports.pass_record(head).map_err(not_measured(Step::PushCheck))? {
+fn recorded_or_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<(), Stop> {
+    match ports.pass_record(head, main).map_err(not_measured(Step::PushCheck))? {
         Some(record) => {
             ev.note(&format!(
                 "push check of {} skipped: a recorded green pre-push covers exactly this commit ({record})",

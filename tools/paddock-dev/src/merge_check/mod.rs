@@ -224,10 +224,6 @@ pub struct Ctx<'a> {
     /// Git's own merge of the two parents, and the result's files.
     auto: &'a AutoMerge,
     result_blobs: &'a std::collections::HashMap<String, String>,
-    /// The second parent is main: it is already in `origin/main` (the tool's merge of main into a branch, or a builder's plain
-    /// `git merge origin/main`, with or without a trailer). Then a removal main itself made, in a file the branch left alone, is
-    /// git's ordinary answer and no stale tree ([`backwards::check`]).
-    main_side: bool,
 }
 
 impl Ctx<'_> {
@@ -296,12 +292,8 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
     let result_blobs = git.blob_ids(tree)?;
     // Git's own merge of two parents: what a file is when nothing but the three-way merge decides it.
     let auto = git.auto_merge(&merge.parents[0], &merge.parents[1])?;
-    // Asked once for the whole merge: is the merged-in side main? (No `origin/main` in this clone: it is not known to be.)
-    let main_side = git.text(&["rev-parse", "--verify", "--quiet", "origin/main^{commit}"]).is_ok()
-        && git.is_ancestor(&merge.parents[1], "origin/main").unwrap_or(false);
     let cx = Ctx {
         git,
-        main_side,
         parents: &merge.parents,
         tree,
         message: &merge.message,

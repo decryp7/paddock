@@ -498,6 +498,47 @@ fn a_merge_of_main_that_drops_the_branchs_own_lines_is_flagged_though_main_never
     assert!(out.contains("[backwards] g.txt"), "{out}");
 }
 
+/// Lines main only MOVED are no removal main made: a fix adds two guard lines, main moves them to the top, and a merge of main that loses
+/// them is a bad resolution. Red before the narrowing of this check (the diff base..main "removed" the old place of the lines).
+#[test]
+fn a_merge_of_main_that_loses_lines_main_only_moved_is_flagged() {
+    let r = Repo::new();
+    let base = lines(30, "a");
+    let guards = "guard: refuse a null buffer\nguard: refuse a short read\n";
+    r.write("a.txt", &base);
+    r.write("other.txt", &lines(10, "o"));
+    r.commit("initial");
+    r.write("a.txt", &format!("{base}{guards}"));
+    let fix = r.commit("fix: the guards");
+    r.git(&["checkout", "-q", "-b", "feature", &fix]);
+    r.write("b.txt", "the branch's own work\n");
+    r.commit("feat: branch work");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("a.txt", &format!("{guards}{base}"));
+    r.commit("refactor: main moves the guards to the top");
+    let main_tip = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["update-ref", "refs/remotes/origin/main", main_tip.trim()]);
+    r.git(&["checkout", "-q", "feature"]);
+    r.git(&["merge", "-q", "-s", "ours", "--no-commit", "origin/main"]);
+    r.write("a.txt", &base);
+    r.git(&["add", "--all"]);
+    r.git(&["commit", "-q", "-m", "Merge origin/main into feature"]);
+    let (_, out) = r.check(&["HEAD"]);
+    assert!(out.contains("[backwards] a.txt"), "the guards were lost: {out}");
+}
+
+/// A landed member merge is main's own line: its first parent is in `origin/main`, so the main-side exemption never applies and the
+/// stale-tree merge is flagged after it landed as before (re-checking it must not go blind).
+#[test]
+fn a_landed_stale_tree_merge_is_still_flagged_when_origin_main_holds_both_parents() {
+    let r = stale_tree_merge("Merge feature");
+    let tip = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["update-ref", "refs/remotes/origin/main", tip.trim()]);
+    let (code, out) = r.check(&["HEAD"]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("[backwards] src/a.txt"), "{out}");
+}
+
 #[test]
 fn a_backwards_finding_can_be_waived_with_a_reason() {
     for key in ["Reverted", "Hunks-dropped"] {

@@ -84,15 +84,27 @@ fn activation_only(git: &Git, first: &str, result: &str, message: &str) -> bool 
         && (new.reason == old.reason || new.reason == format!("rule 54 throwaway: {}", old.reason))
 }
 
-/// Whether the diff from `base` to `second` removes every line of `gone` (as often as `gone` counts it) from `file`: main removed them
-/// itself since the merge base.
-fn removed_by(git: &Git, base: &str, second: &str, file: &str, gone: &HashMap<&str, usize>) -> Result<bool, String> {
-    let mut args = vec!["diff"];
-    args.extend(DIFF_FLAGS);
-    args.extend([base, second, "--", file]);
-    let diff = parse(&git.text(&args)?)?;
-    let removed = counts(diff.iter().flat_map(|f| f.hunks.iter()).flat_map(|h| h.removed.iter()));
-    Ok(gone.iter().all(|(l, n)| removed.get(l).copied().unwrap_or(0) >= *n))
+/// Whether the first parent changed `file` since `base`, from the two blob listings (read once, on first use).
+fn touched_by_branch(
+    sides: &mut Option<(HashMap<String, String>, HashMap<String, String>)>,
+    git: &Git,
+    first: &str,
+    base: &str,
+    file: &str,
+) -> Result<bool, String> {
+    let (first_ids, base_ids) = match sides {
+        Some(s) => s,
+        None => sides.insert((git.blob_ids(first)?, git.blob_ids(base)?)),
+    };
+    Ok(first_ids.get(file) != base_ids.get(file))
+}
+
+/// Whether the merged-in side is main: the second parent is already in `origin/main` and the first is not (a branch taking main in; a
+/// landed member merge, whose first parent is main's own line, is judged as it always was). No `origin/main` in this clone: not main.
+fn main_side(git: &Git, first: &str, second: &str) -> bool {
+    git.text(&["rev-parse", "--verify", "--quiet", "origin/main^{commit}"]).is_ok()
+        && git.is_ancestor(second, "origin/main").unwrap_or(false)
+        && !git.is_ancestor(first, "origin/main").unwrap_or(true)
 }
 
 /// Files where the result goes backwards against the first parent; `second` is the merged branch tip, `base` their merge base.
@@ -102,8 +114,9 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
     let touched: HashSet<String> = git.changed_paths(base, second)?.into_iter().collect();
     let diffs: HashMap<&str, &[Hunk]> = to_result.iter().map(|f| (f.old(), f.hunks.as_slice())).collect();
     let mut blobs: Option<(HashMap<String, String>, HashMap<String, String>)> = None;
-    // The first parent's and the base's blobs, read only when a file looks like a revert and the merged-in side is main.
+    // The first parent's and the base's blobs, and whether the merged-in side is main: read only when a file looks like a revert.
     let mut sides: Option<(HashMap<String, String>, HashMap<String, String>)> = None;
+    let mut is_main: Option<bool> = None;
     let mut flagged = Vec::new();
     // Files that look like reverts by their lines, with the blobs the stale-tree test needs: judged together afterwards.
     let mut pending: Vec<(String, HashMap<&str, usize>, Vec<String>)> = Vec::new();
@@ -139,17 +152,14 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
         if gone.values().sum::<usize>() < MIN_LINES {
             continue;
         }
-        // Main's own removal: the merged-in side is main, main removed these lines since the base, and the branch has not changed the
-        // file since the base. Git takes main's version then, as it should; a branch that also changed the file, or a result that
-        // drops more than main removed, stays judged as before.
-        if cx.main_side {
-            let (first_ids, base_ids) = match &sides {
-                Some(s) => s,
-                None => sides.insert((git.blob_ids(first)?, git.blob_ids(base)?)),
-            };
-            if first_ids.get(&file) == base_ids.get(&file) && removed_by(git, base, second, &file, &gone)? {
-                continue;
-            }
+        // Git's own answer: the merged-in side is main, the branch has not changed the file since the base, and the result is exactly
+        // git's clean merge of the two. Then whatever the result drops is what main itself changed (a removal, or a block moved), and
+        // nothing of the branch's is lost. A result that differs from git's merge (a bad resolution) is judged as before.
+        if cx.merged_cleanly(&file)
+            && !touched_by_branch(&mut sides, git, first, base, &file)?
+            && *is_main.get_or_insert_with(|| main_side(git, first, second))
+        {
+            continue;
         }
         // The stale-tree test: the branch's or the result's version of the file is one the first parent's history had before.
         let (second_ids, result_ids) = match &blobs {
