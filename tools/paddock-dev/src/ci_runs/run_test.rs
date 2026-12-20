@@ -705,14 +705,14 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     let mut stress = log.as_deref().map(read_stress).unwrap_or_default();
     // The counts come from the results file when it is there, the log only as the fallback that names itself.
     let results = read_results(client, run);
-    let mut gap = None;
-    let (counts, differences) = match &results {
+    let (counts, differences, gap) = match &results {
         Ok(r) => {
             let found = reconcile(&mut stress, r);
-            gap = counts_gap(&stress, asked, &found.missing_from_file);
-            (Counts::Results, found.differences)
+            let gap = counts_gap(&stress, asked, &found.missing_from_file);
+            (Counts::Results, found.differences, gap)
         }
-        Err(why) => (Counts::Log(why.clone()), Vec::new()),
+        // The log alone (a browser run has no results file): a test with fewer results than asked is not measured either.
+        Err(why) => (Counts::Log(why.clone()), Vec::new(), counts_gap(&stress, asked, &[])),
     };
     let ran = results.map(|r| ran_names(&r));
     // A test's failure is the error; a step that failed for another reason is read without what passing tests printed.

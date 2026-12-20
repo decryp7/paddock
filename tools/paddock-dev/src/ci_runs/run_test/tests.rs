@@ -709,3 +709,53 @@ fn the_same_test_name_in_two_binaries_is_counted_apart() {
 fn bid(t: &str) -> TestId {
     ("bin".to_string(), t.to_string())
 }
+
+/// The class behind runs 11234, 11249 and 11224 and the `(───)` lines of a retry: a status line lost to a pattern that was too narrow.
+/// Every line of every recorded log in the repository that looks like a nextest status line (a status word, then the time in brackets) is
+/// read by one of the two readers: the plain run's (`nextest_log`) or the stress run's (`STATUS`).
+#[test]
+fn every_status_line_of_every_recorded_log_is_read_by_a_reader() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let looks = regex::Regex::new(r"^\s*(TRY \d+ )?(PASS|FAIL|TIMEOUT|TMT|LEAK|LEAK-FAIL|ABORT|SIG[A-Z0-9]+|FLAKY[-A-Z]*|FLKY[-A-Z]*)(?: \d+/\d+)?\s+\[\s*[0-9.>]+s\]").unwrap();
+    let mut files = Vec::new();
+    for dir in ["tests/ci-runs", "tests/fixtures/runs"] {
+        let mut stack = vec![root.join(dir)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "log" || x == "txt") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    assert!(files.len() > 10, "the recorded logs are found ({} files)", files.len());
+    let mut seen = 0;
+    let mut unread = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        for raw in text.lines() {
+            let line = plain(raw);
+            // The runner's timestamp, when the log has one.
+            let line = line
+                .split_once("Z ")
+                .filter(|(t, _)| t.len() < 40 && t.contains('T'))
+                .map_or(line.as_str(), |(_, r)| r);
+            if looks.is_match(line) {
+                seen += 1;
+                if !STATUS.is_match(line) && !crate::nextest_log::is_status_line(line) {
+                    unread.push(format!("{}: {}", f.file_name().unwrap().to_string_lossy(), line.trim()));
+                }
+            }
+        }
+    }
+    assert!(seen > 100, "the control: the logs hold status lines ({seen})");
+    assert!(
+        unread.is_empty(),
+        "{} status line(s) no reader takes, for example:\n{}",
+        unread.len(),
+        unread.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
+    );
+}

@@ -640,6 +640,22 @@ fn run_test_prepares_what_the_full_run_prepares_before_its_tests() {
             .collect()
     };
     let (ci, rt) = (get("ci.yml"), get(WORKFLOW));
+    // The condition of the step in this workflow names a workspace folder that exists and has a Cargo.toml (a step whose condition names a
+    // folder that is gone would never run, and nothing would say so).
+    let guard = used(&rt, "run-test", "./.gitea/actions/fetch-tool-deps")[0]["if"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let folder = guard
+        .split("inputs.workspace == '")
+        .nth(1)
+        .and_then(|r| r.split('\'').next())
+        .unwrap_or_else(|| panic!("the condition names a workspace: {guard}"));
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    assert!(
+        root.join(folder).join("Cargo.toml").is_file(),
+        "{folder} is a Cargo workspace folder"
+    );
     for action in PREPARATION {
         let (full, short) = (used(&ci, "paddock-dev", action), used(&rt, "run-test", action));
         assert_eq!(full.len(), 1, "ci.yml's paddock-dev job uses {action} once");

@@ -1324,6 +1324,41 @@ fn the_counts_of_a_recorded_stress_run_come_from_its_results_file_and_say_where_
     assert!(r.text().contains("counts: the results file"), "{}", r.text());
 }
 
+/// A results file with one case fewer than asked is a gap, never green (ER-33): run 11224's file with one case of one test taken out reads
+/// "not measured", and the per-test count shows 19 of 20.
+#[test]
+fn a_results_file_with_one_case_fewer_than_asked_is_not_measured_not_green() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_COUNTS_SHAPE), "example/paddock");
+    let names: Vec<(String, String)> = super::run_test::read(&mut client(&mut f), 11224, 20)
+        .unwrap()
+        .stress
+        .tests
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(names.len(), 10);
+    let mut cases = String::new();
+    for (i, (bin, test)) in names.iter().enumerate() {
+        let n = if i == 0 { 19 } else { 20 };
+        for _ in 0..n {
+            cases.push_str(&format!("<testcase name=\"{test}\" classname=\"{bin}\"/>"));
+        }
+    }
+    let junit = format!("<testsuites><testsuite name=\"paddock-dev\">{cases}</testsuite></testsuites>");
+    f.zip(
+        "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/112540/zip",
+        super::testutil::zip_of("junit.xml", junit.as_bytes(), true),
+    );
+    let r = super::run_test::read(&mut client(&mut f), 11224, 20).unwrap();
+    assert!(
+        matches!(&r.verdict, super::run_test::Verdict::NotMeasured(w) if w.contains("19 of 20 results")),
+        "{:?}\n{}",
+        r.verdict,
+        r.text()
+    );
+    assert_eq!(r.stress.tests[&names[0]].passed, 19);
+}
+
 /// The first live browser run of `ci run-test`: `--os linux --app dyno --spec e2e/flows.spec.ts:743 --project webkit --repeat 100`, run
 /// 11104, green. The repeat reporter prints nextest's stress lines, so the same reader counts the repeats.
 const RUN_TEST_BROWSER_SHAPE: &str = "run-test-browser-green";

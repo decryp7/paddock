@@ -76,7 +76,8 @@ enum Last {
 /// counted 4 of 13 tests (runs 11234, 11249) and the recorder dropped nine iterations of run 11224 that way.
 /// The stress iteration, `[ 1/20]`; its number is the one capture group.
 pub const ITERATION: &str = r"\[\s*(\d+)/\s*\d+\]";
-/// The test's place in the iteration, `( 1/13)`; no capture group.
+/// The test's place in the iteration, `( 1/13)`; no capture group. The status lines of a stress run always have digits here; the lines of a
+/// retry do not (`(───)`), which [`LINE`] reads with its own looser pattern.
 pub const POSITION: &str = r"\(\s*\d+/\s*\d+\)";
 
 static STARTING: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Starting (\d+) tests? across"));
@@ -87,11 +88,20 @@ static FLAKY_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"\((\d+) flaky\)"));
 static NOT_RUN: LazyLock<Regex> = LazyLock::new(|| re(r"tests? (?:were |was )?not run"));
 static CANCELLING: LazyLock<Regex> = LazyLock::new(|| re(r"Cancelling due to"));
 // `ABORT` and `LEAK-FAIL` have no capture (nor `SIG*`): they are taken as failure labels without a real log to check them.
+// The position in the parentheses is anything: a try that is not the last prints `(───)` (a retry has no number), so `TRY 1 FAIL` and
+// `TMT` lines are read too; only [`POSITION`] (digits, for the stress status lines of `ci run-test`) is stricter.
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
-    re(&format!(
-        r"^\s*(TRY \d+ )?(PASS|FAIL|TIMEOUT|TMT|SIG[A-Z]+|ABORT|LEAK-FAIL|(?:FLAKY|FLKY)[-A-Z]*)(?: \d+/\d+)?\s+\[([^\]]*)\]\s+(?:{POSITION}\s+)?(\S+)\s+(\S+)\s*$"
+    re(concat!(
+        r"^\s*(TRY \d+ )?(PASS|FAIL|TIMEOUT|TMT|SIG[A-Z]+|ABORT|LEAK-FAIL|(?:FLAKY|FLKY)[-A-Z]*)(?: \d+/\d+)?",
+        r"\s+\[([^\]]*)\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)\s*$"
     ))
 });
+
+/// Whether `line` (ANSI codes already removed) is a nextest status line the reader of a plain run takes: the one question the readers and the
+/// test over every recorded log ask (ER-22).
+pub fn is_status_line(line: &str) -> bool {
+    LINE.is_match(line)
+}
 
 #[derive(Default)]
 struct Block {
@@ -380,7 +390,7 @@ mod tests {
             .collect()
     }
 
-    /// nextest pads `( 3/12)`: a test numbered below 10 is read like any other (the pattern is [`POSITION`], the one definition, ER-22).
+    /// nextest pads `( 3/12)`: a test numbered below 10 is read like any other.
     #[test]
     fn a_failure_numbered_below_ten_in_a_padded_log_is_named() {
         let mut log = String::from("    Starting 12 tests across 1 binary\n");
@@ -391,6 +401,16 @@ mod tests {
         log.push_str("     Summary [   0.100s] 12 tests run: 11 passed, 1 failed, 0 skipped\n");
         assert_eq!(seen(&log).unwrap().failed, ["nxflaky t::test_3"]);
         assert!(log.contains("( 3/12)"), "the fixture is padded");
+    }
+
+    /// A try that is not the last prints `(───)`, a position with no number: its `TRY 1 FAIL` line names the failed test. A row that ends during
+    /// the retry (the log ends after that line) must still name it (the P1 of the review: the pattern had taken only digits).
+    #[test]
+    fn a_log_that_ends_after_a_try_that_is_not_the_last_names_the_failed_test() {
+        let log = "    Starting 2 tests across 1 binary\n\
+                       PASS [   0.010s] ( 1/2) nxflaky t::fine\n\
+                   TRY 1 FAIL [   0.061s] (───) nxflaky t::always_fails\n";
+        assert_eq!(seen(log).unwrap().failed, ["nxflaky t::always_fails"]);
     }
 
     /// A push gate's failed nextest row (member-audits, fail-fast on): the names and the first panic, also when the run was cut short.
