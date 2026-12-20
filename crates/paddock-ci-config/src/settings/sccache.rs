@@ -301,8 +301,8 @@ pub fn basedir_vars(roots: &[String], windows: bool) -> Vec<(String, String)> {
     ]
 }
 
-/// The `CARGO_*` variables CI's jobs have that sccache hashes into every Rust key (sccache 0.20.1 `generate_hash_key`: all of them but a
-/// few): `CARGO_INCREMENTAL=0` and `CARGO_TERM_COLOR=always`, which setup-rust exports to `$GITHUB_ENV` for every job that has the cache.
+/// The `CARGO_*` variables CI's jobs have that sccache hashes into every Rust key (sccache `generate_hash_key`: all of them but a
+/// few; measured on 0.22.0, which also leaves `CARGO_TRIM_PATHS_*` out (#3114), while `CARGO_INCREMENTAL`, `CARGO_TERM_COLOR` and `CARGO_PKG_NAME` stay in): `CARGO_INCREMENTAL=0` and `CARGO_TERM_COLOR=always`, which setup-rust exports to `$GITHUB_ENV` for every job that has the cache.
 /// The agents' shim exports them for a rustc compile, so a local key equals CI's and the two share entries; cargo's own environment is
 /// left alone (no colour codes in piped output, incremental builds stay). docs/benchmarks.md, "Local keys against CI's".
 pub const CI_KEY_ENV: [(&str, &str); 2] =
