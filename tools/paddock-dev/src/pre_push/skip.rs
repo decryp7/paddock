@@ -62,7 +62,7 @@ pub enum Untouched {
     Goldens,
     /// No commit of the branch's own since the base.
     OwnCommits,
-    /// No commit of the branch's own since the base, so there is no merge to read (the merged-revert-intake row).
+    /// No commit of the branch's own since the base, so there is no merge to read (the merge-check row).
     NoMergeToRead,
     /// No file that a declared text audit of an inactive app reads changed (the `text-audits` row).
     TextAudits,

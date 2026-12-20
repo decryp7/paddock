@@ -652,6 +652,74 @@ fn an_unknown_revision_is_not_measured() {
     assert!(out.contains("NOT MEASURED"), "{out}");
 }
 
+// ---- `merge check --range` and several merges: every merge a push adds (ER-21, 2026-12-20: three merge checks red only at the landing) ----
+
+/// The case of c2e97c99bd: both sides add the same new file with different content and the merge takes one whole, with no `Hunks-dropped`
+/// line. Returns the repository (checked out at the merge, on `main`), the commit before both sides (the range's base) and the merge.
+/// `origin/main` is set to the commit the merge was made on, as a fetch would have.
+fn add_add_merge(message: &str) -> (Repo, String, String) {
+    let r = Repo::new();
+    r.write("README.md", "start\n");
+    let base = r.commit("initial");
+    r.git(&["checkout", "-q", "-b", "feature"]);
+    r.write("docs/gates.toml", "[gate]\nbranch = \"feature\"\n");
+    r.commit("feat: the branch adds the register");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("docs/gates.toml", "[gate]\nmain = \"main\"\n[other]\nx = 1\n");
+    let main_tip = r.commit("feat: main adds the register too");
+    r.git(&["update-ref", "refs/remotes/origin/main", &main_tip]);
+    r.git(&["merge", "-q", "-s", "ours", "-m", message, "feature"]);
+    let merge = r.git(&["rev-parse", "HEAD"]);
+    (r, base, merge)
+}
+
+#[test]
+fn a_range_with_a_whole_file_take_is_red_and_says_the_next_step_in_full() {
+    let (r, base, merge) = add_add_merge("Merge feature");
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("[whole-file] docs/gates.toml"), "{out}");
+    assert!(out.contains("Hunks-dropped: <path>: <reason>"), "{out}");
+    assert!(out.contains("A line in a commit after the merge does not count"), "{out}");
+    // the control (ER-33): the reason in the merge's own message answers it, and the single-merge form agrees
+    let (r, base, merge2) = add_add_merge("Merge feature\n\nHunks-dropped: docs/gates.toml: main's register is the whole truth");
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = r.check(&[&merge2, "--no-generators"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!merge.is_empty());
+}
+
+#[test]
+fn a_range_without_a_merge_says_so_and_passes_and_a_merge_main_holds_is_not_the_branchs() {
+    let (r, base, merge) = add_add_merge("Merge feature");
+    // no merge in the range: said, not silent
+    let (code, out) = r.check(&["--range", &format!("{merge}..HEAD")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no merge in"), "{out}");
+    // main holds the (red) merge now: the range that holds it still passes, it is main's own old merge
+    r.git(&["update-ref", "refs/remotes/origin/main", &merge]);
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 0, "main's own merge is not re-checked: {out}");
+    assert!(out.contains("no merge in"), "{out}");
+}
+
+#[test]
+fn a_range_is_not_measured_when_origin_main_cannot_be_read_and_several_merges_each_get_their_verdict() {
+    let (r, base, merge) = add_add_merge("Merge feature");
+    r.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 6, "never a pass: {out}");
+    assert!(out.contains("NOT MEASURED") && out.contains("origin/main"), "{out}");
+    // several merges named on the command line: the red one makes it red, with its own label
+    let (code, out) = r.check(&[&merge, "HEAD", "--no-generators"]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("[whole-file] docs/gates.toml"), "{out}");
+    // a range cannot be combined with the member gate
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD"), "--gates"]);
+    assert_ne!(code, 0, "{out}");
+}
+
 /// A repository where main adds `added` to `file` after the base, the branch edits another line of it, and the merge result is
 /// `result` (a text that keeps the branch's edit). `others` are files written in the base, so both parents have them.
 fn evil_file_merge(file: &str, base: &str, added_by_main: &str, branch: &str, result: &str, message: &str) -> Repo {

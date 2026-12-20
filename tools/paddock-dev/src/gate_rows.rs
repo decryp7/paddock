@@ -224,9 +224,12 @@ pub const ROWS: &[RowKind] = &[
         reads: Reads::Base,
         ..fixed("member-audits")
     },
+    // ER-21 (2026-12-20, three landings): a merge check red only at the landing. Runs on `sync/*` pushes too (not `scratch_skipped`) and
+    // decides before the heavy rows start: a bad merge makes every later row's time wasted.
     RowKind {
         main_push: true,
-        ..fixed("merged-revert-intake")
+        static_first: true,
+        ..fixed("merge-check")
     },
     // Decision 340 (2026-12-09; ER-21, third instance): a branch that reaches a release app must hold its apps-on trial before the train.
     RowKind {
@@ -477,7 +480,7 @@ mod tests {
             "lockfile crates",
             "commit-lint",
             "port-claims",
-            "merged-revert-intake",
+            "merge-check",
         ] {
             assert!(runs_at_main_push(id), "{id}");
         }

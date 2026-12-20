@@ -1,0 +1,165 @@
+//! `./dev merge check <merge>... [--range <base>..<tip>]...`: the merge check of every merge a push or a landing adds, in one call.
+//!
+//! The failure it closes (ER-21, third instance on 2026-12-20: `docs/gates.toml`, the old base 84b443feb7, c2e97c99bd): a builder's
+//! pre-push was green and the merge check was red only at the landing, because no row of the push check looked at the merges of the
+//! branch. The selection is one function, [`merges_not_in`], used by the push row (`merge-check`) and by `./dev land` alike: the merges
+//! of the given ranges that `origin/main` does not hold yet, so a branch that merged main never re-checks main's own old merges.
+//!
+//! No generator checks run here (they need the checkout to be one merge result, which a range has many of) and no member gate; the
+//! single-merge form `./dev merge check <merge>` keeps both. The reader of the push's other history look, [`super::merged_intake`], runs
+//! over the same ranges and only warns (decision 526), so the push has one row over its merges, not two.
+//!
+//! Cost: each merge is its own measurement ([`analyze`]) and merges are independent, so up to [`LANES`] run at once, each with its
+//! own `Git` (its answer caches are not shared between threads). The selection and the readability of `origin/main` are two git starts
+//! for any number of merges (rule 85).
+
+use super::{
+    CliError, Exit, Finding, Git, Merge, Outcome, Report, Request, analyze, findings_text, json, merged_intake, not_measured, resolve,
+};
+use std::path::Path;
+
+/// How many merges are measured at once.
+pub const LANES: usize = 4;
+
+/// What `origin/main` is, as fetched: its commit. `Err` is the reason it cannot be read, never a guess (ER-33).
+pub fn main_commit(git: &Git) -> Result<String, String> {
+    git.text(&["rev-parse", "--verify", "--quiet", "origin/main^{commit}"])
+        .map(|t| t.trim().to_string())
+        .map_err(|_| {
+            "origin/main cannot be read in this clone, so there is no telling which merges are the branch's own (run `git fetch origin`)"
+                .to_string()
+        })
+}
+
+/// The merges the given `<base>..<tip>` ranges hold that `main` does not, oldest first, in ONE `git rev-list` (`--not main`). `main`
+/// is a commit or a ref; `land` gives the commit it measured, a push gives [`main_commit`]'s.
+pub fn merges_not_in(git: &Git, main: &str, ranges: &[String]) -> Result<Vec<String>, String> {
+    if ranges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args: Vec<&str> = vec!["rev-list", "--merges", "--reverse"];
+    args.extend(ranges.iter().map(String::as_str));
+    args.extend(["--not", main]);
+    let out = git
+        .text(&args)
+        .map_err(|e| format!("the merges of {} could not be listed: {e}", ranges.join(", ")))?;
+    Ok(out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+/// One merge's verdict: its label, its findings, or why it could not be measured.
+type Verdict = (String, Result<Vec<Finding>, String>);
+
+fn measure_one(root: &Path, commit: &str) -> Verdict {
+    let git = Git::new(root);
+    let request = Request {
+        root: Some(root.to_path_buf()),
+        commit: Some(commit.to_string()),
+        branch: None,
+        target: None,
+        generators: false,
+        heavy_generators: false,
+        gates: false,
+        write_reverted: None,
+        old_base_anyway: None,
+        no_trial: None,
+        no_rule54: None,
+        gates_base: None,
+    };
+    let merge: Merge = match resolve(&git, &request) {
+        Ok(m) => m,
+        Err(e) => return (format!("merge {}", super::short(commit)), Err(e.message)),
+    };
+    let label = merge.label.clone();
+    let analysis = analyze(&git, &merge);
+    let verdict = match analysis.outcome {
+        Outcome::Clean(_) | Outcome::Findings(_) => Ok(analysis.found),
+        Outcome::NotMeasured(why) | Outcome::CheckBroken(why) => Err(why.as_str().to_string()),
+        Outcome::KnownCommit(_) | Outcome::NotApplicable(_) => Err("the merge check returned a result it does not make".to_string()),
+    };
+    (label, verdict)
+}
+
+/// What a person does with a red merge: the reason lines count only in the merge commit's own message, so a later commit answers nothing.
+fn next_step(label: &str) -> String {
+    format!(
+        "{label}: either make the result keep what the other side added, or, if dropping it was meant, give the reason in the message of the merge \
+         commit itself: `Hunks-dropped: <path>: <reason>` (`Reverted: <path>: <reason>` for a backwards or re-added file, `Tests-removed: <name>: \
+         <reason>` for a test). A line in a commit after the merge does not count, so the merge has to be made again, from the commit before it, \
+         with the line in its message (`git merge --no-ff -m`). Then run `./dev merge check <merge>` again."
+    )
+}
+
+/// The merge check of `commits` and of every merge in `ranges` that `origin/main` lacks. Findings are exit 5 with the text of each red
+/// merge and its next step; a merge or the selection that could not be read is exit 6 (a skipped or unreadable merge never passes); a range
+/// with no such merge says so and passes.
+pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<Report, CliError> {
+    let git = Git::new(root);
+    let gap = |why: String| CliError::new(Exit::NotMeasured, not_measured(&why));
+    let mut merges: Vec<String> = Vec::new();
+    if !ranges.is_empty() {
+        let main = main_commit(&git).map_err(gap)?;
+        merges.extend(merges_not_in(&git, &main, ranges).map_err(gap)?);
+    }
+    for c in commits {
+        if !merges.contains(c) {
+            merges.push(c.clone());
+        }
+    }
+    // The push's other look at the same ranges: report-only warnings, never an exit code (decision 526).
+    let intake = (!ranges.is_empty()).then(|| merged_intake::command(Some(root), ranges).map(|r| r.text).unwrap_or_default());
+    let scope = if ranges.is_empty() { commits.join(", ") } else { ranges.join(", ") };
+    if merges.is_empty() {
+        let mut text = format!("merge check: no merge in {scope} that origin/main lacks: nothing to read.");
+        if let Some(i) = intake.filter(|i| !i.is_empty()) {
+            text.push('\n');
+            text.push_str(&i);
+        }
+        return Ok(Report::new(json!({"outcome": "clean", "merges": []}), text));
+    }
+    let verdicts: Vec<Verdict> = merges
+        .chunks(LANES)
+        // per-item: each merge is its own measurement with its own `Git`; LANES of them run at once
+        .flat_map(|chunk| {
+            std::thread::scope(|s| {
+                let handles: Vec<_> = chunk.iter().map(|c| s.spawn(move || measure_one(root, c))).collect();
+                handles
+                    .into_iter()
+                    .zip(chunk)
+                    .map(|(h, c)| {
+                        h.join()
+                            .unwrap_or_else(|_| (format!("merge {}", super::short(c)), Err("the check panicked".to_string())))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let (mut red, mut unread, mut clean) = (Vec::new(), Vec::new(), Vec::new());
+    for (label, verdict) in &verdicts {
+        match verdict {
+            Ok(found) if found.is_empty() => clean.push(label.clone()),
+            Ok(found) => red.push(format!("{}\n{}", findings_text(label, found), next_step(label))),
+            Err(why) => unread.push(not_measured(&format!("{label}: {why}"))),
+        }
+    }
+    let data = json!({"merges": merges, "clean": clean, "red": red.len(), "not_measured": unread.len()});
+    let mut text = Vec::new();
+    text.extend(red.iter().cloned());
+    text.extend(unread.iter().cloned());
+    if red.is_empty() && unread.is_empty() {
+        text.push(format!(
+            "merge check: {} merge(s) in {scope}, none on origin/main: nothing a parent added is missing from any result.",
+            merges.len()
+        ));
+    }
+    if let Some(i) = intake.filter(|i| !i.is_empty()) {
+        text.push(i);
+    }
+    let text = text.join("\n");
+    if !red.is_empty() {
+        Err(CliError::new(Exit::Findings, text))
+    } else if !unread.is_empty() {
+        Err(CliError::new(Exit::NotMeasured, text))
+    } else {
+        Ok(Report::new(data, text))
+    }
+}

@@ -43,8 +43,10 @@ struct Fake {
     holds: Vec<(String, String)>,
     merge: Result<Merge, String>,
     merge_check: Result<(), String>,
-    /// The merges of main on the head's first-parent line, newest first (empty: there is none).
+    /// The merges the head adds that main lacks (empty: there is none).
     main_merges: Vec<String>,
+    /// The merges the merge check was asked about, in the order of its calls.
+    checked: Vec<Vec<String>>,
     /// The recorded green pre-push of the head (`None`: no record).
     record: Option<String>,
     tree_tool: Result<(), String>,
@@ -107,6 +109,7 @@ impl Default for Fake {
             merge: Ok(Merge::Made(MERGED.into())),
             merge_check: Ok(()),
             main_merges: Vec::new(),
+            checked: Vec::new(),
             record: Some("records/head.json".into()),
             tree_tool: Ok(()),
             prerequisites: Ok(()),
@@ -197,12 +200,13 @@ impl Ports for Fake {
         self.log("prerequisites");
         self.prerequisites.clone().map(|()| "worktree ready (eager)".into())
     }
-    fn main_merges(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
+    fn merges_to_check(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
         self.log("main-merge");
         Ok(self.main_merges.clone())
     }
-    fn merge_check_only(&mut self, _: &str) -> Result<(), String> {
+    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String> {
         self.log("merge-check");
+        self.checked.push(merges.to_vec());
         self.merge_check.clone()
     }
     fn pass_record(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
@@ -1610,10 +1614,9 @@ fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_s
     let e = land(&mut f);
     assert!(matches!(&e, Ended::Landed { merged: false, .. }), "{e:?}");
     assert_eq!(
-        f.calls.iter().filter(|c| *c == "merge-check").count(),
-        2,
-        "every merge of main is checked: {:?}",
-        f.calls
+        f.checked,
+        [vec![MERGED.to_string(), NUMBERED.to_string()]],
+        "every merge the branch adds is checked, in one call"
     );
 }
 

@@ -193,10 +193,10 @@ fn the_moved_paths_row_runs_only_when_the_push_moves_or_deletes_a_file() {
     assert!(crate::gate_rows::row_set().contains(&"moved-paths"));
 }
 
-/// The merged-revert-intake row (user decision 224) reads every pushed range in one process, and a push with no commit of its own skips
-/// it with the reason (never a silent pass).
+/// The merge-check row reads every pushed range in one process (the merge check without generators, which also reads the ranges for
+/// reverts brought in, user decision 224), and a push with no commit of its own skips it with the reason (never a silent pass).
 #[test]
-fn the_merged_revert_intake_row_reads_every_pushed_range_and_skips_without_one() {
+fn the_merge_check_row_reads_every_pushed_range_and_skips_without_one() {
     let two = Change {
         ranges: vec!["a..b".into(), "c..d".into()],
         ..change(&["docs/x.md"])
@@ -204,9 +204,9 @@ fn the_merged_revert_intake_row_reads_every_pushed_range_and_skips_without_one()
     let planned = plan_gates(&plan(), &two, &facts());
     let row = run_gates(&planned)
         .into_iter()
-        .find(|g| g.id == "merged-revert-intake")
+        .find(|g| g.id == "merge-check")
         .unwrap_or_else(|| panic!("{:?}", ids(&planned)));
-    assert_eq!(row.args, ["merge", "intake-reverts", "--range", "a..b", "--range", "c..d"]);
+    assert_eq!(row.args, ["merge", "check", "--no-generators", "--range", "a..b", "--range", "c..d"]);
     let none = Change {
         ranges: vec![],
         ..change(&["docs/x.md"])
@@ -214,12 +214,15 @@ fn the_merged_revert_intake_row_reads_every_pushed_range_and_skips_without_one()
     let planned = plan_gates(&plan(), &none, &facts());
     assert!(
         planned.iter().any(
-            |p| matches!(p, Planned::Skip { id, reason } if id == "merged-revert-intake" && reason.text().contains("no commit of its own"))
+            |p| matches!(p, Planned::Skip { id, reason } if id == "merge-check" && reason.text().contains("no commit of its own"))
         ),
         "{:?}",
         ids(&planned)
     );
-    assert!(crate::gate_rows::row_set().contains(&"merged-revert-intake"));
+    assert!(crate::gate_rows::row_set().contains(&"merge-check"));
+    // a `sync/*` push (the scratch shape) runs the fast rows only: this one is among them, and it is decided first
+    assert!(!crate::gate_rows::scratch_leaves("merge-check"));
+    assert!(crate::gate_rows::is_static_first("merge-check"));
 }
 
 /// The unresolved-imports row (landing run 11113, ER-21) runs for a change with no Rust file at all (a spec and a lesson), reads every
