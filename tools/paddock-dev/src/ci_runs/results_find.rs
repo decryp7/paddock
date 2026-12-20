@@ -156,7 +156,7 @@ fn list(dir: &Path, prefix: &str, suffix: &str, tool: Option<super::results::Too
         if n.starts_with(prefix) && n.ends_with(suffix) && e.file_type().is_ok_and(|t| t.is_file()) {
             // One file reached by two routes (the build folder inside the checkout) is read once: keyed by its real path.
             let path = e.path();
-            into.entry(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()))
+            into.entry(paddock_env::winpath::real(&path).unwrap_or_else(|_| path.clone()))
                 .or_insert(path);
         }
     }
@@ -189,6 +189,10 @@ mod tests {
         touch(&root.join("node_modules/x/target/nextest/ci/junit.xml"));
         touch(&root.join("ui/node_modules/y/.angular/vitest-results/vitest-9.json"));
         touch(&bf.join("nextest/ci/junit-b.xml"));
+        // The places exist whatever `many` is, so that only their size differs between two trees.
+        touch(&root.join("crates/target/debug/deps/first/f.rlib"));
+        touch(&root.join("node_modules/first/f.js"));
+        touch(&bf.join("debug/deps/first/f.rlib"));
         for i in 0..many {
             touch(&root.join(format!("crates/target/debug/deps/d{i}/inner/f.rlib")));
             touch(&root.join(format!("node_modules/m{i}/lib/f.js")));
