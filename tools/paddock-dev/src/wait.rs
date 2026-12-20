@@ -425,6 +425,75 @@ impl<'a> LineProbe<'a> {
     }
 }
 
+impl LineProbe<'_> {
+    /// Reads from `len` on: the length of the file when the command STARTED, taken before the wait queued for the worktree's lock, so a
+    /// line written while it queued is not lost. `None` keeps the start [`LineProbe::new`] chose (`--include-past`).
+    pub fn starting_at(mut self, len: Option<u64>) -> Self {
+        if let Some(len) = len {
+            self.offset = len;
+        }
+        self
+    }
+}
+
+/// The most of a file's end looked at for a matching line that was there before the wait started.
+const PAST_SCAN_MAX: u64 = 4 * 1024 * 1024;
+
+/// The last line of the first `len` bytes of `path` (its last `PAST_SCAN_MAX`) that matches `re`, cut short.
+fn last_match_before(files: &dyn Files, path: &Path, re: &Regex, len: u64) -> Option<String> {
+    let mut offset = len.saturating_sub(PAST_SCAN_MAX);
+    let mut carry = String::new();
+    let mut found = None;
+    while offset < len {
+        let bytes = files.read_from(path, offset, READ_CHUNK.min(len - offset)).ok()?;
+        if bytes.is_empty() {
+            break;
+        }
+        offset += bytes.len() as u64;
+        carry.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(nl) = carry.find('\n') {
+            let line: String = carry.drain(..=nl).collect();
+            let line = line.trim_end_matches(['\n', '\r']);
+            if re.is_match(line) {
+                found = Some(truncate(line, 80));
+            }
+        }
+    }
+    found
+}
+
+/// The file (and the pattern, when it parses) a `--file` or `--plock` wait looks in.
+fn line_target(args: &WaitArgs, env: &Env<'_>) -> Option<(PathBuf, Option<Regex>)> {
+    if let Some(name) = &args.plock {
+        let path = args.plock_log.clone().unwrap_or_else(|| plock_log_path((env.throttle_dir)()));
+        Some((path, plock_done_pattern(name).ok()))
+    } else {
+        let path = args.file.clone()?;
+        Some((path, args.line.as_deref().and_then(|t| Regex::new(t).ok())))
+    }
+}
+
+/// What a `--file` or `--plock` wait reads from: the file's length now, when the command starts (`None` with `--include-past`, or for
+/// another kind of wait). A matching line that is already there is named at once, once: it does not count as the signal.
+fn start_length(args: &WaitArgs, env: &Env<'_>, log: &mut dyn Write) -> Option<u64> {
+    if args.include_past {
+        return None;
+    }
+    let (path, pattern) = line_target(args, env)?;
+    let len = env.files.len(&path).ok()?.unwrap_or(0);
+    if len > 0
+        && let Some(re) = pattern
+        && let Some(line) = last_match_before(env.files, &path, &re, len)
+    {
+        let _ = writeln!(
+            log,
+            "wait: a line matching /{re}/ is already in {} (\"{line}\"); it does not count as the signal, only lines written from now on do. Next: add --include-past if an old line should count",
+            path.display()
+        );
+    }
+    Some(len)
+}
+
 impl Probe for LineProbe<'_> {
     fn describe(&self) -> String {
         format!("{} in {}", self.what, self.path.display())
@@ -1266,6 +1335,10 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     } else {
         String::new()
     };
+    // What the wait looks at is fixed when the command starts, before it may queue for the lock below: the file's length for a line wait
+    // and the process for a pid wait (a line written, or a pid reused, while it queued must not change what it waits for).
+    let start = start_length(args, &env, log);
+    let pid_id = args.pid.and_then(|p| (env.process)(p));
     // One waiter per worktree (ER-32): held for the whole wait, released on every way out (`_worktree` drops, the kernel frees it on a signal).
     // A second wait never ends the running one and is never refused (user decision 738): for the same target it joins it and shares its
     // result; for another target it waits for the lock first. Either is bounded by this wait's own --max.
@@ -1373,11 +1446,12 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             format!("plock job `{name}` to be done"),
             args.include_past,
         )
-        .map_err(CliError::failure)?;
+        .map_err(CliError::failure)?
+        .starting_at(start);
         run_probe(&mut probe, &mut health, clock, max, interval, log)
     } else if let Some(pid) = args.pid {
         kind = "pid";
-        let Some(id) = (env.process)(pid) else {
+        let Some(id) = pid_id else {
             if (env.look)(pid) != Presence::Gone {
                 // Running (or not known) but without a readable start time: it cannot be told from a recycled pid later.
                 let why = format!(
@@ -1405,7 +1479,8 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             format!("a line matching /{text}/"),
             args.include_past,
         )
-        .map_err(CliError::failure)?;
+        .map_err(CliError::failure)?
+        .starting_at(start);
         run_probe(&mut probe, &mut health, clock, max, interval, log)
     } else if let Some(log_path) = &args.run {
         kind = "run";
@@ -2808,6 +2883,110 @@ mod tests {
             line.contains("pid 4242") && line.contains("pid:99") && line.contains("3m20s left"),
             "{line}"
         );
+    }
+
+    /// A wait that queues for the worktree's lock starts reading the file when it STARTS, not when it gets the lock: a line written while
+    /// it queued is the signal (2026-12-20: three waits on finished commands ran to their --max). An older matching line is named at once
+    /// and never counts.
+    #[test]
+    fn a_line_written_while_a_wait_queues_for_the_worktree_lock_is_seen_and_an_older_one_is_named_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
+        let files = FakeFiles::default();
+        files.put("/l", "ready: an earlier run\n");
+        let argv = ["--file", "/l", "--line", "^ready", "--max", "1h"];
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            // While queued behind the holder: the line this wait is for is written, then the holder ends.
+            if looks == 2 {
+                files.append("/l", "ready: this run\n");
+            }
+            if looks == 3 {
+                first.borrow_mut().take();
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut clock);
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert_eq!(done.data["result"], "done", "{log}");
+        assert!(
+            done.data["detail"].as_str().unwrap().contains("ready: this run"),
+            "the line written while it queued ended it, not the older one: {log}"
+        );
+        let said = log
+            .lines()
+            .find(|l| l.contains("already in"))
+            .unwrap_or_else(|| panic!("the old line is named: {log}"));
+        assert!(
+            said.contains("ready: an earlier run") && said.contains("--include-past") && said.contains("does not count"),
+            "{said}"
+        );
+        assert_eq!(log.matches("already in").count(), 1, "said once: {log}");
+    }
+
+    /// The same for a pid: its identity is read when the command starts, before the queue (a pid that another process reuses meanwhile is
+    /// not the one waited for).
+    #[test]
+    fn a_pid_wait_reads_the_identity_before_it_queues_for_the_worktree_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
+        let files = FakeFiles::default();
+        let asked = std::cell::Cell::new(0);
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2 {
+                first.borrow_mut().take();
+            }
+            // How often the pid was identified so far: only the start of the command may have asked.
+            assert_eq!(asked.get(), 1, "the identity is read once, before the queue");
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        use paddock_proc::StartTime;
+        let a = args(&["--pid", "99", "--max", "1h"]);
+        let running = |_: ProcessId| Presence::Running;
+        let var = |_: &str| None;
+        let process = |_: u32| {
+            asked.set(asked.get() + 1);
+            Some(ProcessId::new(99, StartTime::from_micros(3)))
+        };
+        let gone = std::cell::Cell::new(false);
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let env = Env {
+            var: &var,
+            throttle_dir: &|| None,
+            files: &files,
+            http: &mut http,
+            alive: Box::new(move |_| if gone.replace(true) { Presence::Gone } else { Presence::Running }),
+            process: &process,
+            look: &|_| Presence::Running,
+            locks: None,
+            worktree: Some(crate::wait_lock::WorktreeLocks {
+                dir: dir.path().into(),
+                root: PathBuf::from(&one),
+                me: ProcessId::new(5, StartTime::from_micros(9)),
+                now_unix: 1_100,
+                owner: "agent-second".into(),
+                presence: &running,
+            }),
+            health: None,
+        };
+        let mut log = Vec::new();
+        let r = run_with(&a, env, &mut clock, &mut log);
+        assert!(r.is_ok(), "{r:?}\n{}", String::from_utf8_lossy(&log));
+        assert_eq!(asked.get(), 1, "the identity was read once");
     }
 
     /// User decision 738: a second wait for the running wait's target joins it and ends with its result, done or failed, without a look
