@@ -1568,6 +1568,134 @@ mod tests {
             assert_eq!(args(&a).unwrap_err(), why, "{a:?}");
         }
     }
+
+    // ---- the installers (rule 54, user decision 784 (e)) ----
+
+    fn bundle_block() -> Value {
+        json!({"bundle": {"legs": [{"os": "ubuntu-latest", "bundles": "deb,appimage"}, {"os": "windows-latest", "bundles": "nsis"}],
+                          "sidecars": ["the-agent"]}})
+    }
+
+    fn apps_of(names: &[&str]) -> std::collections::BTreeSet<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_apps_bundle_block_is_its_legs_and_the_tool_names_no_app() {
+        let graph = graph_with(
+            vec![
+                ("alpha", bundle_block()),
+                ("beta", json!({"cargo": "."})),
+                ("gamma", bundle_block()),
+            ],
+            Graph::default(),
+        );
+        assert_eq!(
+            bundle_capable(&graph),
+            apps_of(&["alpha", "gamma"]),
+            "only the apps that declare the block"
+        );
+        let legs = bundle_legs(&graph, &apps_of(&["gamma", "alpha"])).unwrap();
+        let named: Vec<(&str, &str, &str)> = legs
+            .iter()
+            .map(|l| {
+                (
+                    l["app"].as_str().unwrap(),
+                    l["os"].as_str().unwrap(),
+                    l["bundles"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("alpha", "ubuntu-latest", "deb,appimage"),
+                ("alpha", "windows-latest", "nsis"),
+                ("gamma", "ubuntu-latest", "deb,appimage"),
+                ("gamma", "windows-latest", "nsis"),
+            ],
+            "one leg per due app and declared runner, in app order"
+        );
+        assert!(legs.iter().all(|l| l["sidecars"] == "the-agent"));
+        // An app that is due without the block is an error, never a silent "no installers".
+        let err = bundle_legs(&graph, &apps_of(&["beta"])).unwrap_err();
+        assert!(err.contains("apps/beta/paddock.ci.json") && err.contains("bundle"), "{err}");
+        assert!(bundle_legs(&graph, &apps_of(&[])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_bundle_block_that_does_not_read_is_refused_with_its_file_and_what_to_write() {
+        let bad = |b: Value| bundle_decl(&json!({ "bundle": b }), "alpha").unwrap_err();
+        assert!(bad(json!("deb")).contains("must be an object"));
+        assert!(bad(json!({"legs": []})).contains("non-empty"));
+        assert!(bad(json!({})).contains("non-empty"));
+        assert!(bad(json!({"legs": [{"os": "freebsd", "bundles": "deb"}]})).contains("not one of"));
+        // The values go into a shell command line: anything but a bundle name is refused.
+        assert!(bad(json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb; rm -rf /"}]})).contains("bundles"));
+        assert!(bad(json!({"legs": [{"os": "ubuntu-latest", "bundles": ""}]})).contains("bundles"));
+        let twice = json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb"}, {"os": "ubuntu-latest", "bundles": "appimage"}]});
+        assert!(bad(twice).contains("listed twice"));
+        let leg = json!([{"os": "ubuntu-latest", "bundles": "deb"}]);
+        assert!(bad(json!({"legs": leg, "sidecars": ["a b"]})).contains("sidecar"));
+        assert!(bad(json!({"legs": leg, "sidecars": "x"})).contains("sidecars"));
+        assert_eq!(bundle_decl(&json!({}), "alpha").unwrap(), None, "no block, no installers");
+        let ok = bundle_decl(&bundle_block(), "alpha").unwrap().unwrap();
+        assert_eq!(ok.sidecars, ["the-agent"]);
+    }
+
+    fn ask<'a>(
+        wanted: &'a std::collections::BTreeSet<String>,
+        installers: &'a std::collections::BTreeSet<String>,
+        everything: bool,
+        none_because: Option<&'a str>,
+    ) -> BundleAsk<'a> {
+        BundleAsk {
+            wanted,
+            everything,
+            installers,
+            none_because,
+            head: "0123456789abcdef0123456789abcdef01234567",
+        }
+    }
+
+    #[test]
+    fn an_app_is_due_when_the_change_reaches_its_installers_or_the_plan_is_everything_and_never_otherwise() {
+        use crate::run_scope::BundleEntry;
+        let wanted = apps_of(&["alpha", "beta"]);
+        let reached = apps_of(&["alpha"]);
+        let none = apps_of(&[]);
+        let (rec, due) = bundle_record(&ask(&wanted, &reached, false, None));
+        assert_eq!(due, apps_of(&["alpha"]));
+        assert!(matches!(rec.apps["alpha"], BundleEntry::Due(_)) && matches!(rec.apps["beta"], BundleEntry::NotDue(_)));
+        assert_eq!(rec.head, "0123456789abcdef0123456789abcdef01234567");
+        assert!(rec.note.is_empty());
+        // The planner cannot decide (everything, an unreadable model): every wanted app is due.
+        let (rec, due) = bundle_record(&ask(&wanted, &none, true, None));
+        assert_eq!(due, wanted);
+        assert!(rec.apps.values().all(|e| matches!(e, BundleEntry::Due(_))));
+        // An app that is reached but not wanted is not recorded (the register's wish decides what is judged).
+        let (rec, due) = bundle_record(&ask(&apps_of(&["beta"]), &reached, false, None));
+        assert!(due.is_empty() && rec.apps.len() == 1 && rec.apps.contains_key("beta"));
+        // A run that builds none (a member run) says so for every wanted app, even for everything.
+        let (rec, due) = bundle_record(&ask(&wanted, &reached, true, Some("a member run builds none")));
+        assert!(due.is_empty());
+        assert!(
+            rec.apps
+                .values()
+                .all(|e| matches!(e, BundleEntry::NotDue(w) if w.contains("member run")))
+        );
+    }
+
+    #[test]
+    fn nothing_wanted_is_said_in_the_record_never_left_as_an_empty_list() {
+        let (rec, due) = bundle_record(&ask(&apps_of(&[]), &apps_of(&["alpha"]), false, None));
+        assert!(due.is_empty() && rec.apps.is_empty());
+        assert!(
+            rec.note.contains("judges no installer") && rec.note.contains("docs/ci-rule54.toml"),
+            "{}",
+            rec.note
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1713,132 +1841,5 @@ mod partition_tests {
         skipped["test_skip"] = json!("true");
         assert_eq!(partition_nextest_legs(vec![skipped], 3).len(), 1);
         assert_eq!(partition_nextest_legs(vec![leg("ubuntu-latest")], 1).len(), 1);
-    }
-    // ---- the installers (rule 54, user decision 784 (e)) ----
-
-    fn bundle_block() -> Value {
-        json!({"bundle": {"legs": [{"os": "ubuntu-latest", "bundles": "deb,appimage"}, {"os": "windows-latest", "bundles": "nsis"}],
-                          "sidecars": ["the-agent"]}})
-    }
-
-    fn apps_of(names: &[&str]) -> std::collections::BTreeSet<String> {
-        names.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn an_apps_bundle_block_is_its_legs_and_the_tool_names_no_app() {
-        let graph = graph_with(
-            vec![
-                ("alpha", bundle_block()),
-                ("beta", json!({"cargo": "."})),
-                ("gamma", bundle_block()),
-            ],
-            Graph::default(),
-        );
-        assert_eq!(
-            bundle_capable(&graph),
-            apps_of(&["alpha", "gamma"]),
-            "only the apps that declare the block"
-        );
-        let legs = bundle_legs(&graph, &apps_of(&["gamma", "alpha"])).unwrap();
-        let named: Vec<(&str, &str, &str)> = legs
-            .iter()
-            .map(|l| {
-                (
-                    l["app"].as_str().unwrap(),
-                    l["os"].as_str().unwrap(),
-                    l["bundles"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            named,
-            [
-                ("alpha", "ubuntu-latest", "deb,appimage"),
-                ("alpha", "windows-latest", "nsis"),
-                ("gamma", "ubuntu-latest", "deb,appimage"),
-                ("gamma", "windows-latest", "nsis"),
-            ],
-            "one leg per due app and declared runner, in app order"
-        );
-        assert!(legs.iter().all(|l| l["sidecars"] == "the-agent"));
-        // An app that is due without the block is an error, never a silent "no installers".
-        let err = bundle_legs(&graph, &apps_of(&["beta"])).unwrap_err();
-        assert!(err.contains("apps/beta/paddock.ci.json") && err.contains("bundle"), "{err}");
-        assert!(bundle_legs(&graph, &apps_of(&[])).unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_bundle_block_that_does_not_read_is_refused_with_its_file_and_what_to_write() {
-        let bad = |b: Value| bundle_decl(&json!({ "bundle": b }), "alpha").unwrap_err();
-        assert!(bad(json!("deb")).contains("must be an object"));
-        assert!(bad(json!({"legs": []})).contains("non-empty"));
-        assert!(bad(json!({})).contains("non-empty"));
-        assert!(bad(json!({"legs": [{"os": "freebsd", "bundles": "deb"}]})).contains("not one of"));
-        // The values go into a shell command line: anything but a bundle name is refused.
-        assert!(bad(json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb; rm -rf /"}]})).contains("bundles"));
-        assert!(bad(json!({"legs": [{"os": "ubuntu-latest", "bundles": ""}]})).contains("bundles"));
-        let twice = json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb"}, {"os": "ubuntu-latest", "bundles": "appimage"}]});
-        assert!(bad(twice).contains("listed twice"));
-        let leg = json!([{"os": "ubuntu-latest", "bundles": "deb"}]);
-        assert!(bad(json!({"legs": leg, "sidecars": ["a b"]})).contains("sidecar"));
-        assert!(bad(json!({"legs": leg, "sidecars": "x"})).contains("sidecars"));
-        assert_eq!(bundle_decl(&json!({}), "alpha").unwrap(), None, "no block, no installers");
-        let ok = bundle_decl(&bundle_block(), "alpha").unwrap().unwrap();
-        assert_eq!(ok.sidecars, ["the-agent"]);
-    }
-
-    fn ask<'a>(
-        wanted: &'a std::collections::BTreeSet<String>,
-        installers: &'a std::collections::BTreeSet<String>,
-        everything: bool,
-        none_because: Option<&'a str>,
-    ) -> BundleAsk<'a> {
-        BundleAsk {
-            wanted,
-            everything,
-            installers,
-            none_because,
-            head: "0123456789abcdef0123456789abcdef01234567",
-        }
-    }
-
-    #[test]
-    fn an_app_is_due_when_the_change_reaches_its_installers_or_the_plan_is_everything_and_never_otherwise() {
-        use crate::run_scope::BundleEntry;
-        let wanted = apps_of(&["alpha", "beta"]);
-        let reached = apps_of(&["alpha"]);
-        let none = apps_of(&[]);
-        let (rec, due) = bundle_record(&ask(&wanted, &reached, false, None));
-        assert_eq!(due, apps_of(&["alpha"]));
-        assert!(matches!(rec.apps["alpha"], BundleEntry::Due(_)) && matches!(rec.apps["beta"], BundleEntry::NotDue(_)));
-        assert_eq!(rec.head, "0123456789abcdef0123456789abcdef01234567");
-        assert!(rec.note.is_empty());
-        // The planner cannot decide (everything, an unreadable model): every wanted app is due.
-        let (rec, due) = bundle_record(&ask(&wanted, &none, true, None));
-        assert_eq!(due, wanted);
-        assert!(rec.apps.values().all(|e| matches!(e, BundleEntry::Due(_))));
-        // An app that is reached but not wanted is not recorded (the register's wish decides what is judged).
-        let (rec, due) = bundle_record(&ask(&apps_of(&["beta"]), &reached, false, None));
-        assert!(due.is_empty() && rec.apps.len() == 1 && rec.apps.contains_key("beta"));
-        // A run that builds none (a member run) says so for every wanted app, even for everything.
-        let (rec, due) = bundle_record(&ask(&wanted, &reached, true, Some("a member run builds none")));
-        assert!(due.is_empty());
-        assert!(
-            rec.apps
-                .values()
-                .all(|e| matches!(e, BundleEntry::NotDue(w) if w.contains("member run")))
-        );
-    }
-
-    #[test]
-    fn nothing_wanted_is_said_in_the_record_never_left_as_an_empty_list() {
-        let (rec, due) = bundle_record(&ask(&apps_of(&[]), &apps_of(&["alpha"]), false, None));
-        assert!(due.is_empty() && rec.apps.is_empty());
-        assert!(
-            rec.note.contains("judges no installer") && rec.note.contains("docs/ci-rule54.toml"),
-            "{}",
-            rec.note
-        );
     }
 }

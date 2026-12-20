@@ -113,3 +113,80 @@ fn graph_the_toolchain_and_the_root_manifest_make_every_installer_due() {
         }
     }
 }
+
+/// Review P1 of `fix/push-names-unresolved-imports`, again here: a planner that cannot read the model never answers "not due". A
+/// change to a workflow the CI adapter cannot read makes the plan everything, which `plan_ci::bundle_record` reads as every wanted app
+/// due. Positive control: the same commit with a readable workflow is not everything (a docs-only change plans no app).
+#[test]
+fn graph_a_model_that_cannot_be_read_makes_every_installer_due() {
+    let plan_after = |ci_text: Option<&str>| {
+        let (_keep, root) = crate::repo_graph_net::graph_fixture();
+        if let Some(text) = ci_text {
+            std::fs::write(root.join(".gitea/workflows/ci.yml"), text).unwrap();
+        }
+        std::fs::write(root.join("docs/note-for-bundle-test.md"), "# note\n").unwrap();
+        crate::golden::git(&root, &["add", "-A"]);
+        crate::golden::git(&root, &["commit", "-q", "-m", "change"]);
+        let history = GitHistory::new(&root, Duration::from_secs(60));
+        let graph = read_graph(&root, &history).unwrap();
+        let req = Request {
+            files: vec![],
+            all: false,
+            explain: true,
+            root: None,
+            base: Some("HEAD~1".into()),
+            head: "HEAD".into(),
+        };
+        (planned_on_graph(&root, &history, &req, &graph).unwrap(), graph.apps.clone())
+    };
+    let (readable, _) = plan_after(None);
+    assert_eq!(
+        readable["all"],
+        Value::Bool(false),
+        "positive control: a docs-only change is not everything: {readable}"
+    );
+    assert!(readable["installers"].as_array().unwrap().is_empty(), "{readable}");
+    let (broken, apps) = plan_after(Some("jobs: [\n"));
+    assert_eq!(broken["all"], Value::Bool(true), "an unreadable workflow fails closed: {broken}");
+    for app in &apps {
+        assert!(due(&broken, app), "{app} is due when the model cannot be read: {broken}");
+    }
+}
+
+/// The condition of the whole change (decision 784 (e)): the plan of the nightly's call of ci.yml holds the bundle legs of the demos. The
+/// nightly calls ci.yml as a `schedule` run on main with `webkit` and `os_full`; this runs the plan job on the real tree as it does and reads
+/// `bundle_legs`. Without a base the nightly plans everything, so every wanted app is due and the `bundle` job runs.
+#[test]
+fn the_nightlys_plan_of_ci_yml_holds_the_demos_bundle_legs() {
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = crate::dev_bin::command();
+    program.arg("plan").arg("--ci").current_dir(&root);
+    for (k, _) in paddock_dev::process_env::vars() {
+        if k.starts_with("GITHUB_") || k.starts_with("PLAN_") || k == "PADDOCK_PLAN_SELECTION" {
+            program.env_remove(k);
+        }
+    }
+    program
+        .env("GITHUB_OUTPUT", dir.path().join("out"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REF", "refs/heads/main")
+        .env("GITHUB_SHA", "0123456789abcdef0123456789abcdef01234567")
+        .env("PLAN_FULL_OS", "true")
+        .env("PLAN_WEBKIT", "true");
+    let out = program.output().unwrap();
+    let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "the plan job of the nightly runs: {log}");
+    let written = std::fs::read_to_string(dir.path().join("out")).unwrap();
+    let get = |key: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).map(str::to_string);
+    assert_eq!(get("any_bundle").as_deref(), Some("true"), "{written}");
+    let legs: Vec<Value> = serde_json::from_str(&get("bundle_legs").expect("bundle_legs is an output")).unwrap();
+    for app in ["shell-demo", "workbench-demo"] {
+        let oses: Vec<&str> = legs.iter().filter(|l| l["app"] == app).map(|l| l["os"].as_str().unwrap()).collect();
+        assert_eq!(
+            oses,
+            ["ubuntu-latest", "windows-latest", "macos-latest"],
+            "{app}'s legs in the nightly's plan: {legs:?}"
+        );
+    }
+}
