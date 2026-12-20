@@ -10,7 +10,8 @@
 //! 2. its name is 8 lowercase hex digits and its owner record is readable, written by the tool for a test temp folder
 //!    ([`TEST_TMP_OWNER`]) and names a worktree, and that worktree's name hash is the folder's name (the record and the name agree);
 //! 3. that worktree is gone: its folder does not exist (its parent does, so an unmounted disk is not read as gone) and the
-//!    repository's `git worktree list` does not name it (a list that cannot be read keeps everything);
+//!    repository's `git worktree list` does not name it (a list that cannot be read keeps everything), and the nearest folder above it
+//!    that exists is on the dev-targets disk (a disk that is not mounted does not read as gone);
 //! 4. no process has its current folder or an open file inside it (a list that cannot be read keeps everything).
 //!
 //! Removal goes through [`crate::safe_remove::remove_under`] with the `tt` folder as root: it follows no link and refuses a link on
@@ -61,11 +62,21 @@ pub fn listed_of(commons: &[PathBuf]) -> Result<HashSet<String>, String> {
         return Err("no repository is known, so which worktrees exist is not known".into());
     }
     let mut out = HashSet::new();
+    let mut read = 0;
     for c in commons {
+        // A repository whose folder is gone (an old disk's) lists nothing; its worktrees are judged by the disk check below, which
+        // keeps a link on a disk that is not the dev-targets disk. One that is there and cannot be read makes the list unreadable.
+        if c.symlink_metadata().is_err() {
+            continue;
+        }
         // per-item: one `git worktree list` per repository (one or two repositories, never one per folder)
         let repo = Repo::discover(c).map_err(|e| format!("the repository {} cannot be read ({e})", c.display()))?;
         let list = worktrees(&repo).map_err(|e| format!("the worktrees of {} cannot be listed ({e:?})", c.display()))?;
         out.extend(list.into_iter().map(|w| key(Path::new(&w.path))));
+        read += 1;
+    }
+    if read == 0 {
+        return Err("no repository could be read, so which worktrees exist is not known".into());
     }
     Ok(out)
 }
@@ -158,9 +169,10 @@ pub fn judge(dev_targets: &Path, dir: &Path, facts: &Facts) -> Result<Orphan, St
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("whether its worktree {} exists cannot be read ({e})", rec.link)),
     }
-    if !wt.parent().is_some_and(Path::is_dir) {
+    // A worktree on a disk that is not mounted reads as gone: the nearest folder that exists above it must be on the dev-targets disk.
+    if !on_same_disk(dev_targets, wt) {
         return Err(format!(
-            "the folder that holds its worktree {} is not there, so it may be a disk that is not mounted",
+            "the nearest folder above its worktree {} that exists is not on the dev-targets disk, so it may be a disk that is not mounted",
             rec.link
         ));
     }
@@ -190,6 +202,29 @@ pub fn judge(dev_targets: &Path, dir: &Path, facts: &Facts) -> Result<Orphan, St
             rec.link
         ),
     })
+}
+
+/// Whether the nearest existing folder above `path` is on the same disk as `dev_targets` (unix: the same device; elsewhere not known,
+/// so no).
+fn on_same_disk(dev_targets: &Path, path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(base) = dev_targets.metadata() else { return false };
+        let mut cur = path.parent();
+        while let Some(p) = cur {
+            if let Ok(m) = p.symlink_metadata() {
+                return m.is_dir() && m.dev() == base.dev();
+            }
+            cur = p.parent();
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dev_targets, path);
+        false
+    }
 }
 
 /// Judges every entry directly under the `tt` folder of `dev_targets`, measuring the ones that may go. A missing `tt` folder is

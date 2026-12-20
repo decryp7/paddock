@@ -149,10 +149,29 @@ fn a_process_inside_keeps_the_folder() {
 }
 
 #[test]
-fn a_worktree_whose_parent_folder_is_missing_may_be_an_unmounted_disk_and_is_kept() {
+fn a_worktree_on_another_disk_than_dev_targets_may_be_an_unmounted_disk_and_is_kept() {
     let f = fx();
+    // Its parent folders are missing but the nearest one that exists is on the dev-targets disk: gone, so it may go.
     std::fs::remove_dir_all(f.dt.join("wt")).unwrap();
-    kept(&f, &facts(), "not mounted");
+    let r = judge(&f.dt, &f.dir, &facts());
+    assert!(r.is_ok(), "{r:?}");
+    // A link below a root-level folder that is not on that disk (the temp folder of another volume, or `/Volumes/<gone disk>`).
+    let rec = f.dir.join(record::FILE);
+    let good = std::fs::read_to_string(&rec).unwrap();
+    let link_line = good.lines().find(|l| l.starts_with("link = ")).unwrap().to_string();
+    let elsewhere = Path::new("/dev/not-a-disk/wt/alpha");
+    std::fs::write(&rec, good.replace(&link_line, &format!("link = \"{}\"", elsewhere.display()))).unwrap();
+    let renamed = f.dt.join("tt").join(worktree_key(elsewhere).rsplit('-').next().unwrap());
+    std::fs::rename(&f.dir, &renamed).unwrap();
+    let why = judge(&f.dt, &renamed, &facts()).unwrap_err();
+    assert!(why.contains("not mounted"), "{why}");
+}
+
+#[test]
+fn a_repository_folder_that_is_gone_is_skipped_and_none_readable_is_an_unreadable_list() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(listed_of(&[]).is_err());
+    assert!(listed_of(&[d.path().join("gone/.git")]).unwrap_err().contains("no repository"));
 }
 
 #[test]
