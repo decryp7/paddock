@@ -365,6 +365,8 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
             "fetch",
             "head fix/x",
             "prepare fix/x b",
+            "tree-tool",
+            "prerequisites",
             "number-rules b",
             "verdict",
             "gates 7",
@@ -1486,6 +1488,37 @@ fn the_trees_tool_and_prerequisites_are_made_before_the_merge_check_each_as_its_
     );
     assert_eq!(Step::TreeTool.name(), "tree-tool");
     assert_eq!(Step::Prerequisites.name(), "prerequisites");
+}
+
+/// The path of a branch that already holds main has no merge check, but its numbering and push check start the tree's tool all the same: the
+/// tool and the prerequisites are made first there too, before anything that could build them inside a limit.
+#[test]
+fn a_branch_that_holds_main_has_the_tool_and_prerequisites_made_before_its_rules_are_numbered() {
+    let mut f = Fake::default();
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { merged: false, .. }), "{e:?}");
+    let pos = |c: &str| {
+        f.calls
+            .iter()
+            .position(|x| x == c)
+            .unwrap_or_else(|| panic!("{c} missing: {:?}", f.calls))
+    };
+    assert!(
+        pos("tree-tool") < pos("prerequisites") && pos("prerequisites") < pos("number-rules b"),
+        "{:?}",
+        f.calls
+    );
+    let mut g = Fake {
+        tree_tool: Err("no tool".into()),
+        ..Fake::default()
+    };
+    let e = land(&mut g);
+    assert_eq!(stopped_at(&e), Some((Step::TreeTool, StopKind::NotMeasured)));
+    assert!(
+        !g.calls.iter().any(|c| c.starts_with("number-rules") || c.starts_with("push")),
+        "{:?}",
+        g.calls
+    );
 }
 
 /// A tool that cannot be built, or a prerequisite that cannot be made, ends the landing as not measured at its own step: the merge check

@@ -742,6 +742,7 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
                 .map_err(not_measured(Step::Prepare))
         })?;
         let head = if holds {
+            make_ready(ports, ev, branch, &main, &head)?;
             // No merge, but the NEW- rules are numbered all the same; a numbering commit is checked and pushed like a merge is.
             let numbered = number_rules(ports, ev, branch, &head)?;
             if numbered != head {
@@ -894,6 +895,48 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
     Ok(head)
 }
 
+/// Makes what the checks of `head` start in the tree, each as its own phase with its duration: the tool's build and the prerequisites
+/// never count against a check's limit. Both the merge path and the path of a branch that already holds main call it.
+fn make_ready(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<(), Stop> {
+    // What the merge check's generators start in the tree is made first, each as its own phase with its duration: the tool's build and the
+    // prerequisites never count against a check's limit (a check that built the tool itself ran into its 300 s limit in a landing).
+    traced(
+        ports,
+        ev,
+        Step::TreeTool,
+        branch,
+        &format!("the merged tree's tool at {}", short(head)),
+        |p| {
+            p.tree_tool_ready(head).map(|d| ((), d)).map_err(|e| {
+                stop(
+                    Step::TreeTool,
+                    StopKind::NotMeasured,
+                    e,
+                    "the merged tree's tool could not be built or fetched: read the step log; no check ran and nothing was pushed",
+                )
+            })
+        },
+    )?;
+    traced(
+        ports,
+        ev,
+        Step::Prerequisites,
+        branch,
+        &format!("the prerequisites the checks of {} need", short(head)),
+        |p| {
+            p.prerequisites_ready(main, head).map(|d| ((), d)).map_err(|e| {
+                stop(
+                    Step::Prerequisites,
+                    StopKind::NotMeasured,
+                    e,
+                    "a prerequisite could not be made (`./dev worktree ready` says which): no check ran and nothing was pushed",
+                )
+            })
+        },
+    )?;
+    Ok(())
+}
+
 /// Step 2 without the push: main merged into the branch, the merge check, the push check with main's tool. What the preparation does
 /// while the branch before it is tested ([`prepare_job`]); the push waits until that branch has landed.
 fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
@@ -921,42 +964,7 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
             )),
         },
     )?;
-    // What the merge check's generators start in the tree is made first, each as its own phase with its duration: the tool's build and the
-    // prerequisites never count against a check's limit (a check that built the tool itself ran into its 300 s limit in a landing).
-    traced(
-        ports,
-        ev,
-        Step::TreeTool,
-        branch,
-        &format!("the merged tree's tool at {}", short(&head)),
-        |p| {
-            p.tree_tool_ready(&head).map(|d| ((), d)).map_err(|e| {
-                stop(
-                    Step::TreeTool,
-                    StopKind::NotMeasured,
-                    e,
-                    "the merged tree's tool could not be built or fetched: read the step log; no check ran and nothing was pushed",
-                )
-            })
-        },
-    )?;
-    traced(
-        ports,
-        ev,
-        Step::Prerequisites,
-        branch,
-        &format!("the prerequisites the checks of {} need", short(&head)),
-        |p| {
-            p.prerequisites_ready(main, &head).map(|d| ((), d)).map_err(|e| {
-                stop(
-                    Step::Prerequisites,
-                    StopKind::NotMeasured,
-                    e,
-                    "a prerequisite could not be made (`./dev worktree ready` says which): no check ran and nothing was pushed",
-                )
-            })
-        },
-    )?;
+    make_ready(ports, ev, branch, main, &head)?;
     traced(
         ports,
         ev,
