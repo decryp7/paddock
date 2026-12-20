@@ -5870,5 +5870,5 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   setting changed the pictures (2026-12-09, ac9cc6a070 fixed only the moment of the shot).
 - **The rule.** Name a cause only after measuring the difference, not after excluding the sources. `hideScrollbarsBeforeLayout`
   (`ui/projects/paddock-e2e/src/doc-screens.ts`) now hides scrollbars before the first layout, in every frame, and a test lays a page out with classic
-  scrollbars forced on and checks the width is the same (with a positive control, ER-33). The regenerated pictures were reverted (decision 822 of 2026-12-20:
-  the picture check runs by hand only and blocks nothing).
+  scrollbars forced on and checks the width is the same (with a positive control, ER-33). The regenerated pictures were reverted (decision 822 of 2026-12-20 says the picture check runs by hand only and
+  blocks nothing; the check itself was then deleted to avoid a new register entry).
