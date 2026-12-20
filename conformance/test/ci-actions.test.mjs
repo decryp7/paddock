@@ -1870,6 +1870,7 @@ const EARLY_STEPS = new Map([
   ['shell-demo-release.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
   ['workbench-demo-release.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
   ['ci.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
+  ['ci.yml:bundle:This run\'s ./dev (Linux)', 'unpacks one artifact through receive-artifacts into the tool folder and compares its SHA-256; no temp file of the checkout; Linux only, never a tag'],
   ['shell-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
   ['workbench-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
   ['ci.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
@@ -2489,8 +2490,8 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
   assert.ok(landingBundle, 'ci.yml has the landing run\'s bundle job');
   assert.equal(
     loadWorkflow('ci.yml').jobs.bundle.env.PADDOCK_DEV_DOWNLOAD,
-    "${{ (startsWith(github.ref, 'refs/tags/') || matrix.os == 'ubuntu-latest') && '0' || 'local' }}",
-    'ci.yml:bundle: 0 on a tag and on Linux, local on the macOS and Windows legs of every other run',
+    "${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}",
+    'ci.yml:bundle: 0 on a tag, local on every leg of every other run',
   );
   assert.doesNotMatch(landingBundle.text, /no \.\/dev is built or started|builds and runs no \.\/dev|pays no tool build/, 'ci.yml:bundle: a host leg runs the built tool for its slot, so the text must not say no ./dev runs');
   assert.match(readFileSync(join(PADDOCK, 'conformance', 'ci', 'job-isolation.sh'), 'utf8'), /dev_tool ci slot acquire/, 'positive control: the shell route of job-isolation acquire does run the tool, which is what the text above says');
@@ -2533,7 +2534,7 @@ test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store i
   for (const job of jobs) assert.match(job.text, /\n    if: \$\{\{ github\.ref == 'refs\/heads\/main'/, `dev-tool.yml:${job.id}: runs only on refs/heads/main`);
 });
 
-const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os == 'ubuntu-latest'\) && '0' \|\| 'local' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
+const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| 'local' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
 
 /**
  * Where a tag run could still download the tool (ADR 0022: tag jobs bypass every cache). Two rules, both on parsed jobs and steps:
@@ -2794,7 +2795,7 @@ test('the job order check sees a ./dev call before the restore, a restore with n
   const cached = (n) => (n === 'a' ? { runs: { steps: [tc, dev] } } : { runs: { steps: [] } });
   assert.equal(toolCacheProblem({ steps: [{ uses: './.gitea/actions/a', env: tok }] }, {}, cached), '', 'an action that restores first is fine');
   // A `local` job (no token) is checked for the order too, in every spelling of a ./dev start.
-  const localEnv = { PADDOCK_DEV_DOWNLOAD: "${{ (startsWith(github.ref, 'refs/tags/') || matrix.os == 'ubuntu-latest') && '0' || 'local' }}" };
+  const localEnv = { PADDOCK_DEV_DOWNLOAD: "${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}" };
   const isolation = (n) => (n === 'job-isolation' ? { runs: { steps: [{ run: 'bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" isolation "$MODE"' }] } } : { runs: { steps: [] } });
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ uses: './.gitea/actions/job-isolation' }, tc] }, {}, isolation), /before the tool cache/, 'job-isolation before the restore');
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash conformance/ci/kit.sh build-env' }, tc] }, {}, load), /before the tool cache/, 'kit.sh build-env before the restore');
@@ -2922,21 +2923,19 @@ test('the unreported-step finder sees a cache step with no report after it (posi
 
 // The landing's bundle legs and the prebuilt `./dev` (ADR 0022 amendment "local"; run 11206: five of six legs compiled ./dev from source,
 // 86 to 313 s each). The mode is read from the YAML and the scripts as data.
-const BUNDLE_DOWNLOAD = "${{ (startsWith(github.ref, 'refs/tags/') || matrix.os == 'ubuntu-latest') && '0' || 'local' }}";
+const BUNDLE_DOWNLOAD = "${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}";
 /** The value of the bundle job's env for a ref and a runner: the one expression shape it uses, evaluated. */
 function bundleDownload(expression, ref, os) {
   assert.equal(expression, BUNDLE_DOWNLOAD, `the expression has an unexpected shape: ${expression}`);
-  if (ref.startsWith('refs/tags/') || os === 'ubuntu-latest') return '0';
-  return 'local';
+  return ref.startsWith('refs/tags/') ? '0' : 'local';
 }
 
-test('the bundle job builds from source on a tag and on Linux, and reads the host cache on the macOS and Windows legs of every other event', () => {
+test('the bundle job builds from source on a tag, and reads the shared tool folder on every leg of every other event', () => {
   const env = loadWorkflow('ci.yml').jobs.bundle.env.PADDOCK_DEV_DOWNLOAD;
   assert.equal(env, BUNDLE_DOWNLOAD);
   for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) assert.equal(bundleDownload(env, 'refs/tags/shell-demo-v1.0.0', os), '0', `a tag run on ${os}`);
-  assert.equal(bundleDownload(env, 'refs/heads/main', 'ubuntu-latest'), '0', 'the Linux leg of a push to main');
   for (const [ref, what] of [['refs/heads/main', 'a push to main'], ['refs/heads/train/2026-12-20-aa', 'a train push'], ['refs/heads/feature/x', 'a dispatch of a branch']]) {
-    for (const os of ['macos-latest', 'windows-latest']) assert.equal(bundleDownload(env, ref, os), 'local', `${what} on ${os}`);
+    for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) assert.equal(bundleDownload(env, ref, os), 'local', `${what} on ${os}`);
   }
 });
 
@@ -3005,4 +3004,82 @@ test('bundle-app on Linux fails before any kit step when the image default Rust 
   const lines = (other.stdout + other.stderr).split('\n').filter((l) => l.startsWith('::error::'));
   assert.equal(lines.length, 1, 'one error line');
   assert.match(lines[0], /default Rust is 1\.99\.1 but rust-toolchain\.toml pins 1\.100\.0: rebuild the CI image .* bump ci-image\/VERSION/);
+});
+
+// The hand-over of the plan job's ./dev to the Linux installer legs (the two inline steps of ci.yml), run with stand-ins: the leg uses the
+// file only when its SHA-256 and its own embedded hash are the plan job's; every other case is a warning, an exit 0 and nothing placed.
+test('the plan job hands its ./dev over and the Linux leg accepts it only with the plan job\'s SHA-256 and hash', (t) => {
+  const wf = loadWorkflow('ci.yml');
+  const keep = stepsOf(wf.jobs.plan).find((s) => s.id === 'devtool');
+  const take = stepsOf(wf.jobs.bundle).find((s) => s.name === "This run's ./dev (Linux)");
+  assert.ok(keep && take, 'both steps exist');
+  const upload = stepsOf(wf.jobs.plan).find((s) => s.name === "Hand over this run's ./dev");
+  for (const [what, st] of [['plan step', keep], ['leg step', take]]) assert.match(String(st.if), /!startsWith\(github\.ref, 'refs\/tags\/'\)/, `${what}: never on a tag run`);
+  assert.match(String(upload.if), /steps\.devtool\.outputs\.hash != ''/, 'the upload runs only when the plan step handed a tool over (it is skipped on a tag run)');
+  for (const [what, st] of [['plan step', keep], ['plan upload', upload], ['leg step', take]]) assert.equal(st['continue-on-error'], true, `${what}: never fails the job`);
+  assert.equal(stepsOf(wf.jobs.bundle).findIndex((s) => s.name === "This run's ./dev (Linux)") < stepsOf(wf.jobs.bundle).findIndex((s) => String(s.uses ?? '').endsWith('/actions/bundle-app')), true, 'it comes before bundle-app');
+  const root = makeTempDir('hand-over-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sh = (name, text) => {
+    writeFileSync(join(root, 'bin', name), `#!/bin/sh\n${text}\n`);
+    chmodSync(join(root, 'bin', name), 0o755);
+  };
+  mkdirSync(join(root, 'bin'));
+  mkdirSync(join(root, 'repo'));
+  sh('rustc', 'echo "host: x86_64-unknown-linux-gnu"');
+  sh('sha256sum', 'shasum -a 256 "$@"'); // the runner image has sha256sum
+  sh('dev', '[ "$1" = --wrapper-hash ] && echo abc123');
+  const tool = (hash) => `#!/bin/sh\n[ "$1 $2" = "self hash" ] && echo "embedded ${hash}"\n`;
+  const place = (home, hash, body) => {
+    mkdirSync(join(home, 'bin', 'abc123'), { recursive: true });
+    writeFileSync(join(home, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu'), body ?? tool(hash));
+    chmodSync(join(home, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu'), 0o755);
+  };
+  const env = (home, extra = {}) => ({ PATH: `${join(root, 'bin')}:/usr/bin:/bin`, HOME: root, PADDOCK_DEV_HOME: home, RUNNER_TEMP: root, GITHUB_OUTPUT: join(root, 'out'), ...extra });
+  const run = (step, e) => spawnSync('bash', ['-c', step.run], { cwd: join(root, 'repo'), encoding: 'utf8', env: e });
+  // plan side: the tool of the hash is found, copied, and its hash and SHA-256 are the step's outputs
+  const planHome = join(root, 'plan-home');
+  place(planHome, 'abc123');
+  writeFileSync(join(root, 'out'), '');
+  // the plan step calls ./dev: the stand-in `dev` is first on PATH, the repo has `./dev` too
+  sh('dev', '[ "$1" = --wrapper-hash ] && echo abc123');
+  writeFileSync(join(root, 'repo', 'dev'), '#!/bin/sh\n[ "$1" = --wrapper-hash ] && echo abc123\n');
+  chmodSync(join(root, 'repo', 'dev'), 0o755);
+  const planned = run(keep, env(planHome));
+  assert.equal(planned.status, 0, planned.stdout + planned.stderr);
+  const out = readFileSync(join(root, 'out'), 'utf8');
+  const sha = /^sha256=([0-9a-f]{64})$/m.exec(out)?.[1];
+  assert.match(out, /^hash=abc123$/m);
+  assert.ok(sha, out);
+  // no tool for the hash: a warning, exit 0, no outputs
+  writeFileSync(join(root, 'out'), '');
+  const none = run(keep, env(join(root, 'empty-home')));
+  assert.equal(none.status, 0);
+  assert.match(none.stdout, /::warning::dev-tool hand-over: no tool for hash abc123/);
+  assert.equal(readFileSync(join(root, 'out'), 'utf8'), '');
+  // leg side: a stand-in node writes the received file where `--entry paddock-dev=<path>` says
+  const legEnv = (home, body, wantSha, wantHash = 'abc123') => {
+    const received = join(root, 'received');
+    writeFileSync(received, body);
+    sh('node', 'for a in "$@"; do last=$a; done; p=${last#paddock-dev=}; mkdir -p "$(dirname "$p")"; cp ' + received + ' "$p"');
+    return env(home, { WANT_HASH: wantHash, WANT_SHA256: wantSha });
+  };
+  const legPlace = (home) => join(home, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu');
+  const goodHome = join(root, 'leg-good');
+  // the SHA of the stand-in body is whatever the plan step computed from the same body
+  const same = readFileSync(join(planHome, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu'));
+  const good = run(take, legEnv(goodHome, same, sha));
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  assert.ok(existsSync(legPlace(goodHome)), 'the file is placed');
+  assert.match(good.stdout, /dev-tool hand-over: abc123 for x86_64-unknown-linux-gnu in place/);
+  const badSha = run(take, legEnv(join(root, 'leg-sha'), same, '0'.repeat(64)));
+  assert.equal(badSha.status, 0);
+  assert.match(badSha.stdout, /::warning::dev-tool hand-over: its SHA-256 is not the plan job's/);
+  assert.ok(!existsSync(legPlace(join(root, 'leg-sha'))), 'nothing placed on a wrong SHA-256');
+  const otherBody = tool('zzz999');
+  const otherSha = spawnSync('shasum', ['-a', '256'], { input: otherBody, encoding: 'utf8' }).stdout.split(' ')[0];
+  const badHash = run(take, legEnv(join(root, 'leg-hash'), otherBody, otherSha));
+  assert.equal(badHash.status, 0);
+  assert.match(badHash.stdout, /::warning::dev-tool hand-over: it is not built for hash abc123/);
+  assert.ok(!existsSync(legPlace(join(root, 'leg-hash'))), 'nothing placed for another hash');
 });
