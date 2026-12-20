@@ -43,7 +43,12 @@ struct FakeServer {
 
 impl FakeServer {
     fn start(mode: Mode, folder: &str) -> FakeServer {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        FakeServer::start_on(mode, folder, 0)
+    }
+
+    /// On `port` (0: any free one).
+    fn start_on(mode: Mode, folder: &str, port: u16) -> FakeServer {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let mode = Arc::new(Mutex::new(mode));
         let requests = Arc::new(AtomicU64::new(5));
@@ -136,7 +141,7 @@ const SCRIPT: &str = r#"#!/bin/bash
 here="$(dirname "$0")"
 ask() { exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT" || exit 7; printf '%s\n' "$1" >&3; cat <&3; }
 case "$1" in
-  --version) echo "sccache 0.20.1" ;;
+  --version) echo "sccache 0.22.0" ;;
   --start-server) echo start >>"$here/calls" ;;
   --stop-server) echo stop >>"$here/calls" ;;
   --show-adv-stats) ask stats ;;
@@ -302,6 +307,46 @@ fn finished_work_counts_hits_misses_and_writes_and_never_the_requests_taken_in()
     assert_eq!(finished_work("Cache hits rate  50 %\nCompile requests  9\n"), None);
     assert_eq!(finished_work("Compile requests  9\nCache hits  3\n"), Some(3));
     assert_eq!(finished_work("nothing here"), None);
+}
+
+#[test]
+fn a_fresh_start_clears_a_bypass_that_has_run_out() {
+    let w = world(Mode::Healthy);
+    // The port nothing listens on yet: the fake server of this test binds it when the fake `sccache --start-server` is called.
+    let port = {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut env = w.env.clone();
+    env.insert("SCCACHE_SERVER_PORT".into(), port.to_string());
+    let run = run_folder(&env).unwrap();
+    std::fs::create_dir_all(&run).unwrap();
+    set_bypass(&run, &port.to_string());
+    age_bypass(&run, port, 3600);
+    assert!(
+        run.join(format!("bypass-{port}")).exists() && bypass_age(&run, &port.to_string()).is_none(),
+        "positive control: the file is there and has run out"
+    );
+    let cache = w.home.path().join("cache").display().to_string();
+    let started: Arc<Mutex<Option<FakeServer>>> = Arc::new(Mutex::new(None));
+    let calls = install_path(&env).unwrap().with_file_name("calls");
+    let waiter = {
+        let started = started.clone();
+        std::thread::spawn(move || {
+            paddock_testkit::wait::wait_until("the fake start was called", || {
+                std::fs::read_to_string(&calls).is_ok_and(|t| t.lines().any(|l| l == "start"))
+            });
+            *started.lock().unwrap() = Some(FakeServer::start_on(Mode::Healthy, &cache, port));
+        })
+    };
+    let w2 = World { env, ..w };
+    let (out, _) = prepare(&w2);
+    waiter.join().unwrap();
+    assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
+    assert!(
+        !run.join(format!("bypass-{port}")).exists(),
+        "a server started here answers for itself: the old bypass file is gone"
+    );
 }
 
 #[test]
