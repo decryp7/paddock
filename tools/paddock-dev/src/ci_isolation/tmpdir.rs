@@ -180,6 +180,14 @@ fn set_private(p: &str) -> std::io::Result<()> {
 pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     let t = job_temp(ctx)?;
     if !Path::new(&t).is_dir() {
+        // macOS: a lost Removable Volumes grant makes the folder look missing; say that first, as job-tmpdir.sh does (this runs before
+        // job-isolation's acquire, which used to be the first to look).
+        if ctx.get("RUNNER_OS") == Some("macOS")
+            && let Err(e) = std::fs::metadata(&t)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(super::volume::lost(&format!("cannot look at {t}"), &e.to_string()));
+        }
         return Err(die(format!("the per-job temp folder {t} of the runner does not exist")));
     }
     let os = ctx.get("RUNNER_OS").unwrap_or("");
@@ -393,6 +401,55 @@ mod tests {
             env_file.display().to_string(),
             sockets.display().to_string(),
         )
+    }
+
+    /// macOS: a lost Removable Volumes grant makes the runner's temp folder look missing; `setup` names the grant first, as
+    /// conformance/ci/job-tmpdir.sh does (the one sentence of volume.rs; `conformance/test/ci-actions.test.mjs` runs the shell side).
+    #[cfg(unix)]
+    #[test]
+    fn a_temp_folder_that_cannot_be_looked_at_on_macos_is_a_lost_volume_grant_not_a_missing_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let locked = d.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let env_file = d.path().join("env");
+        std::fs::write(&env_file, "").unwrap();
+        let temp = locked.join("runner-temp").display().to_string();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let lost = go(
+            &ctx(&[
+                ("RUNNER_OS", "macOS"),
+                ("RUNNER_TEMP", &temp),
+                ("GITHUB_ENV", &env_file.display().to_string()),
+            ]),
+            &["tmpdir", "setup"],
+        );
+        let can_look = std::fs::metadata(&temp).is_ok(); // root looks anyway
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if can_look {
+            paddock_testkit::not_measured!("this user can look into a mode 000 folder (root)");
+        }
+        assert_eq!(lost.0, 1, "{}", lost.2);
+        assert!(
+            lost.2.contains("Removable Volumes access lost for the runner: cannot look at"),
+            "{}",
+            lost.2
+        );
+        assert!(lost.2.contains(&temp) && !lost.2.contains("does not exist"), "{}", lost.2);
+        let missing = d.path().join("no-such-folder").display().to_string();
+        let gone = go(
+            &ctx(&[
+                ("RUNNER_OS", "macOS"),
+                ("RUNNER_TEMP", &missing),
+                ("GITHUB_ENV", &env_file.display().to_string()),
+            ]),
+            &["tmpdir", "setup"],
+        );
+        assert!(
+            gone.2.contains("does not exist") && !gone.2.contains("Removable Volumes"),
+            "{}",
+            gone.2
+        );
     }
 
     #[test]
