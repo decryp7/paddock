@@ -1,7 +1,7 @@
 import { defineConfig, devices, type PlaywrightTestConfig, type ReporterDescription } from '@playwright/test';
 import { assertChromeForTesting, pinnedChrome } from './browser.ts';
 import { assertFreshBuilds, reuseServer, type BuildGuard } from './build-guard.ts';
-import { e2ePort, isOn } from './env.ts';
+import { e2ePort, failureContextReporter, isOn } from './env.ts';
 import { paddockServers } from './servers.ts';
 import { paddockTrace } from './trace.ts';
 import { E2E_EXPECT_LIMIT_MS } from './limits.ts';
@@ -83,8 +83,8 @@ export function paddockConfig(options: PaddockConfigOptions): PlaywrightTestConf
   const executablePath = pinnedChrome(env);
   const chromium = { ...devices['Desktop Chrome'], viewport, ...(executablePath ? { launchOptions: { executablePath } } : {}) };
   const reporter: PlaywrightTestConfig['reporter'] = isOn(env['PADDOCK_E2E_BLOB'])
-    ? [['blob', { outputDir: 'blob-report', fileName: `${options.app}-${env['PADDOCK_E2E_SHARD'] ?? 'all'}.zip` }], ['list']]
-    : [['list'], ...(options.reporters ?? [])];
+    ? [['blob', { outputDir: 'blob-report', fileName: `${options.app}-${env['PADDOCK_E2E_SHARD'] ?? 'all'}.zip` }], ['list'], failureContextReporter()]
+    : [['list'], failureContextReporter(), ...(options.reporters ?? [])];
   const config = defineConfig({
     testDir: options.testDir ?? './e2e',
     // Inside .angular/, which git ignores.
