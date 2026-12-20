@@ -187,12 +187,25 @@ fn the_nightlys_plan_of_ci_yml_holds_the_demos_bundle_legs() {
     let get = |key: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).map(str::to_string);
     assert_eq!(get("any_bundle").as_deref(), Some("true"), "{written}");
     let legs: Vec<Value> = serde_json::from_str(&get("bundle_legs").expect("bundle_legs is an output")).unwrap();
+    // A Linux leg with no image would run in the runner's own environment (run 11149); the other systems take none.
+    for l in &legs {
+        let empty = l["image"].as_str().unwrap().is_empty();
+        assert_eq!(l["os"] == "ubuntu-latest", !empty, "a leg's image is empty exactly off Linux: {l}");
+    }
     for app in ["shell-demo", "workbench-demo"] {
         let oses: Vec<&str> = legs.iter().filter(|l| l["app"] == app).map(|l| l["os"].as_str().unwrap()).collect();
         assert_eq!(
             oses,
             ["ubuntu-latest", "windows-latest", "macos-latest"],
             "{app}'s legs in the nightly's plan: {legs:?}"
+        );
+        let linux = legs.iter().find(|l| l["app"] == app && l["os"] == "ubuntu-latest").unwrap();
+        assert!(
+            linux["image"].as_str().unwrap().starts_with(&format!(
+                "{}/decryp7/garage:",
+                paddock_dev::ci_server::REAL.trim_start_matches("https://")
+            )),
+            "{app}: the Linux leg runs in the garage image the contract names: {linux}"
         );
     }
 }

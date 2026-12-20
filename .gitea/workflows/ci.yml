@@ -1660,7 +1660,8 @@ jobs:
     needs: [plan]
     if: ${{ needs.plan.outputs.any_bundle == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["bundle"]'), 'bundle') }}
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5' || '' }}
+    # The image comes from the app's `bundle` block through the plan (the registry host is ci_server::REAL's), so no new site literal (C186).
+    container: ${{ matrix.image }}
     strategy:
       fail-fast: false
       matrix:
