@@ -19,6 +19,8 @@
 //! `CARGO_*` variable names the folder.
 
 mod probe;
+#[cfg(test)]
+mod private_run;
 
 use crate::ci_setup_rust::{SCCACHE_VERSION, pin_for, sha256_file};
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall, tail};
@@ -33,6 +35,9 @@ use paddock_env::MapVars;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// The port of the machine's one shared server (sccache's own default).
+const DEFAULT_PORT: u16 = 4226;
 
 /// What the sccache children get from the caller besides the base list: only the local-cache settings and logging.
 const PASS: [&str; 1] = ["SCCACHE_SERVER_PORT"];
@@ -64,7 +69,7 @@ pub fn server_port(env: &HashMap<String, String>) -> String {
     env.get("SCCACHE_SERVER_PORT")
         .filter(|p| !p.is_empty())
         .cloned()
-        .unwrap_or_else(|| "4226".into())
+        .unwrap_or_else(|| DEFAULT_PORT.to_string())
 }
 
 /// Whether a server listens on [`server_port`] on this machine (sccache listens on 127.0.0.1). A connect has no side effect, unlike
