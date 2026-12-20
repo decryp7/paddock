@@ -2980,3 +2980,15 @@ test('nothing that makes an installer starts ./dev: the prebuilt tool cannot end
   assert.ok(startsDev('bash dev ci x'), 'bash dev');
   assert.ok(!startsDev('bash scripts/demo/bundle.sh "$APP" "$BUNDLES"'), 'bundle.sh');
 });
+
+test('bundle-app gives a tag run a fresh npm cache, after the job temp folder is set and before anything installs', () => {
+  const steps = parseYamlPackage(read(join(ACTIONS, 'bundle-app', 'action.yml'))).runs.steps;
+  const at = steps.findIndex((s) => s.name === 'Fresh npm cache (tag)');
+  assert.ok(at > 0, 'the step exists');
+  assert.equal(steps[at].if, "startsWith(github.ref, 'refs/tags/')", 'a tag only');
+  assert.equal(steps[at].run.trim(), 'bash conformance/ci/tag-node-caches.sh');
+  const isolation = steps.findIndex((s) => s.uses === './.gitea/actions/job-isolation');
+  assert.ok(isolation >= 0 && isolation < at, 'after job-isolation, which sets the job temp folder (so it needs no entry on the early-steps list)');
+  const build = steps.findIndex((s) => typeof s.run === 'string' && /scripts\/demo\/bundle\.sh/.test(s.run));
+  assert.ok(build > at, 'before bundle.sh runs npm ci');
+});

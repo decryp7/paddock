@@ -15,23 +15,43 @@ if command -v cygpath >/dev/null; then dir="$(cygpath -u "$dir")"; fi
 # A build folder kept between runs must not hand an older version's installer to this one.
 rm -rf "$dir/release/bundle"
 
-# One npm workspace for the repo (ADR 0014 §1). Only what the build reads is installed, from the same lockfile and its integrity hashes
-# (`npm ci`, so a tag run is as clean as any): the UI workspace (Angular, which `tauri.conf.json`'s beforeBuildCommand runs) and the app's
-# own, which holds the Tauri CLI. The other apps' and the checks' packages are about half of the install and nothing here reads them.
-# The http lines (cache hit, fetch, retry) go into a collapsed group, and one line says what the install did; on a failure the whole
-# log is above that line.
+# One npm workspace for the repo (ADR 0014 §1). In CI (GITHUB_ACTIONS=true) only what the build reads is installed, from the same lockfile and
+# its integrity hashes (`npm ci`): the UI workspace (Angular, which `tauri.conf.json`'s beforeBuildCommand runs) and the app's own, which holds
+# the Tauri CLI. The other apps' and the checks' packages are about half of the install and nothing here reads them. A tag run's npm cache is a
+# new folder (bundle-app, "Fresh npm cache (tag)"), so it downloads and checks every package. Elsewhere the whole workspace is installed: a
+# subset leaves node_modules/.package-lock.json, which docs/prerequisites.toml reads as "ready".
+# Every npm line is stamped with the seconds since the install began and shown as it happens (a cancelled install leaves its trace), the http
+# lines sit in a collapsed group, and one line says what the install did and when its downloads ended (the time is the Windows question of
+# run 11242: 480 s). npm prints a `cache` line for every package, downloaded ones included, so the cached count is those minus the downloads.
 if [ ! -d node_modules ]; then
+  npm_args=(--no-audit --no-fund --prefer-offline --loglevel http)
+  npm_what="the whole workspace"
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    npm_args=(--workspace ui --workspace "apps/$app" "${npm_args[@]}")
+    npm_what="ui and apps/$app"
+  fi
   npm_log="$(mktemp)"
   npm_start=$SECONDS
-  echo "::group::npm ci (ui, apps/$app)"
+  stamp() {
+    local l
+    while IFS= read -r l || [ -n "$l" ]; do printf '[%4ds] %s\n' "$((SECONDS - npm_start))" "$l"; done
+  }
+  echo "::group::npm ci ($npm_what)"
   npm_rc=0
-  npm ci --workspace ui --workspace "apps/$app" --no-audit --no-fund --prefer-offline --loglevel http >"$npm_log" 2>&1 || npm_rc=$?
-  cat "$npm_log"
+  npm ci "${npm_args[@]}" 2>&1 | stamp | tee "$npm_log" || npm_rc=${PIPESTATUS[0]}
   echo "::endgroup::"
-  npm_cached="$(grep -c '(cache hit)' "$npm_log" || true)"
-  npm_fetched="$(grep -c '^npm http fetch GET 2' "$npm_log" || true)"
-  npm_retries="$(grep -ci 'retry\|attempt [0-9]* failed' "$npm_log" || true)"
-  echo "bundle.sh: npm ci for ui and apps/$app ended with exit $npm_rc in $((SECONDS - npm_start)) s: $npm_cached from the cache, $npm_fetched fetched, $npm_retries retries"
+  stamped='^\[ *[0-9]+s\] '
+  fetch_lines="$(grep -E "${stamped}npm http fetch GET 200 .*\.tgz " "$npm_log" || true)"
+  npm_fetched=0
+  [ -z "$fetch_lines" ] || npm_fetched="$(printf '%s\n' "$fetch_lines" | wc -l | tr -d ' ')"
+  npm_seen="$(grep -cE "${stamped}npm http cache " "$npm_log" || true)"
+  npm_cached=$((npm_seen > npm_fetched ? npm_seen - npm_fetched : 0))
+  npm_retries="$(grep -cE ' attempt [0-9]+ failed ' "$npm_log" || true)"
+  downloads_end="no download"
+  if [ "$npm_fetched" -gt 0 ]; then
+    downloads_end="downloads ended at $(printf '%s\n' "$fetch_lines" | tail -n 1 | sed -E 's/^\[ *([0-9]+)s\].*/\1/') s"
+  fi
+  echo "bundle.sh: npm ci for $npm_what ended with exit $npm_rc in $((SECONDS - npm_start)) s ($downloads_end): $npm_cached from the cache, $npm_fetched fetched, $npm_retries retries"
   rm -f "$npm_log"
   [ "$npm_rc" -eq 0 ] || exit "$npm_rc"
 fi
