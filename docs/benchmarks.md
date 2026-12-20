@@ -123,7 +123,7 @@ uses it, results in
   | bundle shell-demo (macOS) | 80 s | 67 s | 9 s | 3 s | `--depth=1` |
 
   Step totals over the 27 jobs: 1087 s (11253), 1079 s (11262), 1382 s (11271). On the Linux filter jobs more than 90% of the step is the lazy fetch of one tree.
-- **Notes:** the fetch and tag/branch listing cannot be told apart (2 to 5 s on Linux). One log per job, not repeated. The two Windows bundles read the same files and took 222 s and 52 s: load, not file count.
+- **Notes:** the fetch and tag/branch listing cannot be told apart (2 to 5 s on Linux). One log per job, not repeated. The two Windows bundles read the same files, started in the same second (+45 s) and took 222 s and 65 s in run 11271 (52 s in the table is the job log's own time): the file count does not explain it; whether it is two runners or one contended disk is not measured.
 
 ### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
 
