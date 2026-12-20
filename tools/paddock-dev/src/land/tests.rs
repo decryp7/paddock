@@ -48,6 +48,14 @@ struct Fake {
     push_check: Result<(), String>,
     /// What numbering the NEW- rules answers (`None`: nothing to number, the head stays).
     numbering: Option<Result<Numbering, String>>,
+    /// What filing the fix items answers instead of success.
+    fix_items_err: Option<String>,
+    /// The rule numbers taken on origin when asked.
+    taken: Result<std::collections::BTreeSet<u32>, String>,
+    /// What numbering answers for a given head, before `numbering`.
+    numbering_by_head: Vec<(String, Numbering)>,
+    /// What releasing the used-up growth approvals answers (`None`: none was used up, the head stays).
+    released: Option<Result<Released, String>>,
     ci: VecDeque<CiState>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
@@ -98,6 +106,10 @@ impl Default for Fake {
             prerequisites: Ok(()),
             push_check: Ok(()),
             numbering: None,
+            fix_items_err: None,
+            taken: Ok(std::collections::BTreeSet::new()),
+            numbering_by_head: Vec::new(),
+            released: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
             faults: VecDeque::new(),
             dispatch: Ok(9),
@@ -185,10 +197,26 @@ impl Ports for Fake {
     }
     fn number_rules(&mut self, _: &str, head: &str) -> Result<Numbering, String> {
         self.log(format!("number-rules {}", &head[..1]));
+        if let Some((_, n)) = self.numbering_by_head.iter().find(|(h, _)| h == head) {
+            return Ok(n.clone());
+        }
         self.numbering.clone().unwrap_or_else(|| {
             Ok(Numbering {
                 head: head.to_string(),
                 assigned: Vec::new(),
+            })
+        })
+    }
+    fn taken_rule_numbers(&mut self) -> Result<std::collections::BTreeSet<u32>, String> {
+        self.log("taken-numbers");
+        self.taken.clone()
+    }
+    fn release_growth(&mut self, _: &str, main: &str, head: &str) -> Result<Released, String> {
+        self.log(format!("release-growth {} {}", &main[..1], &head[..1]));
+        self.released.clone().unwrap_or_else(|| {
+            Ok(Released {
+                head: head.to_string(),
+                removed: Vec::new(),
             })
         })
     }
@@ -273,6 +301,9 @@ impl Ports for Fake {
     }
     fn fix_items(&mut self, _: &str, run: u64) -> Result<String, String> {
         self.log(format!("fix-items {run}"));
+        if let Some(e) = &self.fix_items_err {
+            return Err(e.clone());
+        }
         Ok(format!("run {run} is plain green: no fix items"))
     }
     fn clean(&mut self, branch: &str) -> Result<String, String> {
@@ -368,6 +399,7 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
             "tree-tool",
             "prerequisites",
             "number-rules b",
+            "release-growth a b",
             "verdict",
             "gates 7",
             "rule54 On",
@@ -1128,10 +1160,12 @@ fn a_preparation_is_usable_only_for_its_branch_on_exactly_the_main_it_merged_and
         head: MERGED_B.into(),
         tool_main: "t1".into(),
         tool_head: "t1".into(),
+        assigned: Vec::new(),
     };
-    assert_eq!(usable(&p, "b", MERGED, HEAD_B), Ok(()));
-    assert!(usable(&p, "c", MERGED, HEAD_B).unwrap_err().contains("made for b"));
-    let moved = usable(&p, "b", MAIN3, HEAD_B).unwrap_err();
+    let none = std::collections::BTreeSet::new();
+    assert_eq!(usable(&p, "b", MERGED, HEAD_B, &none), Ok(()));
+    assert!(usable(&p, "c", MERGED, HEAD_B, &none).unwrap_err().contains("made for b"));
+    let moved = usable(&p, "b", MAIN3, HEAD_B, &none).unwrap_err();
     assert!(
         moved.contains("main is 9999999999") && moved.contains("main moved another way"),
         "{moved}"
@@ -1140,10 +1174,21 @@ fn a_preparation_is_usable_only_for_its_branch_on_exactly_the_main_it_merged_and
         tool_head: "t2".into(),
         ..p.clone()
     };
-    let why = usable(&retooled, "b", MERGED, HEAD_B).unwrap_err();
+    let why = usable(&retooled, "b", MERGED, HEAD_B, &none).unwrap_err();
     assert!(why.contains("changes the tool"), "{why}");
-    let pushed = usable(&p, "b", MERGED, MAIN3).unwrap_err();
+    let pushed = usable(&p, "b", MERGED, MAIN3, &none).unwrap_err();
     assert!(pushed.contains("pushed again"), "{pushed}");
+    // A number it assigned that another branch took meanwhile makes it unusable; one nobody took does not.
+    let numbered = Prepared {
+        assigned: vec![("alpha".into(), 130), ("beta".into(), 131)],
+        ..p.clone()
+    };
+    assert_eq!(usable(&numbered, "b", MERGED, HEAD_B, &[7, 132].into()), Ok(()));
+    let clash = usable(&numbered, "b", MERGED, HEAD_B, &[131].into()).unwrap_err();
+    assert!(
+        clash.contains("NEW-beta was numbered 131") && clash.contains("taken on origin"),
+        "{clash}"
+    );
 }
 
 #[test]
@@ -1550,4 +1595,163 @@ fn a_tool_or_prerequisite_that_cannot_be_made_stops_before_the_merge_check_ran()
         assert!(!has(&f, "merge-check"), "{:?}", f.calls);
         assert!(!f.calls.iter().any(|c| c.starts_with("push-")), "{:?}", f.calls);
     }
+}
+
+const RELEASED: &str = "ffffffffffffffffffffffffffffffffffffffff";
+
+/// Decision 811: the growth approvals main already carries are removed from the merged tree after the numbering and before the push
+/// check, so the head that is checked, tested and landed is the one without them; each removal is an event with the check and the digest.
+#[test]
+fn a_used_up_growth_approval_is_removed_before_the_push_check_and_the_commit_is_what_lands() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        released: Some(Ok(Released {
+            head: RELEASED.into(),
+            removed: vec![("C173".into(), "e29892b9".into())],
+        })),
+        ci: VecDeque::from([CiState::NoRun("no run".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    f.holds.push((RELEASED.into(), MAIN2.into()));
+    let (mut ev, _) = events();
+    let e = land_one(&mut f, &mut ev, "fix/x");
+    assert!(matches!(&e, Ended::Landed { sha, .. } if sha == RELEASED), "{e:?}");
+    let order: Vec<&str> = f.calls.iter().map(String::as_str).collect();
+    let pos = |c: &str| {
+        order
+            .iter()
+            .position(|x| *x == c)
+            .unwrap_or_else(|| panic!("{c} missing: {order:?}"))
+    };
+    assert!(
+        pos("merge-check") < pos("number-rules d")
+            && pos("number-rules d") < pos("release-growth c d")
+            && pos("release-growth c d") < pos("push-check"),
+        "{order:?}"
+    );
+    assert!(order.contains(&"push-branch fix/x f"), "the released head is pushed: {order:?}");
+    let log = ev.lines().join("\n");
+    for want in [
+        "\"Event\":\"growth-approval-removed\"",
+        "\"Check\":\"C173\"",
+        "\"Digest\":\"e29892b9\"",
+    ] {
+        assert!(log.contains(want), "events.clef lacks {want}: {log}");
+    }
+}
+
+#[test]
+fn a_release_that_fails_stops_the_landing_before_anything_is_pushed() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        released: Some(Err("docs/gates.toml is not valid TOML".into())),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::ReleaseGrowth, StopKind::Red)), "{e:?}");
+    assert!(!f.calls.iter().any(|c| c.starts_with("push-")), "{:?}", f.calls);
+}
+
+const NUMBERED_B: &str = "1111111111111111111111111111111111111111";
+
+/// Review of the 788 merge: the rules of a prepared merge are numbered in the preparation, between its merge check and its push check,
+/// so the head the push check judged is the one that is pushed, tested and landed. The queue's own world numbers nothing for it. It goes
+/// red when `number_rules` is taken out of `merge_checked`: the preparation's head is then the unnumbered merge.
+#[test]
+fn the_rules_of_a_prepared_merge_are_numbered_in_the_preparation_and_the_numbered_head_is_pushed_and_landed() {
+    let mut f = two_branches();
+    f.numbering_by_head = vec![(
+        MERGED_B.into(),
+        Numbering {
+            head: NUMBERED_B.into(),
+            assigned: vec![("alpha".into(), 130)],
+        },
+    )];
+    f.holds.push((NUMBERED_B.into(), MERGED.into()));
+    let (out, ev) = queue(&mut f);
+    assert!(
+        matches!(&out[1], Ended::Landed { branch, sha, merged: true, .. } if branch == "b" && sha == NUMBERED_B),
+        "b lands on the numbered head: {out:?}"
+    );
+    let t = f.trace();
+    assert!(
+        at(&t, "prep: merge-check") < at(&t, "prep: number-rules f")
+            && at(&t, "prep: number-rules f") < at(&t, "prep: release-growth d 1")
+            && at(&t, "prep: release-growth d 1") < at(&t, "prep: push-check"),
+        "numbered between the merge check and the push check, in the preparation: {t:#?}"
+    );
+    assert!(
+        !t.iter().any(|c| c.starts_with("main: number-rules f")),
+        "the queue's world does not number it again: {t:#?}"
+    );
+    assert!(
+        at(&t, "main: push-main d") < at(&t, "main: push-branch b 1"),
+        "the numbered head is pushed: {t:#?}"
+    );
+    assert!(
+        t.contains(&"main: landing-held 1".to_string()),
+        "and it is the head that is judged: {t:#?}"
+    );
+    assert!(
+        !t.contains(&"main: push-branch b f".to_string()),
+        "the unnumbered merge is never pushed: {t:#?}"
+    );
+    assert!(ev.lines().join("\n").contains("\"Number\":130"), "the assignment is in events.clef");
+}
+
+/// A number the preparation assigned that another branch took while it waited: the preparation is not used, the real main is merged and
+/// numbered again. The numbers taken are read only for a preparation that numbered a rule, and a read that fails is never a free number.
+#[test]
+fn a_preparation_whose_assigned_number_was_taken_while_it_waited_is_merged_and_numbered_again() {
+    let prepared_with = |taken: Result<std::collections::BTreeSet<u32>, String>| {
+        let mut f = two_branches();
+        f.numbering_by_head = vec![(
+            MERGED_B.into(),
+            Numbering {
+                head: NUMBERED_B.into(),
+                assigned: vec![("alpha".into(), 130)],
+            },
+        )];
+        f.holds.push((NUMBERED_B.into(), MERGED.into()));
+        f.taken = taken;
+        f
+    };
+    // Free: the preparation is used, the numbers were looked at once and the queue's world numbers nothing again.
+    let mut free = prepared_with(Ok([7].into()));
+    let (out, _) = queue(&mut free);
+    assert!(matches!(&out[1], Ended::Landed { sha, .. } if sha == NUMBERED_B), "{out:?}");
+    let t = free.trace();
+    assert_eq!(t.iter().filter(|c| c.as_str() == "main: taken-numbers").count(), 1, "{t:#?}");
+    assert!(!t.contains(&"main: number-rules f".to_string()), "{t:#?}");
+    // Taken, or not readable: not used.
+    for taken in [Ok([130].into()), Err("origin cannot be read".to_string())] {
+        let mut f = prepared_with(taken);
+        let (out, ev) = queue(&mut f);
+        assert!(matches!(&out[1], Ended::Landed { branch, .. } if branch == "b"), "{out:?}");
+        let t = f.trace();
+        assert!(t.contains(&"main: merge d".to_string()), "the real main is merged again: {t:#?}");
+        assert!(
+            at(&t, "main: merge d") < at(&t, "main: number-rules f"),
+            "and numbered again: {t:#?}"
+        );
+        let log = ev.lines().join("\n");
+        assert!(log.contains("the preparation of b is not used"), "{log}");
+    }
+}
+
+/// The retry hint of a fix-items step that failed is the command the landing ran, `--note` included, built from the one argument list.
+#[test]
+fn the_retry_hint_of_the_fix_items_step_is_the_landing_s_own_command_with_the_note_flag() {
+    let mut f = Fake {
+        fix_items_err: Some("the server did not answer".into()),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    let Ended::Landed { notes, .. } = &e else { panic!("{e:?}") };
+    let hint = notes
+        .iter()
+        .find(|n| n.contains("fix items of run 7 not filed"))
+        .unwrap_or_else(|| panic!("{notes:?}"));
+    let want = format!("`./dev {}`", real::fix_items_args(HEAD, 7, None).join(" "));
+    assert!(hint.contains(&want) && hint.contains("--note"), "{hint}");
 }

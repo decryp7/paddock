@@ -11,7 +11,7 @@
 //! ([`Ports::take_tools`]). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
-use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Rule54};
+use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Released, Rule54};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -22,6 +22,12 @@ use std::time::Duration;
 
 /// The longest one plain git call takes (a fetch, an ls-remote, a merge without hooks): a hang detector, far above the seconds they take.
 pub const GIT_MAX: Duration = Duration::from_secs(600);
+
+/// The lock file, in the repository's common git dir, that the fetch and the remote read of the numbers take turns on.
+pub const REMOTE_LOCK: &str = "paddock-land-remote.lock";
+
+/// The longest a step waits for [`REMOTE_LOCK`]: far above a fetch, a hang detector.
+pub const REMOTE_LOCK_WAIT: Duration = Duration::from_secs(600);
 
 /// The most bytes of a step's log read back for its error line.
 const TAIL: usize = 64 * 1024;
@@ -47,6 +53,8 @@ pub struct Real {
     last_log: Option<PathBuf>,
     /// The tools the steps ran since the last [`Ports::take_tools`].
     tools_used: Vec<String>,
+    /// How long a step waits for the repository's remote lock ([`Real::remote_lock`]) before it stops with the holder's file named.
+    pub lock_wait: Duration,
     /// The merged tree's own tool: the landing worktree's head it was resolved for, its binary and its embedded hash.
     tree: Option<(String, PathBuf, String)>,
 }
@@ -128,6 +136,20 @@ fn run_of(ran: &Ran) -> Option<u64> {
         .find_map(|l| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok()))
 }
 
+/// The arguments of `ci fix-items` for a landing: the note outside every worktree (`--note`), never docs/lessons.md of the landing's
+/// checkout, which a landing leaves clean. A pure function so a test sees them.
+pub fn fix_items_args(head: &str, run: u64, root: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = ["ci", "fix-items", "--workflow", "ci.yml", "--sha", head, "--run", &run.to_string()]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    if let Some(root) = root {
+        args.extend(["--root".to_string(), root.to_string()]);
+    }
+    args.push("--note".to_string());
+    args
+}
+
 /// The slug a branch name gives in a folder or ref name (`ci/one-command-land` -> `ci-one-command-land`), as the throwaway refs make it.
 pub fn slug(branch: &str) -> String {
     branch
@@ -206,8 +228,47 @@ impl Real {
             seq: 0,
             last_log: None,
             tools_used: Vec::new(),
+            lock_wait: REMOTE_LOCK_WAIT,
             tree: None,
         }
+    }
+
+    /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
+    /// the remote read of the numbering in the preparation thread (and any other landing of this repository) take turns, so neither is
+    /// refused with "cannot lock ref" by the other's ref update. Held for the whole step; waited for at most [`Real::lock_wait`] (ER-32).
+    fn remote_lock(&mut self) -> Result<paddock_env::held_lock::HeldLock, String> {
+        let root = self.root.clone();
+        let common = self.git_ok(
+            "git-common-dir",
+            &root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let path = PathBuf::from(common).join(REMOTE_LOCK);
+        let started = std::time::Instant::now();
+        let held = crate::prerequisites::lock_file(
+            &path,
+            self.lock_wait,
+            || {
+                eprintln!(
+                    "land: the remote lock {} is held by another step: waiting for it (at most {} s)",
+                    path.display(),
+                    self.lock_wait.as_secs()
+                )
+            },
+            || {
+                format!(
+                    "another landing step holds the remote lock {} and did not finish within {} s: wait for it to end (it is a fetch or a read of the rule numbers on origin)",
+                    path.display(),
+                    self.lock_wait.as_secs()
+                )
+            },
+        )?;
+        eprintln!(
+            "land: holding the remote lock {} (waited {} ms)",
+            path.display(),
+            started.elapsed().as_millis()
+        );
+        Ok(held)
     }
 
     fn wt(&self) -> Result<&Path, String> {
@@ -398,6 +459,7 @@ impl Real {
 impl Ports for Real {
     fn fetch(&mut self) -> Result<String, String> {
         let root = self.root.clone();
+        let _remote = self.remote_lock()?;
         self.git_ok("fetch", &root, &["fetch", "--quiet", "origin"])?;
         self.rev("refs/remotes/origin/main")
     }
@@ -603,7 +665,15 @@ impl Ports for Real {
         let wt = self.wt()?.to_path_buf();
         eprintln!("land: numbering the NEW- rules of the merged tree in {}", wt.display());
         // The one function `./dev rules number` calls too: free numbers are those of this tree, origin/main and every open origin branch.
+        // Its read of the remote may fetch, so it takes the repository's remote lock like the landing thread's fetch does.
+        // Only when a placeholder is there to number: a tree with none reads nothing of the remote and takes no lock.
+        let remote = if crate::rules_number::has_placeholder(&wt)? {
+            Some(self.remote_lock()?)
+        } else {
+            None
+        };
         let numbered = crate::rules_number::number_tree(&crate::input_hash::Real, &wt, false);
+        drop(remote);
         let plan = match numbered {
             Ok((plan, _)) => plan,
             Err(e) => {
@@ -637,6 +707,65 @@ impl Ports for Real {
             Err(e) => {
                 // silent: the failure above is returned; the tree is put back so the next landing finds it clean
                 let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
+                Err(e)
+            }
+        }
+    }
+
+    fn taken_rule_numbers(&mut self) -> Result<std::collections::BTreeSet<u32>, String> {
+        let root = self.root.clone();
+        let _remote = self.remote_lock()?;
+        crate::rules_number::taken_numbers(&crate::input_hash::Real, &root)
+    }
+
+    fn release_growth(&mut self, _branch: &str, main: &str, head: &str) -> Result<Released, String> {
+        let wt = self.wt()?.to_path_buf();
+        let register = crate::check::growth_approval::REGISTER;
+        let nothing = || Released {
+            head: head.to_string(),
+            removed: Vec::new(),
+        };
+        let file = wt.join(register);
+        let text = match std::fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(nothing()),
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        // The one reader of the records and the one rule for which are used up: the approvals crate. This reads main's register and
+        // writes the merged one; it parses nothing itself.
+        let tree = paddock_approvals::parse_gates(&text).map_err(|e| format!("{register} of the landing tree: {e}"))?;
+        if tree.growth.is_empty() {
+            return Ok(nothing());
+        }
+        let on_main = self.git_ok("main-gates", &wt, &["show", &format!("{main}:{register}")])?;
+        let main_records = paddock_approvals::parse_gates(&on_main)
+            .map_err(|e| format!("{register} of {main}: {e}"))?
+            .growth;
+        let gone = paddock_approvals::used_up(&main_records, &tree.growth);
+        if gone.is_empty() {
+            return Ok(nothing());
+        }
+        let after = paddock_approvals::remove_records(&text, &gone).map_err(|e| format!("{register}: {e}"))?;
+        let removed: Vec<(String, String)> = gone
+            .iter()
+            .map(|r| (r.check.clone(), r.digest.clone().unwrap_or_default()))
+            .collect();
+        let finish = |me: &mut Real| -> Result<String, String> {
+            paddock_env::write_atomic(&file, after.as_bytes(), false).map_err(|e| format!("{}: {e}", file.display()))?;
+            me.git_ok("release-add", &wt, &["add", register])?;
+            let list = removed.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>().join(", ");
+            let subject = format!("chore(gates): remove the used-up growth approvals of {list} (decision 811)");
+            let subject: String = subject.chars().take(100).collect();
+            let body = "main already carries the growth these records approved, so the live audit would call them stale for every later branch. \
+                        This removes them and writes no approval.";
+            me.git_ok("release-commit", &wt, &["commit", "-q", "-m", &subject, "-m", body])?;
+            me.git_ok("release-head", &wt, &["rev-parse", "HEAD"])
+        };
+        match finish(self) {
+            Ok(h) => Ok(Released { head: h, removed }),
+            Err(e) => {
+                // silent: the failure above is returned; the tree is put back so the next landing finds it clean
+                let _ = self.git_ok("release-reset", &wt, &["reset", "--hard", "HEAD"]);
                 Err(e)
             }
         }
@@ -966,27 +1095,18 @@ impl Ports for Real {
 
     fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String> {
         let root = self.root.clone();
-        let root_text = root.display().to_string();
-        let ran = self.own(
-            "fix-items",
-            &root,
-            &[
-                "ci",
-                "fix-items",
-                "--workflow",
-                "ci.yml",
-                "--sha",
-                head,
-                "--run",
-                &run.to_string(),
-                "--root",
-                &root_text,
-            ],
-            GIT_MAX,
-        )?;
-        let last = ran.text().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+        let args = fix_items_args(head, run, Some(&root.display().to_string()));
+        let ran = self.own("fix-items", &root, &args.iter().map(String::as_str).collect::<Vec<_>>(), GIT_MAX)?;
         if ran.code == Some(0) {
-            Ok(format!("{last} (in {root_text})"))
+            // Where the note is and what to do with it are in the command's own lines: the step's end event carries them all.
+            let said: Vec<String> = ran
+                .text()
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            Ok(said.join(" | "))
         } else {
             Err(ran.why("ci fix-items"))
         }
@@ -1096,6 +1216,7 @@ pub fn claim_and_prune(folder: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Prepared, usable};
     use super::*;
     use std::collections::BTreeSet;
 
@@ -1193,6 +1314,160 @@ mod tests {
             "",
             "the merge was undone"
         );
+    }
+
+    /// Decision 811 through the real path: a landing tree whose register carries a record that main carries too, and one of its own.
+    /// The real ports read both registers, remove only the used-up record in one commit that touches only docs/gates.toml, and a second
+    /// run finds nothing more. Nothing is filled in by hand: the head, the commit and the register are what git and the tool made.
+    #[test]
+    fn a_used_up_growth_approval_is_removed_in_one_commit_and_the_branchs_own_stays() {
+        let register = |records: &[(&str, &str)]| {
+            let mut t = String::from("version = 1\n\n[[ratchet]]\nid = \"C1\"\napproved = \"user\"\n");
+            for (c, d) in records {
+                t.push_str(&format!(
+                    "\n[[register_growth]]\ncheck = \"{c}\"\nby = \"user\"\ndate = \"2026-12-19\"\ncount = 1\ndigest = \"{d}\"\n"
+                ));
+            }
+            t
+        };
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("docs/gates.toml"), register(&[("C173", "aa")])).unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "chore: main lands an approved growth"]);
+        let main = git_in(dir, &["rev-parse", "HEAD"]);
+        // The landing tree: main merged in, plus this branch's own approval of another check.
+        std::fs::write(dir.join("docs/gates.toml"), register(&[("C173", "aa"), ("C139", "bb")])).unwrap();
+        git_in(dir, &["commit", "-qam", "chore: the branch's own growth approval"]);
+        let before = git_in(dir, &["rev-parse", "HEAD"]);
+        let mut p = ports_at(dir, logs.path());
+        let got = p.release_growth("fix/x", &main, &before).unwrap();
+        assert_eq!(got.removed, vec![("C173".to_string(), "aa".to_string())]);
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), got.head);
+        assert_eq!(
+            git_in(dir, &["rev-parse", &format!("{}^", got.head)]),
+            before,
+            "one commit on top of the head"
+        );
+        assert_eq!(
+            git_in(dir, &["diff", "--name-only", &before, &got.head]),
+            "docs/gates.toml",
+            "only the register changed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("docs/gates.toml")).unwrap(),
+            register(&[("C139", "bb")]),
+            "the branch's own record is untouched, byte for byte"
+        );
+        assert_eq!(git_in(dir, &["status", "--porcelain", "--untracked-files=no"]), "");
+        let again = p.release_growth("fix/x", &main, &got.head).unwrap();
+        assert_eq!(
+            (again.head.as_str(), again.removed.len()),
+            (got.head.as_str(), 0),
+            "nothing more to remove"
+        );
+    }
+
+    /// A clone with a real `origin` (a bare repository in a temporary folder) that has a branch whose `docs/rules.md` numbers rule 130.
+    fn repo_with_origin() -> (tempfile::TempDir, tempfile::TempDir) {
+        let d = repo();
+        let origin = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        git_in(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
+        let url = origin.path().display().to_string();
+        git_in(dir, &["remote", "add", "origin", &url]);
+        git_in(dir, &["push", "-q", "origin", "main"]);
+        git_in(dir, &["checkout", "-q", "-b", "fix/other", "main"]);
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(
+            dir.join("docs/rules.md"),
+            "# Rules\n\n129. **Old.** text\n130. **Taken by another branch.** text\n",
+        )
+        .unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "docs: another branch numbers 130"]);
+        git_in(dir, &["push", "-q", "origin", "fix/other"]);
+        git_in(dir, &["checkout", "-q", "main"]);
+        (d, origin)
+    }
+
+    /// Item 3 through the real path: the numbers another branch took are read live from the real remote with the existing bulk reader, so a
+    /// preparation that numbered 130 is told it was taken; and the read and the landing thread's fetch take turns on one repository-wide
+    /// lock, so while one holds it the other is not started (it stops naming the lock) and neither is refused with "cannot lock ref".
+    #[test]
+    fn the_numbers_taken_on_origin_are_read_live_and_the_fetch_and_that_read_share_one_repository_lock() {
+        let (d, _origin) = repo_with_origin();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), logs.path());
+        let taken = p.taken_rule_numbers().unwrap();
+        assert!(taken.contains(&130) && taken.contains(&129), "{taken:?}");
+        let prepared = Prepared {
+            branch: "b".into(),
+            from: "f".into(),
+            main: "m".into(),
+            head: "h".into(),
+            tool_main: "t".into(),
+            tool_head: "t".into(),
+            assigned: vec![("alpha".into(), 130)],
+        };
+        assert!(
+            usable(&prepared, "b", "m", "f", &taken)
+                .unwrap_err()
+                .contains("NEW-alpha was numbered 130")
+        );
+        // The lock: held by another step, both calls stop at once (no wait) naming it; released, both run.
+        p.lock_wait = Duration::ZERO;
+        let held = p.remote_lock().unwrap();
+        let fetch = p.fetch().unwrap_err();
+        let read = p.taken_rule_numbers().unwrap_err();
+        for e in [&fetch, &read] {
+            assert!(e.contains(REMOTE_LOCK) && e.contains("holds the remote lock"), "{e}");
+        }
+        held.release().unwrap();
+        assert!(p.fetch().is_ok(), "fetch runs once the lock is free");
+        assert!(p.taken_rule_numbers().is_ok());
+    }
+
+    #[test]
+    fn the_landing_files_its_fix_items_as_a_note_never_in_the_lessons_file() {
+        let args = fix_items_args("abc", 7, Some("/r"));
+        assert_eq!(args.last().map(String::as_str), Some("--note"), "{args:?}");
+        assert!(
+            args.windows(2).any(|w| w == ["--run", "7"]) && args.windows(2).any(|w| w == ["--root", "/r"]),
+            "{args:?}"
+        );
+    }
+
+    /// P2-7: the numbering's read of the remote takes the repository lock, but only when there is a placeholder to number. With the lock
+    /// held by another step, a tree with a placeholder stops naming the lock (it goes red when the lock is taken out of `number_rules`),
+    /// and a tree with none is not held up.
+    #[test]
+    fn the_numbering_takes_the_remote_lock_only_when_a_rule_is_to_be_numbered() {
+        let (d, _origin) = repo_with_origin();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let mut p = ports_at(dir, logs.path());
+        p.lock_wait = Duration::ZERO;
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        let held = p.remote_lock().unwrap();
+        // No placeholder: no lock, nothing read, nothing numbered.
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("docs/rules.md"), "# Rules\n\n129. **Old.** text\n").unwrap();
+        git_in(dir, &["add", "docs/rules.md"]);
+        let none = p.number_rules("fix/x", &head).unwrap();
+        assert_eq!((none.head.as_str(), none.assigned.len()), (head.as_str(), 0));
+        // A placeholder: the read of origin would fetch, so it waits for the lock and stops naming it.
+        std::fs::write(
+            dir.join("docs/rules.md"),
+            "# Rules\n\n129. **Old.** text\nNEW-alpha. **A new rule.** text\n",
+        )
+        .unwrap();
+        git_in(dir, &["add", "docs/rules.md"]);
+        let e = p.number_rules("fix/x", &head).unwrap_err();
+        assert!(e.contains(REMOTE_LOCK) && e.contains("holds the remote lock"), "{e}");
+        held.release().unwrap();
     }
 
     #[test]

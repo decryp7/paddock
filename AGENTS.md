@@ -277,7 +277,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   failed-only round first, user decision 759); a red whose failed jobs are all infrastructure faults is rerun once, any other red stops with its
   job, first error and link; rule 54 once, with `--gates` unless the counting run tested every app it builds (the reading `landing-held`
   holds); `landing-held`; main fetched again (a moved main sends the branch back to the merge); a fast-forward push of main confirmed with
-  `git ls-remote`; `ci fix-items --run <counting run>` into the invoking checkout; the landing worktree and `worktree clean --landed`; the
+  `git ls-remote`; `ci fix-items --run <counting run> --note` into the one note file outside every worktree (`<git common dir>/paddock-pre-push/fix-notes/fix-items.md`, declared in docs/kept-folders.toml as `land-fix-notes`; no worktree is left dirty); the landing worktree and `worktree clean --landed`; the
   leftover remote refs listed for the user's delete script. It never forces or deletes a ref, and the first red, refusal or not-measured
   step ends the queue; a branch that conflicts with main is skipped (the merge undone, the landing worktree checked clean) and listed at the
   end with its next step, and the queue goes on (decision 772 b; exit 4 when some were skipped and nothing was red). **Two tools (decision
@@ -545,6 +545,7 @@ Apply these deliberately. They are not decoration:
 ## Working practices
 
 - Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
+- A fix branch starts by reading the FLAKY note a landing left, `<git common dir>/paddock-pre-push/fix-notes/fix-items.md` (run, test, job and log of each fix item; `./dev land` prints its path): fix each with a failing reproduction first, copy the bullets into docs/lessons.md in that branch and remove the file.
 - Research official sources before choosing libraries or relying on another program's behaviour, and record what you
   found and when in the ADR or doc comment. Prefer well-maintained, permissively licensed dependencies.
 - Navigate code with Serena's symbol tools (find symbol, references, overview) when they are available instead of
