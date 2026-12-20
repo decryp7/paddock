@@ -36,8 +36,10 @@ pub struct Span {
     /// What produced the span (a reader or a recorder: `ci`, `landing`, later `shim` or `test`): spans from different sources share
     /// this one type, so a new source needs no new format.
     pub source: String,
-    /// The span that contains this one (its name), when the source says: a step's job, a program's step.
-    pub parent: Option<String>,
+    /// This span's number in its timeline, given when it is pushed ([`Timeline::push`]); `parent` of another span refers to it.
+    pub id: Option<usize>,
+    /// The `id` of the span that contains this one, when the source says: a step's job, a program's step.
+    pub parent: Option<usize>,
 }
 
 impl Span {
@@ -53,6 +55,7 @@ impl Span {
             outcome: None,
             args: Vec::new(),
             source: String::new(),
+            id: None,
             parent: None,
         }
     }
@@ -79,9 +82,9 @@ impl Span {
         self
     }
 
-    /// The span that contains it.
-    pub fn with_parent(mut self, parent: &str) -> Span {
-        self.parent = Some(parent.into());
+    /// The span that contains it, by the id [`Timeline::push`] gave it.
+    pub fn with_parent(mut self, parent: usize) -> Span {
+        self.parent = Some(parent);
         self
     }
 
@@ -120,9 +123,12 @@ impl Timeline {
         }
     }
 
-    /// Adds a span.
-    pub fn push(&mut self, span: Span) {
+    /// Adds a span and returns its id (its number in this timeline, from 1): the `parent` of the spans it contains.
+    pub fn push(&mut self, mut span: Span) -> usize {
+        let id = self.spans.len() + 1;
+        span.id = Some(id);
         self.spans.push(span);
+        id
     }
 
     /// The spans without data, with their lengths: what the summary says "not measured" about.

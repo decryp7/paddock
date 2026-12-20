@@ -243,6 +243,8 @@ pub struct RunTimes {
     pub started: Option<i64>,
     /// When it ended.
     pub completed: Option<i64>,
+    /// Which attempt the run is on (a rerun is the next attempt of the same run; its `created` is the first attempt's).
+    pub run_attempt: u64,
 }
 
 impl RunTimes {
@@ -258,6 +260,7 @@ impl RunTimes {
             created: micros(v, "created_at"),
             started: micros(v, "started_at"),
             completed: micros(v, "completed_at"),
+            run_attempt: v["run_attempt"].as_u64().filter(|n| *n >= 1).unwrap_or(1),
         }
     }
 }
@@ -421,26 +424,7 @@ impl<'a> Client<'a> {
     /// The jobs of a run's last attempt with their times, for the timeline (up to four pages of 50); `Ok(None)` when the server has no
     /// job list (404).
     pub fn job_times(&mut self, run: u64) -> Result<Option<Vec<JobTimes>>, String> {
-        let mut jobs = Vec::new();
-        for page in 1..=4 {
-            let url = format!("{}/runs/{run}/jobs?limit=50&page={page}", self.api());
-            let Some(body) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
-                if page == 1 {
-                    return Ok(None);
-                }
-                break;
-            };
-            let batch: Vec<JobTimes> = body["jobs"]
-                .as_array()
-                .map(|a| a.iter().map(JobTimes::from_json).collect())
-                .unwrap_or_default();
-            let n = batch.len();
-            jobs.extend(batch);
-            if n < 50 {
-                break;
-            }
-        }
-        Ok(Some(jobs))
+        Ok(self.raw_jobs(run, None)?.map(|jobs| jobs.iter().map(JobTimes::from_json).collect()))
     }
 
     /// The head commit of a branch (`GET .../branches/<branch>`); `Ok(None)` when the branch is gone (404) or names no commit.
@@ -542,6 +526,12 @@ impl<'a> Client<'a> {
     /// The jobs of one earlier attempt of a run (`None`: the last attempt, which `/jobs` lists). `Ok(None)` is a 404 on the
     /// first page: the server has no such list, which is not the same as a run with no jobs.
     pub fn attempt_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<TimedJob>>, String> {
+        Ok(self.raw_jobs(run, attempt)?.map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
+    }
+
+    /// The raw job list of a run's attempt (`None`: the last attempt, which `/jobs` lists): up to four pages of 50, the one place that
+    /// reads it (ER-22). `Ok(None)` is a 404 on the first page.
+    fn raw_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<Value>>, String> {
         let mut jobs = Vec::new();
         for page in 1..=4 {
             let url = match attempt {
@@ -554,10 +544,7 @@ impl<'a> Client<'a> {
                 }
                 break;
             };
-            let batch: Vec<TimedJob> = body["jobs"]
-                .as_array()
-                .map(|a| a.iter().map(TimedJob::from_json).collect())
-                .unwrap_or_default();
+            let batch: Vec<Value> = body["jobs"].as_array().cloned().unwrap_or_default();
             let n = batch.len();
             jobs.extend(batch);
             if n < 50 {

@@ -2052,6 +2052,52 @@ mod tests {
         );
     }
 
+    /// The real folders of `land::real::RETENTION`'s kind: over the size limit the oldest go, the newest always stays, and a folder whose
+    /// owner still runs is never removed even when it is the oldest and the limit says so.
+    #[test]
+    fn a_size_limit_removes_the_oldest_real_folders_but_never_one_with_a_live_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let make = |name: &str, age_days: u64| {
+            let d = root.path().join(name);
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("events.clef"), vec![b'x'; 60]).unwrap();
+            std::fs::File::open(&d)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(age_days * 24 * 3600))
+                .unwrap();
+            d
+        };
+        let oldest = make("a-oldest", 5);
+        std::fs::write(oldest.join("owner"), "4242\n").unwrap();
+        let (b, c, newest) = (make("b", 4), make("c", 3), make("d-newest", 0));
+        let keep = Retention {
+            newest: 1,
+            max_age: Duration::from_secs(14 * 24 * 3600),
+            max_bytes: Some(100),
+        };
+        let running = |_: u32, _: i64| paddock_proc::Presence::Running;
+        let alive = |_: u32| paddock_proc::Presence::Running;
+        prune_run_logs_with(root.path(), &keep, &running, &alive, false, now);
+        assert!(oldest.exists(), "its owner still runs: never removed");
+        assert!(!b.exists() && !c.exists(), "the next oldest went to fit the limit");
+        assert!(newest.exists(), "the newest always stays");
+        // Control: the same folders with no owner file lose the oldest too.
+        let again = tempfile::tempdir().unwrap();
+        let d = again.path().join("a-oldest");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("events.clef"), vec![b'x'; 60]).unwrap();
+        std::fs::File::open(&d)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(5 * 24 * 3600))
+            .unwrap();
+        let n = again.path().join("n");
+        std::fs::create_dir(&n).unwrap();
+        std::fs::write(n.join("events.clef"), vec![b'x'; 60]).unwrap();
+        prune_run_logs_with(again.path(), &keep, &running, &alive, false, now);
+        assert!(!d.exists() && n.exists());
+    }
+
     #[test]
     fn retention_never_keeps_fewer_than_the_newest_n_rule_of_before() {
         let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 24 * 3600);

@@ -43,7 +43,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
     let land = land_dir();
-    let timeline = adapt_ci::collect(&mut client, a.run, land.as_deref()).map_err(|e| {
+    let timeline = adapt_ci::collect(&mut client, a.run, land.as_deref(), now_micros()).map_err(|e| {
         CliError::new(
             Exit::NotMeasured,
             format!(
@@ -81,11 +81,17 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             }
         ));
     }
+    lines.push("The file holds job, step, branch and runner names, times and outcomes; no token, argument or file content.".to_string());
     lines.push(trace::how_to_open(&a.out.display().to_string()));
     Ok(Report::new(
         serde_json::json!({"run": a.run, "file": a.out.display().to_string(), "spans": timeline.spans.len(), "notMeasured": gaps.len()}),
         lines.join("\n"),
     ))
+}
+
+/// The time of the reading, in microseconds since the epoch: what a job that is still queued waits up to.
+fn now_micros() -> i64 {
+    crate::ci_runs::time::now_secs() * 1_000_000
 }
 
 /// The error text with the token cut out: the token never reaches an error text (decision 834).

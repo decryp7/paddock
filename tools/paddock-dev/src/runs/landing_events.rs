@@ -65,12 +65,38 @@ fn micros(t: &str) -> Option<Micros> {
     crate::rfc3339::parse_ms(t).map(|ms| (ms * 1000.0).round() as Micros)
 }
 
-/// Whether the file's text says it dispatched or waited for run `run` (a `Run` field of an event, written by `Events::run`).
+/// The branch of the landing step that waited on run `run`, from the file's text: a `Run` event (`Events::run`) names it, and older
+/// files carry it in the wait step (`"What":"wait --ci-run <run>"`). `None` when the file says nothing about this run.
+pub fn branch_of_run(text: &str, run: u64) -> Option<String> {
+    text.lines().take(MAX_LINES).filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| {
+        let branch = v["Branch"].as_str().unwrap_or("").to_string();
+        match v["Event"].as_str() {
+            Some("run") if v["Run"].as_u64() == Some(run) => Some(branch),
+            Some("start") if v["Step"] == "wait" && waits_on(v["What"].as_str().unwrap_or(""), run) => Some(branch),
+            _ => None,
+        }
+    })
+}
+
+/// Whether a wait step's `What` (`wait --ci-run 11206`) names exactly run `run`.
+fn waits_on(what: &str, run: u64) -> bool {
+    let mut words = what.split_whitespace();
+    words.by_ref().any(|w| w == "--ci-run") && words.next().and_then(|n| n.parse::<u64>().ok()) == Some(run)
+}
+
+/// Whether the file's text says it waited on run `run`.
 pub fn names_run(text: &str, run: u64) -> bool {
-    text.lines()
-        .take(MAX_LINES)
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .any(|v| v["Event"] == "run" && v["Run"].as_u64() == Some(run))
+    branch_of_run(text, run).is_some()
+}
+
+/// The steps of the file's landing that belong to run `run`: only those of the branch that waited on it (a file can hold several
+/// branches), and the time of the file's last event.
+pub fn for_run(text: &str, run: u64) -> (Vec<LandingSpan>, Option<Micros>) {
+    let (spans, last) = parse(text);
+    match branch_of_run(text, run) {
+        Some(branch) => (spans.into_iter().filter(|s| s.branch == branch || s.branch.is_empty()).collect(), last),
+        None => (Vec::new(), last),
+    }
 }
 
 /// The newest `events.clef` under `<land folder>/<run folder>/` that names `run`, with its text. Read only; an unreadable folder is

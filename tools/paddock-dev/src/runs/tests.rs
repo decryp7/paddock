@@ -1,7 +1,7 @@
 //! Tests of the run timeline: the core names nothing outside itself, the trace file has the documented shape, every phase without
 //! data is drawn as "not measured" with its length, and a recorded run goes through the real reader to a file.
 
-use super::adapt_ci::{collect, timeline};
+use super::adapt_ci::{Landing, collect, timeline};
 use super::landing_events::{self, LandingSpan};
 use super::model::{Measure, Span, Timeline, human};
 use super::trace::{how_to_open, to_trace_json};
@@ -55,11 +55,19 @@ fn the_trace_is_an_array_of_complete_events_and_names_for_groups_and_lanes() {
     assert_eq!(x[0]["args"]["outcome"], "success");
     // Source and parent travel in the attributes, so another source needs no new format.
     let mut t2 = Timeline::new("r");
-    t2.push(Span::measured("g", "l", "n", 0, 1).with_source("shim").with_parent("step"));
-    let x2 = events(&to_trace_json(&t2)).into_iter().find(|e| e["ph"] == "X").unwrap();
+    let parent = t2.push(Span::measured("g", "l", "p", 0, 2));
+    t2.push(Span::measured("g", "l", "n", 0, 1).with_source("shim").with_parent(parent));
+    let x2 = events(&to_trace_json(&t2))
+        .into_iter()
+        .find(|e| e["ph"] == "X" && e["name"] == "n")
+        .unwrap();
     assert_eq!(
-        (x2["args"]["source"].as_str(), x2["args"]["parent"].as_str()),
-        (Some("shim"), Some("step"))
+        (
+            x2["args"]["source"].as_str(),
+            x2["args"]["parent"].as_u64(),
+            x2["args"]["id"].as_u64()
+        ),
+        (Some("shim"), Some(parent as u64), Some(2))
     );
     assert_ne!(x[0]["pid"], x[1]["pid"], "two groups, two tracks");
     let names: Vec<&str> = v
@@ -144,17 +152,21 @@ fn job(created: Option<i64>, steps: Vec<StepTimes>) -> JobTimes {
     }
 }
 
+/// The timeline with no landing found, read at 1000 s.
+fn tl(run: &RunTimes, jobs: &[JobTimes]) -> Timeline {
+    timeline(run, jobs, Landing::NotFound("none in this test".into()), NOW)
+}
+
+/// The reading time of the tests: 1000 s after the epoch.
+const NOW: i64 = 1_000_000_000;
+
 fn of<'a>(t: &'a Timeline, group: &str, lane: &str) -> Vec<&'a Span> {
     t.spans.iter().filter(|s| s.group == group && s.lane == lane).collect()
 }
 
 #[test]
 fn a_job_without_a_created_time_has_its_queue_drawn_as_not_measured_with_a_length() {
-    let t = timeline(
-        &run(),
-        &[job(None, vec![step("a", Some(20_000_000), Some(60_000_000), "success")])],
-        None,
-    );
+    let t = tl(&run(), &[job(None, vec![step("a", Some(20_000_000), Some(60_000_000), "success")])]);
     let q = of(&t, "build", "queue");
     assert_eq!(q.len(), 1);
     assert!(
@@ -164,7 +176,7 @@ fn a_job_without_a_created_time_has_its_queue_drawn_as_not_measured_with_a_lengt
     );
     assert_eq!(q[0].duration(), 10_000_000, "from the run's start to the job's start");
     // Control: with a created time the same phase is measured.
-    let t = timeline(&run(), &[job(Some(12_000_000), vec![])], None);
+    let t = tl(&run(), &[job(Some(12_000_000), vec![])]);
     assert!(of(&t, "build", "queue")[0].is_measured());
     assert_eq!(of(&t, "build", "queue")[0].duration(), 8_000_000);
 }
@@ -176,7 +188,7 @@ fn a_step_without_times_and_the_stretches_no_step_covers_are_never_a_silent_gap(
         step("two", None, None, "failure"),
         step("three", Some(45_000_000), Some(50_000_000), "success"),
     ];
-    let t = timeline(&run(), &[job(Some(12_000_000), steps)], None);
+    let t = tl(&run(), &[job(Some(12_000_000), steps)]);
     let s = of(&t, "build", "steps");
     let two = s.iter().find(|x| x.name == "two").unwrap();
     assert!(!two.is_measured());
@@ -192,7 +204,7 @@ fn a_skipped_step_is_a_point_and_a_short_hand_over_is_no_gap() {
         step("skipped", None, None, "skipped"),
         step("one", Some(21_000_000), Some(60_000_000), "success"),
     ];
-    let t = timeline(&run(), &[job(Some(12_000_000), steps)], None);
+    let t = tl(&run(), &[job(Some(12_000_000), steps)]);
     let s = of(&t, "build", "steps");
     assert!(s[0].is_measured() && s[0].duration() == 0 && s[0].outcome.as_deref() == Some("skipped"));
     assert!(s.iter().all(|x| x.is_measured()), "a 1 s hand-over is not drawn: {s:?}");
@@ -202,7 +214,7 @@ fn a_skipped_step_is_a_point_and_a_short_hand_over_is_no_gap() {
 fn a_run_with_no_created_time_draws_its_first_phase_as_not_measured() {
     let mut r = run();
     r.created = None;
-    let t = timeline(&r, &[], None);
+    let t = tl(&r, &[]);
     let first = of(&t, "run 7", "run").into_iter().find(|s| s.name == "created to started").unwrap();
     assert!(!first.is_measured());
 }
@@ -225,7 +237,15 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
             outcome: None,
         },
     ];
-    let t = timeline(&run(), &[], Some((&spans, Some(40))));
+    let t = timeline(
+        &run(),
+        &[],
+        Landing::Found {
+            spans: &spans,
+            last: Some(40),
+        },
+        NOW,
+    );
     let l = of(&t, "landing", "phases");
     assert!(l[0].is_measured() && l[0].outcome.as_deref() == Some("ok"));
     assert!(!l[1].is_measured() && l[1].end == 40, "{:?}", l[1]);
@@ -289,4 +309,176 @@ fn a_run_the_server_does_not_have_is_an_error_naming_it() {
     let mut client = Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t");
     let e = collect(&mut client, 5, None).unwrap_err();
     assert!(e.contains("run 5"), "{e}");
+}
+
+/// Epoch microseconds of 2026-11-26T13:34:42Z, 13:34:43Z, 13:34:44Z, 13:35:10Z, 13:36:23Z and 13:49:33Z (recorded run 9180).
+const T_42: i64 = 1_795_700_082_000_000;
+const T_43: i64 = 1_795_700_083_000_000;
+const T_44: i64 = 1_795_700_084_000_000;
+const T_1510: i64 = 1_795_700_110_000_000;
+const T_3623: i64 = 1_795_700_183_000_000;
+const T_4933: i64 = 1_795_700_973_000_000;
+
+fn recorded(name: &str, run: u64) -> Timeline {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(name);
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    let mut client = Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t");
+    collect(&mut client, run, None, NOW).unwrap()
+}
+
+/// Exact starts and lengths of the run, one job and one step of the recorded run 9180. The run's own times are written with +08:00,
+/// the jobs' with Z: the same instant must be the same number.
+#[test]
+fn the_run_a_job_and_a_step_have_their_exact_start_and_length_and_zones_agree() {
+    let t = recorded("green-full-v3", 9180);
+    let g = "run 9180";
+    let wait = of(&t, g, "run").into_iter().find(|s| s.name == "created to started").unwrap();
+    assert_eq!(
+        (wait.start, wait.duration()),
+        (T_42, 1_000_000),
+        "created 21:34:42+08:00 is 13:34:42Z"
+    );
+    let running = of(&t, g, "run").into_iter().find(|s| s.name == "running").unwrap();
+    assert_eq!(
+        (running.start, running.end),
+        (T_43, T_4933),
+        "started 21:34:43+08:00, ended 21:49:33+08:00"
+    );
+    let plan = "plan (affected projects)";
+    let queue = of(&t, plan, "queue");
+    assert_eq!(
+        (queue[0].start, queue[0].duration()),
+        (T_42, 1_000_000),
+        "the job's created and started are Z times"
+    );
+    let job = of(&t, plan, "job");
+    assert_eq!((job[0].start, job[0].end), (T_43, T_3623));
+    let checkout = of(&t, plan, "steps")
+        .into_iter()
+        .find(|s| s.name == "Run actions/checkout@v4")
+        .unwrap();
+    assert_eq!((checkout.start, checkout.end), (T_44, T_1510));
+}
+
+/// A rerun (run 9280, attempt 2): its jobs keep the times of the attempt that ran them, which are before this attempt's created time.
+#[test]
+fn a_rerun_is_drawn_with_no_wait_and_no_time_that_runs_backwards() {
+    let t = recorded("failing-step-rerun", 9280);
+    assert!(t.title.contains("(attempt 2)"), "{}", t.title);
+    let first = of(&t, "run 9280", "run")
+        .into_iter()
+        .find(|s| s.name.starts_with("created to"))
+        .unwrap();
+    assert!(
+        !first.is_measured() && first.name == "created to start of this attempt",
+        "{first:?}"
+    );
+    let q = of(&t, "plan (affected projects)", "queue");
+    assert!(
+        matches!(&q[0].measure, Measure::NotMeasured(r) if r.contains("carried over from an earlier attempt")),
+        "{:?}",
+        q[0]
+    );
+    assert!(t.spans.iter().all(|s| s.end >= s.start), "no span runs backwards");
+    assert!(
+        t.spans
+            .iter()
+            .filter(|s| s.is_measured() && s.lane == "queue")
+            .all(|s| s.duration() < 3600 * 1_000_000),
+        "no measured wait is the length of the first attempt"
+    );
+}
+
+fn plain(name: &str, status: &str, conclusion: &str, created: Option<i64>, completed: Option<i64>) -> JobTimes {
+    JobTimes {
+        id: 9,
+        name: name.into(),
+        status: status.into(),
+        conclusion: conclusion.into(),
+        created,
+        completed,
+        ..JobTimes::default()
+    }
+}
+
+#[test]
+fn a_skipped_job_is_a_point_a_cancelled_one_waited_until_it_ended_and_a_queued_one_waits_until_now() {
+    let jobs = [
+        plain("skip", "completed", "skipped", Some(5_000_000), Some(5_000_000)),
+        plain("cancel", "completed", "cancelled", Some(5_000_000), Some(25_000_000)),
+        plain("queued", "queued", "", Some(5_000_000), None),
+    ];
+    let t = tl(&run(), &jobs);
+    let skip = &t.spans.iter().find(|s| s.group == "skip").unwrap();
+    assert!(skip.is_measured() && skip.duration() == 0 && skip.name == "skipped" && skip.outcome.as_deref() == Some("skipped"));
+    let cancel = &t.spans.iter().find(|s| s.group == "cancel").unwrap();
+    assert!(
+        cancel.is_measured() && cancel.duration() == 20_000_000 && cancel.outcome.as_deref() == Some("cancelled"),
+        "{cancel:?}"
+    );
+    let queued = &t.spans.iter().find(|s| s.group == "queued").unwrap();
+    assert!(
+        queued.is_measured() && queued.name == "still waiting" && queued.end == NOW && queued.start == 5_000_000,
+        "{queued:?}"
+    );
+    assert!(
+        t.spans
+            .iter()
+            .filter(|s| matches!(s.group.as_str(), "skip" | "cancel" | "queued"))
+            .all(|s| s.name != "waiting for a runner"),
+        "no job is said to wait for a runner"
+    );
+}
+
+#[test]
+fn a_landing_that_is_not_found_is_one_span_that_says_so_and_the_file_command_prints_it() {
+    let t = tl(&run(), &[]);
+    let l = of(&t, "landing", "phases");
+    assert_eq!(l.len(), 1);
+    assert!(matches!(&l[0].measure, Measure::NotMeasured(r) if r == "none in this test"));
+    // Through the reader with no landing folder and with an empty one.
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/green-full-v3");
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    let mut client = Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t");
+    let empty = tempfile::tempdir().unwrap();
+    let t = collect(&mut client, 9180, Some(empty.path()), NOW).unwrap();
+    let l = of(&t, "landing", "phases");
+    assert!(
+        matches!(&l[0].measure, Measure::NotMeasured(r) if r.contains("no kept landing event file")),
+        "{l:?}"
+    );
+}
+
+#[test]
+fn an_older_event_file_is_found_by_its_wait_step_and_only_the_branch_of_that_run_is_drawn() {
+    let line = |t: &str, e: &str, id: &str, step: &str, branch: &str, what: &str| {
+        format!(
+            r#"{{"@t":"2026-12-20T10:00:{t}.000000Z","Event":"{e}","EventId":"{id}","Step":"{step}","Branch":"{branch}","What":"{what}"}}"#
+        )
+    };
+    let text = [
+        line("00", "start", "x.1", "fetch", "branch-a", "fetch"),
+        line("01", "end", "x.1", "fetch", "branch-a", ""),
+        line("02", "start", "x.2", "wait", "branch-a", "wait --ci-run 11205"),
+        line("03", "end", "x.2", "wait", "branch-a", ""),
+        line("04", "start", "x.3", "fetch", "branch-b", "fetch"),
+        line("05", "end", "x.3", "fetch", "branch-b", ""),
+        line("06", "start", "x.4", "wait", "branch-b", "wait --ci-run 11206"),
+        line("07", "end", "x.4", "wait", "branch-b", ""),
+    ]
+    .join("\n");
+    assert_eq!(landing_events::branch_of_run(&text, 11206).as_deref(), Some("branch-b"));
+    assert!(
+        landing_events::branch_of_run(&text, 1120).is_none(),
+        "an id is matched whole, never as a prefix"
+    );
+    let (spans, _) = landing_events::for_run(&text, 11206);
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    assert!(spans.iter().all(|s| s.branch == "branch-b"));
+    // The newer `Run` event names the branch the same way.
+    let newer = format!(
+        "{text}\n{}",
+        r#"{"@t":"2026-12-20T10:00:08.000000Z","Event":"run","Branch":"branch-c","Run":11300}"#
+    );
+    assert_eq!(landing_events::branch_of_run(&newer, 11300).as_deref(), Some("branch-c"));
 }

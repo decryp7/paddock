@@ -50,7 +50,10 @@ pub fn to_trace_json(t: &Timeline) -> String {
         if !s.source.is_empty() {
             args.insert("source".into(), json!(s.source));
         }
-        if let Some(p) = &s.parent {
+        if let Some(id) = s.id {
+            args.insert("id".into(), json!(id));
+        }
+        if let Some(p) = s.parent {
             args.insert("parent".into(), json!(p));
         }
         if let Some(o) = &s.outcome {
