@@ -678,8 +678,9 @@ pub(crate) fn start_stamp(backend: &Backend, basedirs: &[(String, String)]) -> S
 ///
 /// 3 (sccache 0.22.0, decision 826 of 2026-12-20): an older tool that has the check above (format 2) refuses to restart, and so to put
 /// the previous release back over, a server this tool started; a tool without the check (format 1) is only warned about by this one.
-/// A revert of the pinned version keeps format 3: otherwise `restart` of the reverted tool would refuse to replace the newer server's
-/// setup no longer, and an older tool could put the old release back unnoticed. The pair (release, format) is held by a test.
+/// To go back to an older release, revert only the pin and its checksums, keep format 3 and change the pair test
+/// (`the_release_pin_and_the_setup_format_are_one_pair`) to the older release with 3: format 3 is what makes an older tool refuse to
+/// replace a server this tool set up, and lowering it would let one put the previous release back unnoticed.
 const STAMP_FORMAT: u32 = 3;
 
 /// The file beside the stamp that holds the format of the tool that started the server.
@@ -1684,6 +1685,12 @@ pub fn restart(env: &HashMap<String, String>, max: Duration) -> Result<String, S
     )
 }
 
+/// What the stop left to judge after the start: who listened before it and what the stop answered.
+struct Stopped {
+    before: Option<paddock_proc::ProcessId>,
+    note: String,
+}
+
 /// What `restart` also puts right: the program whose copy the shim starts the server through (`None`: not recorded, as in a test that
 /// has no tool to copy) and the worktree root whose `.cargo/config.toml` names the shim (`None`: not checked).
 struct Setup {
@@ -1726,6 +1733,7 @@ fn after_start(
     launch: Option<&Path>,
     setup: &Setup,
     look: &Look<'_>,
+    stopped: Option<&Stopped>,
 ) -> Result<Vec<String>, String> {
     let port = server_port(env);
     let tools = tool_cache::home(env)?.join("tools").join("sccache");
@@ -1734,9 +1742,28 @@ fn after_start(
     match program.as_deref().and_then(|c| program_version(c, &tools)) {
         Some(v) if v == SCCACHE_VERSION && program.as_deref().and_then(|c| program_path(c, &tools)).as_deref() == Some(bin) => {}
         Some(v) => {
+            let gone = !tools.join(&v).join("sccache").is_file();
+            let who = match stopped {
+                Some(st) if st.before.is_some() && (look.listener_id)(port_n) == st.before => format!(
+                    "the old server is still the listener: it did not end ({}); no other tool started it",
+                    st.note
+                ),
+                Some(st) => format!("a tool of another checkout started it first (the stop: {})", st.note),
+                None => "it came up without this restart's stop".to_string(),
+            };
+            let next = if gone {
+                format!(
+                    "its program file {}/{v}/sccache is gone: put that release back there first (or end the server process yourself)",
+                    tools.display()
+                )
+            } else {
+                format!(
+                    "stop it with its own program once nothing compiles ({}/{v}/sccache --stop-server)",
+                    tools.display()
+                )
+            };
             return Err(format!(
-                "after the start the server on port {port} runs release {v}, not {SCCACHE_VERSION}: a tool of another checkout started it first. Next: stop it with its own program once nothing compiles ({}/{v}/sccache --stop-server) and run `./dev sccache restart` again; merge main into the worktrees that still pin {v}",
-                tools.display()
+                "after the start the server on port {port} runs release {v}, not {SCCACHE_VERSION}: {who}. Next: {next}, then run `./dev sccache restart` again; merge main into the worktrees that still pin {v}"
             ));
         }
         None => {
@@ -1766,7 +1793,11 @@ fn after_start(
                 root.display(),
                 rustc_wrapper_for(bin).display()
             )),
-            Ok(MachineConfig::Current | MachineConfig::Foreign) => {}
+            Ok(MachineConfig::Current) => {}
+            Ok(MachineConfig::Foreign) => fixed.push(format!(
+                "the shared configuration {}/.cargo/config.toml is not this tool's, so it was left as it is and may name another shim",
+                root.display()
+            )),
             Err(e) => {
                 return Err(format!(
                     "the shared configuration {}/.cargo/config.toml could not be checked or put right: {e}",
@@ -1774,6 +1805,8 @@ fn after_start(
                 ));
             }
         }
+    } else if setup.exe.is_some() {
+        fixed.push("no worktree root is set (git config paddock.worktreeRoot), so the shared configuration was not checked".to_string());
     }
     Ok(fixed)
 }
@@ -1795,6 +1828,7 @@ fn restart_with_setup(
     // A restart by hand puts the server right: the bypass about the old one ends.
     probe::clear_bypass(&run, &port);
     let mut launch = None;
+    let mut stopped: Option<Stopped> = None;
     if listening(env) {
         let port_n: u16 = port.parse().map_err(|_| format!("`{port}` is not a port"))?;
         let tools = tool_cache::home(env)?.join("tools").join("sccache");
@@ -1827,16 +1861,29 @@ fn restart_with_setup(
             .and_then(|c| program_path(&c, &tools))
             .ok_or_else(|| format!("the server on port {port} is not ours any more; it is not touched"))?;
         let server = server.via(&running);
+        (look.say)(&format!(
+            "local-sccache: restart waits for the server on port {port} ({}, program {}) until no compile runs through it, at most {} s",
+            (look.listener_id)(port_n).map_or_else(|| "pid unknown".to_string(), |id| format!("{id:?}")),
+            running.display(),
+            max.as_secs()
+        ));
         let started = std::time::Instant::now();
         loop {
             match idle_now(&server, env, look, port_n) {
                 Idle::Quiet => break,
                 Idle::Unreadable(why) => {
+                    let next = if running.is_file() {
+                        format!("stop it yourself (`{} --stop-server`)", running.display())
+                    } else {
+                        format!(
+                            "its program file {} is gone: put that release back there first (or end the server process yourself), then stop it",
+                            running.display()
+                        )
+                    };
                     return Err(format!(
-                        "the statistics of the server on port {port} cannot be read with its own program {} ({}); it is left running, nothing was measured about builds. Next: stop it yourself (`{} --stop-server`) and run `./dev sccache restart` again",
+                        "the statistics of the server on port {port} cannot be read with its own program {} ({}); it is left running, nothing was measured about builds. Next: {next}, and run `./dev sccache restart` again",
                         running.display(),
-                        why.trim(),
-                        running.display()
+                        why.trim()
                     ));
                 }
                 Idle::Busy => {}
@@ -1853,7 +1900,16 @@ fn restart_with_setup(
         if !port_n_is_ours(look, port_n, &tools) {
             return Err(format!("the server on port {port} is not ours any more; it is not touched"));
         }
-        let _ = server.call("--stop-server").run(env, &mut std::io::sink());
+        let before = (look.listener_id)(port_n);
+        let stop = server.call("--stop-server").run(env, &mut std::io::sink());
+        stopped = Some(Stopped {
+            before,
+            note: match &stop {
+                Ok(r) if r.success => "its --stop-server answered".to_string(),
+                Ok(r) => format!("its --stop-server failed ({}): {}", r.how, tail(&r.stderr, 2).trim()),
+                Err(e) => format!("its --stop-server could not be run: {e}"),
+            },
+        });
         let gone = std::time::Instant::now();
         while listening(env) && gone.elapsed() < unbind_wait {
             std::thread::sleep(Duration::from_millis(100));
@@ -1865,11 +1921,11 @@ fn restart_with_setup(
     }
     match prepare_look(env, Install::OnDemand, std::env::current_dir().ok().as_deref(), look) {
         Outcome::Ready(r) => {
-            let fixed = after_start(env, &run, &bin, launch.as_deref(), setup, look)?;
+            let fixed = after_start(env, &run, &bin, launch.as_deref(), setup, look, stopped.as_ref())?;
             let tail = if fixed.is_empty() {
                 String::new()
             } else {
-                format!("; put right after the start: {}", fixed.join("; "))
+                format!("; also: {}", fixed.join("; "))
             };
             Ok(format!(
                 "the sccache server on port {port} runs release {SCCACHE_VERSION} with the current settings ({} variable(s) for builds){tail}",
@@ -1915,7 +1971,7 @@ fn version_notice(env: &HashMap<String, String>, running: &str) -> String {
         )
     } else {
         format!(
-            "::warning::local-sccache: the sccache server on port {port} runs release {running}, newer than the {SCCACHE_VERSION} this tool pins: this worktree is behind main. It is used as it is. Next: merge origin/main into this worktree."
+            "::warning::local-sccache: the sccache server on port {port} runs release {running}, newer than the {SCCACHE_VERSION} this tool pins (this worktree is behind main, or the pin was reverted on purpose). It is used as it is. Next: merge origin/main into this worktree, or run `./dev sccache restart` from this checkout if the older release is wanted."
         )
     }
 }
@@ -4057,6 +4113,160 @@ mod tests {
             calls(&older).iter().any(|c| c == "--stop-server"),
             "positive control: the old server was stopped"
         );
+    }
+
+    /// `after_start` with the program on the port given by `program`, the pid of the listener by `pid`, the given `stopped` and setup.
+    #[cfg(unix)]
+    fn after_start_with(
+        program: Option<String>,
+        pid: Option<paddock_proc::ProcessId>,
+        stopped: Option<&Stopped>,
+        setup: &Setup,
+        launch: Option<&Path>,
+    ) -> (Result<Vec<String>, String>, tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let env = super::private_run::private_env(home.path(), 47_010).unwrap();
+        let bin = install_path(&env).unwrap();
+        let run = run_folder(&env).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let who = move |_: u16| program.clone();
+        let kids = |_: u16| false;
+        let say = |_: &str| {};
+        let id = move |_: u16| pid;
+        let look = Look {
+            program_of: &who,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::ZERO,
+            listener_id: &id,
+            limits: probe::Limits::real(),
+        };
+        let out = after_start(&env, &run, &bin, launch, setup, &look, stopped);
+        (out, home, bin)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn after_the_start_an_unknown_program_on_the_port_is_an_error_and_so_is_another_release() {
+        let none = Setup { exe: None, root: None };
+        let (out, _h, _) = after_start_with(Some("/usr/local/bin/other".into()), None, None, &none, None);
+        assert!(out.unwrap_err().contains("cannot be told or is not this tool's"));
+        let (out, _h, _) = after_start_with(None, None, None, &none, None);
+        assert!(out.unwrap_err().contains("cannot be told"), "no program at all is not proof either");
+        // The pinned program itself is a success (positive control for the two errors above).
+        let home = tempfile::tempdir().unwrap();
+        let env = super::private_run::private_env(home.path(), 47_010).unwrap();
+        let pinned = install_path(&env).unwrap().display().to_string();
+        let (out, _h, _) = after_start_with(Some(pinned), None, None, &none, None);
+        assert_eq!(out, Ok(vec![]));
+    }
+
+    /// A stop that did not end the old server is not "a tool of another checkout started it": the pid before and after is compared.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_stop_is_named_as_such_and_not_blamed_on_another_checkout() {
+        let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+        let other = paddock_proc::ProcessId::of(1).unwrap();
+        let stopped = Stopped {
+            before: Some(me),
+            note: "its --stop-server failed (exit 1): boom".into(),
+        };
+        let err_with = |listener_now: paddock_proc::ProcessId| {
+            let home = tempfile::tempdir().unwrap();
+            let env = super::private_run::private_env(home.path(), 47_011).unwrap();
+            let bin = install_path(&env).unwrap();
+            let old = bin.parent().unwrap().parent().unwrap().join("0.19.0").join("sccache");
+            std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+            std::fs::write(&old, b"x").unwrap();
+            let run = run_folder(&env).unwrap();
+            std::fs::create_dir_all(&run).unwrap();
+            let program = old.display().to_string();
+            let who = move |_: u16| Some(program.clone());
+            let (kids, say) = (|_: u16| false, |_: &str| {});
+            let id = move |_: u16| Some(listener_now);
+            let look = Look {
+                program_of: &who,
+                has_children: &kids,
+                say: &say,
+                idle_window: Duration::ZERO,
+                listener_id: &id,
+                limits: probe::Limits::real(),
+            };
+            after_start(&env, &run, &bin, None, &Setup { exe: None, root: None }, &look, Some(&stopped)).unwrap_err()
+        };
+        // The same listener as before the stop: the stop did not end it.
+        let same = err_with(me);
+        assert!(
+            same.contains("did not end") && same.contains("boom") && !same.contains("another checkout"),
+            "{same}"
+        );
+        let changed = err_with(other);
+        assert!(
+            changed.contains("another checkout started it first") && changed.contains("boom"),
+            "{changed}"
+        );
+    }
+
+    /// The launcher file and the shared configuration are read again after the start and put right when something wrote them in the gap;
+    /// a configuration that is not this tool's, and a missing worktree root, are named in the result.
+    #[cfg(unix)]
+    #[test]
+    fn after_the_start_launcher_and_configuration_are_put_right_and_the_odd_cases_are_named() {
+        let home = tempfile::tempdir().unwrap();
+        let env = super::private_run::private_env(home.path(), 47_010).unwrap();
+        let bin = install_path(&env).unwrap();
+        let run = run_folder(&env).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        let launch = bin.with_file_name("launch");
+        let root = home.path().join("root");
+        let config = root.join(".cargo").join("config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let old_shim = "old-shim-path";
+        std::fs::write(&config, format!("{MACHINE_CONFIG_MARK}\n[build]\nrustc-wrapper = {old_shim:?}\n")).unwrap();
+        std::fs::write(run.join("launcher"), "old-launcher").unwrap();
+        let setup = Setup {
+            exe: Some(home.path().join("tool")),
+            root: Some(root.clone()),
+        };
+        let who = {
+            let p = bin.display().to_string();
+            move |_: u16| Some(p.clone())
+        };
+        let (kids, say, id) = (|_: u16| false, |_: &str| {}, |_: u16| None);
+        let look = Look {
+            program_of: &who,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::ZERO,
+            listener_id: &id,
+            limits: probe::Limits::real(),
+        };
+        let notes = after_start(&env, &run, &bin, Some(&launch), &setup, &look, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(run.join("launcher")).unwrap().trim(),
+            launch.display().to_string()
+        );
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(
+            text.contains(&rustc_wrapper_for(&bin).display().to_string()) && !text.contains(old_shim),
+            "{text}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("launcher file named")) && notes.iter().any(|n| n.contains("named another shim")),
+            "{notes:?}"
+        );
+        // Not this tool's file: left alone and named.
+        std::fs::write(&config, "[build]\njobs = 2\n").unwrap();
+        let notes = after_start(&env, &run, &bin, Some(&launch), &setup, &look, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[build]\njobs = 2\n");
+        assert!(notes.iter().any(|n| n.contains("not this tool's")), "{notes:?}");
+        // No worktree root: said.
+        let no_root = Setup {
+            exe: setup.exe.clone(),
+            root: None,
+        };
+        let notes = after_start(&env, &run, &bin, Some(&launch), &no_root, &look, None).unwrap();
+        assert!(notes.iter().any(|n| n.contains("no worktree root")), "{notes:?}");
     }
 
     /// An old checkout's tool that takes the port first (its launcher ran in the gap) is a failure with the next step, never a success.
