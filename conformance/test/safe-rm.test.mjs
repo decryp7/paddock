@@ -3,11 +3,11 @@
 // and sh against a scratch tree and checks both the exit code and what is left on disk.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { makeTempDir } from './helpers.mjs';
 
 const LIB = join(dirname(fileURLToPath(import.meta.url)), '..', 'ci', 'safe-rm.sh');
 /** The parity table the Rust guard's tests read too (tools/paddock-dev/src/safe_remove/guard.rs). */
@@ -22,7 +22,7 @@ function safeRm(shell, args, home) {
 }
 
 function tree() {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'safe-rm-')));
+  const base = realpathSync(makeTempDir('safe-rm-'));
   const root = join(base, 'root');
   const home = join(base, 'home');
   mkdirSync(join(root, 'a', 'b'), { recursive: true });
@@ -135,7 +135,7 @@ for (const shell of SHELLS) {
     assert.ok(rows.length >= 15, `the table was read (${rows.length} rows)`);
     for (const row of rows) {
       const [name, root, target, result, goneRel] = row.split('\t');
-      const b = realpathSync(mkdtempSync(join(tmpdir(), 'safe-rm-parity-')));
+      const b = realpathSync(makeTempDir('safe-rm-parity-'));
       try {
         mkdirSync(join(b, 'root', 'a', 'b'), { recursive: true });
         writeFileSync(join(b, 'root', 'a', 'b', 'f'), 'x');

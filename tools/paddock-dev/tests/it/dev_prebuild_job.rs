@@ -132,7 +132,20 @@ fn findings(ci: &str) -> Vec<String> {
     match at {
         None => out.push(format!("no step runs `{KIT_RUN}`")),
         Some(at) => {
-            let mine: Vec<String> = steps[..at].iter().map(|s| signature(s)).collect();
+            // The one step the legs do not repeat is the job's own temp folder: their `build-jobs` action starts with it (run 11070: Git
+            // bash's /tmp, the runner user's shared temp folder, vanished in the middle of the script step and `mktemp` failed).
+            const OWN_TEMP: &str = "./.gitea/actions/job-tmpdir";
+            let temp_steps = steps[..at].iter().filter(|s| s.get_text("uses") == Some(OWN_TEMP)).count();
+            if temp_steps != 1 {
+                out.push(format!(
+                    "the job must use {OWN_TEMP} exactly once before the script step (it has {temp_steps}): the script makes temp files"
+                ));
+            }
+            let mine: Vec<String> = steps[..at]
+                .iter()
+                .filter(|s| s.get_text("uses") != Some(OWN_TEMP))
+                .map(|s| signature(s))
+                .collect();
             if mine.is_empty() {
                 out.push("the job has no steps before the script step".to_string());
             }
@@ -295,6 +308,9 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
             "    runs-on: windows-latest\n    defaults:\n      run:\n        shell: bash\n    env:\n      CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n    steps:",
             1,
         )
+    });
+    broken("the job has no temp folder of its own before the script step", &|t| {
+        t.replacen("      - uses: ./.gitea/actions/job-tmpdir\n\n", "", 1)
     });
     broken("the job uses the build-jobs action, whose failure would fail it", &|t| {
         t.replace(

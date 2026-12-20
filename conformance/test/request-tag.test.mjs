@@ -1,12 +1,11 @@
 // The tag request (.gitea/workflows/tag.yml, conformance/ci/request-tag.mjs): the checks, and the workflow's structure.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { checkNotSkipCi, checkVerdict, checkVersion, gateWorkflow, parseTag, runChecks, summary } from '../ci/request-tag.mjs';
-import { PADDOCK } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
 import { job as jobOf, loadWorkflow, needsOf } from './lib/workflow.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -104,7 +103,7 @@ test('the verdict is read from the last line, so tool chatter before it does not
  * verdict, so the CLI's own call was never run (broken since 3f876f2af, 2026-11-12).
  */
 function cliCiRow(devScript) {
-  const base = mkdtempSync(join(tmpdir(), 'request-tag-cli-'));
+  const base = makeTempDir('request-tag-cli-');
   const cwd = join(base, 'root');
   const decoys = join(base, 'path');
   try {

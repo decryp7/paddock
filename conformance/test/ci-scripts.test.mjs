@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +10,7 @@ import { checkPin, defaultGrant, defaultSign, executableIn, grantCommand, instal
 import { decide, tagFor } from '../ci/plan.mjs';
 import { isTagRun } from '../src/util/is-tag-run.mjs';
 import { firstLaunch, releaseNotes } from '../ci/release-notes.mjs';
-import { makeApp, PADDOCK, pe } from './helpers.mjs';
+import { makeApp, makeTempDir, PADDOCK, pe } from './helpers.mjs';
 
 const CI = join(dirname(fileURLToPath(import.meta.url)), '..', 'ci');
 const node = (script, args, env = {}, cwd) => spawnSync(process.execPath, [join(CI, script), ...args], { encoding: 'utf8', cwd, env: { PATH: process.env.PATH, ...env } });
@@ -170,7 +169,7 @@ test('install-test-browser: a failed signature is an error naming the next step;
 });
 
 test('install-test-browser on a developer Mac signs nothing: the real hook ends before any keychain', { skip: process.platform !== 'darwin' && 'macOS' }, () => {
-  const home = mkdtempSync(join(tmpdir(), 'paddock-dev-mac-'));
+  const home = makeTempDir('paddock-dev-mac-');
   try {
     const exe = executableIn(home, 'mac-arm64');
     const [cmd, args] = signCommand(exe, 'darwin');
@@ -183,7 +182,7 @@ test('install-test-browser on a developer Mac signs nothing: the real hook ends 
 });
 
 test('install-test-browser: a fresh and a reused install both sign the browser', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'paddock-cft-sign-'));
+  const dir = makeTempDir('paddock-cft-sign-');
   try {
     const bytes = Buffer.from('zip');
     const pin = { version: '1.0.0', base: 'https://example.test', sums: { 'mac-arm64': createHash('sha256').update(bytes).digest('hex') } };
@@ -359,7 +358,7 @@ for (const [label, stub] of [['exits 1', 'process.exit(1);'], ['throws', "throw 
   for (const [where, env] of [['a tag', { ...TAG, TAURI_SIGNING_PRIVATE_KEY: 'SECRETKEY', TAURI_UPDATER_PUBKEY: PUB }], ['a non-tag run', { GITHUB_ACTIONS: 'true', GITHUB_REF: 'refs/heads/main', TAURI_UPDATER_PUBKEY: PUB }]]) {
     test(`tauri-bundle: an is-tag-run.mjs that ${label} fails the step on ${where} before anything runs`, () => {
       const root = signedRepo();
-      const ci = join(mkdtempSync(join(tmpdir(), 'paddock-bundle-ci-')), 'conformance');
+      const ci = join(makeTempDir('paddock-bundle-ci-'), 'conformance');
       for (const d of ['ci', 'release', 'src/util']) cpSync(join(CI, '..', d), join(ci, d), { recursive: true });
       writeFileSync(join(ci, 'src/util/is-tag-run.mjs'), `${stub}\n`);
       const r = spawnSync('bash', [join(ci, 'ci', 'tauri-bundle.sh'), 'deb'], {
