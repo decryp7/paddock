@@ -262,6 +262,14 @@ fn hash_from(script: &Path, cwd: &Path) -> (Option<i32>, String, String) {
     )
 }
 
+/// The lines the wrapper itself wrote: Git bash on a Windows runner whose job has no `/tmp` prints its own start-up warning first.
+// message-filter: that warning is bash's, not the wrapper's, and carries no fact the test could select on
+fn wrapper_lines(err: &str) -> Vec<&str> {
+    err.lines()
+        .filter(|l| !l.starts_with("bash.exe: warning: could not find /tmp"))
+        .collect()
+}
+
 /// Another tree's script run from this folder used to build and use this folder's tool without a word (24 merge-check results were
 /// wrong once): it now stops with exit 2 and one line that names both trees and the command that works. Nothing runs.
 #[test]
@@ -270,7 +278,7 @@ fn another_trees_script_run_from_this_folder_stops_and_names_both_trees_and_the_
     let (code, out, err) = hash_from(&a.root().join("dev"), b.root());
     assert_eq!(code, Some(2), "stdout: {out} stderr: {err}");
     assert!(out.is_empty(), "nothing is printed to stdout: {out}");
-    assert_eq!(err.lines().count(), 1, "one line: {err}");
+    assert_eq!(wrapper_lines(&err).len(), 1, "one line: {err}");
     // The physical spelling is `pwd -P`'s; on Windows canonicalize gives a `\\?\` form, so the names are read on unix only.
     if !cfg!(unix) {
         return;
@@ -291,7 +299,7 @@ fn a_current_tree_without_its_own_dev_file_stops_too() {
     std::fs::remove_file(b.root().join("dev")).unwrap();
     let (code, _, err) = hash_from(&a.root().join("dev"), b.root());
     assert_eq!(code, Some(2), "{err}");
-    assert_eq!(err.lines().count(), 1, "one line: {err}");
+    assert_eq!(wrapper_lines(&err).len(), 1, "one line: {err}");
 }
 
 /// Controls: the check asks for the same file, never the same spelling.
