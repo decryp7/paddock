@@ -382,7 +382,9 @@ test('dev run_bounded polls in tenths of a second and keeps its limit in seconds
   rmSync(flag, { force: true });
   const done = run(`run_bounded 30 sh -c 'while [ ! -f "${flag}" ]; do :; done; exit 3'; echo rc=$?`);
   assert.match(done.stdout, /rc=3/, done.stderr);
-  assert.deepEqual(read(log).trim().split('\n'), ['1']);
+  // How many polls it took depends on how fast the command starts (the fake sleep returns at once), so only their kind is asserted.
+  const waited = read(log).trim().split('\n');
+  assert.ok(waited.length >= 1 && waited.every((w) => w === '1'), `only whole-second polls: ${waited}`);
 });
 
 // A rust-toolchain.toml outranks `rustup default`, so the step settles on one toolchain with RUSTUP_TOOLCHAIN (which outranks the file):
