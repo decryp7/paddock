@@ -364,7 +364,7 @@ organisations).
 
 User decisions of 2026-11-29 (in chat, relayed by the coordinator): the `[ci.jobs]` entry `dev-tool-prebuild = ["paddock-dev"]` in docs/repo-graph.toml and the optional-job exemptions in conformance/test/ci-actions.test.mjs, ci-reuse-wiring.test.mjs and tests/it/tree.rs are approved growth (ER-46); the prebuild job starting without waiting for `runner-wait` (so it may overlap an older run's Windows jobs) is accepted.
 
-`./dev` runs only as its own tree's script: it stops with exit 2 and one line naming both trees and the `cd <tree> && ./dev ...` that works when the script is not the current folder's tree (so a global link such as `~/bin/dev` stops in every other repository, and another tree's `./dev` no longer silently builds this tree's tool).
+`./dev` runs only as its own tree's script: it stops with exit 2 and one line naming both trees and the `cd <tree> && ./dev ...` that works when the script is not the current folder's tree (so a global link such as `~/bin/dev` stops in every other repository, and another tree's `./dev` no longer silently builds this tree's tool). A `dev` older than this check (the user's main checkout until it is fast-forwarded) has no such check and still runs another tree's tool; a link to the file is followed once and names the tree of its target.
 
 The ci.yml job `dev-tool-prebuild (windows-latest)` has no `needs` and nothing needs it: it starts with the plan job and builds `./dev`
 for the hash the Windows legs will ask for (the legs' own first steps, held equal by `tests/it/dev_prebuild_job.rs`). It is optional

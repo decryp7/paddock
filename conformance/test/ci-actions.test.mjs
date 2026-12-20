@@ -2928,7 +2928,7 @@ test('the unreported-step finder sees a cache step with no report after it (posi
 //
 // Two rules, read from the YAML as data (lib/workflow.mjs):
 //  1. a step of a composite action that calls `dev` by a PADDOCK_WORKSPACE path (or `$root/dev`) has a working-directory that names
-//     PADDOCK_WORKSPACE: the action cannot know the job it runs in;
+//     PADDOCK_WORKSPACE, or starts with a `cd` into it: the action cannot know the job it runs in;
 //  2. in a job that uses kept-clone or stable-workspace, every step after it that calls `dev` or the tree's package tool
 //     (`./dev`, a PADDOCK_WORKSPACE path to dev, `npm`) has a working-directory that names PADDOCK_WORKSPACE, from the step or the
 //     job's defaults. A Linux container job uses neither action: its work folder is the tree, and a step that runs only on Linux
@@ -2937,7 +2937,12 @@ test('the unreported-step finder sees a cache step with no report after it (posi
 {
 
   const HOST_CLONE = new Set(['./.gitea/actions/kept-clone', './.gitea/actions/stable-workspace']);
-  const WORKSPACE_DEV = /\$\{PADDOCK_WORKSPACE:-\$GITHUB_WORKSPACE\}\/dev(?=[\s"')]|$)|"\$root\/dev"/;
+  // Every spelling of the tree's own `dev` by the workspace folder: `${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev`, `$PADDOCK_WORKSPACE/dev`,
+  // `${PADDOCK_WORKSPACE}/dev`, `${{ env.PADDOCK_WORKSPACE }}/dev`, and `"$root/dev"` (root read from it).
+  const WORKSPACE_DEV = /PADDOCK_WORKSPACE[^\n"']{0,80}?\/dev(?=[\s"')]|$)|"\$root\/dev"/;
+  // The step enters that folder itself (`cd "$root"`, `cd "${PADDOCK_WORKSPACE:-...}"`, `cd "$PADDOCK_WORKSPACE"`): a composite action gets no
+  // `env.` context for `working-directory` (C184), so this is the other way to name it.
+  const ENTERS_WORKSPACE = /^\s*cd\s+"(?:\$root|\$\{?PADDOCK_WORKSPACE[^"]*)"\s*$/m;
   const TREE_TOOL = /(?:^|[\s("'`])(?:\.\/dev|npm)(?=[\s"')]|$)/;
   const NAMES_WORKSPACE = /PADDOCK_WORKSPACE/;
 
@@ -2949,7 +2954,7 @@ test('the unreported-step finder sees a cache step with no report after it (posi
     const out = [];
     for (const s of stepsOf(action)) {
       if (typeof s.run !== 'string' || !WORKSPACE_DEV.test(code(s.run))) continue;
-      if (!NAMES_WORKSPACE.test(String(s['working-directory'] ?? ''))) out.push(label(file, s));
+      if (!NAMES_WORKSPACE.test(String(s['working-directory'] ?? '')) && !ENTERS_WORKSPACE.test(code(s.run))) out.push(label(file, s));
     }
     return out;
   }
@@ -3007,6 +3012,15 @@ test('the unreported-step finder sees a cache step with no report after it (posi
           echo ok
   `);
     assert.deepEqual(actionFindings('a.yml', action), ['a.yml :: Bad']);
+    // Every spelling of the call is seen, and a `cd` into the workspace folder is the other accepted way to name it.
+    for (const call of ['"$PADDOCK_WORKSPACE/dev" x', '"${PADDOCK_WORKSPACE}/dev" x', '${{ env.PADDOCK_WORKSPACE }}/dev x', '"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" x', '"$root/dev" x']) {
+      const bad = { steps: [{ name: 'S', run: call }] };
+      assert.deepEqual(actionFindings('a.yml', bad), ['a.yml :: S'], `seen: ${call}`);
+      for (const cd of ['cd "$root"', 'cd "$PADDOCK_WORKSPACE"', 'cd "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"']) {
+        assert.deepEqual(actionFindings('a.yml', { steps: [{ name: 'S', run: `${cd}\n${call}` }] }), [], `accepted: ${cd} then ${call}`);
+      }
+    }
+    assert.deepEqual(actionFindings('a.yml', { steps: [{ name: 'S', run: 'cd "$elsewhere"\n"$root/dev" x' }] }), ['a.yml :: S'], 'a cd into another folder is no naming');
     const wf = parseYaml(`
   jobs:
     host:

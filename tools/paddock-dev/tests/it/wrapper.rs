@@ -243,7 +243,12 @@ fn the_wrapper_finds_the_root_from_a_subfolder_and_refuses_to_run_outside_a_repo
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("inside the Paddock repository"));
+    // The old message stays: the tree check starts after it.
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("inside the Paddock repository") && !err.contains("belongs to the tree"),
+        "{err}"
+    );
 }
 
 /// Runs `<script> --wrapper-hash` with `cwd` as the current folder: the exit code and stderr.
@@ -262,10 +267,14 @@ fn hash_from(script: &Path, cwd: &Path) -> (Option<i32>, String, String) {
     )
 }
 
-/// The lines the wrapper itself wrote: every one starts with `dev: ` (a host may print its own lines too: Git bash on a Windows runner
-/// whose job has no `/tmp` prints a start-up warning first), so the test counts those and nothing else.
+/// The lines the wrapper wrote. On unix its stderr is exactly those lines; on Windows a host may print its own first (Git bash on a
+/// runner whose job has no `/tmp` prints a start-up warning), so only the lines starting with `dev: ` count there.
 fn wrapper_lines(err: &str) -> Vec<&str> {
-    err.lines().filter(|l| l.starts_with("dev: ")).collect()
+    if cfg!(windows) {
+        err.lines().filter(|l| l.starts_with("dev: ")).collect()
+    } else {
+        err.lines().collect()
+    }
 }
 
 /// Another tree's script run from this folder used to build and use this folder's tool without a word (24 merge-check results were
@@ -285,7 +294,7 @@ fn another_trees_script_run_from_this_folder_stops_and_names_both_trees_and_the_
     assert!(err.contains(&physical(a.root())), "names the script's tree: {err}");
     assert!(err.contains(&physical(b.root())), "names the current folder's tree: {err}");
     assert!(
-        err.contains(&format!("cd {} && ./dev", physical(a.root()))),
+        err.contains(&format!("cd \"{}\" && ./dev", physical(a.root()))),
         "names the command that works: {err}"
     );
 }
@@ -345,24 +354,21 @@ fn a_link_to_the_tree_is_the_same_tree_and_a_link_to_another_tree_is_not() {
     );
 }
 
-/// Outside any repository the old message stays (the check starts after it).
+/// A link to the script FILE (`~/bin/dev -> A/dev`): the same file passes in A, and from another tree the stop names the tree of the
+/// link's target (followed once), not the folder the link is in.
+#[cfg(unix)]
 #[test]
-fn outside_a_repository_the_old_message_stays() {
-    let f = Fixture::new();
-    let outside = tempfile::tempdir().unwrap();
-    let out = TestCommand::new("sh")
-        .arg(f.root().join("dev"))
-        .arg("--wrapper-hash")
-        .current_dir(outside.path())
-        .env("GIT_CEILING_DIRECTORIES", outside.path().parent().unwrap())
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("inside the Paddock repository") && !err.contains("belongs to the tree"),
-        "{err}"
-    );
+fn a_link_to_the_script_file_names_the_tree_of_its_target() {
+    let (a, b) = (Fixture::new(), Fixture::new());
+    let links = tempfile::tempdir().unwrap();
+    let to_dev = links.path().join("dev");
+    std::os::unix::fs::symlink(a.root().join("dev"), &to_dev).unwrap();
+    assert_eq!(hash_from(&to_dev, a.root()).0, Some(0), "the same file through a link passes");
+    let (code, out, err) = hash_from(&to_dev, b.root());
+    assert_eq!(code, Some(2), "stdout: {out} stderr: {err}");
+    let physical = |p: &Path| paddock_env::winpath::real(p).unwrap().display().to_string();
+    assert!(err.contains(&format!("cd \"{}\" && ./dev", physical(a.root()))), "names the target's tree: {err}");
+    assert!(!err.contains(&physical(links.path())), "not the folder of the link: {err}");
 }
 
 /// dev.cmd gives Git bash the script as a Windows path (`C:\...\dev`): the same file, so it passes; another tree's still stops.

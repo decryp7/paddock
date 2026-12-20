@@ -264,9 +264,19 @@ if ! [ "$0" -ef "$root/dev" ]; then
   _same=
   if command -v cygpath >/dev/null 2>&1; then _same=$(cygpath -u "$0" 2>/dev/null) || _same=; fi
   if [ -z "$_same" ] || ! [ "$_same" -ef "$root/dev" ]; then
-    case $0 in */* | *\\*) _dir=${0%[/\\]*} ;; *) _dir=. ;; esac
-    _dir=$(cd "$_dir" 2>/dev/null && pwd -P) || _dir=${0%[/\\]*}
-    echo "dev: this ./dev belongs to the tree $_dir but the current folder is in the tree $root, so nothing was built or run. Run it from its own tree: cd $_dir && ./dev ..." >&2
+    # A link to the file (~/bin/dev -> A/dev) names the tree of its target: followed once, only here on the failing path.
+    _self=$0
+    if [ -L "$_self" ]; then
+      _t=$(readlink "$_self" 2>/dev/null) || _t=
+      case $_t in
+        '') ;;
+        /*) _self=$_t ;;
+        *) case $_self in */*) _self=${_self%/*}/$_t ;; *) _self=$_t ;; esac ;;
+      esac
+    fi
+    case $_self in */* | *\\*) _dir=${_self%[/\\]*} ;; *) _dir=. ;; esac
+    _dir=$(cd "$_dir" 2>/dev/null && pwd -P) || _dir=${_self%[/\\]*}
+    echo "dev: this ./dev belongs to the tree $_dir but the current folder is in the tree $root, so nothing was built or run. Run it from its own tree: cd \"$_dir\" && ./dev ..." >&2
     exit 2
   fi
 fi
