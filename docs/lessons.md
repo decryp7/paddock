@@ -5307,7 +5307,9 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   is gone". The test saw nothing at all, because it read the end lines of its own thread and the reader had written this one.
 - **Fix.** `mark_closed` records the reason, then shuts the queue, then cancels the served calls (the last two keep the order run 7761
   needed). The tests read the one line of a connection by its id, whichever thread wrote it (`endlog::the_one_line`), and fail on two.
-- **Shown both ways.** Two tests hold the closer after the queue is shut until the reader has come: both red on the old order, every time.
+- **Shown both ways.** Two seams guard the two steps: `the_reason_is_recorded_before_the_queue_shuts` is red when only the shutdown moves
+  before the reason, `close_shuts_the_queue_before_a_served_call_can_see_its_cancel` when it moves after the cancel (the first fix had a test
+  seam that moved along with the shutdown, so the tests stayed green; the review found it).
   Under load the old order failed the listed test in 1 of 1,500 runs, the new one in 0 of 15,000.
 - **Class (ER-21).** A state others can act on was changed before its reason was recorded. Record who decided first, then make it visible.
   Debrief's own copy (`debrief-ipc`, `Peer::close`, gone by debrief-v1.2.0) has the same order and is not changed here.

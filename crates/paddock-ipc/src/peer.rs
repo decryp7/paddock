@@ -271,10 +271,9 @@ struct Inner {
     /// peer: a close from the closing thread would wait for itself.
     #[cfg(test)]
     while_closing: Mutex<Option<tests::Hook>>,
-    /// A test's look at the first closer right after it shut the outgoing queue, on that closer's thread. Taken before it runs, so it
-    /// can hold that closer while another one passes.
+    /// A test's look at the closing thread after it recorded its reason, before it shuts the outgoing queue.
     #[cfg(test)]
-    queue_shut: Mutex<Option<tests::Hook>>,
+    before_shut: Mutex<Option<tests::Hook>>,
     /// A test's look at a second closer as it starts waiting for the close under way (runs with the close state locked).
     #[cfg(test)]
     close_waits: Mutex<Option<tests::Hook>>,
@@ -474,7 +473,7 @@ impl Peer {
                 #[cfg(test)]
                 while_closing: Mutex::new(None),
                 #[cfg(test)]
-                queue_shut: Mutex::new(None),
+                before_shut: Mutex::new(None),
                 #[cfg(test)]
                 close_waits: Mutex::new(None),
                 #[cfg(test)]
@@ -610,14 +609,11 @@ impl Peer {
             peer: self,
             why: Some(why.clone()),
         };
-        self.inner.out.shutdown();
         #[cfg(test)]
-        {
-            let f = lock(&self.inner.queue_shut).take();
-            if let Some(f) = f {
-                f(self);
-            }
+        if let Some(f) = lock(&self.inner.before_shut).as_ref() {
+            f(self);
         }
+        self.inner.out.shutdown();
         #[cfg(test)]
         if let Some(f) = lock(&self.inner.while_closing).as_ref() {
             f(self);
@@ -1749,9 +1745,34 @@ mod tests {
         drop(theirs);
     }
 
-    /// Closes a peer with `close` on this thread and holds it right after it shut the outgoing queue, until the reader (which reads
-    /// the end the stopped writer made) has come to its own close: it waits for ours, or it took the close over, whichever it does.
-    /// Returns the peer, closed, and what a send got in that moment. Ends by events only.
+    /// The reason is recorded while the outgoing queue is still open: a queue shut first lets the reader see the end of the stream and
+    /// record its own close (CI run 11116). The seam looks between the two steps, so it is red when the shutdown moves before them.
+    #[test]
+    fn the_reason_is_recorded_before_the_queue_shuts() {
+        let (ours, theirs) = endpoint::pair().unwrap();
+        let peer = Peer::start(
+            Connection::raw(ours, FrameLimit::default()),
+            Arc::new(NoCalls),
+            PeerOptions::new("the other side"),
+        )
+        .unwrap();
+        let (tx, seen) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        *lock(&peer.inner.before_shut) = Some(Box::new(move |p: &Peer| {
+            let _ = lock(&tx).send((recorded_reason(&p.inner).is_some(), p.inner.out.is_shut()));
+        }));
+        peer.close();
+        assert_eq!(
+            seen.recv_timeout(paddock_testkit::HANG_GUARD),
+            Ok((true, false)),
+            "(reason recorded, queue shut) before the close shuts the queue"
+        );
+        assert!(peer.inner.out.is_shut());
+        drop(theirs);
+    }
+
+    /// Closes a peer with `close` on this thread and holds it once the outgoing queue is shut, until the reader (which reads the end the
+    /// stopped writer made) waits for this close. Returns the peer, closed, and what a send got in that moment. Ends by events only.
     fn closed_while_the_reader_sees_the_end(close: fn(&Peer)) -> (Peer, Result<(), IpcError>) {
         let (ours, theirs) = endpoint::pair().unwrap();
         let peer = Peer::start(
@@ -1761,26 +1782,35 @@ mod tests {
         )
         .unwrap();
         let (came, reader) = mpsc::channel();
-        let (took, waits) = (Mutex::new(came.clone()), Mutex::new(came));
-        on_closed(&peer, move |_| {
-            let _ = lock(&took).send(());
-        });
+        let waits = Mutex::new(came);
         *lock(&peer.inner.close_waits) = Some(Box::new(move |_: &Peer| {
             let _ = lock(&waits).send(());
         }));
         let (sent_tx, sent) = mpsc::channel();
         let held = Mutex::new((sent_tx, reader));
-        *lock(&peer.inner.queue_shut) = Some(Box::new(move |p: &Peer| {
+        let owner = std::thread::current().id();
+        while_closing(&peer, move |p| {
+            // A reader that took the close over is the bug: it is not held, and the missing send below says so.
+            if std::thread::current().id() != owner {
+                return;
+            }
+            assert!(
+                p.inner.out.is_shut(),
+                "nothing ends the writer, so no reader comes"
+            );
             let held = lock(&held);
             let _ = held.0.send(p.push(b"late".to_vec()));
             held.1
                 .recv_timeout(paddock_testkit::HANG_GUARD)
                 .expect("the reader never came to its close");
-        }));
+        });
         close(&peer);
         assert!(peer.wait_closed(Some(paddock_testkit::HANG_GUARD)));
         drop(theirs);
-        (peer, sent.try_recv().unwrap())
+        let sent = sent
+            .try_recv()
+            .expect("the reader took over the close this side decided");
+        (peer, sent)
     }
 
     /// Regression (FLAKY since 2026-12-07, CI run 11116): the side that decides to close has its reason recorded, also when the
@@ -1967,16 +1997,17 @@ mod tests {
         .unwrap();
         let (tx, seen) = std::sync::mpsc::channel();
         let tx = Mutex::new(tx);
-        on_closed(&peer, move |p| {
+        // The calls are out of the map and not yet cancelled.
+        *lock(&peer.inner.after_drain) = Some(Box::new(move |p: &Peer| {
             let _ = lock(&tx).send(p.inner.out.is_shut());
-        });
+        }));
         peer.close();
         // Whichever thread wins `mark_closed` runs the seam; wait for it rather than assume it was this one.
         let shut = seen.recv_timeout(paddock_testkit::HANG_GUARD);
         assert_eq!(
             shut,
             Ok(true),
-            "the served calls were cancelled while the outgoing queue was still open"
+            "the served calls are about to be cancelled while the outgoing queue is still open"
         );
         drop(theirs);
     }

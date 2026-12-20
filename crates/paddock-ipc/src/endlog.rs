@@ -366,11 +366,19 @@ mod tests {
             drain: DrainOutcome::TimeCap,
             bytes: 7,
             detail: "a \"quoted\"\nline",
-            ..End::new(ConnId::Peer(3), "a caller", Phase::Open, EndCode::Stalled)
+            ..End::new(
+                // A number no real peer of this process gets: the lines of every test are in one list.
+                ConnId::Peer(u64::MAX),
+                "a caller",
+                Phase::Open,
+                EndCode::Stalled,
+            )
         });
-        let line = the_one_line("conn=\"a caller\"");
+        let id = format!("id=p{} ", u64::MAX);
+        let line = the_one_line(&id);
         for want in [
-            "connection ended id=p3 ",
+            "connection ended ",
+            "conn=\"a caller\"",
             "phase=open",
             "code=stalled",
             "reason=sent",
