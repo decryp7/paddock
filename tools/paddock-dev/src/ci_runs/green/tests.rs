@@ -1844,21 +1844,32 @@ fn the_base_search_reads_no_job_log_of_a_run_it_cannot_accept_and_the_landing_re
 
     let line = [head.clone(), main.clone()];
     let b = find_base(&mut client(&mut f), "ci.yml", &line, true, &mut |_, _| Some(touched(&[]))).unwrap();
-    assert_eq!(b.map(|b| b.run), Some(8800), "the complete run is the base; the landing run never is");
+    assert_eq!(
+        b.map(|b| b.run),
+        Some(8800),
+        "the complete run is the base; the landing run never is"
+    );
     let read = logs_read(&f);
     assert!(read.contains(&landing_plan), "its plan log says what scope it ran: {read:?}");
     assert!(
         !read.contains(&landing_conformance),
         "no finished-check log of a run the search cannot accept: {read:?}"
     );
-    assert!(read.contains(&880001), "a run that can be the base is still proven finished: {read:?}");
+    assert!(
+        read.contains(&880001),
+        "a run that can be the base is still proven finished: {read:?}"
+    );
 
     // The landing reader accepts a landing-scope run, so it proves it finished: its log is read and the run lands.
     let mut f = server_by_sha(&[clone_run(&landing)]);
     let info = landing.info();
     let got = commit_outcome_for(&mut client(&mut f), &[&info], true, false, true, &mut |_| Some(touched(&[]))).expect("an outcome");
     assert!(got.outcome.lands() && !got.outcome.is_base(), "{got:?}");
-    assert!(logs_read(&f).contains(&landing_conformance), "the landing reader reads it: {:?}", logs_read(&f));
+    assert!(
+        logs_read(&f).contains(&landing_conformance),
+        "the landing reader reads it: {:?}",
+        logs_read(&f)
+    );
     // And a graded run with no flag (`ci verdict`, a tag) keeps its full reading.
     let mut f = server_by_sha(&[clone_run(&landing)]);
     let o = grade(&mut f, &landing, touched(&[]));
@@ -1894,16 +1905,32 @@ fn the_run_list_is_read_in_two_round_trips_and_a_short_first_page_in_one() {
     // Rule 85, a bulk reader's budget: a landing's base search read six list pages one after the other (3.8 s here). Page 1 says
     // whether more exist; then pages 2..=MAX_PAGES go in one bulk call. The number of requests is bounded by MAX_PAGES whatever the
     // number of runs on the server.
-    let runs: Vec<Run> = (0..120u32).map(|n| Run::push(9000 - u64::from(n), &sha(n + 1), "success")).collect();
+    let runs: Vec<Run> = (0..120u32)
+        .map(|n| Run::push(9000 - u64::from(n), &sha(n + 1), "success"))
+        .collect();
     let mut f = server(&runs);
-    let mut c = Counting { inner: &mut f, singles: 0, bulk_calls: 0, bulk_urls: 0 };
+    let mut c = Counting {
+        inner: &mut f,
+        singles: 0,
+        bulk_calls: 0,
+        bulk_urls: 0,
+    };
     let read = Runs::read(&mut Client::new(&mut c, "https://gitea.invalid", "decryp7/paddock", "t"), "ci.yml").expect("the list");
     assert_eq!(read.main_tips().len(), 120);
     // 120 runs are three pages: the first alone, the other two together, none past the end.
-    assert_eq!((c.singles, c.bulk_calls, c.bulk_urls), (1, 1, 2), "one first page, then the rest together");
+    assert_eq!(
+        (c.singles, c.bulk_calls, c.bulk_urls),
+        (1, 1, 2),
+        "one first page, then the rest together"
+    );
     // A short first page ends the list: one request, no bulk call.
     let mut f = server(&runs[..10]);
-    let mut c = Counting { inner: &mut f, singles: 0, bulk_calls: 0, bulk_urls: 0 };
+    let mut c = Counting {
+        inner: &mut f,
+        singles: 0,
+        bulk_calls: 0,
+        bulk_urls: 0,
+    };
     Runs::read(&mut Client::new(&mut c, "https://gitea.invalid", "decryp7/paddock", "t"), "ci.yml").expect("the list");
     assert_eq!((c.singles, c.bulk_calls), (1, 0));
 }

@@ -708,7 +708,10 @@ fn grade_run_inner(
         }
     };
     if base_search && scope == Scope::Landing {
-        let w = format!("run {} ran a landing's own diff: not read further, only a complete run can be a base", run.id);
+        let w = format!(
+            "run {} ran a landing's own diff: not read further, only a complete run can be a base",
+            run.id
+        );
         return Outcome::of(scope, GradedResult::NotMeasured(w)).noted(why);
     }
     if !run.finished() {
