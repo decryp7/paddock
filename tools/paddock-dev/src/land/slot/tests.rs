@@ -143,7 +143,7 @@ fn a_slot_is_land_own_only_when_nothing_is_unfinished_or_changed_and_head_is_a_c
     };
     let tree = |head: &str, dirty: bool, unfinished| Tree {
         head: head.into(),
-        tracked_dirty: dirty,
+        tracked_changed: if dirty { vec!["M a.txt".to_string()] } else { Vec::new() },
         unfinished,
         untracked: Vec::new(),
     };

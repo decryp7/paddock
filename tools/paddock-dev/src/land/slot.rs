@@ -137,8 +137,8 @@ impl Record {
 pub struct Tree {
     /// `HEAD`.
     pub head: String,
-    /// A tracked file differs from `HEAD`.
-    pub tracked_dirty: bool,
+    /// The tracked files that differ from `HEAD` (`git status --porcelain` lines, without untracked files).
+    pub tracked_changed: Vec<String>,
     /// The name of an unfinished merge, rebase, cherry-pick or revert.
     pub unfinished: Option<&'static str>,
     /// The untracked files that are not ignored.
@@ -150,8 +150,11 @@ pub fn judge(record: Option<&Record>, tree: &Tree) -> Result<(), String> {
     if let Some(what) = tree.unfinished {
         return Err(format!("an unfinished {what} is in it"));
     }
-    if tree.tracked_dirty {
-        return Err("tracked files in it are changed".to_string());
+    if !tree.tracked_changed.is_empty() {
+        let shown = tree.tracked_changed.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let more = tree.tracked_changed.len().saturating_sub(3);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        return Err(format!("tracked files in it are changed: {shown}{more}"));
     }
     let Some(rec) = record else {
         return Err("it has no record of a landing".to_string());
@@ -180,6 +183,13 @@ pub fn judge(record: Option<&Record>, tree: &Tree) -> Result<(), String> {
         return Err(format!("{why}: {shown}{more}"));
     }
     Ok(())
+}
+
+/// The git of a slot's checkout: the person's own configuration, not the scrubbed one of the tool's readers. A slot is a checkout made and
+/// read by git as the machine is set up (`core.autocrlf=true` on Windows writes CRLF files); a reader that ignores that configuration
+/// sees every such file as changed (run 11260: 11 slot tests, "tracked files in it are changed"), so it would refuse a slot that is clean.
+fn slot_git(path: &Path) -> crate::git::Git<'static> {
+    git_at(path).with_own_environment()
 }
 
 fn short(sha: &str) -> &str {
@@ -222,7 +232,7 @@ fn unfinished_in(git_dir: &Path) -> Option<&'static str> {
 
 /// The untracked files of a checkout that are not ignored (one start, NUL separated so a name with a space or a quote is exact).
 fn untracked_in(path: &Path) -> Result<Vec<String>, String> {
-    let text = git_at(path)
+    let text = slot_git(path)
         .text(&["ls-files", "-z", "--others", "--exclude-standard"])
         .map_err(|e| format!("git ls-files: {e}"))?;
     Ok(text.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect())
@@ -230,14 +240,18 @@ fn untracked_in(path: &Path) -> Result<Vec<String>, String> {
 
 /// Reads a checkout the way [`judge`] needs.
 pub fn read_tree(path: &Path) -> Result<Tree, String> {
-    let git = git_at(path);
+    let git = slot_git(path);
     let text = |args: &[&str]| git.text(args).map_err(|e| format!("git {}: {e}", args.join(" ")));
     let head = text(&["rev-parse", "HEAD"])?.trim().to_string();
     let dirty = text(&["status", "--porcelain", "--untracked-files=no"])?;
     let git_dir = text(&["rev-parse", "--absolute-git-dir"])?;
     Ok(Tree {
         head,
-        tracked_dirty: !dirty.trim().is_empty(),
+        tracked_changed: dirty
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.trim().to_string())
+            .collect(),
         unfinished: unfinished_in(Path::new(git_dir.trim())),
         untracked: untracked_in(path)?,
     })
@@ -425,7 +439,7 @@ impl Slot {
     /// first (so a file the new commit tracks cannot block the checkout), the record (before the checkout), the checkout, then the ignored
     /// files except what the new tree keeps warm.
     fn switch(&mut self, target: &str) -> Result<(), String> {
-        let git = git_at(&self.path);
+        let git = slot_git(&self.path);
         let run = |args: &[&str]| {
             git.text(args)
                 .map_err(|e| format!("git {} in {}: {e}", args.join(" "), self.path.display()))
@@ -513,7 +527,7 @@ impl Slot {
     /// Records the commit land itself just made in the slot (the merge of main, the numbering, the growth release; only land's own commits
     /// are named, never one found there), so the next use knows it.
     pub fn note_head(&mut self) {
-        let Ok(sha) = git_at(&self.path).text(&["rev-parse", "HEAD"]) else {
+        let Ok(sha) = slot_git(&self.path).text(&["rev-parse", "HEAD"]) else {
             return;
         };
         let sha = sha.trim().to_string();

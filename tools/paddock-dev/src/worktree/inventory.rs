@@ -854,6 +854,9 @@ mod tests {
         git(&main, &["config", "user.name", "t"]);
         git(&main, &["config", "user.email", "t@example.invalid"]);
         git(&main, &["config", "commit.gpgsign", "false"]);
+        // `worktree clean` reads the checkout with a scrubbed git (no global configuration): with the machine's `core.autocrlf=true` the
+        // checkout holds CRLF files that reader sees as changed and keeps (run 11260), so this fixture says its own line-ending rule.
+        git(&main, &["config", "core.autocrlf", "false"]);
         std::fs::write(main.join("a.txt"), "x\n").unwrap();
         git(&main, &["add", "-A"]);
         git(&main, &["commit", "-q", "-m", "chore: base"]);
