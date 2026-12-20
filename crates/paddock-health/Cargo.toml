@@ -24,7 +24,7 @@ os-notify = ["tauri", "dep:tauri-plugin-notification", "dep:paddock-proc"]
 paddock-env = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-log = { version = "0.4", features = ["kv"] }
+log = { version = "0.4", features = ["kv", "std"] }
 # The family's clock port (`paddock_jobs::time`).
 paddock-jobs = { workspace = true }
 # `Cause::from_limit`: a limit that stopped a service keeps its type up to the cause the UI shows (ADR 0019).

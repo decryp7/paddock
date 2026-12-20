@@ -2,7 +2,7 @@
 //! uploads. Every program starts through [`Procs`], so a test can see the arguments and the environment of each without running cargo
 //! or npm, and every output that could carry a credential passes through [`mask`].
 
-use super::rules::{CrateInfo, NPM_REGISTRY, NpmPackage, REGISTRY_NAME, mask};
+use super::rules::{self, CrateInfo, NPM_REGISTRY, NpmPackage, REGISTRY_NAME, mask};
 use paddock_env::Vars;
 use paddock_secrets::Secret;
 use serde_json::Value;
@@ -134,16 +134,16 @@ pub fn npm_packages(projects_dir: &Path, dist_dir: &Path) -> Result<Vec<NpmPacka
     Ok(out)
 }
 
-/// Builds the npm packages (unless `skip_build`) and puts the licences and the README into the built `paddock-ui`.
-pub fn prepare_npm(procs: &mut dyn Procs, root: &Path, skip_build: bool) -> Result<PathBuf, String> {
+/// Builds the npm packages (with `build`; else `ui/dist` must be there) and puts the licences and the README into the built `paddock-ui`.
+pub fn prepare_npm(procs: &mut dyn Procs, root: &Path, build: bool) -> Result<PathBuf, String> {
     let ui = root.join("ui");
-    if !skip_build {
+    if build {
         procs.run("npm", &["run", "build"], &ui)?;
         procs.run("npm", &["run", "build:e2e"], &ui)?;
     }
     let dist = ui.join("dist/paddock-ui");
     if !dist.join("package.json").exists() {
-        return Err("ui/dist/paddock-ui is not built (run without --skip-build)".into());
+        return Err("ui/dist/paddock-ui is not built (a dry run without --skip-build builds it)".into());
     }
     for f in ["LICENSE-MIT", "LICENSE-APACHE"] {
         std::fs::copy(root.join(f), dist.join(f)).map_err(|e| format!("cannot copy {f}: {e}"))?;
@@ -195,8 +195,94 @@ pub fn list_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage, out: &mut dy
     Ok(())
 }
 
+/// Makes `dir`, which is empty afterwards: what an interrupted run left there is named, not deleted.
+fn empty_folder(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    match std::fs::read_dir(dir).map(|mut entries| entries.next().is_none()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "{} holds the files of an interrupted run. Next step: delete it and run again",
+            dir.display()
+        )),
+        Err(e) => Err(format!("cannot read {}: {e}", dir.display())),
+    }
+}
+
+/// Unpacks the packed file of `p` ([`NpmPackage::packed`]) into its folder `p.dist` for a publishing run, and checks it before npm sees it: only
+/// plain files and folders, all below the one top folder, and a package.json that [`rules::packed_problem`] passes.
+pub fn unpack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<(), String> {
+    let (file, dist) = (p.packed(), Path::new(&p.dist));
+    if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+        return Err(format!(
+            "{} is missing: publish.yml's gates job packs it (--pack) and the publish job receives it. Next step: read the log of both",
+            file.strip_prefix(root).unwrap_or(&file).display()
+        ));
+    }
+    let shown = file.display();
+    let packed = file.to_string_lossy().into_owned();
+    // The kind of every entry first: a link would let a later entry write outside the folder.
+    let kinds = procs.capture("tar", &["-tvzf", &packed], root)?;
+    if kinds.trim().is_empty() || kinds.lines().any(|l| !l.starts_with(['-', 'd'])) {
+        return Err(format!(
+            "{shown} holds something else than plain files and folders: it is not published"
+        ));
+    }
+    let fresh = file.with_extension("unpacked");
+    if dist.exists() {
+        return Err(format!(
+            "{} is there already: a publishing run builds nothing and starts from a fresh checkout",
+            dist.display()
+        ));
+    }
+    empty_folder(&fresh)?;
+    procs.run("tar", &["-xzf", &packed, "-C", &fresh.to_string_lossy()], root)?;
+    let top: Vec<_> = std::fs::read_dir(&fresh)
+        .map_err(|e| format!("cannot read {}: {e}", fresh.display()))?
+        .filter_map(|e| e.ok().map(|e| e.file_name()))
+        .collect();
+    if top != ["package"] {
+        return Err(format!(
+            "{shown} is not laid out as npm packs (one folder `package`): it is not published"
+        ));
+    }
+    let json = |path: PathBuf| -> Result<Value, String> {
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let folder = dist.file_name().unwrap_or_default();
+    let source = json(root.join("ui/projects").join(folder).join("package.json"))?;
+    if let Some(problem) = rules::packed_problem(&json(fresh.join("package/package.json"))?, &source, p) {
+        return Err(problem);
+    }
+    std::fs::rename(fresh.join("package"), dist).map_err(|e| format!("cannot put {shown} into {}: {e}", dist.display()))
+}
+
+/// Packs the built npm package into the one file [`NpmPackage::packed`] names.
+pub fn pack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<(), String> {
+    let file = p.packed();
+    let fail = |what: &str, e: std::io::Error| format!("cannot {what} {}: {e}", file.display());
+    // npm names the file after package and version, so it packs into an empty folder and the one file there gets our name.
+    let fresh = file.with_extension("new");
+    empty_folder(&fresh)?;
+    let to = fresh.to_string_lossy().into_owned();
+    procs.run(
+        "npm",
+        &["pack", &p.dist, "--ignore-scripts", "--pack-destination", &to],
+        &root.join("ui"),
+    )?;
+    let made: Vec<PathBuf> = std::fs::read_dir(&fresh)
+        .map_err(|e| fail("read the folder of", e))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    let [one] = made.as_slice() else {
+        return Err(format!("npm pack {} left {} files, not one", p.name, made.len()));
+    };
+    std::fs::rename(one, &file).map_err(|e| fail("name", e))
+}
+
 /// Publishes one crate with `cargo hakari publish` (which drops the dependency on the workspace-hack crate for the upload and puts it
-/// back; that edits a manifest, so `--locked` cannot be passed: the run checks the lock file before anything is published).
+/// back; that edits a manifest, so `--locked` cannot be passed: the run checks the lock file before anything is published). `--no-verify`: cargo's
+/// verify build would run the build scripts of every dependency with the credential in their environment; publish.yml's gates job verifies.
 pub fn publish_crate(
     procs: &mut dyn Procs,
     c: &CrateInfo,
@@ -206,7 +292,7 @@ pub fn publish_crate(
 ) -> Result<(), String> {
     let done = procs.run_env(
         "cargo",
-        &["hakari", "publish", "-p", &c.name, "--", "--registry", REGISTRY_NAME],
+        &["hakari", "publish", "-p", &c.name, "--", "--no-verify", "--registry", REGISTRY_NAME],
         crates_dir,
         &[("CARGO_REGISTRIES_DECRYP7_TOKEN", token.expose())],
     )?;
@@ -261,7 +347,15 @@ pub fn publish_npm(procs: &mut dyn Procs, p: &NpmPackage, vars: &dyn Vars, ui_di
     let npmrc_s = npmrc.to_string_lossy().into_owned();
     let done = procs.run_env(
         "npm",
-        &["publish", &p.dist, "--userconfig", &npmrc_s, "--registry", NPM_REGISTRY],
+        &[
+            "publish",
+            &p.dist,
+            "--ignore-scripts",
+            "--userconfig",
+            &npmrc_s,
+            "--registry",
+            NPM_REGISTRY,
+        ],
         ui_dir,
         &[],
     )?;
@@ -290,4 +384,48 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(not(unix))]
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| e.to_string())
+}
+
+/// The crates `rows` skips although their files changed since the tag that published their number ([`rules::unbumped`]); `None` when the
+/// checkout has no `v*` tag to compare with.
+pub fn unbumped_crates(
+    procs: &mut dyn Procs,
+    root: &Path,
+    rows: &[super::rules::Row],
+) -> Result<Option<Vec<(super::rules::Row, String)>>, String> {
+    use super::rules::{crate_trees, unbumped};
+    let list = procs.capture("git", &["tag", "--list", "v[0-9]*", "--sort=version:refname"], root)?;
+    let tags: Vec<&str> = list.lines().collect();
+    if tags.is_empty() {
+        return Ok(None);
+    }
+    let mut at = |commit: &str| -> Result<_, String> {
+        let trees = procs.capture("git", &["ls-tree", commit, "crates/"], root)?;
+        // git grep ends with an error when nothing matches, and v0.1.0 had a workspace without a crate: its own manifest always matches.
+        let versions = procs.capture(
+            "git",
+            &[
+                "grep",
+                "-e",
+                "^version = ",
+                "-e",
+                "^\\[workspace",
+                commit,
+                "--",
+                "crates/Cargo.toml",
+                "crates/*/Cargo.toml",
+            ],
+            root,
+        )?;
+        Ok(crate_trees(&trees, &versions))
+    };
+    let head = at("HEAD")?;
+    // per-item: two calls for each v* tag, of which there is one a release
+    let before = tags
+        .iter()
+        .map(|t| Ok((t.to_string(), at(t)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Some(
+        unbumped(rows, &head, &before).into_iter().map(|(r, t)| (r.clone(), t)).collect(),
+    ))
 }

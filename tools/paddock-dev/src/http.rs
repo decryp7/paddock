@@ -8,6 +8,11 @@ use serde_json::Value;
 pub trait Http {
     /// Fetches `url`; errors are texts without the token.
     fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String>;
+    /// Fetches every url in `urls` and answers one result per url, in order. The default asks one after the other; the real adapter
+    /// asks them together (a bulk read: the runs of a list are independent), so n pages cost one round trip, not n.
+    fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Result<Value, String>> {
+        urls.iter().map(|u| self.get_json(u, token)).collect()
+    }
     /// Fetches `url` as text (a job log); errors are texts without the token.
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
         let _ = (url, token);

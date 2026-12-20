@@ -9,6 +9,7 @@
 // An app with no readable contract is reported (the check cannot tell).
 // ER-41: blocking (mode gate) since its first green run on the real tree, ci.yml run 8869 (cdd4c3d10, 2026-11-24).
 import { error } from '../finding.mjs';
+import { parseContract } from '../util/fs.mjs';
 import { parseJobs, parseSteps } from '../util/workflows.mjs';
 
 export const SEVERITY = error;
@@ -23,7 +24,7 @@ const runsBuild = (text) => (text ?? '').split('\n').some((l) => !l.trim().start
 export function appBuildsKit(ctx, app) {
   let contract;
   try {
-    contract = JSON.parse(ctx.read(`apps/${app}/paddock.ci.json`) ?? '');
+    contract = parseContract(`apps/${app}/paddock.ci.json`, ctx.read(`apps/${app}/paddock.ci.json`) ?? '');
   } catch {
     return null;
   }

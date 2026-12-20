@@ -15,7 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { error, warn } from '../finding.mjs';
-import { existsExact } from '../util/fs.mjs';
+import { existsExact, parseContract } from '../util/fs.mjs';
 import { baselineGrowth, targetRef, unmeasuredFinding } from '../util/baseline.mjs';
 
 export const BASELINE_PATH = 'conformance/baselines/C104.json';
@@ -141,7 +141,7 @@ export default {
     const commands = devCommands(cli);
     let rustIds = [];
     try {
-      rustIds = (JSON.parse(ctx.read(CONTRACT) ?? '{}').conformance?.rust ?? []).filter((id) => /^C\d+$/.test(id));
+      rustIds = (parseContract(CONTRACT, ctx.read(CONTRACT) ?? '{}').conformance?.rust ?? []).filter((id) => /^C\d+$/.test(id));
     } catch {
       /* a contract that cannot be read names no Rust-only check; the contract's own readers say why */
     }

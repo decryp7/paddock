@@ -1,0 +1,21 @@
+{
+  "note": "One table for the key that one object of a CI contract (paddock.ci.json) holds twice. parseContract (conformance/src/util/fs.mjs) and ci_run::contract::parse_text (tools/paddock-dev) both read it in their tests; a case that one side fails is a drift between them. `key` is the key as the text spells it, `line` the second one's line, `first` the first one's.",
+  "refused": [
+    { "text": "{\"a\": 1, \"a\": 1}", "key": "\"a\"", "line": 1, "first": 1 },
+    { "text": "{\"x\": [{\"b\": {\"a\": 1, \"a\": 2}}]}", "key": "\"a\"", "line": 1, "first": 1 },
+    { "text": "{\"a\": {\"b\": [1]}, \"c\": 2, \"a\": 3}", "key": "\"a\"", "line": 1, "first": 1 },
+    { "text": "{\"a\": 1, \"\\u0061\": 2}", "key": "\"\\u0061\"", "line": 1, "first": 1 },
+    { "text": "{\"a\": \"}\\\" {\", \"a\" : 2}", "key": "\"a\"", "line": 1, "first": 1 },
+    { "text": "{\n  \"a\": [\n    1\n  ],\n  \"b\": 2,\n  \"a\": 3\n}\n", "key": "\"a\"", "line": 6, "first": 2 },
+    { "text": "{\r\n  \"a\": 1,\r\n  \"b\": {\"a\": 2},\r\n  \"a\"\r\n  : 3\r\n}\r\n", "key": "\"a\"", "line": 4, "first": 2 }
+  ],
+  "accepted": [
+    "{\"a\": {\"a\": 1}, \"b\": {\"a\": 1}}",
+    "[{\"a\": 1}, {\"a\": 2}]",
+    "{\"a\": [\"a\", \"a\"], \"b\": \"a\"}",
+    "{\"a\": \"\\\"a\\\": 1, \\\"a\\\": 2\"}",
+    "{\r\n  \"a\": 1,\r\n  \"b\": {\"a\": 2}\r\n}\r\n",
+    "{}"
+  ],
+  "invalid": ["{\"a\": 1"]
+}

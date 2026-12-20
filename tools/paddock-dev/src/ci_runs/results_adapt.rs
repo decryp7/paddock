@@ -615,6 +615,8 @@ mod tests {
         let mut checked = 0;
         for (file, job, body) in jobs.iter().filter(|(_, _, b)| b.contains("actions/job-record")) {
             checked += 1;
+            // A step may be a local composite action that holds the start step itself (`bundle-app`): its steps count as the job's.
+            let body = &with_local_actions(body);
             assert!(
                 body.contains("actions/build-jobs") || body.contains("actions/setup-rust"),
                 "{file}: job `{job}` writes test results but passes no step that makes the job's start marker (the build-jobs action or setup-rust)"
@@ -707,6 +709,21 @@ mod tests {
     }
 
     /// Every job of `.gitea/workflows` as (file, job name, the job's text).
+    /// `body` followed by the text of every local composite action it uses (one level: the actions the shared ones use are read where
+    /// they are named), so a test that asks "does this job pass the step X" sees the steps an action runs for it.
+    fn with_local_actions(body: &str) -> String {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut out = body.to_string();
+        for part in body.split("uses: ./.gitea/actions/").skip(1) {
+            let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+            if let Ok(text) = std::fs::read_to_string(root.join(".gitea/actions").join(&name).join("action.yml")) {
+                out.push('\n');
+                out.push_str(&text);
+            }
+        }
+        out
+    }
+
     fn workflow_jobs() -> Vec<(String, String, String)> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut all = Vec::new();

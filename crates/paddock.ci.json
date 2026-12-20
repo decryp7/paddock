@@ -15,6 +15,9 @@
     "cd crates",
     "cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$')"
   ],
+  "packaged": [
+    "dev=\"${PADDOCK_DEV:-./dev}\" && base=\"${RUNNER_TEMP:-$(\"$dev\" worktree build-dir crates)}\" && mkdir -p \"$base\" && copy=\"$(mktemp -d \"$base/packaged-crates.XXXXXX\")\" && trap 'rm -rf \"$copy\"' EXIT && if [ -z \"${GITHUB_ACTIONS:-}\" ]; then mkdir -p \"$copy/cargo-home/registry\" && cp -R \"${CARGO_HOME:-$HOME/.cargo}/registry/cache\" \"${CARGO_HOME:-$HOME/.cargo}/registry/index\" \"$copy/cargo-home/registry/\" && export CARGO_HOME=\"$copy/cargo-home\"; fi && git archive HEAD .cargo crates rust-toolchain.toml | tar -x -C \"$copy\" && cd \"$copy/crates\" && cargo hakari remove-deps --yes && cargo package --workspace --exclude paddock-workspace-hack --all-features --allow-dirty --registry decryp7"
+  ],
   "coverage": [
     "cd crates",
     "cargo llvm-cov nextest --profile ci --workspace --all-features --ignore-filename-regex '(paddock-window/src/tauri|paddock-panels/src/tauri|paddock-updater/src/tauri|paddock-secrets/src/os|paddock-diag/src/tauri|paddock-files/src/tauri|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-health/src/tauri|paddock-siblings/src|paddock-power/src)/native\\.rs$|paddock-proc/src/testchild\\.rs$|paddock-setup/src/(main\\.rs|native/.*)$|paddock-chromium/src/fake\\.rs$|paddock-ipc/src/bin/test_child\\.rs$|paddock-ipc/src/testing/.*\\.rs$|paddock-dialogs/src/probe\\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\\.rs$|paddock-plugin-api/src/entry\\.rs$|paddock-plugin-test/src/process\\.rs$|cargo-paddock-plugin/src/main\\.rs$|paddock-ipc/src/endpoint/(unix|windows)\\.rs$|paddock-service/src/privileged/trust_real/windows\\.rs$' --lcov --output-path lcov.info",

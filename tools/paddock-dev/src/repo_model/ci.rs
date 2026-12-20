@@ -709,7 +709,7 @@ impl CiExtractor {
 
     /// The projects a plan output names: a project key of the plan, or every app for `any_app`.
     fn output_projects(&self, output: &str) -> Vec<String> {
-        if output == "any_app" {
+        if output == "any_app" || output == "any_bundle" {
             return self.apps.iter().map(|a| format!("app:{a}")).collect();
         }
         paddock_ci_config::jobs::PROJECT_OUTPUTS
@@ -1032,6 +1032,7 @@ impl Extractor for CiExtractor {
         // project and the scripts its lines invoke, with its data reads and unresolved paths (review P1-4).
         for c in &contracts {
             let Some(text) = texts.get(c) else { continue };
+            // Of any commit, a merge base too: parsed leniently (`contract::parse_text` says why).
             let v: serde_json::Value = serde_json::from_str(text).map_err(|e| bad(c, e.to_string()))?;
             for phase in crate::ci_run::contract::phases(&v) {
                 let lines: Vec<&str> = v[phase]

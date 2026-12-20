@@ -4,6 +4,29 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Publishing: no build or install beside the credentials
+- `./dev packages publish --publish` builds nothing: it uploads the npm packages that `publish.yml`'s gates job packed (the dry run's new
+  `--pack`), refuses one with another name, version or npm setting (`publishConfig`), and uploads crates without cargo's verify build, which the gates job runs instead.
+- `./dev` refuses to compile itself beside a secret that can publish (the list is in `dev`); `publish.yml` builds it in a step without one.
+- `write_jobs.rs` judges every job that names a write permission or a secret that can publish. Secrets, commands and actions it does not know count as a problem.
+- A tag is refused while its release, or a workflow it calls, unpacks artifacts with an action. Today that is every app's, the demos' and throttle's.
+- A dry run warns when a crate changed under a version that is already published; on a tag this stops the release.
+- 17 shared crates name the features of `log` they use (`kv`, `std`), so they compile from their packages; `./dev ci run crates packaged` builds them all that way.
+- `paddock-ipc`'s `test-support` and `paddock-dialogs`' `probe` switch on the features of other crates they use, so every crate compiles from its package with all features.
+- `./dev packages publish --versions` checks that no crate changed under a published version; the tag workflow runs it before it makes a `v*` tag. It and `--pack` stop when a registry gives no answer.
+- A tag is refused when its release restores the shared cache in a job that can publish, or uses an action whose program the check cannot read.
+- A local run of the packaged phase has a cargo home of its own, which goes with it; it left unpacked crates in the user's.
+
+### `paddock-dev`: a stuck compile-cache server no longer hangs a build (decision 815 of 2026-12-20)
+- Preparation sends one tiny real compile through the local sccache server with a 20 s limit, in the server's own environment; with no
+  answer the build runs without the cache, one warning names `./dev sccache restart`, and the shim bypasses the cache for 10 minutes
+  (once-a-window line on stderr; the file is named by the port; a file dated in the future counts as none; the next tool start does not
+  wait again). `PADDOCK_SCCACHE=off` now bypasses the cache in the shim too, and a restart or a fresh start clears the bypass. A test compile that
+  waits behind a queue is not a stuck server: when it gets no answer, two statistics answers are compared and finished work (hits, misses,
+  writes) that moved gives a `probe-busy` event and an uncached build for that one build only. This tool never stops or restarts a
+  server in this change (the restart of a proven-stuck server follows in its own change); probe failures, busy answers and bypasses are
+  events in `sccache-run/events.jsonl`. A shell that loaded `sccache env` keeps its cache for gates.
+
 ### `paddock-dev`, CI image: sccache 0.22.0 (decision 826 of 2026-12-20)
 - The pinned sccache is 0.22.0 on every OS (setup-rust, `./dev ci setup-rust`, the local tool, the CI image's Dockerfile and README). The
   server of 0.20.1 loses one job slot for good each time a client is killed while its compiler holds an extra one (14 of 14 free became 5
