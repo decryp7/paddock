@@ -5,25 +5,10 @@
 //! pushed to the repository or published one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::workflow_steps::workflows;
-use std::collections::BTreeSet;
 use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
 
 /// The secrets that write something outside the job.
 const WRITE_SECRETS: [&str; 4] = ["RELEASE_TOKEN", "RELEASE_BOT_TOKEN", "DOCKER_PASSWORD", "DEV_TOOL_PUBLISH_TOKEN"];
-
-/// Jobs that still compile beside such a secret, each with what removes it. The list only shrinks: an entry that is no longer needed fails.
-const OPEN: [(&str, &str, &str); 2] = [
-    (
-        "dev-tool.yml",
-        "publish",
-        "fix/dev-tool-publish-token splits the build from the upload",
-    ),
-    (
-        "dev-tool.yml",
-        "publish-macos",
-        "fix/dev-tool-publish-token splits the build from the upload",
-    ),
-];
 
 fn text(y: &Yaml) -> String {
     if y.is_badvalue() {
@@ -94,24 +79,15 @@ fn problems(workflow: &str) -> Vec<(String, String)> {
 
 #[test]
 fn a_job_that_can_write_installs_and_compiles_nothing() {
-    let mut open: BTreeSet<(String, String)> = OPEN.iter().map(|(w, j, _)| (w.to_string(), j.to_string())).collect();
-    let listed = open.clone();
     let mut bad = Vec::new();
     for (name, yml) in workflows() {
-        for (job, what) in problems(&yml) {
-            let key = (name.clone(), job.clone());
-            if !listed.contains(&key) {
-                bad.push(format!("{name}: {job}: {what}"));
-            }
-            open.remove(&key);
-        }
+        bad.extend(problems(&yml).into_iter().map(|(job, what)| format!("{name}: {job}: {what}")));
     }
     assert!(
         bad.is_empty(),
         "build in a job without the credential and hand the files over as an artifact:\n{}",
         bad.join("\n")
     );
-    assert!(open.is_empty(), "no longer needed in OPEN, remove: {open:?}");
 }
 
 #[test]

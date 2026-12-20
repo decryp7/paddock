@@ -33,14 +33,8 @@ pub struct Options {
     pub skip_build: bool,
     /// Dry run without asking the registries.
     pub offline: bool,
-}
-
-impl Options {
-    /// Whether the run builds the npm packages. A publishing run holds the registry credentials and builds run foreign code, so it takes what
-    /// the job without credentials built (publish.yml).
-    pub fn builds(&self) -> bool {
-        !self.publish && !self.skip_build
-    }
+    /// Dry run that also leaves each npm package as one file for the job that publishes ([`NpmPackage::packed`]).
+    pub pack: bool,
 }
 
 /// Parses the command line; an unknown flag fails fast, and `--publish` refuses the dry-run switches.
@@ -48,11 +42,11 @@ pub fn parse_args(argv: &[String]) -> Result<Options, String> {
     let unknown: Vec<&str> = argv
         .iter()
         .map(String::as_str)
-        .filter(|a| !["--publish", "--skip-build", "--offline"].contains(a))
+        .filter(|a| !["--publish", "--skip-build", "--offline", "--pack"].contains(a))
         .collect();
     if !unknown.is_empty() {
         return Err(format!(
-            "unknown option {} (use --publish, --skip-build or --offline)",
+            "unknown option {} (use --publish, --skip-build, --offline or --pack)",
             unknown.join(" ")
         ));
     }
@@ -61,9 +55,10 @@ pub fn parse_args(argv: &[String]) -> Result<Options, String> {
         publish: has("--publish"),
         skip_build: has("--skip-build"),
         offline: has("--offline"),
+        pack: has("--pack"),
     };
-    if o.publish && (o.offline || o.skip_build) {
-        return Err("--publish never builds and always asks the registries; --skip-build and --offline are for the dry run".into());
+    if o.publish && (o.offline || o.skip_build || o.pack) {
+        return Err("--publish never builds and always asks the registries; --skip-build, --offline and --pack are for the dry run".into());
     }
     Ok(o)
 }
@@ -212,6 +207,16 @@ pub struct NpmPackage {
     pub dist: String,
 }
 
+impl NpmPackage {
+    /// The package as one file: `ui/dist/packed/<folder>.tgz`. The gates job makes it, the job with the credentials uploads it unopened: a
+    /// file with a name we choose, where a folder would take the paths another job chose (ER-54).
+    pub fn packed(&self) -> std::path::PathBuf {
+        let dist = std::path::Path::new(&self.dist);
+        let folder = dist.file_name().unwrap_or_default().to_string_lossy();
+        dist.with_file_name("packed").join(format!("{folder}.tgz"))
+    }
+}
+
 /// The npm packages release in lockstep: each carries `@decryp7/paddock-ui`'s version.
 pub fn lockstep_problems(packages: &[NpmPackage]) -> Vec<String> {
     let Some(lead) = packages.iter().find(|p| p.name == LEAD_PACKAGE) else {
@@ -245,11 +250,18 @@ pub fn shell_version_problems(crates: &[CrateInfo], packages: &[NpmPackage]) -> 
     }
 }
 
-/// Why the built `paddock-ui` package is not the one of `version` (the version in the repository), or `None`.
-pub fn built_version_problem(built: &serde_json::Value, version: &str) -> Option<String> {
-    let have = built["version"].as_str().unwrap_or("none");
-    (have != version).then(|| {
-        format!("the built {LEAD_PACKAGE} has version {have}, the repository {version}: ui/dist is from another build. Next step: run the whole workflow again")
+/// Why a packed file is not the package `p` of this repository, or `None`. `info` is npm's reading of it: the file comes from a job that ran
+/// foreign code, so it may not go out under another name or version.
+pub fn packed_problem(info: &serde_json::Value, p: &NpmPackage) -> Option<String> {
+    let text = |k: &str| info[k].as_str().unwrap_or("none").to_string();
+    let (name, version) = (text("name"), text("version"));
+    (name != p.name || version != p.version).then(|| {
+        format!(
+            "{} holds {name} {version}, not {} {}. Next step: run the whole workflow again",
+            p.packed().display(),
+            p.name,
+            p.version
+        )
     })
 }
 

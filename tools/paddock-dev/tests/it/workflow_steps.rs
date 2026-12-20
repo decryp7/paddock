@@ -140,7 +140,7 @@ fn unpacking_downloads(text: &str) -> usize {
 /// The places not converted yet, each with the branch that does it. A place that is converted leaves; none is added.
 const UNPACKING: [(&str, usize, &str); 5] = [
     ("app-release.yml", 2, "with the signing job of its own (decision 819 of 2026-12-20)"),
-    ("debrief.yml", 1, "fix/publish-credentials, which changes the same job"),
+    ("debrief.yml", 1, "with the signing job of its own (decision 819 of 2026-12-20)"),
     (
         "shell-demo-release.yml",
         1,

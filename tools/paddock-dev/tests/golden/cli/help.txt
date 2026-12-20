@@ -1677,7 +1677,7 @@ Publish the crates and npm packages, then create the release of the tag; a dry r
 Usage: dev packages publish [OPTIONS] [FLAGS]...
 
 Arguments:
-  [FLAGS]...  `--publish`, `--skip-build` or `--offline` (the script's own flags; anything else is refused, as the script did)
+  [FLAGS]...  `--publish`, `--skip-build`, `--offline` or `--pack` (the script's own flags; anything else is refused, as the script did)
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)

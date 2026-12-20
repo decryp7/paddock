@@ -1,7 +1,9 @@
 //! `./dev packages publish` and `jobs::crate_coverage` (ADR 0123 §6): every behaviour of `scripts/publish.mjs` has a test here, ported from
 //! `scripts/publish.test.mjs` or written new where the script had none, driven through the port traits (no cargo, npm or network).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::packages::io::{Done, Procs, entry_points, list_crate, list_npm, npm_packages, prepare_npm, publish_crate, publish_npm};
+use paddock_dev::packages::io::{
+    Done, Procs, RealProcs, entry_points, list_crate, list_npm, list_packed, npm_packages, pack_npm, publish_crate, publish_npm,
+};
 use paddock_dev::packages::net::{Net, Reply, create_release, link_packages, registry_versions};
 use paddock_dev::packages::rules::*;
 use paddock_env::MapVars;
@@ -43,7 +45,8 @@ fn dry_run_is_the_default_and_the_flags_set_their_fields() {
         Options {
             publish: false,
             skip_build: false,
-            offline: false
+            offline: false,
+            pack: false
         }
     );
     assert_eq!(
@@ -51,7 +54,8 @@ fn dry_run_is_the_default_and_the_flags_set_their_fields() {
         Options {
             publish: false,
             skip_build: true,
-            offline: true
+            offline: true,
+            pack: false
         }
     );
 }
@@ -61,43 +65,149 @@ fn an_unknown_flag_fails_and_publish_cannot_skip_the_build_or_the_registries() {
     assert!(parse_args(&args(&["--dry-run"])).unwrap_err().contains("unknown option --dry-run"));
     assert!(parse_args(&args(&["--publish", "--skip-build"])).unwrap_err().contains("dry run"));
     assert!(parse_args(&args(&["--publish", "--offline"])).unwrap_err().contains("dry run"));
+    assert!(parse_args(&args(&["--publish", "--pack"])).unwrap_err().contains("dry run"));
+    assert!(parse_args(&args(&["--pack"])).unwrap().pack);
     assert!(parse_args(&args(&["--publish"])).unwrap().publish);
 }
 
-/// `--publish` holds the credentials, so it starts no build: it takes the packages the gates job left, and refuses missing ones.
+/// The file a publishing run uploads was made by a job that ran foreign code: it goes out only as the package it stands for.
 #[test]
-fn a_publishing_run_builds_nothing_and_a_dry_run_does() {
+fn a_packed_package_of_another_name_or_version_or_a_missing_one_is_refused() {
     let d = tempfile::tempdir().unwrap();
-    for f in ["LICENSE-MIT", "LICENSE-APACHE", "ui/README.md"] {
-        std::fs::create_dir_all(d.path().join(f).parent().unwrap()).unwrap();
-        std::fs::write(d.path().join(f), "x").unwrap();
-    }
-    let started = |publish: bool| {
-        let mut procs = FakeProcs::default();
-        let opts = Options {
-            publish,
-            skip_build: false,
-            offline: false,
+    let mut p = npm("@decryp7/paddock-ui", "0.2.0");
+    p.dist = d.path().join("ui/dist/paddock-ui").to_string_lossy().into_owned();
+    assert_eq!(p.packed(), d.path().join("ui/dist/packed/paddock-ui.tgz"));
+    let read = |name: &str, version: &str| {
+        let mut procs = FakeProcs {
+            text: json!([{"name": name, "version": version, "entryCount": 1, "size": 2, "files": []}]).to_string(),
+            ..FakeProcs::default()
         };
-        let r = prepare_npm(&mut procs, d.path(), opts.builds());
-        (procs.seen.iter().map(|c| c.1.join(" ")).collect::<Vec<_>>(), r)
+        let r = list_packed(&mut procs, d.path(), &p, &mut |_| {});
+        (r, procs.seen)
     };
-    let (ran, r) = started(true);
-    assert!(ran.is_empty(), "a publishing run started: {ran:?}");
-    assert!(r.unwrap_err().contains("ui/dist/paddock-ui is not built"));
-    std::fs::create_dir_all(d.path().join("ui/dist/paddock-ui")).unwrap();
-    std::fs::write(d.path().join("ui/dist/paddock-ui/package.json"), "{}").unwrap();
-    let (ran, r) = started(true);
-    assert!(ran.is_empty() && r.is_ok(), "{ran:?}");
-    assert_eq!(started(false).0, ["run build", "run build:e2e"]);
+    let (missing, started) = read("@decryp7/paddock-ui", "0.2.0");
+    assert!(missing.unwrap_err().contains("is missing") && started.is_empty());
+    std::fs::create_dir_all(d.path().join("ui/dist/packed")).unwrap();
+    std::fs::write(p.packed(), "x").unwrap();
+    let (ok, started) = read("@decryp7/paddock-ui", "0.2.0");
+    assert_eq!(ok, Ok(()));
+    assert!(started[0].1.contains(&p.packed().to_string_lossy().into_owned()));
+    let version = read("@decryp7/paddock-ui", "0.3.0").0.unwrap_err();
+    assert!(version.contains("holds @decryp7/paddock-ui 0.3.0"), "{version}");
+    let name = read("@decryp7/other", "0.2.0").0.unwrap_err();
+    assert!(name.contains("holds @decryp7/other 0.2.0"), "{name}");
+}
+
+/// With the real npm, which needs no network for it: the pack has the name the publishing job asks for, and no script of the package runs.
+#[test]
+fn packing_leaves_one_file_per_package_that_npm_reads_back() {
+    let npm_there = paddock_testkit::TestCommand::new("npm").arg("--version").output();
+    if !npm_there.is_ok_and(|o| o.status.success()) {
+        paddock_testkit::not_measured!("npm is not on this machine. Next step: install Node");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let dist = d.path().join("ui/dist/paddock-ui");
+    std::fs::create_dir_all(&dist).unwrap();
+    let script = r#"node -e \"require('fs').writeFileSync('ran','')\""#;
+    let manifest = format!(r#"{{"name":"@decryp7/paddock-ui","version":"0.2.0","scripts":{{"prepack":"{script}"}}}}"#);
+    std::fs::write(dist.join("package.json"), manifest).unwrap();
+    let mut p = npm("@decryp7/paddock-ui", "0.2.0");
+    p.dist = dist.to_string_lossy().into_owned();
+    // Twice: a pack that is there is replaced.
+    for _ in 0..2 {
+        pack_npm(&mut RealProcs, d.path(), &p).unwrap();
+    }
+    let left: Vec<_> = std::fs::read_dir(d.path().join("ui/dist/packed"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["paddock-ui.tgz"]);
+    assert!(!dist.join("ran").exists(), "npm ran a script of the package");
+    let mut out = Vec::new();
+    list_packed(&mut RealProcs, d.path(), &p, &mut |l| out.push(l.to_string())).unwrap();
+    assert!(out[0].contains("npm @decryp7/paddock-ui 0.2.0 (1 files"), "{out:?}");
+}
+
+/// publish.yml's publishing job receives one file for each package the repository publishes.
+#[test]
+fn tree_publish_yml_receives_every_packed_npm_package() {
+    let yml = std::fs::read_to_string(repo().join(".gitea/workflows/publish.yml")).unwrap();
+    let packages = npm_packages(&repo().join("ui/projects"), &repo().join("ui/dist")).unwrap();
+    assert_eq!(yml.matches("--entry ").count(), packages.len());
+    for p in &packages {
+        let file = p.packed();
+        let path = file.strip_prefix(repo()).unwrap().to_string_lossy().replace('\\', "/");
+        let name = file.file_name().unwrap().to_string_lossy();
+        assert!(
+            yml.contains(&format!("--entry {name}={path}")),
+            "publish.yml does not receive {name} at {path}"
+        );
+    }
+}
+
+/// Whether Rust source uses the log crate's key-values (`log::warn!(path = p; "...")`, `log::kv`), which need its feature `kv`.
+fn logs_key_values(source: &str) -> bool {
+    regex::Regex::new(
+        r"log::(?:(?:trace|debug|info|warn|error)!|log!)\(\s*(?:target:[^,]+,\s*)?(?:log::Level::\w+,\s*|\w*[lL]evel\w*,\s*)?[A-Za-z_]\w*(?::[%?]|:\w+)?\s*[=;]|log::kv\b",
+    )
+    .unwrap()
+    .is_match(source)
+}
+
+/// A published crate is compiled without the workspace hack, which turns `kv` on for the whole workspace. On 2026-12-20 paddock-env,
+/// paddock-proc and paddock-packs used key-values and did not ask for the feature: every workspace build was green, and the next `v*` tag
+/// would have failed at their packages. publish.yml's gates job builds every package; this test says it on a branch.
+#[test]
+fn tree_a_crate_that_logs_key_values_asks_for_the_feature() {
+    fn uses(dir: &Path) -> bool {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.map(|e| e.unwrap().path()).any(|p| {
+                if p.is_dir() {
+                    return uses(&p);
+                }
+                p.extension().is_some_and(|e| e == "rs") && logs_key_values(&std::fs::read_to_string(&p).unwrap())
+            })
+        })
+    }
+    let (mut using, mut missing) = (0, Vec::new());
+    for e in std::fs::read_dir(repo().join("crates")).unwrap() {
+        let dir = e.unwrap().path();
+        let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        if !uses(&dir.join("src")) {
+            continue;
+        }
+        using += 1;
+        let parsed: toml::Table = toml::from_str(&manifest).unwrap();
+        let asks = parsed
+            .get("dependencies")
+            .and_then(|d| d.get("log")?.get("features")?.as_array())
+            .is_some_and(|f| f.iter().any(|f| f.as_str() == Some("kv")));
+        if !asks {
+            missing.push(dir.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    assert!(using > 10, "the scan found only {using} crates with key-values: it is broken");
+    assert!(
+        missing.is_empty(),
+        "log = {{ version = \"0.4\", features = [\"kv\"] }} is missing in the Cargo.toml of {missing:?}"
+    );
 }
 
 #[test]
-fn a_publishing_run_refuses_packages_built_from_another_version() {
-    let built = serde_json::json!({"version": "0.2.0"});
-    assert_eq!(built_version_problem(&built, "0.2.0"), None);
-    assert!(built_version_problem(&built, "0.3.0").unwrap().contains("0.2.0"));
-    assert!(built_version_problem(&serde_json::json!({}), "0.3.0").is_some());
+fn the_control_tells_key_values_from_a_plain_message() {
+    for yes in [
+        "log::warn!(Why = reason; \"x\")",
+        "log::info!(\n    target: \"t\", path:% = p; \"x\")",
+        "use log::kv;",
+    ] {
+        assert!(logs_key_values(yes), "{yes}");
+    }
+    for no in ["log::warn!(\"a = {b}; c\")", "log::info!(target: \"t\", \"x {y}\")"] {
+        assert!(!logs_key_values(no), "{no}");
+    }
 }
 
 // ---- index_path ----
@@ -755,6 +865,11 @@ fn an_npm_package_is_published_with_a_private_throw_away_config_that_is_removed_
     assert!(
         procs.seen[0].1.iter().any(|a| a == "--ignore-scripts"),
         "a package's own scripts never run beside the credential"
+    );
+    let uploaded = Path::new(&procs.seen[0].1[1]);
+    assert!(
+        uploaded.ends_with("packed/paddock-ui.tgz"),
+        "the packed file is uploaded, not a folder: {uploaded:?}"
     );
     let file = procs.seen[0].1.last().unwrap();
     assert!(!Path::new(file).exists(), "the throw-away config file is removed");

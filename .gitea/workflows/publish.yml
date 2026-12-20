@@ -7,7 +7,7 @@
 # The gates run again here on the tagged commit before anything is uploaded (a workflow cannot wait for ci.yml).
 # Secrets: DOCKER_USERNAME / DOCKER_PASSWORD (basic auth for both registries), the job token for the release. Only the `publish` job has
 # them, and it installs no npm package and builds no package: install scripts, build scripts and the UI build are foreign code, so the `gates`
-# job runs them without a credential and hands `ui/dist` over as an artifact (tests/it/write_jobs.rs).
+# job runs them without a credential and hands the packed npm packages over as an artifact (tests/it/write_jobs.rs).
 
 name: publish
 
@@ -73,12 +73,12 @@ jobs:
       # What the tag publishes, made here because all of it runs foreign code: the UI build, and the build cargo makes from each packaged crate
       # (`publish` uploads with --no-verify). This job has no secret and a token that only reads.
       - name: Build the npm packages and list what the tag publishes
-        run: ./dev packages publish
+        run: ./dev packages publish --pack
 
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
-          name: ui-dist
-          path: ui/dist
+          name: npm-packages
+          path: ui/dist/packed/*.tgz
           if-no-files-found: error
 
       # The packaged crates have no workspace-hack dependency: `cargo hakari publish` drops it for the upload, `remove-deps` here. In a copy of
@@ -125,10 +125,13 @@ jobs:
         with:
           node-version: 24
 
-      - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
-        with:
-          name: ui-dist
-          path: ui/dist
+      # Two packed files at paths written here. They come from a job that ran foreign code: npm uploads them unopened, after `./dev` has
+      # compared name and version. A new public package in ui/projects adds its line.
+      - name: Receive the packed npm packages (no credential)
+        run: |
+          node conformance/ci/receive-artifacts.mjs --max-bytes 100000000 --artifact npm-packages \
+            --entry paddock-ui.tgz=ui/dist/packed/paddock-ui.tgz \
+            --entry paddock-e2e.tgz=ui/dist/packed/paddock-e2e.tgz
 
       # `./dev packages publish` publishes each crate with `cargo hakari publish` (without the workspace-hack dependency).
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -137,6 +140,8 @@ jobs:
 
       - name: Publish the crates and npm packages, create the release
         env:
+          # No artifact is read or written here.
+          ACTIONS_RUNTIME_TOKEN: ''
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
           GITEA_TOKEN: ${{ github.token }}

@@ -5806,10 +5806,13 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   cargo's verify build with the registry password in the environment. `debrief.yml`'s release job ran `npm ci` and an unpinned `npx --yes`. One
   bad package could have pushed to the repository or published one. Found by reading; no sign it was used.
 - **The rule (ER-54, decision 820 of 2026-12-20):** a secret goes only to a step that runs no foreign code and leaves no process behind.
-- **Now.** The gates job builds and checks what a tag publishes, without a credential; the publish job downloads it, installs and builds no package
-  (`--no-verify`, `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. Every job that can
+- **Now.** The gates job builds and checks what a tag publishes, without a credential; the publish job receives two packed npm files by name
+  (`conformance/ci/receive-artifacts.mjs`), compares name and version, installs and builds no package (`--no-verify`, `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. Every job that can
   write checks out with `persist-credentials: false`. `tests/it/write_jobs.rs` reads every workflow for it.
-- **Still open:** on a tag the updater's signing key is in the step that runs `npm ci` (`tauri-bundle`, `debrief.yml`), and `tauri build` hands it to
+- **Found on the way.** Built from its package, without the workspace hack, `paddock-env` did not compile: three crates used `log`'s key-values
+  without its feature. `packages.rs` now compares use and manifest; the gates job builds every crate from its package.
+- **Still open:** Debrief's, the demos' and the shared release job still unpack artifacts with the download action (the list in
+  `workflow_steps.rs`). On a tag the updater's signing key is in the step that runs `npm ci` (`tauri-bundle`, `debrief.yml`), and `tauri build` hands it to
   every build script; `app-release.yml`'s release job compiles git-cliff when the image lacks it.
 
 ## The token that writes `./dev` was in the step that compiled it (2026-12-20, fix/dev-tool-publish-token, ER-54)
