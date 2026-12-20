@@ -27,10 +27,68 @@ fn strings(y: &Yaml, out: &mut Vec<String>) {
     }
 }
 
+/// The steps that make the job's `./dev` (download or build it), all before any code of the app or of a package runs: the only ones that
+/// get the download credential, as in ci.yml's e2e jobs.
+const DEV_STEPS: [&str; 3] = [
+    "./.gitea/actions/build-jobs",
+    "./.gitea/actions/job-isolation",
+    "./.gitea/actions/setup-rust",
+];
+
+/// Who sees a credential and may not (ER-54): the install scripts of the packages `npm ci` installs, the app's own commands, and every step that
+/// does not make `./dev`. The runner puts its cache token into each step by itself, so the two lines that run foreign code unset it.
+fn credential_problems(doc: &Yaml) -> Vec<String> {
+    let mut p = Vec::new();
+    let allowed: Vec<(Option<&str>, Option<&str>)> = doc["permissions"]
+        .as_hash()
+        .map(|h| h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+        .unwrap_or_default();
+    if allowed != [(Some("contents"), Some("read"))] {
+        p.push(format!(
+            "the job token's permissions are {allowed:?}; the job only reads the code (contents: read)"
+        ));
+    }
+    let job = &doc["jobs"]["run-test"];
+    let names_credential = |env: &Yaml| {
+        let mut all = Vec::new();
+        strings(env, &mut all);
+        all.iter().any(|v| v.contains("secrets.BUILD_INPUTS_TOKEN"))
+    };
+    if names_credential(&doc["env"]) || names_credential(&job["env"]) {
+        p.push("every step of the job sees the download credential; give it to the steps that make ./dev only".into());
+    }
+    let mut given = 0;
+    for s in job["steps"].as_vec().into_iter().flatten() {
+        if names_credential(s) {
+            let uses = s["uses"].as_str().unwrap_or_default();
+            if DEV_STEPS.contains(&uses) {
+                given += 1;
+            } else {
+                p.push(format!(
+                    "step {:?} gets the download credential and does not make ./dev",
+                    s["name"].as_str().unwrap_or(uses)
+                ));
+            }
+        }
+        for line in s["run"].as_str().unwrap_or_default().lines().map(str::trim) {
+            if (line.contains("npm ci") || line.contains("ci browser-repeat")) && !line.starts_with("env -u ACTIONS_RUNTIME_TOKEN ") {
+                p.push(format!("foreign code sees the runner's cache token: {line}"));
+            }
+        }
+    }
+    if given != DEV_STEPS.len() {
+        p.push(format!(
+            "{given} of the {} steps that make ./dev have its download credential",
+            DEV_STEPS.len()
+        ));
+    }
+    p
+}
+
 /// What is wrong with the wiring of `text`; empty when it is right.
 fn problems(text: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
-    let mut p = Vec::new();
+    let mut p = credential_problems(doc);
     let declared: Vec<String> = doc["on"]["workflow_dispatch"]["inputs"]
         .as_hash()
         .map(|h| h.keys().filter_map(|k| k.as_str().map(str::to_string)).collect())
@@ -164,6 +222,43 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         (
             real.replacen(&format!("name: {ARTIFACT}"), "name: results", 1),
             "uploads the artifact",
+        ),
+        (real.replacen("\npermissions:\n  contents: read\n", "\n", 1), "permissions are"),
+        (
+            real.replacen("\npermissions:\n  contents: read\n", "\npermissions:\n  contents: write\n", 1),
+            "permissions are",
+        ),
+        (
+            real.replacen(
+                "      CARGO_TERM_COLOR: never\n",
+                "      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n      CARGO_TERM_COLOR: never\n",
+                1,
+            ),
+            "every step of the job sees the download credential",
+        ),
+        (
+            real.replacen(
+                "      - name: Install\n",
+                "      - name: Install\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                1,
+            ),
+            "does not make ./dev",
+        ),
+        (
+            real.replacen("env -u ACTIONS_RUNTIME_TOKEN npm ci", "npm ci", 1),
+            "foreign code sees the runner's cache token: npm ci",
+        ),
+        (
+            real.replacen("env -u ACTIONS_RUNTIME_TOKEN ./dev ci browser-repeat", "./dev ci browser-repeat", 1),
+            "foreign code sees the runner's cache token: ./dev",
+        ),
+        (
+            real.replacen(
+                "      - env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n        uses: ./.gitea/actions/setup-rust",
+                "      - uses: ./.gitea/actions/setup-rust",
+                1,
+            ),
+            "2 of the 3 steps",
         ),
     ];
     for (text, want) in cases {

@@ -50,6 +50,10 @@ on:
         required: false
         default: ""
 
+# The job only reads the code; its results go out as an artifact, with the runner's own token.
+permissions:
+  contents: read
+
 env:
   # The fallback switch of conformance/ci/kit.sh, as in ci.yml: the shared actions call kit.sh.
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
@@ -78,7 +82,6 @@ jobs:
     env:
       # The tag rule for ./dev (job-isolation runs it): a tag run never downloads a stored tool binary.
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       CARGO_TERM_COLOR: never
       WORKSPACE: ${{ inputs.workspace }}
       FILTER: ${{ inputs.filter }}
@@ -140,11 +143,17 @@ jobs:
           if [ "$STRESS" -lt 1 ] || [ "$STRESS" -gt 1000 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 1000"; exit 1; fi
           if [ -z "$FILTER" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
 
+      # The three steps that make this job's ./dev (download it, or build it) get the download credential, and no other step: `npm ci` runs the
+      # install scripts of packages and the tests are the branch's own code (ER-54; tests/it/run_test_workflow.rs).
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
-      - uses: ./.gitea/actions/build-jobs
+      - env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
-      - uses: ./.gitea/actions/job-isolation
+      - env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        uses: ./.gitea/actions/job-isolation
 
       - uses: ./.gitea/actions/kept-clone
         if: runner.os != 'Linux'
@@ -158,7 +167,9 @@ jobs:
           workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
           name: run-test
 
-      - uses: ./.gitea/actions/setup-rust
+      - env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -193,7 +204,8 @@ jobs:
 
       - name: Install
         if: inputs.app != ''
-        run: npm ci
+        # The runner puts its cache token into every step; a package's install script has no use for it, nor have the app's commands below.
+        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
 
       - name: Browser test (repeats)
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app != '' }}
@@ -201,7 +213,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/run-test-results"
           echo "::notice::run-test: $STRESS repeats of $SPEC of $APP in $PROJECT on $RUNNER_OS at $(git rev-parse HEAD)"
           set -o pipefail
-          ./dev ci browser-repeat --app "$APP" --spec "$SPEC" --project "$PROJECT" --repeats "$STRESS" --output "$RUNNER_TEMP/run-test-results/playwright" 2>&1 | tee "$RUNNER_TEMP/run-test-results/playwright.log"
+          env -u ACTIONS_RUNTIME_TOKEN ./dev ci browser-repeat --app "$APP" --spec "$SPEC" --project "$PROJECT" --repeats "$STRESS" --output "$RUNNER_TEMP/run-test-results/playwright" 2>&1 | tee "$RUNNER_TEMP/run-test-results/playwright.log"
 
       # The JUnit report of the run (the profile's `junit` path under the build folder), beside the log, for the artifact.
       - name: Collect the results
