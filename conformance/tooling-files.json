@@ -597,6 +597,11 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
+      "path": "conformance/ci/receive-artifacts.mjs",
+      "site": "tooling file",
+      "reason": "runs in jobs that hold a credential, which neither build nor start our own tool; moves to ./dev once these jobs run in the pinned CI image, then the entry goes"
+    },
+    {
       "path": "conformance/ci/rehearse-release.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -1510,6 +1515,11 @@
       "path": "conformance/test/publish.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
+    },
+    {
+      "path": "conformance/test/receive-artifacts.test.mjs",
+      "site": "tooling file",
+      "reason": "tests conformance/ci/receive-artifacts.mjs; goes with it when that script moves to ./dev"
     },
     {
       "path": "conformance/test/release-verdict.test.mjs",
