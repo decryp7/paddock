@@ -633,6 +633,15 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     })
 }
 
+/// `<binary id>@stress-<n> <test>` as a `--stress-count` run may write the class of a test: the name without the stress suffix, which is
+/// the name the filter and `--new` use. (The one real run of the tool shows whether nextest writes the suffix; a name without it is kept.)
+fn without_stress_suffix(id: &str) -> String {
+    match id.split_once(' ') {
+        Some((class, test)) => format!("{} {test}", class.split_once("@stress-").map_or(class, |(c, _)| c)),
+        None => id.to_string(),
+    }
+}
+
 /// The tests that ran, by name, from the results file of run `run`: every test case of the JUnit in [`ARTIFACT`] that was not skipped.
 /// Names are `<binary id> <test>`, the one name the log and the results share (`results_adapt`).
 pub fn read_ran(client: &mut Client, run: u64) -> Result<Vec<String>, String> {
@@ -651,7 +660,7 @@ pub fn read_ran(client: &mut Client, run: u64) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     for line in super::results_adapt::adapt(Tool::Nextest, &String::from_utf8_lossy(&xml)) {
         match line {
-            Line::Test { id, outcome, .. } if outcome != Result_::Skipped => names.push(id),
+            Line::Test { id, outcome, .. } if outcome != Result_::Skipped => names.push(without_stress_suffix(&id)),
             Line::Problem { why, .. } => return Err(format!("junit.xml of run {run}: {why}")),
             _ => {}
         }

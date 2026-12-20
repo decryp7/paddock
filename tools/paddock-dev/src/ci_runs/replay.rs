@@ -1235,6 +1235,28 @@ fn the_run_test_reader_reads_a_recorded_windows_stress_run_as_green_with_its_cou
     assert!(matches!(r.verdict, super::run_test::Verdict::NotMeasured(_)), "{:?}", r.verdict);
 }
 
+/// `ci run-test --new` reads which tests ran from the JUnit of the results artifact. Run 10824 is the real shape of a host runner that
+/// copied no report (the artifact holds only `nextest.log`): that is "no junit.xml", never an empty list that passes.
+#[test]
+fn the_ran_reader_says_so_when_a_recorded_windows_run_has_no_junit_and_reads_the_names_when_it_has_one() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 10824, 3).unwrap();
+    let why = r.ran.clone().unwrap_err();
+    assert!(why.contains("holds no junit.xml"), "{why}");
+    // Control: the same run with a report in the artifact. Names are `<binary id> <test>`, a stress suffix on the class is dropped, a
+    // skipped test is not one that ran.
+    let junit = r#"<testsuites tests="3"><testsuite name="paddock-dev">
+        <testcase name="plan::tests::a" classname="paddock-dev"/>
+        <testcase name="tree::graph_b" classname="paddock-dev::it@stress-1"/>
+        <testcase name="x::ignored" classname="paddock-dev"><skipped/></testcase></testsuite></testsuites>"#;
+    f.zip(
+        "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/108982/zip",
+        super::testutil::zip_of("junit.xml", junit.as_bytes(), true),
+    );
+    let ran = super::run_test::read_ran(&mut client(&mut f), 10824).unwrap();
+    assert_eq!(ran, ["paddock-dev plan::tests::a", "paddock-dev::it tree::graph_b"]);
+}
+
 /// The first live browser run of `ci run-test`: `--os linux --app dyno --spec e2e/flows.spec.ts:743 --project webkit --repeat 100`, run
 /// 11104, green. The repeat reporter prints nextest's stress lines, so the same reader counts the repeats.
 const RUN_TEST_BROWSER_SHAPE: &str = "run-test-browser-green";

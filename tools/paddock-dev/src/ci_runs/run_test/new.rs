@@ -6,8 +6,10 @@
 //!
 //! A test is named by its workspace, test binary and path inside the binary (module path from the file path and the `mod` blocks, then
 //! the name), never by its bare name: `generated_typescript_is_current` exists 24 times in `crates`. It is new when its file at the head
-//! holds a path the same file at the base lacks and no other changed file lost the bare name (a move). Limits: `#[path]` modules, tests a
-//! macro generates and a `mod` declared in a file of another folder are not seen; such a test shows as "did not run".
+//! holds a path the same file at the base lacks and no other changed file of the same workspace and binary lost the bare name (a move).
+//! Limits: `#[path]` modules and a `mod` declared in a file of another folder are not seen (such a test shows as "did not run"); a changed
+//! item macro that holds a test attribute (`proptest! { #[test] .. }`) generates tests that cannot be named, so the command ends "not
+//! measured: tests in a macro", exit 6, even when everything else is green.
 //!
 //! This is a preview: the full CI run stays the gate. A test goes to the systems its `cfg` attributes do not rule out (`windows`, `unix`,
 //! `target_os`, `not`, `all`, `any`, `test`; any other predicate is undecided and rules nothing out, so the doubt shows as a missing
@@ -102,19 +104,22 @@ pub struct Found {
     pub new: Vec<NewTest>,
     /// What is left out, one line each.
     pub left_out: Vec<String>,
+    /// Changed item macros that hold a test attribute, one line each: the tests they generate cannot be seen, so the run is not measured.
+    pub unseen: Vec<String>,
 }
 
-fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], out: &mut Vec<Placed>) {
-    let is_test = |a: &[syn::Attribute]| {
-        a.iter().any(|a| {
-            a.path()
-                .segments
-                .last()
-                .is_some_and(|s| matches!(s.ident.to_string().as_str(), "test" | "rstest" | "test_case"))
-        })
-    };
+/// Collects the tests of `items` into `out`; the text of each item macro that holds a test attribute (`proptest! { #[test] fn .. }`: the
+/// tests it generates are not seen here) into `macros`.
+fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], out: &mut Vec<Placed>, macros: &mut Vec<String>) {
+    use crate::merge_check::testnames::is_test;
     for item in items {
         match item {
+            syn::Item::Macro(m) => {
+                let text = m.mac.tokens.to_string();
+                if ["[test]", "[rstest", "[test_case"].iter().any(|t| text.contains(t)) {
+                    macros.push(text);
+                }
+            }
             syn::Item::Fn(f) if is_test(&f.attrs) => {
                 out.push((
                     prefix
@@ -133,6 +138,7 @@ fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], out: &mut V
                         &prefix.iter().cloned().chain([m.ident.to_string()]).collect::<Vec<_>>(),
                         &narrow(&m.attrs, on),
                         out,
+                        macros,
                     );
                 }
             }
@@ -142,13 +148,15 @@ fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], out: &mut V
 }
 
 /// The test paths of a Rust file whose module path from the file is `module` (`a::b`, or empty).
-fn rust_tests(text: &str, module: &str) -> Result<Vec<Placed>, String> {
+fn rust_tests(text: &str, module: &str) -> Result<(Vec<Placed>, Vec<String>), String> {
     let file = syn::parse_file(text).map_err(|e| format!("does not parse as Rust: {e}"))?;
     let prefix: Vec<String> = module.split("::").filter(|p| !p.is_empty()).map(str::to_string).collect();
     let mut out = Vec::new();
     let all: Vec<&'static str> = SYSTEMS.iter().map(|o| o.input()).collect();
-    walk(&file.items, &prefix, &all, &mut out);
-    Ok(out)
+    // The file's own inner attributes (`#![cfg(unix)]`) rule systems out for every test in it.
+    let mut macros = Vec::new();
+    walk(&file.items, &prefix, &narrow(&file.attrs, &all), &mut out, &mut macros);
+    Ok((out, macros))
 }
 
 /// Where a file's tests run: workspace folder, test binary id and the file's module path; `None` for a file that is no unit or integration
@@ -235,11 +243,17 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
         if p.ends_with(".rs") {
             let place = locate(git, head, &p)?.or(locate(git, base, &p)?);
             let module = place.as_ref().map_or(String::new(), |l| l.2.clone());
-            let tests = |rev: &str| -> Result<Vec<Placed>, String> {
+            let tests = |rev: &str| -> Result<(Vec<Placed>, Vec<String>), String> {
                 git.text_at(rev, &p)?
-                    .map_or(Ok(Vec::new()), |t| rust_tests(&t, &module).map_err(|e| format!("{p}: {e}")))
+                    .map_or(Ok(Default::default()), |t| rust_tests(&t, &module).map_err(|e| format!("{p}: {e}")))
             };
-            let (before, after) = (tests(base)?.into_iter().map(|t| t.0).collect::<Vec<_>>(), tests(head)?);
+            let ((before, macros_before), (after, macros_after)) = (tests(base)?, tests(head)?);
+            let before: Vec<String> = before.into_iter().map(|t| t.0).collect();
+            for m in macros_after.iter().filter(|m| !macros_before.contains(m)) {
+                found
+                    .unseen
+                    .push(format!("{p}: tests in a macro ({} characters of macro text)", m.len()));
+            }
             match place {
                 _ if before.is_empty() && after.is_empty() => {}
                 Some((ws, binary, _)) => files.push(Changed {
@@ -276,7 +290,11 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
         for (path, on) in &f.after {
             if f.before.contains(path) {
                 left += 1;
-            } else if lost.iter().enumerate().any(|(j, l)| j != i && l.contains(bare(path))) {
+            } else if lost
+                .iter()
+                .enumerate()
+                .any(|(j, l)| j != i && files[j].place == f.place && l.contains(bare(path)))
+            {
                 found.left_out.push(format!("{}: moved test {path} (not new)", f.path));
             } else {
                 found.new.push(NewTest {
@@ -530,7 +548,12 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
     let fork = fork_point(&git, &base, &head).map_err(|e| not_measured(e, "Fetch the base (`git fetch origin`) and run it again."))?;
     let found = added_tests(&git, &fork, &head)
         .map_err(|e| not_measured(e, "Fix the file it names, or run the tests by hand with `ci run-test --filter`."))?;
-    let left: Vec<String> = found.left_out.iter().map(|l| format!("left out: {l}")).collect();
+    let left: Vec<String> = found
+        .left_out
+        .iter()
+        .map(|l| format!("left out: {l}"))
+        .chain(found.unseen.iter().map(|l| format!("not measured: {l}")))
+        .collect();
     if found.new.is_empty() {
         let text = format!("no new Rust test between {base} and the branch head\n{}", left.join("\n"));
         let exit = if left.is_empty() { Exit::Ok } else { Exit::NotMeasured };
@@ -591,7 +614,11 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
             });
         }
     }
-    let (judged, exit) = judge(&cells);
+    let (judged, mut exit) = judge(&cells);
+    // A test in a macro cannot be named, so what ran says nothing about it: never better than not measured.
+    if !found.unseen.is_empty() && exit == Exit::Ok {
+        exit = Exit::NotMeasured;
+    }
     // What is left out comes first, the summary stays the last line.
     let (summary, middle) = judged
         .split_last()
@@ -707,7 +734,8 @@ mod tests {
             git_in(build, &["add", "-A"]);
             git_in(build, &["commit", "-qm", "chore: base"]);
             git_in(build, &["checkout", "-qb", "fix/x"]);
-            w("ws/a/src/lib.rs", &tests(&["same_name", "extra"]));
+            // `old` is also new in package `a`: the move of `old` inside `b` does not make it a move there (another binary).
+            w("ws/a/src/lib.rs", &tests(&["same_name", "extra", "old"]));
             w("ws/b/src/lib.rs", &tests(&["same_name"]));
             w("ws/b/src/other.rs", &tests(&["old"]));
             let bare = |n: &str| format!("#[test]\nfn {n}() {{}}\n");
@@ -748,6 +776,7 @@ mod tests {
                 ("ws", "a", "deep::deep_mod"),
                 ("ws", "a", "deep::inner::deep_one"),
                 ("ws", "a", "tests::extra"),
+                ("ws", "a", "tests::old"),
                 ("ws", "a::bin/tool", "bin_one"),
                 ("ws", "b", "tests::same_name"),
                 ("ws", "b::it", "root_it"),
@@ -780,7 +809,7 @@ mod tests {
             #[cfg(feature = "x")] #[test] fn feat() {}
             #[cfg(test)] mod m { #[test] fn in_m() {} #[cfg(windows)] mod w { #[test] fn deep() {} } }
         "#;
-        let on = |n: &str| rust_tests(src, "").unwrap().into_iter().find(|t| t.0 == n).unwrap().1;
+        let on = |n: &str| rust_tests(src, "").unwrap().0.into_iter().find(|t| t.0 == n).unwrap().1;
         let both = vec!["linux", "windows"];
         assert_eq!(on("plain"), both);
         assert_eq!(on("win"), ["windows"]);
@@ -822,6 +851,25 @@ mod tests {
             "{:?}",
             planted.0
         );
+    }
+
+    #[test]
+    fn a_file_attribute_rules_out_every_test_in_the_file_and_a_macro_with_a_test_is_reported() {
+        let unix = "#![cfg(unix)]\n#[test] fn a() {}\nmod m { #[test] fn b() {} }\n";
+        let (tests, macros) = rust_tests(unix, "").unwrap();
+        assert_eq!(tests, [("a".to_string(), vec!["linux"]), ("m::b".to_string(), vec!["linux"])]);
+        assert!(macros.is_empty());
+        // control: without the file attribute both systems keep them.
+        let plain = rust_tests("#[test] fn a() {}\n", "").unwrap().0;
+        assert_eq!(plain, [("a".to_string(), vec!["linux", "windows"])]);
+        // a test inside a macro is not a test the reader can name: it is reported, a macro without one is not.
+        let (tests, macros) = rust_tests(
+            "proptest! { #[test] fn p(x in 0..9) { } }\nvec![1];\nmacro_rules! m { () => {}; }\n",
+            "",
+        )
+        .unwrap();
+        assert!(tests.is_empty());
+        assert_eq!(macros.len(), 1, "{macros:?}");
     }
 
     #[test]
