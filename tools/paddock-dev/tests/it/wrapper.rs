@@ -262,12 +262,10 @@ fn hash_from(script: &Path, cwd: &Path) -> (Option<i32>, String, String) {
     )
 }
 
-/// The lines the wrapper itself wrote: Git bash on a Windows runner whose job has no `/tmp` prints its own start-up warning first.
-// message-filter: that warning is bash's, not the wrapper's, and carries no fact the test could select on
+/// The lines the wrapper itself wrote: every one starts with `dev: ` (a host may print its own lines too: Git bash on a Windows runner
+/// whose job has no `/tmp` prints a start-up warning first), so the test counts those and nothing else.
 fn wrapper_lines(err: &str) -> Vec<&str> {
-    err.lines()
-        .filter(|l| !l.starts_with("bash.exe: warning: could not find /tmp"))
-        .collect()
+    err.lines().filter(|l| l.starts_with("dev: ")).collect()
 }
 
 /// Another tree's script run from this folder used to build and use this folder's tool without a word (24 merge-check results were
