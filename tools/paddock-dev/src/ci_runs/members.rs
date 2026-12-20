@@ -140,12 +140,9 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
-    #[allow(clippy::disallowed_methods, reason = "a test starts git in its own scratch repository")]
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = crate::git_env::git()
+        let out = paddock_testkit::TestCommand::new("git")
             .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
             .args([
                 "-c",
                 "user.name=t",

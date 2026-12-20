@@ -12,11 +12,8 @@ const WARNING: &str = "::warning::merged-revert-intake";
 
 #[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let empty = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let out = TestCommand::new("git")
         .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", empty)
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")

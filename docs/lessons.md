@@ -5963,3 +5963,14 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   import green); the count of computed imports is compared per file (removing one of two is not red); a file the range only renamed keeps what the
   base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
   test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
+
+## A test's own `GIT_CONFIG_GLOBAL` switched git's background maintenance on again (2026-12-20, landing run 11219; ER-21, ER-33)
+
+- **What happened:** `worktree::expiry` was red once: `worktree clean` kept a worktree because "a process has its current folder inside", not for its
+  unpushed commit. The process was git's own. `git commit` starts `git maintenance run --auto --detach`, which outlives it in the worktree. The
+  testkit's git config turns that off, but the fixture named its own file in `GIT_CONFIG_GLOBAL`, which hides it.
+- **Shown both ways:** with a due and slow gc planted, 7 of 10 runs were red with that reason; with the testkit's text in the fixture's file, 0 of 40.
+- **Class (second sight, after the kept-clone fixture of `host_steps.rs`):** 19 more test files gave git an empty global config. They start git
+  through `TestCommand` without the variable now; only the worktree fixture keeps a file of its own, which starts with `process::GITCONFIG`.
+- **Check:** C123 refuses `GIT_CONFIG_GLOBAL` given to a child in Rust test code, unless `conformance: test-env` and a reason stand beside it. Not
+  covered: JavaScript and shell tests, and a plain `command("git")` in a test, which reads the machine's own git config.

@@ -122,11 +122,9 @@ mod tests {
             vec!["add", "-A"],
             vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
         ] {
-            let ok = crate::git_env::git()
+            let ok = paddock_testkit::TestCommand::new("git")
                 .args(&args)
                 .current_dir(&root)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
                 .status()
                 .unwrap()
                 .success();

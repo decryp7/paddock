@@ -298,12 +298,9 @@ fn a_range_that_cannot_be_read_is_not_measured_and_names_the_pair() {
 
 // The range, read from a scratch repository.
 
-#[allow(clippy::disallowed_methods, reason = "a test starts git in its own scratch repository")]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = crate::git_env::git()
+    let out = paddock_testkit::TestCommand::new("git")
         .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
         .args([
             "-c",
             "user.name=t",

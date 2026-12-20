@@ -2703,12 +2703,7 @@ exit $rc
         /// its arguments and runs the gate's command), found first on the PATH of the run (ER-14: no real build).
         fn repo_with_fake_cargo(d: &Path, cargo_ok: bool) -> RealExec {
             let git = |args: &[&str]| {
-                let ok = crate::git_env::git()
-                    .args(args)
-                    .current_dir(d)
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .output()
-                    .unwrap();
+                let ok = paddock_testkit::TestCommand::new("git").args(args).current_dir(d).output().unwrap();
                 assert!(ok.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ok.stderr));
             };
             std::fs::create_dir_all(d.join("tools/throttle")).unwrap();

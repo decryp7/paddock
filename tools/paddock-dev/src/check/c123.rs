@@ -9,7 +9,9 @@
 //! `"node"`, `"npm"`, `"npx"`, `"dev"` / `"./dev"` or a path joined to `"dev"` (each also with `.exe` or `.cmd`), and in tools/paddock-dev
 //! also `"sh"` / `"bash"` (the wrapper script `./dev` and the CI scripts run under one); (2) any other use of the paddock-dev binary or
 //! of cargo's path (`env!("CARGO_BIN_EXE_paddock-dev")`, `env!("CARGO")`, `env::var("CARGO")`) in a function whose code (comments
-//! left out) does not name `TestCommand`; (3) the machine's `PATH` read in a function that builds a `TestCommand` (use `path_first`).
+//! left out) does not name `TestCommand`; (3) the machine's `PATH` read in a function that builds a `TestCommand` (use `path_first`);
+//! (4) `GIT_CONFIG_GLOBAL` given to a child: it hides the testkit's git config (`paddock_testkit::process::GITCONFIG`), and git then starts a
+//! background maintenance after a commit that outlives it and holds the test's folder (landing run 11219; `kept_fixture_repos_start_no_background_git_maintenance`).
 //! Known false negatives (ADR 0100): a program held in a variable, an alias of `Command`, a block comment naming `TestCommand`, and
 //! spawns in a non-test helper module.
 //! A justified case carries `conformance: test-env — <why>` on the line or above. JavaScript tests are not judged. Blocking
@@ -36,6 +38,8 @@ static CTOR: LazyLock<Regex> = LazyLock::new(|| ctor(ARG));
 /// In the tests of paddock-dev a shell starts the wrapper script `./dev` and the CI scripts, so a shell is one of the programs judged.
 static CTOR_SHELL: LazyLock<Regex> = LazyLock::new(|| ctor(&format!("{ARG}|{SHELL}")));
 static PATH_VAR: LazyLock<Regex> = LazyLock::new(|| rx("\\b(?:env::)?var(?:_os)?\\(\"PATH\"\\)"));
+/// The variable as a name with a value (`.env("..", x)`, a pair in a list), not as a key that is looked up.
+static GIT_GLOBAL: LazyLock<Regex> = LazyLock::new(|| rx("\"(GIT_CONFIG_GLOBAL)\"\\s*,"));
 static DEV_BIN: LazyLock<Regex> =
     LazyLock::new(|| rx("env!\\(\"CARGO_BIN_EXE_paddock-dev\"\\)|env!\\(\"CARGO\"\\)|\\b(?:env::)?var(?:_os)?\\(\"CARGO\"\\)"));
 static FN_LINE: LazyLock<Regex> = LazyLock::new(|| rx("^(\\s*)(?:pub(?:\\([^)]*\\))?\\s+)?(?:async\\s+)?(?:unsafe\\s+)?fn\\s+\\w"));
@@ -130,6 +134,9 @@ pub fn bound_names(text: &str) -> Vec<Bound> {
 }
 
 const FIX: &str = "Start the child with `paddock_testkit::TestCommand::new(..)` (an empty environment plus the listed one, a private HOME and TMPDIR); add what the test needs with `.env(\"NAME\", value)`. A justified case carries `// conformance: test-env — <why>`.";
+
+const GIT_GLOBAL_NAME: &str = "GIT_CONFIG_GLOBAL";
+const GIT_FIX: &str = "Start git with `paddock_testkit::TestCommand::new(\"git\")` and leave the variable out: its private home has the testkit's git config. A test that needs a file of its own starts that file with `paddock_testkit::process::GITCONFIG` and carries `// conformance: test-env — <why>`.";
 
 /// One spawn site: the 1-based line, what was started and the waiver (`None`, `Some("")` for a bare comment, `Some(reason)`).
 #[derive(Debug, PartialEq, Eq)]
@@ -237,6 +244,17 @@ pub fn spawn_sites(text: &str, path: &str, exported: &[String]) -> Vec<Site> {
             waived: waiver(i),
         });
     }
+    for m in GIT_GLOBAL.captures_iter(text) {
+        let i = line_of(&starts, m.get(1).map_or(0, |g| g.start()));
+        if comment(i) || !in_test(i) {
+            continue;
+        }
+        out.push(Site {
+            line: i + 1,
+            what: GIT_GLOBAL_NAME.to_string(),
+            waived: waiver(i),
+        });
+    }
     for m in PATH_VAR.find_iter(text) {
         let i = line_of(&starts, m.start());
         if comment(i) || !in_test(i) || seen.contains(&i) {
@@ -287,6 +305,10 @@ impl Check for C123 {
                     "#[test]\nfn t() {\n    let _ = std::process::Command::new(env!(\"CARGO_BIN_EXE_paddock-dev\")).output();\n}\n",
                 ),
                 (
+                    "crates/x/tests/git.rs",
+                    "#[test]\nfn t() {\n    let _ = TestCommand::new(\"git\").env(\"GIT_CONFIG_GLOBAL\", \"/dev/null\").output();\n}\n",
+                ),
+                (
                     "crates/x/tests/good.rs",
                     "#[test]\nfn t() {\n    let _ = TestCommand::new(env!(\"CARGO_BIN_EXE_paddock-dev\")).output();\n}\n",
                 ),
@@ -295,7 +317,7 @@ impl Check for C123 {
                     "#[test]\nfn t() {\n    // conformance: test-env — the child is the program under test itself\n    let _ = std::process::Command::new(\"cargo\").output();\n}\n",
                 ),
             ],
-            expect: vec![("crates/x/tests/bad.rs", 3)],
+            expect: vec![("crates/x/tests/bad.rs", 3), ("crates/x/tests/git.rs", 3)],
         }
     }
 
@@ -334,17 +356,23 @@ impl Check for C123 {
                 } else {
                     ""
                 };
-                findings.push(Finding::error(
-                    "C123",
-                    3,
-                    f,
-                    s.line,
-                    format!(
-                        "a test starts `{}` without paddock_testkit::TestCommand{bare} (ER-14: the child inherits the machine's environment)",
-                        s.what
-                    ),
-                    FIX,
-                ));
+                let (message, fix) = if s.what == GIT_GLOBAL_NAME {
+                    (
+                        format!(
+                            "a test sets {GIT_GLOBAL_NAME}{bare}, which hides the testkit's git config (ER-14: git then leaves a background maintenance behind)"
+                        ),
+                        GIT_FIX,
+                    )
+                } else {
+                    (
+                        format!(
+                            "a test starts `{}` without paddock_testkit::TestCommand{bare} (ER-14: the child inherits the machine's environment)",
+                            s.what
+                        ),
+                        FIX,
+                    )
+                };
+                findings.push(Finding::error("C123", 3, f, s.line, message, fix));
             }
         }
         CheckOutput {
@@ -453,6 +481,18 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_global_git_config_given_to_a_child_is_a_site_and_a_lookup_or_production_code_is_not() {
+        let t = "crates/a/tests/it/x.rs";
+        let given = "fn t() {\n    TestCommand::new(\"git\").env(\"GIT_CONFIG_GLOBAL\", empty);\n    c.env(\n        \"GIT_CONFIG_GLOBAL\",\n        x,\n    );\n    c.envs([(\"GIT_CONFIG_GLOBAL\", x)]);\n}\n";
+        assert_eq!(lines(given, t), vec![2, 4, 7]);
+        assert!(lines(given, "crates/a/src/lib.rs").is_empty());
+        let read = "fn t() {\n    // c.env(\"GIT_CONFIG_GLOBAL\", x)\n    envs.get(\"GIT_CONFIG_GLOBAL\").is_some();\n    assert!(k == \"GIT_CONFIG_GLOBAL\");\n}\n";
+        assert!(lines(read, t).is_empty());
+        let why = "fn t() {\n    // conformance: test-env — its own file\n    c.env(\"GIT_CONFIG_GLOBAL\", x);\n}\n";
+        assert_eq!(spawn_sites(why, t, &[])[0].waived.as_deref(), Some("its own file"));
     }
 
     #[test]
