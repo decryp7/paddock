@@ -303,6 +303,7 @@ fn a_process_inside_keeps_the_folder() {
     assert!(judge(&f.dt, &f.dir, &sibling).is_ok(), "a process elsewhere does not keep it");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_worktree_on_another_disk_than_dev_targets_may_be_an_unmounted_disk_and_is_kept() {
     let f = fx();

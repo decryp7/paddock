@@ -89,6 +89,7 @@ modules = [
     "locks_guard",
     "places",
     "prerequisites",
+    "presence",
     "release_isolation",
     "safe_remove",
     "sccache_endpoint",

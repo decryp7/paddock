@@ -183,7 +183,13 @@ pub fn evict_test_tmp(dev_targets: &Path, worktree: &Path, facts: &mut orphan_tm
         if !apply {
             out.removed.push(Evicted { path: o.path, bytes });
         } else if !active {
-            out.kept.push((o.path, format!("{} (the rule is not active yet: the user has not seen the list of a dry run)", o.why)));
+            out.kept.push((
+                o.path,
+                format!(
+                    "{} (the rule is not active yet: the user has not seen the list of a dry run)",
+                    o.why
+                ),
+            ));
         } else {
             match orphan_tmp::remove(dev_targets, &o.path, facts) {
                 Ok(orphan_tmp::Removal::Removed(r)) => out.removed.push(Evicted { path: r.path, bytes }),
