@@ -168,6 +168,9 @@ impl Probe for AttemptProbe<'_, '_> {
     fn next_step(&self) -> String {
         format!("open run {} in the browser: the rerun may not have started", self.run)
     }
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// [`Ports`] over the Gitea Actions API.

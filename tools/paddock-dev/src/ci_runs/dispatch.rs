@@ -193,6 +193,9 @@ impl Probe for TrainFirstProbe<'_, '_> {
     fn next_step(&self) -> String {
         "wait for that run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; a landing always goes first".into()
     }
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What to dispatch.
@@ -699,6 +702,9 @@ impl Probe for RunFinder<'_, '_> {
             "find the run in Gitea's Actions list by its title `[dispatch {}]`; do not dispatch again (the dispatch was sent)",
             self.id
         )
+    }
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
     }
 }
 

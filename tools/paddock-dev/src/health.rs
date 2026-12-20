@@ -323,7 +323,12 @@ impl Probe for Held<'_, '_> {
         let looked = self.inner.poll();
         match &looked {
             // The services answer and the read fails: slow, not down (ER-27). One line per outage, from the one reader of the health.
-            Err(e) if !self.slow_said && !(self.inner.policy().permanent)(e) => {
+            Err(e)
+                if !self.slow_said && {
+                    let policy = self.inner.policy();
+                    policy.outage_bound.is_some() && !(policy.permanent)(e) && !(policy.few_looks)(e)
+                } =>
+            {
                 self.slow_said = true;
                 self.notes.push(format!(
                     "server slow: {} answers while the read failed; waiting for it with growing pauses",
@@ -339,7 +344,10 @@ impl Probe for Held<'_, '_> {
         self.health.next_step().unwrap_or_else(|| self.inner.next_step())
     }
     fn take_notes(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.notes)
+        // The gate's own lines, then the inner probe's (a held 401 shows in the real log).
+        let mut notes = std::mem::take(&mut self.notes);
+        notes.extend(self.inner.take_notes());
+        notes
     }
 }
 
@@ -420,6 +428,9 @@ impl Probe for Ready {
     }
     fn next_step(&self) -> String {
         "run the command again".into()
+    }
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
     }
 }
 

@@ -75,6 +75,9 @@ impl Probe for Inner {
     fn next_step(&self) -> String {
         "inner next step".into()
     }
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 fn down(code: u16) -> Reach {
