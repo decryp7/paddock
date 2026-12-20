@@ -199,11 +199,6 @@ mod tests {
         let call = paddock_testkit::wait::wait_for("the stand-in agent's record", || {
             agent.invocations().ok()?.into_iter().next()
         });
-        // Windows keeps the folder while the stand-in still runs: it has gone when the folder can be deleted.
-        let folder = d.keep();
-        paddock_testkit::wait::wait_for("the stand-in to end and its folder to go", || {
-            std::fs::remove_dir_all(&folder).ok()
-        });
         assert_eq!(call.args, ["run"]);
         let seen: Vec<_> = call
             .env
@@ -217,6 +212,11 @@ mod tests {
                 ("SERVICE_TEST_SETTING", Some("1"))
             ]
         );
+        // Windows keeps the folder while the stand-in still runs: it has gone when the folder can be deleted.
+        let folder = d.keep();
+        paddock_testkit::wait::wait_for("the stand-in to end and its folder to go", || {
+            std::fs::remove_dir_all(&folder).ok()
+        });
     }
 
     #[cfg(unix)]
