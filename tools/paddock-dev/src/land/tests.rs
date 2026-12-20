@@ -61,6 +61,8 @@ struct Fake {
     /// What releasing the used-up growth approvals answers (`None`: none was used up, the head stays).
     released: Option<Result<Released, String>>,
     ci: VecDeque<CiState>,
+    /// What the next waits fail with, one per call (an empty queue: the wait succeeds).
+    wait_errors: VecDeque<String>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
     /// The red run a failed-only round would rerun (decision 759), when one is due.
@@ -117,6 +119,7 @@ impl Default for Fake {
             numbering_by_head: Vec::new(),
             released: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
+            wait_errors: VecDeque::new(),
             faults: VecDeque::new(),
             dispatch: Ok(9),
             round_due: None,
@@ -258,6 +261,9 @@ impl Ports for Fake {
     }
     fn wait(&mut self, run: u64) -> Result<(), String> {
         self.log(format!("wait {run}"));
+        if let Some(e) = self.wait_errors.pop_front() {
+            return Err(e);
+        }
         if self.await_prep {
             // The shared hang detector (no clock of its own, ER-12): it ends at once when the other world has run its push check.
             paddock_testkit::wait::wait_until("the preparation's push check", || self.trace().iter().any(|c| c == self.await_call));
@@ -484,6 +490,64 @@ fn a_run_of_the_head_still_going_is_waited_on_never_dispatched_again() {
     };
     assert!(matches!(land(&mut f), Ended::Landed { run: 5, .. }));
     assert!(has(&f, "wait 5") && !f.calls.iter().any(|c| c.starts_with("dispatch")));
+}
+
+fn outage(for_how_long: &str) -> String {
+    format!(
+        "wait --ci-run ended exit 1: ::error::wait: the {} {for_how_long} in a row (the wait is 31m old): curl (28) timed out",
+        crate::wait::OUTAGE_MARK
+    )
+}
+
+/// 2026-12-21, landing 53: a wait ended "not measured" on a server that answered again two minutes later, and the whole landing
+/// needed a hand. The run is still the same one: the landing goes on waiting for it by itself.
+#[test]
+fn a_wait_that_gave_up_on_a_silent_server_is_taken_up_again_by_the_landing() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::Running { run: 5 }, CiState::Green { run: 5 }]),
+        wait_errors: VecDeque::from([outage("30m")]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(matches!(e, Ended::Landed { run: 5, .. }), "{e:?}");
+    assert_eq!(f.calls.iter().filter(|c| *c == "wait 5").count(), 2, "{:?}", f.calls);
+    assert!(
+        !f.calls.iter().any(|c| c.starts_with("dispatch")),
+        "the same run, never a second one: {:?}",
+        f.calls
+    );
+}
+
+#[test]
+fn a_server_that_stays_silent_ends_the_landing_after_a_bounded_number_of_waits_naming_the_commands() {
+    let mut f = Fake {
+        ci: VecDeque::from(vec![CiState::Running { run: 5 }; 12]),
+        wait_errors: VecDeque::from(vec![outage("30m"); 12]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Wait, StopKind::NotMeasured)), "{e:?}");
+    let Ended::Stopped { next, .. } = &e else { unreachable!() };
+    assert!(
+        next.contains("./dev land fix/x") && next.contains("./dev wait --ci-run 5"),
+        "the next step names both commands: {next}"
+    );
+    let waits = f.calls.iter().filter(|c| *c == "wait 5").count();
+    assert!(waits > 1 && waits <= 4, "bounded: {waits}");
+}
+
+#[test]
+fn a_wait_that_ended_for_another_reason_is_not_repeated_and_names_the_exact_next_command() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::Running { run: 5 }]),
+        wait_errors: VecDeque::from(["wait --ci-run ended exit 1: ::error::wait: gave up after 3h (--max)".to_string()]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Wait, StopKind::NotMeasured)), "{e:?}");
+    let Ended::Stopped { next, .. } = &e else { unreachable!() };
+    assert!(next.contains("./dev land fix/x"), "{next}");
+    assert_eq!(f.calls.iter().filter(|c| *c == "wait 5").count(), 1, "{:?}", f.calls);
 }
 
 #[test]

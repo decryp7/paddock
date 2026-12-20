@@ -40,6 +40,19 @@ use std::time::{Duration, Instant};
 pub const REPORT_EVERY: Duration = Duration::from_secs(30);
 /// Polls in a row that may fail (an unreachable server, an unreadable file) before the wait gives up.
 pub const MAX_CONSECUTIVE_ERRORS: u32 = 5;
+/// What the `::error::` of a wait that gave up on a server that did not answer says ("the looks failed for 30m in a row"): the one
+/// source for `land`, which reads it to wait on again instead of ending (ER-22).
+pub const OUTAGE_MARK: &str = "looks failed for";
+/// The longest pause between two looks while the server does not answer: the interval doubles per failed look up to this.
+pub const MAX_OUTAGE_PAUSE: Duration = Duration::from_secs(60);
+/// How long `wait --ci-run` waits out a server that does not answer before it gives up (always cut by `--max`).
+///
+/// Measured (ER-12): landing 53's wait on run 11228 saw Gitea time out on every read for about 2m55s of failed looks (15m2s to
+/// 17m57s into the wait) and the server answered again about 2 minutes after the wait had ended, so the outage was about 5
+/// minutes; the repository reads took up to 28 s while its healthz and version answered in 0.0 s (00:01 to 00:10). The earlier
+/// longest one, the connect timeouts of 2026-11-27 18:00 (docs/lessons.md, 2026-11-28), was shorter. 30 minutes is at least double
+/// the longest measured, and a restart of Gitea behind its proxy; the bound is re-read when a longer outage is measured.
+pub const CI_OUTAGE_BOUND: Duration = Duration::from_secs(30 * 60);
 /// The longest `--max` accepted: a day. Longer means the caller should not be waiting in a loop.
 pub const MAX_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// The shortest poll interval, so a typo cannot spin a core.
@@ -214,6 +227,21 @@ pub trait Probe {
     fn error_window(&self) -> Option<Duration> {
         None
     }
+    /// Whether a failed look can never succeed on a later look (a refused token, a missing run): the wait ends at once on it, never
+    /// after a count or a time. The default says no, so a failure is waited out.
+    fn is_permanent(&self, _error: &str) -> bool {
+        false
+    }
+    /// How long failed looks in a row (an outage of the server) are waited out before the wait gives up, with pauses that grow between
+    /// the looks (the polling interval doubling up to [`MAX_OUTAGE_PAUSE`]), always cut by `--max`. `None` (the default): the count
+    /// of [`MAX_CONSECUTIVE_ERRORS`] decides, as before.
+    fn outage_bound(&self) -> Option<Duration> {
+        None
+    }
+    /// Asked once at the first failed look of an outage: a line saying which cause fits ("server down" or "server slow"), or `None`.
+    fn diagnose_outage(&mut self, _error: &str) -> Option<String> {
+        None
+    }
     /// Lines the probe wants in the log (a service went down or came back): [`wait_for`] writes them after each look.
     fn take_notes(&mut self) -> Vec<String> {
         Vec::new()
@@ -244,12 +272,14 @@ pub enum Outcome {
         /// The limit.
         max: Duration,
     },
-    /// The probe failed [`MAX_CONSECUTIVE_ERRORS`] times in a row.
+    /// The probe failed too long in a row: [`MAX_CONSECUTIVE_ERRORS`] looks, or the probe's outage bound, or a permanent error.
     Broken {
         /// The last error.
         error: String,
         /// How long the wait had gone on.
         elapsed: Duration,
+        /// How long the failed looks had gone on in a row.
+        failed_for: Duration,
     },
 }
 
@@ -266,6 +296,7 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
     let mut last: String;
     let mut errors = 0u32;
     let mut first_error: Option<Duration> = None;
+    let mut pause = interval;
     let mut next_report = REPORT_EVERY;
     loop {
         let looked = probe.poll();
@@ -284,20 +315,55 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
                 return Outcome::Failed { detail, elapsed };
             }
             Ok(Poll::Pending(detail)) => {
+                if let Some(at) = first_error.take() {
+                    let _ = writeln!(
+                        log,
+                        "wait: the server answers again after {} of failed looks ({errors} looks)",
+                        fmt_duration(clock.elapsed().saturating_sub(at))
+                    );
+                }
                 errors = 0;
-                first_error = None;
+                pause = interval;
                 last = detail;
             }
             Err(error) => {
                 errors += 1;
-                let since = clock.elapsed().saturating_sub(*first_error.get_or_insert(clock.elapsed()));
-                let _ = writeln!(log, "wait: look failed ({errors} of {MAX_CONSECUTIVE_ERRORS}): {error}");
+                let at = *first_error.get_or_insert(clock.elapsed());
+                let since = clock.elapsed().saturating_sub(at);
+                let _ = writeln!(
+                    log,
+                    "wait: look failed ({errors}, {} into the outage): {error}",
+                    fmt_duration(since)
+                );
                 last = format!("look failed: {error}");
-                if errors >= MAX_CONSECUTIVE_ERRORS && probe.error_window().is_none_or(|w| since >= w) {
+                if probe.is_permanent(&error) {
                     return Outcome::Broken {
                         error,
                         elapsed: clock.elapsed(),
+                        failed_for: since,
                     };
+                }
+                if errors == 1
+                    && let Some(why) = probe.diagnose_outage(&error)
+                {
+                    let _ = writeln!(log, "wait: {why}");
+                }
+                let over = match probe.outage_bound() {
+                    Some(bound) => since >= bound,
+                    None => errors >= MAX_CONSECUTIVE_ERRORS && probe.error_window().is_none_or(|w| since >= w),
+                };
+                if over {
+                    return Outcome::Broken {
+                        error,
+                        elapsed: clock.elapsed(),
+                        failed_for: since,
+                    };
+                }
+                if probe.outage_bound().is_some() {
+                    pause = interval
+                        .saturating_mul(1 << (errors - 1).min(6))
+                        .min(MAX_OUTAGE_PAUSE)
+                        .max(interval);
                 }
             }
         }
@@ -311,7 +377,7 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
             next_report = now + REPORT_EVERY;
         }
         // Never sleep past the limit, so the timeout is reported at `max`, not up to one interval later.
-        clock.sleep(interval.min(max - now));
+        clock.sleep(pause.min(max - now));
     }
 }
 
@@ -653,6 +719,8 @@ impl Probe for PidProbe {
 pub struct CiRunProbe<'a> {
     http: &'a mut dyn Http,
     url: String,
+    /// Gitea's own liveness address (`/api/healthz`), asked once per outage to tell a server that is down from one that is slow.
+    health_url: String,
     token: String,
     run: u64,
     /// Looks that Gitea answered since the start of this wait (the token worked).
@@ -677,9 +745,11 @@ impl<'a> CiRunProbe<'a> {
     /// `server` like `https://dev.decryptology.net`, `repo` like `decryp7/paddock`.
     pub fn new(http: &'a mut dyn Http, server: &str, repo: &str, run: u64, token: String) -> CiRunProbe<'a> {
         let url = format!("{}/api/v1/repos/{repo}/actions/runs/{run}", server.trim_end_matches('/'));
+        let health_url = format!("{}/api/healthz", server.trim_end_matches('/'));
         CiRunProbe {
             http,
             url,
+            health_url,
             token,
             run,
             good_looks: 0,
@@ -747,6 +817,37 @@ impl Probe for CiRunProbe<'_> {
     }
     fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
+    }
+    /// A refused token (401), a forbidden one (403) and a missing run (404) do not change by looking again.
+    fn is_permanent(&self, error: &str) -> bool {
+        is_refused(error) || ["error: 403", "error: 404"].iter().any(|m| error.contains(m))
+    }
+    fn outage_bound(&self) -> Option<Duration> {
+        Some(CI_OUTAGE_BOUND)
+    }
+    /// The server's own liveness address, asked once: if it answers while the read failed, the server is slow (it works, the
+    /// repository reads do not); if it does not, it is down or unreachable (ER-27: two causes, two next steps).
+    fn diagnose_outage(&mut self, error: &str) -> Option<String> {
+        let started = Instant::now();
+        let kind = if error.contains("(28)") || error.contains("timed out") {
+            "timed out"
+        } else {
+            "failed"
+        };
+        Some(match self.http.get_json(&self.health_url, "") {
+            Ok(_) => format!(
+                "server slow: the read {kind} but {} answered in {} (it runs, the reads of the repository are slow); looking again with growing pauses for up to {}",
+                self.health_url,
+                fmt_duration(started.elapsed()),
+                fmt_duration(CI_OUTAGE_BOUND)
+            ),
+            Err(e) => format!(
+                "server down: the read {kind} and {} does not answer either ({}); looking again with growing pauses for up to {}",
+                self.health_url,
+                truncate(&e, 120),
+                fmt_duration(CI_OUTAGE_BOUND)
+            ),
+        })
     }
     fn next_step(&self) -> String {
         format!(
@@ -1513,9 +1614,14 @@ fn finish(kind: &str, (outcome, next): (Outcome, String), log: &mut dyn Write) -
             let _ = writeln!(log, "{msg} Next: {next}");
             Err(CliError::failure(msg).with_hint(format!("Next: {next}.")))
         }
-        Outcome::Broken { error, elapsed } => {
+        Outcome::Broken {
+            error,
+            elapsed,
+            failed_for,
+        } => {
             let msg = format!(
-                "::error::wait: the look failed {MAX_CONSECUTIVE_ERRORS} times in a row after {}: {error}.",
+                "::error::wait: the {OUTAGE_MARK} {} in a row (the wait is {} old): {error}.",
+                fmt_duration(failed_for),
                 fmt_duration(elapsed)
             );
             let _ = writeln!(log, "{msg}");
@@ -2054,7 +2160,200 @@ mod tests {
         let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
         let (o, log, _) = go(&mut probe, 3600, 15);
         assert!(matches!(o, Outcome::Broken { .. }), "{o:?}");
-        assert_eq!(http.urls.len(), MAX_CONSECUTIVE_ERRORS as usize, "{log}");
+        assert_eq!(
+            http.urls.len(),
+            1,
+            "a wrong token is permanent: one look, no count, no health probe: {log}"
+        );
+    }
+
+    const TIMED_OUT: &str =
+        "curl exited with exit status: 28: curl: (28) Operation timed out after 20003 milliseconds with 0 bytes received ";
+    const BAD_GATEWAY: &str = "curl exited with exit status: 22: curl: (22) The requested URL returned error: 502 ";
+    const REFUSED_CONN: &str = "curl exited with exit status: 7: curl: (7) Failed to connect to ci.example port 443: Connection refused ";
+
+    /// Answers by address: the run look follows `run` (the last repeats), the liveness address answers `health`.
+    struct ByUrl {
+        run: Vec<Result<Value, String>>,
+        health: Result<Value, String>,
+        run_calls: usize,
+        health_calls: usize,
+    }
+    impl ByUrl {
+        fn new(run: Vec<Result<Value, String>>, health: Result<Value, String>) -> ByUrl {
+            ByUrl {
+                run,
+                health,
+                run_calls: 0,
+                health_calls: 0,
+            }
+        }
+    }
+    impl Http for ByUrl {
+        fn get_json(&mut self, url: &str, _token: &str) -> Result<Value, String> {
+            if url.ends_with("/api/healthz") {
+                self.health_calls += 1;
+                return self.health.clone();
+            }
+            let i = self.run_calls.min(self.run.len() - 1);
+            self.run_calls += 1;
+            self.run[i].clone()
+        }
+    }
+    fn pending() -> Result<Value, String> {
+        Ok(json!({"status": "in_progress"}))
+    }
+    fn finished() -> Result<Value, String> {
+        Ok(json!({"status": "completed", "conclusion": "success"}))
+    }
+    fn outage_of(n: usize, error: &str) -> Vec<Result<Value, String>> {
+        let mut v = vec![pending(); 3];
+        v.extend(vec![Err(error.to_string()); n]);
+        v.push(finished());
+        v
+    }
+
+    /// 2026-12-21, landing 53: five timed-out looks ended a wait on a server that answered again two minutes later. The count is
+    /// gone for a CI run: a silent server is waited out by time, and the wait ends green when the run does.
+    #[test]
+    fn a_server_that_stays_silent_for_a_while_is_waited_out_and_the_run_is_still_seen_to_finish() {
+        let mut http = ByUrl::new(outage_of(20, TIMED_OUT), Ok(json!({"status": "pass"})));
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (o, log, _) = go(&mut probe, 36000, 15);
+        assert!(
+            matches!(o, Outcome::Done { .. }),
+            "20 failed looks are not the end of a wait: {o:?}\n{log}"
+        );
+        assert!(log.contains("the server answers again after"), "{log}");
+        assert!(log.contains("20 looks"), "the line says how many looks it was gone: {log}");
+    }
+
+    #[test]
+    fn timeouts_refused_connections_and_5xx_are_all_waited_out() {
+        for error in [TIMED_OUT, BAD_GATEWAY, REFUSED_CONN] {
+            let mut http = ByUrl::new(outage_of(12, error), Err("down".into()));
+            let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+            let (o, log, _) = go(&mut probe, 36000, 15);
+            assert!(matches!(o, Outcome::Done { .. }), "{error}: {o:?}\n{log}");
+        }
+    }
+
+    #[test]
+    fn an_outage_past_the_bound_ends_naming_how_long_it_lasted() {
+        let mut answers = vec![pending()];
+        answers.push(Err(TIMED_OUT.to_string()));
+        let mut http = ByUrl::new(answers, Ok(json!({"status": "pass"})));
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (o, log, _) = go(&mut probe, 36000, 15);
+        let Outcome::Broken { failed_for, .. } = &o else {
+            panic!("{o:?}\n{log}")
+        };
+        assert!(
+            *failed_for >= CI_OUTAGE_BOUND && *failed_for < CI_OUTAGE_BOUND + MAX_OUTAGE_PAUSE,
+            "it ends at the bound, not before and not long after: {failed_for:?}"
+        );
+        assert!(log.contains("30m"), "the end names the length of the outage: {log}");
+    }
+
+    #[test]
+    fn the_bound_never_passes_max() {
+        let mut http = ByUrl::new(vec![pending(), Err(TIMED_OUT.to_string())], Ok(json!({"status": "pass"})));
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (o, log, clock) = go(&mut probe, 600, 15);
+        assert!(matches!(o, Outcome::TimedOut { .. }), "{o:?}\n{log}");
+        assert_eq!(clock.now, Duration::from_secs(600), "ends exactly at --max");
+    }
+
+    #[test]
+    fn the_pauses_between_failed_looks_grow_to_a_cap_and_start_over_after_an_answer() {
+        let mut answers = vec![pending()];
+        answers.extend(vec![Err(TIMED_OUT.to_string()); 8]);
+        answers.push(pending());
+        answers.push(Err(TIMED_OUT.to_string()));
+        answers.push(finished());
+        let mut http = ByUrl::new(answers, Ok(json!({"status": "pass"})));
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (o, log, clock) = go(&mut probe, 36000, 15);
+        assert!(matches!(o, Outcome::Done { .. }), "{o:?}\n{log}");
+        let s = |n: u64| Duration::from_secs(n);
+        // pending: 15; failures: 15, 30, 60, 60 ...; after an answer: 15; one failure: 15
+        assert_eq!(
+            &clock.sleeps[..6],
+            &[s(15), s(15), s(30), s(60), s(60), s(60)],
+            "{:?}",
+            clock.sleeps
+        );
+        assert_eq!(
+            &clock.sleeps[9..],
+            &[s(15), s(15)],
+            "the pause starts over after an answer: {:?}",
+            clock.sleeps
+        );
+    }
+
+    #[test]
+    fn a_wrong_token_a_forbidden_one_and_a_missing_run_end_at_once() {
+        for code in ["401", "403", "404"] {
+            let error = format!("curl exited with exit status: 22: curl: (22) The requested URL returned error: {code} ");
+            let mut http = ByUrl::new(vec![Err(error)], Ok(json!({"status": "pass"})));
+            let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+            let (o, log, clock) = go(&mut probe, 36000, 15);
+            assert!(matches!(o, Outcome::Broken { .. }), "{code}: {o:?}\n{log}");
+            assert_eq!(http.run_calls, 1, "{code}: one look");
+            assert_eq!(http.health_calls, 0, "{code}: a permanent answer needs no health probe");
+            assert!(clock.sleeps.is_empty(), "{code}: no pause");
+        }
+    }
+
+    /// ER-27: "server down" and "server slow" are different causes. 2026-12-21 00:01 to 00:10: healthz answered in 0.0 s while the
+    /// reads took up to 28 s.
+    #[test]
+    fn an_outage_says_once_whether_the_server_is_slow_or_down() {
+        let mut http = ByUrl::new(outage_of(6, TIMED_OUT), Ok(json!({"status": "pass"})));
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (_, log, _) = go(&mut probe, 36000, 15);
+        assert_eq!(log.matches("server slow").count(), 1, "{log}");
+        assert_eq!(log.matches("server down").count(), 0, "{log}");
+        assert_eq!(http.health_calls, 1, "one health probe for the whole outage");
+        let mut http = ByUrl::new(outage_of(6, REFUSED_CONN), Err(REFUSED_CONN.to_string()));
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (_, log, _) = go(&mut probe, 36000, 15);
+        assert_eq!(log.matches("server down").count(), 1, "{log}");
+        assert_eq!(log.matches("server slow").count(), 0, "{log}");
+    }
+
+    #[test]
+    fn a_second_outage_is_diagnosed_again() {
+        let mut answers = outage_of(3, TIMED_OUT);
+        answers.pop();
+        answers.push(pending());
+        answers.extend(vec![Err(TIMED_OUT.to_string()); 3]);
+        answers.push(finished());
+        let mut http = ByUrl::new(answers, Ok(json!({"status": "pass"})));
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (o, log, _) = go(&mut probe, 36000, 15);
+        assert!(matches!(o, Outcome::Done { .. }), "{o:?}");
+        assert_eq!(http.health_calls, 2, "{log}");
+    }
+
+    /// The other probes keep the count: a file that cannot be read five times in a row is not waited out for half an hour.
+    #[test]
+    fn a_probe_with_no_outage_bound_still_ends_after_five_failed_looks() {
+        struct Broke;
+        impl Probe for Broke {
+            fn describe(&self) -> String {
+                "x".into()
+            }
+            fn poll(&mut self) -> Result<Poll, String> {
+                Err("unreadable".into())
+            }
+            fn next_step(&self) -> String {
+                "none".into()
+            }
+        }
+        let (o, log, clock) = go(&mut Broke, 36000, 15);
+        assert!(matches!(o, Outcome::Broken { .. }), "{o:?}\n{log}");
+        assert_eq!(clock.sleeps.len(), (MAX_CONSECUTIVE_ERRORS - 1) as usize);
     }
 
     /// RetryScript answers for the shared retry layer: reads pop `gets` (the last repeats), writes are counted.
