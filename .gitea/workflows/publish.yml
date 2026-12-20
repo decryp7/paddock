@@ -60,6 +60,8 @@ jobs:
 
       - name: UI (install, tokens, specs, script tests)
         working-directory: ui
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           (cd .. && npm ci)  # the root npm workspace (ADR 0014 §1)
           npm run test:tokens

@@ -39,10 +39,10 @@ fn credential_problems(doc: &Yaml) -> Vec<String> {
             "the job token's permissions are {allowed:?}; the job only reads the code (contents: read)"
         ));
     }
-    let found = crate::job_credentials::problems(doc);
-    if found.jobs != 1 {
+    let found = crate::job_credentials::problems(doc, &crate::job_credentials::Shared::of_the_tree());
+    if found.jobs.len() != 1 {
         p.push(format!(
-            "the credential check judged {} jobs, not the one of this workflow",
+            "the credential check judged the jobs {:?}, not the one of this workflow",
             found.jobs
         ));
     }
@@ -118,8 +118,9 @@ fn problems(text: &str) -> Vec<String> {
             .collect();
         match nextest.as_slice() {
             [line] => {
-                if !line.contains(" -u ACTIONS_RUNTIME_TOKEN ") {
-                    p.push("the tests see the runner's cache token: run nextest through `env -u ACTIONS_RUNTIME_TOKEN`".into());
+                let step = steps.iter().find(|s| s["run"].as_str().is_some_and(|r| r.contains(line)));
+                if step.is_none_or(|s| s["env"]["ACTIONS_RUNTIME_TOKEN"].as_str() != Some("")) {
+                    p.push("the tests see the runner's cache token: set ACTIONS_RUNTIME_TOKEN: '' in the step's env".into());
                 }
                 for want in [
                     "--profile ci",
@@ -210,7 +211,7 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
                 "      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n      CARGO_TERM_COLOR: never\n",
                 1,
             ),
-            "every step sees the download credential",
+            "every step sees BUILD_INPUTS_TOKEN",
         ),
         (
             real.replacen(
@@ -218,14 +219,18 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
                 "      - name: Install\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
                 1,
             ),
-            "does not make ./dev",
+            "runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
-            real.replacen("env -u ACTIONS_RUNTIME_TOKEN npm ci", "npm ci", 1),
-            "npm ci sees the runner's cache token",
+            real.replacen(
+                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci",
+                "          X: ''\n        run: npm ci",
+                1,
+            ),
+            "\"Install\" runs package code and sees the runner's cache token",
         ),
         (
-            real.replacen("-u ACTIONS_RUNTIME_TOKEN cargo nextest run", "cargo nextest run", 1),
+            real.replacen("          ACTIONS_RUNTIME_TOKEN: ''\n        run: |", "          X: ''\n        run: |", 1),
             "the tests see the runner's cache token",
         ),
         (
@@ -377,8 +382,12 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
                     "{file}: its nextest run does not cover the whole workspace (--workspace), as CI's selections do"
                 ));
             }
-            // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with.
-            for name in paddock_dev::ci_run::JOB_ENV_DROPPED {
+            // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with. The runner's
+            // cache token, which is in every step, is emptied in the step's env ([`problems`]).
+            for name in paddock_dev::ci_run::JOB_ENV_DROPPED
+                .into_iter()
+                .filter(|n| *n != "ACTIONS_RUNTIME_TOKEN")
+            {
                 if !line.contains(&format!("env -u {name} ")) && !line.contains(&format!(" -u {name} ")) {
                     out.push(format!("{file}: its tests see {name}; run nextest through `env -u {name}`"));
                 }

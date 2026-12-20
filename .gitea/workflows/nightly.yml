@@ -169,9 +169,12 @@ jobs:
           name: nightly-dialog-commands
       - name: Install
         working-directory: .
-        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: npm ci
       - name: Record the commands and the visited dialogs
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           PW_PORT: "4330"
           SHELL_DEMO_PORT: "4331"
           WORKBENCH_DEMO_PORT: "4332"
@@ -244,8 +247,9 @@ jobs:
           app-dir: .
 
       - name: Build the shell demo
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          unset ACTIONS_RUNTIME_TOKEN
           npm ci
           npm run build -w ui
           npm run shell-demo:build -w ui
@@ -673,7 +677,9 @@ jobs:
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
       - uses: ./.gitea/actions/node-caches
       - name: Install
-        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: npm ci
       # The Debrief store crates link the official libduckdb: the image's when it has the pinned version, else the pinned download
       # (as debrief.yml does before it builds the workspace).
       - name: libduckdb

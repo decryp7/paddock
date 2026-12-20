@@ -5798,20 +5798,20 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `paddock-dev (windows-latest)` (nightly run 11079): error: test run failed (step "Tests" exited with code 100). Fix on main: a8def12b9d.
   `app dyno (windows-latest)` (nightly run 11079): failed (exit 100): cargo nextest run --workspace --profile ci. Fix on main: c40fc09eed.
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
-  Open, cause unknown: `flows.spec.ts:743` passed on the retry (as `page-layout.spec.ts:59` did in run 11064). A failed attempt now leaves its page and browser errors in the log.
-  Next: a failing reproduction for the open one first.
+  `flows.spec.ts:743` passed on the retry: cause found, next entry. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
 
 ## 2026-12-20: install scripts could read the download token of `./dev` (fix/ci-app-legs-token)
 
 - **What.** Eleven jobs gave the read token of the build-inputs store to the whole job, so the install scripts of every npm package could read it. `npm ci`
-  also saw `ACTIONS_RUNTIME_TOKEN`, which the runner puts into every step (three more jobs). Found by review of `run-test.yml`, which had copied ci.yml.
-- **Rule.** In a job that installs packages, only the steps that make `./dev` (`build-jobs`, `job-isolation`'s acquire, `setup-rust`) get the token. `npm ci` and the
-  contract commands (`ci_run::JOB_ENV_DROPPED`) run without both. `tools/paddock-dev/tests/it/job_credentials.rs` judges every workflow.
+  also saw `ACTIONS_RUNTIME_TOKEN`, which the runner puts into every step. Found by review of `run-test.yml`, which had copied ci.yml.
+- **The rule (ER-54, decision 820 of 2026-12-20).** A secret goes only to a step that runs no foreign code and leaves no process behind. So in a job that runs package code, only the steps that make `./dev`, all before the first install, get the token, and a step that
+  runs package code has `ACTIONS_RUNTIME_TOKEN: ''` in its `env:`. `tools/paddock-dev/tests/it/job_credentials.rs` judges every workflow and shared action.
+- **`unset` and `env -u` are not enough.** They clean the child. The step's shell keeps the runner's value in its starting environment, and an install
+  script can read its parent's (`/proc/<pid>/environ`). The first version of this fix used them in 20 places; review found it.
 - **A step that loses the token does not fail, it gets slow:** it builds the tool from source. The first step with the token records the job's answer
   (`PADDOCK_DEV_JOB_DOWNLOAD`), and later steps run the tool it fetched. A step that did not find it prints `dev: building paddock-dev <hash>`.
-- **Open.** `app-release.yml`'s `bundle` job still has it for the whole job (its `npm ci` is inside `conformance/ci/tauri-bundle.sh`), and so have the jobs that only build Rust, whose
-  build scripts are foreign code too. Debrief's own npm and Playwright commands still see the runner's cache token.
-  `flows.spec.ts:743` passed on the retry: cause found, next entry. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
+- **Open.** The entries of `OPEN` in `job_credentials.rs`, each with its branch, and the jobs that only build Rust and have the token for the whole job: build
+  scripts are foreign code too.
 
 ## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
 

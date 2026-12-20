@@ -703,8 +703,9 @@ jobs:
 
       # One npm workspace for the monorepo (ADR 0014 §1): the root lock installs every package.
       - name: Install
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          unset ACTIONS_RUNTIME_TOKEN
           (cd ../../.. && npm ci)
           # The family's npm audit with its approved exceptions (scripts/npm-audit-allow.json, ER-46).
           ../../../dev audit npm
@@ -731,6 +732,8 @@ jobs:
       # --stats-json writes dist/app/browser-stats.json for the window-weight step below (the one build of this job).
       - name: Frontend build
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npx ng build --stats-json
 
       # Paddock rule 35: the JS each window loads before first paint (static closure of main, bootstrap, app and
@@ -748,6 +751,8 @@ jobs:
 
       - name: Translations are extracted and the pseudo-locale builds
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           node --test scripts/i18n/locales.test.mjs
           npx ng extract-i18n --output-path .i18n-check 2>&1 | tee .i18n-check.log
@@ -758,6 +763,7 @@ jobs:
       # run before landing measures it); the steps above passed in that run and are skipped.
       - name: Frontend unit tests
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           RERUN_INCLUDE: ${{ needs.plan.outputs.frontend_include }}
         run: |
           node ../scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --snapshot "$RUNNER_TEMP/temp-leaks-ui.json"
@@ -807,7 +813,9 @@ jobs:
           name: debrief-e2e-${{ matrix.shard }}
 
       - name: Install
-        run: (cd ../../.. && env -u ACTIONS_RUNTIME_TOKEN npm ci)
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: (cd ../../.. && npm ci)
 
       # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
       - name: Build the shared UI
@@ -815,10 +823,13 @@ jobs:
 
       # One production build serves every project of this shard, under the Tauri CSP.
       - name: Production build for the end-to-end tests
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npx ng build
 
       - name: Frontend end-to-end tests
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           CI: "true"
           # Required by playwright.config.ts in CI (no default port, no reused server): one per shard, as jobs may share a host.
           DEBRIEF_E2E_PORT: "435${{ matrix.shard }}"
@@ -995,8 +1006,9 @@ jobs:
       - name: Debug app binary
         if: runner.os != 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          unset ACTIONS_RUNTIME_TOKEN
           [ -d ../../../node_modules ] || (cd ../../.. && npm ci)
           # The app imports the shared library from ui/dist (tsconfig paths).
           (cd ../../.. && npm run build -w ui)
@@ -1008,9 +1020,9 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_CARGO_PROFILE: debug
         run: |
-          unset ACTIONS_RUNTIME_TOKEN
           (cd ../../.. && npm ci)
           # The app imports the shared library from ui/dist (tsconfig paths).
           (cd ../../.. && npm run build -w ui)
@@ -1270,6 +1282,7 @@ jobs:
       - name: Build installers
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           # One updater key for the family (ADR 0014, amendment): every release is signed with the shared key only. Copies
           # installed before the move cannot verify it and are reinstalled once by hand (the release notes say so).
           # The private key and its password reach this step on a debrief-v* release tag only (ADR 0085 D7, rule 78); any other
@@ -1281,7 +1294,6 @@ jobs:
           # Installers use the size-optimised `dist` profile (thin LTO, one codegen unit, stripped); the sidecars match.
           DEBRIEF_CARGO_PROFILE: dist
         run: |
-          unset ACTIONS_RUNTIME_TOKEN
           # The key leaves the environment before npm ci (its install scripts are branch code); updater-key.sh strips both
           # keys of whitespace (strip-keys.mjs) and fails a run that is not a tag but has the private key.
           source ../../../conformance/ci/updater-key.sh

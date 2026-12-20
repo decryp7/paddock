@@ -115,6 +115,8 @@ runs:
       # The stable checkout path on a host runner (stable-workspace), so sccache sees the same working folder every run.
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.cargo }}
       env:
+        # The app's tests and build scripts get no token of the runner's cache, as in `./dev ci run` (ci_run::JOB_ENV_DROPPED).
+        ACTIONS_RUNTIME_TOKEN: ''
         NEXTEST_CONFIG: ${{ inputs.nextest-config }}
         CARGO_DIR: ${{ inputs.cargo }}
         FILTER: ${{ inputs.filter }}
@@ -126,8 +128,6 @@ runs:
         HOST_FILTER: ${{ inputs.host-filter }}
         WINDOWS_CLIPPY: ${{ inputs.windows-clippy }}
       run: |
-        # The app's tests and build scripts get no token of the runner's cache, as in `./dev ci run` (ci_run::JOB_ENV_DROPPED).
-        unset ACTIONS_RUNTIME_TOKEN
         set -uo pipefail
         status=0
         # A failed step prints one error annotation with its command and, for nextest, the failing tests (ER-27): the

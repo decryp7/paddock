@@ -621,91 +621,69 @@ jobs:
       - name: Install
         if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true' || needs.plan.outputs.icons == 'true'
         working-directory: .
-        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: npm ci
 
+      # No step from here on gets the download token: package code has run, and a process it left could read it. setup-rust recorded the job's answer
+      # (PADDOCK_DEV_JOB_DOWNLOAD), so these steps run the tool it fetched.
       # WCAG contrast of every text/background pair and colour-vision separation of the chart palette.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Contrast and CVD checks
+      - name: Contrast and CVD checks
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui tokens
 
       # The Paddock ESLint preset (rules 27 to 39 and the angular-eslint template and accessibility rules) over every ui project.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Lint
+      - name: Lint
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui lint
 
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Component specs
+      - name: Component specs
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui specs
 
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Script tests
+      - name: Script tests
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui scripts
 
       # Every entry point (root, /shell/*, /workbench/*) is built by ng-packagr; the dry run below checks each is exported.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Build the library (all entry points)
+      - name: Build the library (all entry points)
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui build
 
       # The shell's message catalog and the pseudo-locale files match the build (plan S15: `npm run i18n` to refresh).
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Translation files up to date
+      - name: Translation files up to date
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui i18n
 
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Build @decryp7/paddock-e2e
+      - name: Build @decryp7/paddock-e2e
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui build-e2e
 
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Build the shell demo
+      - name: Build the shell demo
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui shell-demo
 
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Build the workbench demo
+      - name: Build the workbench demo
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui workbench-demo
 
       # Lists every npm package, entry point and crate with what a tag would publish; publishes nothing.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Publish dry run
+      - name: Publish dry run
         if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui publish-dry-run
 
       # @decryp7/paddock-eslint (eslint/, plan X11): RuleTester cases per rule and the preset run through ESLint on temp files.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: ESLint preset (rules 27 to 39)
+      - name: ESLint preset (rules 27 to 39)
         if: needs.plan.outputs.eslint == 'true'
         run: ./dev ci run eslint tests
 
       # The family icons (icons/): the pipeline's tests (seam scan, coverage, tray shapes, .icns frames, docs copies) and the check that
       # every installed copy in the apps and the docs equals the build. Without the second step a hand edit of an app's icons goes unnoticed.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Icon tests
+      - name: Icon tests
         if: needs.plan.outputs.icons == 'true'
         run: ./dev ci run icons tests
 
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Installed icon copies match the build
+      - name: Installed icon copies match the build
         if: needs.plan.outputs.icons == 'true'
         run: ./dev ci run icons installed
 
@@ -764,12 +742,13 @@ jobs:
 
       - name: Install
         working-directory: .
-        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: npm ci
 
       - name: Reference app checks
         # CI names its ports (@decryp7/paddock-e2e refuses a default there: another job could hold it), one pair per shard.
         env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
           PW_PORT: ${{ matrix.shard == 1 && '4300' || '4310' }}
           SHELL_DEMO_PORT: ${{ matrix.shard == 1 && '4301' || '4311' }}
           WORKBENCH_DEMO_PORT: ${{ matrix.shard == 1 && '4302' || '4312' }}
@@ -836,16 +815,22 @@ jobs:
 
       - name: Install
         working-directory: .
-        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: npm ci
 
       - name: Reference app checks in WebKit
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          env -u ACTIONS_RUNTIME_TOKEN npx playwright test --project=gallery-webkit --project=shell-demo-webkit --project=workbench-demo-webkit
+          npx playwright test --project=gallery-webkit --project=shell-demo-webkit --project=workbench-demo-webkit
 
       # Its own step: a red first suite must not hide the kit's own WebKit self-test (it ran after the first command under `bash -e`).
       - name: Test kit self-test in WebKit
         if: ${{ !cancelled() }}
-        run: env -u ACTIONS_RUNTIME_TOKEN npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
 
       # The traces of failed tests (retain-on-failure, paddockTrace) and each failure's error context: nightly 9103's chart spec failed with
       # only its timeout in the log and nothing kept to show why.
@@ -1590,7 +1575,9 @@ jobs:
 
       - name: Install
         if: runner.os == 'Linux'
-        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: npm ci
 
       - uses: ./.gitea/actions/app-gates
         with:
