@@ -1010,7 +1010,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
-        .chain([RUN_TEST_SHAPE, RUN_TEST_BROWSER_SHAPE, RUN_TEST_NEW_SHAPE].map(str::to_string))
+        .chain([RUN_TEST_SHAPE, RUN_TEST_BROWSER_SHAPE, RUN_TEST_NEW_SHAPE, RUN_TEST_COUNTS_SHAPE].map(str::to_string))
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
         .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
@@ -1243,6 +1243,13 @@ fn the_ran_reader_says_so_when_a_recorded_windows_run_has_no_junit_and_reads_the
     let r = super::run_test::read(&mut client(&mut f), 10824, 3).unwrap();
     let why = r.ran.clone().unwrap_err();
     assert!(why.contains("holds no junit.xml"), "{why}");
+    // With no results file the counts come from the log, and the report says so.
+    assert!(
+        matches!(&r.counts, super::run_test::Counts::Log(w) if w.contains("holds no junit.xml")),
+        "{:?}",
+        r.counts
+    );
+    assert!(r.text().contains("counts: the job log only"), "{}", r.text());
     // Control: the same run with a report in the artifact. Names are `<binary id> <test>`, a stress suffix on the class is dropped, a
     // skipped test is not one that ran.
     let junit = r#"<testsuites tests="3"><testsuite name="paddock-dev">
@@ -1281,6 +1288,40 @@ fn the_ran_reader_reads_the_names_of_a_recorded_windows_new_run_from_its_junit()
             "{binary} {test} is not in {ran:?}"
         );
     }
+}
+
+/// Run 11224 (`--stress 20` of 10 tests on the Linux runner): the job log kept the status lines of iterations 10 to 20 only (nothing before
+/// them), so the log reader said "11 passed, 9 not run of 20" for tests that passed 20 times. The results file holds all 200 cases, so the
+/// counts come from it, and the report says where they differ from the log (ER-33).
+const RUN_TEST_COUNTS_SHAPE: &str = "run-test-counts-11224";
+
+#[test]
+fn the_counts_of_a_recorded_stress_run_come_from_its_results_file_and_say_where_the_log_differs() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_COUNTS_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 11224, 20).unwrap();
+    assert_eq!(r.verdict, super::run_test::Verdict::Green, "{}", r.text());
+    assert_eq!(r.stress.tests.len(), 10, "{}", r.text());
+    for ((bin, test), runs) in &r.stress.tests {
+        assert_eq!(
+            (runs.passed, runs.failed(), runs.not_run(20)),
+            (20, 0, 0),
+            "{bin} {test}\n{}",
+            r.text()
+        );
+    }
+    assert!(
+        !r.text().contains("not run of 20\n") || r.text().matches(", 0 not run of 20\n").count() == 10,
+        "{}",
+        r.text()
+    );
+    assert_eq!(r.counts, super::run_test::Counts::Results);
+    assert_eq!(
+        r.differences.len(),
+        10,
+        "every test's log count (11) differs from the results file (20): {:?}",
+        r.differences
+    );
+    assert!(r.text().contains("counts: the results file"), "{}", r.text());
 }
 
 /// The first live browser run of `ci run-test`: `--os linux --app dyno --spec e2e/flows.spec.ts:743 --project webkit --repeat 100`, run

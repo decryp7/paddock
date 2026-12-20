@@ -321,13 +321,21 @@ pub struct TestRuns {
     pub passed: u32,
     /// Its failed iterations, in the log's order.
     pub failures: Vec<Failure>,
+    /// Failed iterations the results file counts that the log does not list (no iteration, no error text to show).
+    pub unlisted_failures: u32,
 }
 
 impl TestRuns {
+    /// The iterations that failed.
+    pub fn failed(&self) -> u32 {
+        u32::try_from(self.failures.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(self.unlisted_failures)
+    }
+
     /// The iterations of `asked` that gave no result of this test.
     pub fn not_run(&self, asked: u32) -> u32 {
-        let failed = u32::try_from(self.failures.len()).unwrap_or(u32::MAX);
-        asked.saturating_sub(self.passed.saturating_add(failed))
+        asked.saturating_sub(self.passed.saturating_add(self.failed()))
     }
 }
 
@@ -532,6 +540,10 @@ pub struct RunReport {
     pub asked: u32,
     /// The commit the run tested (`ci run-test --new` compares it with the one it checked).
     pub head: String,
+    /// Where the per-test counts of `stress` come from.
+    pub counts: Counts,
+    /// Each test whose count in the job log differs from the results file's (the file wins), in words.
+    pub differences: Vec<String>,
     /// The tests the results file of the run (nextest's JUnit in [`ARTIFACT`], never the log text) shows ran, as `<binary id> <test>`;
     /// the reason when the file could not be read.
     pub ran: Result<Vec<String>, String>,
@@ -539,9 +551,58 @@ pub struct RunReport {
     pub verdict: Verdict,
 }
 
+/// Where a run's per-test counts come from. The results file (nextest's JUnit) holds one case per test and iteration; the job log can lose
+/// status lines (run 11224 kept only iterations 10 to 20 of 20, run 11249 and 11234 4 of 13 tests), so the log is the fallback only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Counts {
+    /// The results file of the artifact.
+    Results,
+    /// The job log, because the results file could not be read: why.
+    Log(String),
+}
+
+/// Puts the counts of the results file into `stress` and returns, per test, where the job log's count differed (the file wins).
+/// A test the log shows and the file lacks keeps the log's count and is named.
+pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Outcome)]) -> Vec<String> {
+    use super::results::Outcome as O;
+    let mut file: BTreeMap<TestId, (u32, u32)> = BTreeMap::new();
+    for (id, outcome) in results {
+        let Some((bin, test)) = id.split_once(' ') else { continue };
+        let c = file.entry((bin.to_string(), test.to_string())).or_default();
+        match outcome {
+            O::Passed | O::Flaky => c.0 += 1,
+            O::Failed => c.1 += 1,
+            O::Skipped => {}
+        }
+    }
+    let mut notes = Vec::new();
+    for ((bin, test), (passed, failed)) in &file {
+        let t = stress.tests.entry((bin.clone(), test.clone())).or_default();
+        if t.passed != *passed || t.failed() != *failed {
+            notes.push(format!(
+                "{bin} {test}: the log shows {} passed, {} failed; the results file shows {passed} passed, {failed} failed",
+                t.passed,
+                t.failed()
+            ));
+        }
+        t.passed = *passed;
+        t.unlisted_failures = failed.saturating_sub(u32::try_from(t.failures.len()).unwrap_or(u32::MAX));
+    }
+    for ((bin, test), t) in &stress.tests {
+        if !file.contains_key(&(bin.clone(), test.clone())) {
+            notes.push(format!(
+                "{bin} {test}: in the log ({} passed, {} failed) and not in the results file; the log's count stays",
+                t.passed,
+                t.failed()
+            ));
+        }
+    }
+    notes
+}
+
 /// The verdict of a stress log, for `asked` iterations, from a job that ended `job_failed` (or not).
 pub fn judge(stress: &StressLog, asked: u32, job_failed: bool, job_error: Option<&str>) -> Verdict {
-    if stress.tests.values().any(|t| !t.failures.is_empty()) || stress.summary.is_some_and(|s| s.failed > 0) {
+    if stress.tests.values().any(|t| t.failed() > 0) || stress.summary.is_some_and(|s| s.failed > 0) {
         return Verdict::Red;
     }
     let why = match stress.summary {
@@ -578,6 +639,8 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             artifact: None,
             asked,
             head: info.head_sha.clone(),
+            counts: Counts::Log("the run has not finished".to_string()),
+            differences: Vec::new(),
             ran: Err("the run has not finished".to_string()),
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
@@ -600,13 +663,22 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             artifact,
             asked,
             head: info.head_sha.clone(),
+            counts: Counts::Log("the run has no job that ran".to_string()),
+            differences: Vec::new(),
             ran: Err("the run has no job that ran".to_string()),
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
     };
     let log = client.log(job.id)?;
     let job_failed = job.outcome == JobOutcome::Failed;
-    let stress = log.as_deref().map(read_stress).unwrap_or_default();
+    let mut stress = log.as_deref().map(read_stress).unwrap_or_default();
+    // The counts come from the results file when it is there, the log only as the fallback that names itself.
+    let results = read_results(client, run);
+    let (counts, differences) = match &results {
+        Ok(r) => (Counts::Results, reconcile(&mut stress, r)),
+        Err(why) => (Counts::Log(why.clone()), Vec::new()),
+    };
+    let ran = results.map(|r| ran_names(&r));
     // A test's failure is the error; a step that failed for another reason is read without what passing tests printed.
     let job_error = job_failed.then(|| {
         first_failure(&stress).unwrap_or_else(|| {
@@ -628,7 +700,9 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         artifact,
         asked,
         head: info.head_sha.clone(),
-        ran: read_ran(client, run),
+        counts,
+        differences,
+        ran,
         verdict,
     })
 }
@@ -642,10 +716,10 @@ fn without_stress_suffix(id: &str) -> String {
     }
 }
 
-/// The tests that ran, by name, from the results file of run `run`: every test case of the JUnit in [`ARTIFACT`] that was not skipped.
-/// Names are `<binary id> <test>`, the one name the log and the results share (`results_adapt`).
-pub fn read_ran(client: &mut Client, run: u64) -> Result<Vec<String>, String> {
-    use super::results::{Line, MAX_FILE_BYTES, Outcome as Result_, Tool};
+/// The results of run `run`, by name: every test case of the JUnit in [`ARTIFACT`] with how it ended. Names are `<binary id> <test>`, the one
+/// name the log and the results share (`results_adapt`), without a stress suffix; a stress run lists a test once per iteration.
+pub fn read_results(client: &mut Client, run: u64) -> Result<Vec<(String, super::results::Outcome)>, String> {
+    use super::results::{Line, MAX_FILE_BYTES, Tool};
     let list = client
         .run_artifacts(run, ARTIFACT)?
         .ok_or_else(|| format!("the server has no artifact list for run {run}"))?;
@@ -657,15 +731,29 @@ pub fn read_ran(client: &mut Client, run: u64) -> Result<Vec<String>, String> {
         .artifact_zip(a.id, MAX_FILE_BYTES)?
         .ok_or_else(|| format!("the download of artifact {ARTIFACT} is gone (expired)"))?;
     let xml = super::artifact::unzip_one(&zip, "junit.xml", MAX_FILE_BYTES).map_err(|e| format!("artifact {ARTIFACT}: {e}"))?;
-    let mut names = Vec::new();
+    let mut out = Vec::new();
     for line in super::results_adapt::adapt(Tool::Nextest, &String::from_utf8_lossy(&xml)) {
         match line {
-            Line::Test { id, outcome, .. } if outcome != Result_::Skipped => names.push(without_stress_suffix(&id)),
+            Line::Test { id, outcome, .. } => out.push((without_stress_suffix(&id), outcome)),
             Line::Problem { why, .. } => return Err(format!("junit.xml of run {run}: {why}")),
             _ => {}
         }
     }
-    Ok(names)
+    Ok(out)
+}
+
+/// The names of the tests that ran: every case that was not skipped.
+fn ran_names(results: &[(String, super::results::Outcome)]) -> Vec<String> {
+    results
+        .iter()
+        .filter(|(_, o)| *o != super::results::Outcome::Skipped)
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// The tests that ran, by name, from the results file of run `run` (see [`read_results`]).
+pub fn read_ran(client: &mut Client, run: u64) -> Result<Vec<String>, String> {
+    read_results(client, run).map(|r| ran_names(&r))
 }
 
 impl RunReport {
@@ -684,7 +772,7 @@ impl RunReport {
             t.push_str(&format!(
                 "{bin} {test}: {} passed, {} failed, {} not run of {}\n",
                 r.passed,
-                r.failures.len(),
+                r.failed(),
                 r.not_run(self.asked),
                 self.asked
             ));
@@ -697,6 +785,13 @@ impl RunReport {
                     f.error.as_deref().unwrap_or("first error not in the log; read the job log")
                 ));
             }
+        }
+        t.push_str(&match &self.counts {
+            Counts::Results => format!("counts: the results file of artifact {ARTIFACT} (junit.xml)\n"),
+            Counts::Log(why) => format!("counts: the job log only, which can lose lines; the results file was not used: {why}\n"),
+        });
+        for d in &self.differences {
+            t.push_str(&format!("counts differ: {d}\n"));
         }
         match self.stress.summary {
             Some(s) => t.push_str(&format!(
@@ -732,7 +827,7 @@ impl RunReport {
                     "binary": bin,
                     "test": test,
                     "passed": r.passed,
-                    "failed": r.failures.len(),
+                    "failed": r.failed(),
                     "not_run": r.not_run(self.asked),
                     "failures": r.failures.iter().map(|f| json!({"iteration": f.iteration, "status": f.status, "error": f.error})).collect::<Vec<_>>(),
                 })
@@ -746,6 +841,8 @@ impl RunReport {
             "asked": self.asked,
             "head": self.head,
             "tests": tests,
+            "counts": match &self.counts { Counts::Results => json!("results"), Counts::Log(why) => json!({"log": why}) },
+            "count_differences": self.differences,
             "ran": match &self.ran { Ok(n) => json!(n), Err(e) => json!({"unreadable": e}) },
             "iterations": self.stress.summary.map(|s| json!({"done": s.done, "total": s.total, "passed": s.passed, "failed": s.failed})),
             "artifact": self.artifact.map(|a| if a { ARTIFACT } else { "" }),

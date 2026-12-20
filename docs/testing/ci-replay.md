@@ -98,6 +98,7 @@ expected map lists the e2e legs a train skips), so the reader refuses it as "dec
 | `run-test-windows-green` | 10824 | the first live `./dev ci run-test` (user decision 753): one paddock-dev test, `--stress 3`, on the Windows runner | green, 3 of 3 passes, the `run-test-results` artifact listed; asked for 4 iterations it is not measured (`run_test::read`) |
 | `run-test-new-windows-green` | 11241 | the first live `./dev ci run-test --new` (decision 832 of 2026-12-20): 11 new paddock-dev tests of this branch on the Windows runner, `--stress 1` | green; the artifact holds `junit.xml` and `nextest.log` (2 files); `read_ran` names all 11 tests, none with a `@stress-` suffix |
 | `run-test-browser-green` | 11104 | the first live browser run of `./dev ci run-test`: one Dyno test (`e2e/flows.spec.ts:743`) in WebKit, 100 repeats, on the Linux runner | green, 100 of 100 passes, the `run-test-results` artifact listed; asked for 101 repeats it is not measured (`run_test::read`) |
+| `run-test-counts-11224` | 11224 | a `--stress 20` run of 10 paddock-dev tests on the Linux runner whose job log kept only iterations 10 to 20 | green; the per-test counts come from `junit.xml` (20 passed each, 0 not run), 10 `counts differ` notes name the log's 11 (`run_test::reconcile`) |
 
 ## Test result files (user decision 398, 2026-12-13)
 

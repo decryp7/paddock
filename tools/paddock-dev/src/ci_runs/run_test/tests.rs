@@ -269,7 +269,8 @@ fn a_red_stress_log_counts_each_iteration_once_and_keeps_each_failures_first_err
         s.tests[&id("tests::ok_one")],
         TestRuns {
             passed: 3,
-            failures: vec![]
+            failures: vec![],
+            unlisted_failures: 0
         }
     );
     let flips = &s.tests[&id("tests::flips")];
@@ -300,7 +301,8 @@ fn a_green_stress_log_is_green_only_when_every_asked_iteration_ran() {
         s.tests[&id("tests::flips")],
         TestRuns {
             passed: 2,
-            failures: vec![]
+            failures: vec![],
+            unlisted_failures: 0
         }
     );
     assert_eq!(judge(&s, 2, false, None), Verdict::Green);
