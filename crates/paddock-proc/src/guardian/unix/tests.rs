@@ -372,12 +372,20 @@ fn forged_owner(act_as_user: bool) {
     )
     .unwrap();
     // A victim: its own group, a keeper in it, and a folder marked for it.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test holds and ends the child"
+    )]
     let mut victim = crate::command("/bin/sleep")
         .arg("30")
         .process_group(0)
         .spawn()
         .unwrap();
     let victim_id = ProcessId::of(victim.id()).unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test holds and ends the child"
+    )]
     let mut keeper = crate::command(cat().unwrap())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
