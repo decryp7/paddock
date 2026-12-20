@@ -2355,9 +2355,9 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
     tagJobs += 1;
   }
   assert.equal(tagJobs, 6, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: the three that take a host slot, conformance, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) set it on their ./dev steps only (WP-3 review)');
-  // The landing run's installer job (rule 54, decision 784 e) is the one job of ci.yml that builds ./dev from source on every run and holds no
-  // read credential, and this is why: its steps run `tauri build` of the commit's own code (build scripts, proc macros), so no secret may be
-  // in its environment (ER-54), and without the credential the tool cannot be downloaded. It builds beside the tests, so the cost is hidden.
+  // The landing run's installer job (rule 54, decision 784 e) is the one job of ci.yml that builds and runs no ./dev and holds no read
+  // credential, and this is why: its steps run `tauri build` of the commit's own code (build scripts, proc macros), so no secret may be in its
+  // environment (ER-54). PADDOCK_DEV_DOWNLOAD=0 makes the kit take its shell route (kit.sh release_reason), so no tool is needed at all.
   const landingBundle = jobsOf('ci.yml').find((j) => j.id === 'bundle');
   assert.ok(landingBundle, 'ci.yml has the landing run\'s bundle job');
   assert.match(landingBundle.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, 'ci.yml:bundle builds and runs no ./dev (the kit takes its shell route)');
