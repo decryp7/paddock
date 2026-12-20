@@ -17,6 +17,7 @@ runs:
       name: Write the result record
       shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         JOB_NAME: ${{ inputs.job-name }}
         JOB_STATUS: ${{ inputs.status }}
         STEPS_JSON: ${{ inputs.steps }}
@@ -54,6 +55,7 @@ runs:
       name: Write the test results
       shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         JOB_NAME: ${{ inputs.job-name }}
         RUN_ATTEMPT: ${{ github.run_attempt }}
       run: |
@@ -81,5 +83,7 @@ runs:
     - name: Say that the record was not uploaded
       if: steps.upload.outcome == 'failure'
       shell: bash
+      env:
+        ACTIONS_RUNTIME_TOKEN: ''
       run: |
         echo "::warning::job result record not uploaded (the artifact service failed or timed out, see the step above); the readers grade this job not measured from its log if its report is lost."

@@ -623,6 +623,8 @@ jobs:
           angular-dir: ''
           name: debrief-licences
       - name: Install npm packages (for the notices check)
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npm ci --ignore-scripts
         working-directory: .
 
@@ -650,9 +652,13 @@ jobs:
       # The binary, not the Docker-based action: no image to pull on every run. Every workspace crate, not just
       # the root package.
       - name: Licences, advisories and sources
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
       - name: Third-party notices are up to date
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
           node scripts/ci/check-quarantine.mjs
@@ -665,6 +671,8 @@ jobs:
       # git-cliff comes with the image.
       - name: Release notes (git-cliff)
         if: startsWith(github.ref, 'refs/tags/debrief-v')
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           command -v git-cliff >/dev/null || cargo install git-cliff --locked
           # Debrief's commits and the shared ones it ships (ADR 0014 §4), between its own debrief-v* tags.
@@ -763,21 +771,29 @@ jobs:
 
       # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
       - name: Build the shared UI
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: (cd ../../.. && npm run build -w ui)
 
       - name: Lint
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npm run lint
 
       # The report-only ESLint rules (ER-41; eslint.config.js, DEBRIEF_LINT_REPORT=1): warnings in the log, until each rule's first
       # green run makes it an error in `npm run lint`. C100 counts this line as the gate of `lint:report`.
       - name: Lint (report-only rules)
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npm run lint:report
 
       # Needs the installed TypeScript (a type-checked call-graph walk), so it runs here and not with the other script tests.
       - name: Dialog command lint tests
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: node --test scripts/check-dialog-commands.test.mjs
 
       # --stats-json writes dist/app/browser-stats.json for the window-weight step below (the one build of this job).
@@ -793,11 +809,15 @@ jobs:
       # fails on one); the pop-out window is reported and has no budget yet.
       - name: First-paint JS budget (main window)
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: node ../../../conformance/bin/paddock-conformance.mjs window-weight --app debrief --root ..
 
       # No inline <style>/<script> (Tauri's CSP nonce would disable the app's styles) and the start-up splash is present.
       - name: Built index.html (no inline elements, splash present)
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: node ../scripts/ci/check-index.mjs
 
       - name: Translations are extracted and the pseudo-locale builds
@@ -870,6 +890,8 @@ jobs:
 
       # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
       - name: Build the shared UI
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: (cd ../../.. && npm run build -w ui)
 
       # One production build serves every project of this shard, under the Tauri CSP.
@@ -1085,6 +1107,7 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           # The launch-and-quit half needs a window server, which the CI Mac (a LaunchDaemon, ADR 0120) does not have.
           SMOKE_LAUNCH: "0"
         run: |
@@ -1099,12 +1122,15 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
         # Keep Debrief's folders so a failure can show the app's own logs (next step).
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_E2E_KEEP_DATA: "1"
         run: npm run e2e:tauri
 
       - name: Debrief logs of the failed smoke run (Windows)
         if: failure() && runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           for f in $(find e2e-tauri/.tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: the folder may not exist when the run failed before it was made: the loop then has no log to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
@@ -1118,6 +1144,7 @@ jobs:
         # WebKitGTK in a CI container: its web-process sandbox (bubblewrap) cannot start as root inside Docker, and
         # there is no GPU. These switches apply to this throwaway test container only, never to Debrief itself.
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
@@ -1128,6 +1155,8 @@ jobs:
 
       - name: Debrief logs of the failed smoke run (Linux)
         if: failure() && runner.os == 'Linux'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           for f in $(find /tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: no such log is the answer after a run that failed early: the loop then has nothing to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
@@ -1161,6 +1190,7 @@ jobs:
       - name: Start-up benchmark (Linux, report only)
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux'
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
@@ -1413,6 +1443,8 @@ jobs:
       - name: Shipped binaries need no VC++ runtime (Windows)
         if: runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           # Node on Windows reads C:/... paths, not Git Bash's /c/...
           dir="$PADDOCK_BUILD_FOLDER"
@@ -1426,6 +1458,8 @@ jobs:
       - name: Packaged store worker finds libduckdb by run path (Linux, macOS)
         if: runner.os != 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           bundle="$PADDOCK_BUILD_FOLDER/dist/bundle"
           if [ "$RUNNER_OS" = Linux ]; then
@@ -1463,10 +1497,14 @@ jobs:
       - name: Verify the .app and the DMG are ad-hoc sealed and load (macOS)
         if: runner.os == 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/macos-verify-bundle.sh
 
       - name: Collect installers
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           mkdir -p dist
           dir="$PADDOCK_BUILD_FOLDER"

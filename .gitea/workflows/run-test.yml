@@ -224,6 +224,8 @@ jobs:
 
       - name: Browser test (repeats)
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app != '' }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
           echo "::notice::run-test: $STRESS repeats of $SPEC of $APP in $PROJECT on $RUNNER_OS at $(git rev-parse HEAD)"
@@ -233,6 +235,8 @@ jobs:
       # The JUnit report of the run (the profile's `junit` path under the build folder), beside the log, for the artifact.
       - name: Collect the results
         if: always() && inputs.app == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
           junit="${PADDOCK_BUILD_FOLDER:-}/nextest/ci/junit.xml"
@@ -250,6 +254,8 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - if: ${{ always() && steps.save-results.outcome == 'failure' }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: echo "::warning::run-test-results not uploaded (the artifact service failed or timed out); the job log still holds the run."
 
       - uses: ./.gitea/actions/sccache-stats

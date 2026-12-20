@@ -227,7 +227,7 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
                 "          X: ''\n        run: npm ci",
                 1,
             ),
-            "\"Install\" runs package code and sees the runner's cache token",
+            "\"Install\" runs package code or comes after it and sees the runner's cache token",
         ),
         (
             real.replacen("          ACTIONS_RUNTIME_TOKEN: ''\n        run: |", "          X: ''\n        run: |", 1),

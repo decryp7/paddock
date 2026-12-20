@@ -64,6 +64,8 @@ jobs:
         run: npm ci
       - name: Build the shared packages the app consumes
         working-directory: .
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           npm run build -w ui
           npm run build:e2e -w ui
@@ -74,6 +76,8 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: bash ../../../conformance/ci/playwright-browsers.sh chromium
       - name: Regenerate into a scratch folder and compare with the tracked pictures
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           # The job slot's own port (conformance/ci/ports.txt); the scratch folder is the runner's temp, never the checkout.
           port=$(bash ../../../conformance/ci/kit.sh isolation port webkit)

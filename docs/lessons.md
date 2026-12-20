@@ -5871,14 +5871,21 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 
 - **What.** Eleven jobs gave the read token of the build-inputs store to the whole job, so the install scripts of every npm package could read it. `npm ci`
   also saw `ACTIONS_RUNTIME_TOKEN`, which the runner puts into every step. Found by review of `run-test.yml`, which had copied ci.yml.
-- **The rule (ER-54, decision 820 of 2026-12-20).** A secret goes only to a step that runs no foreign code and leaves no process behind. So in a job that runs package code, only the steps that make `./dev`, all before the first install, get the token, and a step that
-  runs package code has `ACTIONS_RUNTIME_TOKEN: ''` in its `env:`. `tools/paddock-dev/tests/it/job_credentials.rs` judges every workflow and shared action.
+- **The rule (ER-54, decision 820 of 2026-12-20).** A secret goes only to a step that runs no foreign code and leaves no process behind. In a job that
+  runs package code, only the steps that make `./dev`, all before the first package step, get the download token, and from that step on every `run:`
+  step has `ACTIONS_RUNTIME_TOKEN: ''` in its `env:`, those inside shared actions too. `tools/paddock-dev/tests/it/job_credentials.rs` checks it in every
+  workflow; its header says what it does not see.
+- **Judge by position, not by what a step runs.** The check first knew package code by its words (`npm ci`, `npx`). Two reviews found 78 steps it passed:
+  `npm run`, `./dev ci run ui`, a list of commands that looked harmless. A process a package leaves behind reads the environment of any later step, so
+  what a later step runs does not matter, only that it is later. `npm ci --ignore-scripts` counts as well: its packages are imported later.
 - **`unset` and `env -u` are not enough.** They clean the child. The step's shell keeps the runner's value in its starting environment, and an install
   script can read its parent's (`/proc/<pid>/environ`). The first version of this fix used them in 20 places; review found it.
 - **A step that loses the token does not fail, it gets slow:** it builds the tool from source. The first step with the token records the job's answer
   (`PADDOCK_DEV_JOB_DOWNLOAD`), and later steps run the tool it fetched. A step that did not find it prints `dev: building paddock-dev <hash>`.
-- **Open.** The entries of `OPEN` in `job_credentials.rs`, each with its branch, and the jobs that only build Rust and have the token for the whole job: build
-  scripts are foreign code too.
+- **Open:** the two lines of `job_credentials_open.txt` (the signing job); the git token a checkout leaves on disk (branch `ci/job-permissions`); actions
+  of others after the packages, which keep the runner's cache token; the kept `./dev` tool, which any job of a host can replace (branch
+  `fix/kept-tool-not-writable`, after the signing job and before the first release); and the jobs that only build Rust and have the
+  download token for the whole job: build scripts are foreign code too.
 
 - **A helper that outlives its step keeps that step's credentials (2026-12-20).** CI's slot holder and the guard in front of the compile
   cache were started from steps that have the download token, the runner's token or the store's keys. Both inherited all of it and ran until

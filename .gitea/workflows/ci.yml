@@ -634,61 +634,87 @@ jobs:
       # WCAG contrast of every text/background pair and colour-vision separation of the chart palette.
       - name: Contrast and CVD checks
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui tokens
 
       # The Paddock ESLint preset (rules 27 to 39 and the angular-eslint template and accessibility rules) over every ui project.
       - name: Lint
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui lint
 
       - name: Component specs
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui specs
 
       - name: Script tests
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui scripts
 
       # Every entry point (root, /shell/*, /workbench/*) is built by ng-packagr; the dry run below checks each is exported.
       - name: Build the library (all entry points)
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui build
 
       # The shell's message catalog and the pseudo-locale files match the build (plan S15: `npm run i18n` to refresh).
       - name: Translation files up to date
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui i18n
 
       - name: Build @decryp7/paddock-e2e
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui build-e2e
 
       - name: Build the shell demo
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui shell-demo
 
       - name: Build the workbench demo
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui workbench-demo
 
       # Lists every npm package, entry point and crate with what a tag would publish; publishes nothing.
       - name: Publish dry run
         if: needs.plan.outputs.ui == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui publish-dry-run
 
       # @decryp7/paddock-eslint (eslint/, plan X11): RuleTester cases per rule and the preset run through ESLint on temp files.
       - name: ESLint preset (rules 27 to 39)
         if: needs.plan.outputs.eslint == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run eslint tests
 
       # The family icons (icons/): the pipeline's tests (seam scan, coverage, tray shapes, .icns frames, docs copies) and the check that
       # every installed copy in the apps and the docs equals the build. Without the second step a hand edit of an app's icons goes unnoticed.
       - name: Icon tests
         if: needs.plan.outputs.icons == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run icons tests
 
       - name: Installed icon copies match the build
         if: needs.plan.outputs.icons == 'true'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run icons installed
 
       - uses: ./.gitea/actions/sccache-stats
@@ -753,6 +779,7 @@ jobs:
       - name: Reference app checks
         # CI names its ports (@decryp7/paddock-e2e refuses a default there: another job could hold it), one pair per shard.
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           PW_PORT: ${{ matrix.shard == 1 && '4300' || '4310' }}
           SHELL_DEMO_PORT: ${{ matrix.shard == 1 && '4301' || '4311' }}
           WORKBENCH_DEMO_PORT: ${{ matrix.shard == 1 && '4302' || '4312' }}
@@ -870,7 +897,6 @@ jobs:
       # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
       # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The ref the baselines' and allow lists' growth is measured against (ER-21; ADR 0098 amendment): the dispatch's `base` (the
       # queue passes the commit of main the train is built on), else origin/main. This workflow has no pull_request trigger. One reader:
@@ -885,8 +911,11 @@ jobs:
           # Every commit and listing, but only this commit's file contents (411 instead of 1,951 MiB, measured 2026-12-17).
           filter: blob:none
 
-      # Before the first ./dev of the job (the commands below are ./dev ci run steps).
+      # Before the first ./dev of the job (the commands below are ./dev ci run steps), and the only step with the download token: the later ones
+      # run the tool it fetched.
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -899,20 +928,28 @@ jobs:
 
       - name: Install (yaml for C111, from the root package-lock.json)
         working-directory: .
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npm ci --ignore-scripts -w conformance
 
       - name: Tests
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run conformance tests
 
       # Paddock runs its own conformance checks (plan X9): the `conformance` field of conformance/paddock.ci.json lists them, with the
       # reason each other check is skipped. The checkout above has the full history (C71 compares its baseline with the merge base's).
       - name: Paddock itself (applicable checks)
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run conformance paddock
 
       # ADR 0060, C100: every check the repository defines is run by a reachable CI line, or registered in docs/gates.toml with a
       # reason, an owner and a review date. Rollback: `./dev gates check --warn`. The nightly has a job of its own (nightly.yml).
       - name: C100 (every check runs somewhere)
         working-directory: .
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev gates check
 
       - uses: ./.gitea/actions/sccache-stats
