@@ -655,6 +655,20 @@ test('the sccache pin is still the release that expands cargo\'s @argfile (LEGAC
   }
 });
 
+/**
+ * `text` followed by the text of every local composite action it uses (one level): a job that runs its steps through an action (the
+ * `bundle-app` action's build folder, job temp folder and tool build) is judged on those steps too, so the rules below keep guarding
+ * them where they moved to. Rules about the ORDER of a job's own steps (Git bash first on Windows) read the job, not this.
+ */
+function withLocalActions(text) {
+  let out = text;
+  for (const m of text.matchAll(/uses: \.\/\.gitea\/actions\/([A-Za-z0-9_-]+)/g)) {
+    const f = join(PADDOCK, '.gitea', 'actions', m[1], 'action.yml');
+    if (existsSync(f)) out += `\n${readFileSync(f, 'utf8')}`;
+  }
+  return out;
+}
+
 // One mechanism sets a job's build folder in every workflow: the shared build-folder action, which writes it to the Cargo
 // workspace's .cargo/ci.toml (a kept folder on a host, target/ in a container). CARGO_TARGET_DIR would put it in sccache's
 // key (every CARGO_* variable is hashed), a --config flag does not reach `tauri build`, and app copies drift (rule 43).
@@ -666,7 +680,8 @@ test('every job that builds Rust on a host sets its build folder with the build-
     const text = read(join(WORKFLOWS, file));
     const body = text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
     if (notYet.includes(file)) {
-      assert.match(body, /CARGO_TARGET_DIR/, `${file} moved onto the build-folder action: take it off the not-yet list`);
+      // The release workflows run the build through the `bundle-app` action: its steps are where CARGO_TARGET_DIR is set now.
+      assert.match(withLocalActions(body), /CARGO_TARGET_DIR/, `${file} moved onto the build-folder action: take it off the not-yet list`);
       continue;
     }
     assert.doesNotMatch(body, /PADDOCK_CARGO_TARGET|build\.target-dir|CARGO_(BUILD_)?TARGET_DIR\s*[=:]/, `${file}: the build folder is the build-folder action's, never a flag or a CARGO_* variable`);
@@ -1785,7 +1800,7 @@ test('every job on a macOS or Windows host gets the job temp folder (job-isolati
   }
   for (const { job, kind, where } of jobsWithHost()) {
     if (kind !== 'host' || exempt.has(where) || optionalHostJobs.has(where)) continue;
-    assert.ok(setsJobTemp(job.text), `${where}: runs on a host without its own TMPDIR (the runner user's temp folder is local runs' too)`);
+    assert.ok(setsJobTemp(withLocalActions(job.text)), `${where}: runs on a host without its own TMPDIR (the runner user's temp folder is local runs' too)`);
   }
   for (const where of exempt.keys()) assert.ok(jobsWithHost().some((j) => j.where === where && !j.job.text.includes('actions/checkout')), `${where}: still exempt (no checkout)`);
   // One owner (ER-22): no workflow, action or CI script writes TMPDIR, TMP or TEMP itself. The check also refuses a local
@@ -2341,6 +2356,13 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
     tagJobs += 1;
   }
   assert.equal(tagJobs, 6, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: the three that take a host slot, conformance, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) set it on their ./dev steps only (WP-3 review)');
+  // The landing run's installer job (rule 54, decision 784 e) is the one job of ci.yml that builds and runs no ./dev and holds no read
+  // credential, and this is why: its steps run `tauri build` of the commit's own code (build scripts, proc macros), so no secret may be in its
+  // environment (ER-54). PADDOCK_DEV_DOWNLOAD=0 makes the kit take its shell route (kit.sh release_reason), so no tool is needed at all.
+  const landingBundle = jobsOf('ci.yml').find((j) => j.id === 'bundle');
+  assert.ok(landingBundle, 'ci.yml has the landing run\'s bundle job');
+  assert.match(landingBundle.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, 'ci.yml:bundle builds and runs no ./dev (the kit takes its shell route)');
+  assert.doesNotMatch(landingBundle.text, /PADDOCK_DEV_TOKEN|secrets\./, 'ci.yml:bundle holds no secret');
   const root = join(PADDOCK, '.gitea');
   const texts = [...workflowTexts()].map(([f, t]) => [f, t]);
   for (const d of readdirSync(join(root, 'actions'))) {
@@ -2400,7 +2422,7 @@ function tagRuleProblems(file, text, isAction = false) {
     for (const step of parseSteps(job.text)) {
       const own = TAG_RULE.test(step.text);
       if (/^\s*PADDOCK_DEV_TOKEN:/m.test(step.text) && !own && !jobRule) problems.push(`${file}:${job.id}:${step.line}: a step env has PADDOCK_DEV_TOKEN but neither it nor the job has the tag rule`);
-      if (/actions\/job-isolation\b/.test(step.text) && !jobRule) problems.push(`${file}:${job.id}:${step.line}: job-isolation runs ./dev, the job env has no tag rule`);
+      if (/actions\/(?:job-isolation|bundle-app)\b/.test(step.text) && !jobRule) problems.push(`${file}:${job.id}:${step.line}: job-isolation runs ./dev, the job env has no tag rule`);
       if (/(?:^|[\s"(=;&|])\.\/dev\s/m.test(step.text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')) && !own && !jobRule) problems.push(`${file}:${job.id}:${step.line}: runs ./dev without the tag rule in the step or job env`);
     }
   }

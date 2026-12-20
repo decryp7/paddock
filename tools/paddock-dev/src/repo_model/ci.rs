@@ -709,7 +709,7 @@ impl CiExtractor {
 
     /// The projects a plan output names: a project key of the plan, or every app for `any_app`.
     fn output_projects(&self, output: &str) -> Vec<String> {
-        if output == "any_app" {
+        if output == "any_app" || output == "any_bundle" {
             return self.apps.iter().map(|a| format!("app:{a}")).collect();
         }
         paddock_ci_config::jobs::PROJECT_OUTPUTS

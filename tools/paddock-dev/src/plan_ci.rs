@@ -393,6 +393,167 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
     Ok(legs_out)
 }
 
+// ---------------------------------------------------------------------------------------------------------- the installers
+
+/// The apps that declare installers for the counting run: a `bundle` block in their contract (`apps/<app>/paddock.ci.json`). An app
+/// with the block is judged by ci.yml's `bundle` job (rule 54, user decision 784 (e)), never by a release workflow run beside the tests.
+pub fn bundle_capable(graph: &RepoGraph) -> std::collections::BTreeSet<String> {
+    graph
+        .apps
+        .iter()
+        .filter(|a| graph.config(a).get("bundle").is_some())
+        .cloned()
+        .collect()
+}
+
+/// An app's `bundle` block, read: its runners with their bundle lists, and the sidecars the Linux and Windows legs start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleDecl {
+    /// `(runner, bundle list, image)`, each runner once. The image is a path in the project's own registry (`decryp7/garage:<tag>`, no
+    /// host: the host is `ci_server::REAL`'s, so no site is written twice, ER-62) or empty for a runner that is not a container.
+    pub legs: Vec<(String, String, String)>,
+    /// The sidecar names.
+    pub sidecars: Vec<String>,
+}
+
+fn is_word(s: &str, extra: &[char]) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(&c))
+}
+
+/// The `bundle` block of `app`'s contract, `None` when it has none. A block that does not read is an error naming the file, never
+/// "no installers": the values go into a shell command line of a job, so they are limited to the words a bundle list and a sidecar
+/// name are made of (parse at the edge).
+pub fn bundle_decl(app: &Value, name: &str) -> Result<Option<BundleDecl>, String> {
+    let at = format!("apps/{name}/paddock.ci.json: \"bundle\"");
+    let Some(b) = app.get("bundle") else { return Ok(None) };
+    let Some(obj) = b.as_object() else {
+        return Err(format!("{at} must be an object with \"legs\" and \"sidecars\""));
+    };
+    let legs_in = obj
+        .get("legs")
+        .and_then(Value::as_array)
+        .filter(|l| !l.is_empty())
+        .ok_or_else(|| format!("{at} needs a non-empty \"legs\" list"))?;
+    let mut legs: Vec<(String, String, String)> = Vec::new();
+    for leg in legs_in {
+        let os = text(leg, "os");
+        let bundles = text(leg, "bundles");
+        let image = text(leg, "image");
+        if !image.is_empty() && (os != "ubuntu-latest" || !is_word(&image.replace(['/', '.', ':', '-', '_'], "a"), &[])) {
+            return Err(format!(
+                "{at}: the {os} leg's \"image\" is {image:?}: only the ubuntu-latest leg runs in a container, named as a registry path without a host (decryp7/garage:<tag>)"
+            ));
+        }
+        if !OS_LEGS.contains(&os.as_str()) {
+            return Err(format!("{at}: a leg's \"os\" is {os:?}, not one of {OS_LEGS:?}"));
+        }
+        if bundles.is_empty() || !bundles.split(',').all(|w| is_word(w, &[])) {
+            return Err(format!(
+                "{at}: the {os} leg's \"bundles\" is {bundles:?}, not a comma list of bundle names (deb,appimage)"
+            ));
+        }
+        if legs.iter().any(|(o, _, _)| *o == os) {
+            return Err(format!("{at}: the {os} leg is listed twice"));
+        }
+        legs.push((os, bundles, image));
+    }
+    let sidecars: Vec<String> = match obj.get("sidecars") {
+        None => Vec::new(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|s| match s.as_str() {
+                Some(s) if is_word(s, &['-', '_']) => Ok(s.to_string()),
+                _ => Err(format!("{at}: a sidecar name is {s}, not a file stem (letters, digits, - and _)")),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(other) => return Err(format!("{at}: \"sidecars\" is {other}, not a list of names")),
+    };
+    // The Linux leg runs in a container; a leg with no image would run in the runner's own environment (run 11149), so it is an error here,
+    // never an empty `matrix.image` (ER-54).
+    if let Some((os, _, _)) = legs.iter().find(|(os, _, image)| os == "ubuntu-latest" && image.is_empty()) {
+        return Err(format!(
+            "{at}: the {os} leg needs an \"image\" (a registry path such as decryp7/garage:<tag>): without one the job would run in the runner's own environment"
+        ));
+    }
+    Ok(Some(BundleDecl { legs, sidecars }))
+}
+
+/// The legs of ci.yml's `bundle` job: one object per due app and runner of its `bundle` block (`app`, `os`, `bundles`, `image` (the
+/// container's full name, empty off Linux), `sidecars` one per line). The tool names no app: what is built, and where, is the contract's. An app that is due and declares no block is an error
+/// (the caller asked for installers the app cannot make).
+pub fn bundle_legs(graph: &RepoGraph, due: &std::collections::BTreeSet<String>) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    for app in due {
+        let decl = bundle_decl(graph.config(app), app)?
+            .ok_or_else(|| format!("apps/{app}/paddock.ci.json has no \"bundle\" block, so it has no installers to plan"))?;
+        // The registry host is the project's one constant, never a literal of a workflow (C186).
+        let host = crate::ci_server::REAL.trim_start_matches("https://");
+        for (os, bundles, image) in &decl.legs {
+            let image = if image.is_empty() {
+                String::new()
+            } else {
+                format!("{host}/{image}")
+            };
+            out.push(json!({ "app": app, "os": os, "bundles": bundles, "image": image, "sidecars": decl.sidecars.join("\n") }));
+        }
+    }
+    Ok(out)
+}
+
+/// What the plan needs to decide the installers of a run.
+pub struct BundleAsk<'a> {
+    /// The apps the register wants built that declare installers.
+    pub wanted: &'a std::collections::BTreeSet<String>,
+    /// The plan is everything (the whole tree, or a model that could not be read: the planner cannot decide, so it is due).
+    pub everything: bool,
+    /// The apps whose installers the change reaches: their code, a shared crate or a UI package they build from (reach `code`), or what
+    /// the installers are made from (reach `release`); never a check a release job runs (reach `gate`, rule 54 (a0)). The plan's `installers`.
+    pub installers: &'a std::collections::BTreeSet<String>,
+    /// Why this run builds no installers at all (a member run: the final head's run builds them), when it does not.
+    pub none_because: Option<&'a str>,
+    /// The commit the plan runs for.
+    pub head: &'a str,
+}
+
+/// The record of a run's installers (one entry per wanted app) and the apps that are due. Due: the plan is everything, or the change
+/// reaches the app's installers; otherwise not due, with the reason. A run that builds none says so once (`Bundles::none`), for no app.
+pub fn bundle_record(a: &BundleAsk) -> (crate::run_scope::Bundles, std::collections::BTreeSet<String>) {
+    use crate::run_scope::{BundleEntry, Bundles};
+    let mut apps = std::collections::BTreeMap::new();
+    let mut due = std::collections::BTreeSet::new();
+    for app in a.wanted {
+        let entry = if a.none_because.is_some() {
+            // A run that builds none records no per-app decision: `Bundles::none` says so once.
+            continue;
+        } else if a.everything {
+            due.insert(app.clone());
+            BundleEntry::Due("the plan is everything (the whole tree, or the repository graph could not be read)".into())
+        } else if a.installers.contains(app) {
+            due.insert(app.clone());
+            BundleEntry::Due("the change reaches the app's code or what its installers are made from (the repository graph's code or release reach, never a check a release job runs)".into())
+        } else {
+            BundleEntry::NotDue("the change reaches neither the app nor anything its installers are made from".into())
+        };
+        apps.insert(app.clone(), entry);
+    }
+    let note = if a.wanted.is_empty() {
+        "no app is wanted built: docs/ci-rule54.toml names no phase app and no app in release preparation that declares installers, so this run judges no installer".to_string()
+    } else {
+        String::new()
+    };
+    (
+        Bundles {
+            head: a.head.to_string(),
+            apps,
+            note,
+            none: a.none_because.map(str::to_string).unwrap_or_default(),
+        },
+        due,
+    )
+}
+
 /// Whether this run wants the WebKit tests and the reference apps' end-to-end jobs: a tag, the nightly, or a manual run that asked for
 /// them (`PLAN_WEBKIT`, from ci.yml's `webkit` input). Never a branch, a train or a push to main (user, 2026-11-24: the nightly is
 /// their net; a complete train run does not need them).
@@ -1430,6 +1591,174 @@ mod tests {
         ] {
             assert_eq!(args(&a).unwrap_err(), why, "{a:?}");
         }
+    }
+
+    // ---- the installers (rule 54, user decision 784 (e)) ----
+
+    fn bundle_block() -> Value {
+        json!({"bundle": {"legs": [{"os": "ubuntu-latest", "bundles": "deb,appimage", "image": "decryp7/garage:t-1"}, {"os": "windows-latest", "bundles": "nsis"}],
+                          "sidecars": ["the-agent"]}})
+    }
+
+    fn apps_of(names: &[&str]) -> std::collections::BTreeSet<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_apps_bundle_block_is_its_legs_and_the_tool_names_no_app() {
+        let graph = graph_with(
+            vec![
+                ("alpha", bundle_block()),
+                ("beta", json!({"cargo": "."})),
+                ("gamma", bundle_block()),
+            ],
+            Graph::default(),
+        );
+        assert_eq!(
+            bundle_capable(&graph),
+            apps_of(&["alpha", "gamma"]),
+            "only the apps that declare the block"
+        );
+        let legs = bundle_legs(&graph, &apps_of(&["gamma", "alpha"])).unwrap();
+        let named: Vec<(&str, &str, &str)> = legs
+            .iter()
+            .map(|l| {
+                (
+                    l["app"].as_str().unwrap(),
+                    l["os"].as_str().unwrap(),
+                    l["bundles"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("alpha", "ubuntu-latest", "deb,appimage"),
+                ("alpha", "windows-latest", "nsis"),
+                ("gamma", "ubuntu-latest", "deb,appimage"),
+                ("gamma", "windows-latest", "nsis"),
+            ],
+            "one leg per due app and declared runner, in app order"
+        );
+        assert!(legs.iter().all(|l| l["sidecars"] == "the-agent"));
+        // A Linux leg never has an empty image and a leg of another system never has one (the job takes `container:` from it).
+        assert!(
+            legs.iter()
+                .all(|l| (l["os"] == "ubuntu-latest") == !l["image"].as_str().unwrap().is_empty()),
+            "{legs:?}"
+        );
+        // The container's full name takes the registry host from the project's one constant; a runner without one gets an empty name.
+        let images: Vec<(&str, &str)> = legs
+            .iter()
+            .map(|l| (l["os"].as_str().unwrap(), l["image"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            images[..2],
+            [
+                (
+                    "ubuntu-latest",
+                    format!("{}/decryp7/garage:t-1", crate::ci_server::REAL.trim_start_matches("https://")).as_str()
+                ),
+                ("windows-latest", "")
+            ],
+            "{images:?}"
+        );
+        // An app that is due without the block is an error, never a silent "no installers".
+        let err = bundle_legs(&graph, &apps_of(&["beta"])).unwrap_err();
+        assert!(err.contains("apps/beta/paddock.ci.json") && err.contains("bundle"), "{err}");
+        assert!(bundle_legs(&graph, &apps_of(&[])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_bundle_block_that_does_not_read_is_refused_with_its_file_and_what_to_write() {
+        let bad = |b: Value| bundle_decl(&json!({ "bundle": b }), "alpha").unwrap_err();
+        assert!(bad(json!("deb")).contains("must be an object"));
+        assert!(bad(json!({"legs": []})).contains("non-empty"));
+        assert!(bad(json!({})).contains("non-empty"));
+        assert!(bad(json!({"legs": [{"os": "freebsd", "bundles": "deb"}]})).contains("not one of"));
+        // The values go into a shell command line: anything but a bundle name is refused.
+        assert!(bad(json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb; rm -rf /"}]})).contains("bundles"));
+        assert!(bad(json!({"legs": [{"os": "ubuntu-latest", "bundles": ""}]})).contains("bundles"));
+        let twice = json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb"}, {"os": "ubuntu-latest", "bundles": "appimage"}]});
+        assert!(bad(twice).contains("listed twice"));
+        let no_image = json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb"}]});
+        assert!(bad(no_image).contains("needs an \"image\""));
+        // An image names a registry path, never a host or a command, and only the Linux leg runs in a container.
+        assert!(bad(json!({"legs": [{"os": "windows-latest", "bundles": "nsis", "image": "decryp7/x:1"}]})).contains("image"));
+        assert!(bad(json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb", "image": "x; rm -rf /"}]})).contains("image"));
+        let leg = json!([{"os": "ubuntu-latest", "bundles": "deb"}]);
+        assert!(bad(json!({"legs": leg, "sidecars": ["a b"]})).contains("sidecar"));
+        assert!(bad(json!({"legs": leg, "sidecars": "x"})).contains("sidecars"));
+        assert_eq!(bundle_decl(&json!({}), "alpha").unwrap(), None, "no block, no installers");
+        let ok = bundle_decl(&bundle_block(), "alpha").unwrap().unwrap();
+        assert_eq!(ok.sidecars, ["the-agent"]);
+    }
+
+    /// `installers` are the apps whose code or installer inputs the change reaches.
+    fn ask<'a>(
+        wanted: &'a std::collections::BTreeSet<String>,
+        installers: &'a std::collections::BTreeSet<String>,
+        everything: bool,
+        none_because: Option<&'a str>,
+    ) -> BundleAsk<'a> {
+        BundleAsk {
+            wanted,
+            everything,
+            installers,
+            none_because,
+            head: "0123456789abcdef0123456789abcdef01234567",
+        }
+    }
+
+    #[test]
+    fn an_app_is_due_when_the_change_reaches_its_code_or_installers_or_the_plan_is_everything_and_never_otherwise() {
+        use crate::run_scope::BundleEntry;
+        let wanted = apps_of(&["alpha", "beta", "gamma"]);
+        let none = apps_of(&[]);
+        // Its installers' inputs changed.
+        let (rec, due) = bundle_record(&ask(&wanted, &apps_of(&["alpha"]), false, None));
+        assert_eq!(due, apps_of(&["alpha"]));
+        assert!(matches!(rec.apps["alpha"], BundleEntry::Due(_)) && matches!(rec.apps["beta"], BundleEntry::NotDue(_)));
+        assert_eq!(rec.head, "0123456789abcdef0123456789abcdef01234567");
+        assert!(rec.note.is_empty() && rec.none.is_empty());
+        // A change that reaches neither (tools/paddock-dev, docs): not due, and it says what it did not reach.
+        let (rec, due) = bundle_record(&ask(&wanted, &none, false, None));
+        assert!(due.is_empty());
+        assert!(
+            rec.apps
+                .values()
+                .all(|e| matches!(e, BundleEntry::NotDue(w) if w.contains("neither the app"))),
+            "{rec:?}"
+        );
+        // The planner cannot decide (everything, an unreadable model): every wanted app is due.
+        let (rec, due) = bundle_record(&ask(&wanted, &none, true, None));
+        assert_eq!(due, wanted);
+        assert!(rec.apps.values().all(|e| matches!(e, BundleEntry::Due(_))));
+        // An app that is reached but not wanted is not recorded (the register's wish decides what is judged).
+        let (rec, due) = bundle_record(&ask(&apps_of(&["beta"]), &apps_of(&["alpha"]), false, None));
+        assert!(due.is_empty() && rec.apps.len() == 1 && rec.apps.contains_key("beta"));
+    }
+
+    /// Review P1-3: a run that builds no installers (a member run, a tag run of ci.yml, an app's own gates) is a state of its own, `none`,
+    /// never a per-app "not due" that `covers` would accept. Even a plan that is everything builds nothing there.
+    #[test]
+    fn a_run_that_builds_none_says_so_once_and_records_no_decision_for_an_app() {
+        let wanted = apps_of(&["alpha", "beta"]);
+        let reached = apps_of(&["alpha"]);
+        let (rec, due) = bundle_record(&ask(&wanted, &reached, true, Some("a member run builds none")));
+        assert!(due.is_empty() && rec.apps.is_empty(), "{rec:?}");
+        assert!(rec.none.contains("member run"), "{rec:?}");
+    }
+
+    #[test]
+    fn nothing_wanted_is_said_in_the_record_never_left_as_an_empty_list() {
+        let (rec, due) = bundle_record(&ask(&apps_of(&[]), &apps_of(&["alpha"]), false, None));
+        assert!(due.is_empty() && rec.apps.is_empty());
+        assert!(
+            rec.note.contains("judges no installer") && rec.note.contains("docs/ci-rule54.toml"),
+            "{}",
+            rec.note
+        );
     }
 }
 

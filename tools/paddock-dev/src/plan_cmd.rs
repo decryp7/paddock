@@ -222,6 +222,20 @@ fn landing_reached_apps(
         .collect()
 }
 
+/// The apps whose installers the counting run owes (rule 54, user decision 784 (e)): the register's wish at `root` among the apps that
+/// declare a `bundle` block. A tree without the register wants every such app (the side that builds more); a register that does not
+/// parse stops the plan (ER-33).
+fn bundles_wanted(root: &Path, graph: &crate::plan::RepoGraph) -> Result<BTreeSet<String>, String> {
+    let capable = crate::plan_ci::bundle_capable(graph);
+    let path = root.join(crate::ci_runs::rule54::REGISTER);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(capable),
+        Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
+    };
+    Ok(crate::ci_runs::rule54::Register::parse(&text)?.bundles_wanted(&capable))
+}
+
 /// The phase of rule 54's register in the checkout `root` (decision 431's one switch), for the landing run's switch. A tree without the
 /// register has no phase (382's switch, the side that tests more); a register that does not parse stops the plan (ER-33).
 fn landing_phase(root: &Path) -> Result<Option<crate::ci_runs::rule54::Phase>, String> {
@@ -548,6 +562,50 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     plan["filters"] = package_filters(&plan, &graph, narrow);
     plan["webkit"] = serde_json::json!(wants_webkit(env));
     let mut outputs = ci_outputs(&plan, &legs);
+    // The installers this run owes (rule 54, user decision 784 (e)): which apps the register wants built, which of them this run's change
+    // makes due, their legs and the record the scope line carries. A reused run plans nothing and records nothing.
+    let reuse_run = env("PLAN_REUSE").as_deref() == Some("true");
+    let installers: BTreeSet<String> = planned["installers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str().map(str::to_string))
+        .collect();
+    let none_because = if narrow {
+        Some("a member run builds no installers: the landing run of the final head builds them")
+    } else if reference.starts_with("refs/tags/") {
+        Some("a tag run of ci.yml builds no installers: the app's own release workflow does")
+    } else if plan_app.is_some() || env("PLAN_RELEASE").is_some_and(|v| !v.is_empty()) {
+        Some("an app's own gates (a release workflow's call of ci.yml) build no demo installers: the counting landing run does")
+    } else {
+        None
+    };
+    let wanted = bundles_wanted(root, &graph).map_err(fail)?;
+    let (bundle_record, due) = crate::plan_ci::bundle_record(&crate::plan_ci::BundleAsk {
+        wanted: &wanted,
+        everything: planned["all"] == Value::Bool(true),
+        installers: &installers,
+        none_because,
+        head: &req.head,
+    });
+    let bundle_legs = if reuse_run {
+        Vec::new()
+    } else {
+        crate::plan_ci::bundle_legs(&graph, &due).map_err(fail)?
+    };
+    for (app, entry) in &bundle_record.apps {
+        let word = if matches!(entry, crate::run_scope::BundleEntry::Due(_)) {
+            "due"
+        } else {
+            "not due"
+        };
+        log(&format!("bundles: {app} {word}: {}", entry.why()));
+    }
+    if !bundle_record.note.is_empty() {
+        log(&format!("::notice::bundles: {}", bundle_record.note));
+    }
+    outputs.push(("bundle_legs".into(), serde_json::to_string(&bundle_legs).unwrap_or_default()));
+    outputs.push(("any_bundle".into(), (!bundle_legs.is_empty()).to_string()));
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs with what each runner tests (`hostTests` of their contracts).
     let os_runners = crate::plan_ci::os_legs();
     let mut workspace_oses: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
@@ -718,6 +776,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             crate_legs: emitted_legs.get("crate").unwrap_or(&empty),
             paddock_dev_legs: emitted_legs.get("paddock-dev").unwrap_or(&empty),
             apps: &legs,
+            bundles: &bundle_legs,
         },
         &log,
     );
@@ -726,6 +785,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .with_base(need_base)
         .with_inactive(inactive.clone())
         .with_reused(cache_reused)
+        .with_bundles((!reuse_run).then_some(bundle_record))
         .line();
     log(&scope_line);
     // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.
@@ -970,14 +1030,21 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
     let model = scope_model(root);
     let need = scope_of(&model, &everything, &need_legs, true, &crate::plan_ci::os_legs(), &[]);
     eprintln!("{}", ci_scope(Scope::default(), true, need, true).with_inactive(inactive).line());
+    // Every installer leg the register wants: a failed `bundle` leg of the earlier run reruns from this matrix, and an everything rerun runs
+    // them all (a rerun is never a landing's counting run, so it writes no bundles record).
+    let wanted = bundles_wanted(root, &graph).map_err(fail)?;
+    let bundle_all = crate::plan_ci::bundle_legs(&graph, &wanted).map_err(fail)?;
     if let Some(why) = &plan.everything {
         println!("::warning::dev plan --since-run {id}: {why}; this run tests everything");
         let reason = format!("everything: the rerun of run {id} cannot be narrowed ({why})");
         eprintln!("base: {reason}");
-        write_ci(env, &ci_outputs(&everything, &legs), &summary(&everything, &reason, &legs))?;
+        let mut outputs = ci_outputs(&everything, &legs);
+        outputs.push(("bundle_legs".into(), serde_json::to_string(&bundle_all).unwrap_or_default()));
+        outputs.push(("any_bundle".into(), (!bundle_all.is_empty()).to_string()));
+        write_ci(env, &outputs, &summary(&everything, &reason, &legs))?;
         return Ok(Report::new(serde_json::json!({ "sinceRun": id, "everything": why }), String::new()));
     }
-    let outputs = plan.ci_outputs(&legs, &mut |w| println!("{w}"));
+    let outputs = plan.ci_outputs(&legs, &bundle_all, &mut |w| println!("{w}"));
     eprintln!("{}", serde_json::to_string_pretty(&plan.to_json()).unwrap_or_default());
     write_ci(env, &outputs, &plan.summary())?;
     Ok(Report::new(plan.to_json(), String::new()))

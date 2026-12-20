@@ -1,6 +1,15 @@
 {
   "$comment": "The CI contract of this app's matrix leg (./dev plan, .gitea/actions/app-gates, ADR 0014 §6). Commands run from the repo root, one per line of a step; the Rust gates (fmt, clippy, nextest, doc tests, deny) run in 'cargo'. Its UI is ui/projects/shell-demo, tested by the ui and e2e jobs.",
   "releaseProof": {"gates": {"jobs": ["gates (version, icons, ui, app)"]}, "bundles": {"legs": ["bundle ("]}},
+  "bundle": {
+    "$comment": "The installers the counting CI run builds when this app is due them (rule 54, user decision 784 (e); ci.yml's `bundle` job through the bundle-app action): one leg per runner with its bundle list, and the sidecars the Linux and Windows legs start with --self-test.",
+    "legs": [
+      {"os": "ubuntu-latest", "bundles": "deb,appimage", "image": "decryp7/garage:ubuntu-24.04-20261023-r5"},
+      {"os": "windows-latest", "bundles": "nsis"},
+      {"os": "macos-latest", "bundles": "app,dmg"}
+    ],
+    "sidecars": ["shell-demo-agent"]
+  },
   "cargo": "src-tauri",
   "nextestConfig": "crates/.config/nextest-demos.toml",
   "prepare": ["npm run shell-demo:build -w ui"],
