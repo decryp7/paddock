@@ -46,6 +46,7 @@ function zip(entries, { between = '', before = '', tail = '', comment = '' } = {
   return Buffer.concat([...parts, d, u32(0x06054b50), u16(0), u16(0), u16(entries.length), u16(entries.length), u32(d.length), u32(at), u16(comment.length), Buffer.from(comment), Buffer.from(tail)]);
 }
 
+const SERVICE = '/twirp/github.actions.results.api.v1.ArtifactService';
 /** A stand-in for Gitea's artifact service on this machine; `answers` maps an artifact's name to its archive. */
 async function service(answers, { signed } = {}) {
   const asked = [];
@@ -57,12 +58,14 @@ async function service(answers, { signed } = {}) {
       if (q.url.endsWith('/GetSignedArtifactURL')) {
         const { name } = JSON.parse(body);
         if (!(name in answers)) return r.writeHead(404).end();
-        const own = `http://127.0.0.1:${server.address().port}/DownloadArtifact?artifactName=${encodeURIComponent(name)}`;
+        const own = `http://127.0.0.1:${server.address().port}${SERVICE}/DownloadArtifact?artifactName=${encodeURIComponent(name)}`;
         return r.end(JSON.stringify({ signedUrl: signed ? signed(own) : own }));
       }
       const u = new URL(q.url, 'http://x');
-      if (u.pathname === '/moved') return r.writeHead(302, { Location: '/DownloadArtifact?artifactName=tool' }).end();
-      return r.end(answers[u.searchParams.get('artifactName')]);
+      const name = u.searchParams.get('artifactName');
+      if (u.pathname !== `${SERVICE}/DownloadArtifact`) return r.writeHead(404).end();
+      if (name === 'moved') return r.writeHead(302, { Location: q.url.replace('moved', 'tool') }).end();
+      return r.end(answers[name]);
     });
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -130,15 +133,25 @@ test('a bad artifact and a missing one do not hold back a good one, and the step
   assert.match(r.out, /left-out: left out/);
 });
 
-test('an address on another server and a redirect are not followed', async () => {
+test("the address is asked on the service's own server, whatever host it names", async () => {
+  // Gitea may write its public address (https, another port) into an answer that a runner got at an internal one.
+  const cwd = folder();
+  const r = await receive(cwd, { tool: zip([{ name: 'tool.bin' }]) }, one, { signed: (own) => own.replace(/^http:\/\/[^/]+/, 'https://elsewhere.invalid') });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.asked.length, 2);
+});
+
+test('an address of another kind, a redirect and an unreadable answer are refused', async () => {
   for (const [signed, want] of [
-    [() => 'http://localhost:1/x', /address is on "localhost:1"/],
-    [(own) => own.replace(/\/DownloadArtifact.*/, '/moved'), /HTTP 302/],
+    [() => 'http://storage.invalid/bucket/tool?sig=secret-part', /address is not one of the artifact service/],
+    [(own) => own.replace('artifactName=tool', 'artifactName=moved'), /HTTP 302/],
+    [() => 'secret-part', /unreadable answer/],
   ]) {
     const cwd = folder();
     const r = await receive(cwd, { tool: zip([{ name: 'tool.bin' }]) }, one, { signed });
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, want);
+    assert.ok(!r.out.includes('secret-part'), 'a signed address is a credential: it is not printed');
     assert.deepEqual(files(cwd), []);
   }
 });

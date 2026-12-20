@@ -179,6 +179,9 @@ fn token_job_problems(text: &str) -> Vec<String> {
             if !uploads && dump(s).contains(TOKEN) {
                 out.push(format!("{id}: the token is in a step that does not upload: {uses}{run}"));
             }
+            if uploads && s["if"].as_str() != Some("${{ !cancelled() }}") {
+                out.push(format!("{id}: one file that did not arrive keeps the others from being uploaded"));
+            }
             if uploads && s["env"]["ACTIONS_RUNTIME_TOKEN"].as_str() != Some("") {
                 out.push(format!("{id}: the upload step also has the runner's artifact token"));
             }
@@ -265,6 +268,11 @@ fn the_write_token_is_in_one_job_that_runs_no_foreign_code() {
             "curl -O http://x/y\n          node conformance/ci/receive-artifacts.mjs --max-bytes 500000000 \\\n",
             "does not need",
         ),
+        (
+            "        if: ${{ !cancelled() }}\n        env:\n          # No artifact",
+            "        env:\n          # No artifact",
+            "keeps the others from being uploaded",
+        ),
         ("persist-credentials: false", "persist-credentials: true", "git token on disk"),
         (
             "\njobs:\n",
@@ -274,5 +282,46 @@ fn the_write_token_is_in_one_job_that_runs_no_foreign_code() {
     ] {
         let found = change(from, to);
         assert!(found.iter().any(|f| f.contains(said)), "{from} -> {to}: {found:?}");
+    }
+}
+
+/// The places outside dev-tool.yml that name the main store's write token, of `(file, text)` pairs. A comment counts too: nothing else needs it.
+fn token_elsewhere(files: &[(String, String)]) -> Vec<&str> {
+    files
+        .iter()
+        .filter(|(f, t)| !f.ends_with("workflows/dev-tool.yml") && t.contains("DEV_TOOL_PUBLISH_TOKEN"))
+        .map(|(f, _)| f.as_str())
+        .collect()
+}
+
+#[test]
+fn no_other_workflow_or_shared_action_names_the_write_token() {
+    fn read(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                read(&p, out);
+            } else if let Ok(text) = std::fs::read_to_string(&p) {
+                out.push((p.to_string_lossy().replace('\\', "/"), text));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for dir in [".gitea/workflows", ".gitea/actions"] {
+        read(&crate::full_tree(&repo_root()).join(dir), &mut files);
+    }
+    assert!(files.len() > 20, "the scan found only {} files: it is broken", files.len());
+    assert!(
+        files
+            .iter()
+            .any(|(f, t)| f.ends_with("workflows/dev-tool.yml") && t.contains("DEV_TOOL_PUBLISH_TOKEN"))
+    );
+    assert_eq!(token_elsewhere(&files), Vec::<&str>::new());
+    // Control: the token in a step of the real ci.yml, and in a shared action.
+    for at in ["workflows/ci.yml", "actions/setup-rust/action.yml"] {
+        let mut with = files.clone();
+        let (_, text) = with.iter_mut().find(|(f, _)| f.ends_with(at)).unwrap();
+        text.push_str("\n        env:\n          T: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}\n");
+        assert_eq!(token_elsewhere(&with).len(), 1, "{at}");
     }
 }

@@ -103,6 +103,7 @@ jobs:
       run:
         shell: bash
     # `<hash> <name> <sha256>` of the file this run built, one output per leg; empty when nothing was built.
+    # Needs Gitea 28 or newer: an older one keeps the outputs of one matrix leg only, and the other's file would not be uploaded.
     outputs:
       linux: ${{ matrix.os == 'ubuntu-latest' && steps.build.outputs.sha256 != '' && format('{0} {1} {2}', steps.plan.outputs.hash, steps.plan.outputs.name, steps.build.outputs.sha256) || '' }}
       windows: ${{ matrix.os == 'windows-latest' && steps.build.outputs.sha256 != '' && format('{0} {1} {2}', steps.plan.outputs.hash, steps.plan.outputs.name, steps.build.outputs.sha256) || '' }}
@@ -163,6 +164,8 @@ jobs:
           name: dev-tool-${{ matrix.os == 'ubuntu-latest' && 'linux' || 'windows' }}
           path: dev-tool-out/*
           if-no-files-found: error
+          # The publish job of this run takes it at once; about 90 MB a version would stay on the server otherwise.
+          retention-days: 3
 
       - uses: ./.gitea/actions/job-isolation
         if: always()
@@ -230,6 +233,8 @@ jobs:
           name: dev-tool-macos
           path: dev-tool-out/*
           if-no-files-found: error
+          # The publish job of this run takes it at once; about 90 MB a version would stay on the server otherwise.
+          retention-days: 3
 
       - uses: ./.gitea/actions/job-isolation
         if: always()
