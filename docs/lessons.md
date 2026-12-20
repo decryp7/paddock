@@ -3709,7 +3709,7 @@ logged with what the rule saw (ER-27). Lesson: an admission rule needs a cost, n
 - **Class (ER-21, second instance).** A test that reads the repository graph but is outside the `repo-graph` group: the ownership test
   (run 8694, fix/owner-test-windows-cost) and this one (job 47457). Proposed check, not built here: nextest exports `NEXTEST_TEST_GROUP`
   and `NEXTEST_PROFILE` to every test (and a `./dev` the test starts inherits them, ER-47), so the one place that reads the graph
-  (`read_graph_placing`) can refuse to run under the ci or member-audits profile of paddock-dev unless the group is `repo-graph`. A new
+  (`plan::read_graph`) can refuse to run under the ci or member-audits profile of paddock-dev unless the group is `repo-graph`. A new
   reader then fails on its first run on every OS, with the next step named, instead of flaking under load. About half a day with its
   tests and positive control. Open design points for the coordinator: it puts a test-profile condition into the tool's code; and it
   must start report-only (ER-41), but nextest does not show a passing test's output, so a report-only warning would go unseen.
@@ -5784,3 +5784,19 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   waits for the settled state. `53d53b41c2` (2026-12-18) had fixed the same window in one shim test only; that special case is now the shared helper.
 - **Rule.** A wait names the thing it waits for (whose ticket, whose lock), never a count that something else can meet (ER-12). A reader treats only "not found" as
   absent; "cannot look" is never "not there" (ER-33).
+
+## A plan asked git for every file by a branch name, and derived an answer nobody had asked for (2026-12-20, perf/plan-process-starts, ER-20, rule 85)
+
+- **What was found.** The in-process git reader answers full object ids only. The planner named files as `HEAD:<path>`, so all 3,964 reads of a
+  plan went through the pipe of `git cat-file`, one wait each, and no test saw it: the budget counted process starts (1), not round trips.
+  `read_graph` derived the OS placement for every caller (92% of its time); a plain plan never reads it.
+- **Also found.** A name asked for at several steps can name several commits. A `HEAD` that moved during a plan gave the changed files of one
+  commit and the model of another.
+- **Rule.** Turn a revision into a commit id once, where it enters (`repo_model::pinned`). A budget test counts the waits as well as the
+  starts. What only some callers read is worked out when it is first asked for.
+- **From the scheduled nightly run 11079 (95dca8df6), red; each job holds the next train's landing until it has a fix branch (`./dev ci nightly-ack`) or a later nightly is green:**
+  `paddock-dev (windows-latest)` (nightly run 11079): error: test run failed (step "Tests" exited with code 100). Fix on main: a8def12b9d.
+  `app dyno (windows-latest)` (nightly run 11079): failed (exit 100): cargo nextest run --workspace --profile ci. Fix on main: c40fc09eed.
+  `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
+  Open, cause unknown: `flows.spec.ts:743` passed on the retry (as `page-layout.spec.ts:59` did in run 11064). A failed attempt now leaves its page and browser errors in the log.
+  Next: a failing reproduction for the open one first.

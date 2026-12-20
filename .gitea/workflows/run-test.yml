@@ -180,7 +180,9 @@ jobs:
           read -ra nextest_args <<< "$args"
           echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
           set -o pipefail
-          cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
+          # tests do not see the credential `./dev` downloads with (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # A browser test: the caches and the install of ci.yml's app legs, then the app's own end-to-end commands with the one test repeated.
       - uses: ./.gitea/actions/node-caches

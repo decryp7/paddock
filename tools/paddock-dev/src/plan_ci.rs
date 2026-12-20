@@ -296,7 +296,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
         let host = crate::host_tests::read(
             app,
             &format!("apps/{name}/paddock.ci.json"),
-            &graph.derived(&format!("apps/{name}")),
+            &graph.derived(&format!("apps/{name}")).map_err(|e| e.to_string())?,
         )?;
         let kinds = kinds_of(plan, name);
         let rust = kinds.iter().any(|k| k == "rust");

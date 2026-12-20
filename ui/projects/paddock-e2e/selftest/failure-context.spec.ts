@@ -18,6 +18,8 @@ test('a failed first try leaves its page and its browser errors in the output', 
   expect(out).toMatch(/^ {2}\| \+\d+ ms page error: .*planted page error/m);
   expect(out).toMatch(/^ {2}\| \+\d+ ms failed request: \(HTTP 404\) GET http:\/\/planted\.test\/missing$/m);
   expect(out).toMatch(/^ {2}\| .*textbox "Planted password": \(value removed\)$/m);
+  // The control of the next line: the row's name is there, built from the field in it.
+  expect(out).toMatch(/^ {2}\| .*row "Planted token \(value removed\)"/m);
   expect(out).not.toContain('planted-secret');
   expect(out).not.toContain('(attempt 2');
 });

@@ -294,6 +294,12 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
                     "{file}: its nextest run does not cover the whole workspace (--workspace), as CI's selections do"
                 ));
             }
+            // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with.
+            for name in paddock_dev::ci_run::JOB_ENV_DROPPED {
+                if !line.contains(&format!("env -u {name} ")) && !line.contains(&format!(" -u {name} ")) {
+                    out.push(format!("{file}: its tests see {name}; run nextest through `env -u {name}`"));
+                }
+            }
         }
     }
     out
@@ -311,7 +317,7 @@ fn run_test_and_every_ci_test_leg_take_the_build_flags_from_the_workspace_contra
 #[test]
 fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
     // Positive controls (ER-33): each break of the real files is seen.
-    let cases: [(&str, &str, &str, &str); 4] = [
+    let cases: [(&str, &str, &str, &str); 5] = [
         // The defect of run 10955: run-test builds without the contract's flags.
         (
             ".gitea/workflows/run-test.yml",
@@ -335,6 +341,13 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
         ),
         // run-test without the config file an app's leg gets from the plan.
         (".gitea/workflows/run-test.yml", " --with-config", "", "lacks --with-config"),
+        // run-test's tests see the download credential.
+        (
+            ".gitea/workflows/run-test.yml",
+            "-u PADDOCK_DEV_TOKEN ",
+            "",
+            "its tests see PADDOCK_DEV_TOKEN",
+        ),
     ];
     for (file, from, to, want) in cases {
         let real = read_real(file);

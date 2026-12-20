@@ -192,6 +192,46 @@ test('the value of a text field is not printed, whatever its name; everything el
   assert.doesNotMatch(printed((r) => r.onTestEnd(spec, attempt('failed', 0, [snapshotOf(given.join('\n')), logOf()]))), /SECRET/);
 });
 
+test("a typed value is cut from the names Playwright builds from its field; one under 4 characters stays", () => {
+  const given = [
+    '- row "Token SECRET-1 Copy":',
+    '  - cell "Token SECRET-1":',
+    '    - textbox "Token": SECRET-1',
+    "- 'checkbox \"Use: it''s \\\"SECRET\\\" 2\" [checked]'",
+    '- textbox "Second": "it\'s \\"SECRET\\" 2"',
+    '- option "SECRET wide"',
+    '- button "Send SECRET wide"',
+    '- searchbox "Find":',
+    '  - /placeholder: Search',
+    '  - text: SECRET  wide',
+    '- row "Port 80 of 8080"',
+    '- spinbutton "Port": "80"',
+    '- text: Token row',
+  ];
+  assert.deepEqual(withoutTypedValues(given), [
+    '- row "Token (value removed) Copy":',
+    '  - cell "Token (value removed)":',
+    '    - textbox "Token": (value removed)',
+    "- 'checkbox \"Use: (value removed)\" [checked]'",
+    '- textbox "Second": (value removed)',
+    '- option "(value removed)"',
+    '- button "Send (value removed)"',
+    '- searchbox "Find":',
+    '  - /placeholder: Search',
+    '  - (value removed)',
+    '- row "Port 80 of 8080"',
+    '- spinbutton "Port": (value removed)',
+    '- text: Token row',
+  ]);
+});
+
+test('entries that came after the limit are counted in the output', () => {
+  const body = Buffer.from(JSON.stringify({ watched: 1, entries: ['+1 ms page error: boom'], dropped: 7 }));
+  const lines = printed((r) => r.onTestEnd(spec, attempt('failed', 0, [snapshotOf('- x'), { name: BROWSER_LOG, body }]))).split('\n');
+  assert.deepEqual(lines.slice(-2), ['  | +1 ms page error: boom', '  cut: 7 later entries not kept']);
+  assert.doesNotMatch(printed((r) => r.onTestEnd(spec, attempt('failed', 0, [snapshotOf('- x'), logOf('a')]))), /later entries/);
+});
+
 test('every context the kit makes is listened to, its own helpers included', async () => {
   const made: string[][] = [];
   const browser = {
