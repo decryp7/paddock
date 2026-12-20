@@ -238,6 +238,14 @@ fn the_write_token_is_in_one_job_that_runs_no_foreign_code() {
         found.iter().any(|f| f.contains("in a step that does not upload: actions/checkout")),
         "{found:?}"
     );
+    // The same job without its container.
+    let bare = format!(
+        "{}{}",
+        &real[..at],
+        real[at..].replacen("\n    container:\n", "\n    no-container:\n", 1)
+    );
+    let found = token_job_problems(&bare);
+    assert!(found.iter().any(|f| f.contains("in a container of the CI image")), "{found:?}");
     for (from, to, said) in [
         (
             upload,
@@ -273,11 +281,6 @@ fn the_write_token_is_in_one_job_that_runs_no_foreign_code() {
             "        if: ${{ !cancelled() }}\n        env:\n          # No artifact",
             "        env:\n          # No artifact",
             "keeps the others from being uploaded",
-        ),
-        (
-            "    runs-on: ubuntu-latest\n    container:\n      image: dev.decryptology.net/decryp7/paddock-ci:v3\n    defaults:\n      run:\n        shell: bash\n    steps:",
-            "    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: bash\n    steps:",
-            "in a container of the CI image",
         ),
         ("persist-credentials: false", "persist-credentials: true", "git token on disk"),
         (
