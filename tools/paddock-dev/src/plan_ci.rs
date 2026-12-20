@@ -1768,7 +1768,7 @@ mod tests {
 
     #[test]
     fn nothing_wanted_is_said_in_the_record_never_left_as_an_empty_list() {
-        let (rec, due) = bundle_record(&ask(&apps_of(&[]), &apps_of(&["alpha"]), false, None));
+        let (rec, due) = bundle_record(&ask(&apps_of(&[]), &apps_of(&["alpha"]), &apps_of(&[]), false, None));
         assert!(due.is_empty() && rec.apps.is_empty());
         assert!(
             rec.note.contains("judges no installer") && rec.note.contains("docs/ci-rule54.toml"),

@@ -2360,7 +2360,7 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
   // in its environment (ER-54), and without the credential the tool cannot be downloaded. It builds beside the tests, so the cost is hidden.
   const landingBundle = jobsOf('ci.yml').find((j) => j.id === 'bundle');
   assert.ok(landingBundle, 'ci.yml has the landing run\'s bundle job');
-  assert.match(landingBundle.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, 'ci.yml:bundle builds the tool from source');
+  assert.match(landingBundle.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, 'ci.yml:bundle builds and runs no ./dev (the kit takes its shell route)');
   assert.doesNotMatch(landingBundle.text, /PADDOCK_DEV_TOKEN|secrets\./, 'ci.yml:bundle holds no secret');
   const root = join(PADDOCK, '.gitea');
   const texts = [...workflowTexts()].map(([f, t]) => [f, t]);

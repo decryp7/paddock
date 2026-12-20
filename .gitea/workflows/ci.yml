@@ -1654,7 +1654,7 @@ jobs:
   # (an app's release path reached, or the plan is everything) and writes one leg per app and runner into `bundle_legs`; the nightly's whole-tree
   # plan builds every wanted app. Nothing is published and nothing is uploaded: a red leg is a red landing run, a skipped, cancelled or missing
   # leg of a due app is not held (`landing-held` reads the scope line's `bundles` record). The steps are the `bundle-app` action's, the ones an app's
-  # own release workflow runs for a tag. No secret reaches it: the dev tool is built from source (PADDOCK_DEV_DOWNLOAD=0, ER-54).
+  # own release workflow runs for a tag. No secret reaches it, and no ./dev is built or started in it: PADDOCK_DEV_DOWNLOAD=0 makes the kit take its shell steps (conformance/ci/kit.sh release_reason), as the release workflows' macOS and Windows legs do (ER-54).
   bundle:
     name: bundle ${{ matrix.app }} (${{ matrix.os }})
     needs: [plan]
@@ -1667,7 +1667,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.bundle_legs) }}
     env:
-      # An installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022), so it needs no read credential.
+      # Zero makes the kit's build-jobs and job-isolation steps take the shell route (kit.sh release_reason): the job builds and runs no ./dev,
+      # so it needs no read credential and pays no tool build on any runner; bundle.sh and the sidecar test start none either.
       PADDOCK_DEV_DOWNLOAD: "0"
       CARGO_TERM_COLOR: always
     defaults:

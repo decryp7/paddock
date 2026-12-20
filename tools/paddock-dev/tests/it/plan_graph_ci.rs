@@ -72,7 +72,20 @@ fn the_app_job_edit_holds_for_a_crlf_checkout() {
 
 /// What the plan job of a dispatch with the parent as its base logs and writes, after one commit that writes `edit`.
 fn plan_job(edit: &[(&str, &str)]) -> Value {
+    plan_job_with(false, edit).0
+}
+
+/// `plan_job`, with the app `x` declaring an installer (`bundle` block) in a commit before the base when `bundle` is set.
+fn plan_job_with(bundle: bool, edit: &[(&str, &str)]) -> (Value, String) {
     let (_keep, root) = fixture();
+    if bundle {
+        let path = root.join("apps/x/paddock.ci.json");
+        let mut x: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        x["bundle"] = json!({"legs": [{"os": "windows-latest", "bundles": "nsis"}], "sidecars": []});
+        std::fs::write(&path, serde_json::to_string_pretty(&x).unwrap()).unwrap();
+        crate::golden::git(&root, &["add", "-A"]);
+        crate::golden::git(&root, &["commit", "-q", "-m", "an installer"]);
+    }
     for (path, text) in edit {
         std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
         std::fs::write(root.join(path), text).unwrap();
@@ -108,7 +121,7 @@ fn plan_job(edit: &[(&str, &str)]) -> Value {
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.to_string(), json!(mask(v))))
         .collect();
-    json!({"code": out.status.code(), "log": lines, "outputs": outputs})
+    (json!({"code": out.status.code(), "log": lines, "outputs": outputs}), log)
 }
 
 #[test]
@@ -256,4 +269,21 @@ fn the_real_tree_declares_the_publisher_as_an_input_of_uis_publish_dry_run() {
         !reaches_ui("tools/paddock-dev/src/plan.rs"),
         "a control: another file of paddock-dev is not an input of ui"
     );
+}
+
+/// Rule 54 (decision 784 (e)), the two ends of the scope line: a `base` dispatch (a member run, which `landing-held` never counts) whose
+/// change marks everything, run through the real path from `plan --ci` to the reader of its scope line. The plan says the run builds no
+/// installers, and the record read back from that very line is refused by `covers`, so the member run cannot settle them for a landing.
+#[test]
+fn a_base_dispatch_that_marks_everything_settles_no_installers() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let (out, log) = plan_job_with(true, &[("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.0\"\n")]);
+    assert_eq!(out["code"], json!(0), "the plan job ends well: {log}");
+    assert!(log.contains("\"whole\":true"), "the change marks everything: {log}");
+    let declared = paddock_dev::run_scope::read(&log).expect("a scope line").expect("a scope line that reads");
+    let bundles = declared.bundles.expect("the scope line carries a bundles record");
+    let wanted: BTreeSet<String> = ["x".to_string()].into();
+    let refused = bundles.covers(&bundles.head, &wanted, &BTreeMap::new());
+    assert!(refused.is_err(), "a member run's record settles nothing: {refused:?}");
+    assert_eq!(out["outputs"]["any_bundle"], json!("false"), "a member run starts no bundle leg: {out}");
 }

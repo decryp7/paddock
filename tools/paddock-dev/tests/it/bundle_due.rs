@@ -223,16 +223,13 @@ fn graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due(
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
-    // Neither the app nor anything its installers are made from: the docs, the dev tool, the conformance checks.
+    // Neither the app nor anything its installers are made from, and nothing the apps' gates run: the docs and the dev tool. (A conformance
+    // source is not here: the apps' gates run the conformance checks, so the app is in the plan and its installers are due, rule 54 (a6).)
     let tool = tracked(&root, "tools/paddock-dev/src/")
         .into_iter()
         .find(|f| f.ends_with("/slots.rs"))
         .expect("the dev tool's own source");
-    let check = tracked(&root, "conformance/src/")
-        .into_iter()
-        .find(|f| f.ends_with(".mjs"))
-        .expect("a conformance source");
-    for file in ["docs/rules.md", "README.md", tool.as_str(), check.as_str()] {
+    for file in ["docs/rules.md", "README.md", tool.as_str()] {
         let plan = plan_of(&root, file);
         for app in paddock_dev::plan_ci::bundle_capable(&graph) {
             assert!(
