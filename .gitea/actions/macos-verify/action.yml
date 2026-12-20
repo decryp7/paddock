@@ -15,6 +15,7 @@ runs:
   steps:
     - shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         BUNDLE_DIR: ${{ inputs.bundle-dir }}
         SIDECARS: ${{ inputs.sidecars }}
         TAURI_CONF: ${{ inputs.tauri-conf }}

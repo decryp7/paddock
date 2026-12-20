@@ -27,16 +27,7 @@ fn strings(y: &Yaml, out: &mut Vec<String>) {
     }
 }
 
-/// The steps that make the job's `./dev` (download or build it), all before any code of the app or of a package runs: the only ones that
-/// get the download credential, as in ci.yml's e2e jobs.
-const DEV_STEPS: [&str; 3] = [
-    "./.gitea/actions/build-jobs",
-    "./.gitea/actions/job-isolation",
-    "./.gitea/actions/setup-rust",
-];
-
-/// Who sees a credential and may not (ER-54): the install scripts of the packages `npm ci` installs, the app's own commands, and every step that
-/// does not make `./dev`. The runner puts its cache token into each step by itself, so the two lines that run foreign code unset it.
+/// The job only reads the code, and its credentials reach no foreign code (the check every workflow passes: `job_credentials.rs`).
 fn credential_problems(doc: &Yaml) -> Vec<String> {
     let mut p = Vec::new();
     let allowed: Vec<(Option<&str>, Option<&str>)> = doc["permissions"]
@@ -48,43 +39,14 @@ fn credential_problems(doc: &Yaml) -> Vec<String> {
             "the job token's permissions are {allowed:?}; the job only reads the code (contents: read)"
         ));
     }
-    let job = &doc["jobs"]["run-test"];
-    let names_credential = |env: &Yaml| {
-        let mut all = Vec::new();
-        strings(env, &mut all);
-        all.iter().any(|v| v.contains("secrets.BUILD_INPUTS_TOKEN"))
-    };
-    if names_credential(&doc["env"]) || names_credential(&job["env"]) {
-        p.push("every step of the job sees the download credential; give it to the steps that make ./dev only".into());
-    }
-    let mut given = 0;
-    for s in job["steps"].as_vec().into_iter().flatten() {
-        if names_credential(s) {
-            let uses = s["uses"].as_str().unwrap_or_default();
-            if DEV_STEPS.contains(&uses) {
-                given += 1;
-            } else {
-                p.push(format!(
-                    "step {:?} gets the download credential and does not make ./dev",
-                    s["name"].as_str().unwrap_or(uses)
-                ));
-            }
-        }
-        for line in s["run"].as_str().unwrap_or_default().lines().map(str::trim) {
-            if (line.contains("npm ci") || line.contains("ci browser-repeat")) && !line.starts_with("env -u ACTIONS_RUNTIME_TOKEN ") {
-                p.push(format!("foreign code sees the runner's cache token: {line}"));
-            }
-            if line.contains("cargo nextest run") && !line.contains(" -u ACTIONS_RUNTIME_TOKEN ") {
-                p.push("the tests see the runner's cache token: run nextest through `env -u ACTIONS_RUNTIME_TOKEN`".into());
-            }
-        }
-    }
-    if given != DEV_STEPS.len() {
+    let found = crate::job_credentials::problems(doc, &crate::job_credentials::Shared::of_the_tree());
+    if found.jobs.len() != 1 {
         p.push(format!(
-            "{given} of the {} steps that make ./dev have its download credential",
-            DEV_STEPS.len()
+            "the credential check judged the jobs {:?}, not the one of this workflow",
+            found.jobs
         ));
     }
+    p.extend(found.problems);
     p
 }
 
@@ -140,6 +102,14 @@ fn problems(text: &str) -> Vec<String> {
                 ));
             }
         }
+        for s in steps.iter().filter(|s| s["uses"].as_str() == Some("./.gitea/actions/setup-rust")) {
+            let browser = s["if"].as_str() != Some("inputs.app == ''");
+            let mut with = Vec::new();
+            strings(&s["with"], &mut with);
+            if browser && (s["with"]["sccache-backend"].as_str() != Some("local") || with.iter().any(|w| w.contains("s3"))) {
+                p.push("a browser run sets up the shared compile cache: use sccache-backend: local and pass no key of the store".into());
+            }
+        }
         let nextest: Vec<&str> = steps
             .iter()
             .filter_map(|s| s["run"].as_str())
@@ -148,6 +118,10 @@ fn problems(text: &str) -> Vec<String> {
             .collect();
         match nextest.as_slice() {
             [line] => {
+                let step = steps.iter().find(|s| s["run"].as_str().is_some_and(|r| r.contains(line)));
+                if step.is_none_or(|s| s["env"]["ACTIONS_RUNTIME_TOKEN"].as_str() != Some("")) {
+                    p.push("the tests see the runner's cache token: set ACTIONS_RUNTIME_TOKEN: '' in the step's env".into());
+                }
                 for want in [
                     "--profile ci",
                     "--retries 0",
@@ -237,35 +211,47 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
                 "      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n      CARGO_TERM_COLOR: never\n",
                 1,
             ),
-            "every step of the job sees the download credential",
+            "every step sees BUILD_INPUTS_TOKEN",
         ),
         (
             real.replacen(
-                "      - name: Install\n",
-                "      - name: Install\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci",
+                "          ACTIONS_RUNTIME_TOKEN: ''\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n        run: npm ci",
                 1,
             ),
-            "does not make ./dev",
+            "runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
-            real.replacen("env -u ACTIONS_RUNTIME_TOKEN npm ci", "npm ci", 1),
-            "foreign code sees the runner's cache token: npm ci",
+            real.replacen(
+                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci",
+                "          X: ''\n        run: npm ci",
+                1,
+            ),
+            "\"Install\" runs package code or comes after it and sees the runner's cache token",
         ),
         (
-            real.replacen("env -u ACTIONS_RUNTIME_TOKEN ./dev ci browser-repeat", "./dev ci browser-repeat", 1),
-            "foreign code sees the runner's cache token: ./dev",
-        ),
-        (
-            real.replacen("-u ACTIONS_RUNTIME_TOKEN cargo nextest run", "cargo nextest run", 1),
+            real.replacen("          ACTIONS_RUNTIME_TOKEN: ''\n        run: |", "          X: ''\n        run: |", 1),
             "the tests see the runner's cache token",
         ),
         (
+            real.replacen("          sccache-backend: local\n", "          sccache-backend: s3\n", 1),
+            "a browser run sets up the shared compile cache",
+        ),
+        (
             real.replacen(
-                "      - uses: ./.gitea/actions/setup-rust\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
-                "      - uses: ./.gitea/actions/setup-rust\n",
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app == ''\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app == ''\n",
                 1,
             ),
-            "2 of the 3 steps",
+            "setup-rust makes ./dev without its download credential",
+        ),
+        (
+            real.replacen(
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app != ''\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app != ''\n",
+                1,
+            ),
+            "setup-rust makes ./dev without its download credential",
         ),
     ];
     for (text, want) in cases {
@@ -396,8 +382,12 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
                     "{file}: its nextest run does not cover the whole workspace (--workspace), as CI's selections do"
                 ));
             }
-            // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with.
-            for name in paddock_dev::ci_run::JOB_ENV_DROPPED {
+            // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with. The runner's
+            // cache token, which is in every step, is emptied in the step's env ([`problems`]).
+            for name in paddock_dev::ci_run::JOB_ENV_DROPPED
+                .into_iter()
+                .filter(|n| *n != "ACTIONS_RUNTIME_TOKEN")
+            {
                 if !line.contains(&format!("env -u {name} ")) && !line.contains(&format!(" -u {name} ")) {
                     out.push(format!("{file}: its tests see {name}; run nextest through `env -u {name}`"));
                 }

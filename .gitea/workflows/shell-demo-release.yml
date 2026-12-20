@@ -43,9 +43,8 @@ jobs:
       # The garage image has only `stable`; rust-toolchain.toml names the pinned version, which rustup would download on every run.
       # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
       RUSTUP_TOOLCHAIN: stable
-      # A release job (tag, or the dispatch that builds bundles: rule 54): ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
+      # A tag builds the tool from source (ADR 0022); a dispatch is a branch run and downloads it (decision 383).
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # A test that measures a list's growth against this base (ER-46; `npm run test:scripts` is one) fails as not measured when it cannot read
       # the base (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
       PADDOCK_BASE_REF: origin/main
@@ -58,6 +57,8 @@ jobs:
 
       # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -82,6 +83,7 @@ jobs:
       - name: UI (specs, translations, the shell demo's build and browser checks)
         working-directory: ui
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           PW_PORT: 4300
           SHELL_DEMO_PORT: 4301
           WORKBENCH_DEMO_PORT: 4302
@@ -97,6 +99,8 @@ jobs:
 
       - name: App (fmt, clippy, tests on the mock runtime, advisories)
         working-directory: apps/shell-demo/src-tauri
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
@@ -120,9 +124,9 @@ jobs:
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
     env:
-      # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
+      # A tag builds the tool from source (ADR 0022); a dispatch is a branch run (decision 383). This job builds it on every run all the same: it has
+      # no read token, because its one action installs packages.
       PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux runs in the garage image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5' || '' }}
     defaults:
