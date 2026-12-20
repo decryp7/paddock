@@ -1,5 +1,5 @@
 {
-  "$comment": "What counts as a job that can publish: the cases of both implementations, `publishing` in conformance/ci/request-tag.mjs and can_publish in tools/paddock-dev/tests/it/write_jobs.rs.",
+  "$comment": "What counts as a job that can publish: the cases of both implementations, `publishing` in conformance/ci/request-tag.mjs and can_publish in tools/paddock-dev/tests/it/write_jobs.rs. `actions` are steps of such a job: whether the action unpacks files the job did not make.",
   "cases": [
     {
       "why": "no secret",
@@ -75,6 +75,67 @@
       "why": "the word in prose",
       "publishes": false,
       "workflow": "jobs:\n  a:\n    steps:\n      - run: echo no secrets here\n"
+    },
+    {
+      "why": "another spelling of the word",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ Secrets.RELEASE_TOKEN }}\n"
+    },
+    {
+      "why": "another spelling in the bracket form",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ SECRETS['RELEASE_TOKEN'] }}\n"
+    },
+    {
+      "why": "another spelling of a harmless one",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ Secrets.BUILD_INPUTS_TOKEN }}\n"
+    }
+  ],
+  "actions": [
+    {
+      "uses": "actions/checkout@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "actions/setup-node@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "ChristopherHX/gitea-upload-artifact@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "taiki-e/install-action@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "docker/login-action@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "docker/setup-buildx-action@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "docker/build-push-action@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "ChristopherHX/gitea-download-artifact@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": true
+    },
+    {
+      "uses": "actions/download-artifact@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": true
+    },
+    {
+      "uses": "actions/cache@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": true
+    },
+    {
+      "uses": "actions/cache/restore@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": true
     }
   ]
 }

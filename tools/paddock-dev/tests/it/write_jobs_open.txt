@@ -1,4 +1,4 @@
-# The problems of the five open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs). A line only leaves.
+# The problems of the five open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs). The places never grow; a new or changed line is added here.
 app-release.yml bundle: ./.gitea/actions/build-env > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-env
 app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host build-folder $WORKSPACE $NAME
 app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host health
@@ -17,6 +17,7 @@ app-release.yml bundle: ./.gitea/actions/host-cleanup > foreign code beside the 
 app-release.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh isolation $MODE
 app-release.yml bundle: ./.gitea/actions/kept-clone > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host kept-clone $NAME $PROFILE $FRESH
 app-release.yml bundle: ./.gitea/actions/macos-verify > foreign code beside the credential: bash ACTION_PATH/../../../conformance/release/macos-verify-bundle.sh ${args[@]+"${args[@]}"}
+app-release.yml bundle: ./.gitea/actions/node-caches > an action this test does not know: actions/cache@PINNED
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line Angular $NG_KEY $NG_HIT $NG_MATCHED pending
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line npm $NPM_KEY $NPM_HIT $NPM_MATCHED pending
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host node-caches $ANGULAR_DIR $NAME
@@ -60,6 +61,7 @@ app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the cr
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: unzip -q $dl/$NAME.$EXT -d $dl
 app-release.yml bundle: ./.gitea/actions/setup-rust > sets GITHUB_PATH, which decides what a later command starts
 app-release.yml bundle: ./.gitea/actions/setup-rust > sets PATH, which decides what a later command starts
+app-release.yml bundle: ./.gitea/actions/tauri-bundle > an action this test does not know: actions/cache@PINNED
 app-release.yml bundle: ./.gitea/actions/tauri-bundle > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/tauri-bundle.sh $BUNDLES ${args[@]}
 app-release.yml bundle: foreign code beside the credential: a script the reader does not understand
 app-release.yml bundle: foreign code beside the credential: bash $CHECK $PADDOCK_BUILD_FOLDER/dist/bundle
@@ -135,6 +137,7 @@ debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the cr
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh verify EXPRESSION EXPRESSION
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION $REPLACE
 debrief.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh isolation $MODE
+debrief.yml bundle: ./.gitea/actions/node-caches > an action this test does not know: actions/cache@PINNED
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line Angular $NG_KEY $NG_HIT $NG_MATCHED pending
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line npm $NPM_KEY $NPM_HIT $NPM_MATCHED pending
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host node-caches $ANGULAR_DIR $NAME

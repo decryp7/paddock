@@ -254,11 +254,15 @@ test('a shared cache counts only in a job that can publish, also behind an actio
 });
 
 test('a job that can publish is the same here and in the Rust check of the workflows', () => {
-  const { cases } = JSON.parse(readFileSync(join(PADDOCK, 'conformance', 'test', 'fixtures', 'publishing-jobs.json'), 'utf8'));
+  const { cases, actions } = JSON.parse(readFileSync(join(PADDOCK, 'conformance', 'test', 'fixtures', 'publishing-jobs.json'), 'utf8'));
   assert.ok(cases.length > 10);
   for (const c of cases) {
     const doc = parseYaml(c.workflow);
     assert.equal(canPublish(doc, doc.jobs.a), c.publishes, c.why);
+  }
+  for (const { uses, unpacks } of actions) {
+    const text = `permissions:\n  contents: write\njobs:\n  a:\n    steps:\n      - uses: ${uses}\n`;
+    assert.equal(unpackingSteps('a.yml', () => text).length, unpacks ? 1 : 0, uses);
   }
 });
 

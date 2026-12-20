@@ -137,7 +137,7 @@ const UPLOAD: &str = "ChristopherHX/gitea-upload-artifact@";
 /// ChristopherHX/gitea-download-artifact). So every action with "artifact" in its name counts, whatever it says it does, and so does a local
 /// action from outside `.gitea`, which this test would not read. `conformance/ci/receive-artifacts.mjs` takes named entries to paths the
 /// caller writes. Not seen: an action that unpacks without saying so in its name, and a `run:` that downloads and unpacks.
-fn unpacking_downloads(text: &str) -> usize {
+pub(super) fn unpacking_downloads(text: &str) -> usize {
     fn count(node: &Yaml) -> usize {
         match node {
             Yaml::Array(a) => a.iter().map(count).sum(),

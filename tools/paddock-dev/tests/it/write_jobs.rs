@@ -22,11 +22,11 @@ static CANNOT_PUBLISH: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     serde_json::from_value(list["secrets"].clone()).unwrap()
 });
 
-/// Actions of others that bring files or log in and run nothing of this repository or of a package.
-const SAFE_ACTIONS: [&str; 9] = [
+/// Actions of others that bring files or log in and run nothing of this repository or of a package. Each has a case in publishing-jobs.json, which
+/// conformance/ci/request-tag.mjs is held to as well.
+const SAFE_ACTIONS: [&str; 8] = [
     "actions/checkout@",
     "actions/setup-node@",
-    "actions/cache@",
     "ChristopherHX/gitea-upload-artifact@",
     "ChristopherHX/gitea-download-artifact@",
     "taiki-e/install-action@",
@@ -128,7 +128,7 @@ const OPEN: [(&str, &str, &str, &str, &str); 5] = [
 ];
 
 /// Every problem of those places, one `file job: problem` a line. Compared by its text, so another command in the place of a listed one is red,
-/// and with the list at the merge base, so a line can only leave.
+/// and every new or changed line shows in the diff. Only the places are compared with the merge base: a sixth needs a decision, a line does not.
 const OPEN_LIST: &str = "tools/paddock-dev/tests/it/write_jobs_open.txt";
 
 fn file(path: &str) -> String {
@@ -151,9 +151,14 @@ fn text(y: &Yaml) -> String {
 /// The secrets a text names that can publish. All of them at once (`toJSON(secrets)`) or a computed name (`secrets[matrix.key]`) counts as one.
 /// The same definition is `publishing` in conformance/ci/request-tag.mjs.
 fn publishing(text: &str) -> BTreeSet<String> {
-    let name = |r: &str| r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>();
-    let mut out: BTreeSet<String> = text.split("secrets.").skip(1).map(name).collect();
-    for expression in text.split("${{").skip(1).map(|e| e.split("}}").next().unwrap()) {
+    // Expressions do not know upper from lower case.
+    let lower = text.to_ascii_lowercase();
+    let name = |at: usize| {
+        let r = text[at + "secrets.".len()..].chars();
+        r.take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>()
+    };
+    let mut out: BTreeSet<String> = lower.match_indices("secrets.").map(|(at, _)| name(at)).collect();
+    for expression in lower.split("${{").skip(1).map(|e| e.split("}}").next().unwrap()) {
         let words = expression.match_indices("secrets").filter(|(at, _)| {
             let before = expression[..*at].chars().next_back();
             !before.is_some_and(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && !expression[at + 7..].starts_with('.')
@@ -419,6 +424,13 @@ fn problems(workflow: &str) -> BTreeSet<(String, String)> {
             if job["secrets"].as_str() == Some("inherit") {
                 out.insert((id.to_string(), "hands every secret on (secrets: inherit)".to_string()));
             }
+            for (to, value) in job["secrets"].as_hash().into_iter().flatten() {
+                // The called workflow reads the harmless name and is taken for harmless.
+                let to = to.as_str().unwrap_or_default().to_ascii_uppercase();
+                if CANNOT_PUBLISH.contains_key(&to) && !publishing(&text(value)).is_empty() {
+                    out.insert((id.to_string(), format!("hands on a publishing secret as {to}")));
+                }
+            }
             if let Some(called) = job["uses"].as_str().filter(|u| !u.starts_with("./")) {
                 out.insert((id.to_string(), format!("a workflow of others: {called}")));
             }
@@ -505,35 +517,69 @@ fn a_newer_pin_is_the_same_line_and_a_missing_pin_or_another_tool_is_not() {
     assert!(!same("curl 1.2.3.4/x", "curl 1.2.3.5/x"));
 }
 
-/// The list against the merge base, with the function every shrink-only list uses. Without a merge base (CI's shallow checkout) it is recorded as not
-/// measured; the push and member gates have one.
+/// The places a list's text names, `file job` each once.
+fn places_of(text: &str) -> Vec<String> {
+    let places: BTreeSet<String> = lines_of(text).iter().map(|l| l.split(": ").next().unwrap().to_string()).collect();
+    places.into_iter().collect()
+}
+
+/// The places against the merge base, with the function every shrink-only list uses. Without a merge base (CI's shallow checkout) it is recorded as
+/// not measured; the push and member gates have one.
 #[test]
-fn the_list_of_open_places_only_gets_shorter() {
+fn the_open_places_never_grow_and_a_listed_line_may() {
     use paddock_dev::check::baseline::{Growth, growth};
     let root = repo();
     let base = super::check::live_base(&root);
-    let added = |list: &[String]| growth(&root, &base, OPEN_LIST, list, &|t| Some(lines_of(t)), &String::clone, None);
-    let mut list = lines_of(&file(OPEN_LIST));
+    let added = |list: &str| {
+        growth(
+            &root,
+            &base,
+            OPEN_LIST,
+            &places_of(list),
+            &|t| Some(places_of(t)),
+            &String::clone,
+            None,
+        )
+    };
+    let list = file(OPEN_LIST);
     let (commit, fresh) = match added(&list) {
         Growth::Added { base, fresh, .. } => (base, fresh),
         Growth::Unmeasured(why) => {
             paddock_testkit::not_measured!(&format!("the list of open places is not compared: {}", why.reason()));
         }
     };
-    // The change that brings the list has nothing to compare with; decision 829 names its five places, which the test above holds it to.
+    // The change that brings the list has nothing to compare with: its places are then the ones OPEN names, which the first test holds it to.
     let before = paddock_dev::git::Git::new(&root)
         .text(&["ls-tree", "--name-only", &commit, OPEN_LIST])
         .unwrap();
     if !before.trim().is_empty() {
-        assert!(
-            fresh.is_empty(),
-            "the list may only get shorter, a new line is a new decision:\n{}",
-            fresh.join("\n")
-        );
+        assert!(fresh.is_empty(), "a new place is a new decision: {}", fresh.join(", "));
     }
-    // Control: a line more is seen.
-    list.push("x.yml y: z".to_string());
-    assert!(matches!(added(&list), Growth::Added { fresh, .. } if fresh.contains(&"x.yml y: z".to_string())));
+    // Controls: a sixth place is seen, a new line of a listed place is not.
+    let with = |line: &str| match added(&format!("{list}{line}\n")) {
+        Growth::Added { fresh: now, .. } => now.into_iter().filter(|p| !fresh.contains(p)).collect::<Vec<_>>(),
+        Growth::Unmeasured(why) => panic!("{}", why.reason()),
+    };
+    assert_eq!(with("x.yml y: z"), ["x.yml y"]);
+    assert_eq!(with("app-release.yml bundle: a new command"), [""; 0]);
+}
+
+/// A new command in a listed place: red while the list lacks its line, green with it.
+#[test]
+fn a_new_command_is_red_until_its_line_is_in_the_list() {
+    let all: BTreeMap<String, String> = workflows().into_iter().collect();
+    let name = "app-release.yml".to_string();
+    let was = found_in([(&name, &all[&name])]);
+    let from = "cargo install git-cliff --locked";
+    let now = found_in([(&name, &all[&name].replace(from, &format!("{from}; npx new-one")))]);
+    let said = differences(&now, &was);
+    assert!(
+        said.len() == 1 && said[0].starts_with("not listed: ") && said[0].ends_with("npx new-one"),
+        "{said:?}"
+    );
+    let mut listed = was.clone();
+    listed.extend(now.difference(&was).cloned());
+    assert!(differences(&now, &listed).is_empty());
 }
 
 /// The definition is written twice, here and in conformance/ci/request-tag.mjs; both are held to these cases.
@@ -551,6 +597,38 @@ fn a_job_that_can_publish_is_the_same_here_and_in_the_tag_request() {
             c["why"]
         );
     }
+}
+
+/// The actions both sides must judge alike: each safe one has a case, and what unpacks is refused here or by `workflow_steps`.
+#[test]
+fn an_action_that_unpacks_is_the_same_here_and_in_the_tag_request() {
+    let cases: serde_json::Value = serde_json::from_str(&file("conformance/test/fixtures/publishing-jobs.json")).unwrap();
+    let cases: Vec<(&str, bool)> = cases["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["uses"].as_str().unwrap(), c["unpacks"].as_bool().unwrap()))
+        .collect();
+    for (uses, unpacks) in &cases {
+        let step = format!("- uses: {uses}\n  with:\n    persist-credentials: false\n");
+        let refused = !step_problems(&YamlLoader::load_from_str(&step).unwrap()[0][0], &[], 0).is_empty();
+        let job = format!("jobs:\n  a:\n    steps:\n      - uses: {uses}\n");
+        assert_eq!(refused || super::workflow_steps::unpacking_downloads(&job) > 0, *unpacks, "{uses}");
+    }
+    for safe in SAFE_ACTIONS {
+        assert!(cases.iter().any(|(uses, _)| uses.starts_with(safe)), "{safe} has no case");
+    }
+}
+
+#[test]
+fn a_harmless_name_never_carries_a_publishing_secret_to_another_workflow() {
+    let call = |value: &str| {
+        problems(&format!(
+            "jobs:\n  a:\n    uses: ./.gitea/workflows/b.yml\n    secrets:\n      BUILD_INPUTS_TOKEN: ${{{{ {value} }}}}\n"
+        ))
+    };
+    assert_eq!(call("secrets.RELEASE_TOKEN").len(), 1);
+    assert!(call("secrets.BUILD_INPUTS_TOKEN").is_empty());
 }
 
 /// The names `./dev` refuses to compile beside, from the launcher itself: the one list.

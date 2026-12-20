@@ -94,8 +94,8 @@ const CANNOT_PUBLISH = JSON.parse(readFileSync(new URL('./cannot-publish.json', 
 export function canPublish(doc, job) {
   const names = (part) => {
     const text = JSON.stringify(part ?? null);
-    const whole = [...text.matchAll(/\$\{\{(.*?)\}\}/g)].some((m) => /(?<![\w.-])secrets(?!\.)/.test(m[1]));
-    return whole || [...text.matchAll(/secrets\.(\w*)/g)].some((m) => !Object.hasOwn(CANNOT_PUBLISH, m[1]));
+    const whole = [...text.matchAll(/\$\{\{(.*?)\}\}/g)].some((m) => /(?<![\w.-])secrets(?!\.)/i.test(m[1]));
+    return whole || [...text.matchAll(/secrets\.(\w*)/gi)].some((m) => !Object.hasOwn(CANNOT_PUBLISH, m[1]));
   };
   const granted = JSON.stringify(job?.permissions ?? doc?.permissions ?? null);
   return granted.includes('write') || job?.secrets === 'inherit' || names(job) || names(doc?.env);
