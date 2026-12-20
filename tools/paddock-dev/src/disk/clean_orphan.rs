@@ -7,14 +7,17 @@
 use super::clean::CleanArgs;
 use super::config::{Settings, gib};
 use crate::kept_folders::orphan_tmp::{self, Fresh, Removal};
+use crate::safe_remove::{CheckError, CheckedPath};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
 /// What the text says about the rule's limits.
-const LIMITS: &str = "Limits: a repository inside counts as a test's when it is marked as a fixture or every commit is by a test identity; \
-a process that starts using a folder after the last read is not seen (the facts are read again before each delete); folders used in the last \
-48 hours stay; only repositories and worktrees the owner records and this checkout name are read.";
+const LIMITS: &str = "Limits: a repository inside counts as a test's when every commit is by a test identity (a fixture mark does not skip this) and it has no changed or untracked file (a folder with unsaved files stays, naming the repository and the count); \
+a process that starts using a folder after the last read is not seen (the facts are read again after the walk, right before the first delete), \
+and not seen at all are processes of other users, a folder named only in a process's environment, and memory-mapped files on Linux; folders \
+used in the last 48 hours stay; only repositories and worktrees the owner records and this checkout name are read; a worktree moved with \
+`git worktree move` counts as gone, so the old path's test temp folder is judged removable (only test temp is lost).";
 
 /// The paths of a reviewed list: one per line, blank lines and `#` comments ignored; every path must be absolute.
 pub fn read_list(file: &Path) -> Result<Vec<PathBuf>, CliError> {
@@ -25,8 +28,10 @@ pub fn read_list(file: &Path) -> Result<Vec<PathBuf>, CliError> {
     let mut out = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let p = PathBuf::from(line);
-        if !p.is_absolute() {
-            return Err(CliError::refused(format!("the list names {line}, which is not an absolute path")));
+        // Any line that is not an exact path (a trailing `/`, `//`, `.` or `..` part, a relative path) refuses the whole list.
+        if let Err(why) = crate::safe_remove::exact_form(&p) {
+            return Err(CliError::refused(format!("the list line `{line}` is refused: {why}"))
+                .with_hint("Write the paths exactly as `--dry-run --write-list` does."));
         }
         out.push(p);
     }
@@ -100,8 +105,23 @@ pub fn run(s: &Settings, a: &CleanArgs, index: &Path, note: &mut dyn FnMut(&str)
                 kept.push(json!({"path": p, "reason": why}));
                 continue;
             };
-            let bytes = crate::disk::measure::folder_size(&path, s.folder_timeout).bytes;
-            match orphan_tmp::remove(root, &path, &mut facts) {
+            let checked = match CheckedPath::below(&orphan_tmp::container(root), &path) {
+                Ok(c) => c,
+                Err(CheckError::NotThere) => {
+                    note(&format!("disk clean: {p} was not there"));
+                    text.push_str(&format!("not there {p} (nothing removed)\n"));
+                    already.push(json!({"path": p}));
+                    continue;
+                }
+                Err(e) => {
+                    note(&format!("disk clean: kept {p} ({e})"));
+                    text.push_str(&format!("keep {p} ({e})\n"));
+                    kept.push(json!({"path": p, "reason": e.to_string()}));
+                    continue;
+                }
+            };
+            let bytes = crate::disk::measure::folder_size(checked.as_path(), s.folder_timeout).bytes;
+            match orphan_tmp::remove(root, &checked, &mut facts) {
                 Ok(Removal::Removed(o)) => {
                     note(&format!(
                         "disk clean: removed {p} ({}, test temp folder of {})",

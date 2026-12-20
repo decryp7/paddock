@@ -163,6 +163,106 @@ pub fn remove_in_mount(mount: &Path, target: &Path, home: Option<&Path>) -> Resu
     remove_below(mount, target)
 }
 
+/// Why a path could not become a [`CheckedPath`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckError {
+    /// The path, or a folder on the way to it, is not there: nothing to remove.
+    NotThere,
+    /// The path is not in its exact form, is not strictly below the root, or a link or an unreadable entry is on the way.
+    Refused(String),
+}
+
+impl std::fmt::Display for CheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CheckError::NotThere => write!(f, "it is not there"),
+            CheckError::Refused(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+/// Whether `path` is spelled exactly: absolute, and the same text as its components joined again (no trailing `/`, `//`, `/.` or `.`
+/// part, no `..`). A trailing `/` makes the OS read a final link as the folder it names, so `link/` is not the link (ER-21: the second
+/// time, after the review of 2026-11-15); every check of a path before a delete starts here.
+pub fn exact_form(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err(format!("{} is not an absolute path", path.display()));
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+    {
+        return Err(format!("{} has a `.` or `..` part", path.display()));
+    }
+    let rebuilt: PathBuf = path.components().collect();
+    if rebuilt.as_os_str() != path.as_os_str() {
+        return Err(format!(
+            "{} is not in its exact form (a trailing `/`, a `//` or a `/.`)",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// A path that was checked before any delete: exact form, strictly below `root`, and no link (the root and the last part included) on
+/// the way. The one way to turn a path into something the orphan test temp rule judges and removes; a raw path cannot reach its delete.
+/// The check is made again at the delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedPath(PathBuf);
+
+impl CheckedPath {
+    /// Checks `raw` against `root`.
+    ///
+    /// # Errors
+    /// [`CheckError::NotThere`] when it, or a folder on the way, is not there; [`CheckError::Refused`] for anything else wrong.
+    pub fn below(root: &Path, raw: &Path) -> Result<CheckedPath, CheckError> {
+        exact_form(root).map_err(CheckError::Refused)?;
+        exact_form(raw).map_err(CheckError::Refused)?;
+        match std::fs::symlink_metadata(root) {
+            Ok(m) if m.file_type().is_symlink() => return Err(CheckError::Refused(format!("the root {} is a link", root.display()))),
+            Ok(m) if !m.is_dir() => return Err(CheckError::Refused(format!("the root {} is not a folder", root.display()))),
+            Ok(_) => {}
+            Err(e) => return Err(CheckError::Refused(format!("the root {} cannot be read ({e})", root.display()))),
+        }
+        match strictly_under(root, raw, Rules::host()) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(CheckError::Refused(format!(
+                    "{} is not strictly under {}",
+                    raw.display(),
+                    root.display()
+                )));
+            }
+            Err(e) => return Err(CheckError::Refused(e.to_string())),
+        }
+        let rel = raw
+            .strip_prefix(root)
+            .map_err(|_| CheckError::Refused(format!("{} is not spelled below {}", raw.display(), root.display())))?;
+        let mut at = root.to_path_buf();
+        for part in rel.components() {
+            at.push(part);
+            match std::fs::symlink_metadata(&at) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    return Err(CheckError::Refused(format!(
+                        "{} is, or passes through, the link {}",
+                        raw.display(),
+                        at.display()
+                    )));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(CheckError::NotThere),
+                Err(e) => return Err(CheckError::Refused(format!("{} cannot be read ({e})", at.display()))),
+            }
+        }
+        Ok(CheckedPath(raw.to_path_buf()))
+    }
+
+    /// The checked path.
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
 fn remove_below(root: &Path, target: &Path) -> Result<bool, RemoveError> {
     // The path that is checked and removed is the target's names joined again: a trailing `/`, `//` or `/.` would make the OS
     // read a final link as the folder it names (`root/link/` is what `link` points at), so `symlink_metadata` would see a folder

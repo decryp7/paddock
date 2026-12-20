@@ -173,29 +173,29 @@ pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
 
 /// What [`evict_for_worktree`] left of the test temp folder of the dropped `worktree` (a folder with a test repository inside is kept by
 /// `safe_remove`'s proof), judged through [`orphan_tmp`] (the one rule for a drop, a landing's clean-up and `disk
-/// clean`): with `apply` it is removed when `active` (callers pass [`orphan_tmp::ACTIVE`]), else it is listed. `facts` come from
+/// clean`): with `apply` it is removed, else it is listed. Callers apply only when [`orphan_tmp::ACTIVE`]. `facts` come from
 /// [`orphan_tmp::Fresh::live`].
-pub fn evict_test_tmp(dev_targets: &Path, worktree: &Path, facts: &mut orphan_tmp::Fresh, apply: bool, active: bool) -> Eviction {
+pub fn evict_test_tmp(dev_targets: &Path, worktree: &Path, facts: &mut orphan_tmp::Fresh, apply: bool) -> Eviction {
     let mut out = Eviction::default();
     let found = orphan_tmp::for_worktree(dev_targets, worktree, facts.get());
     out.kept.extend(found.kept);
     for (o, bytes) in found.orphans {
         if !apply {
             out.removed.push(Evicted { path: o.path, bytes });
-        } else if !active {
-            out.kept.push((
-                o.path,
-                format!(
-                    "{} (the rule is not active yet: the user has not seen the list of a dry run)",
-                    o.why
-                ),
-            ));
-        } else {
-            match orphan_tmp::remove(dev_targets, &o.path, facts) {
-                Ok(orphan_tmp::Removal::Removed(r)) => out.removed.push(Evicted { path: r.path, bytes }),
-                Ok(orphan_tmp::Removal::AlreadyGone) => {}
-                Err(why) => out.kept.push((o.path, why)),
+            continue;
+        }
+        let checked = match crate::safe_remove::CheckedPath::below(&orphan_tmp::container(dev_targets), &o.path) {
+            Ok(c) => c,
+            Err(crate::safe_remove::CheckError::NotThere) => continue,
+            Err(e) => {
+                out.kept.push((o.path, e.to_string()));
+                continue;
             }
+        };
+        match orphan_tmp::remove(dev_targets, &checked, facts) {
+            Ok(orphan_tmp::Removal::Removed(r)) => out.removed.push(Evicted { path: r.path, bytes }),
+            Ok(orphan_tmp::Removal::AlreadyGone) => {}
+            Err(why) => out.kept.push((o.path, why)),
         }
     }
     out

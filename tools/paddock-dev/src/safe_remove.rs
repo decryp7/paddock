@@ -31,7 +31,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 // The root-and-link guard of the CI host steps (`remove_under`): any path under an explicit root, no owner record needed.
-pub use guard::{RemoveError, Rules, check_root, check_root_for, children, remove_in_mount, remove_under, strictly_under};
+pub use guard::{
+    CheckError, CheckedPath, RemoveError, Rules, check_root, check_root_for, children, exact_form, remove_in_mount, remove_under,
+    strictly_under,
+};
 
 /// The longest the walk for nested repositories runs for one folder.
 pub const WALK_LIMIT: Duration = Duration::from_secs(300);
@@ -95,6 +98,8 @@ fn home_dir() -> Option<PathBuf> {
 
 /// The real path of `path`, when it is a real folder strictly below a root and no part of it is a symlink.
 fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<PathBuf, Refusal> {
+    // A trailing `/` would make `symlink_metadata` read a final link as the folder it names.
+    exact_form(path)?;
     let meta = path.symlink_metadata().map_err(|e| format!("it cannot be read ({e})"))?;
     if meta.file_type().is_symlink() {
         return Err("it is a symlink".into());

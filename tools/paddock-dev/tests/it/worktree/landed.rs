@@ -420,7 +420,6 @@ fn test_tmp_with_clone(fx: &Fixture, w: &Path) -> PathBuf {
     let dir = fx.root.join("tt").join(test_tmp_name(w));
     std::fs::create_dir_all(dir.join("full-checkout-abc")).unwrap();
     fx.git(&dir.join("full-checkout-abc"), &["init", "-q"]);
-    std::fs::write(dir.join("full-checkout-abc/untracked.txt"), "x").unwrap();
     let link = paddock_env::winpath::real(w).unwrap();
     std::fs::write(
         dir.join(".paddock-owner.toml"),
@@ -474,7 +473,7 @@ fn a_dropped_worktrees_test_clone_folder_is_listed_by_a_dry_run_and_removed_only
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
     assert!(!w.exists());
     assert!(dir.exists(), "the rule is off for a drop: it only reports: {}", r.json);
-    assert!(r.json.to_string().contains("not active"), "{}", r.json);
+    assert!(r.json.to_string().contains("left for"), "{}", r.json);
 
     let index = fx.root.join("index.sqlite");
     let list = fx.root.join("reviewed.txt");
@@ -529,4 +528,69 @@ fn a_dropped_worktrees_test_clone_folder_is_listed_by_a_dry_run_and_removed_only
     assert_eq!(go.json["removed"].as_array().unwrap().len(), 1, "{}", go.json);
     assert_eq!(go.json["not_there"].as_array().unwrap().len(), 1, "{}", go.json);
     assert!(alive.exists() && other.exists(), "the folder of a worktree that exists stays");
+}
+
+/// ER-21 (the second time a trailing `/` led a delete through a link, review of 2026-11-15 and of 2026-12-20): a reviewed list line
+/// that is not an exact path, or that names a link, never reaches a delete, and nothing behind the link is touched.
+#[cfg(unix)]
+#[test]
+fn a_listed_link_or_a_path_that_is_not_in_its_exact_form_is_refused_and_nothing_behind_it_is_removed() {
+    let fx = Fixture::new();
+    let w = fx.add("w3");
+    let name = test_tmp_name(&w);
+    let link = paddock_env::winpath::real(&w).unwrap();
+    assert_eq!(fx.dev(&["worktree", "claim", p(&w), "--agent", "a"]).code, 0);
+    fx.commit_in(&w, "x.txt");
+    fx.git(&w, &["push", "-q", "origin", "HEAD:refs/heads/w3"]);
+    assert_eq!(fx.dev(&["worktree", "drop", p(&w), "--agent", "a"]).code, 0);
+    // A folder that looks exactly like this worktree's test temp folder, but is somewhere else, and a link to it where it should be.
+    let moved = fx.root.join("outside").join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("precious"), "x").unwrap();
+    std::fs::write(
+        moved.join(".paddock-owner.toml"),
+        format!(
+            "version = 1\nkind = \"build\"\nowner = \"dev:test-tmp\"\nbranch = \"\"\nhead = \"\"\ncreated = \"2026-12-01T00:00:00Z\"\n\
+             last_used = \"2026-12-01T00:00:00Z\"\nrepo = \"\"\nlink = \"{}\"\n",
+            link.display()
+        ),
+    )
+    .unwrap();
+    age(&moved);
+    let tt = fx.root.join("tt");
+    std::fs::create_dir_all(&tt).unwrap();
+    std::os::unix::fs::symlink(&moved, tt.join(&name)).unwrap();
+    let index = fx.root.join("index.sqlite");
+    for line in [
+        format!("{}/{name}/", p(&tt)),
+        format!("{}/{name}/.", p(&tt)),
+        format!("{}//{name}", p(&tt)),
+        format!("{}/./{name}", p(&tt)),
+        format!("{}/{name}/../{name}", p(&tt)),
+        format!("{}/{name}", p(&tt)),
+    ] {
+        let list = fx.root.join("l.txt");
+        std::fs::write(&list, format!("{line}\n")).unwrap();
+        let args = [
+            "disk",
+            "clean",
+            "--only",
+            "orphan-test-temp",
+            "--apply",
+            "--list",
+            p(&list),
+            "--root",
+            p(&fx.root),
+            "--index",
+            p(&index),
+        ];
+        let r = super::run_of(fx.cmd(&fx.primary, &args).output().unwrap());
+        assert!(
+            moved.join("precious").exists(),
+            "{line:?} reached a delete behind the link: {} {}",
+            r.json,
+            r.err
+        );
+        assert!(moved.join(".paddock-owner.toml").exists(), "{line:?}");
+    }
 }

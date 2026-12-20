@@ -823,15 +823,23 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
         crate::kept_folders::evict_for_worktree(&targets, Path::new(k))
     };
     // The test temp folder: its own rule, the same one `disk clean` uses (decision of 2026-12-20).
-    // A plan runs before the worktree is gone, so it judges nothing here.
+    // A plan runs before the worktree is gone, so it judges nothing here. While the rule is off a drop does not judge the folder
+    // either: it names it and leaves it to the command that lists first (`orphan_tmp::ACTIVE`).
     if !plan {
-        let mut facts = crate::kept_folders::orphan_tmp::Fresh::live(vec![repo.common_dir.clone()]);
-        let tt = crate::kept_folders::evict_test_tmp(&targets, Path::new(k), &mut facts, true, crate::kept_folders::orphan_tmp::ACTIVE);
-        // The general eviction kept that folder with `safe_remove`'s reason; the rule's own reason replaces it.
-        ev.kept
-            .retain(|(p, _)| !tt.kept.iter().any(|(q, _)| q == p) && !tt.removed.iter().any(|e| &e.path == p));
-        ev.removed.extend(tt.removed);
-        ev.kept.extend(tt.kept);
+        let dir = crate::kept_folders::test_tmp_folder(&targets, Path::new(k));
+        if crate::kept_folders::orphan_tmp::ACTIVE {
+            let mut facts = crate::kept_folders::orphan_tmp::Fresh::live(vec![repo.common_dir.clone()]);
+            let tt = crate::kept_folders::evict_test_tmp(&targets, Path::new(k), &mut facts, true);
+            // The general eviction kept that folder with `safe_remove`'s reason; the rule's own reason replaces it.
+            ev.kept
+                .retain(|(p, _)| !tt.kept.iter().any(|(q, _)| q == p) && !tt.removed.iter().any(|e| &e.path == p));
+            ev.removed.extend(tt.removed);
+            ev.kept.extend(tt.kept);
+        } else if crate::presence::here(&dir) != crate::presence::Here::Gone && !ev.removed.iter().any(|e| e.path == dir) {
+            ev.kept.retain(|(p, _)| p != &dir);
+            ev.kept
+                .push((dir, "left for `./dev disk clean --only orphan-test-temp`".to_string()));
+        }
     }
     let mut text = String::new();
     let verb = if plan { "would remove" } else { "removed" };

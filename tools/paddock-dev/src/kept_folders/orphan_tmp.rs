@@ -13,10 +13,16 @@
 //!    nearest folder above it that exists is on the dev-targets disk (a disk that is not mounted is not "gone"), the repositories' `git
 //!    worktree list` does not name it, and no repository that could have owned it is missing (a worktree under the folder of a
 //!    repository that is not there is kept);
-//! 4. no worktree git lists is at or below it, and no repository inside it is real work: each one is marked as a test fixture
-//!    ([`paddock_env::test_fixture`]) or has only commits whose author is a test identity ([`TEST_AUTHORS`]); any other is named and kept;
+//! 4. no worktree git lists is at or below it, and no repository inside it is real work or unsaved: each has only commits whose author
+//!    is a test identity ([`TEST_AUTHORS`], a fixture mark does not skip this) and no changed, staged or untracked file (an empty
+//!    repository with files counts); any other is named and kept;
 //! 5. nothing in it was used in the last [`RECENT_SECS`] (the record's last use and every entry's modification time);
-//! 6. no process has its current folder or an open file inside it (a list that cannot be read keeps everything).
+//! 6. no process has its current folder or an open file inside it (a list that cannot be read keeps everything);
+//! 7. when a repository's folder is not there (an old disk, an empty mount point), the worktree is under a folder that holds the listed
+//!    worktrees of a repository that was read, or under the `tt` folder itself.
+//!
+//! Every path is turned into a [`CheckedPath`] first (exact form, strictly below `tt`, no link on the way, checked again at the delete),
+//! and [`judge`], [`remove`] and the list of `disk clean --only orphan-test-temp` take only that type.
 //!
 //! Removal re-reads the facts (worktree list, processes) at most [`FACTS_MAX_AGE`] before each delete, judges again, then empties the
 //! folder entry by entry through [`crate::safe_remove::remove_under`] and takes the owner record away LAST, so a delete that stops
@@ -28,14 +34,16 @@
 //! clean-up only report these folders until that one constant is turned on in a reviewed change.
 //!
 //! Limits (said in the command's text too): a repository counts as a test's by who made its commits, so a real commit made under a test
-//! identity would pass; a process that opened nothing under the folder in the last scan but starts later is not seen, which is why the
-//! facts are read again before each delete; the rule reads only repositories and worktrees the owner records and the current checkout
-//! name.
+//! identity would pass; a process that starts using a folder after the last read is not seen (the facts are read again after the walk,
+//! right before the first delete), and not seen at all are processes of other users, a folder named only in a process's environment and
+//! memory-mapped files on Linux; the rule reads only repositories and worktrees the owner records and the current checkout name; and a
+//! worktree moved with `git worktree move` counts as gone, so the old path's test temp folder is judged removable (only test temp is lost).
 
 use super::{TEST_TMP_CONTAINER, TEST_TMP_OWNER, test_tmp_folder, worktree_key};
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind};
 use crate::presence::{Here, here};
+use crate::safe_remove::{CheckError, CheckedPath};
 use crate::worktree::git::{Repo, git_at, key, worktrees};
 use crate::worktree::procs;
 use std::collections::HashSet;
@@ -79,6 +87,8 @@ pub struct Listed {
     pub keys: HashSet<String>,
     /// The folders that were not there (a repository's folder is gone): a worktree below one could belong to that repository.
     pub missing: Vec<PathBuf>,
+    /// The folders that hold the listed worktrees (their parents): a repository that was read has worktrees there.
+    pub roots: Vec<PathBuf>,
 }
 
 impl Facts {
@@ -153,7 +163,15 @@ pub fn listed_of(commons: &[PathBuf]) -> Result<Listed, String> {
         // per-item: one `git worktree list` per repository (one or two repositories, never one per folder)
         let repo = Repo::discover(c).map_err(|e| format!("the repository {} cannot be read ({e})", c.display()))?;
         let list = worktrees(&repo).map_err(|e| format!("the worktrees of {} cannot be listed ({e:?})", c.display()))?;
-        out.keys.extend(list.into_iter().map(|w| key(Path::new(&w.path))));
+        for w in list {
+            if let Some(parent) = Path::new(&w.path).parent() {
+                let parent = parent.to_path_buf();
+                if !out.roots.contains(&parent) {
+                    out.roots.push(parent);
+                }
+            }
+            out.keys.insert(key(Path::new(&w.path)));
+        }
         read += 1;
     }
     if read == 0 {
@@ -268,28 +286,47 @@ fn walk(dir: &Path) -> Result<Inside, String> {
     Ok(Inside { repos, newest })
 }
 
-/// Whether the repository at `repo` is a test's: marked as a fixture, or every commit has a test identity as author.
-fn repo_is_a_tests(repo: &Path) -> Result<(), String> {
-    if paddock_env::test_fixture::is_marked(repo) {
-        return Ok(());
-    }
-    // per-item: one `git log` per repository inside the folder being judged (about eight, and only for a folder that passed the cheap checks)
+/// Whether the repository at `repo` holds nothing anyone would miss: every commit is by a test identity (a fixture mark does not skip
+/// this), and a repository with a working tree has no changed, staged or untracked file (an empty one with files counts: unsaved
+/// work). Any other is named in the reason.
+fn repo_is_safe_to_lose(repo: &Path) -> Result<(), String> {
+    // per-item: one `git log` and one `git status` per repository inside the folder being judged (about eight, and only for a folder that
+    // passed the cheap checks)
     let out = git_at(repo)
         .text(&["log", "--all", "--format=%an"])
         .map_err(|e| format!("the repository {} cannot be read ({})", repo.display(), e.stderr.trim()))?;
     let others: std::collections::BTreeSet<&str> = out.lines().filter(|a| !TEST_AUTHORS.contains(a)).collect();
-    if others.is_empty() {
-        return Ok(());
+    if !others.is_empty() {
+        let marked = if paddock_env::test_fixture::is_marked(repo) {
+            "marked as a test fixture but "
+        } else {
+            "not marked as a test fixture and "
+        };
+        return Err(format!(
+            "the repository {} is {marked}has commits by {}, so it may be real work",
+            repo.display(),
+            others.into_iter().collect::<Vec<_>>().join(", ")
+        ));
     }
-    Err(format!(
-        "the repository {} is not marked as a test fixture and has commits by {}, so it may be real work",
-        repo.display(),
-        others.into_iter().collect::<Vec<_>>().join(", ")
-    ))
+    if repo.join(".git").symlink_metadata().is_ok() {
+        let status = git_at(repo)
+            .text(&["status", "--porcelain"])
+            .map_err(|e| format!("the status of {} cannot be read ({})", repo.display(), e.stderr.trim()))?;
+        let n = status.lines().count();
+        if n > 0 {
+            let what = if out.trim().is_empty() { "no commit and" } else { "unsaved work:" };
+            return Err(format!(
+                "the repository {} has {what} {n} changed or untracked file(s)",
+                repo.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether `dir` may go: the one judgement. Reads, removes nothing.
-pub fn judge(dev_targets: &Path, dir: &Path, facts: &Facts) -> Result<Orphan, String> {
+pub fn judge(dev_targets: &Path, dir: &CheckedPath, facts: &Facts) -> Result<Orphan, String> {
+    let dir = dir.as_path();
     let tt = container(dev_targets);
     let tt_meta = tt
         .symlink_metadata()
@@ -326,6 +363,9 @@ pub fn judge(dev_targets: &Path, dir: &Path, facts: &Facts) -> Result<Orphan, St
     if rec.link.is_empty() {
         return Err("its owner record names no worktree".into());
     }
+    if facts.now < rec.last_used.saturating_add(RECENT_SECS) {
+        return Err(format!("it was used in the last {} hours", RECENT_SECS / 3600));
+    }
     let wt = Path::new(&rec.link);
     if !wt.is_absolute() {
         return Err(format!("its worktree {} is not an absolute path", rec.link));
@@ -359,29 +399,28 @@ pub fn judge(dev_targets: &Path, dir: &Path, facts: &Facts) -> Result<Orphan, St
             m.display()
         ));
     }
+    if !listed.missing.is_empty() {
+        let tt_root = container(dev_targets);
+        if !listed.roots.iter().chain(std::iter::once(&tt_root)).any(|r| wt.starts_with(r)) {
+            return Err(format!(
+                "a repository is not there, and its worktree {} is not under a repository that was read (an empty mount point reads as gone too)",
+                rec.link
+            ));
+        }
+    }
     let here_key = key(dir);
     if let Some(k) = listed.keys.iter().find(|k| Path::new(k.as_str()).starts_with(&here_key)) {
         return Err(format!("git lists a worktree at or below it: {k}"));
     }
     let inside = walk(dir)?;
     for r in &inside.repos {
-        repo_is_a_tests(r)?;
+        repo_is_safe_to_lose(r)?;
     }
     let newest = inside.newest.max(rec.last_used);
     if facts.now < newest.saturating_add(RECENT_SECS) {
         return Err(format!("something in it was used in the last {} hours", RECENT_SECS / 3600));
     }
-    let folders = facts
-        .folders
-        .as_ref()
-        .map_err(|e| format!("the process list cannot be read ({e}), so whether something uses it is not known"))?;
-    let open = facts
-        .open
-        .as_ref()
-        .map_err(|e| format!("the open files cannot be read ({e}), so whether something uses it is not known"))?;
-    if procs::any_inside(folders, dir) || procs::any_inside(open, dir) {
-        return Err("a process has its current folder or a file inside".into());
-    }
+    in_use(dir, facts)?;
     Ok(Orphan {
         path: dir.to_path_buf(),
         worktree: rec.link.clone(),
@@ -393,6 +432,22 @@ pub fn judge(dev_targets: &Path, dir: &Path, facts: &Facts) -> Result<Orphan, St
             RECENT_SECS / 3600
         ),
     })
+}
+
+/// Whether a process uses `dir` (a list that cannot be read keeps the folder).
+fn in_use(dir: &Path, facts: &Facts) -> Result<(), String> {
+    let folders = facts
+        .folders
+        .as_ref()
+        .map_err(|e| format!("the process list cannot be read ({e}), so whether something uses it is not known"))?;
+    let open = facts
+        .open
+        .as_ref()
+        .map_err(|e| format!("the open files cannot be read ({e}), so whether something uses it is not known"))?;
+    if procs::any_inside(folders, dir) || procs::any_inside(open, dir) {
+        return Err("a process has its current folder or a file inside".into());
+    }
+    Ok(())
 }
 
 /// Whether the nearest existing folder above `path` is on the same disk as `dev_targets` (unix: the same device; elsewhere not known,
@@ -428,7 +483,15 @@ pub fn scan(dev_targets: &Path, facts: &Facts) -> Found {
     let mut entries: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
-        match judge(dev_targets, &p, facts) {
+        let checked = match CheckedPath::below(&tt, &p) {
+            Ok(c) => c,
+            Err(CheckError::NotThere) => continue,
+            Err(e) => {
+                out.kept.push((p, e.to_string()));
+                continue;
+            }
+        };
+        match judge(dev_targets, &checked, facts) {
             Ok(o) => {
                 let bytes = folder_size(&p, MEASURE_LIMIT).bytes;
                 out.orphans.push((o, bytes));
@@ -443,10 +506,15 @@ pub fn scan(dev_targets: &Path, facts: &Facts) -> Found {
 pub fn for_worktree(dev_targets: &Path, worktree: &Path, facts: &Facts) -> Found {
     let dir = test_tmp_folder(dev_targets, worktree);
     let mut out = Found::default();
-    if here(&dir) == Here::Gone {
-        return out;
-    }
-    match judge(dev_targets, &dir, facts) {
+    let checked = match CheckedPath::below(&container(dev_targets), &dir) {
+        Ok(c) => c,
+        Err(CheckError::NotThere) => return out,
+        Err(e) => {
+            out.kept.push((dir, e.to_string()));
+            return out;
+        }
+    };
+    match judge(dev_targets, &checked, facts) {
         Ok(o) => {
             let bytes = folder_size(&dir, MEASURE_LIMIT).bytes;
             out.orphans.push((o, bytes));
@@ -468,17 +536,27 @@ pub enum Removal {
 /// Removes `dir` when [`judge`] says so now, with facts read again if they are older than [`FACTS_MAX_AGE`]. The folder is emptied entry
 /// by entry through [`crate::safe_remove::remove_under`] and its owner record goes last. Call it only when the caller is allowed to
 /// remove (see [`ACTIVE`], or a list the user has seen).
-pub fn remove(dev_targets: &Path, dir: &Path, facts: &mut Fresh) -> Result<Removal, String> {
-    match here(dir) {
-        Here::Gone => return Ok(Removal::AlreadyGone),
-        Here::Unknown(why) => return Err(format!("it cannot be looked at ({why})")),
-        Here::There => {}
-    }
-    let o = judge(dev_targets, dir, facts.get())?;
+pub fn remove(dev_targets: &Path, dir: &CheckedPath, facts: &mut Fresh) -> Result<Removal, String> {
     let tt = container(dev_targets);
+    // Checked again now: the folder may have been swapped for a link since the caller checked it.
+    let dir = match CheckedPath::below(&tt, dir.as_path()) {
+        Ok(c) => c,
+        Err(CheckError::NotThere) => return Ok(Removal::AlreadyGone),
+        Err(e) => return Err(e.to_string()),
+    };
+    let o = judge(dev_targets, &dir, facts.get())?;
+    // The walk of a big folder takes long: the processes and the worktree list are read again after it, right before the first delete.
+    let late = facts.get();
+    in_use(dir.as_path(), late)?;
+    if let Ok(listed) = &late.listed
+        && (listed.keys.contains(&key(Path::new(&o.worktree)))
+            || listed.keys.iter().any(|k| Path::new(k.as_str()).starts_with(key(dir.as_path()))))
+    {
+        return Err("git lists its worktree, or one below it, now".into());
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let refused = |e: crate::safe_remove::RemoveError| format!("it could not be removed: {e}");
-    let mut children: Vec<PathBuf> = std::fs::read_dir(dir)
+    let mut children: Vec<PathBuf> = std::fs::read_dir(dir.as_path())
         .map_err(|e| format!("it cannot be read ({e})"))?
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -487,9 +565,9 @@ pub fn remove(dev_targets: &Path, dir: &Path, facts: &mut Fresh) -> Result<Remov
     children.sort();
     for c in children {
         // per-item: one guarded removal per entry of the folder, so the owner record can go last
-        crate::safe_remove::remove_under(dir, &c, home.as_deref()).map_err(refused)?;
+        crate::safe_remove::remove_under(dir.as_path(), &c, home.as_deref()).map_err(refused)?;
     }
-    crate::safe_remove::remove_under(&tt, dir, home.as_deref()).map_err(refused)?;
+    crate::safe_remove::remove_under(&tt, dir.as_path(), home.as_deref()).map_err(refused)?;
     Ok(Removal::Removed(o))
 }
 
