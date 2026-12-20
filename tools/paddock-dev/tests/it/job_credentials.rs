@@ -151,7 +151,7 @@ impl Shared {
     }
 
     /// The steps from the first one that runs package code on.
-    fn from_the_packages<'a>(&'a self, steps: &'a [Yaml]) -> Vec<Leaf<'a>> {
+    fn exposed_steps<'a>(&'a self, steps: &'a [Yaml]) -> Vec<Leaf<'a>> {
         let brings = |step: &Yaml| {
             let action = local_action(step).and_then(|a| self.actions.get(a));
             mentions(&step["with"], "node_modules") || action.is_some_and(|a| mentions(&a["runs"], "node_modules"))
@@ -307,7 +307,7 @@ pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
                 .into_iter()
                 .for_each(&mut say);
         }
-        let exposed = shared.from_the_packages(steps);
+        let exposed = shared.exposed_steps(steps);
         let Some(first) = exposed.first().map(|l| l.at) else {
             continue;
         };
@@ -395,7 +395,7 @@ fn shared_problems(shared: &Shared) -> Vec<String> {
         let steps = list(&action["runs"]["steps"]);
         out.extend(
             shared
-                .from_the_packages(steps)
+                .exposed_steps(steps)
                 .iter()
                 .filter_map(cache_token_problem)
                 .map(|p| format!("{name}: {p}")),
