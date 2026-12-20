@@ -890,7 +890,9 @@ impl Runs {
         let mut by_sha: BTreeMap<String, Vec<RunInfo>> = BTreeMap::new();
         let listed = |e: String| format!("the runs of {workflow} could not be listed: {e}");
         // Page 1 alone first: it says how many runs there are (`total_count`), so the other pages that exist go in one bulk call: two
-        // round trips, not six, and never a request for a page past the end. A server that gives no count is read page by page.
+        // round trips, not six, and never a request for a page past the end. The count is only a hint to how many pages to ask for
+        // together: while the last page read is full and the limit is not reached, the list is read on page by page (a count that is
+        // too low, or none at all, loses no run).
         let first = client.runs_page(1).map_err(listed)?;
         let total = first.total;
         let mut pages = vec![first];
@@ -898,17 +900,13 @@ impl Runs {
             let last = u32::try_from(total.div_ceil(50)).unwrap_or(MAX_PAGES).min(MAX_PAGES);
             let rest: Vec<u32> = (2..=last).collect();
             for p in client.runs_pages(&rest) {
+                // A page that cannot be read fails the whole list: a newer red run could be the one that is missing.
                 pages.push(p.map_err(listed)?);
             }
-        } else if pages[0].runs.len() >= 50 {
-            for page in 2..=MAX_PAGES {
-                let p = client.runs_page(page).map_err(listed)?;
-                let short = p.runs.len() < 50;
-                pages.push(p);
-                if short {
-                    break;
-                }
-            }
+        }
+        while pages.last().is_some_and(|p| p.runs.len() >= 50) && pages.len() < MAX_PAGES as usize {
+            let page = u32::try_from(pages.len() + 1).unwrap_or(MAX_PAGES);
+            pages.push(client.runs_page(page).map_err(listed)?);
         }
         for p in pages {
             let n = p.runs.len();

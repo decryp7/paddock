@@ -1934,3 +1934,87 @@ fn the_run_list_is_read_in_two_round_trips_and_a_short_first_page_in_one() {
     Runs::read(&mut Client::new(&mut c, "https://gitea.invalid", "decryp7/paddock", "t"), "ci.yml").expect("the list");
     assert_eq!((c.singles, c.bulk_calls), (1, 0));
 }
+
+/// The run list of `runs` served in pages of 50 with the server's `total_count` given as `total` (`None`: the key is missing).
+fn serve_list(f: &mut Fake, runs: &[Run], total: Option<u64>) {
+    for (i, chunk) in runs.chunks(50).enumerate() {
+        let mut body = json!({"workflow_runs": chunk.iter().map(Run::json).collect::<Vec<_>>()});
+        if let Some(t) = total {
+            body["total_count"] = json!(t);
+        }
+        f.json(&format!("{API}/runs?limit=50&page={}", i + 1), body);
+    }
+}
+
+fn many_runs(n: u32) -> Vec<Run> {
+    (0..n).map(|k| Run::push(9000 - u64::from(k), &sha(k + 1), "success")).collect()
+}
+
+#[test]
+fn a_total_count_that_is_too_low_or_missing_loses_no_run() {
+    // Review P2-1/P2-2: the count only says how many pages to ask for together; a full last page means more may follow.
+    let runs = many_runs(120);
+    for (label, total) in [("too low", Some(50)), ("missing", None), ("zero", Some(0))] {
+        let mut f = server(&runs);
+        serve_list(&mut f, &runs, total);
+        let read = Runs::read(&mut client(&mut f), "ci.yml").expect("the list");
+        assert_eq!(read.main_tips().len(), 120, "a count that is {label} still reads every run");
+    }
+    // The page limit still holds: 400 runs are read as MAX_PAGES pages, whatever the count says.
+    let runs = many_runs(400);
+    let mut f = server(&runs);
+    serve_list(&mut f, &runs, Some(50));
+    let read = Runs::read(&mut client(&mut f), "ci.yml").expect("the list");
+    assert_eq!(read.main_tips().len(), 50 * MAX_PAGES as usize);
+}
+
+#[test]
+fn a_page_that_cannot_be_read_fails_the_list_instead_of_dropping_its_runs() {
+    // Review P2-2: a newer red run on the missing page could be what makes an older green run of the same commit the base. Page 2 of
+    // three fails: the read is an error naming it, with the count right and with the count missing.
+    let runs = many_runs(120);
+    for total in [Some(120), None] {
+        let mut f = server(&runs);
+        serve_list(&mut f, &runs, total);
+        f.error(
+            &format!("{API}/runs?limit=50&page=2"),
+            "curl exited with 22: The requested URL returned error: 500",
+        );
+        let err = Runs::read(&mut client(&mut f), "ci.yml").err().expect("a failed page is an error");
+        assert!(err.contains("could not be listed") && err.contains("500"), "total={total:?}: {err}");
+    }
+    // Positive control: the same list with page 2 served reads all 120.
+    let mut f = server(&runs);
+    assert_eq!(Runs::read(&mut client(&mut f), "ci.yml").expect("the list").main_tips().len(), 120);
+}
+
+#[test]
+fn the_base_search_costs_two_requests_at_most_for_each_landing_run_it_passes_over() {
+    // Rule 85, review P2-4: a landing run costs its job list and its plan log and nothing else. 10 and 20 landing runs between the
+    // newest commit and the base: the difference of the two searches is at most 2 requests a run.
+    let calls = |landing_runs: u32| {
+        let total = landing_runs + 1;
+        let commits: Vec<String> = (1..=total).rev().map(sha).collect();
+        let mut runs: Vec<Run> = Vec::new();
+        for i in 0..landing_runs {
+            let line = landing_line(&commits[landing_runs as usize], &["tools"], &[]);
+            runs.push(Run::train(9000 - u64::from(i), &commits[i as usize], "success").partial(&line));
+        }
+        runs.push(Run::push(8000, &commits[landing_runs as usize], "success"));
+        let mut f = server(&runs);
+        let b = find_base(&mut client(&mut f), "ci.yml", &commits, true, &mut |_, _| Some(touched(&[])))
+            .unwrap()
+            .expect("a base");
+        assert_eq!(b.run, 8000);
+        f.requested().len()
+    };
+    let (ten, twenty) = (calls(10), calls(20));
+    assert!(
+        twenty - ten <= 2 * 10,
+        "10 runs cost {ten} requests, 20 cost {twenty}: more than 2 for each added run"
+    );
+    assert!(
+        twenty > ten,
+        "positive control: the extra runs are read (their plan log says what scope they ran)"
+    );
+}

@@ -655,6 +655,9 @@ pub fn with_dispatch_id(
 pub const FIND_MAX: Duration = Duration::from_secs(120);
 /// How often [`find_run`] looks.
 pub const FIND_INTERVAL: Duration = Duration::from_secs(1);
+/// How long failed looks go on before [`find_run`] gives up (five looks at the old five-second interval): by time, so a faster poll
+/// does not end the search sooner on a 429 or a page that is not JSON.
+pub const FIND_ERROR_WINDOW: Duration = Duration::from_secs(20);
 
 /// Looks for the run whose title carries exactly `id` among the newest dispatch runs of `workflow`.
 struct RunFinder<'a, 'b> {
@@ -684,6 +687,9 @@ impl Probe for RunFinder<'_, '_> {
             }
             many => Poll::Failed(format!("runs {many:?} all show dispatch id {}: the token is not unique", self.id)),
         })
+    }
+    fn error_window(&self) -> Option<Duration> {
+        Some(FIND_ERROR_WINDOW)
     }
     fn next_step(&self) -> String {
         format!(
@@ -1421,5 +1427,56 @@ mod tests {
         }
         // Positive control: a workflow without it is seen.
         assert!(!declares_dispatch_id("nightly.yml", &read));
+    }
+    /// Looks that fail (a 429, a page that is not JSON) for `fails` times, then answer with the list.
+    struct FailsThenAnswers {
+        fails: usize,
+        list: Value,
+        looks: usize,
+    }
+    impl Http for FailsThenAnswers {
+        fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+            self.looks += 1;
+            if self.looks <= self.fails {
+                return Err("curl exited with 22: The requested URL returned error: 429".into());
+            }
+            Ok(self.list.clone())
+        }
+    }
+
+    /// The search polls every second, so five failed looks must not end it after four seconds as they did at five: it waits the errors
+    /// out by time (`FIND_ERROR_WINDOW`), and gives up only when they last that long.
+    #[test]
+    fn the_run_search_tolerates_errors_by_time_not_by_the_number_of_looks() {
+        let mine = "0123456789abcdef.full";
+        let list = titled(&[(9000, "ci.yml", &format!("ci [dispatch {mine}]"))]);
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        let at = |http: &mut FailsThenAnswers| {
+            let mut clock = FakeClock(Duration::ZERO);
+            let r = find_run(http, &target, "ci.yml", mine, &mut clock, FIND_MAX, FIND_INTERVAL, &mut Vec::new());
+            (r, clock.0)
+        };
+        // Eight failed looks in a row (eight seconds): still found.
+        let mut http = FailsThenAnswers {
+            fails: 8,
+            list: list.clone(),
+            looks: 0,
+        };
+        let (r, t) = at(&mut http);
+        assert_eq!(r.unwrap(), Some(9000), "errors for 8 s are waited out");
+        assert_eq!(t, Duration::from_secs(8));
+        // A lasting error ends the search, no sooner than the window.
+        let mut http = FailsThenAnswers {
+            fails: usize::MAX,
+            list,
+            looks: 0,
+        };
+        let (r, t) = at(&mut http);
+        assert!(r.unwrap_err().contains("could not be read"));
+        assert!(t >= FIND_ERROR_WINDOW, "gave up after {t:?}, before the window");
     }
 }
