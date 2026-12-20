@@ -441,6 +441,7 @@ fn a_passing_tests_own_error_line_is_never_the_jobs_first_error() {
     // Positive control (ER-33): an annotation the step itself printed is the error, after a passing test's output too.
     let own = "2026-12-18T08:00:01.0000000Z ::error::the folder is gone\n";
     assert_eq!(error_of(&format!("{CONTROL}{own}{exit}")), "the folder is gone");
+}
 
 // ---- a browser test ----
 
