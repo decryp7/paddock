@@ -196,6 +196,7 @@ fn a_row_knows_whether_its_gates_were_on_and_a_workflow_without_a_gates_input_al
             expected_minutes: None,
         },
         own_workflow: false,
+        bundled: false,
     };
     let rows = execute(
         &[t(true), t(false)],

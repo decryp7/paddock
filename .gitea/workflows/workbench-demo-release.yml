@@ -23,10 +23,6 @@ on:
         description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
         default: ""
-      gates:
-        description: "Run the gates job before the bundles. ./dev ci rule54 sends false for a train (user decision 509): ci.yml tests the demo on the same commit and landing-held needs that run green too. A tag always runs them."
-        type: boolean
-        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -40,8 +36,6 @@ env:
 jobs:
   gates:
     name: gates (version, icons, ui, app)
-    # Skipped only on a dispatch with gates=false (rule 54 (a3), decision 509); a tag and a hand dispatch run them.
-    if: ${{ startsWith(github.ref, 'refs/tags/') || github.event.inputs.gates != 'false' }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
@@ -112,8 +106,8 @@ jobs:
   bundle:
     name: bundle (${{ matrix.os }})
     needs: [gates]
-    # After the gates passed, or at once when a gates=false dispatch skipped them; never after a failed or cancelled gates job.
-    if: ${{ !cancelled() && (needs.gates.result == 'success' || (needs.gates.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
+    # After the gates passed; never after a failed or cancelled gates job. (A landing's installers are ci.yml's `bundle` job, user decision 784 (e).)
+    if: ${{ !cancelled() && needs.gates.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:

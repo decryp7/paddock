@@ -168,3 +168,40 @@ fn the_register_wants_the_phase_apps_and_the_apps_in_release_preparation_among_t
         "{real:?}"
     );
 }
+
+/// A landing no longer asks for a machine-local rule 54 record of an app the counting run builds: `release_in_phase` leaves it out, so
+/// `landing-held` reads the run's bundles record for it and never both (no state where neither judges: the removal and the new reading are
+/// this one change).
+#[test]
+fn an_app_whose_installers_the_counting_run_builds_is_left_out_of_rule_54s_release_set() {
+    let (shell, mut demo) = super::tests::target("shell-demo", false);
+    demo.bundled = true;
+    let (pitwall, product) = super::tests::target("pitwall", false);
+    let release = BTreeMap::from([(shell, demo), (pitwall, product)]);
+    let kept = phased("[\"shell-demo\", \"pitwall\"]", "[]").release_in_phase(release.clone());
+    assert_eq!(
+        kept.keys().cloned().collect::<Vec<_>>(),
+        ["pitwall"],
+        "the bundled app is the counting run's"
+    );
+    // Without a phase the bundled app is still not rule 54's.
+    let kept = with_preparation("[]").release_in_phase(release);
+    assert_eq!(kept.keys().cloned().collect::<Vec<_>>(), ["pitwall"]);
+}
+
+/// The real demos: their contracts declare installers, so the phase's release set (what a train, a landing and a member's gate ask of rule 54)
+/// holds neither of them any more. Positive control: the release workflows are read, and the demos are in them.
+#[test]
+fn the_real_demos_declare_installers_so_rule_54_asks_nothing_of_them() {
+    let release = release_workflows(&super::tests::checkout()).expect("the repository's release workflows");
+    assert!(
+        release["shell-demo"].bundled && release["workbench-demo"].bundled,
+        "their contracts carry a bundle block"
+    );
+    let kept = register().release_in_phase(release);
+    assert!(
+        !kept.contains_key("shell-demo") && !kept.contains_key("workbench-demo"),
+        "{:?}",
+        kept.keys().collect::<Vec<_>>()
+    );
+}

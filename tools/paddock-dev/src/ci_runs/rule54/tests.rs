@@ -432,6 +432,7 @@ pub(super) fn target(app: &str, takes_gates: bool) -> (String, Target) {
             takes_bundles: false,
             proof: bundle_only(),
             own_workflow: false,
+            bundled: false,
         },
     )
 }
@@ -890,6 +891,7 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         takes_bundles: false,
         proof: bundle_only(),
         own_workflow: false,
+        bundled: false,
     }];
     execute(&t, "throwaway/x", true, MAX, &mut s, &register(), &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
@@ -1182,6 +1184,7 @@ fn a_declared_bundles_input_is_sent_true_and_a_gates_input_only_where_declared()
         takes_bundles,
         proof: Proof::default(),
         own_workflow: false,
+        bundled: false,
     };
     let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
     assert_eq!(dispatch_inputs(&t(false, true), true), [pair("bundles", "true")]);
