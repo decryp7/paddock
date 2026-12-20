@@ -303,6 +303,16 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
         for note in probe.take_notes() {
             let _ = writeln!(log, "wait: {note}");
         }
+        // Any answer ends an outage, a finished run included: say how long the server was gone.
+        if looked.is_ok()
+            && let Some(at) = first_error.take()
+        {
+            let _ = writeln!(
+                log,
+                "wait: the server answers again after {} of failed looks ({errors} looks)",
+                fmt_duration(clock.elapsed().saturating_sub(at))
+            );
+        }
         match looked {
             Ok(Poll::Done(detail)) => {
                 let elapsed = clock.elapsed();
@@ -315,13 +325,6 @@ pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, int
                 return Outcome::Failed { detail, elapsed };
             }
             Ok(Poll::Pending(detail)) => {
-                if let Some(at) = first_error.take() {
-                    let _ = writeln!(
-                        log,
-                        "wait: the server answers again after {} of failed looks ({errors} looks)",
-                        fmt_duration(clock.elapsed().saturating_sub(at))
-                    );
-                }
                 errors = 0;
                 pause = interval;
                 last = detail;
@@ -2200,16 +2203,16 @@ mod tests {
             self.run[i].clone()
         }
     }
-    fn pending() -> Result<Value, String> {
+    fn run_going() -> Result<Value, String> {
         Ok(json!({"status": "in_progress"}))
     }
-    fn finished() -> Result<Value, String> {
+    fn run_done() -> Result<Value, String> {
         Ok(json!({"status": "completed", "conclusion": "success"}))
     }
     fn outage_of(n: usize, error: &str) -> Vec<Result<Value, String>> {
-        let mut v = vec![pending(); 3];
+        let mut v = vec![run_going(); 3];
         v.extend(vec![Err(error.to_string()); n]);
-        v.push(finished());
+        v.push(run_done());
         v
     }
 
@@ -2240,7 +2243,7 @@ mod tests {
 
     #[test]
     fn an_outage_past_the_bound_ends_naming_how_long_it_lasted() {
-        let mut answers = vec![pending()];
+        let mut answers = vec![run_going()];
         answers.push(Err(TIMED_OUT.to_string()));
         let mut http = ByUrl::new(answers, Ok(json!({"status": "pass"})));
         let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
@@ -2257,7 +2260,7 @@ mod tests {
 
     #[test]
     fn the_bound_never_passes_max() {
-        let mut http = ByUrl::new(vec![pending(), Err(TIMED_OUT.to_string())], Ok(json!({"status": "pass"})));
+        let mut http = ByUrl::new(vec![run_going(), Err(TIMED_OUT.to_string())], Ok(json!({"status": "pass"})));
         let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
         let (o, log, clock) = go(&mut probe, 600, 15);
         assert!(matches!(o, Outcome::TimedOut { .. }), "{o:?}\n{log}");
@@ -2266,11 +2269,11 @@ mod tests {
 
     #[test]
     fn the_pauses_between_failed_looks_grow_to_a_cap_and_start_over_after_an_answer() {
-        let mut answers = vec![pending()];
+        let mut answers = vec![run_going()];
         answers.extend(vec![Err(TIMED_OUT.to_string()); 8]);
-        answers.push(pending());
+        answers.push(run_going());
         answers.push(Err(TIMED_OUT.to_string()));
-        answers.push(finished());
+        answers.push(run_done());
         let mut http = ByUrl::new(answers, Ok(json!({"status": "pass"})));
         let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
         let (o, log, clock) = go(&mut probe, 36000, 15);
@@ -2326,9 +2329,9 @@ mod tests {
     fn a_second_outage_is_diagnosed_again() {
         let mut answers = outage_of(3, TIMED_OUT);
         answers.pop();
-        answers.push(pending());
+        answers.push(run_going());
         answers.extend(vec![Err(TIMED_OUT.to_string()); 3]);
-        answers.push(finished());
+        answers.push(run_done());
         let mut http = ByUrl::new(answers, Ok(json!({"status": "pass"})));
         let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
         let (o, log, _) = go(&mut probe, 36000, 15);
@@ -2684,8 +2687,8 @@ mod tests {
     #[test]
     fn a_hold_that_reaches_max_ends_with_an_error_naming_the_service_and_the_next_step() {
         use crate::health::Reach;
-        // Positive control first: without the gate, the same outage (the run list answers 502) ends the wait as "broken" after five
-        // failed looks, not as a hold, so the hold below is the gate's doing.
+        // Positive control first: without the gate, the same outage (the run list answers 502) is looked at again and again until --max
+        // (it was five looks until 2026-12-21), so the hold below, which never asks the run list, is the gate's doing.
         let files = FakeFiles::default();
         let mut broken = FakeHttp {
             answers: vec![Err("HTTP 502".into())],
@@ -2698,7 +2701,10 @@ mod tests {
             &[("GITEA_TOKEN", "tok")],
         );
         assert!(r.unwrap_err().message.contains("HTTP 502"));
-        assert_eq!(broken.urls.len(), 5);
+        assert!(
+            broken.urls.len() > 5,
+            "the outage is waited out by time, not ended after five looks"
+        );
 
         let mut reach = crate::health::tests::Scripted::new().script("api/v1/version", vec![Reach::Answered(502)]);
         let mut http = FakeHttp {
