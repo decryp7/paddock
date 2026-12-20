@@ -28,7 +28,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode",
 serde = { version = "1", features = ["derive"] }
 paddock-commands = { workspace = true }
 paddock-health = { workspace = true, optional = true }
-log = { version = "0.4", features = ["kv"], optional = true }
+log = { version = "0.4", features = ["kv", "std"], optional = true }
 tauri = { workspace = true, optional = true }
 serde_ignored = "0.1"
 toml = "0.9"

@@ -16,7 +16,7 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 test-support = []
 
 [dependencies]
-log = { version = "0.4", features = ["kv"] }
+log = { version = "0.4", features = ["kv", "std"] }
 paddock-env = { workspace = true }
 thiserror = "2"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }

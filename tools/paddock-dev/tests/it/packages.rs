@@ -205,7 +205,8 @@ fn logs_key_values(source: &str) -> bool {
     .is_match(source)
 }
 
-/// A published crate is compiled without the workspace hack, which turns `kv` on for the whole workspace. On 2026-12-20 paddock-env,
+/// A published crate is compiled without the workspace hack, which turns `kv` and `std` on for the whole workspace; a `String` as a value needs
+/// `std` (paddock-service). On 2026-12-20 paddock-env,
 /// paddock-proc and paddock-packs used key-values and did not ask for the feature: every workspace build was green, and the next `v*` tag
 /// would have failed at their packages. publish.yml's gates job builds every package; this test says it on a branch.
 #[test]
@@ -234,7 +235,7 @@ fn tree_a_crate_that_logs_key_values_asks_for_the_feature() {
         let asks = parsed
             .get("dependencies")
             .and_then(|d| d.get("log")?.get("features")?.as_array())
-            .is_some_and(|f| f.iter().any(|f| f.as_str() == Some("kv")));
+            .is_some_and(|f| ["kv", "std"].iter().all(|want| f.iter().any(|f| f.as_str() == Some(want))));
         if !asks {
             missing.push(dir.file_name().unwrap().to_string_lossy().into_owned());
         }
