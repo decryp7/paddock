@@ -450,12 +450,17 @@ fn a_build_runs_with_the_wrappers_variables_or_with_the_cache_off_by_the_one_sha
         ),
         "no wrapper: the shim is told, for the generators as for the push gates"
     );
-    let chosen: HashMap<String, String> = [("PADDOCK_SCCACHE".to_string(), "off".to_string())].into();
+    // A wrapper the caller chose is a choice: the tool tells the shim nothing.
+    let chosen: HashMap<String, String> = [("RUSTC_WRAPPER".to_string(), "other-wrapper".to_string())].into();
+    assert!(
+        crate::local_sccache::declined(&chosen).is_some(),
+        "positive control: the caller's wrapper counts as a choice"
+    );
     assert!(
         !has(
             crate::local_sccache::apply_or_off(ToolCall::new("cargo"), None, &chosen),
-            "SCCACHE_MARK",
-            "1"
+            "PADDOCK_SCCACHE",
+            "off"
         ),
         "a choice of the caller is left as it is"
     );
