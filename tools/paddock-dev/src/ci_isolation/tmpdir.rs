@@ -425,10 +425,10 @@ mod tests {
             ]),
             &["tmpdir", "setup"],
         );
-        let can_look = std::fs::metadata(&temp).is_ok(); // root looks anyway: nothing to measure
+        let can_look = std::fs::metadata(&temp).is_ok(); // root looks anyway
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         if can_look {
-            return;
+            paddock_testkit::not_measured!("this user can look into a mode 000 folder (root)");
         }
         assert_eq!(lost.0, 1, "{}", lost.2);
         assert!(
