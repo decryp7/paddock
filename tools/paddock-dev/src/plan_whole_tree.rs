@@ -1,4 +1,4 @@
-//! The whole-tree test class in the run that gates main (rule NEW-whole-tree-tests-always-run). The `graph_` and `tree_` tests of
+//! The whole-tree test class in the run that gates main (rule 132). The `graph_` and `tree_` tests of
 //! paddock-dev read every tracked file, so a change that reaches no paddock-dev file can still turn one red. Landing run 11113
 //! (2026-12-20) was red on four of them and did run them: a computed `import()` in a spec widened its plan to everything (docs/lessons.md,
 //! "A computed import in a spec turned a landing red"). It was caught by that accident only. This module closes the case without the

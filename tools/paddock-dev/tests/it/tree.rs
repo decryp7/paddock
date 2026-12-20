@@ -1237,7 +1237,7 @@ fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only_and_a_ui_only_ch
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The whole-tree test class (NEW-whole-tree-tests-always-run) runs in the landing run that gates main (`plan_whole_tree`). The case behind
+// The whole-tree test class (132) runs in the landing run that gates main (`plan_whole_tree`). The case behind
 // it: landing run 11113 (2026-12-20) was red on four `graph_` tests and did run them, because a computed import in a spec widened its
 // plan to everything (docs/lessons.md); it was caught by that accident only. These tests close the case without the accident; it was
 // found by reading, not by a landing that escaped.
@@ -1385,7 +1385,7 @@ fn tree_a_test_that_reads_the_real_tree_model_is_named_for_the_whole_tree_class(
     assert!(
         found.is_empty(),
         "a test that builds the repository model of the real tree must start with `graph_` or `tree_` (src/test_cost.rs), because the \
-         whole-tree class runs in the landing run that gates main (NEW-whole-tree-tests-always-run); no exception list exists: {found:?}"
+         whole-tree class runs in the landing run that gates main (132); no exception list exists: {found:?}"
     );
 }
 

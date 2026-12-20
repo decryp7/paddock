@@ -1120,7 +1120,7 @@ fn output_line<'a>(out: &'a str, name: &str) -> Option<&'a str> {
     out.lines().find_map(|l| l.strip_prefix(&format!("{name}=")[..]))
 }
 
-/// The whole-tree test class (rule NEW-whole-tree-tests-always-run, `plan_whole_tree`) is the landing run's alone. A change to one app's
+/// The whole-tree test class (rule 132, `plan_whole_tree`) is the landing run's alone. A change to one app's
 /// file reaches no paddock-dev file: as a landing (a landing base, no member base) the plan switches paddock-dev on with three Linux legs,
 /// the class filter and no lint steps; as a trial (a member base) and as a dispatch with no base at all (everything, whole legs) it adds
 /// no class leg. Positive control: this is red when the plan is given `landing = false`.

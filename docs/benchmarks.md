@@ -5008,7 +5008,7 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
 
-## 2026-12-20: the whole-tree test class in the landing run (rule NEW-whole-tree-tests-always-run)
+## 2026-12-20: the whole-tree test class in the landing run (rule 132)
 
 What: `plan_whole_tree` adds the `graph_` and `tree_` classes of paddock-dev to the plan of a landing run that does not reach paddock-dev in full, as three Linux partitions without the lint steps.
 
