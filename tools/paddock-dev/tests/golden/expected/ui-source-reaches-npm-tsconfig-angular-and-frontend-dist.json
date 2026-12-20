@@ -14,7 +14,11 @@
   "y",
   "z"
  ],
- "installers": [],
+ "installers": [
+  "x",
+  "y",
+  "z"
+ ],
  "kinds": {
   "x": [
    "ui"

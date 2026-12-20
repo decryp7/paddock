@@ -12,7 +12,9 @@
  "apps": [
   "z"
  ],
- "installers": [],
+ "installers": [
+  "z"
+ ],
  "kinds": {
   "z": [
    "rust"

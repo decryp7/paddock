@@ -427,7 +427,7 @@ every open origin branch), which replaces every citation and sets the rule field
     [docs/repo-graph.toml](repo-graph.toml): the Tauri configurations, icons, the bundler manifest, lockfile and build script, the sidecar,
     the installer hooks, the root npm manifest and lockfile, the CI image; the `bundle-app` action, `scripts/demo/bundle.sh` and the `bundle`
     job itself), **or whenever the plan is everything**, which includes a model that could not be read; the planner never answers "not due"
-    when it cannot decide. A change that reaches neither the app nor its installers (the dev tool, conformance, docs) pays nothing extra.
+    when it cannot decide. A change that reaches neither the app nor its installers (the dev tool, docs) pays nothing extra; a conformance source still counts as a release path, through the `keychain` action (a release action of docs/repo-graph.toml that runs the conformance tool), as it does for every release path today: narrowing that is a decision of its own.
     A run that builds none (a member run, a tag run of `ci.yml`, an app's own release gate) records that once as `none`, which `landing-held`
     refuses, never as a per-app "not due". Which apps are judged comes from [docs/ci-rule54.toml](ci-rule54.toml) (`phase_apps` and `release_preparation`);
     when that is empty the scope line says "judges no installer" instead of a silent nothing. The scope line carries a `bundles` record with the

@@ -2,7 +2,7 @@
 //! when the planner cannot decide. These tests plan single files of the real tree through the repository graph and read the plan's
 //! `installers` (and `all`), the two answers the `bundle` job's due-ness is made of (`plan_ci::bundle_record`). Each file an installer is
 //! made from makes it due, and so does a change that reaches the app itself (its code, a shared crate, a UI package: the installers hold
-//! that code, rule 54 (a0)); a change that reaches neither (the dev tool, conformance, docs) does not, which is the positive control that
+//! that code, rule 54 (a0)); a change that reaches neither (the dev tool, docs) does not, which is the positive control that
 //! the plan can say "not due" at all.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::plan::{Request, planned_on_graph, read_graph};
@@ -223,17 +223,13 @@ fn graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due(
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
-    // Neither the app nor anything its installers are made from: the docs, the dev tool, the conformance checks (a check a release job runs
-    // is not the release path: it selects the app's smoke set and checks phase, never the installers, rule 54 (a0)).
+    // Neither the app nor anything its installers are made from: the docs and the dev tool. (A conformance source is not here: it is a release
+    // path through the `keychain` action, see the next test.)
     let tool = tracked(&root, "tools/paddock-dev/src/")
         .into_iter()
         .find(|f| f.ends_with("/slots.rs"))
         .expect("the dev tool's own source");
-    let check = tracked(&root, "conformance/src/")
-        .into_iter()
-        .find(|f| f.ends_with(".mjs"))
-        .expect("a conformance source");
-    for file in ["docs/rules.md", "README.md", tool.as_str(), check.as_str()] {
+    for file in ["docs/rules.md", "README.md", tool.as_str()] {
         let plan = plan_of(&root, file);
         for app in paddock_dev::plan_ci::bundle_capable(&graph) {
             assert!(
@@ -244,10 +240,13 @@ fn graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due(
     }
 }
 
-/// The control of the row above: a source of a shared crate the app builds from is its code, so the installers hold it and are due
-/// (rule 54 (a0)), where one conformance source is not. Each demo's first shared crate is read from its own manifest.
+/// A conformance source is due, through the `keychain` action (decision of 2026-12-20: branch 784e keeps what main answers today). The path:
+/// conformance/src/checks/*.mjs -> conformance/bin/paddock-conformance.mjs -> `.gitea/actions/keychain` (runs it with `--only C99`) -> step
+/// `<app>-release.yml#keychain/1` -> job `<app>-release.yml#keychain` -> the app, as Release, because `keychain` is in `[ci] release_actions`
+/// of docs/repo-graph.toml. A shared crate source the app builds from is due too (its code). Dropping `keychain` from `release_actions` would
+/// make the conformance row "not due" (rule 54 (a0): a check a release job runs is not the installers); that is a branch of its own.
 #[test]
-fn graph_a_shared_crate_source_makes_the_installers_due_where_a_conformance_source_does_not() {
+fn graph_a_conformance_source_and_a_shared_crate_source_make_the_installers_due() {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
@@ -255,9 +254,19 @@ fn graph_a_shared_crate_source_makes_the_installers_due_where_a_conformance_sour
         .into_iter()
         .find(|f| f.ends_with(".mjs"))
         .expect("a conformance source");
+    let keychain = std::fs::read_to_string(root.join(".gitea/actions/keychain/action.yml")).unwrap();
+    assert!(
+        keychain.contains("paddock-conformance.mjs"),
+        "positive control: the keychain action runs the conformance tool"
+    );
     let capable = paddock_dev::plan_ci::bundle_capable(&graph);
     assert!(!capable.is_empty(), "positive control: the demos declare a bundle block");
     for app in &capable {
+        let plan = plan_of(&root, &check);
+        assert!(
+            due(&plan, app),
+            "{app}: a change to {check} is a release path through the keychain action: {plan}"
+        );
         let manifest = std::fs::read_to_string(root.join(format!("apps/{app}/src-tauri/Cargo.toml"))).unwrap();
         let krate = manifest
             .lines()
@@ -272,7 +281,5 @@ fn graph_a_shared_crate_source_makes_the_installers_due_where_a_conformance_sour
             due(&plan_of(&root, &source), app),
             "{app}: a change to {source} must make its installers due"
         );
-        let plan = plan_of(&root, &check);
-        assert!(!due(&plan, app), "{app}: a change to {check} must not: {plan}");
     }
 }

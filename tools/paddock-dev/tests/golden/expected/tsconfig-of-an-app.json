@@ -12,7 +12,9 @@
  "apps": [
   "y"
  ],
- "installers": [],
+ "installers": [
+  "y"
+ ],
  "kinds": {
   "y": [
    "ui"

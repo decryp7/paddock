@@ -1721,7 +1721,7 @@ mod tests {
         assert!(matches!(rec.apps["alpha"], BundleEntry::Due(_)) && matches!(rec.apps["beta"], BundleEntry::NotDue(_)));
         assert_eq!(rec.head, "0123456789abcdef0123456789abcdef01234567");
         assert!(rec.note.is_empty() && rec.none.is_empty());
-        // A change that reaches neither (tools/paddock-dev, conformance, docs): not due, and it says what it did not reach.
+        // A change that reaches neither (tools/paddock-dev, docs): not due, and it says what it did not reach.
         let (rec, due) = bundle_record(&ask(&wanted, &none, false, None));
         assert!(due.is_empty());
         assert!(
