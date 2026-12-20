@@ -111,6 +111,10 @@ fn plain(program: &OsString) -> Command {
 #[cfg(windows)]
 fn no_window(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the measured start itself, awaited here"
+    )]
     cmd.creation_flags(paddock_env::command::CREATE_NO_WINDOW);
 }
 #[cfg(not(windows))]
@@ -119,6 +123,10 @@ fn no_window(_cmd: &mut Command) {}
 #[cfg(windows)]
 fn no_flags(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the measured start itself, awaited here"
+    )]
     cmd.creation_flags(0);
 }
 #[cfg(not(windows))]
