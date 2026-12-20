@@ -5800,6 +5800,18 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
   `flows.spec.ts:743` passed on the retry: cause found, next entry. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
 
+## Jobs that can publish ran install and build scripts beside their credentials (2026-12-20, fix/publish-credentials, ER-21)
+
+- **What was wrong.** `publish.yml`'s publish job had a git token with write access on disk and ran `npm ci`; its last step ran the UI build and
+  cargo's verify build with the registry password in the environment. `debrief.yml`'s release job ran `npm ci` and an unpinned `npx --yes`. One
+  bad package could have pushed to the repository or published one. Found by reading; no sign it was used.
+- **Proposed rule, the class in one sentence:** a secret is never given to a step that runs foreign code or leaves a process behind.
+- **Now.** The gates job builds and checks what a tag publishes, without a credential; the publish job downloads it, installs and builds no package
+  (`--no-verify`, `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. Every job that can
+  write checks out with `persist-credentials: false`. `tests/it/write_jobs.rs` reads every workflow for it.
+- **Still open:** on a tag the updater's signing key is in the step that runs `npm ci` (`tauri-bundle`, `debrief.yml`), and `tauri build` hands it to
+  every build script; `app-release.yml`'s release job compiles git-cliff when the image lacks it.
+
 ## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
 
 - **What happened.** `flows.spec.ts:743` reloads Health and clicks "Hide signed apps". Twice the box stayed unchecked on WebKit.

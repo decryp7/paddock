@@ -601,6 +601,7 @@ jobs:
         with:
           # Full history so pull requests can check every commit message.
           fetch-depth: 0
+          persist-credentials: false
 
       # cargo-deny comes with the image; cargo-about does not. Pinned: the committed notices are its output, and a new
       # release can find more licence texts (0.9.3 found five more than 0.9.2 on 2026-10-28); bump it together with
@@ -652,6 +653,48 @@ jobs:
           node scripts/ci/scan-fixtures.mjs
           node scripts/ci/check-icons.mjs
           cd ../.. && scripts/notices.sh debrief --check
+
+      # A tag's release notes and SBOMs are made here, not in the release job: the tools are installed or compiled when the image lacks them,
+      # which is foreign code, and this job has no credential. The release job downloads the files (tests/it/write_jobs.rs).
+      # git-cliff comes with the image.
+      - name: Release notes (git-cliff)
+        if: startsWith(github.ref, 'refs/tags/debrief-v')
+        run: |
+          command -v git-cliff >/dev/null || cargo install git-cliff --locked
+          # Debrief's commits and the shared ones it ships (ADR 0014 §4), between its own debrief-v* tags.
+          mkdir -p artifacts
+          git cliff -r ../.. --config cliff.toml --tag-pattern 'debrief-v.*' --include-path 'apps/debrief/**' \
+            --include-path 'crates/**' --include-path 'ui/**' --latest --strip header -o artifacts/RELEASE_NOTES.md
+          # Not signed or notarized yet (decision 2026-10-23): every release explains the first launch. Copies installed
+          # before the move to the monorepo cannot verify the family's updater key: they are reinstalled once by hand.
+          cat >> artifacts/RELEASE_NOTES.md <<'FIRST_LAUNCH'
+
+          ### First launch
+
+          Debrief is not code-signed yet, so your system may warn the first time you open it.
+
+          - **Existing installs:** download this version once by hand and install it over the old one. Copies installed before Debrief moved to the Paddock repository cannot update themselves to it; later versions update as usual.
+          - **macOS:** first drag Debrief from the disk image to Applications and open it from there. The first time, macOS says "“Debrief” Not Opened": choose **Done** (not Move to Trash). Open System Settings > Privacy & Security, scroll down to "“Debrief” was blocked to protect your Mac." and choose **Open Anyway**. macOS asks once more, "Open “Debrief”?": choose **Open Anyway** again, then enter an administrator's name and password. You do this once; later starts open normally. If the button is missing, open Debrief again first.
+          - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info > Run anyway**.
+          FIRST_LAUNCH
+
+      # cargo-cyclonedx comes with the image.
+      - name: SBOMs (CycloneDX)
+        if: startsWith(github.ref, 'refs/tags/debrief-v')
+        run: |
+          command -v cargo-cyclonedx >/dev/null || cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --manifest-path app/src-tauri/Cargo.toml --format json --override-filename debrief-rust.cdx
+          cp app/src-tauri/debrief-rust.cdx.json artifacts/
+          # cyclonedx-npm is a dev dependency of debrief-app, so the lock file pins it and what it needs; it reads the lock file alone.
+          cd ../..
+          npx --no-install cyclonedx-npm --package-lock-only --workspace debrief-app --omit dev --output-file apps/debrief/artifacts/debrief-ui.cdx.json
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: startsWith(github.ref, 'refs/tags/debrief-v')
+        with:
+          name: debrief-release-files
+          path: apps/debrief/artifacts/*
+          if-no-files-found: error
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: cache3
@@ -1437,6 +1480,9 @@ jobs:
     if: needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/debrief-v')
     needs: [plan, bundle, tauri-smoke, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, keychain]
     runs-on: ubuntu-latest
+    # The release is written with RELEASE_TOKEN.
+    permissions:
+      contents: read
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
@@ -1445,7 +1491,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
@@ -1454,33 +1500,8 @@ jobs:
         with:
           path: apps/debrief/artifacts
 
-      # git-cliff comes with the image.
-      - name: Release notes (git-cliff)
-        run: |
-          command -v git-cliff >/dev/null || cargo install git-cliff --locked
-          # Debrief's commits and the shared ones it ships (ADR 0014 §4), between its own debrief-v* tags.
-          git cliff -r ../.. --config cliff.toml --tag-pattern 'debrief-v.*' --include-path 'apps/debrief/**' \
-            --include-path 'crates/**' --include-path 'ui/**' --latest --strip header -o artifacts/RELEASE_NOTES.md
-          # Not signed or notarized yet (decision 2026-10-23): every release explains the first launch. Copies installed
-          # before the move to the monorepo cannot verify the family's updater key: they are reinstalled once by hand.
-          cat >> artifacts/RELEASE_NOTES.md <<'FIRST_LAUNCH'
-
-          ### First launch
-
-          Debrief is not code-signed yet, so your system may warn the first time you open it.
-
-          - **Existing installs:** download this version once by hand and install it over the old one. Copies installed before Debrief moved to the Paddock repository cannot update themselves to it; later versions update as usual.
-          - **macOS:** first drag Debrief from the disk image to Applications and open it from there. The first time, macOS says "“Debrief” Not Opened": choose **Done** (not Move to Trash). Open System Settings > Privacy & Security, scroll down to "“Debrief” was blocked to protect your Mac." and choose **Open Anyway**. macOS asks once more, "Open “Debrief”?": choose **Open Anyway** again, then enter an administrator's name and password. You do this once; later starts open normally. If the button is missing, open Debrief again first.
-          - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info > Run anyway**.
-          FIRST_LAUNCH
-
-      # cargo-cyclonedx comes with the image.
-      - name: SBOMs (CycloneDX)
-        run: |
-          command -v cargo-cyclonedx >/dev/null || cargo install cargo-cyclonedx --locked
-          cargo cyclonedx --manifest-path app/src-tauri/Cargo.toml --format json --override-filename debrief-rust.cdx
-          cp app/src-tauri/debrief-rust.cdx.json artifacts/
-          (cd ../.. && npm ci && npx --yes @cyclonedx/cyclonedx-npm --workspace debrief-app --omit dev --output-file apps/debrief/artifacts/debrief-ui.cdx.json)
+      - name: The notes and SBOMs beside the installers
+        run: mv artifacts/debrief-release-files/* artifacts/
 
       # latest.json for the updater (the shared conformance/release/latest-json.mjs, tested there): version, notes from RELEASE_NOTES.md, pub_date and, per platform, the
       # installer's URL in this release, its signature (.sig) and size. Installed apps fetch

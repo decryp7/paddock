@@ -134,16 +134,18 @@ pub fn npm_packages(projects_dir: &Path, dist_dir: &Path) -> Result<Vec<NpmPacka
     Ok(out)
 }
 
-/// Builds the npm packages (unless `skip_build`) and puts the licences and the README into the built `paddock-ui`.
-pub fn prepare_npm(procs: &mut dyn Procs, root: &Path, skip_build: bool) -> Result<PathBuf, String> {
+/// Builds the npm packages (with `build`; else `ui/dist` must be there) and puts the licences and the README into the built `paddock-ui`.
+pub fn prepare_npm(procs: &mut dyn Procs, root: &Path, build: bool) -> Result<PathBuf, String> {
     let ui = root.join("ui");
-    if !skip_build {
+    if build {
         procs.run("npm", &["run", "build"], &ui)?;
         procs.run("npm", &["run", "build:e2e"], &ui)?;
     }
     let dist = ui.join("dist/paddock-ui");
     if !dist.join("package.json").exists() {
-        return Err("ui/dist/paddock-ui is not built (run without --skip-build)".into());
+        return Err(
+            "ui/dist/paddock-ui is not built (a dry run without --skip-build builds it; in publish.yml the gates job hands it over)".into(),
+        );
     }
     for f in ["LICENSE-MIT", "LICENSE-APACHE"] {
         std::fs::copy(root.join(f), dist.join(f)).map_err(|e| format!("cannot copy {f}: {e}"))?;
@@ -196,7 +198,8 @@ pub fn list_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage, out: &mut dy
 }
 
 /// Publishes one crate with `cargo hakari publish` (which drops the dependency on the workspace-hack crate for the upload and puts it
-/// back; that edits a manifest, so `--locked` cannot be passed: the run checks the lock file before anything is published).
+/// back; that edits a manifest, so `--locked` cannot be passed: the run checks the lock file before anything is published). `--no-verify`: cargo's
+/// verify build would run the build scripts of every dependency with the credential in their environment; publish.yml's gates job verifies.
 pub fn publish_crate(
     procs: &mut dyn Procs,
     c: &CrateInfo,
@@ -206,7 +209,7 @@ pub fn publish_crate(
 ) -> Result<(), String> {
     let done = procs.run_env(
         "cargo",
-        &["hakari", "publish", "-p", &c.name, "--", "--registry", REGISTRY_NAME],
+        &["hakari", "publish", "-p", &c.name, "--", "--no-verify", "--registry", REGISTRY_NAME],
         crates_dir,
         &[("CARGO_REGISTRIES_DECRYP7_TOKEN", token.expose())],
     )?;
@@ -261,7 +264,15 @@ pub fn publish_npm(procs: &mut dyn Procs, p: &NpmPackage, vars: &dyn Vars, ui_di
     let npmrc_s = npmrc.to_string_lossy().into_owned();
     let done = procs.run_env(
         "npm",
-        &["publish", &p.dist, "--userconfig", &npmrc_s, "--registry", NPM_REGISTRY],
+        &[
+            "publish",
+            &p.dist,
+            "--ignore-scripts",
+            "--userconfig",
+            &npmrc_s,
+            "--registry",
+            NPM_REGISTRY,
+        ],
         ui_dir,
         &[],
     )?;

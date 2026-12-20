@@ -1,7 +1,7 @@
 //! `./dev packages publish` and `jobs::crate_coverage` (ADR 0123 §6): every behaviour of `scripts/publish.mjs` has a test here, ported from
 //! `scripts/publish.test.mjs` or written new where the script had none, driven through the port traits (no cargo, npm or network).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::packages::io::{Done, Procs, entry_points, list_crate, list_npm, npm_packages, publish_crate, publish_npm};
+use paddock_dev::packages::io::{Done, Procs, entry_points, list_crate, list_npm, npm_packages, prepare_npm, publish_crate, publish_npm};
 use paddock_dev::packages::net::{Net, Reply, create_release, link_packages, registry_versions};
 use paddock_dev::packages::rules::*;
 use paddock_env::MapVars;
@@ -62,6 +62,42 @@ fn an_unknown_flag_fails_and_publish_cannot_skip_the_build_or_the_registries() {
     assert!(parse_args(&args(&["--publish", "--skip-build"])).unwrap_err().contains("dry run"));
     assert!(parse_args(&args(&["--publish", "--offline"])).unwrap_err().contains("dry run"));
     assert!(parse_args(&args(&["--publish"])).unwrap().publish);
+}
+
+/// `--publish` holds the credentials, so it starts no build: it takes the packages the gates job left, and refuses missing ones.
+#[test]
+fn a_publishing_run_builds_nothing_and_a_dry_run_does() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["LICENSE-MIT", "LICENSE-APACHE", "ui/README.md"] {
+        std::fs::create_dir_all(d.path().join(f).parent().unwrap()).unwrap();
+        std::fs::write(d.path().join(f), "x").unwrap();
+    }
+    let started = |publish: bool| {
+        let mut procs = FakeProcs::default();
+        let opts = Options {
+            publish,
+            skip_build: false,
+            offline: false,
+        };
+        let r = prepare_npm(&mut procs, d.path(), opts.builds());
+        (procs.seen.iter().map(|c| c.1.join(" ")).collect::<Vec<_>>(), r)
+    };
+    let (ran, r) = started(true);
+    assert!(ran.is_empty(), "a publishing run started: {ran:?}");
+    assert!(r.unwrap_err().contains("ui/dist/paddock-ui is not built"));
+    std::fs::create_dir_all(d.path().join("ui/dist/paddock-ui")).unwrap();
+    std::fs::write(d.path().join("ui/dist/paddock-ui/package.json"), "{}").unwrap();
+    let (ran, r) = started(true);
+    assert!(ran.is_empty() && r.is_ok(), "{ran:?}");
+    assert_eq!(started(false).0, ["run build", "run build:e2e"]);
+}
+
+#[test]
+fn a_publishing_run_refuses_packages_built_from_another_version() {
+    let built = serde_json::json!({"version": "0.2.0"});
+    assert_eq!(built_version_problem(&built, "0.2.0"), None);
+    assert!(built_version_problem(&built, "0.3.0").unwrap().contains("0.2.0"));
+    assert!(built_version_problem(&serde_json::json!({}), "0.3.0").is_some());
 }
 
 // ---- index_path ----
@@ -665,7 +701,17 @@ fn a_crate_is_published_with_hakari_and_the_token_in_the_child_environment_only_
     assert_eq!(procs.seen[0].0, "cargo");
     assert_eq!(
         procs.seen[0].1,
-        ["hakari", "publish", "-p", "paddock-jobs", "--", "--registry", "decryp7"]
+        [
+            "hakari",
+            "publish",
+            "-p",
+            "paddock-jobs",
+            "--",
+            "--no-verify",
+            "--registry",
+            "decryp7"
+        ],
+        "cargo's verify build would run build scripts with the credential; the gates job of publish.yml verifies without one"
     );
     assert_eq!(
         procs.seen[0].2,
@@ -705,6 +751,10 @@ fn an_npm_package_is_published_with_a_private_throw_away_config_that_is_removed_
     assert!(
         rc.contains("@decryp7:registry=https://dev.decryptology.net/api/packages/decryp7/npm/\n") && rc.contains(":_auth=c2VjcmV0"),
         "{rc}"
+    );
+    assert!(
+        procs.seen[0].1.iter().any(|a| a == "--ignore-scripts"),
+        "a package's own scripts never run beside the credential"
     );
     let file = procs.seen[0].1.last().unwrap();
     assert!(!Path::new(file).exists(), "the throw-away config file is removed");

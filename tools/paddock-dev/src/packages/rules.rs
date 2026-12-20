@@ -35,6 +35,14 @@ pub struct Options {
     pub offline: bool,
 }
 
+impl Options {
+    /// Whether the run builds the npm packages. A publishing run holds the registry credentials and builds run foreign code, so it takes what
+    /// the job without credentials built (publish.yml).
+    pub fn builds(&self) -> bool {
+        !self.publish && !self.skip_build
+    }
+}
+
 /// Parses the command line; an unknown flag fails fast, and `--publish` refuses the dry-run switches.
 pub fn parse_args(argv: &[String]) -> Result<Options, String> {
     let unknown: Vec<&str> = argv
@@ -55,7 +63,7 @@ pub fn parse_args(argv: &[String]) -> Result<Options, String> {
         offline: has("--offline"),
     };
     if o.publish && (o.offline || o.skip_build) {
-        return Err("--publish always builds and asks the registries; --skip-build and --offline are for the dry run".into());
+        return Err("--publish never builds and always asks the registries; --skip-build and --offline are for the dry run".into());
     }
     Ok(o)
 }
@@ -235,6 +243,14 @@ pub fn shell_version_problems(crates: &[CrateInfo], packages: &[NpmPackage]) -> 
         }
         _ => Vec::new(),
     }
+}
+
+/// Why the built `paddock-ui` package is not the one of `version` (the version in the repository), or `None`.
+pub fn built_version_problem(built: &serde_json::Value, version: &str) -> Option<String> {
+    let have = built["version"].as_str().unwrap_or("none");
+    (have != version).then(|| {
+        format!("the built {LEAD_PACKAGE} has version {have}, the repository {version}: ui/dist is from another build. Next step: run the whole workflow again")
+    })
 }
 
 /// Publishing runs only in CI on the tag of this version (rule 9). `env_ci` is `CI`, `env_actions` is `GITEA_ACTIONS`, `git_ref` is `GITHUB_REF`.

@@ -7,6 +7,8 @@
 //!   tag would publish; it uploads nothing.
 //! - `--skip-build` is the dry run on the existing `ui/dist` (CI, after its build steps); `--offline` the dry run without asking the
 //!   registries which versions they already have; `--publish` only in CI on a `v*` tag (publish.yml, rule 9), and it refuses elsewhere.
+//!   It holds the registry credentials, so it builds nothing and runs no package's scripts: it uploads the `ui/dist` publish.yml's gates job
+//!   made, and crates without cargo's verify build, which that job runs.
 //!
 //! Held back, never published: crates and npm packages still marked as scaffolds (`[package.metadata.paddock] scaffold = true`,
 //! `"paddock": { "scaffold": true }`), crates with `publish = false`, and versions the registry already has (a crate bumps its own version
@@ -179,11 +181,16 @@ pub fn run(
         return Err(format!("refusing to continue:\n  {}", problems.join("\n  ")));
     }
 
-    io::prepare_npm(procs, root, opts.skip_build)?;
+    io::prepare_npm(procs, root, opts.builds())?;
     let entries = io::entry_points(&ui.join("projects/paddock-ui"))?;
     let dist_text =
         std::fs::read_to_string(ui.join("dist/paddock-ui/package.json")).map_err(|e| format!("cannot read the built package.json: {e}"))?;
     let dist_pkg: Value = serde_json::from_str(&dist_text).map_err(|e| format!("the built package.json: {e}"))?;
+    if opts.publish
+        && let Some(p) = rules::built_version_problem(&dist_pkg, lead.as_ref().map_or("", |l| l.version.as_str()))
+    {
+        return Err(p);
+    }
     let missing = rules::missing_exports(&entries, &dist_pkg);
     if !missing.is_empty() {
         return Err(format!("the built {LEAD_PACKAGE} does not export: {}", missing.join(", ")));

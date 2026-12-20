@@ -4,6 +4,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Publishing: no build or install beside the credentials
+- `./dev packages publish --publish` builds nothing: it uploads the `ui/dist` that `publish.yml`'s gates job built, refuses one of another version,
+  and uploads crates without cargo's verify build, which the gates job runs instead. The dry run is as before.
+
 ### `./dev ci run-test`: one browser test N times
 - `--app <app> --spec <file:line> --project <browser> --repeat <1..200>` (Linux) repeats one Playwright test of an app on a pushed branch with the
   app's own end-to-end commands, no retry and one worker, and reports passed, failed and not run. A failed repeat is red; fewer repeats
