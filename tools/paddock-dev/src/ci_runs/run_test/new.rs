@@ -35,12 +35,50 @@ fn workspace_of(git: &Git, rev: &str, path: &str) -> Result<Option<String>, Stri
     Ok(None)
 }
 
-/// The Rust tests at `head` that `base` lacks in the changed files, by workspace (a name that only moved between changed files is not
-/// new). A path outside every workspace is an error: its tests would be left out unsaid.
-pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+/// The systems a test is compiled out of, from the `#[cfg(..)]` lines just above its `fn` (lexical: a cfg on a module or the file is not
+/// seen, so such a test missing on a system is reported as missing, never as excluded).
+fn cfg_excluded(text: &str, name: &str) -> Vec<&'static str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(at) = lines.iter().position(|l| l.contains(&format!("fn {name}("))) else {
+        return Vec::new();
+    };
+    let attrs: String = lines[at.saturating_sub(6)..at]
+        .iter()
+        .filter(|l| l.trim_start().starts_with("#[cfg("))
+        .copied()
+        .collect();
+    let any = |ws: &[&str]| ws.iter().any(|w| attrs.contains(w));
+    let mut out = Vec::new();
+    if any(&[
+        "cfg(unix)",
+        "cfg(target_os = \"linux\")",
+        "cfg(target_os = \"macos\")",
+        "cfg(not(windows))",
+        "cfg(not(target_os = \"windows\"))",
+    ]) {
+        out.push("windows");
+    }
+    if any(&[
+        "cfg(windows)",
+        "cfg(target_os = \"windows\")",
+        "cfg(target_os = \"macos\")",
+        "cfg(not(unix))",
+        "cfg(not(target_os = \"linux\"))",
+    ]) {
+        out.push("linux");
+    }
+    out
+}
+
+/// New tests by workspace: each name with the systems it is compiled out of.
+pub type Added = BTreeMap<String, BTreeMap<String, Vec<&'static str>>>;
+
+/// The Rust tests at `head` that `base` lacks in the changed files, by workspace and with the systems each is compiled out of (a name
+/// that only moved between changed files is not new). A path outside every workspace is an error: its tests would be left out unsaid.
+pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Added, String> {
     let paths: Vec<String> = git.changed_paths(base, head)?.into_iter().filter(|p| p.ends_with(".rs")).collect();
     let mut before = BTreeSet::new();
-    let mut after: Vec<(String, String)> = Vec::new();
+    let mut after: Vec<(String, String, Vec<&'static str>)> = Vec::new();
     for p in &paths {
         if let Some(text) = git.text_at(base, p)? {
             before.extend(testnames::names(p, &text)?);
@@ -51,13 +89,16 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<BTreeMap<String,
                 continue;
             }
             let ws = workspace_of(git, head, p)?.ok_or_else(|| format!("{p} is in no Cargo workspace at the branch head"))?;
-            after.extend(names.into_iter().map(|n| (ws.clone(), n)));
+            after.extend(names.into_iter().map(|n| {
+                let skip = cfg_excluded(&text, &n);
+                (ws.clone(), n, skip)
+            }));
         }
     }
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (ws, n) in after {
+    let mut out = Added::new();
+    for (ws, n, skip) in after {
         if !before.contains(&n) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            out.entry(ws).or_default().insert(n);
+            out.entry(ws).or_default().insert(n, skip);
         }
     }
     Ok(out)
@@ -65,8 +106,8 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<BTreeMap<String,
 
 /// One run per workspace: its folder and the filterset that selects the names by the end of the test path (`(^|::)a|b$`; the module is not
 /// known here, so a same-named old test may run too, which only costs time). Over [`MAX_NEW`] names or a too long filter is an error.
-pub fn plan(added: &BTreeMap<String, BTreeSet<String>>) -> Result<Vec<(String, String)>, String> {
-    let total: usize = added.values().map(BTreeSet::len).sum();
+pub fn plan(added: &Added) -> Result<Vec<(String, String)>, String> {
+    let total: usize = added.values().map(BTreeMap::len).sum();
     if total > MAX_NEW {
         return Err(format!(
             "{total} added tests, more than the {MAX_NEW} one command runs: run the plan's tests with a landing trial instead"
@@ -75,12 +116,35 @@ pub fn plan(added: &BTreeMap<String, BTreeSet<String>>) -> Result<Vec<(String, S
     added
         .iter()
         .map(|(ws, names)| {
-            let alt = names.iter().cloned().collect::<Vec<_>>().join("|");
+            let alt = names.keys().cloned().collect::<Vec<_>>().join("|");
             filter(&format!("test(/(^|::)({alt})$/)"))
                 .map(|f| (ws.clone(), f))
                 .map_err(|e| format!("{ws}: {e}"))
         })
         .collect()
+}
+
+/// What one system ran of the named tests: the line, and whether it is a failure to measure. `ran` are the test names the run's log shows.
+/// A name compiled out of `os` (see [`cfg_excluded`]) is said as such, not as missing; no test at all is not measured unless every name
+/// is compiled out there.
+pub fn coverage(names: &BTreeMap<String, Vec<&'static str>>, os: &str, ran: &[String]) -> (String, bool) {
+    let ran_it = |n: &str| ran.iter().any(|r| r == n || r.ends_with(&format!("::{n}")));
+    let (mut missing, mut excluded, mut ok) = (Vec::new(), Vec::new(), 0);
+    for (n, skip) in names {
+        match (ran_it(n), skip.contains(&os)) {
+            (true, _) => ok += 1,
+            (false, true) => excluded.push(n.as_str()),
+            (false, false) => missing.push(n.as_str()),
+        }
+    }
+    let mut line = format!("{ok} of {} ran", names.len());
+    if !excluded.is_empty() {
+        line.push_str(&format!("; compiled out on {os} by cfg: {}", excluded.join(", ")));
+    }
+    if !missing.is_empty() {
+        line.push_str(&format!("; did not run: {}", missing.join(", ")));
+    }
+    (line, ok == 0 && excluded.len() < names.len() || !missing.is_empty())
 }
 
 fn not_measured(what: String, next: &str) -> CliError {
@@ -148,15 +212,20 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
                 root: a.root.clone(),
             };
             let (line, e) = match super::command(&sub) {
-                Ok(r) => (
-                    format!(
-                        "{} {ws}: {} (run {})",
-                        os.input(),
-                        r.data["verdict"].as_str().unwrap_or("not measured"),
-                        r.data["run"]
-                    ),
-                    r.exit,
-                ),
+                Ok(r) => {
+                    let ran: Vec<String> = r.data["tests"]
+                        .as_array()
+                        .map(|t| t.iter().filter_map(|t| t["test"].as_str().map(str::to_string)).collect())
+                        .unwrap_or_default();
+                    let (what, bad) = coverage(&added[ws], os.input(), &ran);
+                    let e = if bad && matches!(r.exit, Exit::Ok) {
+                        Exit::NotMeasured
+                    } else {
+                        r.exit
+                    };
+                    let verdict = r.data["verdict"].as_str().unwrap_or("not measured");
+                    (format!("{} {ws}: {verdict} (run {}): {what}", os.input(), r.data["run"]), e)
+                }
                 Err(e) => (format!("{} {ws}: not measured: {}", os.input(), e.text()), Exit::NotMeasured),
             };
             lines.push(line);
@@ -224,7 +293,7 @@ mod tests {
         let git = Git::new(d.path());
         let added = added_tests(&git, "main", "fix/x").unwrap();
         assert_eq!(added.len(), 1);
-        assert_eq!(added["ws"].iter().collect::<Vec<_>>(), ["new_one"]);
+        assert_eq!(added["ws"].keys().collect::<Vec<_>>(), ["new_one"]);
         // positive control: hiding the signal (the same ref on both sides) finds nothing.
         assert!(added_tests(&git, "main", "main").unwrap().is_empty());
         assert_eq!(plan(&added).unwrap(), [("ws".to_string(), "test(/(^|::)(new_one)$/)".to_string())]);
@@ -232,9 +301,31 @@ mod tests {
 
     #[test]
     fn more_than_the_most_or_a_filter_that_is_too_long_is_not_planned() {
-        let many: BTreeSet<String> = (0..=MAX_NEW).map(|i| format!("t{i}")).collect();
+        let many: BTreeMap<String, Vec<&str>> = (0..=MAX_NEW).map(|i| (format!("t{i}"), Vec::new())).collect();
         assert!(plan(&BTreeMap::from([("ws".to_string(), many)])).unwrap_err().contains("more than"));
-        let long: BTreeSet<String> = (0..50).map(|i| format!("{}_{i}", "x".repeat(60))).collect();
+        let long: BTreeMap<String, Vec<&str>> = (0..50).map(|i| (format!("{}_{i}", "x".repeat(60)), Vec::new())).collect();
         assert!(plan(&BTreeMap::from([("ws".to_string(), long)])).is_err());
+    }
+
+    #[test]
+    fn what_ran_is_compared_with_the_names_and_a_cfg_exclusion_is_said_as_such() {
+        let names: BTreeMap<String, Vec<&'static str>> =
+            BTreeMap::from([("a".into(), vec![]), ("only_unix".into(), vec!["windows"]), ("c".into(), vec![])]);
+        let ran = ["m::a".to_string(), "c".to_string()];
+        assert_eq!(
+            coverage(&names, "linux", &ran),
+            ("2 of 3 ran; did not run: only_unix".to_string(), true)
+        );
+        assert_eq!(
+            coverage(&names, "windows", &ran),
+            ("2 of 3 ran; compiled out on windows by cfg: only_unix".to_string(), false)
+        );
+        // nothing ran: not measured, unless every name is compiled out there.
+        assert!(coverage(&names, "windows", &[]).1);
+        let all: BTreeMap<String, Vec<&'static str>> = BTreeMap::from([("u".into(), vec!["windows"])]);
+        assert!(!coverage(&all, "windows", &[]).1);
+        // the cfg lines above a fn are read, a module's are not.
+        assert_eq!(cfg_excluded("#[cfg(unix)]\n#[test]\nfn u() {}\n", "u"), ["windows"]);
+        assert!(cfg_excluded("#[test]\nfn u() {}\n", "u").is_empty());
     }
 }
