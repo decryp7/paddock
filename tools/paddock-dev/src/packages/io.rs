@@ -178,26 +178,70 @@ pub fn list_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage, out: &mut dy
         let rel = Path::new(&p.dist).strip_prefix(root).unwrap_or(Path::new(&p.dist));
         return Err(format!("{} is not built: {} is missing", p.name, rel.display()));
     }
-    let info = npm_info(procs, root, &p.dist)?;
-    print_npm(p, &info, out);
+    let text = procs.capture(
+        "npm",
+        &["pack", &p.dist, "--dry-run", "--json", "--ignore-scripts"],
+        &root.join("ui"),
+    )?;
+    let info: Value = serde_json::from_str(&text).map_err(|e| format!("npm pack gave no JSON: {e}"))?;
+    let info = &info[0];
+    out(&format!(
+        "\nnpm {} {} ({} files, {} bytes packed)",
+        p.name, p.version, info["entryCount"], info["size"]
+    ));
+    for f in info["files"].as_array().into_iter().flatten() {
+        out(&format!("  {}", f["path"].as_str().unwrap_or("")));
+    }
     Ok(())
 }
 
-/// As [`list_npm`], for the packed file a publishing run uploads: it must be there, a plain file, and hold the package it stands for.
-pub fn list_packed(procs: &mut dyn Procs, root: &Path, p: &NpmPackage, out: &mut dyn FnMut(&str)) -> Result<(), String> {
-    let file = p.packed();
+/// Unpacks the packed file of `p` ([`NpmPackage::packed`]) into its folder `p.dist` for a publishing run, and checks it before npm sees it: only
+/// plain files and folders, all below the one top folder, and a package.json that [`rules::packed_problem`] passes.
+pub fn unpack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<(), String> {
+    let (file, dist) = (p.packed(), Path::new(&p.dist));
     if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
         return Err(format!(
             "{} is missing: publish.yml's gates job packs it (--pack) and the publish job receives it. Next step: read the log of both",
             file.strip_prefix(root).unwrap_or(&file).display()
         ));
     }
-    let info = npm_info(procs, root, &file.to_string_lossy())?;
-    if let Some(problem) = rules::packed_problem(&info, p) {
+    let shown = file.display();
+    let packed = file.to_string_lossy().into_owned();
+    // The kind of every entry first: a link would let a later entry write outside the folder.
+    let kinds = procs.capture("tar", &["-tvzf", &packed], root)?;
+    if kinds.trim().is_empty() || kinds.lines().any(|l| !l.starts_with(['-', 'd'])) {
+        return Err(format!(
+            "{shown} holds something else than plain files and folders: it is not published"
+        ));
+    }
+    let fresh = file.with_extension("unpacked");
+    for old in [fresh.as_path(), dist] {
+        if old.exists() {
+            std::fs::remove_dir_all(old).map_err(|e| format!("cannot remove {}: {e}", old.display()))?;
+        }
+    }
+    std::fs::create_dir_all(&fresh).map_err(|e| format!("cannot make {}: {e}", fresh.display()))?;
+    procs.run("tar", &["-xzf", &packed, "-C", &fresh.to_string_lossy()], root)?;
+    let top: Vec<_> = std::fs::read_dir(&fresh)
+        .map_err(|e| format!("cannot read {}: {e}", fresh.display()))?
+        .filter_map(|e| e.ok().map(|e| e.file_name()))
+        .collect();
+    if top != ["package"] {
+        return Err(format!(
+            "{shown} is not laid out as npm packs (one folder `package`): it is not published"
+        ));
+    }
+    let json = |path: PathBuf| -> Result<Value, String> {
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let folder = dist.file_name().unwrap_or_default();
+    let source = json(root.join("ui/projects").join(folder).join("package.json"))?;
+    if let Some(problem) = rules::packed_problem(&json(fresh.join("package/package.json"))?, &source, p) {
         return Err(problem);
     }
-    print_npm(p, &info, out);
-    Ok(())
+    std::fs::rename(fresh.join("package"), dist).map_err(|e| format!("cannot put {shown} into {}: {e}", dist.display()))?;
+    std::fs::remove_dir(&fresh).map_err(|e| format!("cannot remove {}: {e}", fresh.display()))
 }
 
 /// Packs the built npm package into the one file [`NpmPackage::packed`] names.
@@ -225,23 +269,6 @@ pub fn pack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<()
     };
     std::fs::rename(one, &file).map_err(|e| fail("name", e))?;
     std::fs::remove_dir(&fresh).map_err(|e| fail("clean up after", e))
-}
-
-/// npm's reading of a package (a folder or a packed file): name, version, files. It runs no script and unpacks nothing.
-fn npm_info(procs: &mut dyn Procs, root: &Path, what: &str) -> Result<Value, String> {
-    let text = procs.capture("npm", &["pack", what, "--dry-run", "--json", "--ignore-scripts"], &root.join("ui"))?;
-    let mut info: Value = serde_json::from_str(&text).map_err(|e| format!("npm pack gave no JSON: {e}"))?;
-    Ok(info[0].take())
-}
-
-fn print_npm(p: &NpmPackage, info: &Value, out: &mut dyn FnMut(&str)) {
-    out(&format!(
-        "\nnpm {} {} ({} files, {} bytes packed)",
-        p.name, p.version, info["entryCount"], info["size"]
-    ));
-    for f in info["files"].as_array().into_iter().flatten() {
-        out(&format!("  {}", f["path"].as_str().unwrap_or("")));
-    }
 }
 
 /// Publishes one crate with `cargo hakari publish` (which drops the dependency on the workspace-hack crate for the upload and puts it
@@ -292,7 +319,7 @@ impl Drop for Scratch {
     }
 }
 
-/// Publishes one packed npm package ([`NpmPackage::packed`]) with a throw-away config file (mode 0600, under `ui_dir/dist`) that carries the credential.
+/// Publishes one npm package with a throw-away config file (mode 0600, under `ui_dir/dist`) that carries the credential.
 pub fn publish_npm(procs: &mut dyn Procs, p: &NpmPackage, vars: &dyn Vars, ui_dir: &Path, out: &mut dyn FnMut(&str)) -> Result<(), String> {
     let get = |k: &str| vars.get(k).and_then(|v| Secret::new(v.to_string_lossy().into_owned()).ok());
     let (basic, token) = (get("PACKAGE_AUTH"), get("PACKAGE_TOKEN"));
@@ -313,7 +340,7 @@ pub fn publish_npm(procs: &mut dyn Procs, p: &NpmPackage, vars: &dyn Vars, ui_di
         "npm",
         &[
             "publish",
-            &p.packed().to_string_lossy(),
+            &p.dist,
             "--ignore-scripts",
             "--userconfig",
             &npmrc_s,

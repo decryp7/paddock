@@ -1,9 +1,9 @@
 //! `./dev packages publish` and `jobs::crate_coverage` (ADR 0123 §6): every behaviour of `scripts/publish.mjs` has a test here, ported from
 //! `scripts/publish.test.mjs` or written new where the script had none, driven through the port traits (no cargo, npm or network).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::packages::io::{
-    Done, Procs, RealProcs, entry_points, list_crate, list_npm, list_packed, npm_packages, pack_npm, publish_crate, publish_npm,
-};
+use paddock_dev::packages::io::{Done, Procs, entry_points, list_crate, list_npm, npm_packages, publish_crate, publish_npm};
+#[cfg(unix)]
+use paddock_dev::packages::io::{RealProcs, pack_npm, unpack_npm};
 use paddock_dev::packages::net::{Net, Reply, create_release, link_packages, registry_versions};
 use paddock_dev::packages::rules::*;
 use paddock_env::MapVars;
@@ -70,63 +70,109 @@ fn an_unknown_flag_fails_and_publish_cannot_skip_the_build_or_the_registries() {
     assert!(parse_args(&args(&["--publish"])).unwrap().publish);
 }
 
-/// The file a publishing run uploads was made by a job that ran foreign code: it goes out only as the package it stands for.
-#[test]
-fn a_packed_package_of_another_name_or_version_or_a_missing_one_is_refused() {
-    let d = tempfile::tempdir().unwrap();
-    let mut p = npm("@decryp7/paddock-ui", "0.2.0");
-    p.dist = d.path().join("ui/dist/paddock-ui").to_string_lossy().into_owned();
-    assert_eq!(p.packed(), d.path().join("ui/dist/packed/paddock-ui.tgz"));
-    let read = |name: &str, version: &str| {
-        let mut procs = FakeProcs {
-            text: json!([{"name": name, "version": version, "entryCount": 1, "size": 2, "files": []}]).to_string(),
-            ..FakeProcs::default()
-        };
-        let r = list_packed(&mut procs, d.path(), &p, &mut |_| {});
-        (r, procs.seen)
-    };
-    let (missing, started) = read("@decryp7/paddock-ui", "0.2.0");
-    assert!(missing.unwrap_err().contains("is missing") && started.is_empty());
-    std::fs::create_dir_all(d.path().join("ui/dist/packed")).unwrap();
-    std::fs::write(p.packed(), "x").unwrap();
-    let (ok, started) = read("@decryp7/paddock-ui", "0.2.0");
-    assert_eq!(ok, Ok(()));
-    assert!(started[0].1.contains(&p.packed().to_string_lossy().into_owned()));
-    let version = read("@decryp7/paddock-ui", "0.3.0").0.unwrap_err();
-    assert!(version.contains("holds @decryp7/paddock-ui 0.3.0"), "{version}");
-    let name = read("@decryp7/other", "0.2.0").0.unwrap_err();
-    assert!(name.contains("holds @decryp7/other 0.2.0"), "{name}");
-}
-
-/// With the real npm, which needs no network for it: the pack has the name the publishing job asks for, and no script of the package runs.
-#[test]
-fn packing_leaves_one_file_per_package_that_npm_reads_back() {
+/// A folder `ui` with the source and the built package `paddock-ui`, whose built package.json is `built`, packed by the real npm; `None` when
+/// this machine has no npm. npm needs no network for it.
+#[cfg(unix)]
+fn packed_ui(built: &Value) -> Option<(tempfile::TempDir, NpmPackage)> {
     let npm_there = paddock_testkit::TestCommand::new("npm").arg("--version").output();
     if !npm_there.is_ok_and(|o| o.status.success()) {
         paddock_testkit::not_measured!("npm is not on this machine. Next step: install Node");
-        return;
+        return None;
     }
     let d = tempfile::tempdir().unwrap();
     let dist = d.path().join("ui/dist/paddock-ui");
-    std::fs::create_dir_all(&dist).unwrap();
-    let script = r#"node -e \"require('fs').writeFileSync('ran','')\""#;
-    let manifest = format!(r#"{{"name":"@decryp7/paddock-ui","version":"0.2.0","scripts":{{"prepack":"{script}"}}}}"#);
-    std::fs::write(dist.join("package.json"), manifest).unwrap();
+    let source = d.path().join("ui/projects/paddock-ui");
+    for (dir, json) in [(&dist, built), (&source, &manifest())] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("package.json"), json.to_string()).unwrap();
+    }
     let mut p = npm("@decryp7/paddock-ui", "0.2.0");
     p.dist = dist.to_string_lossy().into_owned();
-    // Twice: a pack that is there is replaced.
-    for _ in 0..2 {
-        pack_npm(&mut RealProcs, d.path(), &p).unwrap();
-    }
+    pack_npm(&mut RealProcs, d.path(), &p).unwrap();
+    Some((d, p))
+}
+
+#[cfg(unix)]
+fn manifest() -> Value {
+    json!({
+        "name": "@decryp7/paddock-ui",
+        "version": "0.2.0",
+        "scripts": {"prepack": "node -e \"require('fs').writeFileSync('ran','')\""},
+        "publishConfig": {"access": "public"}
+    })
+}
+
+// windows-twin: none: packages are packed and published by publish.yml on Linux only
+#[cfg(unix)]
+#[test]
+fn a_package_is_packed_into_one_file_and_unpacked_again_and_none_of_its_scripts_run() {
+    let Some((d, p)) = packed_ui(&manifest()) else { return };
+    // Again: a pack that is there is replaced.
+    pack_npm(&mut RealProcs, d.path(), &p).unwrap();
     let left: Vec<_> = std::fs::read_dir(d.path().join("ui/dist/packed"))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(left, ["paddock-ui.tgz"]);
-    assert!(!dist.join("ran").exists(), "npm ran a script of the package");
-    let mut out = Vec::new();
-    list_packed(&mut RealProcs, d.path(), &p, &mut |l| out.push(l.to_string())).unwrap();
-    assert!(out[0].contains("npm @decryp7/paddock-ui 0.2.0 (1 files"), "{out:?}");
+    let dist = Path::new(&p.dist);
+    std::fs::write(dist.join("left over"), "").unwrap();
+    unpack_npm(&mut RealProcs, d.path(), &p).unwrap();
+    let files: Vec<_> = std::fs::read_dir(dist).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(files, ["package.json"], "only what was packed, and no mark of a script");
+}
+
+/// The packed file was made by a job that ran foreign code, and npm applies its `publishConfig` to the upload that carries the login.
+// windows-twin: none: packages are packed and published by publish.yml on Linux only
+#[cfg(unix)]
+#[test]
+fn a_packed_package_with_another_name_version_or_npm_setting_is_refused() {
+    for (key, value, said) in [
+        ("name", json!("@decryp7/other"), "holds @decryp7/other 0.2.0"),
+        ("version", json!("0.3.0"), "holds @decryp7/paddock-ui 0.3.0"),
+        (
+            "publishConfig",
+            json!({"access": "public", "proxy": "http://127.0.0.1:1", "strict-ssl": false}),
+            "other npm settings",
+        ),
+        ("__proto__", json!({"publishConfig": {}}), "other npm settings"),
+    ] {
+        let mut built = manifest();
+        built[key] = value;
+        let Some((d, p)) = packed_ui(&built) else { return };
+        let refused = unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err();
+        assert!(refused.contains(said) && refused.contains("not published"), "{key}: {refused}");
+    }
+}
+
+// windows-twin: none: packages are packed and published by publish.yml on Linux only
+#[cfg(unix)]
+#[test]
+fn a_packed_file_that_is_missing_or_holds_a_link_or_a_second_folder_is_refused() {
+    let Some((d, p)) = packed_ui(&manifest()) else { return };
+    let dist = Path::new(&p.dist);
+    let repack = |names: &[&str]| {
+        let dir = d.path().join("made");
+        let out = paddock_testkit::TestCommand::new("tar")
+            .arg("-czf")
+            .arg(p.packed())
+            .args(names)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err()
+    };
+    std::fs::create_dir_all(d.path().join("made/package")).unwrap();
+    std::fs::create_dir_all(d.path().join("made/other")).unwrap();
+    std::fs::copy(dist.join("package.json"), d.path().join("made/package/package.json")).unwrap();
+    let second = repack(&["package", "other"]);
+    assert!(second.contains("one folder `package`"), "{second}");
+    std::os::unix::fs::symlink("/", d.path().join("made/package/link")).unwrap();
+    let link = repack(&["package"]);
+    assert!(link.contains("plain files and folders"), "{link}");
+    std::fs::remove_file(p.packed()).unwrap();
+    let missing = unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err();
+    assert!(missing.contains("paddock-ui.tgz is missing"), "{missing}");
 }
 
 /// publish.yml's publishing job receives one file for each package the repository publishes.
@@ -865,11 +911,6 @@ fn an_npm_package_is_published_with_a_private_throw_away_config_that_is_removed_
     assert!(
         procs.seen[0].1.iter().any(|a| a == "--ignore-scripts"),
         "a package's own scripts never run beside the credential"
-    );
-    let uploaded = Path::new(&procs.seen[0].1[1]);
-    assert!(
-        uploaded.ends_with("packed/paddock-ui.tgz"),
-        "the packed file is uploaded, not a folder: {uploaded:?}"
     );
     let file = procs.seen[0].1.last().unwrap();
     assert!(!Path::new(file).exists(), "the throw-away config file is removed");

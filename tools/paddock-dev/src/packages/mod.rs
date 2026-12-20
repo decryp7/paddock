@@ -8,7 +8,7 @@
 //! - `--skip-build` is the dry run on the existing `ui/dist` (CI, after its build steps); `--offline` the dry run without asking the
 //!   registries which versions they already have; `--publish` only in CI on a `v*` tag (publish.yml, rule 9), and it refuses elsewhere.
 //!   It holds the registry credentials, so it builds nothing and runs no package's scripts. It uploads the npm packages as the packed files
-//!   publish.yml's gates job made (`--pack`), unopened but for npm's reading of name and version, and crates without cargo's verify build,
+//!   publish.yml's gates job made (`--pack`), after it has checked what is in them ([`io::unpack_npm`]), and crates without cargo's verify build,
 //!   which that job runs.
 //! - `--pack` is the dry run that leaves those files, `ui/dist/packed/<folder>.tgz`.
 //!
@@ -184,7 +184,7 @@ pub fn run(
     }
 
     let entries = io::entry_points(&ui.join("projects/paddock-ui"))?;
-    // A publishing run uploads packed files it only reads; the dry run that made them checked what the built package exports.
+    // A publishing run takes the packed files; the dry run that made them checked what the built package exports.
     if !opts.publish {
         io::prepare_npm(procs, root, !opts.skip_build)?;
         let dist_text = std::fs::read_to_string(ui.join("dist/paddock-ui/package.json"))
@@ -201,10 +201,9 @@ pub fn run(
     }
     for p in &packages {
         if opts.publish {
-            io::list_packed(procs, root, p, out)?;
-        } else {
-            io::list_npm(procs, root, p, out)?;
+            io::unpack_npm(procs, root, p)?;
         }
+        io::list_npm(procs, root, p, out)?;
         if opts.pack {
             io::pack_npm(procs, root, p)?;
         }

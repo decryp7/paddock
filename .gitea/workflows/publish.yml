@@ -125,8 +125,8 @@ jobs:
         with:
           node-version: 24
 
-      # Two packed files at paths written here. They come from a job that ran foreign code: npm uploads them unopened, after `./dev` has
-      # compared name and version. A new public package in ui/projects adds its line.
+      # Two packed files at paths written here. They come from a job that ran foreign code: `./dev` compares name, version and
+      # npm settings with the repository before npm sees them. A new public package in ui/projects adds its line.
       - name: Receive the packed npm packages (no credential)
         run: |
           node conformance/ci/receive-artifacts.mjs --max-bytes 100000000 --artifact npm-packages \

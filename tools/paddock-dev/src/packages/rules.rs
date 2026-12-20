@@ -208,8 +208,8 @@ pub struct NpmPackage {
 }
 
 impl NpmPackage {
-    /// The package as one file: `ui/dist/packed/<folder>.tgz`. The gates job makes it, the job with the credentials uploads it unopened: a
-    /// file with a name we choose, where a folder would take the paths another job chose (ER-54).
+    /// The package as one file: `ui/dist/packed/<folder>.tgz`. The gates job makes it, the job with the credentials receives it under a
+    /// name we choose and checks what is in it (ER-54).
     pub fn packed(&self) -> std::path::PathBuf {
         let dist = std::path::Path::new(&self.dist);
         let folder = dist.file_name().unwrap_or_default().to_string_lossy();
@@ -250,19 +250,24 @@ pub fn shell_version_problems(crates: &[CrateInfo], packages: &[NpmPackage]) -> 
     }
 }
 
-/// Why a packed file is not the package `p` of this repository, or `None`. `info` is npm's reading of it: the file comes from a job that ran
-/// foreign code, so it may not go out under another name or version.
-pub fn packed_problem(info: &serde_json::Value, p: &NpmPackage) -> Option<String> {
-    let text = |k: &str| info[k].as_str().unwrap_or("none").to_string();
+/// Why the package.json of a packed file may not be published as `p`, or `None`. The file comes from a job that ran foreign code. Beside another
+/// name or version it may not carry npm settings of its own: npm applies every setting in `publishConfig` to the upload, a proxy and
+/// `strict-ssl` included, and so a package could send the registry login to another server (shown on 2026-12-20 with npm 11.19 and a dummy
+/// login). `source` is the package.json of the repository.
+pub fn packed_problem(packed: &serde_json::Value, source: &serde_json::Value, p: &NpmPackage) -> Option<String> {
+    let text = |k: &str| packed[k].as_str().unwrap_or("none").to_string();
     let (name, version) = (text("name"), text("version"));
-    (name != p.name || version != p.version).then(|| {
-        format!(
-            "{} holds {name} {version}, not {} {}. Next step: run the whole workflow again",
-            p.packed().display(),
-            p.name,
-            p.version
-        )
-    })
+    let what = if name != p.name || version != p.version {
+        format!("holds {name} {version}, not {} {}", p.name, p.version)
+    } else if packed["publishConfig"] != source["publishConfig"] || packed.get("__proto__").is_some() {
+        "has other npm settings (publishConfig) than the repository's package.json".to_string()
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{} {what}: it is not published. Next step: read the log of the gates job",
+        p.packed().display()
+    ))
 }
 
 /// Publishing runs only in CI on the tag of this version (rule 9). `env_ci` is `CI`, `env_actions` is `GITEA_ACTIONS`, `git_ref` is `GITHUB_REF`.

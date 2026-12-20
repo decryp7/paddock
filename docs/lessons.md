@@ -5807,8 +5807,11 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   bad package could have pushed to the repository or published one. Found by reading; no sign it was used.
 - **The rule (ER-54, decision 820 of 2026-12-20):** a secret goes only to a step that runs no foreign code and leaves no process behind.
 - **Now.** The gates job builds and checks what a tag publishes, without a credential; the publish job receives two packed npm files by name
-  (`conformance/ci/receive-artifacts.mjs`), compares name and version, installs and builds no package (`--no-verify`, `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. Every job that can
+  (`conformance/ci/receive-artifacts.mjs`), compares name, version and npm settings, installs and builds no package (`--no-verify`,
+  `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. Every job that can
   write checks out with `persist-credentials: false`. `tests/it/write_jobs.rs` reads every workflow for it.
+- **A package also brings settings.** npm applies everything in a package's `publishConfig` to the upload, a proxy and `strict-ssl` included:
+  a package with a proxy of its own got the (dummy) login in a trial. So `./dev` refuses a `publishConfig` that is not the repository's.
 - **Found on the way.** Built from its package, without the workspace hack, `paddock-env` did not compile: three crates used `log`'s key-values
   without its feature. `packages.rs` now compares use and manifest; the gates job builds every crate from its package.
 - **Still open:** Debrief's, the demos' and the shared release job still unpack artifacts with the download action (the list in

@@ -6,7 +6,7 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### Publishing: no build or install beside the credentials
 - `./dev packages publish --publish` builds nothing: it uploads the npm packages that `publish.yml`'s gates job packed (the dry run's new
-  `--pack`), refuses one of another name or version, and uploads crates without cargo's verify build, which the gates job runs instead.
+  `--pack`), refuses one with another name, version or npm setting (`publishConfig`), and uploads crates without cargo's verify build, which the gates job runs instead.
 - `paddock-env`, `paddock-proc` and `paddock-packs` ask for the `kv` feature of `log` they use, so they compile from their packages.
 
 ### `./dev ci run-test`: one browser test N times
