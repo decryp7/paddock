@@ -12,6 +12,9 @@ Conventional Commits; one semver tag for the whole repo.
   A running server of 0.20.1 stays until `./dev sccache restart` (the tool never replaces it by itself); entries written by either
   version are read by the other. The CI image keeps 0.20.1 until it is rebuilt (`ci-image/VERSION` is not bumped here): jobs download the
   pinned 0.22.0 into the tool cache meanwhile.
+  The setup format is now 3: an older tool with the format check refuses to restart a server this tool started, and a tool that finds a
+  server of another release than its pin says so once, naming both releases and `./dev sccache restart`. Known limit: the crate-level
+  `env!("OUT_DIR")` used as a value gives checkout 2 the path of checkout 1 (docs/benchmarks.md); none of our code does that.
 
 ### `paddock-proc`: a detached child sees only the variables its caller names
 - `spawn_detached` and `spawn_detached_clearing_handles` take a `DetachedEnv`: `Only(names)` clears the environment and gives back those names,

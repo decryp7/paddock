@@ -4909,15 +4909,27 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Hit rate across two checkouts**, `cargo build --locked` of `tools/throttle` (219 packages, 105 compiles through the wrapper), the
   second one from another path with the same sources, `SCCACHE_BASEDIRS` naming both, one server and one disk folder per version:
   0.22.0 100 of 105 hits (95.2%), 0.20.1 91 of 105 (86.7%). The first build is all misses in both (0 of 105).
-- **Built results.** Of 103 rlibs, 13 differ between two builds of the same source into two target folders with no cache at all (crates
-  that embed the build path); the same 13 differ between the cached and the uncached build, and no other. So the cache changes nothing
-  that a build does not change itself.
+- **Built results, and one wrong hit the review found.** In my build of `tools/throttle`, 13 of 103 rlibs differ between two builds of the
+  same source into two target folders with no cache at all, and the same 13 differ between the cached and the uncached build; for those
+  crates the cache added nothing. That is not a proof for every crate: the independent review (`review-sccache-8e4c7013/v22`, `hit.sh`
+  and `scan.py`) reproduced a wrong hit with 0.22.0 across two checkouts, because of the change of #3051 (the build folder is taken out of
+  env-dep values such as `OUT_DIR`):
+
+  | What the crate does | Across two checkouts with 0.22.0 |
+  |---|---|
+  | `include!(concat!(env!("OUT_DIR"), "/x.rs"))`: generated source included | right |
+  | `env!("OUT_DIR")` used as a value (a path in the output) | checkout 2 gets the path of checkout 1 |
+  | a path a build script passes with `cargo:rustc-env=NAME=<path>` | checkout 2 gets the path of checkout 1 |
+
+  None of our library code is affected, and none of the 1,366 crates of our lockfiles that the review scanned; test programs are not
+  cached. A check that refuses `env!("OUT_DIR")` outside `include*!` in our library code, and path values in `cargo:rustc-env`, and the
+  scan as something to repeat when a lockfile changes, are proposed as their own branch (not built here).
 - **Old and new share entries, both ways, on the disk folder and on the S3 prefix.** A 0.22.0 server on the disk folder of a 0.20.1 run:
   5 of 5 hits; on an empty disk and the 0.20.1 run's S3 prefix: 5 of 5; and the reverse, 5 of 5 both times (plain Rust metadata
-  compiles; a crate with an `OUT_DIR` env dependency was not separately measured, see #3051 below). A 0.20.1 client works against a
+  compiles; a crate with an `OUT_DIR` env dependency: see the wrong hit above). A 0.20.1 client works against a
   0.22.0 server and a 0.22.0 client against a 0.20.1 server; neither replaces the server.
 - **Keys.** `CARGO_INCREMENTAL`, `CARGO_TERM_COLOR` and `CARGO_PKG_NAME` still change the Rust key in 0.22.0 (so `CI_KEY_ENV` stays
   needed); `CARGO_TRIM_PATHS_*` no longer does (#3114: a compile that differs only by it is a hit; in 0.20.1 a miss).
 - **S3 settings (opendal 0.59.4, #2902).** The two-level chain with `SCCACHE_ENDPOINT=host:port`, `SCCACHE_S3_USE_SSL=false`,
   `SCCACHE_REGION=auto` and a key prefix wrote and read (GET 404 then PUT, later GET 200 as a hit) against the fake store.
-- **Not measured:** Linux and Windows binaries; the real store; a crate with an `OUT_DIR` env dependency across checkouts (#3051).
+- **Not measured by me:** Linux and Windows binaries; the real store.

@@ -655,7 +655,10 @@ pub(crate) fn start_stamp(backend: &Backend, basedirs: &[(String, String)]) -> S
 /// The setup format this tool writes. It lives in its own file ([`format_file`]), never in the stamp: every older `./dev` compares the stamp
 /// text as a whole, so a new line in it would make old and new tools restart the server in turns. A recorded format above this one was
 /// written by a newer tool: an older tool never replaces what it set up (user decision 634). No file: an older tool's, format 1.
-const STAMP_FORMAT: u32 = 2;
+///
+/// 3 (sccache 0.22.0, decision 826 of 2026-12-20): an older tool that has the check above (format 2) refuses to restart, and so to put
+/// the previous release back over, a server this tool started; a tool without the check (format 1) is only warned about by this one.
+const STAMP_FORMAT: u32 = 3;
 
 /// The file beside the stamp that holds the format of the tool that started the server.
 fn format_file(run: &Path) -> PathBuf {
@@ -1338,6 +1341,15 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
                 "it was started with other base folders or another key prefix (a worktree came or went, or the prefix changed)",
             ));
         }
+        // The release the server runs, from the program the listener runs: another one than this tool pins gets one warning too.
+        if !started_here
+            && let Ok(port_n) = server_port(env).parse::<u16>()
+            && let Ok(home) = tool_cache::home(env)
+            && let Some(running) = (look.program_of)(port_n).and_then(|c| program_version(&c, &home.join("tools").join("sccache")))
+            && running != SCCACHE_VERSION
+        {
+            (look.say)(&version_notice(env, &running));
+        }
         // An `auto` run that fell back to the disk (the store is down now) keeps a server of ours that already runs the chain: its
         // second level fails soft (`l0`), and stopping it would throw away a working cache.
         let keeps_chain = matches!(&backend, Backend::Local { dir, .. } if fallback.is_some() && chain_on(&stats.stdout, dir));
@@ -1519,6 +1531,24 @@ fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, u
         )),
         Outcome::Off { reason, .. } => Err(reason),
     }
+}
+
+/// The release folder name of the `sccache` binary a listener runs (`<tools>/<version>/sccache`), when it is one of this tool's home.
+fn program_version(command: &str, tools_sccache: &Path) -> Option<String> {
+    if !is_our_program(command, tools_sccache) {
+        return None;
+    }
+    let dir = tools_sccache.to_string_lossy();
+    let rest = command.strip_prefix(dir.as_ref())?.strip_prefix('/')?;
+    rest.split_once('/').map(|(version, _)| version.to_string())
+}
+
+/// The one warning when the server in use runs another release than this tool pins (an older worktree's tool started it, or put it back).
+fn version_notice(env: &HashMap<String, String>, running: &str) -> String {
+    format!(
+        "::warning::local-sccache: the sccache server on port {} runs release {running}, but this tool pins {SCCACHE_VERSION} (an older worktree's tool started or restarted it). It is used as it is (reads and writes still work, and entries are shared across releases), but only {SCCACHE_VERSION} keeps its job slots when a client is killed. Next: run `./dev sccache restart` from a checkout of main (it waits until nothing compiles).",
+        server_port(env)
+    )
 }
 
 fn port_n_is_ours(look: &Look<'_>, port: u16, tools: &Path) -> bool {
@@ -3518,6 +3548,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A server of ours that runs another release than the pin gets one warning naming both and the next step; one that runs the pin none.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_runs_another_release_than_the_pin_is_warned_about_with_both_releases() {
+        let r = running_on_another_folder(false);
+        let pinned = r.bin.program().display().to_string();
+        let tools = Path::new(&pinned).parent().unwrap().parent().unwrap().to_path_buf();
+        let older = tools.join("0.19.0").join("sccache").display().to_string();
+        let said_with = |program: &str| {
+            let said = std::cell::RefCell::new(Vec::new());
+            let say = |l: &str| said.borrow_mut().push(l.to_string());
+            let who = look_as(program.to_string());
+            let kids = |_: u16| false;
+            let out = prepare_look(
+                &r.env,
+                Install::Never,
+                None,
+                &Look {
+                    program_of: &who,
+                    has_children: &kids,
+                    say: &say,
+                    idle_window: Duration::ZERO,
+                },
+            );
+            assert!(matches!(out, Outcome::Ready(_)), "builds go on: {out:?}");
+            said.into_inner()
+        };
+        let lines = said_with(&older);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("0.19.0") && l.contains(SCCACHE_VERSION) && l.contains("./dev sccache restart")),
+            "{lines:?}"
+        );
+        assert_eq!(calls(&r.bin), Vec::<String>::new(), "never stopped");
+        let control = said_with(&pinned);
+        assert!(
+            !control.iter().any(|l| l.contains("runs release")),
+            "positive control, the pinned release: {control:?}"
+        );
+    }
+
+    /// The setup format is 3 from sccache 0.22.0 on: an older tool with the format check then refuses to put the previous release back.
+    #[test]
+    fn the_setup_format_is_3_so_older_tools_with_the_check_refuse_to_replace_this_tools_server() {
+        assert!(STAMP_FORMAT >= 3, "red without the bump of decision 826");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(format_file(dir.path()), "3\n").unwrap();
+        assert!(!newer_setup(dir.path()), "this tool's own format is not newer");
+        std::fs::write(format_file(dir.path()), format!("{}\n", STAMP_FORMAT + 1)).unwrap();
+        assert!(newer_setup(dir.path()));
+        // What an older tool (the format it has, 2) concludes from this tool's file: newer, so it never replaces the server.
+        assert!(STAMP_FORMAT > 2);
     }
 
     /// The explicit restart waits for an in-flight compile: it stops the server only after the listener had no child for a look, and says
