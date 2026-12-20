@@ -336,7 +336,7 @@ fn no_output_of_the_nightlys_plan_holds_the_repository_owners_name() {
 }
 
 #[test]
-fn no_installer_leg_of_any_app_holds_the_repository_owners_name() {
+fn graph_no_installer_leg_of_any_app_holds_the_repository_owners_name() {
     let owner = paddock_dev::ci_server::REPO.split('/').next().unwrap();
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));
