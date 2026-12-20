@@ -359,7 +359,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             // The text audits of the changed files (crate::text_audits): named NOT MEASURED below for an inactive app.
             let changed = crate::repo_model::changed_files(&history, &req).map_err(fail)?;
             crate::text_audits::annotate(&mut plan, &graph, &changed).map_err(fail)?;
-            // The whole-tree test class gates main in the landing run only (rule NEW-whole-tree-tests-always-run).
+            // The whole-tree test class gates main in the landing run only (rule 132).
             if let Some(line) = crate::plan_whole_tree::add_to_landing_plan(&mut plan, &changed, landing && plan_app.is_none()) {
                 log(&format!("::notice::{line}"));
             }

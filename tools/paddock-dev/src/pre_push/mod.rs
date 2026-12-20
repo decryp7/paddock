@@ -463,7 +463,8 @@ fn command_in(
     // A push to main never takes the shortcut: its rows (the ones CI does not run) are due whatever record the commit has (review).
     if !matches!(shape, push_shape::Shape::Main) && known::applicable(args, &pushed) {
         let measured: Vec<&str> = bases.iter().map(|(b, _)| b.as_str()).collect();
-        // A developer's push runs the rows the landing check runs, so the landing check's record stands for it (known::Scope).
+        // A developer's push runs the rows the landing check runs and the same commit's landing record (scope land) stands for it: that record
+        // left the host tests and `conformance-tests` to the landing CI run, and `known::report` names them (known::Scope).
         let need = if matches!(shape, push_shape::Shape::Developer) {
             known::Scope::Land
         } else {
@@ -662,7 +663,7 @@ fn command_in(
         let (rest, left_out) = push_shape::skip_for_landing(std::mem::take(&mut planned));
         planned = rest;
         notes.push(format!(
-            "land push check: {left_out} slow row(s) (the host tests) are left to the landing CI run, which runs them once on the exact commit (ER-8); they are skipped here, never passed, and this run leaves a pass record of scope land: it stands for the same commit's developer push and the rows of a push to main it passed, for nothing wider (ER-33)"
+            "land push check: {left_out} row(s) (the host tests and conformance-tests) are left to the landing CI run, which runs each once on the exact commit (ER-8); they are skipped here, never passed, and this run leaves a pass record of scope land: it stands for the same commit's developer push and the rows of a push to main it passed, for nothing wider (ER-33)"
         ));
     }
     if let Some(sha) = &args.slow_held_by {
