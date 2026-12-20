@@ -29,15 +29,14 @@ run_bounded() {
   shift
   "$@" &
   _pid=$!
-  _t=0
+  _t=0 # tenths of a second: a command that has already ended costs a tenth, not a whole second to notice (eight bounded calls of one install)
   while kill -0 "$_pid" 2>/dev/null; do
-    if [ "$_t" -ge "$_lim" ]; then
+    if [ "$_t" -ge $((_lim * 10)) ]; then
       kill "$_pid" 2>/dev/null || true
       wait "$_pid" 2>/dev/null || true
       return 124
     fi
-    sleep 1
-    _t=$((_t + 1))
+    if sleep 0.1 2>/dev/null; then _t=$((_t + 1)); else sleep 1; _t=$((_t + 10)); fi # a sleep without fractions polls by the second
   done
   wait "$_pid"
 }

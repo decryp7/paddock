@@ -8,6 +8,13 @@
       "basis": "docs/benchmarks.md, 2026-12-12, hang-detector limits",
       "reads": "ui/vitest-preset.mts"
     },
+    "hung-step-only": {
+      "ms": 2000,
+      "applies": "the limit a conformance node:test gives a step it makes hang on purpose when that limit bounds only that step and nothing healthy runs under it: PADDOCK_KEPT_CLONE_TIMEOUT_FETCH of kept-clone (the fake git hangs on `fetch` and the limit is that phase's own) and SIDECAR_TIMEOUT of macos-verify-bundle.sh (the one fake sidecar of the test); read through conformance/test/helpers.mjs, and ui/projects/paddock-e2e/src/limits.test.ts fails on a literal number",
+      "measured": "at the 20 s of `script-phase` the two tests took 42.4 s (the fetch hangs twice) and 20.3 s of the conformance row, which ran 96 s in one file-parallel run (2026-12-21); no healthy phase runs under these two limits, so the value needs no margin over a healthy phase, only over the time the harness takes to start the hung step",
+      "basis": "docs/benchmarks.md, 2026-12-21, conformance tests: the long tests",
+      "reads": "conformance/test/kept-clone.test.mjs"
+    },
     "script-phase": {
       "ms": 20000,
       "applies": "the limit a conformance node:test gives a step it makes hang on purpose (PADDOCK_STABLE_WORKSPACE_TIMEOUT of stable-workspace.sh, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH of kept-clone, SIDECAR_TIMEOUT of macos-verify-bundle.sh): a limit bounds every phase, so it must stay above the slowest healthy one; read through conformance/test/helpers.mjs, and ui/projects/paddock-e2e/src/limits.test.ts fails on a literal number",

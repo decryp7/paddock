@@ -2,7 +2,7 @@
 // run step names its shell, every script and local action they reference exists, every input they use or pass is declared.
 // (The scripts themselves are tested in ci-scripts.test.mjs, tools/test and the release tests.)
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, lstatSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -306,6 +306,34 @@ test('setup-rust takes its toolchain from rust-toolchain.toml unless the job nam
   assert.match(named.calls, /toolchain install nightly /, 'a job that names a toolchain keeps it');
   const none = runToolchainStep({ TOOLCHAIN: '', GITHUB_WORKSPACE: makeTempDir('paddock-nopin-'), RUNNER_OS: 'Linux' });
   assert.match(none.calls, /toolchain install stable /, 'no file: stable, as before');
+});
+
+// ./dev's run_bounded polls in tenths of a second: a command that has already ended costs a tenth, not a whole second (every
+// `--install-toolchain` runs about eight bounded commands: 8 s of polling for no work, and three tests here paid it 3 times), and the
+// limit still counts seconds. A fake `sleep` that logs its argument and returns at once makes the count exact, with no clock.
+test('dev run_bounded polls in tenths of a second and keeps its limit in seconds', () => {
+  const text = read(join(PADDOCK, 'dev'));
+  const at = text.indexOf('run_bounded() {');
+  const fn = text.slice(at, text.indexOf('\n}\n', at) + 3);
+  assert.ok(at > 0 && fn.length > 40, 'run_bounded is found in ./dev');
+  const dir = makeTempDir('paddock-bounded-');
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const flag = join(dir, 'flag');
+  const log = join(dir, 'sleeps');
+  // The first call also sets the flag the first command waits for, so the command ends only after a poll.
+  writeFileSync(join(bin, 'sleep'), `#!/bin/sh\necho "$1" >> '${log}'\ntouch '${flag}'\nexit 0\n`, { mode: 0o755 });
+  const run = (script) => spawnSync('sh', ['-c', `${fn}\n${script}`], { env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
+  const ended = run(`run_bounded 30 sh -c 'while [ ! -f "${flag}" ]; do :; done'; echo rc=$?`);
+  assert.match(ended.stdout, /rc=0/, ended.stderr);
+  const polls = read(log).trim().split('\n');
+  assert.equal(polls[0], '0.1', 'the first poll is a tenth of a second');
+  assert.ok(!polls.includes('1'), `no whole-second poll while fractions work: ${polls}`);
+  // A command that never ends is stopped at its limit in seconds: 2 s are 20 tenths.
+  rmSync(log);
+  const hung = run(`run_bounded 2 sh -c 'while :; do :; done'; echo rc=$?`);
+  assert.match(hung.stdout, /rc=124/, hung.stderr);
+  assert.equal(read(log).trim().split('\n').length, 20, 'the limit is 2 s of tenth-second polls');
 });
 
 // A rust-toolchain.toml outranks `rustup default`, so the step settles on one toolchain with RUSTUP_TOOLCHAIN (which outranks the file):
@@ -869,17 +897,35 @@ test('stable-workspace keeps a clone at the stable path at the checkout\'s commi
 
 // CI run 7467 (spotter, Windows): the step printed nothing for over an hour and blocked the runner. Every phase is bounded now:
 // a hang ends in one ::error:: line that names the phase, and every phase logs its duration (ER-27).
-test('stable-workspace ends a hung phase with one ::error:: line naming it, and logs the duration of every phase', () => {
+// The hung phase takes its whole limit (20 s of the register's "script-phase": the limit bounds every phase, so it cannot be short), so the step
+// starts when this file loads and the test below only waits for its end: the other tests of the file run meanwhile (ER-20: nothing else
+// waits for it). The environment is its own: a folder of its own, a PATH of its own, no change to this process's.
+const hungStable = (() => {
   const root = stableFixture();
   const bin = join(root, 'bin');
   mkdirSync(bin);
   // `mv` waits for ever, as on a runner where a process left from an earlier job holds a file.
   writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "waiting for a lock" >&2\nexec sleep 120\n', { mode: 0o755 });
   // The limit bounds every phase, so it must stay above the slowest healthy one on a busy machine: the class "script-phase" of
-  // docs/test-time-limits.json (decision 392). The test asserts no elapsed time (ER-12): the one ::error:: line that names the phase
-  // proves the step ended by its limit, because the sleeping mv would otherwise end it with the move done.
+  // docs/test-time-limits.json (decision 392).
   const limit = testLimitClass('script-phase').ms / 1000;
-  const r = runStableWorkspace('macOS', root, { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_STABLE_WORKSPACE_TIMEOUT: String(limit) });
+  const script = join(PADDOCK, 'conformance', 'ci', 'host', 'stable-workspace.sh');
+  const ws = join(root, 'work', 'abc', 'hostexecutor');
+  const child = spawn('bash', ['-e', '-o', 'pipefail', script], {
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: join(root, 'home'), RUNNER_OS: 'macOS', PADDOCK_CI_SLOT: 's1', GITHUB_WORKSPACE: ws, GITHUB_ENV: join(root, 'github-env'), NAME: 'decryp7/paddock-crate', PADDOCK_STABLE_WORKSPACE_TIMEOUT: String(limit) },
+    cwd: ws,
+  });
+  let stdout = '';
+  child.stdout.on('data', (d) => { stdout += d; });
+  const done = new Promise((resolve) => child.on('close', (status) => resolve({ status, stdout })));
+  return { root, limit, done };
+})();
+
+test('stable-workspace ends a hung phase with one ::error:: line naming it, and logs the duration of every phase', async () => {
+  const { root, limit, done } = hungStable;
+  // The test asserts no elapsed time (ER-12): the one ::error:: line that names the phase proves the step ended by its limit, because the
+  // sleeping mv would otherwise end it with the move done.
+  const r = await done;
   assert.notEqual(r.status, 0);
   const errors = r.stdout.split('\n').filter((l) => l.startsWith('::error::'));
   assert.equal(errors.length, 1, r.stdout);

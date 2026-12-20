@@ -147,9 +147,9 @@ test('the main executable is the one Info.plist names, even when a sidecar sorts
 });
 
 test('a sidecar that hangs is stopped after SIDECAR_TIMEOUT and fails the bundle', { skip }, () => {
-  // The limit is the register's class "script-phase" (decision 392). The test asserts no elapsed time (ER-12): the message that names the
+  // The limit is the register's class "hung-step-only" (decision 392): it bounds only the sidecar the test makes hang. The test asserts no elapsed time (ER-12): the message that names the
   // sidecar proves the run ended by its limit, because the 60-second sleep would otherwise never end it.
-  const limit = testLimitClass('script-phase').ms / 1000;
+  const limit = testLimitClass('hung-step-only').ms / 1000;
   const r = verify(bundle({ hang: true }), { env: { SIDECAR_TIMEOUT: String(limit) } });
   assert.notEqual(r.status, 0, r.out);
   assert.match(r.out, /sidecar fake-sidecar of .* does not start/);

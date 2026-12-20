@@ -224,6 +224,12 @@ uses it, results in
   under 2 s) in three local runs on the loaded Mac, and a busy runner ended one of them first (train bl). The limit is now 20 s from the
   register, ten times the slowest healthy phase seen; the test no longer asserts elapsed time (the one `::error::` line naming the
   phase proves the step ended by its limit).
+- **`hung-step-only` (conformance, 2026-12-21):** `kept-clone`'s hung-fetch test took 42.4 s (the fetch is tried twice at the 20 s of `script-phase`)
+  and macos-verify-bundle's hung-sidecar test 20.3 s; one `node --test` run of all 110 conformance files took 96 s, the time of its longest file
+  (`ci-actions` 95 s, `kept-clone` 75 s; the files run in parallel, the tests of a file one after another). Both limits bound only the step the test
+  makes hang (kept-clone's `PADDOCK_KEPT_CLONE_TIMEOUT_FETCH` is the fetch phase's own limit; `SIDECAR_TIMEOUT` bounds the one fake sidecar), so no
+  healthy phase runs under them and they need no margin over one: 2 s. The tests assert no elapsed time (ER-12); the message that names the hung
+  step proves it ended by its limit. `stable-workspace` keeps `script-phase`: its one limit bounds every phase.
 - **Register:** `docs/test-time-limits.json` lists the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
   the measurement and where it is read; `ui/vitest-preset.mts` and the conformance test read it, and a spec fails when a class lacks its
   value or basis. The next limit adds a class there with its measurement here.
