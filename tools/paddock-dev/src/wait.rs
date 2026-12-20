@@ -2648,12 +2648,12 @@ mod tests {
     #[test]
     fn a_timeout_prints_one_error_annotation_with_the_next_step_and_exits_nonzero() {
         let files = FakeFiles::default();
-        files.put("/l", "");
+        files.put("l", "");
         let mut http = FakeHttp {
             answers: vec![],
             urls: vec![],
         };
-        let a = args(&["--file", "/l", "--line", "never", "--max", "10s", "--interval", "1s"]);
+        let a = args(&["--file", "l", "--line", "never", "--max", "10s", "--interval", "1s"]);
         let (r, log) = run(&a, &files, &mut http, &[]);
         let e = r.unwrap_err();
         assert!(e.message.starts_with("::error::wait: gave up after 10s (--max)"), "{}", e.message);
@@ -2750,11 +2750,11 @@ mod tests {
             presence: &running,
         };
         // The key names the absolute spelling of the file (`C:\l` on Windows, where `/l` has no drive).
-        let key = format!("file:{} line:ready include-past", absolute(Path::new("/l"))); // conformance: abs-path — a made-up path in a fake; both sides spell it the same
+        let key = format!("file:{} line:ready include-past", absolute(Path::new("l")));
         let held = acquire(&first, &key).unwrap();
         let files = FakeFiles::default();
-        files.put("/l", "ready\n");
-        let a = args(&["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"]);
+        files.put("l", "ready\n");
+        let a = args(&["--file", "l", "--line", "ready", "--include-past", "--max", "5s"]);
         let go_with = |locks: Option<Locks<'_>>| {
             let var = |_: &str| None;
             let process = |_: u32| None;
@@ -2817,10 +2817,10 @@ mod tests {
             me: ProcessId::new(4242, StartTime::from_micros(7)),
             presence: &running,
         };
-        let _held = acquire(&first, &format!("file:{} line:ready include-past", absolute(Path::new("/l")))).unwrap(); // conformance: abs-path — a made-up path in a fake; both sides spell it the same
+        let _held = acquire(&first, &format!("file:{} line:ready include-past", absolute(Path::new("l")))).unwrap();
         let files = FakeFiles::default();
-        files.put("/l", "ready\ngo\n");
-        files.put("/m", "ready\n");
+        files.put("l", "ready\ngo\n");
+        files.put("m", "ready\n");
         let try_wait = |argv: &[&str]| {
             let a = args(argv);
             let var = |_: &str| None;
@@ -2847,15 +2847,15 @@ mod tests {
             };
             run_with(&a, env, &mut FakeClock::default(), &mut Vec::new())
         };
-        let same = try_wait(&["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"]);
+        let same = try_wait(&["--file", "l", "--line", "ready", "--include-past", "--max", "5s"]);
         assert!(same.unwrap_err().message.contains("already waits"));
-        let other_line = try_wait(&["--file", "/l", "--line", "go", "--include-past", "--max", "5s"]);
+        let other_line = try_wait(&["--file", "l", "--line", "go", "--include-past", "--max", "5s"]);
         assert_eq!(
             other_line.unwrap().data["result"],
             "done",
             "another line of the same file is another wait"
         );
-        let other_file = try_wait(&["--file", "/m", "--line", "ready", "--include-past", "--max", "5s"]);
+        let other_file = try_wait(&["--file", "m", "--line", "ready", "--include-past", "--max", "5s"]);
         assert_eq!(
             other_file.unwrap().data["result"],
             "done",
@@ -2989,8 +2989,8 @@ mod tests {
         let two = dir.path().join("two").display().to_string();
         let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
         let files = FakeFiles::default();
-        files.put("/l", "ready\n");
-        let argv = ["--file", "/l", "--line", "ready", "--include-past", "--max", "1h"];
+        files.put("l", "ready\n");
+        let argv = ["--file", "l", "--line", "ready", "--include-past", "--max", "1h"];
         let (other, _) = run_in_worktree(&argv, &files, dir.path(), &two, 5);
         assert_eq!(other.unwrap().data["result"], "done", "a wait in another worktree is unaffected");
         let mut looks = 0;
@@ -3023,14 +3023,14 @@ mod tests {
         let one = dir.path().join("one").display().to_string();
         let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
         let files = FakeFiles::default();
-        files.put("/l", "ready: an earlier run\n");
-        let argv = ["--file", "/l", "--line", "^ready", "--max", "1h"];
+        files.put("l", "ready: an earlier run\n");
+        let argv = ["--file", "l", "--line", "^ready", "--max", "1h"];
         let mut looks = 0;
         let mut on_sleep = || {
             looks += 1;
             // While queued behind the holder: the line this wait is for is written, then the holder ends.
             if looks == 2 {
-                files.append("/l", "ready: this run\n");
+                files.append("l", "ready: this run\n");
             }
             if looks == 3 {
                 first.borrow_mut().take();
@@ -3128,15 +3128,15 @@ mod tests {
             let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
             let files = FakeFiles::default();
             let log_path = if named {
-                "/pl".to_string()
+                "pl".to_string()
             } else {
-                "/throttle/pitcrew-lock-activity.log".to_string()
+                "throttle/pitcrew-lock-activity.log".to_string()
             };
             files.put(&log_path, "2026-12-20 10:00:00 job done\n");
             let asks = std::cell::Cell::new(0);
             let throttle = || {
                 asks.set(asks.get() + 1);
-                (asks.get() == 1).then(|| PathBuf::from("/throttle")) // conformance: abs-path — a made-up path in a fake; both sides spell it the same
+                (asks.get() == 1).then(|| PathBuf::from("throttle"))
             };
             let mut looks = 0;
             let mut on_sleep = || {
@@ -3151,7 +3151,7 @@ mod tests {
             };
             let mut argv = vec!["--plock", "job", "--max", "30s"];
             if named {
-                argv.extend(["--plock-log", "/pl"]);
+                argv.extend(["--plock-log", "pl"]);
             }
             let (r, log) = run_world(
                 &argv,
@@ -3182,19 +3182,19 @@ mod tests {
         let one = dir.path().join("one").display().to_string();
         let _first = holder(dir.path(), &one, "agent-first");
         let files = FakeFiles::default();
-        files.put("/l", "ready: old\n");
+        files.put("l", "ready: old\n");
         let mut looks = 0;
         let mut on_sleep = || {
             looks += 1;
             if looks == 2 {
-                files.append("/l", "ready: new\n");
+                files.append("l", "ready: new\n");
             }
         };
         let mut clock = HookClock {
             inner: FakeClock::default(),
             on_sleep: &mut on_sleep,
         };
-        let argv = ["--file", "/l", "--line", "^ready", "--max", "30s"];
+        let argv = ["--file", "l", "--line", "^ready", "--max", "30s"];
         let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut clock);
         let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
         assert!(done.data["detail"].as_str().unwrap().contains("ready: new"), "{log}");
@@ -3216,13 +3216,13 @@ mod tests {
                 owner: "agent-first".into(),
                 presence: &running,
             },
-            &format!("file:{} line:^ready", absolute(Path::new("/l"))), // conformance: abs-path — a made-up path in a fake; both sides spell it the same
+            &format!("file:{} line:^ready", absolute(Path::new("l"))),
             300,
         )
         .unwrap();
         let files = FakeFiles::default();
-        files.put("/l", "ready: old\n");
-        let argv = ["--file", "/l", "--line", "^ready", "--include-past", "--max", "30s"];
+        files.put("l", "ready: old\n");
+        let argv = ["--file", "l", "--line", "^ready", "--include-past", "--max", "30s"];
         let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut FakeClock::default());
         let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
         assert!(done.data["detail"].as_str().unwrap().contains("ready: old"), "{log}");
@@ -3346,12 +3346,12 @@ mod tests {
     #[test]
     fn a_half_written_line_is_read_whole_and_control_characters_are_replaced() {
         let files = FakeFiles::default();
-        files.put("/l", "old\nxrc");
+        files.put("l", "old\nxrc");
         let re = Regex::new("^rc=").unwrap();
-        let start = read_start(&files, Path::new("/l"), &re, false).unwrap(); // conformance: abs-path — a made-up path in a fake; both sides spell it the same
+        let start = read_start(&files, Path::new("l"), &re, false).unwrap();
         assert_eq!(start.offset, 4, "after the last line end, before the half line");
-        let mut probe = LineProbe::at(&files, "/l".into(), re, "x".into(), start.offset);
-        files.append("/l", "=1\n");
+        let mut probe = LineProbe::at(&files, "l".into(), re, "x".into(), start.offset);
+        files.append("l", "=1\n");
         assert!(
             matches!(probe.poll().unwrap(), Poll::Pending(_)),
             "xrc=1 is one line and does not match ^rc="
@@ -3419,8 +3419,8 @@ mod tests {
         let one = dir.path().join("one").display().to_string();
         let first = holder(dir.path(), &one, "agent-a");
         let files = FakeFiles::default();
-        files.put("/l", "nothing\n");
-        let argv = ["--file", "/l", "--line", "ready", "--max", "10s"];
+        files.put("l", "nothing\n");
+        let argv = ["--file", "l", "--line", "ready", "--max", "10s"];
         let (r, log) = run_owned(&argv, &files, dir.path(), &one, 5, "agent-a");
         let e = r.unwrap_err();
         assert!(e.message.starts_with("::error::wait: gave up after 10s (--max)"), "{}", e.message);
@@ -3437,10 +3437,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let one = dir.path().join("one").display().to_string();
         let files = FakeFiles::default();
-        files.put("/l", "nothing\n");
+        files.put("l", "nothing\n");
         let argv = [
             "--file",
-            "/l",
+            "l",
             "--line",
             "ready",
             "--include-past",
@@ -3451,7 +3451,7 @@ mod tests {
         ];
         let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
         assert!(r.is_err(), "the wait ends at --max");
-        files.put("/l", "ready\n");
+        files.put("l", "ready\n");
         let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 6);
         assert_eq!(r.unwrap().data["result"], "done", "the next wait in the worktree is not refused");
     }
