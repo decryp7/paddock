@@ -960,8 +960,8 @@ fn record_of(r: &Path, sha: &str) -> serde_json::Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// The two runs on one commit that landing 39 made, through the real path and nothing written by hand (landing 39 itself, a push check
-/// measured from an earlier head, is NOT covered: the push to main needs everything since main's old tip, and no base record names that): the landing's push check (`--set land`,
+/// A landing check and the push to main of the same commit, through the real path and nothing written by hand (landing 39 itself, a push
+/// check measured from an earlier head, is NOT covered: the push to main needs everything since main's old tip, and no base record names that): the landing's push check (`--set land`,
 /// run by `command_in`) leaves the record, and the push of that commit to main, whose own measure from main's old tip finds `g1` due,
 /// skips `goldens` because the record says it checked `g1`. The record is read back for the generator ids, so a `command_in` that no
 /// longer writes them fails here at the push to main (the row would run), and the control says what a record without them does.
@@ -1015,6 +1015,30 @@ fn the_landing_check_records_the_generators_goldens_checked_and_the_push_to_main
     )
     .unwrap();
     assert_ne!(row_verdict(&again, "goldens"), Some(serde_json::json!("skipped")), "{}", again.text);
+    // The second control: the record names another generator than the one due here (`g1`), so the row runs.
+    let mut other = rec.clone();
+    other["goldens_ids"] = serde_json::json!(["other"]);
+    std::fs::write(state(&r).join("records").join(format!("{head}.json")), other.to_string()).unwrap();
+    let third_started = standin_dev();
+    let third = command_in(
+        &push,
+        &r,
+        &to_main,
+        &landable,
+        crate::local_sccache::Lazy::off(),
+        Some(&third_started),
+    )
+    .unwrap();
+    assert_ne!(
+        row_verdict(&third, "goldens"),
+        Some(serde_json::json!("skipped")),
+        "a record that checked another generator does not stand for g1: {}",
+        third.text
+    );
+    assert!(
+        third_started.ran.lock().unwrap().contains(&"goldens".to_string()),
+        "the row was started"
+    );
 }
 
 /// A generator main finds due that the record did not check is run, one the record checked is skipped, and a due list that could not be

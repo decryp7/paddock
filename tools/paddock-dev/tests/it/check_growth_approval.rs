@@ -37,21 +37,33 @@ fn git(root: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// A repository whose merge base `main` holds `base` and whose `topic` commit holds `now` (files as (path, text)).
-fn repo(base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
+/// A repository whose merge base `main` holds `base` and whose `topic` commit holds `now` (files as (path, text)). `name` is its
+/// template's: one fixed name for each list, so a changed list evicts its old template and never another list's.
+fn repo(name: &str, base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
+    // Built once per machine and recipe (rule 102, ER-20). The inputs are the count of `base`'s files, then each file's path and text,
+    // `base` first.
+    let count = base.len().to_string();
+    let mut inputs = vec![count.as_str()];
+    inputs.extend(base.iter().chain(now).flat_map(|(p, t)| [*p, *t]));
+    let t = paddock_testkit::git_fixture::template_with(name, include_str!("check_growth_approval.rs"), &inputs, |b, _, inputs| {
+        let (count, files) = inputs.split_first().unwrap();
+        let (base, now) = files.split_at(2 * count.parse::<usize>().unwrap());
+        for [path, text] in base.as_chunks().0 {
+            write(b, path, text);
+        }
+        git(b, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(b);
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "base"]);
+        git(b, &["checkout", "-q", "-b", "topic"]);
+        for [path, text] in now.as_chunks().0 {
+            write(b, path, text);
+        }
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "topic"]);
+    });
     let d = tempfile::tempdir().unwrap();
-    for (p, t) in base {
-        write(d.path(), p, t);
-    }
-    git(d.path(), &["init", "-q", "-b", "main"]);
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "base"]);
-    git(d.path(), &["checkout", "-q", "-b", "topic"]);
-    for (p, t) in now {
-        write(d.path(), p, t);
-    }
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "topic"]);
+    paddock_testkit::git_fixture::copy_tree(&t, d.path());
     d
 }
 
@@ -134,6 +146,7 @@ const R: &str = "paddock/e2e-ready-reads";
 fn c139_tree() -> TempDir {
     let supp = |n: u32| format!("{{\"e2e/a.spec.ts\":{{\"{R}\":{{\"count\":{n}}}}}}}");
     repo(
+        "growth-approval-c139",
         &[("ui/e2e/a.spec.ts", "const a = 1;\n"), ("ui/eslint-suppressions.json", &supp(1))],
         &[("ui/eslint-suppressions.json", &supp(2))],
     )
@@ -160,6 +173,7 @@ fn allow_text(paths: &[&str]) -> String {
 }
 fn c173_tree() -> TempDir {
     repo(
+        "growth-approval-c173",
         &[(ALLOW, &allow_text(&["scripts/old.sh"])), ("scripts/old.sh", "x\n")],
         &[
             (ALLOW, &allow_text(&["scripts/old.sh", "scripts/hidden.sh"])),
@@ -179,6 +193,7 @@ fn c53_tree() -> TempDir {
     let base = "{\"sites\":[{\"file\":\"a.rs\",\"line\":1,\"hash\":\"h1\"}]}";
     let now = "{\"sites\":[{\"file\":\"a.rs\",\"line\":1,\"hash\":\"h1\"},{\"file\":\"a.rs\",\"line\":2,\"hash\":\"h2\"}]}";
     repo(
+        "growth-approval-c53",
         &[("conformance/baselines/C53.json", base), ("a.rs", "fn main() {}\n")],
         &[("conformance/baselines/C53.json", now)],
     )
@@ -396,6 +411,7 @@ fn a_spent_record_a_branch_inherits_by_merging_main_is_not_stale_either() {
 #[test]
 fn a_record_the_branch_adds_with_no_growth_behind_it_is_still_stale() {
     let d = repo(
+        "growth-approval-unbacked-record",
         &[(ALLOW, &allow_text(&["scripts/old.sh"])), ("scripts/old.sh", "x\n")],
         &[("docs/gates.toml", &spent_record())],
     );
