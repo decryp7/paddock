@@ -135,6 +135,7 @@ test('the release step of job-isolation needs no token after an acquire step tha
   const wf = (steps) => `name: t\njobs:\n  b:\n    runs-on: x\n    env:\n      PADDOCK_DEV_DOWNLOAD: "\${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}"\n    steps:\n${steps}`;
   assert.deepEqual(missingEnv('t.yml', wf(acquire(token) + release)), []);
   assert.equal(missingEnv('t.yml', wf(acquire('') + release)).length, 2, 'an acquire without the token: both steps are named');
+  assert.equal(missingEnv('t.yml', wf(acquire(token) + acquire(''))).length, 1, 'only a release step may go without: a second acquire needs the token');
   assert.equal(missingEnv('t.yml', wf(release)).length, 1, 'no acquire before it');
   assert.equal(missingEnv('t.yml', wf(release + acquire(token))).length, 1, 'an acquire after it does not count');
 });

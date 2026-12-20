@@ -74,6 +74,9 @@ fn credential_problems(doc: &Yaml) -> Vec<String> {
             if (line.contains("npm ci") || line.contains("ci browser-repeat")) && !line.starts_with("env -u ACTIONS_RUNTIME_TOKEN ") {
                 p.push(format!("foreign code sees the runner's cache token: {line}"));
             }
+            if line.contains("cargo nextest run") && !line.contains(" -u ACTIONS_RUNTIME_TOKEN ") {
+                p.push("the tests see the runner's cache token: run nextest through `env -u ACTIONS_RUNTIME_TOKEN`".into());
+            }
         }
     }
     if given != DEV_STEPS.len() {
@@ -251,6 +254,10 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         (
             real.replacen("env -u ACTIONS_RUNTIME_TOKEN ./dev ci browser-repeat", "./dev ci browser-repeat", 1),
             "foreign code sees the runner's cache token: ./dev",
+        ),
+        (
+            real.replacen("-u ACTIONS_RUNTIME_TOKEN cargo nextest run", "cargo nextest run", 1),
+            "the tests see the runner's cache token",
         ),
         (
             real.replacen(
