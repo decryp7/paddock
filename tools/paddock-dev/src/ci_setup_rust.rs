@@ -112,8 +112,16 @@ pub fn server_conf_text() -> String {
 pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
 
 /// What an sccache child gets from the job's environment besides the base list (paddock_proc::KEPT_ENV): its own settings,
-/// cargo's and rustup's. Never a token.
+/// cargo's and rustup's.
 const SCCACHE_PASS: [&str; 3] = ["SCCACHE_*", "CARGO_*", "RUSTUP_*"];
+
+/// `call` with [`SCCACHE_PASS`] from `env`, less cargo's credentials (`CARGO_REGISTRIES_<name>_TOKEN`), which the patterns would pass: the
+/// server lives until the job ends and downloads no crate.
+fn pass_sccache(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
+    env.keys()
+        .filter(|k| !k.starts_with("SCCACHE_") && crate::child_env::is_secret(k))
+        .fold(call.pass(SCCACHE_PASS), |c, k| c.without(k))
+}
 /// The packages Tauri needs on Linux.
 const TAURI_LINUX_PACKAGES: [&str; 6] = [
     "libwebkit2gtk-4.1-dev",
@@ -662,7 +670,8 @@ impl Step<'_> {
         let call = ToolCall::new(exe.to_string_lossy())
             .args(["--version"])
             .timeout(Duration::from_secs(30));
-        let ran = self.run(&call.pass(SCCACHE_PASS)).ok()?;
+        let call = pass_sccache(call, &self.ctx.env_snapshot());
+        let ran = self.run(&call).ok()?;
         // `sccache 0.19.0`: the second field, as `awk '{print $2}'`.
         ran.stdout.split_whitespace().nth(1).map(str::to_string)
     }
@@ -939,14 +948,15 @@ impl Step<'_> {
             .map(|(userinfo, _)| userinfo.to_string())
             .unwrap_or_default();
         let password = endpoint_password(&endpoint).unwrap_or_default();
+        let job_env = self.ctx.env_snapshot();
         let call = |a: &str| {
             let c = ToolCall::new(sccache.to_string_lossy())
                 .args([a])
                 .env(listen.env().0, listen.env().1)
                 .secret(secret.clone())
                 .secret(password.clone())
-                .pass(SCCACHE_PASS)
                 .timeout(Duration::from_secs(60));
+            let c = pass_sccache(c, &job_env);
             // One shared way to start a server that may serve S3 (local_sccache.rs, also the agents' server).
             let s3 = !s3_keys.is_empty();
             server_env(c, server_settings.as_deref().unwrap_or(&settings), s3, s3, &s3_keys)
@@ -1351,7 +1361,7 @@ mod tests {
     fn the_s3_guard_never_holds_a_credential_of_the_step_that_started_it() {
         let d = tempfile::tempdir().unwrap();
         let guard = paddock_testkit::StandIn::new(d.path(), "guard")
-            .records_env(&crate::child_env::planted::NAMES)
+            .records_env(&crate::child_env::planted::names())
             .stdout("PORT 1")
             .install()
             .unwrap();
@@ -1359,7 +1369,27 @@ mod tests {
         crate::child_env::planted::plant(&mut env, d.path());
         let mut child = spawn_s3_guard(guard.program(), "store.invalid:1", "guard.log").unwrap();
         assert!(child.wait().unwrap().success());
-        crate::child_env::planted::assert_kept_out(&guard, d.path());
+        crate::child_env::planted::assert_seen(&guard, &[], d.path());
+    }
+
+    /// The job's sccache server gets its settings and cargo's, and no registry token: it lives until the job ends.
+    #[test]
+    fn the_sccache_server_gets_its_settings_and_no_registry_token() {
+        let env: HashMap<String, String> = [
+            "CARGO_HOME",
+            "CARGO_REGISTRIES_DECRYP7_TOKEN",
+            "RUSTUP_HOME",
+            "SCCACHE_DIR",
+            "PADDOCK_DEV_TOKEN",
+        ]
+        .map(|k| (k.to_string(), "planted-dummy".to_string()))
+        .into();
+        let got: Vec<String> = pass_sccache(ToolCall::new("sccache"), &env)
+            .child_env(&env)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(got, ["CARGO_HOME", "RUSTUP_HOME", "SCCACHE_DIR"]);
     }
 
     #[test]

@@ -683,7 +683,7 @@ mod tests {
         let job = d.path().join("job");
         std::fs::create_dir(&job).unwrap();
         let holder = paddock_testkit::StandIn::new(d.path(), "holder")
-            .records_env(&crate::child_env::planted::NAMES)
+            .records_env(&crate::child_env::planted::names())
             .stdout("none")
             .install()
             .unwrap();
@@ -691,7 +691,7 @@ mod tests {
         crate::child_env::planted::plant(&mut env, d.path());
         // The stand-in takes no slot; only what it was started with matters here.
         let _ = acquire_with(&args(&d.path().join("ci"), &job), holder.program());
-        crate::child_env::planted::assert_kept_out(&holder, d.path());
+        crate::child_env::planted::assert_seen(&holder, &[], d.path());
     }
 
     #[test]

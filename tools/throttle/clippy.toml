@@ -4,8 +4,8 @@ disallowed-methods = [
     # through paddock_proc::spawn_detached, whose caller names what it may see (DetachedEnv). These two are the raw ways to detach one; a
     # child its starter holds and ends carries #[expect(clippy::disallowed_methods, reason = "...")], which is unfulfilled when the ban is gone.
     # allow-invalid: each path exists on one system only.
-    { path = "std::os::unix::process::CommandExt::process_group", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]" },
-    { path = "std::os::windows::process::CommandExt::creation_flags", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]" },
+    { path = "std::os::unix::process::CommandExt::process_group", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]. Not seen by this ban: a dropped plain spawn(), a shell's &, posix_spawn, CreateProcessW, setsid" },
+    { path = "std::os::windows::process::CommandExt::creation_flags", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]. Not seen by this ban: a dropped plain spawn(), a shell's &, posix_spawn, CreateProcessW, setsid" },
     { path = "std::env::vars", reason = "panics on a variable that is not valid Unicode: read the environment through paddock_env::vars (skips and names it)" },
     # ADR 0100 amendment 2026-11-16: the environment is process-wide, and tests share one process under the plain harness; a
     # change made outside the test kit's lock is seen by every other test thread (the hermetic flake, fixed in 9ac185c24). Change

@@ -27,7 +27,7 @@
 //!
 //! **The environment.** A detached child lives on after the step or program that started it, and any process of the same user can read
 //! a live process's environment (`/proc/<pid>/environ`). So the caller says what the child may see ([`DetachedEnv`]): a list of names, or
-//! the whole environment with a reason. There is no default, and clippy forbids the raw ways to detach a child
+//! the session's environment less its credentials, with a reason. There is no default, and clippy forbids the raw ways to detach a child
 //! (`CommandExt::process_group`, `CommandExt::creation_flags`) in the shared crates and the tools.
 
 use std::ffi::OsString;
@@ -35,26 +35,44 @@ use std::process::{Child, Command};
 
 /// What a detached child sees of this process's environment. Variables set on the command itself always reach it, and one removed there
 /// never does.
+///
+/// It holds only for a child started through this module. Clippy forbids the raw flags that detach a child, and that is all it sees; a
+/// plain `command(x).spawn()` whose `Child` is dropped, a shell's `&`, and direct calls of `posix_spawn`, `CreateProcessW` or `setsid` also
+/// leave a process behind, with everything its starter had. Each caller has a test of what must arrive and what must not.
 #[derive(Debug, Clone, Copy)]
 pub enum DetachedEnv<'a> {
     /// Only these variables (usually [`crate::KEPT_ENV`] and what the program reads itself), the restricting ones
     /// ([`crate::RESTRICTING`]) and the marks by which a test or a scope finds and ends what it started.
     Only(&'a [&'a str]),
-    /// Everything this process has, for a program of the user's own session (an app's agent), with the reason. Never for a helper of
-    /// a CI step.
-    Whole(&'static str),
+    /// Everything this process has but the variables that name themselves a credential ([`paddock_env::secret_names`]), for a program of
+    /// the user's own session (an app's agent, a run of the developer's), with the reason. A credential the program needs is set on the
+    /// command. Never for a helper of a CI step.
+    Session(&'static str),
 }
 
 /// The marks an owner finds its processes by, kept for every detached child (ER-51): without them a helper started under a test or
-/// in a scope outlives its owner. A scope's own marks ([`crate::scope::MARKER_PREFIX`]) are found by their prefix. None holds a secret.
-const MARKS: [&str; 2] = [paddock_env::lifeline::VAR, "PADDOCK_REAPER_ID"];
+/// in a scope outlives its owner. `RUNNER_TRACKING_ID` is the Gitea runner's: at a job's end it ends every process that has it (Linux and
+/// macOS, ADR 0112). A scope's own marks ([`crate::scope::MARKER_PREFIX`]) are found by their prefix. None holds a secret.
+const MARKS: [&str; 3] = [
+    paddock_env::lifeline::VAR,
+    "PADDOCK_REAPER_ID",
+    "RUNNER_TRACKING_ID",
+];
 
 /// Gives `cmd` the environment `env` names, keeping what the caller set or removed on the command.
 fn limit_env(cmd: &mut Command, env: DetachedEnv<'_>) {
     let names = match env {
         DetachedEnv::Only(names) => names,
-        DetachedEnv::Whole(why) => {
-            log::debug!(Program = cmd.get_program().to_string_lossy().as_ref(), Reason = why; "A detached process gets the whole environment");
+        DetachedEnv::Session(why) => {
+            log::debug!(Program = cmd.get_program().to_string_lossy().as_ref(), Reason = why; "A detached process gets the session's environment");
+            let set: Vec<OsString> = cmd.get_envs().map(|(k, _)| k.to_os_string()).collect();
+            for (name, _) in std::env::vars_os() {
+                if !set.contains(&name)
+                    && paddock_env::secret_names::is_secret_name(&name.to_string_lossy())
+                {
+                    cmd.env_remove(name);
+                }
+            }
             return;
         }
     };
@@ -590,12 +608,13 @@ mod tests {
     }
 
     /// The names the child half reports when it has them.
-    const NAMES: [&str; 6] = [
+    const NAMES: [&str; 7] = [
         "PADDOCK_DETACH_PLANTED_TOKEN",
         "PADDOCK_DETACH_LISTED",
         "PADDOCK_DETACH_OWN",
         "PADDOCK_DEV_DOWNLOAD",
         paddock_env::lifeline::VAR,
+        "RUNNER_TRACKING_ID",
         "PADDOCK_SCOPE_1_2_3",
     ];
 
@@ -608,6 +627,7 @@ mod tests {
         env.set("PADDOCK_DETACH_LISTED", "1");
         env.set("PADDOCK_DEV_DOWNLOAD", "0");
         env.set(paddock_env::lifeline::VAR, std::process::id().to_string());
+        env.set("RUNNER_TRACKING_ID", "1");
         env.set("PADDOCK_SCOPE_1_2_3", "1");
         let mut keep = crate::KEPT_ENV.to_vec();
         keep.push("PADDOCK_DETACH_LISTED");
@@ -619,8 +639,17 @@ mod tests {
             c.env_remove("PADDOCK_DETACH_LISTED");
         });
         assert_eq!(removed, NAMES[3..]);
-        // The control: the same child does see the planted one when it is given everything.
-        assert_eq!(seen_by_child(DetachedEnv::Whole("a test"), own), NAMES);
+        // A program of the session gets everything but the credential, and that one too when the caller sets it on the command (the
+        // control: this child does report it when it has it).
+        assert_eq!(
+            seen_by_child(DetachedEnv::Session("a test"), own),
+            NAMES[1..]
+        );
+        let given = seen_by_child(DetachedEnv::Session("a test"), |c| {
+            own(c);
+            c.env("PADDOCK_DETACH_PLANTED_TOKEN", "planted-dummy");
+        });
+        assert_eq!(given, NAMES);
     }
 
     /// The started program's standard output reaches the caller through the pipe `cmd` asked for.

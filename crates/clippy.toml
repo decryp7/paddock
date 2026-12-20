@@ -7,8 +7,8 @@ disallowed-methods = [
     # through paddock_proc::spawn_detached, whose caller names what it may see (DetachedEnv). These two are the raw ways to detach one; a
     # child its starter holds and ends carries #[expect(clippy::disallowed_methods, reason = "...")], which is unfulfilled when the ban is gone.
     # allow-invalid: each path exists on one system only.
-    { path = "std::os::unix::process::CommandExt::process_group", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]" },
-    { path = "std::os::windows::process::CommandExt::creation_flags", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]" },
+    { path = "std::os::unix::process::CommandExt::process_group", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]. Not seen by this ban: a dropped plain spawn(), a shell's &, posix_spawn, CreateProcessW, setsid" },
+    { path = "std::os::windows::process::CommandExt::creation_flags", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]. Not seen by this ban: a dropped plain spawn(), a shell's &, posix_spawn, CreateProcessW, setsid" },
     # ADR 0124 (user 2026-11-26, D1 = C): the link server's lists are snapshots that can trail what a client
     # saw (CI run 9150), so tests wait for them; the positive control is paddock-ipc's `edges::the_snapshot_reads_are_what_the_clippy_ban_catches`.
     # allow-invalid: a crate that does not depend on paddock-ipc cannot resolve the paths.

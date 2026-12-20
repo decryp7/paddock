@@ -83,10 +83,11 @@ impl System for RealSystem {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        // Detached on purpose: the agent outlives the app that registered it (the OS starts it at the next log-in, with the user's
-        // whole environment, so it gets the same here).
-        let env =
-            paddock_proc::DetachedEnv::Whole("the agent runs in the user's session, as at log-in");
+        // Detached on purpose: the agent outlives the app that registered it and runs until log-out. At the next log-in the OS starts it
+        // with the session's variables; here it gets the app's, which may hold more (a terminal's), less what names itself a credential.
+        let env = paddock_proc::DetachedEnv::Session(
+            "the agent runs in the user's session until log-out",
+        );
         paddock_proc::spawn_detached(&mut cmd, env)
             .map(drop)
             .map_err(|e| e.to_string())
@@ -179,6 +180,39 @@ mod tests {
     }
 
     use super::*;
+
+    /// The agent started after "start at log-in" is switched on gets the user's variables and the app's arguments, and no credential. Only
+    /// a stand-in is started and nothing is registered, so this runs on every system, with Windows' real creation flags there.
+    #[test]
+    fn the_started_agent_gets_the_session_and_no_credential() {
+        let d = tempfile::tempdir().unwrap();
+        let agent = paddock_testkit::StandIn::new(d.path(), "agent")
+            .records_env(&["SERVICE_TEST_PLANTED_TOKEN", "SERVICE_TEST_SETTING"])
+            .install()
+            .unwrap();
+        let mut env = paddock_testkit::env_lock();
+        env.set("SERVICE_TEST_PLANTED_TOKEN", "planted-dummy");
+        env.set("SERVICE_TEST_SETTING", "1");
+        RealSystem::new()
+            .spawn(agent.program(), &["run".to_string()])
+            .unwrap();
+        let call = paddock_testkit::wait::wait_for("the stand-in agent's record", || {
+            agent.invocations().ok()?.into_iter().next()
+        });
+        assert_eq!(call.args, ["run"]);
+        let seen: Vec<_> = call
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("SERVICE_TEST_PLANTED_TOKEN", None),
+                ("SERVICE_TEST_SETTING", Some("1"))
+            ]
+        );
+    }
 
     #[cfg(unix)]
     #[test]

@@ -4,8 +4,8 @@ disallowed-methods = [
     # through paddock_proc::spawn_detached, whose caller names what it may see (DetachedEnv). These two are the raw ways to detach one; a
     # child its starter holds and ends carries #[expect(clippy::disallowed_methods, reason = "...")], which is unfulfilled when the ban is gone.
     # allow-invalid: each path exists on one system only.
-    { path = "std::os::unix::process::CommandExt::process_group", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]" },
-    { path = "std::os::windows::process::CommandExt::creation_flags", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]" },
+    { path = "std::os::unix::process::CommandExt::process_group", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]. Not seen by this ban: a dropped plain spawn(), a shell's &, posix_spawn, CreateProcessW, setsid" },
+    { path = "std::os::windows::process::CommandExt::creation_flags", allow-invalid = true, reason = "start a child that outlives its starter through paddock_proc::spawn_detached, which says what it sees of the environment; a held child's site carries #[expect]. Not seen by this ban: a dropped plain spawn(), a shell's &, posix_spawn, CreateProcessW, setsid" },
     # ER-51 (start, hold, watch, end): a dispatch keeps the run it starts. The raw dispatch sends and returns no run, so it is called
     # only by the two paths that then find the run by its dispatch token: `./dev ci dispatch` (ci_runs::dispatch) and
     # queue::real::dispatch_held (the landing queue). Each carries #[expect(clippy::disallowed_methods)];

@@ -244,7 +244,7 @@ fn start(args: &[OsString], me: ProcessId) -> std::io::Result<Running> {
     let mut cmd = plumbing(exe);
     #[expect(
         clippy::disallowed_methods,
-        reason = "the guardian ends with its owner, whose pipe it holds"
+        reason = "not detached: the guardian inherits its owner's whole environment, credentials included, and ends with the owner, whose pipe it holds"
     )]
     cmd.args(args)
         .env(GUARDIAN_ENV, "1")

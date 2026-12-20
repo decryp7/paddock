@@ -260,27 +260,7 @@ impl Starter for Real {
         let log = dir(&req.state).join(format!("{}-{}.log", &req.sha[..req.sha.len().min(12)], super::exec::run_token()));
         let out = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let err = out.try_clone().map_err(|e| format!("{}: {e}", log.display()))?;
-        let mut cmd = paddock_proc::command(&program);
-        cmd.args(COMMAND).arg("--root").arg(&req.root);
-        if let Some(r) = &req.remote {
-            cmd.args(["--remote", r]);
-        }
-        if let Some(b) = &req.base {
-            cmd.args(["--base", b]);
-        }
-        if req.all_apps {
-            cmd.arg("--all-apps");
-        }
-        // The hook's environment names the pushing worktree; the run names its own folders (crate::git_env).
-        for v in crate::git_env::REPO_VARS {
-            cmd.env_remove(v);
-        }
-        cmd.env(ENTRY_VAR, entry_path(&req.state, &req.remote_ref))
-            .current_dir(&req.root)
-            .stdin(std::process::Stdio::piped())
-            .stdout(out)
-            .stderr(err);
-        let mut child = crate::child_env::spawn_own_run(&mut cmd).map_err(|e| e.to_string())?;
+        let mut child = spawn(&program, req, out, err).map_err(|e| e.to_string())?;
         // The push's lines are a few hundred bytes: the pipe holds them, so the run reads them after the hook has ended.
         if let Some(mut stdin) = child.stdin.take() {
             stdin
@@ -321,6 +301,35 @@ impl Starter for Real {
     fn presence(&self, entry: &Entry) -> Presence {
         entry.process().map_or(Presence::Unknown, ProcessId::presence)
     }
+}
+
+/// The credentials the run itself uses: the server's token (without it every remote row falls back to this machine, `RemoteJob::ports`)
+/// and git's ways to sign in when it pushes the gate ref. Its rows' programs get none of them (`exec::ci_test_env_names`).
+const NEEDS: [&str; 4] = ["GITEA_TOKEN", "SSH_AUTH_SOCK", "GIT_ASKPASS", "SSH_ASKPASS"];
+
+/// Starts `program` as the detached run of `req`, writing to `out` and `err`.
+fn spawn(program: &Path, req: &Request, out: std::fs::File, err: std::fs::File) -> Result<std::process::Child, paddock_proc::DetachError> {
+    let mut cmd = paddock_proc::command(program);
+    cmd.args(COMMAND).arg("--root").arg(&req.root);
+    if let Some(r) = &req.remote {
+        cmd.args(["--remote", r]);
+    }
+    if let Some(b) = &req.base {
+        cmd.args(["--base", b]);
+    }
+    if req.all_apps {
+        cmd.arg("--all-apps");
+    }
+    // The hook's environment names the pushing worktree; the run names its own folders (crate::git_env).
+    for v in crate::git_env::REPO_VARS {
+        cmd.env_remove(v);
+    }
+    cmd.env(ENTRY_VAR, entry_path(&req.state, &req.remote_ref))
+        .current_dir(&req.root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(out)
+        .stderr(err);
+    crate::child_env::spawn_own_run(&mut cmd, &NEEDS)
 }
 
 /// The run holds paddock-dev itself ([`crate::tool_cache::hold_self`]) as its first step; this push releases its own hold when it ends,
@@ -531,6 +540,27 @@ mod tests {
             all_apps: false,
             state: state.to_path_buf(),
         }
+    }
+
+    /// The detached run dispatches the remote gate rows and pushes their ref itself, so it needs the server's token and git's way to sign
+    /// in; without the token it runs every row on the Mac and nothing turns red. No other credential reaches it.
+    #[test]
+    fn the_detached_run_gets_what_the_remote_rows_need_and_no_other_credential() {
+        let d = tempfile::tempdir().unwrap();
+        let run = paddock_testkit::StandIn::new(d.path(), "run")
+            .records_env(&crate::child_env::planted::names())
+            .install()
+            .unwrap();
+        let mut env = paddock_testkit::env_lock();
+        crate::child_env::planted::plant(&mut env, d.path());
+        let file = |n: &str| std::fs::File::create(d.path().join(n)).unwrap();
+        let mut child = spawn(run.program(), &request(d.path(), "refs/heads/x", "abc"), file("out"), file("err")).unwrap();
+        assert!(child.wait().unwrap().success());
+        crate::child_env::planted::assert_seen(
+            &run,
+            &["GITEA_TOKEN", "SSH_AUTH_SOCK", crate::child_env::planted::SETTING],
+            d.path(),
+        );
     }
 
     /// The whole push-side flow over a fake starter and a temporary state folder (never the real one, ER-14, ER-45).
