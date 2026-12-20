@@ -350,9 +350,12 @@ fn re(p: &str) -> Regex {
     Regex::new(p).expect("a valid pattern")
 }
 
-/// A test's end in a stress run: status, `[iteration/total]`, `(n/m)`, binary id, test name.
+/// A test's end in a stress run: status, `[iteration/total]`, `(n/m)`, binary id, test name. nextest pads both counters to the width of
+/// the total (`( 1/16)`, `[ 1/10]`): run 11189 listed 7 of 16 tests because this pattern took `(\d+/\d+)` only, losing every test numbered below 10.
 static STATUS: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^\s*(PASS|LEAK|FAIL|LEAK-FAIL|TIMEOUT|TMT|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]*\]\s+\[(\d+)/\d+\]\s+\(\d+/\d+\)\s+(\S+)\s+(\S.*?)\s*$")
+    re(
+        r"^\s*(PASS|LEAK|FAIL|LEAK-FAIL|TIMEOUT|TMT|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]*\]\s+\[\s*(\d+)/\s*\d+\]\s+\(\s*\d+/\s*\d+\)\s+(\S+)\s+(\S.*?)\s*$",
+    )
 });
 /// nextest's last line of a stress run.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Summary \[[^\]]*\]\s+(\d+)/(\d+) stress run iterations?: (.*)$"));

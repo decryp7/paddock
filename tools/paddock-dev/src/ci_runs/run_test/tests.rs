@@ -612,3 +612,14 @@ fn a_browser_run_with_fewer_repeats_than_asked_or_no_test_is_never_a_pass() {
     assert!(matches!(judged(&passes(0, 3), "success").1, Verdict::NotMeasured(w) if w.contains("selected no test")));
     assert!(matches!(judged("Error: No tests found\n", "failure").1, Verdict::NotMeasured(_)));
 }
+
+#[test]
+fn a_counter_padded_to_the_width_of_the_total_loses_no_test() {
+    // Run 11189 (job 81191): 16 tests ran and passed, the report listed the 7 numbered 10 to 16.
+    let mut log = String::new();
+    for i in 1..=16 {
+        log.push_str(&format!("        PASS [   0.006s] [1/1] ({i:>2}/16) paddock-dev m::t{i}\n"));
+    }
+    log.push_str("        PASS [   0.006s] [ 2/10] ( 1/ 1) paddock-dev m::padded_iteration\n");
+    assert_eq!(read_stress(&log).tests.len(), 17);
+}
