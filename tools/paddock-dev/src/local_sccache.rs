@@ -758,14 +758,6 @@ fn listener_has_children(port: u16) -> bool {
     }
 }
 
-/// Whether this program is the installed, main-built tool (`~/.paddock-dev/bin`): the only one that restarts a server it proved stuck.
-fn this_tool_is_installed(env: &HashMap<String, String>) -> bool {
-    let (Ok(home), Ok(exe)) = (tool_cache::home(env), tool_cache::self_exe()) else {
-        return false;
-    };
-    probe::is_installed_tool(&home, &exe)
-}
-
 /// What [`prepare_look`] asks of the machine beyond the sccache binary: tests give fakes, [`prepare_in`] the real ones.
 struct Look<'a> {
     /// The command line of the listener on a port.
@@ -776,12 +768,10 @@ struct Look<'a> {
     say: &'a dyn Fn(&str),
     /// How long the request counter is watched to tell an idle server from a busy one.
     idle_window: Duration,
-    /// The server's process as the OS knows it: its identity, its CPU, and the end of it (decision 815 of 2026-12-20).
-    procs: &'a dyn probe::Procs,
-    /// The times that tell a slow server from a stuck one.
+    /// The process that listens on a port, by identity (pid and start time).
+    listener_id: &'a dyn Fn(u16) -> Option<paddock_proc::ProcessId>,
+    /// The times of the compile probe (decision 815 of 2026-12-20).
     limits: probe::Limits,
-    /// Whether this is the installed, main-built tool: the only one that may restart a server it proved stuck.
-    installed: bool,
 }
 
 /// Whether a running server of ours is stopped and started again: it is ours (by its stats) and what it started with is not what
@@ -838,13 +828,18 @@ fn shim_text(bin: &Path) -> String {
 # starter died keeps the lock until that process ends, and every compile meanwhile runs plain rustc, so the first compile that finds\n\
 # the lock over two minutes old says once, naming the pid; two takers of a dead lock (one can remove the lock the other just made)\n\
 # may start the launcher twice, which is harmless (\"Address in use\" is handled).\n\
-# PADDOCK_SCCACHE=off bypasses the cache here too, and so does a file the tool writes when the server answered no test compile (a stuck\n\
-# server accepts connections, which `up` cannot tell): its age is under {bypass} minutes (decision 815 of 2026-12-20).\n\
+# PADDOCK_SCCACHE=off bypasses the cache here too, and so does a file of this server's port that the tool writes when the server did not\n\
+# answer a test compile (a stuck or very slow server still accepts connections, which `up` cannot tell): valid for {bypass} minutes, a file\n\
+# dated in the future counts as none, and one line says so per window (decision 815 of 2026-12-20).\n\
+port=${{SCCACHE_SERVER_PORT:-4226}}\n\
 run=\"$(dirname -- \"$0\")/../../../../sccache-run\"\n\
-if [ \"${{PADDOCK_SCCACHE:-}}\" = off ] || [ -n \"$(find \"$run/bypass\" -maxdepth 0 -mmin -{bypass} 2>/dev/null)\" ]; then exec \"$@\"; fi\n\
+fresh=$(find \"$run/bypass-$port\" -maxdepth 0 -mmin -{bypass} ! -newermt now 2>/dev/null)\n\
+if [ \"${{PADDOCK_SCCACHE:-}}\" = off ] || [ -n \"$fresh\" ]; then\n\
+  if [ -n \"$fresh\" ] && [ ! -e \"$run/bypass-$port.said\" ]; then : >\"$run/bypass-$port.said\" 2>/dev/null && echo \"sccache shim: the cache server on port $port did not answer a test compile; compiles run without the cache for up to {bypass} minutes (or until \\`./dev sccache restart\\`)\" >&2; fi\n\
+  exec \"$@\"\n\
+fi\n\
 case \"$(basename -- \"$1\")\" in\n\
   rustc | rustc.exe)\n\
-    port=${{SCCACHE_SERVER_PORT:-4226}}\n\
     up() {{ (exec 3<>/dev/tcp/127.0.0.1/\"$port\") 2>/dev/null; }}\n\
     if ! up; then\n\
       dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
@@ -1185,9 +1180,8 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
             has_children: &kids,
             say: &say,
             idle_window: Duration::from_secs(1),
-            procs: &probe::RealProcs,
+            listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
-            installed: this_tool_is_installed(env),
         },
     )
 }
@@ -1259,6 +1253,17 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
     {
         return off(format!("cannot make the cache folder {dir}: {e}. Next: fix SCCACHE_DIR"), true);
     }
+    // A bypass of this port that is still fresh: the server did not answer a test compile a moment ago, so this start goes straight to an
+    // uncached build instead of waiting for the probe again (decision 815 of 2026-12-20).
+    let port_text = server_port(env);
+    if let Some(age) = probe::bypass_age(&run, &port_text) {
+        probe::event(
+            &run,
+            "bypass-kept",
+            serde_json::json!({ "port": port_text, "age_secs": age.as_secs() }),
+        );
+        return off(bypass_text(&port_text, Some(age)), true);
+    }
     let log = error_log(&run);
     let basedirs = basedir_vars(&cwd.map(worktree_roots).unwrap_or_default(), cfg!(windows));
     let server = Server {
@@ -1285,11 +1290,8 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
     // This path only uses the server and starts it when it is absent; it never stops or restarts one (user decision 723: the machine's
     // server has one owner, `./dev sccache restart`). A server that does not match is used as it is, with one warning.
     let stamp = start_stamp(&backend, &basedirs);
-    // What the compile probe below needs from this block: a server started by this call is fresh and is not probed; the request counter
-    // of the first look is the baseline; whether the listener is our program and set up by this tool or an older one.
+    // What the compile probe below needs from this block: a server started by this call is fresh and is not probed.
     let fresh_start: bool;
-    let requests: Option<u64>;
-    let ours_for_probe: bool;
     'once: {
         let start_log = run.join(format!("start-{}.log", std::process::id()));
         // The server outlives this process and would hold a pipe open, so its starter writes to a file.
@@ -1319,31 +1321,25 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         let _ = std::fs::remove_file(&start_log);
         fresh_start = started_here;
         if started_here {
+            // A fresh server answers for itself: an earlier bypass was about the one it replaces.
+            probe::clear_bypass(&run, &port_text);
             // What this server started with, so a later call can tell when the worktree list or the prefix changed.
             let _ = std::fs::write(stamp_file(&run), &stamp);
             let _ = std::fs::write(format_file(&run), format!("{STAMP_FORMAT}\n"));
         }
-        // A healthy server answers statistics at once; one that answers nothing is looked at by the probe (decision 815 of 2026-12-20).
+        // A healthy server answers statistics at once; one that answers nothing gets the bypass (decision 815 of 2026-12-20).
         let stats = server
             .call("--show-adv-stats")
             .timeout(look.limits.stats)
             .run(env, &mut std::io::sink());
-        if !started_here
-            && matches!(&stats, Ok(t) if t.how.starts_with("timed out"))
-            && let Ok(p) = server_port(env).parse::<u16>()
-        {
-            let tools = tool_cache::home(env).map(|h| h.join("tools").join("sccache")).unwrap_or_default();
-            let ours = !newer_setup(&run) && (look.program_of)(p).is_some_and(|c| is_our_program(&c, &tools));
-            return match probe::check(&server, env, look, p, cwd, None, ours) {
-                probe::Checked::Unanswered { verdict, evidence, id } => unanswered(env, look, &run, p, &verdict, &evidence, id),
-                _ => off(
-                    format!(
-                        "the sccache server on port {p} did not answer `--show-adv-stats` within {} s. {where_log}.{long_path}",
-                        look.limits.stats.as_secs()
-                    ),
-                    true,
-                ),
-            };
+        if !started_here && matches!(&stats, Ok(t) if t.how.starts_with("timed out")) {
+            probe::set_bypass(&run, &port_text);
+            probe::event(
+                &run,
+                "bypass",
+                serde_json::json!({ "port": port_text, "why": "no answer to statistics" }),
+            );
+            return off(bypass_text(&port_text, None), true);
         }
         let (start, stats) = match (start, stats) {
             (Ok(s), Ok(t)) if s.success && t.success => (s, t),
@@ -1366,7 +1362,6 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             }
         };
         let _ = start;
-        requests = compile_requests(&stats.stdout);
         // A server of ours that no longer matches what this run wants is never stopped here (user decision 723): one warning names the
         // mismatch and the explicit command that puts it right.
         // - a plain-disk server on this tool's own folder while this run wants the chain: it was started while the store was down;
@@ -1397,7 +1392,6 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // settings; busy, a gate path or a newer setup, it is used as it is, a build is never left uncached for it (user decision 634).
         let tools = tool_cache::home(env).map(|h| h.join("tools").join("sccache")).unwrap_or_default();
         let port = server_port(env).parse::<u16>().ok();
-        ours_for_probe = !newer_setup(&run) && port.and_then(look.program_of).is_some_and(|c| is_our_program(&c, &tools));
         let ours_by_program = !backend.matches_stats(&stats.stdout)
             && !keeps_chain
             && !plain_for_chain
@@ -1431,21 +1425,20 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             true,
         );
     }
-    if !fresh_start && let Some(p) = server_port(env).parse::<u16>().ok() {
-        match probe::check(&server, env, look, p, cwd, requests, ours_for_probe) {
-            probe::Checked::Healthy => probe::clear_bypass(&run),
-            probe::Checked::Slow(secs) => {
-                probe::clear_bypass(&run);
-                (look.say)(&format!(
-                    "::notice::local-sccache: the sccache server on port {p} was slow ({secs:.1} s for a test compile, the first one got no answer within {} s) but it answers; it is used and not touched",
-                    look.limits.probe.as_secs()
-                ));
-            }
+    if !fresh_start && let Ok(p) = port_text.parse::<u16>() {
+        match probe::check(&server, env, look, p, cwd) {
+            probe::Checked::Healthy => probe::clear_bypass(&run, &port_text),
             probe::Checked::NotMeasured(why) => {
                 probe::event(&run, "probe-not-measured", serde_json::json!({ "port": p, "why": why }));
             }
-            probe::Checked::Unanswered { verdict, evidence, id } => {
-                return unanswered(env, look, &run, p, &verdict, &evidence, id);
+            probe::Checked::Unanswered => {
+                probe::set_bypass(&run, &port_text);
+                probe::event(
+                    &run,
+                    "bypass",
+                    serde_json::json!({ "port": p, "why": "no answer to a test compile" }),
+                );
+                return off(bypass_text(&port_text, None), true);
             }
         }
     }
@@ -1479,77 +1472,17 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
     })
 }
 
-/// The outcome of a build's preparation when two test compiles in a row got no answer from the server: this build runs without the
-/// cache, one warning names the cause and the next step; a server proven stuck is restarted only when this is the installed tool.
-#[allow(clippy::too_many_arguments)]
-fn unanswered(
-    env: &HashMap<String, String>,
-    look: &Look<'_>,
-    run: &Path,
-    port: u16,
-    verdict: &probe::Verdict,
-    evidence: &probe::Evidence,
-    id: Option<paddock_proc::ProcessId>,
-) -> Outcome {
-    probe::set_bypass(run);
-    let limit = look.limits.probe.as_secs();
-    let next = match tool_cache::home(env) {
-        Ok(home) => match probe::installed_tool_hint(&home) {
-            Some(p) => format!("`{} sccache restart`", p.display()),
-            None => "`./dev sccache restart` from the installed tool (`~/.paddock-dev/bin`)".to_string(),
-        },
-        Err(_) => "`./dev sccache restart` from the installed tool".to_string(),
-    };
-    let (probe::Verdict::Stuck, Some(id)) = (verdict, id) else {
-        let why = match verdict {
-            probe::Verdict::NotProven(w) => w.as_str(),
-            probe::Verdict::Stuck => "its process could not be identified",
-        };
-        probe::event(run, "bypass", serde_json::json!({ "port": port, "stuck": false, "why": why }));
-        return off(
-            format!(
-                "the sccache server on port {port} gave no answer to two test compiles within {limit} s each, but it is not proven stuck ({why}); it is not touched and this build runs without the cache. Next: wait, then run {next} if it stays so. Details: {}",
-                run.join("events.jsonl").display()
-            ),
-            true,
-        );
-    };
-    if !look.installed {
-        probe::event(
-            run,
-            "bypass",
-            serde_json::json!({ "port": port, "stuck": true, "restarted": false, "why": "not the installed tool" }),
-        );
-        return off(
-            format!(
-                "the sccache server on port {port} is stuck (two test compiles of {limit} s got no answer and nothing else moves through it); only the installed tool restarts it, so this build runs without the cache. Next: run {next}"
-            ),
-            true,
-        );
-    }
-    (look.say)(&format!(
-        "::notice::local-sccache: the sccache server on port {port} is stuck (two test compiles of {limit} s got no answer and nothing else moves through it); saving its state and restarting it"
-    ));
-    let proof = probe::Proof { id, evidence: *evidence };
-    match restart_with(env, Duration::ZERO, look, Duration::from_secs(10), Some(&proof)) {
-        Ok(ready) => {
-            probe::clear_bypass(run);
-            Outcome::Ready(ready)
-        }
-        Err(why) => {
-            probe::event(
-                run,
-                "bypass",
-                serde_json::json!({ "port": port, "stuck": true, "restarted": false, "why": why }),
-            );
-            off(
-                format!(
-                    "the sccache server on port {port} is stuck and was not restarted: {why}. This build runs without the cache. Next: run {next}"
-                ),
-                true,
-            )
-        }
-    }
+/// The one warning when the server on `port` did not answer a test compile (`age`: a bypass that is still fresh): this build runs without
+/// the cache, and the command a person runs by hand is named.
+fn bypass_text(port: &str, age: Option<Duration>) -> String {
+    let when = age.map_or_else(
+        || "did not answer a test compile".to_string(),
+        |a| format!("did not answer a test compile {} s ago", a.as_secs()),
+    );
+    format!(
+        "the sccache server on port {port} {when} (it is stuck, or its shared store is very slow); it is not touched and builds run without the cache for up to {} minutes. Next: run `./dev sccache restart` when it stays so (it waits until nothing compiles); the server's log and `sccache-run/events.jsonl` say more",
+        probe::BYPASS_MINUTES
+    )
 }
 
 /// The one warning for a server of ours that does not match this run (user decision 723): it is used as it is, this call never stops it,
@@ -1589,7 +1522,6 @@ pub fn restart(env: &HashMap<String, String>, max: Duration) -> Result<String, S
     let real = listener_command;
     let kids = listener_has_children;
     let say = |l: &str| eprintln!("{l}");
-    let port = server_port(env);
     restart_with(
         env,
         max,
@@ -1598,28 +1530,14 @@ pub fn restart(env: &HashMap<String, String>, max: Duration) -> Result<String, S
             has_children: &kids,
             say: &say,
             idle_window: Duration::from_secs(1),
-            procs: &probe::RealProcs,
+            listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
-            installed: this_tool_is_installed(env),
         },
         Duration::from_secs(10),
-        None,
     )
-    .map(|r| {
-        format!(
-            "the sccache server on port {port} runs the current settings ({} variable(s) for builds)",
-            r.vars.len()
-        )
-    })
 }
 
-fn restart_with(
-    env: &HashMap<String, String>,
-    max: Duration,
-    look: &Look<'_>,
-    unbind_wait: Duration,
-    proof: Option<&probe::Proof>,
-) -> Result<Ready, String> {
+fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, unbind_wait: Duration) -> Result<String, String> {
     if let Some(why) = declined(env) {
         return Err(format!("no server is managed here: {why}"));
     }
@@ -1627,9 +1545,8 @@ fn restart_with(
     let run = run_folder(env)?;
     std::fs::create_dir_all(&run).map_err(|e| format!("cannot make the server's folder {}: {e}", run.display()))?;
     let port = server_port(env);
-    // Held to the end of this function when a stuck server is ended: one such restart at a time on the machine (a lock its dead holder
-    // gives up by itself, the OS frees it).
-    let mut restart_lock = None;
+    // A restart by hand puts the server right: the bypass about the old one ends.
+    probe::clear_bypass(&run, &port);
     if listening(env) {
         let port_n: u16 = port.parse().map_err(|_| format!("`{port}` is not a port"))?;
         let tools = tool_cache::home(env)?.join("tools").join("sccache");
@@ -1655,93 +1572,31 @@ fn restart_with(
             log_level: "warn".into(),
             basedirs: Vec::new(),
         };
-        // A server that answers nothing is proven stuck before anything else is tried (decision 815 of 2026-12-20): its polite stop is a
-        // request it may never answer, and waiting for it to be idle would wait for ever. A healthy one answers the first test compile.
-        let proven = match proof {
-            Some(p) => Some(p.clone()),
-            None => {
-                let requests = probe::baseline(&server, env, look.limits.stats);
-                match probe::check(&server, env, look, port_n, std::env::current_dir().ok().as_deref(), requests, true) {
-                    probe::Checked::Unanswered {
-                        verdict: probe::Verdict::Stuck,
-                        evidence,
-                        id: Some(id),
-                    } => Some(probe::Proof { id, evidence }),
-                    _ => None,
-                }
-            }
-        };
-        if let Some(p) = proven {
-            if !look.installed {
+        let started = std::time::Instant::now();
+        while !idle_now(&server, env, look, port_n) {
+            if started.elapsed() >= max {
                 return Err(format!(
-                    "the server on port {port} is stuck, and only the installed tool restarts a stuck server (this is {}); run the installed tool's `sccache restart`",
-                    tool_cache::self_exe().map_or_else(|_| "another tool".into(), |e| e.display().to_string())
+                    "the server on port {port} was still busy after {} s (a compile runs through it); it is left running. Run `./dev sccache restart` again when the builds are done",
+                    max.as_secs()
                 ));
             }
-            if let Some(age) = probe::restarted_lately(&run, look.limits.gap) {
-                return Err(format!(
-                    "a stuck server was restarted {} s ago and the minimum between two restarts is {} s; it is left running",
-                    age.as_secs(),
-                    look.limits.gap.as_secs()
-                ));
-            }
-            match paddock_proc::InstanceLock::claim(&run.join("restart.lock")) {
-                Ok(paddock_proc::Claim::Acquired(l)) => restart_lock = Some(l),
-                Ok(paddock_proc::Claim::Held) => return Err("another restart of the sccache server is running; it is left to it".into()),
-                Ok(paddock_proc::Claim::Unsupported) => {
-                    return Err("this file system cannot lock the restart; the stuck server is left running".into());
-                }
-                Err(e) => return Err(format!("{e}")),
-            }
-            let saved = probe::save_state(&run, p.id, port_n, &p.evidence)
-                .map_err(|e| format!("its state could not be saved first ({e}); it is left running"))?;
-            // The identity is read again right before the signal: the port may have changed hands while the state was saved.
-            if !port_n_is_ours(look, port_n, &tools) || look.procs.listener(port_n) != Some(p.id) {
-                return Err(format!(
-                    "the server on port {port} is not the process that was proven stuck any more; it is not touched"
-                ));
-            }
-            probe::note_restart(&run);
-            probe::event(
-                &run,
-                "restart",
-                serde_json::json!({ "port": port_n, "pid": p.id.pid(), "saved": saved.display().to_string(), "evidence": format!("{:?}", p.evidence) }),
-            );
-            let ended = look.procs.end(p.id, look.limits.grace);
-            probe::event(
-                &run,
-                "restart-ended",
-                serde_json::json!({ "port": port_n, "result": format!("{ended:?}") }),
-            );
-            if ended == paddock_proc::Terminated::Unknown {
-                return Err("the process table could not be read, so it is not known whether the stuck server ended".into());
-            }
-        } else {
-            let started = std::time::Instant::now();
-            while !idle_now(&server, env, look, port_n) {
-                if started.elapsed() >= max {
-                    return Err(format!(
-                        "the server on port {port} was still busy after {} s (a compile runs through it); it is left running. Run `./dev sccache restart` again when the builds are done",
-                        max.as_secs()
-                    ));
-                }
-                std::thread::sleep(look.idle_window.max(Duration::from_millis(50)));
-            }
-            // The program is asked once more right before the stop: the port may have changed hands while this waited.
-            if !port_n_is_ours(look, port_n, &tools) {
-                return Err(format!("the server on port {port} is not ours any more; it is not touched"));
-            }
-            let _ = server.call("--stop-server").run(env, &mut std::io::sink());
+            std::thread::sleep(look.idle_window.max(Duration::from_millis(50)));
         }
+        // The program is asked once more right before the stop: the port may have changed hands while this waited.
+        if !port_n_is_ours(look, port_n, &tools) {
+            return Err(format!("the server on port {port} is not ours any more; it is not touched"));
+        }
+        let _ = server.call("--stop-server").run(env, &mut std::io::sink());
         let gone = std::time::Instant::now();
         while listening(env) && gone.elapsed() < unbind_wait {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    let outcome = prepare_look(env, Install::OnDemand, std::env::current_dir().ok().as_deref(), look);
-    drop(restart_lock);
-    match outcome {
-        Outcome::Ready(r) => Ok(r),
+    match prepare_look(env, Install::OnDemand, std::env::current_dir().ok().as_deref(), look) {
+        Outcome::Ready(r) => Ok(format!(
+            "the sccache server on port {port} runs the current settings ({} variable(s) for builds)",
+            r.vars.len()
+        )),
         Outcome::Off { reason, .. } => Err(reason),
     }
 }
@@ -2203,9 +2058,8 @@ mod tests {
                 has_children: &kids,
                 say: &say,
                 idle_window: Duration::ZERO,
-                procs: &probe::RealProcs,
+                listener_id: &probe::listener_id,
                 limits: probe::Limits::real(),
-                installed: false,
             },
         );
         (out, said.into_inner())
@@ -3715,9 +3569,8 @@ mod tests {
             has_children: &kids,
             say: &say,
             idle_window: Duration::ZERO,
-            procs: &probe::RealProcs,
+            listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
-            installed: false,
         };
         prepare_look(&r.env, install, None, &look)
     }
@@ -3742,9 +3595,8 @@ mod tests {
                         has_children: &kids,
                         say: &say,
                         idle_window: Duration::ZERO,
-                        procs: &probe::RealProcs,
+                        listener_id: &probe::listener_id,
                         limits: probe::Limits::real(),
-                        installed: false,
                     },
                 );
                 assert!(matches!(out, Outcome::Ready(_)), "builds go on: {out:?}");
@@ -3779,11 +3631,10 @@ mod tests {
             has_children: &kids,
             say: &say,
             idle_window: Duration::ZERO,
-            procs: &probe::RealProcs,
+            listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
-            installed: false,
         };
-        let done = restart_with(&r.env, Duration::from_secs(30), &look, Duration::ZERO, None);
+        let done = restart_with(&r.env, Duration::from_secs(30), &look, Duration::ZERO);
         assert!(done.is_ok(), "{done:?}");
         assert!(asked.get() >= 4, "it looked again and again while a compile ran: {}", asked.get());
         assert_eq!(calls(&r.bin), ["--stop-server"], "one stop, after the compile ended");
@@ -3802,11 +3653,10 @@ mod tests {
             has_children: &kids,
             say: &say,
             idle_window: Duration::ZERO,
-            procs: &probe::RealProcs,
+            listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
-            installed: false,
         };
-        let err = restart_with(&r.env, Duration::from_millis(200), &look, Duration::ZERO, None).unwrap_err();
+        let err = restart_with(&r.env, Duration::from_millis(200), &look, Duration::ZERO).unwrap_err();
         assert!(err.contains("still busy") && err.contains("left running"), "{err}");
         assert_eq!(calls(&r.bin), Vec::<String>::new());
     }
@@ -3823,11 +3673,10 @@ mod tests {
             has_children: &kids,
             say: &say,
             idle_window: Duration::ZERO,
-            procs: &probe::RealProcs,
+            listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
-            installed: false,
         };
-        let err = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO, None).unwrap_err();
+        let err = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO).unwrap_err();
         assert!(err.contains("not ours"), "{err}");
         let run = run_folder(&r.env).unwrap();
         std::fs::create_dir_all(&run).unwrap();
@@ -3838,11 +3687,10 @@ mod tests {
             has_children: &kids,
             say: &say,
             idle_window: Duration::ZERO,
-            procs: &probe::RealProcs,
+            listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
-            installed: false,
         };
-        let err = restart_with(&r.env, Duration::from_secs(5), &ours, Duration::ZERO, None).unwrap_err();
+        let err = restart_with(&r.env, Duration::from_secs(5), &ours, Duration::ZERO).unwrap_err();
         assert!(err.contains("newer tool"), "{err}");
         assert_eq!(calls(&r.bin), Vec::<String>::new());
     }
@@ -3857,10 +3705,6 @@ mod tests {
         let start = production.find("fn restart_with").unwrap();
         let end = production.find("fn port_n_is_ours").unwrap();
         assert!(at[0] > start && at[0] < end, "and it is `restart_with`'s");
-        // The only other way a server ends is a proven-stuck one, by its verified identity (decision 815 of 2026-12-20), also in `restart_with`.
-        let ends: Vec<usize> = production.match_indices("procs.end(").map(|(i, _)| i).collect();
-        assert_eq!(ends.len(), 1, "exactly one end by identity in production code: {ends:?}");
-        assert!(ends[0] > start && ends[0] < end, "and it is `restart_with`'s");
     }
 
     #[cfg(unix)]

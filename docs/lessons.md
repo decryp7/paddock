@@ -4327,15 +4327,14 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
   nothing in it names the pipe; and no repetition (docs/benchmarks.md, "sccache stuck probe": a mute second level did not stall a running
   server). The tool therefore proves "stuck" by what it can see and does not name a cause.
 - **Class (ER-21).** A helper that is only reachable through its own protocol hangs, and the tool's test of it (a port accepts) cannot see
-  the hang. Second instance after 2026-11-25. Removing the class: a probe that uses the helper's real function with a time limit, and a
-  restart that does not need the helper's help.
-- **Fix** (`tools/paddock-dev/src/local_sccache/probe.rs`): before a build, preparation sends one tiny real compile through the server
-  with a 20 s limit; no answer, this build runs without the cache (the shim reads `PADDOCK_SCCACHE=off` from the tool, and a `bypass` file
-  of the server's folder for builds the tool did not start, valid for 10 minutes) with one warning that names the next step. The server
-  is restarted only when proven stuck (all of: two compiles in a row unanswered; no child, no CPU, no request counter movement; ours by
-  identity), only by the installed tool, with its state saved first, ended by its verified process identity, one restart at a time and at
-  least 30 minutes between two. Each probe failure, bypass and restart is one line of `<tool cache>/sccache-run/events.jsonl`.
-- **Out of scope: a server that gets stuck in the middle of a running build.** Compiles already waiting in `rustc` wrappers would need
+  the hang. Second instance after 2026-11-25. Removing the class: a probe that uses the helper's real function with a time limit; a
+  restart that does not need the helper's help follows in its own change (branch `fix/sccache-stuck-restart`).
+- **Fix in this change** (`tools/paddock-dev/src/local_sccache/probe.rs`): before a build, preparation sends one tiny real compile through
+  the server, in the environment the server was started with (a probe with fewer variables made a server that had just gone start a
+  default one, and read it as healthy: the review of 2026-12-20), with a 20 s limit; no answer, this build runs without the cache
+  (the shim reads `PADDOCK_SCCACHE=off`, and a `bypass-<port>` file for builds the tool did not start, valid for 10 minutes) with one warning
+  that names the command a person runs by hand. The server is never touched here.
+- **Out of scope: a server that gets stuck in the middle of a running build, and its restart.** Compiles already waiting in `rustc` wrappers would need
   a watchdog that sees "no progress on this build while the server does nothing" and a client time-out in the shim (a wrapper that
   gives up on the server and runs the compile itself); sccache has no such client time-out of its own (measured 2026-11-25: a client
   waits for ever). Not built: the probe runs when a build starts, as decided on 2026-11-25.

@@ -199,13 +199,13 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   (the `sccache-config` prerequisite of docs/prerequisites.toml, user decision 263, 2026-12-04), which is what puts the worktree into the
   list; `eval "$(./dev sccache env)"` is only for exporting the variables into one shell.
 - **A server that accepts but answers nothing (decision 815 of 2026-12-20).** Before a build the tool sends one tiny real compile through
-  the server (20 s limit, `local_sccache/probe.rs`; a server that answered less than 30 s ago is not asked again). No answer: this build
-  runs without the cache with one warning, the shim honours `PADDOCK_SCCACHE=off` and a `bypass` file (10 minutes) in
-  `<tool cache>/sccache-run`, and every probe failure, bypass and restart is a line of `<tool cache>/sccache-run/events.jsonl`. Only the
-  installed tool (`~/.paddock-dev/bin`) restarts a server it has proven stuck (two unanswered compiles, and no child process, no CPU use and
-  no request-counter movement, and it is our server): it saves the server's state under `stuck-<time>-<pid>/` first, ends it by its
-  verified process identity, and waits at least 30 minutes before it would do so again; a worktree's `./dev` only warns and names the
-  installed tool's `sccache restart`. A slow, busy, mismatched, foreign or newer server is never touched.
+  the server, in the server's own environment (20 s limit, `local_sccache/probe.rs`; a server that answered less than 30 s ago is not asked
+  again, and the answer counts only when the listener is still the same process). No answer: this build runs without the cache with one
+  warning that names `./dev sccache restart` (run it from the main checkout), the shim honours `PADDOCK_SCCACHE=off` and a
+  `bypass-<port>` file (10 minutes; one stderr line per window; a file dated in the future counts as none) in `<tool cache>/sccache-run`,
+  and the next tool start goes straight to uncached while the file is fresh. A restart or a fresh start clears it. Every probe failure and
+  bypass is a line of `<tool cache>/sccache-run/events.jsonl`. Nothing here stops or restarts a server; restarting a server proven stuck
+  follows in its own change.
 - sccache hashes every `CARGO_*` variable of a compile into its key, and CI's setup-rust exports `CARGO_INCREMENTAL=0` and `CARGO_TERM_COLOR=always`
   to every job with the cache. The wrapper shim exports the same two for a rustc compile (`CI_KEY_ENV` in `local_sccache.rs`), so a local key equals CI's and a build here
   reuses what CI stored (docs/benchmarks.md, "Local keys against CI's"); your shell and cargo's output are unchanged.
