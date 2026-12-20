@@ -101,6 +101,26 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-21, one repository model for all the files of a test (fix/bundle-due-reads-graph-once; nightly 11286)
+
+- **Commit:** base 3f868d8ab4 (origin/main) against the change on that base.
+- **Machine:** the Mac mini that builds here, warm build folder; load 4 to 15 during the runs (nothing else building).
+- **Corpus:** the real tree (16,806 files); the files each test plans: 16 to 21 (bundle_due), 40 (plan_reach, paddock-dev reads), the declared text-audit reads (plan_reach).
+- **Command:** `cargo nextest run bundle_due:: plan_reach::` in tools/paddock-dev through `./dev throttle`.
+- **Runs:** single, before and after.
+- **Numbers (seconds, Mac):**
+
+  | Test | Before | After |
+  |---|---|---|
+  | bundle_due::graph_every_file_an_installer_is_made_from_or_holds_makes_it_due | 75.0 | 6.9 |
+  | bundle_due::graph_the_toolchain_and_the_build_image_make_every_installer_due | 34.7 | 5.7 |
+  | bundle_due::graph_a_conformance_source_and_a_shared_crate_source_make_the_installers_due | 15.7 | 8.6 |
+  | bundle_due::graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due | 12.7 | 8.5 |
+  | plan_reach::graph_every_file_a_text_audit_reads_plans_that_audit | 82.2 | 3.6 |
+  | plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev | 43.4 | 3.5 |
+
+- **Notes:** the cause was `planned_on_graph` (and, in `bundle_due`, `read_graph`) once per file: each call builds the repository model. `planned_each` builds it once. On the Windows runner the two slowest tests took 566 s and 521 s in the nightly 11286 (a first try timed out at 900 s, so FLAKY, red). No limit was raised. A guard (`plan_loops`) finds a plan or graph read inside a `for` loop without a `// per-item:` reason. The Windows time after the change is in the commit that records the run-test.
+
 ### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
 
 - **Commit:** see the branch tip; base f4e776ac54
