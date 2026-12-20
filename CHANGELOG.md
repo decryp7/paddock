@@ -12,6 +12,8 @@ Conventional Commits; one semver tag for the whole repo.
 - A tag is refused while its release, or a workflow it calls, unpacks artifacts with an action. Today that is every app's, the demos' and throttle's.
 - A dry run warns when a crate changed under a version that is already published; on a tag this stops the release.
 - 17 shared crates name the features of `log` they use (`kv`, `std`), so they compile from their packages; `./dev ci run crates packaged` builds them all that way.
+- `paddock-ipc`'s `test-support` and `paddock-dialogs`' `probe` switch on the features of other crates they use, so every crate compiles from its package with all features.
+- A local run of the packaged phase has a cargo home of its own, which goes with it; it left unpacked crates in the user's.
 
 ### `paddock-dev`, CI image: sccache 0.22.0 (decision 826 of 2026-12-20)
 - The pinned sccache is 0.22.0 on every OS (setup-rust, `./dev ci setup-rust`, the local tool, the CI image's Dockerfile and README). The

@@ -1052,3 +1052,47 @@ fn the_curl_config_of_a_request_carries_the_credential_only_in_its_header_line()
     assert!(cfg.contains("request = \"POST\"\n") && cfg.contains("data-binary = \"{\\\"a\\\":1}\"\n"));
     assert!(!paddock_dev::packages::net::CurlNet::config("GET", "https://x/y", None, None).contains("Authorization"));
 }
+
+/// The phase that builds each crate from its package unpacks our own crates into cargo's home: on a person's machine that is a folder of the
+/// run, with the downloads that are there already, and it is gone when cargo failed too (three folders stayed in a real home on 2026-12-20).
+// windows-twin: none: the phase runs on Linux in CI and on a developer's Mac
+#[cfg(unix)]
+#[test]
+fn a_local_run_of_the_packaged_phase_writes_nothing_to_the_home_and_leaves_no_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = super::check::repo_root();
+    let contract: Value = serde_json::from_str(&std::fs::read_to_string(root.join("crates/paddock.ci.json")).unwrap()).unwrap();
+    let phase = contract["packaged"][0].as_str().unwrap();
+    for (in_ci, exit) in [(false, "0"), (false, "101"), (true, "0")] {
+        let d = tempfile::tempdir().unwrap();
+        let at = |p: &str| d.path().join(p);
+        for f in ["home/.cargo/registry/cache", "home/.cargo/registry/index", "temp", "bin"] {
+            std::fs::create_dir_all(at(f)).unwrap();
+        }
+        std::fs::write(at("home/.cargo/registry/cache/here.crate"), "").unwrap();
+        // The stand-in writes where cargo unpacks, and says whether it saw what was downloaded before.
+        let cargo =
+            "#!/bin/sh\nc=${CARGO_HOME:-$HOME/.cargo}\nmkdir -p \"$c/registry/src/ours\"\nls \"$c/registry/cache\"\nexit $STAND_IN_EXIT\n";
+        std::fs::write(at("bin/cargo"), cargo).unwrap();
+        std::fs::set_permissions(at("bin/cargo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut c = paddock_testkit::TestCommand::new("bash");
+        c.args(["-c", phase])
+            .current_dir(&root)
+            .path_first(&at("bin"))
+            .env("HOME", at("home"))
+            .env("RUNNER_TEMP", at("temp"))
+            .env("STAND_IN_EXIT", exit)
+            .env_remove("CARGO_HOME")
+            .env_remove("GITHUB_ACTIONS");
+        if in_ci {
+            c.env("GITHUB_ACTIONS", "true");
+        }
+        let out = c.output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.success(), exit == "0", "{text}");
+        assert!(text.contains("here.crate"), "the downloads are there: {text}");
+        // Control: in CI the container's own home is used, so the stand-in's write is seen there.
+        assert_eq!(at("home/.cargo/registry/src").exists(), in_ci, "{text}");
+        assert_eq!(std::fs::read_dir(at("temp")).unwrap().count(), 0, "the run's folder is gone");
+    }
+}

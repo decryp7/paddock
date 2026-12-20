@@ -414,6 +414,7 @@ job	crates			chmod +x "$DEST/$BIN.part.$$"
 job	crates			continue
 job	crates			copy="$(mktemp -d "${RUNNER_TEMP:-/tmp}/packaged-crates.XXXXXX")"
 job	crates			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
+job	crates			cp -R "${CARGO_HOME:-$HOME/.cargo}/registry/cache" "${CARGO_HOME:-$HOME/.cargo}/registry/index" "$copy/cargo-home/registry/"
 job	crates			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	crates			dl=$(mktemp -d
 job	crates			do
@@ -470,6 +471,7 @@ job	crates			else
 job	crates			exit 0
 job	crates			exit 1
 job	crates			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
+job	crates			export CARGO_HOME="$copy/cargo-home"
 job	crates			export PADDOCK_DEV_DOWNLOAD=0
 job	crates			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	crates			export SCCACHE_CONF="$CONF"
@@ -491,6 +493,7 @@ job	crates			missing=0
 job	crates			missing=1
 job	crates			mkdir -p "$DEST"
 job	crates			mkdir -p "$DIR"
+job	crates			mkdir -p "$copy/cargo-home/registry"
 job	crates			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	crates			ok=0
 job	crates			ok=1
