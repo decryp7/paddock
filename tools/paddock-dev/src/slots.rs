@@ -324,14 +324,18 @@ pub fn acquire_with(a: &AcquireArgs, exe: &Path) -> Result<Report, CliError> {
     let before = a.key.as_deref().and_then(|k| FsLocks::new(&a.root).last_slot(k));
     // The holder must not inherit the runner's pipes (run 8019): a holder that keeps the step's pipe is ended with the step.
     // `spawn_detached_clearing_handles` fails closed: no holder at all rather than one that frees the slot in the middle of the job.
-    let mut child =
-        paddock_proc::spawn_detached_clearing_handles(&mut holder_command(exe, &holder_args(a, &owner), &a.root)).map_err(|e| match e {
-            paddock_proc::DetachError::Handles(_) => CliError::failure(format!("The slot holder was not started: {e}."))
-                .with_hint("Report it with the job's log; the slot was not taken, so no other job is affected."),
-            paddock_proc::DetachError::Spawn { .. } => {
-                CliError::failure(format!("The slot holder could not be started: {e}.")).with_hint("Check that the dev binary can run.")
-            }
-        })?;
+    let names = crate::child_env::of_step_helper();
+    let mut child = paddock_proc::spawn_detached_clearing_handles(
+        &mut holder_command(exe, &holder_args(a, &owner), &a.root),
+        paddock_proc::DetachedEnv::Only(&names),
+    )
+    .map_err(|e| match e {
+        paddock_proc::DetachError::Handles(_) => CliError::failure(format!("The slot holder was not started: {e}."))
+            .with_hint("Report it with the job's log; the slot was not taken, so no other job is affected."),
+        paddock_proc::DetachError::Spawn { .. } => {
+            CliError::failure(format!("The slot holder could not be started: {e}.")).with_hint("Check that the dev binary can run.")
+        }
+    })?;
     let Some(line) = first_line(&mut child, Duration::from_secs(a.holder_timeout_secs.max(1))) else {
         // It neither took a slot nor said "none" in time: stop it, so it cannot take one later and keep it.
         let _ = child.kill();
@@ -670,6 +674,24 @@ mod tests {
         assert_eq!(err.exit, paddock_cli::Exit::Usage);
         assert!(err.text().contains("inside the job folder") && err.text().contains("CI home outside"));
         assert!(check_root_outside_owner(&d.path().join("ci"), &job).is_ok());
+    }
+
+    /// The holder lives until the job ends, so it must not hold what the step that started it was given (review N1).
+    #[test]
+    fn the_slot_holder_never_holds_a_credential_of_the_step_that_started_it() {
+        let d = tempfile::tempdir().unwrap();
+        let job = d.path().join("job");
+        std::fs::create_dir(&job).unwrap();
+        let holder = paddock_testkit::StandIn::new(d.path(), "holder")
+            .records_env(&crate::child_env::planted::names())
+            .stdout("none")
+            .install()
+            .unwrap();
+        let mut env = paddock_testkit::env_lock();
+        crate::child_env::planted::plant(&mut env, d.path());
+        // The stand-in takes no slot; only what it was started with matters here.
+        let _ = acquire_with(&args(&d.path().join("ci"), &job), holder.program());
+        crate::child_env::planted::assert_seen(&holder, &[], d.path());
     }
 
     #[test]

@@ -5800,6 +5800,20 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
   `flows.spec.ts:743` passed on the retry: cause found, next entry. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
 
+- **A helper that outlives its step keeps that step's credentials (2026-12-20).** CI's slot holder and the guard in front of the compile
+  cache were started from steps that have the download token, the runner's token or the store's keys. Both inherited all of it and ran until
+  the job ended, so any later step of the job, an install script included, could have read them from `/proc/<pid>/environ`. Scoping a secret
+  to one step does not scope it when that step leaves a process behind. Now `paddock_proc::spawn_detached` has no default environment: the caller names what the child sees
+  (`DetachedEnv::Only`) or says why it gets the session's variables less the credentials (`Session`), and clippy forbids the raw ways to detach a child in the shared crates and the tools.
+  **Still open:** the job's sccache server keeps the store's keys until the job ends, because it uses them. The download token is set for the
+  whole job in many jobs (`ci.yml`, `app-release.yml`, `debrief.yml` and others), so every step there has it, whatever a helper keeps. Clippy sees
+  only the raw flags, not a plain `spawn()` whose `Child` is dropped, a shell's `&`, `posix_spawn` or `setsid`, and the apps' workspaces do not have
+  the ban (`lint/clippy.toml`).
+- **Taking a variable away is silent too; the second time (ER-47's lost `PADDOCK_DEV_DOWNLOAD=0` was the first).** The first version of this fix also
+  took `GITEA_TOKEN` from the detached slow run. Its remote rows would have run on this machine, and only a log would have said so
+  (nothing was lost: that run has had no caller since e40dcd92be). Now a run names the
+  credentials it uses itself (`child_env::spawn_own_run`), and every detached caller has a test of both sides: what must arrive and what must not.
+
 ## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
 
 - **What happened.** `flows.spec.ts:743` reloads Health and clicks "Hide signed apps". Twice the box stayed unchecked on WebKit.
