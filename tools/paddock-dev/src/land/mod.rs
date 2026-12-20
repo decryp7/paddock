@@ -774,7 +774,7 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
             make_ready(ports, ev, branch, &main, &head)?;
             // No merge to make, but the branch's own merge of main is checked all the same (a bad resolution there reaches main as it
             // is), the NEW- rules are numbered, and the push check runs unless a recorded green pre-push covers exactly this commit.
-            holds_merge_check(ports, ev, branch, &main, &head)?;
+            check_added_merges(ports, ev, branch, &main, &head, None)?;
             let numbered = number_rules(ports, ev, branch, &head)?.head;
             let numbered = release_growth(ports, ev, branch, &main, &numbered)?;
             if numbered != head {
@@ -1019,6 +1019,8 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
             })
         },
     )?;
+    // The branch's older merges (a merge of main it made earlier, a merged sub-branch) are read as the push row reads them.
+    check_added_merges(ports, ev, branch, main, &head, Some(&head))?;
     // The NEW- rules are numbered on the merged tree before the push check, so the checked head is the one that lands.
     let numbering = number_rules(ports, ev, branch, &head)?;
     let head = release_growth(ports, ev, branch, main, &numbering.head)?;
@@ -1122,14 +1124,23 @@ fn publish(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> 
     push_branch(ports, ev, branch, head)
 }
 
-/// The merge check of a branch that already holds main: every merge the branch adds that main does not hold (the push row's own selection),
-/// read against both parents in one call, without the generator checks, which need the checkout to be the merge. A branch with none has
-/// no merge to read.
-fn holds_merge_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<(), Stop> {
-    let merges = ports.merges_to_check(head, main).map_err(not_measured(Step::MergeCheck))?;
+/// The merge check of every merge the branch adds that main does not hold (the push row's own selection), read against both parents in one
+/// call, without the generator checks, which need the checkout to be the merge. `except` is a merge already checked on its own (the one
+/// `land` just made, with generators). A branch with none has no merge to read. Run on both paths: a branch that holds main, and one that
+/// main was merged into, whose older merges would otherwise turn red only at the push to main, after the full CI run.
+fn check_added_merges(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    branch: &str,
+    main: &str,
+    head: &str,
+    except: Option<&str>,
+) -> Result<(), Stop> {
+    let mut merges = ports.merges_to_check(head, main).map_err(not_measured(Step::MergeCheck))?;
+    merges.retain(|m| Some(m.as_str()) != except);
     if merges.is_empty() {
         ev.note(&format!(
-            "{branch} holds main {} and adds no merge that main lacks: no merge to check",
+            "{branch} adds no merge that main {} lacks besides the one checked on its own: no older merge to check",
             short(main)
         ));
         return Ok(());
