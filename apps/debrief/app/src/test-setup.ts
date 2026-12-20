@@ -8,12 +8,16 @@ import { activity } from './app/core/activity';
 import { cancelFocusRetries } from './app/shell/regions';
 import { resumeSystemMockClock, stopSystemMockClock } from './app/core/mock/mock-clock';
 import { unsettledStartupLoads } from './app/extensions/startup-loads';
-import { installFrameCheck, installLeakDetector, registerInFlight, registerSingleton } from '@decryp7/paddock-ui/testing';
+import { installLeakDetector, installTestKit, registerInFlight, registerSingleton } from '@decryp7/paddock-ui/testing';
 import { settleBootedStartup } from './testing/startup';
 import { testEnded, testStarted } from './testing/test-lifetime';
 
 // The app loads the mock backends before bootstrapping in a browser; specs get them at once.
 installBrowserMocks(mocks);
+
+// The shared kit first (jsdom gaps, a clean window between tests, one real animation frame after each file, ui testing/src/frames.ts): it registers its
+// afterAll before the ones below, so it runs after them; a file's own afterAll that throws skips it for that file.
+installTestKit();
 
 // Specs that stand in for Tauri set its window internals; spec files can share a window, so a leftover stub would make
 // the next spec believe it runs inside Tauri. Every spec starts and ends in a plain browser.
@@ -46,8 +50,6 @@ afterEach((ctx) => {
   cancelFocusRetries();
 });
 installLeakDetector({ mode: 'fail' });
-// Spec files share one window: after each file one real animation frame must still come, or the file is named (ui testing/src/frames.ts).
-installFrameCheck();
 
 // The page is shared the same way: elements a spec left in the body (a dock with an active tab, an overlay) were read by
 // the next spec (the error logger records the active view's title). TestBed has removed its fixtures by now; every test

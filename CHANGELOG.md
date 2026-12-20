@@ -4,11 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### `@decryp7/paddock-ui/testing`: `installFrameCheck()` names the spec file after which no animation frame comes
-- New `installFrameCheck()` for an app's `test-setup.ts` (with `windowHasFrames`, `noFramesMessage`, `FrameSource`): after each spec file it asks for one real
-  `requestAnimationFrame` and fails the first file after which none comes, whatever the route (a stub written back after fake timers, a frame requested while only
-  `setInterval` is faked, `window.close()` on the shared window). Debrief calls it; the other apps do not yet. It found `dialog-fit-fonts.spec.ts`, which left a dead
-  frame function for `throttle.spec.ts` (nightly 11095).
+### `@decryp7/paddock-ui/testing`: `installTestKit()` also checks that animation frames still come after each spec file
+- `installTestKit()` now installs `installFrameCheck()` (also exported, with `windowHasFrames`, `noFramesMessage`, `FrameSource`, `FrameCheckEnvironment`): after each spec
+  file it asks for one real `requestAnimationFrame` and fails the first file after which none comes (a timer global stubbed under fake timers and unstubbed after
+  `vi.useRealTimers()`, a frame requested while only `setInterval` is faked, `window.close()` on the shared window). The kit unstubs globals before it puts real timers
+  back. Debrief, Dyno, Pitwall, Pitcrew and Spotter now call `installTestKit()` (their other setup is unchanged). It found `dialog-fit-fonts.spec.ts`, which left a
+  dead frame function for `throttle.spec.ts` (nightly 11095).
 
 ### `@decryp7/paddock-e2e`: a failed test's page and browser errors are in the job log
 - A failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed

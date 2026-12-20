@@ -5809,10 +5809,16 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   Reproduced both ways: the old fonts spec followed by the old throttle test fails with the same assertion after 1002 ms; with the order swapped it passes. The earlier
   guess (a busy runner) and the jsdom-interval route (a first frame requested while only `setInterval` is faked) did not explain it; the second is a real route of the same
   class and has a control test, but no Debrief spec takes it.
-- **Rule.** After each spec file one real frame must come: `installFrameCheck()` (`@decryp7/paddock-ui/testing`, called from Debrief's `test-setup.ts`) names the first file after
-  which none does, whatever the route. Controls: `frames.spec.ts` (a window with `setInterval` faked and a closed window, on windows of their own) and, in Debrief, two throwaway
-  specs (the `setInterval` route, `window.close()`) that failed with the check's message. Unstub globals before restoring real timers.
-- **Open fix item (cause not proven, ER-28).** `dock-features.spec.ts:630` waited 1 s for a lazy chunk (`import('./dock-commands')`) in run 11095. Warm, the import takes 11 to
-  160 ms; its cold time on the runner was not measured. The spec now loads the chunk before the wait. Next: if it fails again, log the import's duration in that run.
-- **Other apps.** `installFrameCheck()` is not called in Dyno, Pitwall, Pitcrew, Spotter, `paddock-ui` and workbench-demo: each needs the one line in its `test-setup.ts` and a
-  full run to list the files it names; none was run.
+- **Rule.** Every app and `paddock-ui` now call `installTestKit()` from `test-setup.ts` (before `installLeakDetector`). The kit puts back any replaced timer global after
+  every test and fails that very test, so the wrong order is named at once and no later file sees a dead frame function; it now also unstubs globals before it puts real
+  timers back. It also installs `installFrameCheck()`: after each file one real frame must still come, whatever the route, and the first file after which none does is
+  named (its hook unstubs first, so a file that never undoes its stub is judged like the next one). Debrief had not used the kit; its own hooks do the same jobs, and the
+  kit adds only what is missing (matchMedia, ResizeObserver, pointer capture), so adopting it needed no spec change. Controls: `frames.spec.ts` (a window with only
+  `setInterval` faked and a closed window, each on a window of its own; the stub order; the hook with an injected `afterAll`: order, limit, blame once, throw without
+  `afterAll`), and in each of Debrief, Dyno, Pitwall, Pitcrew, Spotter, `paddock-ui` and workbench-demo a throwaway spec that closes the shared window failed with the
+  check's message. The old fonts spec under the kit fails its own two tests with "left requestAnimationFrame replaced". Unstub globals before restoring real timers.
+- **Open fix item (cause not proven, ER-28).** `dock-features.spec.ts:630` waited 1 s for a lazy chunk (`import('./dock-commands')`) in run 11095. The dead frame function does
+  not explain it: that file finished before `dialog-fit-fonts.spec.ts` in the run. Warm, the import takes 11 to 160 ms; its cold time on the runner was not measured. The
+  spec now loads the chunk before the wait, so a slow import shows as a slow test: if the test is slow again, read its duration in the run and the time of the
+  `await import('./dock-commands')` line, not the wait that follows it.
+- **Other apps, full unit suites with the kit and the check (one run each).** Dyno 168 files, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1 and Debrief 474: all green, no file named, no spec changed. Not found in one run each; the throwaway specs above show the check was live in each run's setup.
