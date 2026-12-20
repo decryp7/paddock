@@ -353,6 +353,8 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
     let mut vitest = a.vitest.clone();
     // Seconds and folders of the search, and bytes and milliseconds of each file, are in the step's output (ER-27): a slow step names its cost.
     let mut timing = Vec::new();
+    // A folder of the search that exists and could not be listed: its reports are unknown, so the tool's results carry a `problem` line.
+    let mut search_problems: Vec<super::results_find::Problem> = Vec::new();
     if let Some(root) = &a.discover {
         let started = std::time::Instant::now();
         let found = super::results_find::find_reports(root, a.build_folder.as_deref());
@@ -367,6 +369,10 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
         let (have_n, have_v) = (nextest.clone(), vitest.clone());
         nextest.extend(found.nextest.into_iter().filter(|f| !have_n.contains(f)));
         vitest.extend(found.vitest.into_iter().filter(|f| !have_v.contains(f)));
+        for p in found.problems {
+            timing.push(format!("::warning::test-results: {}\n", p.why));
+            search_problems.push(p);
+        }
     }
     let mut lines = Vec::new();
     let mut seen = Vec::new();
@@ -380,7 +386,18 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
                 continue;
             }
             let read_at = std::time::Instant::now();
-            let Ok(text) = std::fs::read_to_string(f) else { continue };
+            let text = match std::fs::read_to_string(f) {
+                Ok(text) => text,
+                // A file that is not there is skipped (the documented case); one that is there and cannot be read is a problem, not a pass.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    let why = format!("{} exists but cannot be read ({e})", f.display());
+                    timing.push(format!("::warning::test-results: {why}\n"));
+                    mine.push(Line::Problem { tool, why });
+                    read_any = true;
+                    continue;
+                }
+            };
             let read_ms = read_at.elapsed().as_millis();
             read_any = true;
             seen.push(f.display().to_string());
@@ -394,6 +411,13 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
                 adapted.iter().filter(|l| matches!(l, Line::Test { .. })).count()
             ));
             mine.extend(adapted.into_iter().filter(|l| !matches!(l, Line::End { .. })));
+        }
+        // The folders that could not be listed: those of this tool's places, and ordinary ones (any tool's reports may lie below them).
+        if tool != Tool::Playwright {
+            for p in search_problems.iter().filter(|p| p.tool.is_none_or(|t| t == tool)) {
+                mine.push(Line::Problem { tool, why: p.why.clone() });
+                read_any = true;
+            }
         }
         if read_any {
             let n = mine.iter().filter(|l| matches!(l, Line::Test { .. })).count();
@@ -717,6 +741,85 @@ mod tests {
             "{}",
             none.text
         );
+    }
+
+    /// A report that exists and cannot be read, and a report place that cannot be listed, are a `::warning::` with the path and a `problem`
+    /// line of that tool: its results are broken (not measured), never a pass (ER-33); the readable report beside it is still read.
+    #[test]
+    fn a_report_that_cannot_be_read_is_a_warning_and_a_problem_line_of_its_tool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("checkout");
+        let place = root.join("crates/target/nextest/ci");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("junit.xml"), include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        std::fs::write(place.join("junit-bad.xml"), [0xff_u8, 0xfe, 0x00, 0x9f]).unwrap();
+        let args = |discover: PathBuf, out: &str| WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join(out),
+            newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
+            discover: Some(discover),
+            build_folder: None,
+            job_name: None,
+            attempt: None,
+            output: None,
+        };
+        let r = write_with(&args(root.clone(), "out"), None).unwrap();
+        let warning = r
+            .text
+            .lines()
+            .find(|l| l.starts_with("::warning::test-results:"))
+            .unwrap_or_else(|| panic!("{}", r.text));
+        assert!(warning.contains("junit-bad.xml") && warning.contains("cannot be read"), "{warning}");
+        let parsed = parse_lines(&std::fs::read_to_string(tmp.path().join("out").join(RESULTS_FILE)).unwrap()).unwrap();
+        let (f, present) = findings_of(&parsed);
+        assert_eq!(present, vec![Tool::Nextest]);
+        assert!(f.broken.is_some(), "a tool with an unreadable report is broken, not passed: {f:?}");
+        assert!(
+            parsed.lines.iter().any(|l| matches!(l, Line::Test { .. })),
+            "the readable report was still read"
+        );
+        // Control: without the bad file the same tree is whole.
+        std::fs::remove_file(place.join("junit-bad.xml")).unwrap();
+        write_with(&args(root, "out2"), None).unwrap();
+        let ok = parse_lines(&std::fs::read_to_string(tmp.path().join("out2").join(RESULTS_FILE)).unwrap()).unwrap();
+        assert!(findings_of(&ok).0.broken.is_none());
+    }
+
+    /// A report place that cannot be listed (here `target/nextest` is a file) is a warning with its path and a problem line of nextest.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_place_that_cannot_be_listed_is_a_warning_and_a_problem_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("checkout");
+        std::fs::create_dir_all(root.join("crates/target")).unwrap();
+        std::fs::write(root.join("crates/target/nextest"), "not a folder").unwrap();
+        let a = WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join("out"),
+            newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
+            discover: Some(root),
+            build_folder: None,
+            job_name: None,
+            attempt: None,
+            output: None,
+        };
+        let r = write_with(&a, None).unwrap();
+        assert!(
+            r.text.contains("::warning::test-results:") && r.text.contains("crates/target/nextest/ci cannot be listed"),
+            "{}",
+            r.text
+        );
+        let parsed = parse_lines(&std::fs::read_to_string(tmp.path().join("out").join(RESULTS_FILE)).unwrap()).unwrap();
+        let (f, present) = findings_of(&parsed);
+        assert!(present.contains(&Tool::Nextest) && f.broken.is_some(), "{f:?} {present:?}");
     }
 
     /// Every job that writes test results (uses the `job-record` action) also passes a step that makes the job's start marker (the

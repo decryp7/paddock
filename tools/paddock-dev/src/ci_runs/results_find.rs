@@ -7,16 +7,17 @@
 //! enters no `node_modules`, `.git`, `target` or `.angular` folder except the one named place inside it (ER-22: one place that knows
 //! where the reports are; it works the same on every system, which an msys `find` on Windows does not).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Folders never entered: another program's tree (`node_modules`, `.git`) and the build and cache folders, whose one report place is read
 /// by name instead (`target/nextest/ci`, `.angular/vitest-results`).
 const NEVER_ENTERED: [&str; 2] = ["node_modules", ".git"];
 
-/// How deep below the root a `target` folder may lie (`find -maxdepth 6` with `target/nextest/ci/<file>` below it) and an `.angular`
-/// folder (`.angular/vitest-results/<file>` below it): the same reach the two listings had.
-const TARGET_DEPTH: usize = 3;
+/// How deep below the root a `target` folder may lie and an `.angular` folder (`.angular/vitest-results/<file>` below it). The old listings
+/// (`find -maxdepth 6`) reached a `target` at depth 3; a demo app's `apps/<demo>/src-tauri/target` lies at depth 4 and their reports were never
+/// found, so `target` is read one level deeper than before (the Linux legs of the demos run nextest there).
+const TARGET_DEPTH: usize = 4;
 const ANGULAR_DEPTH: usize = 4;
 
 /// The reports found and how many folders were read to find them (the bound a test counts; never a wall clock).
@@ -28,47 +29,108 @@ pub struct Found {
     pub vitest: Vec<PathBuf>,
     /// Folders listed (every `read_dir`).
     pub folders: usize,
+    /// A folder that exists and cannot be listed: the reports in it are unknown, so the tool's results are not whole (ER-33).
+    pub problems: Vec<Problem>,
+}
+
+/// A folder of the search that could not be read.
+#[derive(Debug, PartialEq)]
+pub struct Problem {
+    /// The tool whose reports lie there, `None` for an ordinary folder of the checkout (any tool's reports may lie below it).
+    pub tool: Option<super::results::Tool>,
+    /// What happened, with the path.
+    pub why: String,
 }
 
 /// The reports of the job: nextest's under `build_folder` (`<build folder>/[<one folder>/]nextest/ci`) and under every `target` folder
 /// of the checkout `root`, vitest's under every `.angular` folder of it.
 pub fn find_reports(root: &Path, build_folder: Option<&Path>) -> Found {
+    use super::results::Tool;
     let mut out = Found::default();
-    let (mut nextest, mut vitest) = (BTreeSet::new(), BTreeSet::new());
+    let (mut nextest, mut vitest) = (BTreeMap::new(), BTreeMap::new());
+    let mut cx = Cx {
+        folders: 0,
+        problems: Vec::new(),
+    };
     if let Some(bf) = build_folder {
-        list(&bf.join("nextest").join("ci"), "junit", ".xml", &mut nextest, &mut out.folders);
-        for child in subfolders(bf, &mut out.folders) {
-            list(&child.join("nextest").join("ci"), "junit", ".xml", &mut nextest, &mut out.folders);
+        list(
+            &bf.join("nextest").join("ci"),
+            "junit",
+            ".xml",
+            Some(Tool::Nextest),
+            &mut nextest,
+            &mut cx,
+        );
+        for child in subfolders(bf, None, &mut cx) {
+            list(
+                &child.join("nextest").join("ci"),
+                "junit",
+                ".xml",
+                Some(Tool::Nextest),
+                &mut nextest,
+                &mut cx,
+            );
         }
     }
-    walk(root, 0, &mut nextest, &mut vitest, &mut out.folders);
-    out.nextest = nextest.into_iter().collect();
-    out.vitest = vitest.into_iter().collect();
+    walk(root, 0, &mut nextest, &mut vitest, &mut cx);
+    out.nextest = nextest.into_values().collect();
+    out.vitest = vitest.into_values().collect();
+    out.folders = cx.folders;
+    out.problems = cx.problems;
     out
 }
 
-fn walk(dir: &Path, depth: usize, nextest: &mut BTreeSet<PathBuf>, vitest: &mut BTreeSet<PathBuf>, folders: &mut usize) {
-    for child in subfolders(dir, folders) {
+/// What the walk counts and collects.
+struct Cx {
+    folders: usize,
+    problems: Vec<Problem>,
+}
+
+fn walk(dir: &Path, depth: usize, nextest: &mut BTreeMap<PathBuf, PathBuf>, vitest: &mut BTreeMap<PathBuf, PathBuf>, cx: &mut Cx) {
+    use super::results::Tool;
+    for child in subfolders(dir, None, cx) {
         let name = child.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let at = depth + 1;
         if name == "target" {
             if at <= TARGET_DEPTH {
-                list(&child.join("nextest").join("ci"), "junit", ".xml", nextest, folders);
+                list(&child.join("nextest").join("ci"), "junit", ".xml", Some(Tool::Nextest), nextest, cx);
+                // One folder down: a build folder of its own beside `debug` (`llvm-cov-target/nextest/ci`, `<triple>/nextest/ci`).
+                for below in subfolders(&child, Some(Tool::Nextest), cx) {
+                    list(&below.join("nextest").join("ci"), "junit", ".xml", Some(Tool::Nextest), nextest, cx);
+                }
             }
         } else if name == ".angular" {
             if at <= ANGULAR_DEPTH {
-                list(&child.join("vitest-results"), "vitest-", ".json", vitest, folders);
+                list(&child.join("vitest-results"), "vitest-", ".json", Some(Tool::Vitest), vitest, cx);
             }
-        } else if !NEVER_ENTERED.contains(&name) && at < ANGULAR_DEPTH {
-            walk(&child, at, nextest, vitest, folders);
+        } else if !NEVER_ENTERED.contains(&name) && at < TARGET_DEPTH.max(ANGULAR_DEPTH) {
+            walk(&child, at, nextest, vitest, cx);
         }
     }
 }
 
-/// The folders directly in `dir` (a link is not followed: `find` does not either), counting the listing.
-fn subfolders(dir: &Path, folders: &mut usize) -> Vec<PathBuf> {
-    *folders += 1;
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+/// A listing that failed: a folder that is not there is the quiet case (the leg ran no such tests); any other error leaves the reports of
+/// that folder unknown, so it is a problem the tool's results carry (ER-33).
+fn failed(dir: &Path, e: &std::io::Error, tool: Option<super::results::Tool>, cx: &mut Cx) {
+    if e.kind() != std::io::ErrorKind::NotFound {
+        cx.problems.push(Problem {
+            tool,
+            why: format!("{} cannot be listed ({e}); the reports in it are unknown", dir.display()),
+        });
+    }
+}
+
+/// The folders directly in `dir` (a link is not followed: `find` does not either), counting the listing. `tool` is the tool whose reports
+/// lie in `dir`, if it is a known place.
+fn subfolders(dir: &Path, tool: Option<super::results::Tool>, cx: &mut Cx) -> Vec<PathBuf> {
+    cx.folders += 1;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => {
+            failed(dir, &e, tool, cx);
+            return Vec::new();
+        }
+    };
     let mut out: Vec<PathBuf> = entries
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -79,14 +141,23 @@ fn subfolders(dir: &Path, folders: &mut usize) -> Vec<PathBuf> {
 }
 
 /// The files of `dir` named `<prefix>*<suffix>`.
-fn list(dir: &Path, prefix: &str, suffix: &str, into: &mut BTreeSet<PathBuf>, folders: &mut usize) {
-    *folders += 1;
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+fn list(dir: &Path, prefix: &str, suffix: &str, tool: Option<super::results::Tool>, into: &mut BTreeMap<PathBuf, PathBuf>, cx: &mut Cx) {
+    cx.folders += 1;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => {
+            failed(dir, &e, tool, cx);
+            return;
+        }
+    };
     for e in entries.flatten() {
         let name = e.file_name();
         let Some(n) = name.to_str() else { continue };
         if n.starts_with(prefix) && n.ends_with(suffix) && e.file_type().is_ok_and(|t| t.is_file()) {
-            into.insert(e.path());
+            // One file reached by two routes (the build folder inside the checkout) is read once: keyed by its real path.
+            let path = e.path();
+            into.entry(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()))
+                .or_insert(path);
         }
     }
 }
@@ -100,55 +171,80 @@ mod tests {
         std::fs::write(p, "x").unwrap();
     }
 
-    /// A checkout like a crate job's: reports in `crates/target/nextest/ci` and `ui/apps/a/.angular/vitest-results`, a decoy of each kind in
-    /// `node_modules`, and a `target/debug/deps` of many folders.
-    fn tree(deps: usize) -> tempfile::TempDir {
+    /// A checkout like a job's and a build folder beside it, with `many` folders in each place a walk must not enter: `target/debug/deps`,
+    /// `node_modules` and the build folder's `debug/deps`. Reports lie in `crates/target` (depth 2), `apps/a/target` (3), the demo's
+    /// `apps/d/src-tauri/target` (4) and its `llvm-cov-target` one folder down, and vitest's in `ui/apps/a/.angular`; decoys lie in
+    /// `node_modules`, and a linked folder holds a report that `find` never reached either.
+    fn tree(many: usize) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let d = tempfile::tempdir().unwrap();
-        let r = d.path();
-        touch(&r.join("crates/target/nextest/ci/junit.xml"));
-        touch(&r.join("crates/target/nextest/ci/junit-all-features.xml"));
-        touch(&r.join("crates/target/nextest/ci/other.xml"));
-        touch(&r.join("ui/apps/a/.angular/vitest-results/vitest-1.json"));
-        touch(&r.join("node_modules/x/target/nextest/ci/junit.xml"));
-        touch(&r.join("ui/node_modules/y/.angular/vitest-results/vitest-9.json"));
-        for i in 0..deps {
-            touch(&r.join(format!("crates/target/debug/deps/d{i}/inner/f.rlib")));
+        let root = d.path().join("checkout");
+        let bf = d.path().join("build");
+        touch(&root.join("crates/target/nextest/ci/junit.xml"));
+        touch(&root.join("crates/target/nextest/ci/junit-all-features.xml"));
+        touch(&root.join("crates/target/nextest/ci/other.xml"));
+        touch(&root.join("apps/a/target/nextest/ci/junit.xml"));
+        touch(&root.join("apps/d/src-tauri/target/nextest/ci/junit.xml"));
+        touch(&root.join("apps/d/src-tauri/target/llvm-cov-target/nextest/ci/junit.xml"));
+        touch(&root.join("ui/apps/a/.angular/vitest-results/vitest-1.json"));
+        touch(&root.join("node_modules/x/target/nextest/ci/junit.xml"));
+        touch(&root.join("ui/node_modules/y/.angular/vitest-results/vitest-9.json"));
+        touch(&bf.join("nextest/ci/junit-b.xml"));
+        for i in 0..many {
+            touch(&root.join(format!("crates/target/debug/deps/d{i}/inner/f.rlib")));
+            touch(&root.join(format!("node_modules/m{i}/lib/f.js")));
+            touch(&bf.join(format!("debug/deps/d{i}/inner/f.rlib")));
         }
-        d
+        #[cfg(unix)]
+        {
+            let outside = d.path().join("outside");
+            touch(&outside.join("target/nextest/ci/junit.xml"));
+            std::os::unix::fs::symlink(&outside, root.join("crates/linked")).unwrap();
+        }
+        (d, root, bf)
     }
 
-    /// The reports are found where the two listings found them, a decoy in `node_modules` is not, and the folders read do not grow with the
-    /// folders of `target/debug/deps` (the count of an empty and of a large one are equal). Control: the old listing's reach (walking
-    /// everything to six levels) reads every one of them.
+    fn rel(f: &Found, base: &Path) -> Vec<String> {
+        let mut v: Vec<String> = f
+            .nextest
+            .iter()
+            .chain(&f.vitest)
+            .map(|p| p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The reports are found where the two listings found them (and in the demo's `src-tauri/target` and one folder down in `target`, which
+    /// they never reached), none in `node_modules` or through a link, and the folders read do not grow with the folders of
+    /// `target/debug/deps`, `node_modules` and the build folder (the counts of 0 and of 300 are equal). Control: a full walk reads them all.
     #[test]
-    fn the_reports_are_found_without_walking_the_build_folder() {
-        let (small, large) = (tree(0), tree(300));
-        let (a, b) = (find_reports(small.path(), None), find_reports(large.path(), None));
-        let rel = |f: &Found, root: &Path| {
-            f.nextest
-                .iter()
-                .chain(&f.vitest)
-                .map(|p| p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
-                .collect::<Vec<_>>()
-        };
+    fn the_reports_are_found_without_walking_the_build_folders() {
+        let (small, root_s, bf_s) = tree(0);
+        let (large, root_l, bf_l) = tree(300);
+        let (a, b) = (find_reports(&root_s, Some(&bf_s)), find_reports(&root_l, Some(&bf_l)));
         assert_eq!(
             rel(&b, large.path()),
             [
-                "crates/target/nextest/ci/junit-all-features.xml",
-                "crates/target/nextest/ci/junit.xml",
-                "ui/apps/a/.angular/vitest-results/vitest-1.json"
+                "build/nextest/ci/junit-b.xml",
+                "checkout/apps/a/target/nextest/ci/junit.xml",
+                "checkout/apps/d/src-tauri/target/llvm-cov-target/nextest/ci/junit.xml",
+                "checkout/apps/d/src-tauri/target/nextest/ci/junit.xml",
+                "checkout/crates/target/nextest/ci/junit-all-features.xml",
+                "checkout/crates/target/nextest/ci/junit.xml",
+                "checkout/ui/apps/a/.angular/vitest-results/vitest-1.json",
             ]
         );
         assert_eq!(rel(&a, small.path()), rel(&b, large.path()));
         assert_eq!(
             a.folders, b.folders,
-            "folders read grew with target/debug/deps: {} against {}",
+            "folders read grew with the build folders: {} against {}",
             a.folders, b.folders
         );
-        assert!(b.folders <= 12, "{}", b.folders);
+        assert!(b.folders <= 40, "{}", b.folders);
+        assert!(a.problems.is_empty() && b.problems.is_empty(), "{:?}", b.problems);
         let everything = walkdir_count(large.path());
         assert!(
-            everything > 600 && everything > 50 * b.folders,
+            everything > 1500 && everything > 40 * b.folders,
             "control: a full walk reads {everything} folders, this read {}",
             b.folders
         );
@@ -166,25 +262,47 @@ mod tests {
     }
 
     /// The build folder's own place (`<build folder>/nextest/ci`, and one folder below it) is read, a file of another name is not, and a
-    /// file named in both places is returned once.
+    /// file reached twice (the build folder lies inside the checkout) is returned once.
     #[test]
     fn the_build_folders_reports_are_found_once() {
         let d = tempfile::tempdir().unwrap();
-        let bf = d.path().join("build");
+        let bf = d.path().join("crates/target");
         touch(&bf.join("nextest/ci/junit.xml"));
         touch(&bf.join("nextest/ci/readme.txt"));
         touch(&bf.join("x86_64/nextest/ci/junit-b.xml"));
         let f = find_reports(d.path(), Some(&bf));
         assert_eq!(f.nextest.len(), 2, "{f:?}");
         assert!(f.nextest.iter().any(|p| p.ends_with("junit-b.xml")) && f.nextest.iter().any(|p| p.ends_with("junit.xml")));
-        // `d/build` is also below the root, but it is not a `target` folder: no second copy.
         assert!(f.vitest.is_empty());
     }
 
-    /// A root that is missing finds nothing and says so with a count, never an error.
+    /// A root or build folder that is not there finds nothing and is no problem: a leg that ran no such tests leaves no folder.
     #[test]
-    fn a_missing_root_finds_nothing() {
-        let f = find_reports(Path::new("/no/such/root/for/paddock"), None);
-        assert!(f.nextest.is_empty() && f.vitest.is_empty() && f.folders == 1);
+    fn a_missing_root_finds_nothing_and_is_no_problem() {
+        let f = find_reports(Path::new("/no/such/root/for/paddock"), Some(Path::new("/no/such/build/folder")));
+        assert!(f.nextest.is_empty() && f.vitest.is_empty() && f.problems.is_empty(), "{f:?}");
+    }
+
+    /// A report place that exists and cannot be listed is a problem of that tool, named with its path (ER-33), and an ordinary folder that
+    /// cannot be listed is a problem of no one tool. (`target/nextest` is a file, so `target/nextest/ci` is not a folder: the listing fails
+    /// with something other than "not found".)
+    #[cfg(unix)]
+    #[test]
+    fn a_report_place_that_cannot_be_listed_is_a_problem_with_its_path() {
+        use super::super::results::Tool;
+        let d = tempfile::tempdir().unwrap();
+        touch(&d.path().join("crates/target/nextest"));
+        touch(&d.path().join("ui/.angular/vitest-results"));
+        let f = find_reports(d.path(), None);
+        let nextest: Vec<&Problem> = f.problems.iter().filter(|p| p.tool == Some(Tool::Nextest)).collect();
+        let vitest: Vec<&Problem> = f.problems.iter().filter(|p| p.tool == Some(Tool::Vitest)).collect();
+        assert_eq!(nextest.len(), 1, "{:?}", f.problems);
+        assert!(
+            nextest[0].why.contains("crates/target/nextest/ci") && nextest[0].why.contains("cannot be listed"),
+            "{}",
+            nextest[0].why
+        );
+        assert_eq!(vitest.len(), 1, "{:?}", f.problems);
+        assert!(vitest[0].why.contains("vitest-results"), "{}", vitest[0].why);
     }
 }

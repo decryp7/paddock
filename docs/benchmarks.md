@@ -5013,16 +5013,20 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Before (measured, CI run 11200, landing 51's ci.yml, Windows runner, job `crate (windows-latest)`, job 81305):** the `job-record` action's
   "Write the test results" step took 56 s (13:47:20.8 to 13:48:17.2, then the upload): two `find "$root" -maxdepth 6` listings, then
   `./dev ci test-results write` on 5 nextest files (5347 lines). The same step in `paddock-dev (windows-latest)` (job 81301, 1 file, 1238
-  lines) took 2.8 s in all, and in the Mac and Linux crate jobs the record and results steps together took 2 to 6 s. In the crate job the build
-  folder `crates/target` is inside the checkout, so the listings walked it. The split between the two listings and the tool's reading of the
-  files is **not measured**: the log has one timestamp at the start of the step and one at its end, and the 20 s between the two `bash.exe`
-  warnings (13:47:20.86 and 13:47:40.80) is the nearest sign that the listings account for it.
+  lines) took 2.8 s in all, and in the Mac and Linux crate jobs the record and results steps together took 2 to 6 s.
+- **Cause: likely, not proven.** The log of job 81305 names the reports as `...\.paddock-ci\src\paddock-checkout-Windows-s3/crates/target/nextest/ci/junit-*.xml`,
+  so `crates/target` lies inside the checkout the listings walk (unless that folder is a link: not checked), and the 20 s between the step's two
+  `bash.exe` warnings (13:47:20.86 and 13:47:40.80) fits two listings of it. A third `find` (over `$PADDOCK_BUILD_FOLDER`) is bounded to four
+  levels. The split between the listings, the start of `./dev` from the wrong folder (the step had no working directory) and the tool's reading of
+  the files is **not measured**: the time lines this change adds show it in the next real run.
 - **Change:** the tool finds the reports itself (`ci_runs/results_find.rs`): `<build folder>/[<folder>/]nextest/ci/junit*.xml`, every
-  `target/nextest/ci/junit*.xml` and every `.angular/vitest-results/vitest-*.json` within the old reach, never entering `node_modules`, `.git`,
-  `target` or `.angular` otherwise. Its output names the search (milliseconds, folders read, files found) and each file (bytes, read and parse
-  milliseconds).
-- **Bound (test, a count and no clock):** a tree with `target/debug/deps` of 0 and of 300 folders reads the same number of folders (at most 12);
-  a full walk of the larger one reads over 600.
+  `target/nextest/ci/junit*.xml` and one folder below `target` (`llvm-cov-target`), `target` at depth 1 to 4 (a demo's `apps/<demo>/src-tauri/target`
+  is at 4; neither the old nor the new search reached it before this change), and every `.angular/vitest-results/vitest-*.json`; it never enters
+  `node_modules`, `.git`, `target` or `.angular` otherwise and follows no link. Its output names the search (milliseconds, folders read, files
+  found) and each file (bytes, read and parse milliseconds); a folder or a report that exists and cannot be read is a `::warning::` with its path and
+  a `problem` line of that tool. The step also runs from the kept clone (`working-directory`), as the other steps do.
+- **Bound (test, a count and no clock):** a checkout with 0 and with 300 folders in each of `target/debug/deps`, `node_modules` and a build
+  folder beside it reads the same number of folders (at most 40); a full walk of the larger one reads over 1500.
 - **After:** to come from the real run (the step's own time lines); not measured yet.
 - **A copy of the same mechanism, left as it is:** `conformance/ci/kept-clone.sh:172` (`unlink_caches`) searches the kept clone with
   `find "$stable" -maxdepth 6 -path '*/.angular/cache' -not -path '*/node_modules/*' -not -path "$stable/.git/*"`; `-not -path` does not prune, so

@@ -16,6 +16,7 @@ runs:
     - id: write
       name: Write the result record
       shell: bash
+      working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
         JOB_NAME: ${{ inputs.job-name }}
         JOB_STATUS: ${{ inputs.status }}
@@ -53,6 +54,7 @@ runs:
     - id: results
       name: Write the test results
       shell: bash
+      working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
         JOB_NAME: ${{ inputs.job-name }}
         RUN_ATTEMPT: ${{ github.run_attempt }}
