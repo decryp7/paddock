@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-ipc`: a connection this side closes is logged and reported as closed by this side
+- `Peer::close` and every other close this side decides record their reason before the outgoing queue shuts. Before, the reader could see the
+  end first and record "the other side closed" (`code=closed` in the end line, and the error every pending call got); a send in that moment
+  got "the connection is gone" and now gets the reason.
+
 ### `@decryp7/paddock-ui/testing`: `installTestKit()` also checks that animation frames still come after each spec file
 - `installTestKit()` now installs `installFrameCheck()` (also exported, with `windowHasFrames`, `noFramesMessage`, `FrameSource`, `FrameCheckEnvironment`): after each spec
   file it asks for one real `requestAnimationFrame` and fails the first file after which none comes (a timer global stubbed under fake timers and unstubbed after
