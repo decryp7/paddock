@@ -2750,7 +2750,7 @@ mod tests {
             presence: &running,
         };
         // The key names the absolute spelling of the file (`C:\l` on Windows, where `/l` has no drive).
-        let key = format!("file:{} line:ready include-past", absolute(Path::new("/l")));
+        let key = format!("file:{} line:ready include-past", absolute(Path::new("/l"))); // conformance: abs-path — a made-up path in a fake; both sides spell it the same
         let held = acquire(&first, &key).unwrap();
         let files = FakeFiles::default();
         files.put("/l", "ready\n");
@@ -2817,7 +2817,7 @@ mod tests {
             me: ProcessId::new(4242, StartTime::from_micros(7)),
             presence: &running,
         };
-        let _held = acquire(&first, &format!("file:{} line:ready include-past", absolute(Path::new("/l")))).unwrap();
+        let _held = acquire(&first, &format!("file:{} line:ready include-past", absolute(Path::new("/l")))).unwrap(); // conformance: abs-path — a made-up path in a fake; both sides spell it the same
         let files = FakeFiles::default();
         files.put("/l", "ready\ngo\n");
         files.put("/m", "ready\n");
@@ -3136,7 +3136,7 @@ mod tests {
             let asks = std::cell::Cell::new(0);
             let throttle = || {
                 asks.set(asks.get() + 1);
-                (asks.get() == 1).then(|| PathBuf::from("/throttle"))
+                (asks.get() == 1).then(|| PathBuf::from("/throttle")) // conformance: abs-path — a made-up path in a fake; both sides spell it the same
             };
             let mut looks = 0;
             let mut on_sleep = || {
@@ -3216,7 +3216,7 @@ mod tests {
                 owner: "agent-first".into(),
                 presence: &running,
             },
-            &format!("file:{} line:^ready", absolute(Path::new("/l"))),
+            &format!("file:{} line:^ready", absolute(Path::new("/l"))), // conformance: abs-path — a made-up path in a fake; both sides spell it the same
             300,
         )
         .unwrap();
@@ -3348,7 +3348,7 @@ mod tests {
         let files = FakeFiles::default();
         files.put("/l", "old\nxrc");
         let re = Regex::new("^rc=").unwrap();
-        let start = read_start(&files, Path::new("/l"), &re, false).unwrap();
+        let start = read_start(&files, Path::new("/l"), &re, false).unwrap(); // conformance: abs-path — a made-up path in a fake; both sides spell it the same
         assert_eq!(start.offset, 4, "after the last line end, before the half line");
         let mut probe = LineProbe::at(&files, "/l".into(), re, "x".into(), start.offset);
         files.append("/l", "=1\n");
