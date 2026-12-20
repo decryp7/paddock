@@ -142,7 +142,7 @@ case "$1" in
   # Like the real one, it returns once the server listens (a condition, bounded at about 5 s), or at once when nothing will ever listen.
   --start-server) echo start >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null && break; [ -e "$here/nolisten" ] && break; sleep 0.05; done ;;
   # Like the real one, it returns once the server no longer listens (bounded at about 5 s).
-  --stop-server) echo stop >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null || break; sleep 0.05; done ;;
+  --stop-server) echo stop >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null || break; [ -e "$here/nostop" ] && break; sleep 0.05; done ;;
   --show-adv-stats) [ -e "$here/failstats" ] && exit 5; ask stats ;;
   *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}|${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >>"$here/envs"; if [ -e "$here/failcompile" ]; then echo "sccache: error: Can't assign requested address (os error 49)" >&2; exit 2; fi; ask compile ;;
 esac
@@ -351,25 +351,28 @@ fn restart_with_a_fresh_bypass(listening: bool) {
         drop(server);
         None
     };
+    let cancel = Arc::new(AtomicBool::new(false));
     let thread = {
-        let calls = calls.clone();
+        let (calls, cancel) = (calls.clone(), cancel.clone());
         std::thread::spawn(move || {
             let seen = |what: &'static str| {
-                let calls = calls.clone();
-                move || std::fs::read_to_string(&calls).is_ok_and(|t| t.lines().any(|l| l == what))
+                let (calls, cancel) = (calls.clone(), cancel.clone());
+                move || cancel.load(Ordering::SeqCst) || std::fs::read_to_string(&calls).is_ok_and(|t| t.lines().any(|l| l == what))
             };
             if server.is_some() {
                 paddock_testkit::wait::wait_until("the fake stop was called", seen("stop"));
             }
             drop(server);
             paddock_testkit::wait::wait_until("the fake start was called", seen("start"));
-            FakeServer::start_on(Mode::Healthy, &cache, port)
+            (!cancel.load(Ordering::SeqCst)).then(|| FakeServer::start_on(Mode::Healthy, &cache, port))
         })
     };
     let who = |_: u16| Some(program.clone());
     let (kids, say) = (|_: u16| false, |_: &str| {});
     let look = restart_look(&who, &kids, &say);
     let done = crate::local_sccache::restart_with(&env, Duration::from_secs(5), &look, Duration::from_millis(200));
+    // The restart is over: a thread still waiting for a start that never came ends (a red run is quick, never a hang).
+    cancel.store(true, Ordering::SeqCst);
     let _server = thread.join().unwrap();
     assert!(done.is_ok(), "{done:?}");
     let wanted: &[&str] = if listening { &["stop", "start"] } else { &["start"] };
@@ -391,6 +394,71 @@ fn a_restart_with_a_fresh_bypass_stops_the_server_and_starts_one() {
 #[test]
 fn a_restart_with_a_fresh_bypass_and_nothing_listening_starts_one() {
     restart_with_a_fresh_bypass(false);
+}
+
+/// A stop that does not end the server: the same process still listens after the wait. The error carries what the stop said, with or
+/// without a bypass, and never the bypass text or a success.
+fn a_stop_that_does_not_end_the_server(bypass: bool) {
+    let w = world(Mode::Healthy);
+    std::fs::create_dir_all(w.run()).unwrap();
+    std::fs::write(install_path(&w.env).unwrap().with_file_name("nostop"), "").unwrap();
+    if bypass {
+        set_bypass(&w.run(), &w.server.port.to_string());
+    }
+    let who = |_: u16| Some(w.program.clone());
+    let (kids, say) = (|_: u16| false, |_: &str| {});
+    let err =
+        crate::local_sccache::restart_with(&w.env, Duration::from_secs(5), &restart_look(&who, &kids, &say), Duration::ZERO).unwrap_err();
+    assert!(
+        err.contains("did not end after its stop") && err.contains("its --stop-server answered"),
+        "{err}"
+    );
+    assert!(!err.contains("did not answer a test compile"), "never the bypass text: {err}");
+    assert_eq!(w.bypass(), bypass, "a server that still listens keeps its bypass, and none is made");
+    assert_eq!(w.calls(), ["stop"], "no start over a running server");
+}
+
+#[test]
+fn a_stop_that_does_not_end_the_server_is_an_error_naming_the_stop_with_a_bypass() {
+    a_stop_that_does_not_end_the_server(true);
+}
+
+#[test]
+fn a_stop_that_does_not_end_the_server_is_an_error_naming_the_stop_without_a_bypass() {
+    a_stop_that_does_not_end_the_server(false);
+}
+
+#[test]
+fn a_build_runs_with_the_wrappers_variables_or_with_the_cache_off_by_the_one_shared_function() {
+    use crate::ci_tool::ToolCall;
+    let has = |call: ToolCall, k: &str, v: &str| call.child_env(&HashMap::new()).iter().any(|(a, b)| a == k && b == v);
+    let ready = crate::local_sccache::Ready {
+        bin: PathBuf::from("sccache"),
+        vars: vec![("SCCACHE_MARK".into(), "1".into())],
+    };
+    let none = HashMap::new();
+    assert!(has(
+        crate::local_sccache::apply_or_off(ToolCall::new("cargo"), Some(&ready), &none),
+        "SCCACHE_MARK",
+        "1"
+    ));
+    assert!(
+        has(
+            crate::local_sccache::apply_or_off(ToolCall::new("cargo"), None, &none),
+            "PADDOCK_SCCACHE",
+            "off"
+        ),
+        "no wrapper: the shim is told, for the generators as for the push gates"
+    );
+    let chosen: HashMap<String, String> = [("PADDOCK_SCCACHE".to_string(), "off".to_string())].into();
+    assert!(
+        !has(
+            crate::local_sccache::apply_or_off(ToolCall::new("cargo"), None, &chosen),
+            "SCCACHE_MARK",
+            "1"
+        ),
+        "a choice of the caller is left as it is"
+    );
 }
 
 #[test]

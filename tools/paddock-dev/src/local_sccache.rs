@@ -1871,7 +1871,8 @@ fn restart_with_setup(
     let run = run_folder(env)?;
     std::fs::create_dir_all(&run).map_err(|e| format!("cannot make the server's folder {}: {e}", run.display()))?;
     let port = server_port(env);
-    // The bypass is cleared only when the restart worked (below): a server that is still stuck keeps its bypass.
+    // A fresh bypass says the server is stuck (used below to tell the person what to do). It is cleared as soon as nothing listens on the
+    // port any more, just before the start (a server that still listens keeps it: a restart that did not happen ends nothing).
     let silent = probe::bypass_age(&run, &port).is_some();
     let mut launch = None;
     let mut stopped: Option<Stopped> = None;
@@ -1968,6 +1969,18 @@ fn restart_with_setup(
         let gone = std::time::Instant::now();
         while listening(env) && gone.elapsed() < unbind_wait {
             std::thread::sleep(Duration::from_millis(100));
+        }
+        // The same process still listens: the stop did not end it. Said with what the stop said, never as a bypass or a success.
+        if let Some(st) = &stopped
+            && st.before.is_some()
+            && listening(env)
+            && (look.listener_id)(port_n) == st.before
+        {
+            return Err(format!(
+                "the server on port {port} did not end after its stop ({}); the same process still listens ({}) and is left as it is. Next: end that process yourself, then run `./dev sccache restart` again",
+                st.note,
+                st.before.map_or_else(String::new, |id| format!("{id:?}"))
+            ));
         }
     }
     if launch.is_none() {
@@ -2128,6 +2141,15 @@ pub fn apply_off(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
     call.env(PADDOCK_SCCACHE.name, "off")
 }
 
+/// The wrapper's variables when there is one, else the build runs without the cache ([`apply_off`]): the one place that decides, for every
+/// runner of a cargo call (the push gates and the generators).
+pub fn apply_or_off(call: ToolCall, wrapper: Option<&Ready>, env: &HashMap<String, String>) -> ToolCall {
+    match wrapper {
+        Some(w) => apply(call, w),
+        None => apply_off(call, env),
+    }
+}
+
 /// `export` lines for a shell (`eval "$(./dev sccache env)"`): single-quoted, so a path never splits or expands.
 pub fn shell_lines(ready: &Ready) -> Vec<String> {
     ready
@@ -2155,6 +2177,19 @@ pub fn s3_error(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// As [`test_look`], for a fixture whose listener cannot end (a held socket of the test): its process is not told, so a stop that
+    /// "did not end" cannot be read from the pid (the real ones end, and the table tests below do).
+    fn test_look_unknown_pid<'a>(
+        program_of: &'a dyn Fn(u16) -> Option<String>,
+        has_children: &'a dyn Fn(u16) -> bool,
+        say: &'a dyn Fn(&str),
+    ) -> Look<'a> {
+        Look {
+            listener_id: &|_| None,
+            ..test_look(program_of, has_children, say)
+        }
+    }
+
     /// A [`Look`] of fakes for a test: no idle wait, the real listener lookup and the real probe times.
     fn test_look<'a>(
         program_of: &'a dyn Fn(u16) -> Option<String>,
@@ -4104,7 +4139,7 @@ mod tests {
         let who = move |_: u16| Some(if stopped.exists() { pinned.clone() } else { program.clone() });
         let kids = |_: u16| false;
         let say = |_: &str| {};
-        let look = test_look(&who, &kids, &say);
+        let look = test_look_unknown_pid(&who, &kids, &say);
         let done = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO);
         assert!(done.is_ok(), "{done:?}");
         assert!(
@@ -4151,7 +4186,7 @@ mod tests {
             false
         };
         let say = |_: &str| {};
-        let look = test_look(&who, &kids, &say);
+        let look = test_look_unknown_pid(&who, &kids, &say);
         let setup = Setup {
             exe: Some(exe),
             root: Some(root),
@@ -4331,7 +4366,7 @@ mod tests {
         let who = look_as(program);
         let kids = |_: u16| false;
         let say = |_: &str| {};
-        let look = test_look(&who, &kids, &say);
+        let look = test_look_unknown_pid(&who, &kids, &say);
         let err = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO).unwrap_err();
         assert!(
             err.contains("runs release 0.19.0") && err.contains("--stop-server") && err.contains("restart"),
@@ -4487,7 +4522,7 @@ mod tests {
         };
         let who = look_as(bin);
         let say = |_: &str| {};
-        let look = test_look(&who, &kids, &say);
+        let look = test_look_unknown_pid(&who, &kids, &say);
         let done = restart_with(&r.env, Duration::from_secs(30), &look, Duration::ZERO);
         assert!(done.is_ok(), "{done:?}");
         assert!(asked.get() >= 4, "it looked again and again while a compile ran: {}", asked.get());

@@ -339,9 +339,9 @@ impl Runner for Real {
         cmd.args(args);
         if cargo {
             cmd.env_remove("CARGO_TARGET_DIR").env_remove("CARGO_BUILD_TARGET_DIR");
-            if let Some(w) = self.wrapper.get() {
-                cmd.envs(w.vars.iter().map(|(k, v)| (k, v)));
-            }
+            // The same decision as the push gates: the wrapper's variables, or the shim told to run without the cache.
+            let call = crate::local_sccache::apply_or_off(crate::ci_tool::ToolCall::new("cargo"), self.wrapper.get(), &self.env);
+            cmd.envs(call.child_env(&HashMap::new()));
         } else {
             cmd.env("CARGO_TARGET_DIR", &target);
         }
