@@ -275,7 +275,7 @@ fn another_trees_script_run_from_this_folder_stops_and_names_both_trees_and_the_
     if !cfg!(unix) {
         return;
     }
-    let physical = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
+    let physical = |p: &Path| paddock_env::winpath::real(p).unwrap().display().to_string();
     assert!(err.contains(&physical(a.root())), "names the script's tree: {err}");
     assert!(err.contains(&physical(b.root())), "names the current folder's tree: {err}");
     assert!(
@@ -309,7 +309,7 @@ fn the_own_script_passes_from_the_root_a_subfolder_and_a_relative_or_other_spell
         "a relative path from a subfolder"
     );
     // The folder in its physical spelling (macOS: /private/var against /var), the script in the one the test was given.
-    let physical = std::fs::canonicalize(root).unwrap();
+    let physical = paddock_env::winpath::real(root).unwrap();
     assert_eq!(
         hash_from(&root.join("dev"), &physical).0,
         Some(0),
