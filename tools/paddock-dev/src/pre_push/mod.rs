@@ -463,7 +463,8 @@ fn command_in(
     // A push to main never takes the shortcut: its rows (the ones CI does not run) are due whatever record the commit has (review).
     if !matches!(shape, push_shape::Shape::Main) && known::applicable(args, &pushed) {
         let measured: Vec<&str> = bases.iter().map(|(b, _)| b.as_str()).collect();
-        // A developer's push runs the rows the landing check runs, so the landing check's record stands for it (known::Scope).
+        // A developer's push runs the rows the landing check runs and the same commit's landing record (scope land) stands for it: that record
+        // left the host tests and `conformance-tests` to the landing CI run, and `known::report` names them (known::Scope).
         let need = if matches!(shape, push_shape::Shape::Developer) {
             known::Scope::Land
         } else {

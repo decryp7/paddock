@@ -233,8 +233,8 @@ fn landing_ci_row(id: &str) -> bool {
     detached_row(id) || rows::left_to_landing_ci(id)
 }
 
-/// `./dev land`'s push check (`--set land`): the slow rows and the rows of [`rows::LANDING_CI_HOMES`] turned into skips that say the
-/// landing CI run runs them once (ER-8, ER-33).
+/// `./dev land`'s push check (`--set land`): the slow rows (the host tests) and the rows of [`rows::LANDING_CI_HOMES`]
+/// (`conformance-tests`) turned into skips that say the landing CI run runs them once (ER-8, ER-33).
 pub fn skip_for_landing(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
     skip_rows(planned, landing_ci_row, NotHere::LandingCi)
 }

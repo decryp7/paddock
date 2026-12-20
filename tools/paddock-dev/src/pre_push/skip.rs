@@ -88,7 +88,7 @@ pub enum NotHere {
     CiCoversDependents(Vec<String>),
     /// A push to a scratch ref leaves the slow rows to the train.
     ScratchPush,
-    /// `./dev land`'s own push check (`--set land`) leaves the host tests to the landing CI run, which runs them once on the exact commit.
+    /// `./dev land`'s own push check (`--set land`) leaves the host tests and `conformance-tests` to the landing CI run, which runs them once on the exact commit.
     LandingCi,
     /// The landing check's own pass record (`--set land`, the record id) says this row passed on this exact commit.
     LandingRecord(String),

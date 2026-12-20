@@ -295,6 +295,10 @@ pub const CI_HOMES: &[CiHome] = &[
 /// `landing-held` accepts a run only when every job its plan declared ran (`run_scope::check_ran`). A test reads ci.yml for the step, its
 /// command and the job's condition (`tests/it/gate_rows_in_ci.rs`); `./dev land` dispatches `ci.yml --landing` with no `since_run` for its
 /// first run (`land::dispatch_args`, a test).
+///
+/// What CI's Linux job does not run: a few conformance tests run on macOS only (`c99-clippy-fixture.test.mjs:70`, `ci-scripts.test.mjs:171` and
+/// `:532`, `dyno-helper-sign.test.mjs:197`, `macos-verify-bundle.test.mjs`). They still run in the builder's push on this Mac, which tests the
+/// same tree (a branch holds the newest main when it lands), so the landing leaves nothing of them unrun.
 pub const LANDING_CI_HOMES: &[CiHome] = &[CiHome {
     kind: "conformance-tests",
     workspace: "",

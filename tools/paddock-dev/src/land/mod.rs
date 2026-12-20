@@ -26,7 +26,7 @@
 //! other way, the branch was pushed again) the next branch is merged again onto the real main, as before. The next branch's push and its
 //! CI dispatch come after, so its counting run is on its exact final merged commit and only one branch is pushed to main at a time (ER-8).
 //!
-//! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests are shown as
+//! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests and `conformance-tests` are shown as
 //! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
 //!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
@@ -353,7 +353,7 @@ pub trait Ports {
     /// The merge check of one merge of main that is not the checkout's head (a commit may follow it), without the generator checks: they
     /// read the checkout, which is the merge itself only on the merge path.
     fn merge_check_only(&mut self, merge: &str) -> Result<(), String>;
-    /// The push check of `head` with main's tool binary (the fast rows; the host tests are left to the landing CI run and said so):
+    /// The push check of `head` with main's tool binary (the fast rows; the host tests and `conformance-tests` are left to the landing CI run and said so):
     /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<String, String>;
     /// Pushes `head` to `branch` (a fast-forward, never forced).
@@ -1169,7 +1169,7 @@ fn recorded_or_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, mai
     }
 }
 
-/// The push check of `head` with main's tool: the fast rows; the host tests are the landing run's (decision 788 b).
+/// The push check of `head` with main's tool: the fast rows; the host tests and `conformance-tests` are the landing run's (decision 788 b).
 fn push_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
     traced(
         ports,
@@ -1177,7 +1177,7 @@ fn push_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) 
         Step::PushCheck,
         branch,
         &format!(
-            "push check of {} with main's tool (fast rows; the host tests are the landing run's)",
+            "push check of {} with main's tool (fast rows; the host tests and conformance-tests are the landing run's)",
             short(head)
         ),
         |p| {
