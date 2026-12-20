@@ -552,7 +552,9 @@ fn prune_states(run: &Path) {
         .collect();
     dirs.sort();
     while dirs.len() > KEEP_STATES {
-        paddock_proc::cleanup::remove_dir_all_warn(&dirs.remove(0));
+        let old = dirs.remove(0);
+        // Only a folder inside the run folder, and only when nothing runs inside it.
+        let _ = crate::safe_remove::remove(&old, std::slice::from_ref(&run.to_path_buf()));
     }
 }
 

@@ -760,7 +760,7 @@ fn listener_has_children(port: u16) -> bool {
 
 /// Whether this program is the installed, main-built tool (`~/.paddock-dev/bin`): the only one that restarts a server it proved stuck.
 fn this_tool_is_installed(env: &HashMap<String, String>) -> bool {
-    let (Ok(home), Ok(exe)) = (tool_cache::home(env), std::env::current_exe()) else {
+    let (Ok(home), Ok(exe)) = (tool_cache::home(env), tool_cache::self_exe()) else {
         return false;
     };
     probe::is_installed_tool(&home, &exe)
@@ -1675,7 +1675,7 @@ fn restart_with(
             if !look.installed {
                 return Err(format!(
                     "the server on port {port} is stuck, and only the installed tool restarts a stuck server (this is {}); run the installed tool's `sccache restart`",
-                    std::env::current_exe().map_or_else(|_| "another tool".into(), |e| e.display().to_string())
+                    tool_cache::self_exe().map_or_else(|_| "another tool".into(), |e| e.display().to_string())
                 ));
             }
             if let Some(age) = probe::restarted_lately(&run, look.limits.gap) {

@@ -184,8 +184,8 @@ impl FakeServer {
         let thread = std::thread::spawn(move || {
             let mut held: Vec<TcpStream> = Vec::new();
             while !s.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((conn, _)) => {
+                if let Ok((conn, _)) = listener.accept() {
+                    {
                         let mode = *m.lock().unwrap();
                         let _ = conn.set_nonblocking(false);
                         let mut line = String::new();
@@ -217,7 +217,6 @@ impl FakeServer {
                             }
                         }
                     }
-                    Err(_) => {}
                 }
             }
         });
@@ -714,17 +713,17 @@ fn shim_says(setup: impl FnOnce(&Path), off: bool) -> String {
     setup(&home.path().join("sccache-run"));
     // A listener, so that the shim's `up` says the server is there (a stuck server accepts connections too).
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let mut cmd = std::process::Command::new(&shim);
+    let mut cmd = paddock_proc::command(&shim);
     cmd.arg(&rustc)
         .arg("-vV")
-        .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .env_remove("PADDOCK_SCCACHE")
         .env("SCCACHE_SERVER_PORT", listener.local_addr().unwrap().port().to_string());
     if off {
         cmd.env("PADDOCK_SCCACHE", "off");
     }
-    let out = cmd.output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(30))).unwrap();
+    out.stdout_text().trim().to_string()
 }
 
 #[test]
@@ -751,7 +750,7 @@ fn the_shim_uses_a_server_that_accepts_unless_off_or_bypassed() {
 /// given (a perl process cannot run as the pinned sccache binary).
 #[test]
 fn a_real_silent_server_process_is_proven_stuck_and_ended_by_its_real_identity() {
-    let Ok(mut child) = std::process::Command::new("perl")
+    let Ok(mut child) = paddock_proc::command("perl")
         .args([
             "-MIO::Socket::INET",
             "-e",

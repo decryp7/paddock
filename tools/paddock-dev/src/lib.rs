@@ -109,7 +109,6 @@ pub mod lessons_driver;
 pub mod light;
 pub mod lists_driver;
 pub mod load;
-pub mod local_sccache;
 pub mod locks;
 pub mod locks_guard;
 pub mod log_text;
