@@ -1152,6 +1152,14 @@ of the amendment of 2026-12-20.
   2026-12-13 and 2026-12-20, `ci-image/VERSION` last on 2026-11-13). ADR 0085 D8 (the digest pin) has to be built before the first app release.
 - **Guard.** The first step of bundle-app on Linux stops the job, before any step that starts `./dev`, when the image's default Rust is not the
   `channel` of rust-toolchain.toml, with one line naming the next step (rebuild the image, bump `ci-image/VERSION`). No toolchain is downloaded.
+- **The hand-over (branch `perf/bundle-linux-tool-artifact`).** With the same image and Rust the Linux legs have the plan job's hash, so the
+  plan job uploads its own `./dev` as the artifact `dev-tool-linux` (retention 1 day) and prints its hash and SHA-256 as job outputs; each leg
+  receives it with `conformance/ci/receive-artifacts.mjs` before bundle-app and sets `PADDOCK_DEV_DOWNLOAD=local`. The leg uses the file only
+  when its SHA-256 is the output's and it reports that hash as its own, and the wrapper then uses it only for a tree whose own hash is the same;
+  every other case is a warning and the leg builds its own tool. Never on a tag or a release run (both steps and the job's `if` say so). Trust:
+  the artifact comes from a job of the same run and tree that the leg trusts to build the tree; the container's `bin` is its own and ends with the
+  job, so, unlike on a host, nothing it receives reaches another job. This supersedes "only the macOS and Windows legs use `local`" of the
+  amendment of 2026-12-20 for the Linux leg.
 - **Left as they are (not skew, for a later change).** Job-level `RUSTUP_TOOLCHAIN: stable` in garage-image jobs names the image's compiler
   until setup-rust settles the pin: `publish.yml` (two jobs), `shell-demo-release.yml` and `workbench-demo-release.yml` (the first job of
   each), `debrief-corpus.yml`, `debrief-bench.yml` (two), `throttle-release.yml`. `debrief-fuzz.yml` sets a dated nightly on purpose.
