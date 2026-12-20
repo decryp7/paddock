@@ -504,6 +504,19 @@ fn a_reader_of_the_workflow_text_sees_the_contract_s_flags_in_place() {
     );
 }
 
+/// nextest writes its store under `<workspace>/target/nextest` whatever `build.target-dir` says (docs/lessons.md): the step that collects the
+/// results reads that path, never the build folder's (four green Windows runs logged "no JUnit report"), and the test step removes an
+/// earlier report first.
+#[test]
+fn the_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_removes_the_old_report() {
+    let collect = step_script(&workflow(), Some("run-test"), "Collect the results").unwrap();
+    assert!(collect.contains("$WORKSPACE/target/nextest/ci/junit.xml"), "{collect}");
+    assert!(!collect.contains("PADDOCK_BUILD_FOLDER"), "{collect}");
+    let tests = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
+    let (rm, run) = (tests.find("rm -f target/nextest/ci/junit.xml"), tests.find("cargo nextest run"));
+    assert!(rm.is_some() && run.is_some() && rm < run, "{tests}");
+}
+
 /// The workflow's own check of its inputs (a run can be started by hand), run as the job runs it, against the tool's: both take and refuse
 /// the same browser requests.
 #[cfg(unix)]

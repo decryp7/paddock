@@ -8,8 +8,9 @@
 //! the name), never by its bare name: `generated_typescript_is_current` exists 24 times in `crates`. It is new when its file at the head
 //! holds a path the same file at the base lacks and no other changed file of the same workspace and binary lost the bare name (a move).
 //! Limits: `#[path]` modules and a `mod` declared in a file of another folder are not seen (such a test shows as "did not run"); a changed
-//! item macro that holds a test attribute (`proptest! { #[test] .. }`) generates tests that cannot be named, so the command ends "not
-//! measured: tests in a macro", exit 6, even when everything else is green.
+//! item macro call in test code (a file under `tests/`, a `#[cfg(test)]` module: `limit_cases!`, `model_test!`, `proptest!`, whatever its
+//! text holds) or elsewhere one that holds a test attribute makes tests that cannot be named, so the command ends "not measured: a changed
+//! macro call .. that may make tests", exit 6, even when everything else is green. Only item-level calls count, never one in a function body.
 //!
 //! This is a preview: the full CI run stays the gate. A test goes to the systems its `cfg` attributes do not rule out (`windows`, `unix`,
 //! `target_os`, `not`, `all`, `any`, `test`; any other predicate is undecided and rules nothing out, so the doubt shows as a missing
@@ -84,6 +85,21 @@ fn cfg_value(m: &syn::Meta, os: &str) -> Option<bool> {
     }
 }
 
+/// `#[cfg(test)]` (or `#![cfg(test)]`): the item and everything in it is test code. `cfg(not(test))` is not.
+fn is_cfg_test(a: &syn::Attribute) -> bool {
+    a.path().is_ident("cfg") && matches!(a.parse_args::<syn::Meta>(), Ok(syn::Meta::Path(p)) if p.is_ident("test"))
+}
+
+/// The exit once changed macros that hold tests were found: a test a macro makes cannot be named, so what ran says nothing about it and
+/// the result is never better than not measured; red stays red.
+pub fn raise_for_unseen(exit: Exit, unseen: &[String]) -> Exit {
+    if !unseen.is_empty() && exit == Exit::Ok {
+        Exit::NotMeasured
+    } else {
+        exit
+    }
+}
+
 /// The systems of `on` that the `cfg` attributes in `attrs` do not rule out.
 fn narrow(attrs: &[syn::Attribute], on: &[&'static str]) -> Vec<&'static str> {
     on.iter()
@@ -110,14 +126,18 @@ pub struct Found {
 
 /// Collects the tests of `items` into `out`; the text of each item macro that holds a test attribute (`proptest! { #[test] fn .. }`: the
 /// tests it generates are not seen here) into `macros`.
-fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], out: &mut Vec<Placed>, macros: &mut Vec<String>) {
+fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], test_code: bool, out: &mut Vec<Placed>, macros: &mut Vec<String>) {
     use crate::merge_check::testnames::is_test;
     for item in items {
         match item {
-            syn::Item::Macro(m) => {
+            // An item-level macro call can make tests (`proptest!`, `limit_cases!`, `model_test!`, `#[tokio::test]` in a macro): in test
+            // code every one is reported, whatever its text holds; elsewhere one that holds a test attribute. A call inside a function body
+            // is not here (the walk does not enter bodies), and a `macro_rules!` definition makes nothing by itself.
+            syn::Item::Macro(m) if !m.mac.path.is_ident("macro_rules") => {
                 let text = m.mac.tokens.to_string();
-                if ["[test]", "[rstest", "[test_case"].iter().any(|t| text.contains(t)) {
-                    macros.push(text);
+                if test_code || ["[test]", "[rstest", "[test_case"].iter().any(|t| text.contains(t)) {
+                    let name = m.mac.path.segments.last().map_or(String::new(), |s| s.ident.to_string());
+                    macros.push(format!("{name}! {text}"));
                 }
             }
             syn::Item::Fn(f) if is_test(&f.attrs) => {
@@ -137,6 +157,7 @@ fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], out: &mut V
                         inner,
                         &prefix.iter().cloned().chain([m.ident.to_string()]).collect::<Vec<_>>(),
                         &narrow(&m.attrs, on),
+                        test_code || m.attrs.iter().any(is_cfg_test),
                         out,
                         macros,
                     );
@@ -148,14 +169,21 @@ fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], out: &mut V
 }
 
 /// The test paths of a Rust file whose module path from the file is `module` (`a::b`, or empty).
-fn rust_tests(text: &str, module: &str) -> Result<(Vec<Placed>, Vec<String>), String> {
+fn rust_tests(text: &str, module: &str, test_code: bool) -> Result<(Vec<Placed>, Vec<String>), String> {
     let file = syn::parse_file(text).map_err(|e| format!("does not parse as Rust: {e}"))?;
     let prefix: Vec<String> = module.split("::").filter(|p| !p.is_empty()).map(str::to_string).collect();
     let mut out = Vec::new();
     let all: Vec<&'static str> = SYSTEMS.iter().map(|o| o.input()).collect();
     // The file's own inner attributes (`#![cfg(unix)]`) rule systems out for every test in it.
     let mut macros = Vec::new();
-    walk(&file.items, &prefix, &narrow(&file.attrs, &all), &mut out, &mut macros);
+    walk(
+        &file.items,
+        &prefix,
+        &narrow(&file.attrs, &all),
+        test_code || file.attrs.iter().any(is_cfg_test),
+        &mut out,
+        &mut macros,
+    );
     Ok((out, macros))
 }
 
@@ -243,16 +271,21 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
         if p.ends_with(".rs") {
             let place = locate(git, head, &p)?.or(locate(git, base, &p)?);
             let module = place.as_ref().map_or(String::new(), |l| l.2.clone());
+            // A file under a `tests/` folder is test code whatever it holds.
+            let in_tests_dir = p.split('/').any(|c| c == "tests");
             let tests = |rev: &str| -> Result<(Vec<Placed>, Vec<String>), String> {
-                git.text_at(rev, &p)?
-                    .map_or(Ok(Default::default()), |t| rust_tests(&t, &module).map_err(|e| format!("{p}: {e}")))
+                git.text_at(rev, &p)?.map_or(Ok(Default::default()), |t| {
+                    rust_tests(&t, &module, in_tests_dir).map_err(|e| format!("{p}: {e}"))
+                })
             };
             let ((before, macros_before), (after, macros_after)) = (tests(base)?, tests(head)?);
             let before: Vec<String> = before.into_iter().map(|t| t.0).collect();
             for m in macros_after.iter().filter(|m| !macros_before.contains(m)) {
-                found
-                    .unseen
-                    .push(format!("{p}: tests in a macro ({} characters of macro text)", m.len()));
+                let name = m.split_once('!').map_or("", |(n, _)| n);
+                found.unseen.push(format!(
+                    "{p}: a changed macro call `{name}!` that may make tests ({} characters of macro text)",
+                    m.len()
+                ));
             }
             match place {
                 _ if before.is_empty() && after.is_empty() => {}
@@ -614,11 +647,8 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
             });
         }
     }
-    let (judged, mut exit) = judge(&cells);
-    // A test in a macro cannot be named, so what ran says nothing about it: never better than not measured.
-    if !found.unseen.is_empty() && exit == Exit::Ok {
-        exit = Exit::NotMeasured;
-    }
+    let (judged, exit) = judge(&cells);
+    let exit = raise_for_unseen(exit, &found.unseen);
     // What is left out comes first, the summary stays the last line.
     let (summary, middle) = judged
         .split_last()
@@ -730,6 +760,7 @@ mod tests {
             w("ws/a/Cargo.toml", "[package]\nname = \"a\"\n");
             w("ws/b/Cargo.toml", "[package]\nname = \"b\"\n");
             w("ws/a/src/lib.rs", &tests(&["same_name"]));
+            w("ws/b/tests/it/limits.rs", "limit_cases! { one => 1 }\n");
             w("ws/b/src/lib.rs", &tests(&["old"]));
             git_in(build, &["add", "-A"]);
             git_in(build, &["commit", "-qm", "chore: base"]);
@@ -744,6 +775,8 @@ mod tests {
             w("ws/a/src/bin/tool.rs", &bare("bin_one"));
             w("ws/b/tests/it/main.rs", &bare("root_it"));
             w("ws/b/tests/it/tree.rs", &bare("it_one"));
+            // a row added to a macro that makes tests: the tests it makes cannot be named
+            w("ws/b/tests/it/limits.rs", "limit_cases! { one => 1, two => 2 }\n");
             git_in(build, &["add", "-A"]);
             git_in(build, &["commit", "-qm", "feat: more"]);
             // main moves on after the fork with a test of its own (the branch must not be credited with it).
@@ -791,6 +824,13 @@ mod tests {
             "{:?}",
             found.left_out
         );
+        // a row added to a `limit_cases!` call under tests/ is reported, whatever its text holds.
+        assert_eq!(found.unseen.len(), 1, "{:?}", found.unseen);
+        assert!(
+            found.unseen[0].starts_with("ws/b/tests/it/limits.rs: a changed macro call `limit_cases!`"),
+            "{:?}",
+            found.unseen
+        );
         // the positive control: the same ref on both sides changes no test.
         assert_eq!(added_tests(&git, "main", "main").unwrap(), Found::default());
     }
@@ -809,7 +849,7 @@ mod tests {
             #[cfg(feature = "x")] #[test] fn feat() {}
             #[cfg(test)] mod m { #[test] fn in_m() {} #[cfg(windows)] mod w { #[test] fn deep() {} } }
         "#;
-        let on = |n: &str| rust_tests(src, "").unwrap().0.into_iter().find(|t| t.0 == n).unwrap().1;
+        let on = |n: &str| rust_tests(src, "", false).unwrap().0.into_iter().find(|t| t.0 == n).unwrap().1;
         let both = vec!["linux", "windows"];
         assert_eq!(on("plain"), both);
         assert_eq!(on("win"), ["windows"]);
@@ -856,20 +896,47 @@ mod tests {
     #[test]
     fn a_file_attribute_rules_out_every_test_in_the_file_and_a_macro_with_a_test_is_reported() {
         let unix = "#![cfg(unix)]\n#[test] fn a() {}\nmod m { #[test] fn b() {} }\n";
-        let (tests, macros) = rust_tests(unix, "").unwrap();
+        let (tests, macros) = rust_tests(unix, "", false).unwrap();
         assert_eq!(tests, [("a".to_string(), vec!["linux"]), ("m::b".to_string(), vec!["linux"])]);
         assert!(macros.is_empty());
         // control: without the file attribute both systems keep them.
-        let plain = rust_tests("#[test] fn a() {}\n", "").unwrap().0;
+        let plain = rust_tests("#[test] fn a() {}\n", "", false).unwrap().0;
         assert_eq!(plain, [("a".to_string(), vec!["linux", "windows"])]);
         // a test inside a macro is not a test the reader can name: it is reported, a macro without one is not.
         let (tests, macros) = rust_tests(
             "proptest! { #[test] fn p(x in 0..9) { } }\nvec![1];\nmacro_rules! m { () => {}; }\n",
             "",
+            false,
         )
         .unwrap();
         assert!(tests.is_empty());
         assert_eq!(macros.len(), 1, "{macros:?}");
+    }
+
+    #[test]
+    fn every_item_level_macro_call_in_test_code_is_reported_and_one_in_a_body_or_a_definition_is_not() {
+        let src = "limit_cases! { one => 1, two => 2 }\nmacro_rules! m { () => {}; }\nfn helper() { assert!(true); let _ = vec![1]; }\n";
+        // test code: a file under tests/ (or a cfg(test) module) reports the call whatever it holds; the definition and the body calls are not.
+        assert_eq!(rust_tests(src, "", true).unwrap().1.len(), 1);
+        let module = format!("#[cfg(test)]\nmod t {{ {src} }}\n");
+        assert_eq!(rust_tests(&module, "", false).unwrap().1.len(), 1);
+        assert_eq!(rust_tests(&format!("#![cfg(test)]\n{src}"), "", false).unwrap().1.len(), 1);
+        // elsewhere a call that holds no test attribute is plain code.
+        assert!(rust_tests(src, "", false).unwrap().1.is_empty());
+        assert!(
+            rust_tests("#[cfg(not(test))]\nmod t { limit_cases! { a => 1 } }\n", "", false)
+                .unwrap()
+                .1
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_macro_that_may_make_tests_is_never_better_than_not_measured() {
+        let one = ["ws/b/tests/it/limits.rs: a changed macro call `limit_cases!`".to_string()];
+        assert_eq!(raise_for_unseen(Exit::Ok, &one), Exit::NotMeasured);
+        assert_eq!(raise_for_unseen(Exit::Findings, &one), Exit::Findings, "red stays red");
+        assert_eq!(raise_for_unseen(Exit::Ok, &[]), Exit::Ok, "control: no macro, no change");
     }
 
     #[test]
