@@ -6,7 +6,7 @@
 //! decides what reaches main) adds the class when its plan has not reached paddock-dev in full, and only then:
 //!
 //! - **landing runs only** (trials and other branch runs do not pay; nothing reaches main without a landing run);
-//! - **not for prose no audit reads** ([`crate::pre_push::gates::AUDIT_BLIND`], the one list; an empty change list is never blind, ER-33);
+//! - **not for prose no audit reads** ([`crate::test_cost::AUDIT_BLIND`], the one list; an empty change list is never blind, ER-33);
 //! - **nothing extra when paddock-dev runs in full anyway** (its flag is set and the graph names no narrowing for it);
 //! - the class filters come from [`crate::test_cost::Class::filter`] (ER-22), so a new class is in the set without an edit here.
 //!
@@ -15,8 +15,7 @@
 //! changed, so Format, Clippy and Deny would only repeat main's. When paddock-dev was already narrowed to affected tests, the class is
 //! joined to that selection and the leg stays whole with its lint steps, as before.
 
-use crate::pre_push::gates::AUDIT_BLIND;
-use crate::test_cost::Class;
+use crate::test_cost::{AUDIT_BLIND, Class};
 use serde_json::{Value, json};
 
 /// The mode name the selection carries in `plan["graph"][id]["modes"]` when this module made it. Neither `smoke` nor `affected` on
