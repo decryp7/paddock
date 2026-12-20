@@ -271,8 +271,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   binary is then main's tool), with `GITEA_TOKEN` (write scope); `--dry-run` shows what each branch would take. Per branch, in the order given:
   fetch; when the branch lacks main, merge it in the landing worktree `<worktree root>/land-<branch>`, run the merge check, the push check with
   MAIN's tool binary (`<tool cache>/bin/<hash of origin/main's tool>/`, never the branch's `./dev`) and push the branch (fast-forward). **The push check is
-  slim (decision 788 b, build 2026-12-19):** `check --pre-push --set land` runs the fast rows only (the rows `gate_rows.rs` does not mark `slow`); each host-test
-  row is listed as `skip` with the reason "left to the landing CI run" and the step's end event names it as SKIPPED, never passed (ER-33), because the landing
+  slim (decision 788 b, build 2026-12-19):** `check --pre-push --set land` runs the fast rows only (the rows `gate_rows.rs` does not mark `slow`, and not `conformance-tests`, whose home is `LANDING_CI_HOMES`); each host-test
+  row and `conformance-tests` is listed as `skip` with the reason "left to the landing CI run" and the step's end event names it as SKIPPED, never passed (ER-33), because the landing
   CI run runs those tests once on the exact commit (ER-8); a builder's own push is unchanged. **The next branch is prepared while this one is in CI (decision 788 a):**
   once this branch's head is final, a second world (`Ports::fork`: its own landing worktree and log folder `overlap-<branch>/`) merges THAT head (the tip main will
   have if it lands) into the next branch, runs the merge check and the slim push check, and pushes and dispatches nothing. When this branch has landed, the

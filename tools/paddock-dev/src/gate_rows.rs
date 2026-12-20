@@ -288,6 +288,32 @@ pub const CI_HOMES: &[CiHome] = &[
     },
 ];
 
+/// Rows `./dev land`'s push check (`--set land`) leaves to the landing's own CI run, which runs the same command once on the exact commit
+/// (ER-8, ER-33): the row is shown as skipped with that reason, never as passed. Only `--set land` reads this; a developer's push, the
+/// train's member gate and `--set fast`/`slow` run the row as before (it is not [`RowKind::slow`]), because the slow set also drives the
+/// scratch-push and detached-run shapes.
+///
+/// The home is a job and step of ci.yml that runs the row's command in every plan: `conformance` is in every plan (`conformance always
+/// runs`, [`crate::plan::CONFORMANCE_ALWAYS`]), so the job runs in a full run and in a landing run narrowed to the diff alike, and
+/// `landing-held` accepts a run only when every job its plan declared ran (`run_scope::check_ran`). A test reads ci.yml for the step, its
+/// command and the job's condition (`tests/it/gate_rows_in_ci.rs`); `./dev land` dispatches `ci.yml --landing` with no `since_run` for its
+/// first run (`land::dispatch_args`, a test).
+///
+/// What CI's Linux job does not run: a few conformance tests run on macOS only (`c99-clippy-fixture.test.mjs:70`, `ci-scripts.test.mjs:171` and
+/// `:532`, `dyno-helper-sign.test.mjs:197`, `macos-verify-bundle.test.mjs`). They run in a builder's push only when the change reaches conformance, on
+/// the branch as pushed. On a merge made by `land` they don't run.
+pub const LANDING_CI_HOMES: &[CiHome] = &[CiHome {
+    kind: "conformance-tests",
+    workspace: "",
+    job: "conformance",
+    step: "Tests",
+}];
+
+/// Whether `./dev land`'s push check leaves the row `id` to the landing CI run ([`LANDING_CI_HOMES`]).
+pub fn left_to_landing_ci(id: &str) -> bool {
+    LANDING_CI_HOMES.iter().any(|h| h.kind == id)
+}
+
 /// The home of the row `id` (`<kind> <workspace>`), if CI runs the same tests for it.
 pub fn ci_home(id: &str) -> Option<&'static CiHome> {
     let (kind, ws) = id.split_once(' ')?;

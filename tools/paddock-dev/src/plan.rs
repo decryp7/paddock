@@ -439,6 +439,12 @@ pub fn recorded_packages(plan: &Value) -> Option<BTreeMap<String, BTreeSet<Strin
         .map(|o| o.iter().map(|(ws, l)| (ws.clone(), string_set(l))).collect())
 }
 
+/// Records that `plan` reaches workspace `ws` in full: an empty package list, which [`reached_workspaces`] reads as every package of it. The
+/// one writer of the plan's package lists outside the planner's own build (the landing run's whole-tree class, `plan_whole_tree`).
+pub fn reach_workspace_in_full(plan: &mut Value, ws: &str) {
+    plan["packages"][ws] = serde_json::json!([]);
+}
+
 /// The Cargo workspaces `plan` reaches and the packages of each: the one reader of the plan's package lists (ER-21, twice: readers took
 /// the graph's `"packages": {}` for a change to a crate's test files only to mean "no workspace", first in the push gate's format and
 /// Clippy rows, then in the `overlap-tests` row; `no_source_file_reads_the_plans_packages_outside_the_accessor` keeps every other reader

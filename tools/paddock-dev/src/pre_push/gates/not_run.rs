@@ -12,6 +12,10 @@ pub const NOT_RUN: &[(&str, &str)] = &[
         "needs the CI image's pinned cargo-machete; WP-3",
     ),
     (
+        "every shared crate built from its package (./dev ci run crates packaged)",
+        "358 s for 61 crates on this Mac (2026-12-20), so a packaging fault is first seen in the nightly or at a tag",
+    ),
+    (
         "cargo deny outside Pitwall",
         "each workspace's deny.toml is checked by CI only; WP-3",
     ),
