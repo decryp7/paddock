@@ -911,6 +911,7 @@ fn a_land_record_gives_a_push_to_main_the_rows_it_passed_and_only_those() {
 /// conformance rows look for, so that a landing check of this fixture can end clean and leave a record (a documentation-only change
 /// reaches no Cargo workspace).
 fn clean_fixture(r: &Path) -> String {
+    // returns "<old tip of main> <head>"
     std::fs::write(
         r.join("docs/generators.toml"),
         "version = 1\n\n[[generator]]\nid = \"g1\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g1/**\"]\ncost = \"fast\"\n",
@@ -924,11 +925,26 @@ fn clean_fixture(r: &Path) -> String {
     std::fs::write(r.join(".gitignore"), "node_modules\n").unwrap();
     std::fs::create_dir_all(r.join("node_modules")).unwrap();
     std::fs::write(r.join("node_modules/.package-lock.json"), "{}\n").unwrap();
-    std::fs::create_dir_all(r.join("docs/g1")).unwrap();
-    std::fs::write(r.join("docs/g1/x"), "1\n").unwrap();
+    // What the conformance rows look for.
+    std::fs::write(r.join("package-lock.json"), "{}\n").unwrap();
+    std::fs::create_dir_all(r.join("conformance")).unwrap();
+    std::fs::write(r.join("conformance/package.json"), "{}\n").unwrap();
+    std::fs::write(
+        r.join("conformance/paddock.ci.json"),
+        include_str!("../../../../../conformance/paddock.ci.json"),
+    )
+    .unwrap();
     git_text(r, &["add", "-A"]).unwrap();
-    git_text(r, &["commit", "-q", "-m", "docs: a generator and its input"]).unwrap();
-    git_text(r, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+    git_text(r, &["commit", "-q", "-m", "chore: the registers the checks read"]).unwrap();
+    let setup = git_text(r, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    // The old tip of main; the change under test is one documentation file that only the generator reads.
+    git_text(r, &["update-ref", "refs/remotes/origin/main", &setup]).unwrap();
+    std::fs::create_dir_all(r.join("docs/g1")).unwrap();
+    std::fs::write(r.join("docs/g1/x.md"), "1\n").unwrap();
+    git_text(r, &["add", "-A"]).unwrap();
+    git_text(r, &["commit", "-q", "-m", "docs: the generator's input"]).unwrap();
+    let head = git_text(r, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    format!("{setup} {head}")
 }
 
 fn row_verdict(rep: &paddock_cli::Report, id: &str) -> Option<serde_json::Value> {
@@ -951,8 +967,10 @@ fn record_of(r: &Path, sha: &str) -> serde_json::Value {
 /// longer writes them fails here at the push to main (the row would run), and the control says what a record without them does.
 #[test]
 fn the_landing_check_records_the_generators_goldens_checked_and_the_push_to_main_skips_the_row_for_them() {
-    let (_d, r, one, _two) = repo();
-    let head = clean_fixture(&r);
+    let (_d, r, _one, _two) = repo();
+    let both = clean_fixture(&r);
+    let (one, head) = both.split_once(' ').unwrap();
+    let (one, head) = (one.to_string(), head.to_string());
     let gates = standin_dev();
     let l = fake(None, Err("no run"));
     let land = PrePushArgs {
@@ -963,6 +981,7 @@ fn the_landing_check_records_the_generators_goldens_checked_and_the_push_to_main
     };
     let first = command_in(&land, &r, "", &l, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
     assert_eq!(row_verdict(&first, "goldens"), Some(serde_json::json!("passed")), "{}", first.text);
+    assert_eq!(first.exit, Exit::Ok, "the landing check is clean here: {}", first.text);
     let rec = record_of(&r, &head);
     assert_eq!(rec["goldens_ids"], serde_json::json!(["g1"]), "the run wrote the ids: {rec}");
     assert!(rec["gates"].as_array().unwrap().iter().any(|g| g == "goldens"));
