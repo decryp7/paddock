@@ -495,7 +495,7 @@ cmd gates ratchet hidden=false aliases=[] about="Refuse a release tag while the 
   arg root long=Some("root") short=None aliases=None required=false global=false hidden=false value_names=Some(["ROOT"]) default=[] help="The repository root"
 cmd packages hidden=false aliases=[] about="The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI" long=""
 cmd packages publish hidden=false aliases=[] about="Publish the crates and npm packages, then create the release of the tag; a dry run unless `--publish` is given (CI on a `v*` tag only)" long=""
-  arg flags long=None short=None aliases=None required=false global=false hidden=false value_names=Some(["FLAGS"]) default=[] help="`--publish`, `--skip-build` or `--offline` (the script's own flags; anything else is refused, as the script did)"
+  arg flags long=None short=None aliases=None required=false global=false hidden=false value_names=Some(["FLAGS"]) default=[] help="`--publish`, `--skip-build`, `--offline`, `--pack` or `--versions` (the script's own flags; anything else is refused, as the script did)"
   arg root long=Some("root") short=None aliases=None required=false global=false hidden=false value_names=Some(["ROOT"]) default=[] help="The repository root (default: the folder containing .git, found from the current folder)"
 cmd audit hidden=false aliases=[] about="Advisory audits (cargo deny, npm audit): `nightly` on main, `compare` judges only what a change adds" long=""
 cmd audit nightly hidden=false aliases=[] about="Audit every lockfile on this tree (main, nightly): one `::error::` per advisory, with the dependency path and the decision step" long=""
