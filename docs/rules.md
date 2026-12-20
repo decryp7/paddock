@@ -593,7 +593,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
     API anyone linking the crate can call.
 
 ## Trains (user, 2026-11-26)
-100. **A branch joins a train only after it has merged current main** (amended, proposed 2026-12-20: the push hook is the author's check; the member gate runs on the train's merged tree). The
+100. **A branch joins a train only after it has merged current main** (amended, decision 831 of 2026-12-20: the push hook is the author's check; the member gate runs on the train's merged tree). The
 merge check (`./dev merge check`) refuses a member whose base is older than main: the stale-base check, being made blocking on
 `ci/old-base-block` (report-only until it lands). A refused member merges main, re-runs `./dev merge check --gates` on the result and
 is offered again. After merging main (or the train) into the member, `./dev merge sync-member <train>` runs the fast static rows
