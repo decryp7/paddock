@@ -1010,7 +1010,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
-        .chain(std::iter::once(RUN_TEST_SHAPE.to_string()))
+        .chain([RUN_TEST_SHAPE, RUN_TEST_BROWSER_SHAPE].map(str::to_string))
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
         .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
@@ -1232,6 +1232,29 @@ fn the_run_test_reader_reads_a_recorded_windows_stress_run_as_green_with_its_cou
     // Asked for more iterations than ran: never a pass (ER-33).
     let mut f = Fake::from_dir(&dir_of(RUN_TEST_SHAPE), "example/paddock");
     let r = super::run_test::read(&mut client(&mut f), 10824, 4).unwrap();
+    assert!(matches!(r.verdict, super::run_test::Verdict::NotMeasured(_)), "{:?}", r.verdict);
+}
+
+/// The first live browser run of `ci run-test`: `--os linux --app dyno --spec e2e/flows.spec.ts:743 --project webkit --repeat 100`, run
+/// 11104, green. The repeat reporter prints nextest's stress lines, so the same reader counts the repeats.
+const RUN_TEST_BROWSER_SHAPE: &str = "run-test-browser-green";
+
+#[test]
+fn the_run_test_reader_reads_a_recorded_browser_repeat_as_green_with_its_counts() {
+    let read = |asked| {
+        let mut f = Fake::from_dir(&dir_of(RUN_TEST_BROWSER_SHAPE), "example/paddock");
+        super::run_test::read(&mut client(&mut f), 11104, asked).unwrap()
+    };
+    let r = read(100);
+    assert_eq!(r.verdict, super::run_test::Verdict::Green, "{}", r.text());
+    let test = "flows.spec.ts > startup filter > hides the system and signed entries, shows the counts and remembers the choice (line 743)";
+    let runs = &r.stress.tests[&("webkit".to_string(), test.to_string())];
+    assert_eq!((runs.passed, runs.failures.len()), (100, 0));
+    assert_eq!(r.stress.tests.len(), 1, "the line names one test");
+    assert_eq!(r.artifact, Some(true), "the results artifact is listed");
+    assert_eq!(r.job.as_deref(), Some("run-test (ubuntu-latest)"));
+    // Asked for more repeats than ran: never a pass (ER-33).
+    let r = read(101);
     assert!(matches!(r.verdict, super::run_test::Verdict::NotMeasured(_)), "{:?}", r.verdict);
 }
 
