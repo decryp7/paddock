@@ -5852,6 +5852,27 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   (nothing was lost: that run has had no caller since e40dcd92be). Now a run names the
   credentials it uses itself (`child_env::spawn_own_run`), and every detached caller has a test of both sides: what must arrive and what must not.
 
+## The token that writes `./dev` was in the step that compiled it (2026-12-20, fix/dev-tool-publish-token, ER-54)
+
+- **What was wrong.** `dev-tool.yml` ran `cargo build` with `DEV_TOOL_PUBLISH_TOKEN` in the step's environment, so every dependency's build
+  script could read it. The token writes the binary every CI job runs. Found while taking tokens away from install steps; no sign it was used.
+- **The rule (ER-54, decision 820 of 2026-12-20):** a secret goes only to a step that runs no foreign code and leaves no process behind.
+  `unset` in the script does not help: the shell that had the secret keeps it in its starting environment, which a child can read.
+- **Now.** The build jobs have no write token; one job that compiles and installs nothing checks the files and uploads them. What a build
+  job hands over is data there: compared, never started. The script's `--plan` and `--build` modes refuse to run with the write token.
+- **The first repair had a hole of the same class.** The download action unpacks before anything is compared. An archive entry
+  `x/../../conformance/ci/dev-tool-publish.sh` replaced the script that then ran with the token (found in review, reproduced with the pinned
+  version). Files from another job now come through `conformance/ci/receive-artifacts.mjs`: the caller names artifact, entry and path.
+- **The script's own test was green for a route that cannot work in CI (ER-33; found in review).** The stand-in was one simple server that wanted no token
+  for the download, and a test even required that none was sent. With its cache server on, the real runner puts itself in front of Gitea: it answers 401
+  without the job's token, and 307 to Gitea when Gitea has an http address. The stand-ins now follow the sources of the runner and of Gitea and name
+  them. Class: a stand-in simpler than the real service proves nothing about it; build it from the real one's source, and run once against the real one.
+- **`ubuntu-latest` without `container:` is no fresh machine here.** The job runs in the Linux runner's own environment, which every such job shares and which
+  has no node. The publish job stood there with the write token, under a comment that said "fresh container", which nobody had checked.
+  The proof run against the real service found it (run 11149). Every Linux job names its container now (`tests/it/workflow_steps.rs`).
+- **Still open.** `ci.yml` gives the CI tier's write token to a step that starts `./dev` and the tool it uploads (`dev-tool-publish.sh --ci-tier`).
+  The role and hash checks belong in a step without the token; planned with the jobs whose read token is job-wide.
+
 ## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
 
 - **What happened.** `flows.spec.ts:743` reloads Health and clicks "Hide signed apps". Twice the box stayed unchecked on WebKit.
@@ -5871,3 +5892,21 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **"It is loaded" is not "this visit has its answer".** The first fix asked the shared store whether there is a score. Coming from the Dashboard there is one, and Health
   reads it again: the filters were usable at once and the new score could still push them. A page waits for the end of its own read, and the store ends a read only when the
   newest one has answered: an older answer that arrives last is dropped (it used to win).
+
+## A computed import in a spec turned a landing red though no push row could see it (2026-12-20, landing run 11113; ER-21, ER-33)
+
+- **What happened:** a frame-check spec loaded `jsdom` through `await import(/* @vite-ignore */ NAME_VAR)`. The planner's model counts a computed
+  `import()` as an unresolved reference of its file, so the plan runs everything, and four `tree::graph_` tests of paddock-dev failed on the
+  landing. The push of that change had no Rust file, so no row ran those tests, and they are too dear for the push (about 185 s plus a build).
+- **Class (second sight of "a change the planner cannot read widens the plan, and only the landing finds out"):** the planner's unresolved
+  references were read by the plan and by those tests, and by no row of the push.
+- **Fix:** the row `unresolved-imports` (`./dev check unresolved --range <base>..<head>`) reads the planner's own model
+  (`repo_model::build_world`, no second reader) at the merge base and at the tip; a reference only the tip has is red with file, line, the
+  import and the next step (a literal import, or `graph.reads`); one main already has does not block; an unreadable side is not measured. It
+  runs for every push that has a commit, so also for a change with no Rust file and in `./dev land`'s push check. No conformance check could
+  carry it: none builds the model, and one would add the model build to every CI conformance run. Cost: `docs/benchmarks.md`, 2026-12-20.
+- **Review rounds (6e90d38b0f):** a model builder does not fail when one of its readers does, it lists the file in `world.errors` and returns a
+  model with a hole, so the row reads `errors` and a side with one is not measured (a Rust file that was not UTF-8 had turned a new computed
+  import green); the count of computed imports is compared per file (removing one of two is not red); a file the range only renamed keeps what the
+  base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
+  test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
