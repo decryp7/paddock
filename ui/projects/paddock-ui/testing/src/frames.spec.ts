@@ -1,23 +1,14 @@
+/// <reference path="./jsdom.d.ts" />
+import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installFrameCheck, noFramesMessage, windowHasFrames, type FrameCheckEnvironment, type FrameSource } from './frames';
 
 // The controls run on windows of their own (never the shared one) so that killing a window cannot break this suite.
 const LIMIT_MS = 150;
-/** The part of a jsdom window the controls use (jsdom ships no types; loaded by name at run time so the build does not need them). */
-interface TestWindow {
-  readonly requestAnimationFrame: (cb: () => void) => number;
-  readonly cancelAnimationFrame: (handle: number) => void;
-  close(): void;
-}
-interface JsdomLike {
-  window: TestWindow;
-}
-const JSDOM_MODULE = 'jsdom';
-const { JSDOM } = (await import(/* @vite-ignore */ JSDOM_MODULE)) as { JSDOM: new (html: string, options: { pretendToBeVisual: boolean }) => JsdomLike };
 /** One frame asked of a control window (a probe of its liveness, not a wait on frame turns). */
-const askFrame = (w: TestWindow, cb: () => void): number => w.requestAnimationFrame.call(w, cb);
-const windows: JsdomLike[] = [];
-function visualWindow(): { dom: JsdomLike; source: FrameSource } {
+const askFrame = (w: JSDOM['window'], cb: () => void): number => w.requestAnimationFrame.call(w, cb);
+const windows: JSDOM[] = [];
+function visualWindow(): { dom: JSDOM; source: FrameSource } {
   const dom = new JSDOM('<!doctype html>', { pretendToBeVisual: true });
   windows.push(dom);
   const w = dom.window;
