@@ -45,6 +45,18 @@ test('a run in which every asked repeat passed stays as Playwright ended it', as
   assert.equal(status, undefined);
 });
 
+test("a test that is expected to fail (`test.fail()`) passes by failing, and fails by passing, as in Playwright's own report", async () => {
+  const expected = (repeat: number): RepeatedTest => ({ ...at(repeat), expectedStatus: 'failed' });
+  const { text } = await run(2, [
+    [expected(1), { status: 'failed', duration: 10, error: { message: 'the known fault' } }],
+    [expected(2), passed],
+  ]);
+  assert.match(text, /^ +PASS \[.*\] \[1\/2\]/m);
+  assert.doesNotMatch(text, /the known fault/, 'an expected failure is no error of the repeat');
+  assert.match(text, /^ +FAIL \[.*\] \[2\/2\]/m);
+  assert.match(text, /Summary \[.*\] 2\/2 stress run iterations: 1 passed, 1 failed$/m);
+});
+
 test('a repeat that did not run, was skipped or was stopped makes the run failed and not measured (ER-33)', async () => {
   const { text, status } = await run(5, [[at(1), passed], [at(2), { status: 'skipped', duration: 0 }], [at(3), { status: 'interrupted', duration: 9 }], [at(4)], [at(5), passed]]);
   assert.match(text, /Summary \[.*\] 2\/5 stress run iterations: 2 passed$/m);
