@@ -233,16 +233,14 @@ jobs:
         with:
           mode: release
 
-  # The one job with the write token: a fresh container that checks out the script, fetches the artifacts, compares each with its build
-  # job's output and uploads it. It builds nothing, installs nothing, starts nothing it fetched and uses no action of this repository.
-  # One failed build leg does not keep the others' files back.
+  # The one job with the write token, in a fresh container of the runner's default image (git, curl and sha256sum are all it needs). It
+  # checks out the script, fetches the artifacts, compares each with its build job's output and uploads it. It builds nothing, installs
+  # nothing, starts nothing it fetched and uses no action of this repository. One failed build leg does not keep the others' files back.
   publish:
     name: publish
     needs: [build, build-macos]
     if: ${{ github.ref == 'refs/heads/main' && !cancelled() && (needs.build.outputs.linux != '' || needs.build.outputs.windows != '' || needs.build-macos.outputs.macos != '') }}
     runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
     defaults:
       run:
         shell: bash
