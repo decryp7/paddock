@@ -199,8 +199,7 @@ key = "the pinned sccache release (the folder name); the copy is replaced when t
 lock = "none: written beside under a process-unique name and renamed over (atomic), so a shim that runs it keeps its inode"
 owner = "tools/paddock-dev/src/local_sccache.rs (record_own_launch), by the tool that pins the release"
 cap = "one file per release folder (the size of the tool, about the size of one ./dev binary)"
-eviction = "replaced by the next tool of the same pin; removed with its release folder (nothing prunes old release folders today)"
-gap = "old release folders (0.20.1 and earlier) and their launch copies are never pruned: one tool binary each; reviewed with the tools folder's own prune"
+eviction = "replaced by the next tool of the same pin; the file leaves with its release folder when the tools folder is cleaned"
 sites = ["tools/paddock-dev/src/local_sccache.rs"]
 
 [[entry]]

@@ -1580,7 +1580,7 @@ struct Setup {
     root: Option<PathBuf>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, unbind_wait: Duration) -> Result<String, String> {
     restart_with_setup(env, max, look, unbind_wait, &Setup { exe: None, root: None })
 }
