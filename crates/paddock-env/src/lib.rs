@@ -53,6 +53,7 @@ pub mod not_measured;
 pub mod private;
 mod process_vars;
 pub mod program_file;
+pub mod secret_names;
 pub mod starts;
 pub mod test_fixture;
 pub mod text_busy;

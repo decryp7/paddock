@@ -24,8 +24,80 @@
 //!   issue 114854). The flags differ on purpose, each as its callers already had them: [`spawn_detached`] sets
 //!   `DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`, the clearing variant `CREATE_NO_WINDOW |
 //!   CREATE_NEW_PROCESS_GROUP`.
+//!
+//! **The environment.** A detached child lives on after the step or program that started it, and any process of the same user can read
+//! a live process's environment (`/proc/<pid>/environ`). So the caller says what the child may see ([`DetachedEnv`]): a list of names, or
+//! the session's environment less its credentials, with a reason. There is no default, and clippy forbids the raw ways to detach a child
+//! (`CommandExt::process_group`, `CommandExt::creation_flags`) in the shared crates and the tools.
 
+use std::ffi::OsString;
 use std::process::{Child, Command};
+
+/// What a detached child sees of this process's environment. Variables set on the command itself always reach it, and one removed there
+/// never does.
+///
+/// It holds only for a child started through this module. Clippy forbids the raw flags that detach a child, and that is all it sees; a
+/// plain `command(x).spawn()` whose `Child` is dropped, a shell's `&`, and direct calls of `posix_spawn`, `CreateProcessW` or `setsid` also
+/// leave a process behind, with everything its starter had. Each caller has a test of what must arrive and what must not.
+#[derive(Debug, Clone, Copy)]
+pub enum DetachedEnv<'a> {
+    /// Only these variables (usually [`crate::KEPT_ENV`] and what the program reads itself), the restricting ones
+    /// ([`crate::RESTRICTING`]) and the marks by which a test or a scope finds and ends what it started.
+    Only(&'a [&'a str]),
+    /// Everything this process has but the variables that name themselves a credential ([`paddock_env::secret_names`]), for a program of
+    /// the user's own session (an app's agent, a run of the developer's), with the reason. A credential the program needs is set on the
+    /// command. Never for a helper of a CI step.
+    Session(&'static str),
+}
+
+/// The marks an owner finds its processes by, kept for every detached child (ER-51): without them a helper started under a test or
+/// in a scope outlives its owner. `RUNNER_TRACKING_ID` is the Gitea runner's: at a job's end it ends every process that has it (Linux and
+/// macOS, ADR 0112). A scope's own marks ([`crate::scope::MARKER_PREFIX`]) are found by their prefix. None holds a secret.
+const MARKS: [&str; 3] = [
+    paddock_env::lifeline::VAR,
+    "PADDOCK_REAPER_ID",
+    "RUNNER_TRACKING_ID",
+];
+
+/// Gives `cmd` the environment `env` names, keeping what the caller set or removed on the command.
+fn limit_env(cmd: &mut Command, env: DetachedEnv<'_>) {
+    let names = match env {
+        DetachedEnv::Only(names) => names,
+        DetachedEnv::Session(why) => {
+            log::debug!(Program = cmd.get_program().to_string_lossy().as_ref(), Reason = why; "A detached process gets the session's environment");
+            let set: Vec<OsString> = cmd.get_envs().map(|(k, _)| k.to_os_string()).collect();
+            for (name, _) in std::env::vars_os() {
+                if !set.contains(&name)
+                    && paddock_env::secret_names::is_secret_name(&name.to_string_lossy())
+                {
+                    cmd.env_remove(name);
+                }
+            }
+            return;
+        }
+    };
+    let own: Vec<(OsString, Option<OsString>)> = cmd
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(OsString::from)))
+        .collect();
+    let scopes: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .filter(|k| k.starts_with(crate::scope::MARKER_PREFIX))
+        .collect();
+    let keep: Vec<&str> = names
+        .iter()
+        .copied()
+        .chain(MARKS)
+        .chain(scopes.iter().map(String::as_str))
+        .collect();
+    crate::clean_env(cmd, &keep);
+    for (name, value) in own {
+        match value {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        };
+    }
+}
 
 /// Why [`spawn_detached`] did not start the child.
 #[derive(Debug, thiserror::Error)]
@@ -61,18 +133,26 @@ const CLEARING_FLAGS: u32 = crate::CREATE_NO_WINDOW | 0x0000_0200;
 /// process's inheritable handles from the child (Windows): use [`spawn_detached_clearing_handles`] where that matters and the
 /// caller is single-threaded.
 ///
-/// Build `cmd` with [`crate::command`] and set its arguments, working directory and standard streams first. The flags set here
+/// Build `cmd` with [`crate::command`] and set its arguments, working directory and standard streams first; `env` says what it sees of
+/// this process's environment ([`DetachedEnv`]). The flags set here
 /// replace any creation flags already on `cmd`. On Unix the started program should call [`close_inherited`] first.
 ///
 /// # Errors
 /// [`DetachError::Spawn`] when the program could not be started.
-pub fn spawn_detached(cmd: &mut Command) -> Result<Child, DetachError> {
+pub fn spawn_detached(cmd: &mut Command, env: DetachedEnv<'_>) -> Result<Child, DetachError> {
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(DETACHED_FLAGS);
-    }
-    start(cmd)
+    detached_flags(cmd, DETACHED_FLAGS);
+    start(cmd, env)
+}
+
+#[cfg(windows)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place that detaches a child"
+)]
+fn detached_flags(cmd: &mut Command, flags: u32) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(flags);
 }
 
 /// [`spawn_detached`], and on Windows first clears the inherit flag of every handle of this process ([`keep_handles_from_children`]),
@@ -85,17 +165,25 @@ pub fn spawn_detached(cmd: &mut Command) -> Result<Child, DetachError> {
 /// # Errors
 /// [`DetachError::Handles`] on Windows when a handle could not be made non-inheritable; [`DetachError::Spawn`] as for
 /// [`spawn_detached`].
-pub fn spawn_detached_clearing_handles(cmd: &mut Command) -> Result<Child, DetachError> {
+pub fn spawn_detached_clearing_handles(
+    cmd: &mut Command,
+    env: DetachedEnv<'_>,
+) -> Result<Child, DetachError> {
     keep_handles_from_children().map_err(DetachError::Handles)?;
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CLEARING_FLAGS);
-    }
-    start(cmd)
+    detached_flags(cmd, CLEARING_FLAGS);
+    start(cmd, env)
 }
 
-fn start(cmd: &mut Command) -> Result<Child, DetachError> {
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::disallowed_methods,
+        reason = "the one place that detaches a child"
+    )
+)]
+fn start(cmd: &mut Command, env: DetachedEnv<'_>) -> Result<Child, DetachError> {
+    limit_env(cmd, env);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -475,7 +563,7 @@ mod tests {
         cmd.arg("30")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null());
-        let mut child = spawn_detached(&mut cmd).unwrap();
+        let mut child = spawn_detached(&mut cmd, TEST_ENV).unwrap();
         let pid = child.id() as libc::pid_t;
         // SAFETY: getpgid reads the group of a pid; the child is held and not yet reaped, so the pid is its own.
         let group = unsafe { libc::getpgid(pid) };
@@ -485,6 +573,83 @@ mod tests {
         child.wait().unwrap();
         assert_eq!(group, pid, "the child leads its own group");
         assert_ne!(group, ours);
+    }
+
+    const TEST_ENV: DetachedEnv<'static> = DetachedEnv::Only(crate::KEPT_ENV);
+
+    /// The variables of [`NAMES`] a real detached child of this test binary has.
+    fn seen_by_child(env: DetachedEnv<'_>, set: impl FnOnce(&mut Command)) -> Vec<String> {
+        use std::io::Read;
+        let mut cmd = crate::command(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "detach::tests::detached_child_half",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("PADDOCK_PROC_DETACH_SAY", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+        set(&mut cmd);
+        let mut child = spawn_detached(&mut cmd, env).unwrap();
+        let mut said = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut said)
+            .unwrap();
+        child.wait().unwrap();
+        assert!(said.contains("DETACHED-OK"), "{said}");
+        said.lines()
+            .filter_map(|l| l.split_once("SEES ").map(|(_, n)| n.to_string()))
+            .collect()
+    }
+
+    /// The names the child half reports when it has them.
+    const NAMES: [&str; 7] = [
+        "PADDOCK_DETACH_PLANTED_TOKEN",
+        "PADDOCK_DETACH_LISTED",
+        "PADDOCK_DETACH_OWN",
+        "PADDOCK_DEV_DOWNLOAD",
+        paddock_env::lifeline::VAR,
+        "RUNNER_TRACKING_ID",
+        "PADDOCK_SCOPE_1_2_3",
+    ];
+
+    /// A detached child sees the listed names, what its command sets, the restricting variables and the marks its owner ends it by,
+    /// and nothing else of its starter: a planted credential does not reach it, and a listed name the command removed does not either.
+    #[test]
+    fn a_detached_child_sees_only_the_variables_it_was_given() {
+        let mut env = paddock_testkit::env_lock();
+        env.set("PADDOCK_DETACH_PLANTED_TOKEN", "planted-dummy");
+        env.set("PADDOCK_DETACH_LISTED", "1");
+        env.set("PADDOCK_DEV_DOWNLOAD", "0");
+        env.set(paddock_env::lifeline::VAR, std::process::id().to_string());
+        env.set("RUNNER_TRACKING_ID", "1");
+        env.set("PADDOCK_SCOPE_1_2_3", "1");
+        let mut keep = crate::KEPT_ENV.to_vec();
+        keep.push("PADDOCK_DETACH_LISTED");
+        let own = |c: &mut Command| {
+            c.env("PADDOCK_DETACH_OWN", "1");
+        };
+        assert_eq!(seen_by_child(DetachedEnv::Only(&keep), own), NAMES[1..]);
+        let removed = seen_by_child(DetachedEnv::Only(&keep), |c| {
+            c.env_remove("PADDOCK_DETACH_LISTED");
+        });
+        assert_eq!(removed, NAMES[3..]);
+        // A program of the session gets everything but the credential, and that one too when the caller sets it on the command (the
+        // control: this child does report it when it has it).
+        assert_eq!(
+            seen_by_child(DetachedEnv::Session("a test"), own),
+            NAMES[1..]
+        );
+        let given = seen_by_child(DetachedEnv::Session("a test"), |c| {
+            own(c);
+            c.env("PADDOCK_DETACH_PLANTED_TOKEN", "planted-dummy");
+        });
+        assert_eq!(given, NAMES);
     }
 
     /// The started program's standard output reaches the caller through the pipe `cmd` asked for.
@@ -502,7 +667,7 @@ mod tests {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-        let mut child = spawn_detached(&mut cmd).unwrap();
+        let mut child = spawn_detached(&mut cmd, TEST_ENV).unwrap();
         let mut said = String::new();
         child
             .stdout
@@ -519,6 +684,9 @@ mod tests {
     fn detached_child_half() {
         if std::env::var_os("PADDOCK_PROC_DETACH_SAY").is_some() {
             println!("DETACHED-OK");
+            for n in NAMES.iter().filter(|n| std::env::var_os(n).is_some()) {
+                println!("SEES {n}");
+            }
         }
     }
 
@@ -526,7 +694,7 @@ mod tests {
     #[test]
     fn a_missing_program_is_a_spawn_error_naming_it() {
         let mut cmd = crate::command("paddock-proc-no-such-program");
-        match spawn_detached(&mut cmd) {
+        match spawn_detached(&mut cmd, TEST_ENV) {
             Err(DetachError::Spawn { program, .. }) => {
                 assert_eq!(program, "paddock-proc-no-such-program")
             }
@@ -549,7 +717,7 @@ mod tests {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-        let mut child = spawn_detached_clearing_handles(&mut cmd).unwrap();
+        let mut child = spawn_detached_clearing_handles(&mut cmd, TEST_ENV).unwrap();
         let mut said = String::new();
         child
             .stdout

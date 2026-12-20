@@ -13,9 +13,7 @@ const WARNING: &str = "::warning::merged-revert-intake";
 #[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
     let empty = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let mut cmd = TestCommand::new("git");
-    crate::dev_bin::harden(&mut cmd);
-    let out = cmd
+    let out = TestCommand::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", empty)
