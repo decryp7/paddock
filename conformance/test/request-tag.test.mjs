@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { checkNotSkipCi, checkVerdict, checkVersion, gateWorkflow, parseTag, runChecks, summary } from '../ci/request-tag.mjs';
+import { canPublish, checkNotSkipCi, checkVerdict, checkVersion, gateWorkflow, parseTag, releaseWorkflow, runChecks, summary, unpackingSteps } from '../ci/request-tag.mjs';
+import { parseYaml } from '../src/util/workflows.mjs';
 import { makeTempDir, PADDOCK } from './helpers.mjs';
 import { job as jobOf, loadWorkflow, needsOf } from './lib/workflow.mjs';
 
@@ -144,12 +145,15 @@ test('the CLI with --root . runs the ./dev of that folder, not a dev on PATH (ru
   assert.match(notMeasured, /\| FAIL \| stand-in: not measured; then request the tag \|/);
 });
 
+/** A workflow that unpacks nothing. */
+const CLEAN = 'jobs:\n  release:\n    steps:\n      - run: node conformance/ci/receive-artifacts.mjs\n';
+
 function world(over = {}) {
   const c = 'apps/dyno/app/src-tauri/tauri.conf.json';
   return {
     tag: 'dyno-v1.1.0',
     sha: SHA,
-    read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}' }),
+    read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno.yml': CLEAN }),
     git: (a) => (a[0] === 'branch' ? '  origin/main\n' : a[0] === 'log' ? 'feat: x\n' : ''),
     verdict: async () => res(0, { verdict: 'green', run: 1 }),
     ...over,
@@ -158,7 +162,7 @@ function world(over = {}) {
 
 test('all checks pass on a good request', async () => {
   const r = await runChecks(world());
-  assert.equal(r.length, 7);
+  assert.equal(r.length, 8);
   assert.ok(r.every((x) => x.ok), JSON.stringify(r.filter((x) => !x.ok)));
   assert.match(summary('dyno-v1.1.0', SHA, r), /All checks passed/);
 });
@@ -176,7 +180,7 @@ test('an app tag asks the verdict for that app (docs/ci-active-apps.toml: the ru
 test('a product tag also needs a full green run of its release workflow on that commit (decision 431), and a missing one refuses it', async () => {
   const c = 'apps/dyno/app/src-tauri/tauri.conf.json';
   const withRelease = (verdict) =>
-    world({ verdict, read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno-release.yml': 'name: dyno-release\n' }) });
+    world({ verdict, read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno-release.yml': CLEAN }) });
   const asked = [];
   const ok = await runChecks(withRelease(async (wf, sha, app) => (asked.push([wf, app]), res(0, { verdict: 'green', run: 1 }))));
   assert.ok(ok.every((x) => x.ok), JSON.stringify(ok.filter((x) => !x.ok)));
@@ -187,6 +191,78 @@ test('a product tag also needs a full green run of its release workflow on that 
   assert.equal(bad.length, 1);
   assert.match(bad[0].name, /full rule 54 of dyno/);
   assert.match(bad[0].detail, /no full run of dyno-release\.yml/);
+});
+
+test('a release whose job unpacks other jobs\' artifacts beside its token is refused, read from the commit being tagged', async () => {
+  const c = 'tools/throttle/Cargo.toml';
+  const withActions = (o) => (p) => o[p] ?? (p.startsWith('.gitea/actions/') ? readFileSync(join(PADDOCK, p), 'utf8') : null);
+  const ask = (text, o = {}) =>
+    runChecks(world({ tag: 'throttle-v0.2.0', read: withActions({ [c]: '[package]\nname = "throttle"\nversion = "0.2.0"\n', '.gitea/workflows/throttle-release.yml': text }), ...o }));
+  const real = readFileSync(join(PADDOCK, '.gitea/workflows/throttle-release.yml'), 'utf8');
+  // Today's file unpacks; once it is repaired (fix/release-downloads) the added line stands for the old one.
+  const old = `${real}\n      - uses: ChristopherHX/gitea-download-artifact@${'a'.repeat(40)} # v4\n`;
+  const bad = (await ask(old)).filter((x) => !x.ok);
+  assert.deepEqual(bad.map((x) => x.name), ['the release unpacks no artifact']);
+  assert.match(bad[0].detail, /throttle-release\.yml, job release: ChristopherHX\/gitea-download-artifact@.*Missing at this commit: .*fix\/release-downloads.*tag a commit that has it/);
+  const repaired = old.split('\n').filter((l) => !/uses: .*download-artifact@/.test(l)).join('\n');
+  assert.ok((await ask(`${repaired}\n# gitea-download-artifact@ in a comment\n`)).every((x) => x.ok));
+});
+
+test('the unpacking check follows the workflow an app names and the ones it calls, and refuses what it cannot read', () => {
+  const real = (p) => { try { return readFileSync(join(PADDOCK, p), 'utf8'); } catch { return null; } };
+  // Debrief's release is its own debrief.yml; the others call app-release.yml. Each app is refused until its repair lands: an entry then leaves here.
+  for (const [app, file] of [['debrief', 'debrief.yml, job release'], ...['dyno', 'pitcrew', 'pitwall', 'spotter'].map((a) => [a, `${a}-release.yml > app-release.yml, job release`])]) {
+    const found = unpackingSteps(releaseWorkflow(app, real), real);
+    assert.ok(found.some((f) => f.startsWith(`${file}: `)), `${app}: ${found}`);
+  }
+  assert.deepEqual(unpackingSteps(releaseWorkflow(null, real), real), [], 'publish.yml receives its files by name');
+
+  const uses = (u) => `jobs:\n  a:\n    steps:\n      - uses: ${u}\n`;
+  const get = 'someone/Get-ARTIFACT@v1';
+  const at = (o) => (p) => o[p] ?? null;
+  const w = '.gitea/workflows/';
+  // A second level, a local action, the `.paddock` checkout and a flow map.
+  assert.equal(unpackingSteps('a.yml', at({ [`${w}a.yml`]: 'jobs:\n  x:\n    uses: ./.gitea/workflows/b.yml\n', [`${w}b.yml`]: uses('./.paddock/.gitea/actions/c'), '.gitea/actions/c/action.yml': `runs:\n  using: composite\n  steps:\n    - { uses: ${get} }\n` })).length, 1);
+  for (const [why, files] of Object.entries({
+    'a.yml is missing': {},
+    'a.yml > b.yml is missing': { [`${w}a.yml`]: 'jobs:\n  x:\n    uses: ./.gitea/workflows/b.yml\n' },
+    'a.yml cannot be read': { [`${w}a.yml`]: 'x: &a\njobs: *a\n' },
+    'a.yml has neither jobs': { [`${w}a.yml`]: 'name: a\n' },
+    'does not follow': { [`${w}a.yml`]: 'jobs:\n  x:\n    uses: other/repo/.gitea/workflows/b.yml@main\n' },
+    'kind node20': { [`${w}a.yml`]: uses('./.gitea/actions/c'), '.gitea/actions/c/action.yml': 'runs:\n  using: node20\n  main: x.js\n' },
+    'calls ./tools/x, which': { [`${w}a.yml`]: uses('./tools/x') },
+  })) assert.throws(() => unpackingSteps('a.yml', at(files)), (e) => e.message.startsWith('not measured: ') && e.message.includes(why), why);
+  // An app with no release workflow at all is named, never read as ci.yml.
+  assert.throws(() => unpackingSteps(releaseWorkflow('nope', at({})), at({})), /nope-release\.yml is missing/);
+});
+
+test('a shared cache counts only in a job that can publish, also behind an action another job uses too', () => {
+  const at = (o) => (p) => o[p] ?? null;
+  const w = '.gitea/workflows/';
+  const action = { '.gitea/actions/c/action.yml': 'runs:\n  using: composite\n  steps:\n    - uses: actions/cache/restore@v4\n' };
+  const job = (id, head, step) => `  ${id}:\n${head}    steps:\n      - uses: ${step}\n`;
+  const secret = '    env:\n      T: ${{ secrets.RELEASE_TOKEN }}\n';
+  const of = (...jobs) => unpackingSteps('a.yml', at({ ...action, [`${w}a.yml`]: `jobs:\n${jobs.join('')}` }));
+  for (const step of ['./.gitea/actions/c', 'actions/cache@v4']) {
+    assert.deepEqual(of(job('build', '', step)), [], step);
+    const found = of(job('build', '', step), job('release', secret, step));
+    assert.equal(found.length, 1, step);
+    assert.match(found[0], /the shared cache, in a job that can publish/);
+  }
+  assert.deepEqual(of(job('release', secret, 'actions/cache/save@v4')), [], 'a save unpacks nothing');
+});
+
+test('a job that can publish is the same here and in the Rust check of the workflows', () => {
+  const { cases, actions } = JSON.parse(readFileSync(join(PADDOCK, 'conformance', 'test', 'fixtures', 'publishing-jobs.json'), 'utf8'));
+  assert.ok(cases.length > 10);
+  for (const c of cases) {
+    const doc = parseYaml(c.workflow);
+    assert.equal(canPublish(doc, doc.jobs.a), c.publishes, c.why);
+  }
+  for (const { uses, unpacks } of actions) {
+    const text = `permissions:\n  contents: write\njobs:\n  a:\n    steps:\n      - uses: ${uses}\n`;
+    assert.equal(unpackingSteps('a.yml', () => text).length, unpacks ? 1 : 0, uses);
+  }
 });
 
 test('P1-3: a commit only on a feature branch is refused; main and release/* are accepted', async () => {
@@ -205,8 +281,8 @@ test('each failing check is reported by name, all of them, and the summary says 
       verdict: async () => res(6, { verdict: 'not_measured', detail: 'not measured. HTTP 403' }),
     }),
   );
-  assert.deepEqual(r.filter((x) => !x.ok).map((x) => x.name), ['commit is on origin main or release/*', 'not a skip-ci commit', 'tag does not exist', 'version matches the tag', 'CI is green on exactly this commit']);
-  assert.match(summary('dyno-v1.1.0', SHA, r), /Refused: 5 check\(s\) failed\.\*\* No tag was made/);
+  assert.deepEqual(r.filter((x) => !x.ok).map((x) => x.name), ['commit is on origin main or release/*', 'not a skip-ci commit', 'tag does not exist', 'version matches the tag', 'the release unpacks no artifact', 'CI is green on exactly this commit']);
+  assert.match(summary('dyno-v1.1.0', SHA, r), /Refused: 6 check\(s\) failed\.\*\* No tag was made/);
 });
 
 test('a bad tag or sha stops early with the input failure', async () => {
@@ -273,6 +349,8 @@ test('P1-2: both jobs run only from main, the checker comes from main in its own
   assert.match(check, /git [^\n]*archive "\$SHA" \| tar -x -C "\$target"/);
   assert.match(check, /\.\/dev gates ratchet --root "\$target"/);
   assert.match(check, /\.\/dev check ipc-endpoints --root "\$target"/);
+  // A `v*` tag: the versions are checked before the bot's job, which needs this one, makes the tag that can never be moved.
+  assert.match(check, /\.\/dev packages publish --root "\$target" --versions/);
   assert.doesNotMatch(runBlocks(check), /\bcd "?\$target|working-directory: \$|npm |cargo /);
 });
 

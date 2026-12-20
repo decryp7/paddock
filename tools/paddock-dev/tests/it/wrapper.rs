@@ -606,7 +606,7 @@ fn run_wrapper(f: &Fixture, home: &Path, extra_env: &[(&str, String)]) -> (i32, 
 
 /// [`run_wrapper`] with a `cargo` of the test's own.
 #[cfg(unix)]
-fn run_wrapper_with_cargo(
+pub(crate) fn run_wrapper_with_cargo(
     f: &Fixture,
     home: &Path,
     extra_env: &[(&str, String)],

@@ -22,7 +22,7 @@ dialog = ["tauri", "dep:tauri-plugin-dialog", "dep:block2", "dep:objc2", "dep:ob
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { workspace = true, optional = true }
-log = { version = "0.4", features = ["kv"] }
+log = { version = "0.4", features = ["kv", "std"] }
 paddock-commands = { workspace = true }
 paddock-env = { workspace = true }
 paddock-log = { workspace = true }
