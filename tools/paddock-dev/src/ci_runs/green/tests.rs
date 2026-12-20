@@ -1821,3 +1821,200 @@ fn a_job_that_ran_the_cache_not_held_step_is_listed_and_a_skipped_or_failed_one_
     assert_eq!(cache_not_held(&jobs), vec!["crate (windows-latest)".to_string()]);
     assert_eq!(CACHE_NOT_HELD_STEP, "Test cache not held");
 }
+
+/// The job logs a fake server was asked for, by job id.
+fn logs_read(f: &Fake) -> Vec<u64> {
+    f.requested()
+        .iter()
+        .filter_map(|u| u.split("/jobs/").nth(1)?.strip_suffix("/logs")?.parse().ok())
+        .collect()
+}
+
+#[test]
+fn the_base_search_reads_no_job_log_of_a_run_it_cannot_accept_and_the_landing_reader_still_does() {
+    // The landing dispatch walks every run since the last complete green one and read ~11 job logs of each landing-scope run to prove
+    // it finished: 487 of 541 requests (190 s) for an answer `is_base` (complete scope only) could never take. The search leaves them;
+    // the readers that do accept a landing run (the landing verdict, a push's reuse) are not changed: this test fails when the flag is
+    // turned the wrong way round in either place.
+    let (main, head) = (sha(1), sha(2));
+    let landing = Run::train(8801, &head, "success").partial(&landing_line(&main, &["tools"], &[]));
+    let full = Run::push(8800, &main, "success");
+    let (landing_plan, landing_conformance) = (880100, 880101);
+    let mut f = server_by_sha(&[clone_run(&landing), clone_run(&full)]);
+
+    let line = [head.clone(), main.clone()];
+    let b = find_base(&mut client(&mut f), "ci.yml", &line, true, &mut |_, _| Some(touched(&[]))).unwrap();
+    assert_eq!(
+        b.map(|b| b.run),
+        Some(8800),
+        "the complete run is the base; the landing run never is"
+    );
+    let read = logs_read(&f);
+    assert!(read.contains(&landing_plan), "its plan log says what scope it ran: {read:?}");
+    assert!(
+        !read.contains(&landing_conformance),
+        "no finished-check log of a run the search cannot accept: {read:?}"
+    );
+    assert!(
+        read.contains(&880001),
+        "a run that can be the base is still proven finished: {read:?}"
+    );
+
+    // The landing reader accepts a landing-scope run, so it proves it finished: its log is read and the run lands.
+    let mut f = server_by_sha(&[clone_run(&landing)]);
+    let info = landing.info();
+    let got = commit_outcome_for(&mut client(&mut f), &[&info], true, false, true, &mut |_| Some(touched(&[]))).expect("an outcome");
+    assert!(got.outcome.lands() && !got.outcome.is_base(), "{got:?}");
+    assert!(
+        logs_read(&f).contains(&landing_conformance),
+        "the landing reader reads it: {:?}",
+        logs_read(&f)
+    );
+    // And a graded run with no flag (`ci verdict`, a tag) keeps its full reading.
+    let mut f = server_by_sha(&[clone_run(&landing)]);
+    let o = grade(&mut f, &landing, touched(&[]));
+    assert_eq!(o.scope, Scope::Landing);
+    assert!(logs_read(&f).contains(&landing_conformance), "{:?}", logs_read(&f));
+}
+
+/// A server that counts how its reads come: one by one, or together in a bulk call.
+struct Counting<'a> {
+    inner: &'a mut Fake,
+    singles: usize,
+    bulk_calls: usize,
+    bulk_urls: usize,
+}
+
+impl crate::http::Http for Counting<'_> {
+    fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+        self.singles += 1;
+        self.inner.get_json(url, token)
+    }
+    fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Result<Value, String>> {
+        self.bulk_calls += 1;
+        self.bulk_urls += urls.len();
+        urls.iter().map(|u| self.inner.get_json(u, token)).collect()
+    }
+    fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
+        self.inner.get_text(url, token)
+    }
+}
+
+#[test]
+fn the_run_list_is_read_in_two_round_trips_and_a_short_first_page_in_one() {
+    // Rule 85, a bulk reader's budget: a landing's base search read six list pages one after the other (3.8 s here). Page 1 says
+    // whether more exist; then pages 2..=MAX_PAGES go in one bulk call. The number of requests is bounded by MAX_PAGES whatever the
+    // number of runs on the server.
+    let runs: Vec<Run> = (0..120u32)
+        .map(|n| Run::push(9000 - u64::from(n), &sha(n + 1), "success"))
+        .collect();
+    let mut f = server(&runs);
+    let mut c = Counting {
+        inner: &mut f,
+        singles: 0,
+        bulk_calls: 0,
+        bulk_urls: 0,
+    };
+    let read = Runs::read(&mut Client::new(&mut c, "https://gitea.invalid", "decryp7/paddock", "t"), "ci.yml").expect("the list");
+    assert_eq!(read.main_tips().len(), 120);
+    // 120 runs are three pages: the first alone, the other two together, none past the end.
+    assert_eq!(
+        (c.singles, c.bulk_calls, c.bulk_urls),
+        (1, 1, 2),
+        "one first page, then the rest together"
+    );
+    // A short first page ends the list: one request, no bulk call.
+    let mut f = server(&runs[..10]);
+    let mut c = Counting {
+        inner: &mut f,
+        singles: 0,
+        bulk_calls: 0,
+        bulk_urls: 0,
+    };
+    Runs::read(&mut Client::new(&mut c, "https://gitea.invalid", "decryp7/paddock", "t"), "ci.yml").expect("the list");
+    assert_eq!((c.singles, c.bulk_calls), (1, 0));
+}
+
+/// The run list of `runs` served in pages of 50 with the server's `total_count` given as `total` (`None`: the key is missing).
+fn serve_list(f: &mut Fake, runs: &[Run], total: Option<u64>) {
+    for (i, chunk) in runs.chunks(50).enumerate() {
+        let mut body = json!({"workflow_runs": chunk.iter().map(Run::json).collect::<Vec<_>>()});
+        if let Some(t) = total {
+            body["total_count"] = json!(t);
+        }
+        f.json(&format!("{API}/runs?limit=50&page={}", i + 1), body);
+    }
+}
+
+fn many_runs(n: u32) -> Vec<Run> {
+    (0..n).map(|k| Run::push(9000 - u64::from(k), &sha(k + 1), "success")).collect()
+}
+
+#[test]
+fn a_total_count_that_is_too_low_or_missing_loses_no_run() {
+    // Review P2-1/P2-2: the count only says how many pages to ask for together; a full last page means more may follow.
+    let runs = many_runs(120);
+    for (label, total) in [("too low", Some(50)), ("missing", None), ("zero", Some(0))] {
+        let mut f = server(&runs);
+        serve_list(&mut f, &runs, total);
+        let read = Runs::read(&mut client(&mut f), "ci.yml").expect("the list");
+        assert_eq!(read.main_tips().len(), 120, "a count that is {label} still reads every run");
+    }
+    // The page limit still holds: 400 runs are read as MAX_PAGES pages, whatever the count says.
+    let runs = many_runs(400);
+    let mut f = server(&runs);
+    serve_list(&mut f, &runs, Some(50));
+    let read = Runs::read(&mut client(&mut f), "ci.yml").expect("the list");
+    assert_eq!(read.main_tips().len(), 50 * MAX_PAGES as usize);
+}
+
+#[test]
+fn a_page_that_cannot_be_read_fails_the_list_instead_of_dropping_its_runs() {
+    // Review P2-2: a newer red run on the missing page could be what makes an older green run of the same commit the base. Page 2 of
+    // three fails: the read is an error naming it, with the count right and with the count missing.
+    let runs = many_runs(120);
+    for total in [Some(120), None] {
+        let mut f = server(&runs);
+        serve_list(&mut f, &runs, total);
+        f.error(
+            &format!("{API}/runs?limit=50&page=2"),
+            "curl exited with 22: The requested URL returned error: 500",
+        );
+        let err = Runs::read(&mut client(&mut f), "ci.yml").err().expect("a failed page is an error");
+        assert!(err.contains("could not be listed") && err.contains("500"), "total={total:?}: {err}");
+    }
+    // Positive control: the same list with page 2 served reads all 120.
+    let mut f = server(&runs);
+    assert_eq!(Runs::read(&mut client(&mut f), "ci.yml").expect("the list").main_tips().len(), 120);
+}
+
+#[test]
+fn the_base_search_costs_two_requests_at_most_for_each_landing_run_it_passes_over() {
+    // Rule 85, review P2-4: a landing run costs its job list and its plan log and nothing else. 10 and 20 landing runs between the
+    // newest commit and the base: the difference of the two searches is at most 2 requests a run.
+    let calls = |landing_runs: u32| {
+        let total = landing_runs + 1;
+        let commits: Vec<String> = (1..=total).rev().map(sha).collect();
+        let mut runs: Vec<Run> = Vec::new();
+        for i in 0..landing_runs {
+            let line = landing_line(&commits[landing_runs as usize], &["tools"], &[]);
+            runs.push(Run::train(9000 - u64::from(i), &commits[i as usize], "success").partial(&line));
+        }
+        runs.push(Run::push(8000, &commits[landing_runs as usize], "success"));
+        let mut f = server(&runs);
+        let b = find_base(&mut client(&mut f), "ci.yml", &commits, true, &mut |_, _| Some(touched(&[])))
+            .unwrap()
+            .expect("a base");
+        assert_eq!(b.run, 8000);
+        f.requested().len()
+    };
+    let (ten, twenty) = (calls(10), calls(20));
+    assert!(
+        twenty - ten <= 2 * 10,
+        "10 runs cost {ten} requests, 20 cost {twenty}: more than 2 for each added run"
+    );
+    assert!(
+        twenty > ten,
+        "positive control: the extra runs are read (their plan log says what scope they ran)"
+    );
+}
