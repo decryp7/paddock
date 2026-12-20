@@ -5963,3 +5963,8 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   import green); the count of computed imports is compared per file (removing one of two is not red); a file the range only renamed keeps what the
   base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
   test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
+
+- **A checkout that lost the server is infra, and a shared checkout action is not built (run 11269, 2026-12-20; decisions of the coordinator):** git's lazy
+  fetch of the blobs inside `git checkout` is one request that `actions/checkout` does not retry; the rerun table of `ci_runs/infra.rs` now settles
+  it for the rerun and for the landing (one job's rerun, not a second full run). A shared action would live in the repository it fetches, so it
+  does not exist before the checkout, and the measured gain of the other options is small (docs/benchmarks.md, "Checkout split of run 11271").

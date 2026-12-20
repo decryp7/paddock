@@ -101,6 +101,30 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-21, the checkout step of CI jobs, split by phase (run 11271; fix/checkout-lost-server)
+
+- **Commit:** run 11271 on `fix/ci-contract-duplicate-keys` (landing 58's trial), commit 3f868d8ab4; step totals also from runs 11253 and 11262.
+- **Machine:** the CI runners (Linux container jobs, Windows and macOS hosts); the full-checkout jobs of ci.yml.
+- **Load:** several Windows jobs started at the same second (+45 s of the run), so the Windows figures include contention.
+- **Corpus:** the repository tree, 16,806 files, 563 MiB; 381 branches and 16 tags on the server.
+- **Command:** `./dev runs open --ci <run>` for the step totals; the phases are cut by the timestamps of the checkout's own log groups (job logs 81844, 81847, 81851, 81856, 81857, 81860, 81870, 81873).
+- **Runs:** single, one run each.
+- **Numbers:**
+
+  | Job | Step | Fetch | Lazy blobs (Checking out the ref) | Removing auth | Fetch shape |
+  |---|---|---|---|---|---|
+  | plan (Linux) | 25 s | 2 s | 23 s | under 1 s | `--filter=blob:none`, all refs |
+  | ui | 65 s | 5 s | 59 s | under 1 s | same |
+  | conformance | 64 s | 5 s | 58 s | under 1 s | same |
+  | paddock-dev 1/3 | 41 s | 3 s | 38 s | under 1 s | same |
+  | gitleaks | 203 s | 200 s | 2 s | under 1 s | all history, all blobs |
+  | bundle shell-demo (Windows) | 222 s | 62 s | 141 s | 16 s | `--depth=1` |
+  | bundle workbench-demo (Windows) | 52 s | 24 s | 20 s | 3 s | `--depth=1` |
+  | bundle shell-demo (macOS) | 80 s | 67 s | 9 s | 3 s | `--depth=1` |
+
+  Step totals over the 27 jobs: 1087 s (11253), 1079 s (11262), 1382 s (11271). On the Linux filter jobs more than 90% of the step is the lazy fetch of one tree.
+- **Notes:** the fetch and tag/branch listing cannot be told apart (2 to 5 s on Linux). One log per job, not repeated. The two Windows bundles read the same files and took 222 s and 52 s: load, not file count.
+
 ### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
 
 - **Commit:** see the branch tip; base f4e776ac54
