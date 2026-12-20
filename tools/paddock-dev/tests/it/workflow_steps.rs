@@ -5,7 +5,8 @@
 //! - the run id and the run number are two numbers (ids 10242, numbers 2736): a command that takes `--run <id>` is never given
 //!   `github.run_number`, which the API answers with "resource does not exist".
 //!
-//! And one of security (ER-54): no step unpacks another job's artifact with an action that lets the archive choose the paths.
+//! And two of security (ER-54): no step unpacks another job's artifact with an action that lets the archive choose the paths, and every Linux
+//! job names its container.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use std::path::{Path, PathBuf};
 use yaml_rust2::{Yaml, YamlLoader};
@@ -263,4 +264,79 @@ fn the_scan_reads_both_spellings_and_nested_actions() {
         names,
         ["actions/group/two/action.yaml", "actions/one/action.yml", "workflows/a.yaml"]
     );
+}
+
+/// The jobs of `text` that can run on our Linux runner and name no container for it. Such a job runs in the runner's own environment: what an
+/// earlier job left there can read its secrets, and what it leaves meets later jobs. `ubuntu-latest` looks like a fresh machine and is none
+/// (run 11149). Every job counts, not only one with a secret: the job that leaves something behind needs none.
+fn linux_jobs_without_a_container(text: &str) -> Vec<String> {
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let mut bad = Vec::new();
+    for (id, job) in doc["jobs"].as_hash().into_iter().flatten() {
+        let runs_on = job["runs-on"].as_str().unwrap_or_default();
+        let mut matrix = String::new();
+        if runs_on.contains("matrix.") {
+            yaml_rust2::YamlEmitter::new(&mut matrix).dump(&job["strategy"]["matrix"]).unwrap();
+        }
+        // A caller of a shared workflow has no `runs-on`; that workflow's own jobs are read in its file.
+        let linux = [runs_on, &matrix].iter().any(|t| t.contains("ubuntu"));
+        let container = &job["container"];
+        let image = container.as_str().or(container["image"].as_str()).unwrap_or_default().trim();
+        // An expression names the image for Linux and nothing for the other systems of the matrix.
+        let named = match image.strip_prefix("${{") {
+            Some(e) => e.trim().starts_with("inputs.") || (e.contains("'ubuntu-latest' && ") && !e.contains("'ubuntu-latest' && ''")),
+            None => !image.is_empty(),
+        };
+        if linux && !named {
+            bad.push(id.as_str().unwrap_or("?").to_string());
+        }
+    }
+    bad
+}
+
+/// Known, with the branch that repairs it.
+const NO_CONTAINER: [(&str, &str, &str); 1] = [(
+    "throttle-release.yml",
+    "release",
+    "fix/release-downloads; no throttle tag before it",
+)];
+
+#[test]
+fn every_linux_job_names_its_container() {
+    let files = workflows();
+    let found: Vec<(&str, String)> = files
+        .iter()
+        .flat_map(|(f, t)| linux_jobs_without_a_container(t).into_iter().map(move |j| (f.as_str(), j)))
+        .collect();
+    let listed: Vec<(&str, String)> = NO_CONTAINER.iter().map(|(f, j, _)| (*f, j.to_string())).collect();
+    assert_eq!(found, listed, "name a container image; a repaired job leaves the list");
+    // Control: the real publish job of dev-tool.yml without its container.
+    let text = &files.iter().find(|(f, _)| f == "dev-tool.yml").unwrap().1.replace("\r\n", "\n");
+    let at = text.find("\n  publish:\n").unwrap();
+    let start = at + text[at..].find("    container:\n").expect("publish names a container");
+    let end = start + text[start..].match_indices('\n').nth(1).unwrap().0 + 1;
+    let without = format!("{}{}", &text[..start], &text[end..]);
+    assert_eq!(linux_jobs_without_a_container(&without), ["publish"]);
+}
+
+#[test]
+fn the_control_sees_a_linux_leg_of_a_matrix_without_a_container() {
+    let job = |rest: &str| linux_jobs_without_a_container(&format!("jobs:\n  a:\n{rest}    steps: []\n")).len();
+    let matrix = "    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n";
+    assert_eq!(job(matrix), 1);
+    assert_eq!(job("    runs-on: ubuntu-latest\n    container: ''\n"), 1);
+    assert_eq!(
+        job(&format!(
+            "{matrix}    container: ${{{{ matrix.os == 'ubuntu-latest' && '' || '' }}}}\n"
+        )),
+        1
+    );
+    assert_eq!(
+        job(&format!(
+            "{matrix}    container: ${{{{ matrix.os == 'ubuntu-latest' && 'a/b:1' || '' }}}}\n"
+        )),
+        0
+    );
+    assert_eq!(job("    runs-on: ubuntu-latest\n    container:\n      image: a/b:1\n"), 0);
+    assert_eq!(job("    runs-on: macos-latest\n"), 0);
 }

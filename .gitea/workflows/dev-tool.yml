@@ -241,17 +241,19 @@ jobs:
         with:
           mode: release
 
-  # The one job with the write token, in a fresh container of the runner's default image (git, node, curl and sha256sum are all it needs). It
+  # The one job with the write token. Its container is named because our Linux runner has no default one: a job without `container:` runs in the
+  # runner's own environment, which earlier jobs used and which has no node (run 11149). git, node, curl and sha256sum are all it needs. It
   # checks out the script, receives the files by name, compares each with its build job's output and uploads it. It builds nothing, installs
   # nothing, starts nothing it received and uses no action of this repository. One failed build leg does not keep the others' files back; it
   # waits for the Mac leg, so a busy Mac delays the other two files (accepted: until then CI jobs build the tool themselves).
-  # The image has no digest: naming ours here would be a third mention of the server in this file, and C186's list of exceptions only
-  # shrinks. Follow-up: one shared place for the image's name, then the digest fits.
+  # The image is named by its tag, as everywhere. Follow-up: one shared place for the image's name, then a digest fits.
   publish:
     name: publish
     needs: [build, build-macos]
     if: ${{ github.ref == 'refs/heads/main' && !cancelled() && (needs.build.outputs.linux != '' || needs.build.outputs.windows != '' || needs.build-macos.outputs.macos != '') }}
     runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
     defaults:
       run:
         shell: bash

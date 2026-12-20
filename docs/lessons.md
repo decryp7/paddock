@@ -5829,6 +5829,13 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **The first repair had a hole of the same class.** The download action unpacks before anything is compared. An archive entry
   `x/../../conformance/ci/dev-tool-publish.sh` replaced the script that then ran with the token (found in review, reproduced with the pinned
   version). Files from another job now come through `conformance/ci/receive-artifacts.mjs`: the caller names artifact, entry and path.
+- **The script's own test was green for a route that cannot work in CI (ER-33; found in review).** The stand-in was one simple server that wanted no token
+  for the download, and a test even required that none was sent. With its cache server on, the real runner puts itself in front of Gitea: it answers 401
+  without the job's token, and 307 to Gitea when Gitea has an http address. The stand-ins now follow the sources of the runner and of Gitea and name
+  them. Class: a stand-in simpler than the real service proves nothing about it; build it from the real one's source, and run once against the real one.
+- **`ubuntu-latest` without `container:` is no fresh machine here.** The job runs in the Linux runner's own environment, which every such job shares and which
+  has no node. The publish job stood there with the write token, under a comment that said "fresh container", which nobody had checked.
+  The proof run against the real service found it (run 11149). Every Linux job names its container now (`tests/it/workflow_steps.rs`).
 - **Still open.** `ci.yml` gives the CI tier's write token to a step that starts `./dev` and the tool it uploads (`dev-tool-publish.sh --ci-tier`).
   The role and hash checks belong in a step without the token; planned with the jobs whose read token is job-wide.
 

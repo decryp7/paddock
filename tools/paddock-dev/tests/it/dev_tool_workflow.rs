@@ -163,8 +163,9 @@ fn token_job_problems(text: &str) -> Vec<String> {
             out.push(format!("{id}: the token is in the job's env"));
         }
         let mut received = false;
-        if job["runs-on"].as_str() != Some("ubuntu-latest") {
-            out.push(format!("{id}: the token's job does not run in a fresh container"));
+        let image = job["container"]["image"].as_str().unwrap_or("");
+        if job["runs-on"].as_str() != Some("ubuntu-latest") || !image.contains("/paddock-ci:") {
+            out.push(format!("{id}: the token's job does not run in a container of the CI image"));
         }
         for s in &steps {
             let (uses, run) = (s["uses"].as_str().unwrap_or(""), s["run"].as_str().unwrap_or("").trim());
@@ -237,6 +238,14 @@ fn the_write_token_is_in_one_job_that_runs_no_foreign_code() {
         found.iter().any(|f| f.contains("in a step that does not upload: actions/checkout")),
         "{found:?}"
     );
+    // The same job without its container.
+    let bare = format!(
+        "{}{}",
+        &real[..at],
+        real[at..].replacen("\n    container:\n", "\n    no-container:\n", 1)
+    );
+    let found = token_job_problems(&bare);
+    assert!(found.iter().any(|f| f.contains("in a container of the CI image")), "{found:?}");
     for (from, to, said) in [
         (
             upload,

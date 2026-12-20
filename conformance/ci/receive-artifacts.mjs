@@ -17,8 +17,10 @@
 //   encrypted entry, zip64 and an unknown compression are refused. Sizes are limited while downloading and while unpacking.
 // - A name from the archive never becomes a path. A file goes to the path the caller wrote, only when nothing is there yet and no folder on the
 //   way is a link. Nothing of an artifact is written before all of it is checked.
-// - The runner's token goes to the artifact service only. Of the signed address only the signature is used, on the service's own server and
-//   its one download path, so an answer can send the job nowhere else. No redirect is followed. The address is never printed.
+// - The job's token goes to two servers only: the one the runner named (ACTIONS_RESULTS_URL) and Gitea (GITHUB_SERVER_URL), which issued it.
+//   Of the signed address only the signature is used, on the first server's one download path. One 307 is followed, to Gitea and the same path;
+//   its text is only compared, and the next address is built from GITHUB_SERVER_URL. So no answer can send the job anywhere else.
+// - The log names the server (the runner's or Gitea's) and the status of every answer, never an address, the signature or the token.
 // - One bad artifact does not hold back the others: each is reported, and the exit code is 1. `--when ''` leaves an artifact out.
 //
 // For callers whose file names hold a version (the release jobs): a name that comes from a build job's output is foreign data too. Check it
@@ -33,7 +35,7 @@ import { inflateRawSync } from 'node:zlib';
 import { isMain } from '../src/util/is-main.mjs';
 
 const SERVICE = 'twirp/github.actions.results.api.v1.ArtifactService';
-const TIME_LIMIT_MS = 300_000;
+const TRIES = 3;
 
 const CRC = Uint32Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -153,13 +155,15 @@ export function writeNew(path, data) {
   }
 }
 
+class TooLarge extends Error {}
+
 /** The body of `response`, at most `maxBytes`. */
 async function bounded(response, maxBytes, what) {
   const parts = [];
   let size = 0;
   for await (const part of response.body ?? []) {
     size += part.length;
-    if (size > maxBytes) throw new Error(`${what} is larger than ${maxBytes} bytes`);
+    if (size > maxBytes) throw new TooLarge(`larger than ${maxBytes} bytes`);
     parts.push(part);
   }
   return Buffer.concat(parts);
@@ -178,23 +182,74 @@ function backendIds(token) {
   return { workflow_run_backend_id: m[1], workflow_job_run_backend_id: m[2] };
 }
 
+/** An error that another try, or a rerun of the job, may not meet again. */
+class Passing extends Error {}
+
+/**
+ * The body of the answer to one request of the artifact service, at most `limit` bytes.
+ *
+ * A runner with its cache server on names itself as the service. It wants the job's token with every request, the download included; then it
+ * passes the request on to Gitea, or, when Gitea has an http address, answers 307 to it (gitea/runner act/artifactcache/results.go, read for
+ * v5.4.1 and v6.2.1 on 2026-12-20). GITHUB_SERVER_URL and that target are both the address the runner itself is registered with.
+ *
+ * Does the token go along to Gitea? For `asking for its address` yes: Gitea answers it to nobody else, and it issued the token. For the
+ * download no: the signature is enough there, so the token is not shown once more than needed (it can also write this run's artifacts).
+ */
+async function fetched(url, { body, limit, seconds, tokenOnward }, what, env) {
+  const gitea = URL.canParse(env.GITHUB_SERVER_URL) ? new URL(env.GITHUB_SERVER_URL) : undefined;
+  const send = async (to, withToken) => {
+    const server = to.origin === gitea?.origin ? 'Gitea' : "the runner's results server";
+    const headers = { ...(body && { 'Content-Type': 'application/json' }), ...(withToken && { Authorization: `Bearer ${env.ACTIONS_RUNTIME_TOKEN}` }) };
+    try {
+      const r = await fetch(to, { method: body ? 'POST' : 'GET', body, headers, redirect: 'manual', signal: AbortSignal.timeout(seconds * 1000) });
+      console.log(`receive-artifacts: ${what}: ${server}: HTTP ${r.status}`);
+      if (r.status === 200) return { data: await bounded(r, limit, what) };
+      await r.body?.cancel();
+      return { status: r.status, server, location: r.headers.get('location') };
+    } catch (e) {
+      if (e instanceof TooLarge) throw e;
+      // Only the code: the text of some errors quotes the address.
+      throw new Passing(`${server} gave no answer (${e.cause?.code ?? e.code ?? e.name})`);
+    }
+  };
+  let got = await send(url, true);
+  if (got.status === 307 && url.origin !== gitea?.origin) {
+    if (!URL.canParse(got.location, url)) throw new Error(`${got.server} sends this job to an unreadable address`);
+    const next = new URL(got.location, url);
+    if (next.origin !== gitea?.origin) throw new Error(`${got.server} sends this job to another server than GITHUB_SERVER_URL`);
+    if (next.pathname !== url.pathname) throw new Error(`${got.server} sends this job to another path of Gitea`);
+    const onward = new URL(url.pathname, gitea);
+    onward.search = url.search;
+    got = await send(onward, tokenOnward);
+  }
+  if (got.data) return got.data;
+  const why = `${got.server} answered HTTP ${got.status}${got.status === 404 ? ' (no such artifact in this run)' : ''}`;
+  throw got.status >= 500 ? new Passing(why) : new Error(why);
+}
+
+/** `fetched`, up to three times when no answer or a server error came; a refusal is final. */
+async function tried(url, options, what, env) {
+  for (let n = 1; ; n++) {
+    try {
+      return await fetched(url, options, what, env);
+    } catch (e) {
+      if (!(e instanceof Passing) || n === TRIES) {
+        e.message = `${what}: ${e.message}${e instanceof Passing ? `, ${TRIES} times` : ''}`;
+        throw e;
+      }
+      console.log(`receive-artifacts: ${what}: ${e.message}; try ${n + 1} of ${TRIES}`);
+      await new Promise((done) => setTimeout(done, 500 * n));
+    }
+  }
+}
+
 /** The archive of the artifact `name` of this run. */
 async function download(name, maxBytes, env) {
   if (!env.ACTIONS_RESULTS_URL || !env.ACTIONS_RUNTIME_TOKEN) throw new Error('the runner gave this step no artifact service (ACTIONS_RESULTS_URL, ACTIONS_RUNTIME_TOKEN)');
   const service = new URL(env.ACTIONS_RESULTS_URL.endsWith('/') ? env.ACTIONS_RESULTS_URL : `${env.ACTIONS_RESULTS_URL}/`);
-  const get = async (url, options, what, limit) => {
-    let r;
-    try {
-      r = await fetch(url, { ...options, redirect: 'manual', signal: AbortSignal.timeout(TIME_LIMIT_MS) });
-    } catch (e) {
-      throw new Error(`${what}: no answer (${e.cause?.code ?? e.name})`);
-    }
-    if (r.status !== 200) throw new Error(`${what}: HTTP ${r.status}${r.status === 404 ? ' (no such artifact in this run)' : ''}`);
-    return bounded(r, limit, what);
-  };
-  const asked = { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.ACTIONS_RUNTIME_TOKEN}` } };
   const body = JSON.stringify({ ...backendIds(env.ACTIONS_RUNTIME_TOKEN), name });
-  const answer = (await get(new URL(`${SERVICE}/GetSignedArtifactURL`, service), { ...asked, body }, 'asking for its address', 65_536)).toString('utf8');
+  const ask = { body, limit: 65_536, seconds: 30, tokenOnward: true };
+  const answer = (await tried(new URL(`${SERVICE}/GetSignedArtifactURL`, service), ask, `${name}: asking for its address`, env)).toString('utf8');
   let signed;
   try {
     const { signed_url, signedUrl } = JSON.parse(answer);
@@ -203,11 +258,11 @@ async function download(name, maxBytes, env) {
     // probe-quiet: the error text would quote the answer, and a signed address is a credential
     throw new Error('asking for its address: an unreadable answer');
   }
-  // Gitea builds the address from its own settings, so host and protocol may be the public ones where the runner knows an internal address.
+  // Gitea writes its own name into the address, which may be the public one where the job knows an internal one.
   const from = new URL(`${SERVICE}/DownloadArtifact`, service);
   if (!signed.pathname.endsWith(from.pathname)) throw new Error('its address is not one of the artifact service (a storage address?)');
   from.search = signed.search;
-  return get(from, {}, 'its download', maxBytes);
+  return tried(from, { limit: maxBytes, seconds: 300, tokenOnward: false }, `${name}: its download`, env);
 }
 
 /** The command line, or an error that names what is wrong with it. */
@@ -244,7 +299,8 @@ async function main() {
       }
     } catch (e) {
       failed += 1;
-      console.log(`::error::receive-artifacts: ${name} was not taken: ${e.message}. Next step: read the log of the job that uploaded it, then run the whole workflow again.`);
+      const next = e instanceof Passing ? 'rerun the failed job' : 'read the log of the job that uploaded it, then run the whole workflow again';
+      console.log(`::error::receive-artifacts: ${name} was not taken: ${e.message}. Next step: ${next}.`);
     }
   }
   process.exitCode = failed ? 1 : 0;
