@@ -178,7 +178,8 @@ fn can_publish(doc: &Yaml, job: &Yaml) -> bool {
 /// Every `command` of a script with its words, the functions the script defines, and the values of its plain assignments.
 #[derive(Default)]
 struct Script {
-    commands: Vec<Vec<String>>,
+    /// The words, and whether a `cd` before or after it may have moved the command to another folder.
+    commands: Vec<(Vec<String>, bool)>,
     functions: BTreeSet<String>,
     values: BTreeMap<String, String>,
     unread: bool,
@@ -210,6 +211,18 @@ fn read_script(script: &str) -> Script {
     out
 }
 
+/// Whether the script, or a `( )` or `$( )` around `n`, has a `cd`. One inside another such pair moves only that one.
+fn moved(n: Node, src: &str) -> bool {
+    const SCOPES: [&str; 2] = ["subshell", "command_substitution"];
+    fn has_cd(n: Node, src: &str) -> bool {
+        let mut c = n.walk();
+        n.kind() == "command" && n.child_by_field_name("name").is_some_and(|w| &src[w.byte_range()] == "cd")
+            || n.children(&mut c)
+                .any(|child| !SCOPES.contains(&child.kind()) && has_cd(child, src))
+    }
+    std::iter::successors(Some(n), |n| n.parent()).any(|s| (SCOPES.contains(&s.kind()) || s.parent().is_none()) && has_cd(s, src))
+}
+
 fn visit(n: Node, src: &str, out: &mut Script) {
     let of = |n: Node| src[n.byte_range()].trim_matches(['"', '\'']).to_string();
     match n.kind() {
@@ -217,7 +230,7 @@ fn visit(n: Node, src: &str, out: &mut Script) {
             let mut c = n.walk();
             let mut words: Vec<String> = n.child_by_field_name("name").map(of).into_iter().collect();
             words.extend(n.children_by_field_name("argument", &mut c).map(of));
-            out.commands.push(words);
+            out.commands.push((words, moved(n, src)));
         }
         "function_definition" => {
             out.functions.extend(n.child_by_field_name("name").map(of));
@@ -288,13 +301,13 @@ fn loads_only_data(code: &str) -> bool {
 /// `./dev` an earlier step without a secret has built.
 fn foreign(script: &str, folder: Option<&str>, dev_binary: bool) -> Vec<String> {
     let s = read_script(script);
-    let folder = folder.filter(|_| !s.commands.iter().any(|w| w.first().is_some_and(|c| c == "cd")));
     let mut out: Vec<String> = s
         .unread
         .then(|| "a script the reader does not understand".to_string())
         .into_iter()
         .collect();
-    for words in &s.commands {
+    for (words, moved) in &s.commands {
+        let folder = folder.filter(|_| !moved);
         // `command -v x`, `exec x`, `find -exec x`: the command that starts is the later word.
         let mut w: &[String] = words;
         while let Some(first) = w.first().map(String::as_str) {
@@ -372,7 +385,12 @@ fn step_problems(s: &Yaml, above: &[&Yaml], depth: usize) -> Vec<String> {
                 steps.iter().flat_map(|s| step_problems(s, &[], depth + 1)).collect()
             });
             match inner {
-                Some(inner) => out.extend(inner.into_iter().map(|p| format!("{uses} > {p}"))),
+                // The innermost action names the command, so one action on two ways is listed once.
+                Some(inner) => out.extend(
+                    inner
+                        .into_iter()
+                        .map(|p| if p.starts_with("./") { p } else { format!("{uses} > {p}") }),
+                ),
                 None => out.push(format!("{uses} cannot be read")),
             }
         } else if !SAFE_ACTIONS.iter().any(|a| uses.starts_with(a)) {
@@ -431,9 +449,16 @@ fn differences(found: &BTreeSet<String>, listed: &BTreeSet<String>) -> Vec<Strin
         .collect()
 }
 
+/// A line with its pins taken out: a newer version or digest of the same pinned tool is the same line, the same tool without its pin is not.
+fn without_pins(line: &str) -> String {
+    static PIN: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(@|--version[ =])v?\d+\.\d+\.\d+(-[\w.]+)?|@(sha256:[0-9a-f]{64}|[0-9a-f]{40})\b").unwrap());
+    PIN.replace_all(line, "@PINNED").into_owned()
+}
+
 fn found_in<'a>(workflows: impl IntoIterator<Item = (&'a String, &'a String)>) -> BTreeSet<String> {
     let each = workflows.into_iter().map(|(name, yml)| (name, problems(yml)));
-    each.flat_map(|(name, found)| found.into_iter().map(move |(job, p)| format!("{name} {job}: {p}")))
+    each.flat_map(|(name, found)| found.into_iter().map(move |(job, p)| without_pins(&format!("{name} {job}: {p}"))))
         .collect()
 }
 
@@ -465,6 +490,19 @@ fn another_command_in_the_place_of_a_listed_one_is_red() {
         said.len() == 2 && said[0].ends_with("npx someone-else") && said[1].ends_with(from),
         "{said:?}"
     );
+}
+
+#[test]
+fn a_newer_pin_is_the_same_line_and_a_missing_pin_or_another_tool_is_not() {
+    let same = |a: &str, b: &str| without_pins(a) == without_pins(b);
+    let (one, two) = ("a".repeat(40), "b".repeat(40));
+    assert!(same("npx tool@1.2.3 x", "npx tool@1.2.4-rc.1 x"));
+    assert!(same("cargo install t --version 1.2.3", "cargo install t --version 2.0.0"));
+    assert!(same(&format!("uses: o/a@{one}"), &format!("uses: o/a@{two}")));
+    for other in ["npx tool x", "npx tool@latest x", "npx other@1.2.3 x", "npx tool@1.2.3 y"] {
+        assert!(!same("npx tool@1.2.3 x", other), "{other}");
+    }
+    assert!(!same("curl 1.2.3.4/x", "curl 1.2.3.5/x"));
 }
 
 /// The list against the merge base, with the function every shrink-only list uses. Without a merge base (CI's shallow checkout) it is recorded as not
@@ -702,6 +740,12 @@ fn the_control_goes_red_on_the_real_workflows_with_one_thing_put_back() {
             "cd ui/dist && node conformance/ci/x.mjs",
             "node conformance/ci",
         ),
+        (
+            "publish.yml",
+            publish,
+            "(cd ui/dist; node conformance/ci/y.mjs)",
+            "node conformance/ci",
+        ),
         ("publish.yml", publish, "node /tmp/conformance/ci/x.mjs", "node /tmp"),
         ("publish.yml", publish, "node -e 'require(\"./x.mjs\")'", "node -e"),
         ("publish.yml", publish, "node -p 'import(\"x\")'", "node -p"),
@@ -816,6 +860,7 @@ fn the_control_counts_a_new_secret_a_new_action_and_a_local_action_that_compiles
         "uses: ./.gitea/actions/publish-release",
         "run: echo npm ci",
         "run: \"node conformance/release/publish.mjs --tag x\"",
+        "run: \"(cd release && ls); node conformance/release/publish.mjs --tag x\"",
         "run: \"node .paddock/conformance/release/publish.mjs --tag x\"",
         "run: \"node -p \\\"require('./x.json').version\\\"\"",
     ] {
