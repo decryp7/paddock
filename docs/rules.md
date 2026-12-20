@@ -292,8 +292,8 @@ every open origin branch), which replaces every citation and sets the rule field
     before the merge; a P1 cancels the train's run and pulls the member, so a review never delays a green train. (2) The next
     train is assembled during the current train's CI: its integrator merges members on top of the running train's head, runs
     all local gates, and re-merges the running train's final head when it lands, so the next CI starts at once. (3) The
-    train dispatches an app's release gate only when the plan marks it (rule 54 (a2)), and with `gates=false` for a demo
-    (beside the counting full `ci.yml` run of that commit) or an app that run has tested; landing needs both green (rule 54 (a3)).
+    train dispatches an app's release gate only when the plan marks it (rule 54 (a2)), and with `gates=false` for an app the counting
+    full `ci.yml` run has tested; the demos' installers are that run's `bundle` job (rule 54 (a6)); landing needs both green (rule 54 (a3)).
     (4) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the train's change touches the test
     itself or the source it exercises (its feature or module: the files it drives, not any file of the same app package or crate;
     ER-12, user, 2026-11-19; decision 95, user, 2026-11-26: the reader judges it by the Cargo package of the test and the planner's Cargo graph,
@@ -398,13 +398,9 @@ every open origin branch), which replaces every citation and sets the rule field
     records the plan output in the landing report. The counting full `ci.yml` run always runs. This is also how rule 50's train
     sequence reads. *Why:* each unaffected release gate cost up to 34 minutes of the single Mac runner per train (train 12:
     runs 8164, 8165, 8167, 8169, about 77 minutes in total).
-    (a3) (user decision 509, 2026-12-17) A demo, while the phase of [docs/ci-rule54.toml](ci-rule54.toml) names it, gets its release
-    gate with `gates=false`, and so does any app the counting full `ci.yml` run of the exact commit has tested (a4): it builds and
+    (a3) (decision 509, 2026-12-17; the demo part is replaced by (a6)) A demo is no longer dispatched. Any app the counting full `ci.yml` run of the exact commit has tested (a4): it builds and
     checks the installers, which is what rule 54 needs, and does not rerun the tests `ci.yml` runs on that sha. Only the demos get
-    it before that run has finished; a product keeps `gates=true` until then, an active one too. A demo's gate is dispatched
-    **beside** the counting run, `ci.yml` first and rule 54 second, because they share one runner reservation: the dispatcher counts a train's run at
-    its tip and the runs of that tip's rule 54 throwaway as one reservation (`ci_runs::dispatch::rule54_train_of`), and
-    `./dev ci landing-held` needs **both** on that exact commit (ER-49; the slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows
+    it before that run has finished; a product keeps `gates=true` until then, an active one too. `./dev ci landing-held` needs **both** on that exact commit (ER-49; the slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows
     the app's legs ran (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or
     unfinished is not held, and a gates-off record of an app the counting run did not test is not held. Any other app gets
     `gates=true`. Checked 2026-11-16 in the workflows: in `dyno-`, `pitwall-`,
@@ -425,6 +421,24 @@ every open origin branch), which replaces every citation and sets the rule field
     tested, and `--gates` forces them on. WebKit legs run only in the nightly, on a tag and on a manual `ci.yml` run with `webkit`: a release
     workflow's manual dispatch (a rule 54 run) no longer asks for it (`dyno-`, `pitwall-` and `spotter-release.yml` had `webkit: dispatch`), so it
     builds installers and leaves the testing to the train's run (user decision 382, 2026-12-11).
+    (a6) **The demos' installers are built in the counting `ci.yml` run (decision 784 (e) of 2026-12-19).** An app whose `paddock.ci.json`
+    has a `bundle` block (its runners, bundle kinds and sidecars; no app is named in the tool) has its installers built by `ci.yml`'s
+    `bundle <app> (<os>)` job, which runs the `bundle-app` action beside the tests and takes no secret. The planner decides per app, for
+    the exact `base..head`: **due** when the change reaches what the installers are made from (the generic input `app-installers` of
+    [docs/repo-graph.toml](repo-graph.toml): the Tauri configurations, icons, the bundler manifest, lockfile and build script, the sidecar,
+    the installer hooks; the `bundle-app` action, `scripts/demo/bundle.sh` and the `bundle` job itself), **or whenever the plan is everything**,
+    which includes a model that could not be read; the planner never answers "not due" when it cannot decide. A landing that reaches none of
+    them pays nothing extra. Which apps are judged comes from [docs/ci-rule54.toml](ci-rule54.toml) (`phase_apps` and `release_preparation`);
+    when that is empty the scope line says "judges no installer" instead of a silent nothing. The scope line carries a `bundles` record with the
+    head commit (one entry per wanted app: due, or not due with the reason). `./dev ci landing-held` refuses a green run unless that record
+    names the commit that lands, has an entry for each wanted app, and, for each due app, the run expected its `bundle` legs, which the run
+    verdict has shown ran (a skipped, cancelled or missing leg is not held). A failed-only rerun reruns the failed leg and its record is read
+    from the run's own line, never from another commit's. A member run (a dispatch with a base) builds none; the landing run of the final head
+    does. The nightly builds the phase apps' bundles through the same job (nothing is published), and a red one stops the line (rule 63).
+    The demos' `keychain` job is not repeated: `ci.yml`'s `c99` job, whose input `c99-reads` covers `apps/**/Cargo.toml`, the `src-tauri`
+    capabilities and the code C99 reads, runs C99 over the whole repository whenever any of them changes, so the demos' own keychain job
+    would judge the same input twice. The tag path is unchanged: `<app>-v*` runs the gates, then the bundles, then the release. The
+    demos' rule 54 dispatch, its throwaway ref and the `gates` input are gone; products keep (a1) to (a5) (decision 731 unchanged).
     (a5) **The foundation phase (user decisions 431 and 432, 2026-12-16).** While `phase = "foundation"` is set in
     [docs/ci-rule54.toml](ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a train's and a member's rule 54 builds the demo
     apps only (`shell-demo`, `workbench-demo`); the five product apps' release builds and gates run once a night on main, and a red one stops the line
