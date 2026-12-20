@@ -2548,7 +2548,7 @@ fn a_member_built_before_the_commit_of_main_the_train_has_merged_is_refused_with
         text.contains("::error::merge check: old is built on an old base: it does not contain ")
             && text.contains(&m2[..9])
             && text.contains("the newest commit of main that train has merged")
-            && text.contains("Next step: merge origin/main into old and re-run its gate")
+            && text.contains("Next step: merge origin/main into old and re-run its touched tests")
             && text.contains("--old-base-anyway")
             && !text.contains("report-only"),
         "{text}"

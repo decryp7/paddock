@@ -139,7 +139,7 @@ fn render(sha: &str, line: &str, train: &str, member: &str, enforced: bool) -> S
     let level = if enforced { "error" } else { "warning" };
     let from = if line == "main" { "origin/main" } else { line };
     format!(
-        "::{level}::merge check: {member} is built on an old base: it does not contain {}, the newest commit of {line} that {train} has merged. Next step: merge {from} into {member} and re-run its gate (`./dev check --pre-push --member-gate --base origin/main`); `./dev merge sync-member {train}` lists what to re-apply; in an emergency pass `--old-base-anyway \"<reason>\"`.{}",
+        "::{level}::merge check: {member} is built on an old base: it does not contain {}, the newest commit of {line} that {train} has merged. Next step: merge {from} into {member} and re-run its touched tests (after a push `./dev ci run-test --new --ref {member} --max <duration>` runs the new and changed ones on both systems, decision 832 of 2026-12-20; the push hook is the check, decision 831); `./dev merge sync-member {train}` lists what to re-apply; in an emergency pass `--old-base-anyway \"<reason>\"`.{}",
         short(sha),
         if enforced {
             ""

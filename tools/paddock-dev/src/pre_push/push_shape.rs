@@ -222,7 +222,7 @@ pub fn untested_line(planned: &[Planned]) -> Option<String> {
     }
     let only: Vec<String> = ids.iter().map(|id| format!("--only '{id}'")).collect();
     Some(format!(
-        "developer push: NOT tested here: {} (CI runs them on the landing commit, user decision 550). Run them now: ./dev check --pre-push --set slow {}",
+        "developer push: NOT tested here: {} (CI runs them on the landing commit, user decision 550). New and changed tests on both systems: ./dev ci run-test --new --ref <branch> --max <duration> (decision 832 of 2026-12-20); these rows by hand: ./dev check --pre-push --set slow {}",
         ids.join(", "),
         only.join(" ")
     ))
