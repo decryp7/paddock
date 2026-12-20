@@ -203,7 +203,8 @@ mod tests {
                 if restricting {
                     OsString::from(r.pinned())
                 } else {
-                    OsString::from("loosen")
+                    // A variable with a `loosens` list restricts every unknown value, so its loosening one comes from the list.
+                    OsString::from(r.loosens.first().copied().unwrap_or("loosen"))
                 }
             })
         }

@@ -2968,7 +2968,12 @@ test('nothing that makes an installer starts ./dev: the prebuilt tool cannot end
   // and clean-up steps, which do start the tool, and they are separate actions.
   const checked = [...scripts, ...stepsOfAction('bundle-app'), ...stepsOfAction('sidecar-self-test')];
   assert.ok(checked.length >= 6, `the check read ${checked.length} scripts and steps`);
-  assert.deepEqual(checked.filter(([, text]) => startsDev(withoutComments(text))).map(([name]) => name), []);
+  // The one step that starts the tool, named with its reason: `kit.sh isolation path target` asks the host's tool for the kept build folder
+  // of the Windows leg. It runs before bundle.sh, writes only a variable of the job, and nothing of the tool reaches an installer.
+  const EXEMPT = 'bundle-app: Kept build folder (Windows)';
+  assert.ok(checked.some(([name]) => name === EXEMPT), `the exempt step ${EXEMPT} exists`);
+  assert.ok(startsDev(withoutComments(checked.find(([name]) => name === EXEMPT)[1])), 'the exemption is still needed');
+  assert.deepEqual(checked.filter(([name, text]) => name !== EXEMPT && startsDev(withoutComments(text))).map(([name]) => name), []);
   // Positive control: the finder sees a step that does start it.
   assert.ok(startsDev('bash conformance/ci/kit.sh build-jobs'), 'kit.sh');
   assert.ok(startsDev('./dev ci job-record write'), './dev');

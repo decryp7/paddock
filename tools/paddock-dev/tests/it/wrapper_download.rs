@@ -740,10 +740,12 @@ fn zero_and_every_unknown_value_stay_on_the_strict_side() {
 /// (the same rule as kit.sh's `release_reason`).
 #[test]
 fn a_tag_ref_or_a_rehearsal_is_strict_even_with_local_or_no_value() {
-    let cases: [(&str, &str, &str, &str); 3] = [
+    let cases: [(&str, &str, &str, &str); 5] = [
         ("tag ref and local", "refs/tags/v1.2.3", "", "local"),
         ("rehearsal and local", "", "1", "local"),
         ("tag ref and no value", "refs/tags/v1.2.3", "", ""),
+        ("tag ref and 1", "refs/tags/v1.2.3", "", "1"),
+        ("rehearsal and no value", "", "1", ""),
     ];
     for (what, git_ref, rehearsal, value) in cases {
         let s = setup();
@@ -756,7 +758,11 @@ fn a_tag_ref_or_a_rehearsal_is_strict_even_with_local_or_no_value() {
         env.push(("GITHUB_REF", git_ref));
         env.push(("PADDOCK_TAG_REHEARSAL", rehearsal));
         let (code, out, err) = s.run(&server, &env);
-        assert_eq!((code, out.trim()), (0, "built-by-shim"), "{what}: a cached copy in bin is never used: {err}");
+        assert_eq!(
+            (code, out.trim()),
+            (0, "built-by-shim"),
+            "{what}: a cached copy in bin is never used: {err}"
+        );
         assert!(server.requests().is_empty(), "{what}: no request: {:?}", server.requests());
         let source = s.scratch.path().join("home/bin-source").join(&s.hash).join("paddock-dev-test-host");
         assert!(source.exists(), "{what}: built into bin-source: {err}");

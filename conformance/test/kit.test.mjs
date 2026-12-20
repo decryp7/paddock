@@ -529,9 +529,10 @@ function linuxJob(t, { os = 'Linux', cargoBuilds = false } = {}) {
   mkdirSync(join(repo, 'conformance', 'ci'), { recursive: true });
   mkdirSync(join(repo, 'tools', 'paddock-dev'), { recursive: true });
   copyFileSync(join(PADDOCK, 'dev'), join(repo, 'dev'));
-  for (const s of ['kit.sh', 'dev-tool-cache.sh', 'cache-report.sh', 'job-isolation.sh', 'build-jobs.sh']) {
+  for (const s of ['kit.sh', 'dev-tool-cache.sh', 'cache-report.sh', 'job-isolation.sh', 'build-jobs.sh', 'kept-folders.txt', 'ci-home.sh']) {
     copyFileSync(join(PADDOCK, 'conformance', 'ci', s), join(repo, 'conformance', 'ci', s));
   }
+  writeFileSync(join(repo, '.gitignore'), 'target/\n');
   writeFileSync(join(repo, 'tools', 'paddock-dev', 'inputs.txt'), 'tools/paddock-dev\n');
   writeFileSync(join(repo, 'tools', 'paddock-dev', 'Cargo.toml'), '[package]\nname = "paddock-dev"\n');
   const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
@@ -551,7 +552,7 @@ function linuxJob(t, { os = 'Linux', cargoBuilds = false } = {}) {
       `echo "cargo $*" >> '${builds}'`,
       `t=$(printf '%s' "$*" | sed -n "s/.*build.target-dir='\\([^']*\\)'.*/\\1/p")`,
       'mkdir -p "$t/release"',
-      `printf '#!/bin/sh\\nif [ "$1 $2" = "self hash" ]; then echo "embedded %s"; exit 0; fi\\nif [ "$1 $2 $3" = "ci slot acquire" ]; then echo "s1 tok"; exit 0; fi\\necho "$*" >> %s\\n' "$PADDOCK_DEV_HASH" '${runs}' > "$t/release/paddock-dev"`,
+      `printf '#!/bin/sh\\nif [ "$1 $2" = "self hash" ]; then echo "embedded %s"; exit 0; fi\\nif [ "$1 $2" = "self sweep-holds" ]; then exit 0; fi\\nif [ "$1 $2 $3" = "ci slot acquire" ]; then echo "s1 tok"; exit 0; fi\\necho "$*" >> %s\\n' "$PADDOCK_DEV_HASH" '${runs}' > "$t/release/paddock-dev"`,
       'chmod +x "$t/release/paddock-dev"',
     ].join('\n'));
   } else {

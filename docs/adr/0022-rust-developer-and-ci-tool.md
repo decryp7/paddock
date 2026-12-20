@@ -1118,8 +1118,8 @@ does not know like `0` (the wrapper, `kit.sh`, `dev-tool-cache.sh`, and `paddock
 a tag run and the Linux leg are exactly as before, and the macOS and Windows legs of every other run take `local`. The Linux leg gains nothing
 from it (the garage image's compiler gives a hash nobody has built), and `local` would give it a new input (the runner store and the
 Actions cache) that could fail it early. The release workflows (`app-release.yml`, `debrief.yml` and the other `*-release.yml`) do not use it, and
-`conformance/test/bundle-leg-tool.test.mjs` fails when one does. Nothing of the tool is in an installer: `bundle.sh`,
-`verify-macos.sh` and the sidecar self-test never start `./dev` (the same test reads them).
+`conformance/test/ci-actions.test.mjs` fails when one does. Nothing of the tool is in an installer: `bundle.sh`,
+`verify-macos.sh` and the sidecar self-test never start `./dev`, and of bundle-app's steps only "Kept build folder (Windows)" does, to ask for a folder name (the same test reads them and names that step).
 
 **Trust.** `local` reads a tool another job put in `bin`, and that is a weaker promise than `0`, so it is allowed only where it is
 safe, and the facts are these. Any dispatched branch's job on that host can write `bin`, and so can a download of the CI tier. The hash

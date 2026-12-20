@@ -691,6 +691,7 @@ built_check() {
 # was built for, then publishes it into the cache with an atomic rename. Returns 1 (after a ::notice:: or ::warning::) on any miss
 # or doubt, and the caller builds: a binary that was not checked is never run.
 download_enabled() {
+  ! strict_run || return 1 # a tag ref and a rehearsal never download, whatever the variable says
   case "${PADDOCK_DEV_DOWNLOAD:-}" in
     1) return 0 ;;
     '') [ "${GITHUB_ACTIONS:-}" = true ] ;;
