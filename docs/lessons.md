@@ -5860,15 +5860,21 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **The rule (ER-54, decision 820 of 2026-12-20):** a secret goes only to a step that runs no foreign code and leaves no process behind.
 - **Now.** The gates job builds and checks what a tag publishes, without a credential; the publish job receives two packed npm files by name
   (`conformance/ci/receive-artifacts.mjs`), compares name, version and npm settings, installs and builds no package (`--no-verify`,
-  `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. Every job that can
-  write checks out with `persist-credentials: false`. `tests/it/write_jobs.rs` reads every workflow for it.
+  `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. `tests/it/write_jobs.rs` reads
+  every job that names a write permission or a secret that can publish: no git token left by the checkout, and only commands and actions it knows.
+  A job without a `permissions` block is not judged by its token. The places still open are listed there with what closes each.
+- **The first repair compiled `./dev` beside the password (found in review).** On a tag `build-jobs` takes the shell kit and builds nothing, so the
+  publish step was the first to start `./dev`. A comment said the opposite, and the test looked for known bad words, not for `./dev`. Now a step
+  without a secret builds it, and `./dev` itself refuses to compile beside a secret that can publish.
 - **A package also brings settings.** npm applies everything in a package's `publishConfig` to the upload, a proxy and `strict-ssl` included:
   a package with a proxy of its own got the (dummy) login in a trial. So `./dev` refuses a `publishConfig` that is not the repository's.
-- **Found on the way.** Built from its package, without the workspace hack, `paddock-env` did not compile: three crates used `log`'s key-values
-  without its feature. `packages.rs` now compares use and manifest; the gates job builds every crate from its package.
+- **Found on the way.** 17 crates used `log` features (`kv`, `std`) that only the workspace hack switched on, so built from their packages
+  several did not compile. `./dev ci run crates packaged` builds every crate from its package, with all features, in the nightly and on a tag. And 48 of 62
+  crates had other files than at v0.3.0 under the same version: a tag would have skipped them as "already published". It now stops and names them.
 - **Still open:** Debrief's, the demos' and the shared release job still unpack artifacts with the download action (the list in
   `workflow_steps.rs`). On a tag the updater's signing key is in the step that runs `npm ci` (`tauri-bundle`, `debrief.yml`), and `tauri build` hands it to
-  every build script; `app-release.yml`'s release job compiles git-cliff when the image lacks it.
+  every build script; `app-release.yml`'s release job compiles git-cliff when the image lacks it. Our Linux runner mounts the Docker socket into
+  every job's container: a hostile job beside the publish job could read what it holds (ADR 0022, amendment of 2026-12-20).
 
 ## The token that writes `./dev` was in the step that compiled it (2026-12-20, fix/dev-tool-publish-token, ER-54)
 

@@ -16,6 +16,7 @@ import { appendFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { isMain } from '../src/util/is-main.mjs';
+import { parseYaml } from '../src/util/workflows.mjs';
 import { checkTag } from './check-tag.mjs';
 
 export const TAG_RE = /^(?:([a-z0-9]+(?:-[a-z0-9]+)*)-)?v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/;
@@ -74,6 +75,53 @@ export function gateWorkflow(app, read) {
   return (text && JSON.parse(text).workflow) || 'ci.yml';
 }
 
+/** The workflow a tag starts: `publish.yml` for a `v*` tag, else `<app>-release.yml`, else the app's own workflow (Debrief's is debrief.yml). */
+export function releaseWorkflow(app, read) {
+  if (!app) return 'publish.yml';
+  const own = `${app}-release.yml`;
+  const gate = gateWorkflow(app, read);
+  // ci.yml releases nothing: an app with neither file is named as missing by the reader below.
+  return read(`.gitea/workflows/${own}`) || gate === 'ci.yml' ? own : gate;
+}
+
+/**
+ * The places where a workflow unpacks another job's artifact with an action, the local workflows and actions it calls included. Such an action
+ * lets the archive choose the paths, so a file in it can replace a script that gets the release token. The same rule as in
+ * tools/paddock-dev/tests/it/workflow_steps.rs: any action with "artifact" in its name but the pinned upload. Throws when something cannot be read: a file
+ * that is missing at this commit, YAML the reader does not know, a workflow or action of another repository's making that a path names.
+ */
+export function unpackingSteps(workflow, read) {
+  const found = [];
+  const seen = new Set();
+  const visit = (path, via) => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    const text = read(path);
+    const name = [...via, path.replace(/^\.gitea\/(workflows\/)?/, '')].join(' > ');
+    if (!text) throw new Error(`not measured: ${name} is missing at this commit, so what the release unpacks cannot be read`);
+    let doc;
+    try {
+      doc = parseYaml(text);
+    } catch (e) {
+      throw new Error(`not measured: ${name} cannot be read: ${e.message}`);
+    }
+    const jobs = doc?.jobs ?? (doc?.runs ? { action: doc.runs } : null);
+    if (!jobs) throw new Error(`not measured: ${name} has neither jobs nor an action's steps`);
+    for (const [id, job] of Object.entries(jobs)) {
+      const uses = [job?.uses, ...(job?.steps ?? []).map((s) => s?.uses)].filter((u) => u != null).map(String);
+      for (const u of uses) {
+        // `.paddock` is the second checkout of this repository in the release jobs.
+        const local = /^\.\/(?:\.paddock\/)?(\.gitea\/(?:workflows|actions)\/[\w.-]+)$/.exec(u)?.[1];
+        if (local) visit(/\.ya?ml$/.test(local) ? local : `${local}/action.yml`, [name]);
+        else if (u.startsWith('.') || u === job?.uses) throw new Error(`not measured: ${name}, job ${id}, calls ${u}, which this check does not follow`);
+        else if (/artifact/i.test(u) && !/^ChristopherHX\/gitea-upload-artifact@[0-9a-f]{40}$/.test(u)) found.push(`${name}, job ${id}: ${u}`);
+      }
+    }
+  };
+  visit(`.gitea/workflows/${workflow}`, []);
+  return found;
+}
+
 /**
  * Throws unless `./dev ci verdict` (spawnSync's result) said full green. Exit 5 is red or partial runs only, 6 is not measured,
  * anything else (the tool missing, killed, unreadable output) is also not measured: nothing here ever turns a failure into a pass.
@@ -127,6 +175,13 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     if (have) throw new Error(`${tag} already exists on origin; a tag is never moved: bump the version and request a new tag`);
   });
   await step('version matches the tag', () => `version ${checkVersion(parsed.app, tag, read)}`);
+  // Read at the tagged commit, so a commit from before the repair stays refused.
+  await step('the release unpacks no artifact', () => {
+    const bad = unpackingSteps(releaseWorkflow(parsed.app, read), read);
+    if (!bad.length) return 'ok';
+    const missing = parsed.app && !(parsed.app in TOOL_VERSION_SOURCES) && !parsed.app.endsWith('-demo') ? 'the signing job of its own (decision 819 of 2026-12-20), which brings the repair for this app' : 'the repair of these downloads (fix/release-downloads)';
+    throw new Error(`the release unpacks other jobs' artifacts with an action, so a file in one could replace a script that gets the release token: ${bad.join('; ')}. Missing at this commit: ${missing}. Until it has landed this check is red for every tag of this app, in the tag rehearsal too, and that is expected. Next step: land it (each download through conformance/ci/receive-artifacts.mjs), then tag a commit that has it`);
+  });
   await step('CI is green on exactly this commit', async () => {
     const wf = gateWorkflow(parsed.app, read);
     // An app's tag names the app: the deciding run must have planned it (docs/ci-active-apps.toml; `./dev ci verdict --app`).
@@ -137,14 +192,6 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
   // An app whose gate workflow is its release workflow (Debrief's debrief.yml) is checked above already.
   const release = parsed.app && `${parsed.app}-release.yml`;
   const text = release && read(`.gitea/workflows/${release}`);
-  // Read at the tagged commit, so a commit from before the repair stays refused. Not seen: what a shared workflow it calls does (app-release.yml).
-  if (text != null && text !== '') {
-    await step('the release unpacks no artifact', () => {
-      if (/^\s*(?:- )?uses:.*download-artifact@/m.test(text)) {
-        throw new Error(`${release} unpacks artifacts of other jobs in a job with RELEASE_TOKEN, so a file in one could replace the script that gets the token; tag a commit that has the repair (conformance/ci/receive-artifacts.mjs)`);
-      }
-    });
-  }
   if (release && text != null && release !== gateWorkflow(parsed.app, read)) {
     await step(`full rule 54 of ${parsed.app} on exactly this commit`, async () => `${release} full run ${checkVerdict(await verdict(release, sha, parsed.app))}`);
   }

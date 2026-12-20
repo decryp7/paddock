@@ -232,6 +232,14 @@ pub fn run(
         rules::format_table(&rows)
     ));
 
+    if !opts.publish && published.is_some() {
+        match rules::unbumped_text(io::unbumped_crates(procs, root, &rows)?.as_deref()) {
+            Some(text) if opts.pack => return Err(text),
+            Some(text) => out(&format!("\n::warning::{}", text.replace('\n', " "))),
+            None => {}
+        }
+    }
+
     let version = lead.as_ref().map_or(String::new(), |l| l.version.clone());
     let todo: Vec<rules::Row> = rows.iter().filter(|r| r.action == "publish").cloned().collect();
     if !opts.publish {

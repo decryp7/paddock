@@ -39,7 +39,10 @@ It does not prove that the file is honest:
   that controls Docker: our Linux runner mounts the Docker socket into the job container, writable, and the job is root (measured 2026-12-20, run
   11162). Such a job can read what `publish` holds or put another image under the tag we name. Pinning the image by digest closes only the second.
   The remedy is the runner's setting `container.docker_host: "-"`, which mounts no socket. Until it is set and measured, the way to the write token is
-  narrower, not shut.
+  narrower, not shut. The same holds for `publish.yml`'s publish job, which holds the registry password and a token that may push.
+- The CI tier, a second store that only landing runs write (ADR 0126), still gets its file from the job that compiles it: `dev-tool-prebuild` in
+  `ci.yml` builds `./dev` on the Windows machine and then holds that store's write token in a later step. A process a build script leaves behind could
+  read it. An upload job of its own, as here, closes this.
 
 What stands against that are pinned versions, the lock file and the 7-day wait for new versions, as before.
 

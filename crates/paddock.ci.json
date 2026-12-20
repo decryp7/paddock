@@ -16,7 +16,7 @@
     "cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$')"
   ],
   "packaged": [
-    "copy=\"$(mktemp -d \"${RUNNER_TEMP:-/tmp}/packaged-crates.XXXXXX\")\" && trap 'rm -rf \"$copy\"' EXIT && git archive HEAD .cargo crates rust-toolchain.toml | tar -x -C \"$copy\" && cd \"$copy/crates\" && cargo hakari remove-deps --yes && cargo package --workspace --exclude paddock-workspace-hack --allow-dirty --registry decryp7"
+    "copy=\"$(mktemp -d \"${RUNNER_TEMP:-/tmp}/packaged-crates.XXXXXX\")\" && trap 'rm -rf \"$copy\"' EXIT && git archive HEAD .cargo crates rust-toolchain.toml | tar -x -C \"$copy\" && cd \"$copy/crates\" && cargo hakari remove-deps --yes && cargo package --workspace --exclude paddock-workspace-hack --all-features --allow-dirty --registry decryp7"
   ],
   "coverage": [
     "cd crates",

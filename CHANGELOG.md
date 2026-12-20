@@ -7,7 +7,11 @@ Conventional Commits; one semver tag for the whole repo.
 ### Publishing: no build or install beside the credentials
 - `./dev packages publish --publish` builds nothing: it uploads the npm packages that `publish.yml`'s gates job packed (the dry run's new
   `--pack`), refuses one with another name, version or npm setting (`publishConfig`), and uploads crates without cargo's verify build, which the gates job runs instead.
-- `paddock-env`, `paddock-proc` and `paddock-packs` ask for the `kv` feature of `log` they use, so they compile from their packages.
+- `./dev` refuses to compile itself beside a secret that can publish (the list is in `dev`); `publish.yml` builds it in a step without one.
+- `write_jobs.rs` judges every job that names a write permission or a secret that can publish. Secrets, commands and actions it does not know count as a problem.
+- A tag is refused while its release, or a workflow it calls, unpacks artifacts with an action. Today that is every app's, the demos' and throttle's.
+- A dry run warns when a crate changed under a version that is already published; on a tag this stops the release.
+- 17 shared crates name the features of `log` they use (`kv`, `std`), so they compile from their packages; `./dev ci run crates packaged` builds them all that way.
 
 ### `paddock-dev`, CI image: sccache 0.22.0 (decision 826 of 2026-12-20)
 - The pinned sccache is 0.22.0 on every OS (setup-rust, `./dev ci setup-rust`, the local tool, the CI image's Dockerfile and README). The

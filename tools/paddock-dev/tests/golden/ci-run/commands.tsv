@@ -400,7 +400,7 @@ job	crates			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs
 job	crates			break
 job	crates			cargo --version
 job	crates			cargo hakari remove-deps --yes
-job	crates			cargo package --workspace --exclude paddock-workspace-hack --allow-dirty --registry decryp7
+job	crates			cargo package --workspace --exclude paddock-workspace-hack --all-features --allow-dirty --registry decryp7
 job	crates			case "$P" in */) [ "${#P}" -gt 1 ]
 job	crates			case "$P" in /*
 job	crates			case "$P" in [A-Za-z]:/*

@@ -1499,9 +1499,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
-      - uses: ./.gitea/actions/build-jobs
-
       - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
         with:
           path: apps/debrief/artifacts

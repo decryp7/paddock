@@ -303,6 +303,9 @@ pub struct Row {
 /// was asked and could not be reached.
 pub type Published = BTreeMap<String, BTreeSet<String>>;
 
+/// Why a version the registry has is skipped.
+pub const ALREADY_PUBLISHED: &str = "already published";
+
 /// What a run does with each crate and npm package.
 pub fn plan_rows(crates: &[CrateInfo], packages: &[NpmPackage], published: Option<&Published>) -> Vec<Row> {
     let decide = |name: &str, version: &str, scaffold: bool, publishable: bool| -> (&'static str, String) {
@@ -319,7 +322,7 @@ pub fn plan_rows(crates: &[CrateInfo], packages: &[NpmPackage], published: Optio
             return ("publish", "registry not reachable".into());
         };
         if have.contains(version) {
-            return ("skip", "already published".into());
+            return ("skip", ALREADY_PUBLISHED.into());
         }
         let reason = if have.is_empty() {
             "new".to_string()
@@ -352,6 +355,70 @@ pub fn plan_rows(crates: &[CrateInfo], packages: &[NpmPackage], published: Optio
         }
     }));
     rows
+}
+
+/// One commit's crates: folder name to version and the id of the folder's tree in git (equal ids: equal files).
+pub type CrateTrees = BTreeMap<String, (String, String)>;
+
+/// [`CrateTrees`] from `git ls-tree <commit> crates/` and `git grep '^version = ' <commit> -- 'crates/*/Cargo.toml'` (a manifest's first
+/// such line is its package's).
+pub fn crate_trees(ls_tree: &str, versions: &str) -> CrateTrees {
+    let folder = |path: &str| path.strip_prefix("crates/").map(str::to_string);
+    let trees: BTreeMap<String, String> = ls_tree
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(meta, path)| Some((folder(path)?, meta.split(' ').nth(2)?.to_string())))
+        .collect();
+    let mut out = CrateTrees::new();
+    for l in versions.lines() {
+        // `<commit>:crates/<folder>/Cargo.toml:version = "0.1.0"`
+        let mut parts = l.splitn(3, ':').skip(1);
+        let (Some(path), Some(line)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Some(name) = folder(path).and_then(|p| p.strip_suffix("/Cargo.toml").map(str::to_string)) else {
+            continue;
+        };
+        if let (Some(version), Some(tree)) = (line.split('"').nth(1), trees.get(&name)) {
+            out.entry(name).or_insert_with(|| (version.to_string(), tree.clone()));
+        }
+    }
+    out
+}
+
+/// The crates a run would skip as "already published" although their files are not the published ones: `(row, tag)`. A version is published
+/// once, so it is compared with the first tag (`tags` is oldest first) that carried the number.
+pub fn unbumped<'a>(rows: &'a [Row], head: &CrateTrees, tags: &[(String, CrateTrees)]) -> Vec<(&'a Row, String)> {
+    rows.iter()
+        .filter(|r| r.kind == "crate" && r.reason == ALREADY_PUBLISHED)
+        .filter_map(|r| {
+            let (tag, then) = tags
+                .iter()
+                .find_map(|(t, c)| c.get(&r.name).filter(|(v, _)| *v == r.version).map(|(_, tree)| (t, tree)))?;
+            let now = head.get(&r.name).map(|(_, tree)| tree);
+            (now != Some(then)).then(|| (r, tag.clone()))
+        })
+        .collect()
+}
+
+/// What to say about [`unbumped`]'s answer (`None`: no tag to compare with), or `None` when all is well. The run that packs for a tag
+/// (`--pack`) stops on it; elsewhere it is a warning, since the numbers are raised when a release is prepared (README.md, "Versioning and releases").
+pub fn unbumped_text(found: Option<&[(Row, String)]>) -> Option<String> {
+    let Some(list) = found else {
+        return Some("not measured: this checkout has no v* tag, so a changed crate under a published version is not found. Next step: check out with fetch-depth: 0".into());
+    };
+    if list.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = list
+        .iter()
+        .map(|(r, tag)| format!("{} {} (published with {tag})", r.name, r.version))
+        .collect();
+    Some(format!(
+        "{} crates have other files than the published ones under the same version, so a tag would leave the change out:\n  {}\nNext step: raise the `version` of each before the tag",
+        list.len(),
+        names.join("\n  ")
+    ))
 }
 
 /// A plain text table.

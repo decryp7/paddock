@@ -620,7 +620,22 @@ selfbuild_cached() {
   )
 }
 
+# A compile runs other people's code (build scripts, proc macros), which reads the environment of the step: never beside a secret that can
+# publish (ER-54). These are the names CI gives such secrets; tools/paddock-dev/tests/it/write_jobs.rs reads this line and holds every workflow
+# to it. Only whether one is set is read, never its value, so a shell trace shows nothing.
+publishing_secrets='RELEASE_TOKEN RELEASE_BOT_TOKEN DOCKER_PASSWORD PACKAGE_AUTH PACKAGE_TOKEN CARGO_REGISTRIES_DECRYP7_TOKEN PUBLISH_TOKEN CI_PUBLISH_TOKEN TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD'
+refuse_beside_secret() {
+  for _s in $publishing_secrets; do
+    eval "_set=\${$_s:+set}"
+    [ -z "$_set" ] || {
+      echo "::error::./dev does not build paddock-dev beside $_s: the build scripts of its dependencies could read it. Nothing was compiled. Next step: run './dev --print-binary' in an earlier step without any secret, and start the file it names in this one (publish.yml does)." >&2
+      exit 1
+    }
+  done
+}
+
 build() {
+  refuse_beside_secret
   refuse_build_target
   selfbuild_cache
   code=0
@@ -805,6 +820,7 @@ prune_cache() {
 }
 
 if [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
+  refuse_beside_secret
   refuse_build_target
   fresh=$(mktemp -d)
   trap 'rm -rf "$fresh"' EXIT

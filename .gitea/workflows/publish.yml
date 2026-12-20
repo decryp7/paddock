@@ -90,8 +90,8 @@ jobs:
       - name: Build every crate from its package
         run: ./dev ci run crates packaged
 
-  # The one job with credentials. `./dev` is compiled here in the first step, before any secret is in a step: it is the program that gets
-  # them, so its own dependencies are trusted with them whatever job compiles it.
+  # The one job with credentials. `./dev` is compiled in a step of its own that has none, and the last step starts the finished file. It is
+  # the program that gets them, so its own dependencies are trusted with them whatever job compiles it.
   publish:
     name: publish (cargo and npm registries, release)
     needs: [gates]
@@ -112,8 +112,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set. It builds `./dev`.
-      - uses: ./.gitea/actions/build-jobs
+      - name: Build ./dev (no credential)
+        id: tool
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          binary=$(./dev --print-binary)
+          echo "binary=$binary" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -136,6 +141,7 @@ jobs:
         env:
           # No artifact is read or written here.
           ACTIONS_RUNTIME_TOKEN: ''
+          DEV_BINARY: ${{ steps.tool.outputs.binary }}
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
           GITEA_TOKEN: ${{ github.token }}
@@ -147,4 +153,4 @@ jobs:
           PACKAGE_AUTH=$(printf '%s:%s' "$DOCKER_USERNAME" "$DOCKER_PASSWORD" | base64 | tr -d '\n')
           echo "::add-mask::$PACKAGE_AUTH"
           export PACKAGE_AUTH
-          ./dev packages publish --publish
+          "$DEV_BINARY" packages publish --publish

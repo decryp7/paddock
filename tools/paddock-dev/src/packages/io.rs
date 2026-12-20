@@ -385,3 +385,46 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| e.to_string())
 }
+
+/// The crates `rows` skips although their files changed since the tag that published their number ([`rules::unbumped`]); `None` when the
+/// checkout has no `v*` tag to compare with.
+pub fn unbumped_crates(
+    procs: &mut dyn Procs,
+    root: &Path,
+    rows: &[super::rules::Row],
+) -> Result<Option<Vec<(super::rules::Row, String)>>, String> {
+    use super::rules::{crate_trees, unbumped};
+    let list = procs.capture("git", &["tag", "--list", "v[0-9]*", "--sort=version:refname"], root)?;
+    let tags: Vec<&str> = list.lines().collect();
+    if tags.is_empty() {
+        return Ok(None);
+    }
+    let mut at = |commit: &str| -> Result<_, String> {
+        let trees = procs.capture("git", &["ls-tree", commit, "crates/"], root)?;
+        // `[package]` is there in every manifest: without a match git grep ends with an error.
+        let versions = procs.capture(
+            "git",
+            &[
+                "grep",
+                "-e",
+                "^version = ",
+                "-e",
+                "^\\[package\\]",
+                commit,
+                "--",
+                "crates/*/Cargo.toml",
+            ],
+            root,
+        )?;
+        Ok(crate_trees(&trees, &versions))
+    };
+    let head = at("HEAD")?;
+    // per-item: two calls for each v* tag, of which there is one a release
+    let before = tags
+        .iter()
+        .map(|t| Ok((t.to_string(), at(t)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Some(
+        unbumped(rows, &head, &before).into_iter().map(|(r, t)| (r.clone(), t)).collect(),
+    ))
+}

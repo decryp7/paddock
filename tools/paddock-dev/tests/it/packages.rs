@@ -439,6 +439,64 @@ fn decisions_with_registry_answers() {
     );
 }
 
+/// On 2026-12-20 48 of 62 crates had other files than at the tag that published their number, and the dry run said "already published".
+#[test]
+fn a_crate_changed_under_a_published_version_is_named_with_the_tag_that_published_it() {
+    struct Git;
+    impl Procs for Git {
+        fn run(&mut self, _: &str, _: &[&str], _: &std::path::Path) -> Result<(), String> {
+            unreachable!()
+        }
+        fn run_env(&mut self, _: &str, _: &[&str], _: &std::path::Path, _: &[(&str, &str)]) -> Result<Done, String> {
+            unreachable!()
+        }
+        fn capture(&mut self, program: &str, a: &[&str], _: &std::path::Path) -> Result<String, String> {
+            assert_eq!(program, "git");
+            // `same` never changed; `old` changed after v0.1.0, before v0.2.0, and kept its number; `bumped` changed with its number.
+            let (same, old, bumped) = ("same", "old", "bumped");
+            let at = |commit: &str| match commit {
+                "v0.1.0" => [(same, "1.0.0", "s1"), (old, "1.0.0", "o1"), (bumped, "1.0.0", "b1")],
+                "v0.2.0" => [(same, "1.0.0", "s1"), (old, "1.0.0", "o2"), (bumped, "1.0.0", "b1")],
+                _ => [(same, "1.0.0", "s1"), (old, "1.0.0", "o2"), (bumped, "1.1.0", "b2")],
+            };
+            Ok(match a[0] {
+                "tag" => "v0.1.0\nv0.2.0\n".into(),
+                "ls-tree" => at(a[1]).map(|(n, _, t)| format!("040000 tree {t}\tcrates/{n}\n")).concat(),
+                "grep" => at(a[5])
+                    .map(|(n, v, _)| {
+                        let f = format!("{}:crates/{n}/Cargo.toml", a[5]);
+                        format!("{f}:[package]\n{f}:version = \"{v}\"\n{f}:version = \"9.9.9\"\n")
+                    })
+                    .concat(),
+                other => panic!("git {other}"),
+            })
+        }
+    }
+    let row = |name: &str, version: &str, reason: &str| Row {
+        kind: "crate",
+        name: name.into(),
+        version: version.into(),
+        action: "skip",
+        reason: reason.into(),
+    };
+    let rows = [
+        row("same", "1.0.0", ALREADY_PUBLISHED),
+        row("old", "1.0.0", ALREADY_PUBLISHED),
+        row("bumped", "1.1.0", "registry has 1.0.0"),
+    ];
+    let found = paddock_dev::packages::io::unbumped_crates(&mut Git, std::path::Path::new("."), &rows)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found, [(rows[1].clone(), "v0.1.0".to_string())]);
+    let text = unbumped_text(Some(&found)).unwrap();
+    assert!(
+        text.starts_with("1 crates have other files") && text.contains("old 1.0.0 (published with v0.1.0)"),
+        "{text}"
+    );
+    assert_eq!(unbumped_text(Some(&[])), None);
+    assert!(unbumped_text(None).unwrap().starts_with("not measured"));
+}
+
 #[test]
 fn offline_and_unreachable_registries_decide_publish_with_that_reason() {
     assert_eq!(
