@@ -4910,6 +4910,50 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
 - **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
 
+## sccache 0.22.0 against 0.20.1: slots, store requests, hit rate, sharing (2026-12-20, perf/sccache-0.22.0, decision 826)
+
+- **What was measured.** Private servers of the two release binaries (each in a file named `sccache`: a copy named otherwise runs as a
+  compiler wrapper and forks without end) on their own ports, folders and a fake S3 store on loopback (path style, plain http, region
+  `auto`, dummy keys), never the machine's real server or store. Mac mini, 14 cores, rustc 1.100.0, one run each.
+- **Job slots (the leak, #3047).** The review's `leak2.sh` (a stand-in rustc that holds one extra jobserver slot, clients killed while it
+  holds it): free slots of 14 at the end of the normal wave, after 5 clients killed with KILL, after 4 more with TERM.
+
+  | Version | normal | after KILL x5 | after TERM x4 |
+  |---|---|---|---|
+  | 0.20.1 (control) | 14 | 9 | 5 |
+  | 0.22.0 | 14 | 14 | 14 |
+
+- **Store requests per cache-missing compile (#3122), two levels disk,s3.** 5 distinct misses, requests counted by the fake store after
+  the start: 0.20.1 20 (GET and PUT of `.sccache_check` plus the GET and PUT of the key: 4 each), 0.22.0 10 (the GET and the PUT of the
+  key: 2 each). The start check is 2 requests in both. On a store that needs 7 s a request, a miss costs 14 s instead of 28 s.
+- **Hit rate across two checkouts**, `cargo build --locked` of `tools/throttle` (219 packages, 105 compiles through the wrapper), the
+  second one from another path with the same sources, `SCCACHE_BASEDIRS` naming both, one server and one disk folder per version:
+  0.22.0 100 of 105 hits (95.2%), 0.20.1 91 of 105 (86.7%). The first build is all misses in both (0 of 105).
+- **Built results, and one wrong hit the review found.** In my build of `tools/throttle`, 13 of 103 rlibs differ between two builds of the
+  same source into two target folders with no cache at all, and the same 13 differ between the cached and the uncached build; for those
+  crates the cache added nothing. That is not a proof for every crate: the independent review (`review-sccache-8e4c7013/v22`, `hit.sh`
+  and `scan.py`) reproduced a wrong hit with 0.22.0 across two checkouts, because of the change of #3051 (the build folder is taken out of
+  env-dep values such as `OUT_DIR`):
+
+  | What the crate does | Across two checkouts with 0.22.0 |
+  |---|---|
+  | `include!(concat!(env!("OUT_DIR"), "/x.rs"))`: generated source included | right |
+  | `env!("OUT_DIR")` used as a value (a path in the output) | checkout 2 gets the path of checkout 1 |
+  | a path a build script passes with `cargo:rustc-env=NAME=<path>` | checkout 2 gets the path of checkout 1 |
+
+  None of our library code is affected, and none of the 1,366 of the 1,516 crates of our lockfiles that the review scanned (alsa-sys is settled: the library only uses `include!`); test programs are not
+  cached. A check that refuses `env!("OUT_DIR")` outside `include*!` in our library code, and path values in `cargo:rustc-env`, and the
+  scan as something to repeat when a lockfile changes, are proposed as their own branch (not built here).
+- **Old and new share entries, both ways, on the disk folder and on the S3 prefix.** A 0.22.0 server on the disk folder of a 0.20.1 run:
+  5 of 5 hits; on an empty disk and the 0.20.1 run's S3 prefix: 5 of 5; and the reverse, 5 of 5 both times (plain Rust metadata
+  compiles; a crate with an `OUT_DIR` env dependency: see the wrong hit above). A 0.20.1 client works against a
+  0.22.0 server and a 0.22.0 client against a 0.20.1 server; neither replaces the server.
+- **Keys.** `CARGO_INCREMENTAL`, `CARGO_TERM_COLOR` and `CARGO_PKG_NAME` still change the Rust key in 0.22.0 (so `CI_KEY_ENV` stays
+  needed); `CARGO_TRIM_PATHS_*` no longer does (#3114: a compile that differs only by it is a hit; in 0.20.1 a miss).
+- **S3 settings (opendal 0.59.4, #2902).** The two-level chain with `SCCACHE_ENDPOINT=host:port`, `SCCACHE_S3_USE_SSL=false`,
+  `SCCACHE_REGION=auto` and a key prefix wrote and read (GET 404 then PUT, later GET 200 as a hit) against the fake store.
+- **Not measured by me:** Linux and Windows binaries; the real store.
+
 ## 2026-12-20: The planner's fixture repository built once per machine (`golden::fixture_repo`, chore/c174-tests-it)
 
 - **Machine:** Apple M4 Pro, macOS 27.3; debug test binaries of a8def12b9d (before) and of this branch (after)
