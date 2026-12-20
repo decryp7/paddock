@@ -170,7 +170,7 @@ pub struct TestResultsArgs {
 #[derive(Subcommand, Debug)]
 pub enum TestResultsCommand {
     /// Turn the native reports of this job's test tools into the one `results.jsonl` the readers read (the `job-record` action runs it).
-    Write(WriteArgs),
+    Write(Box<WriteArgs>),
     /// Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes
     /// over `junit.xml` (run 10803: a job's five runs left only the last one's report).
     Keep(KeepArgs),
