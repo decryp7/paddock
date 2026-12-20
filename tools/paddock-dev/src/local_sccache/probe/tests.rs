@@ -170,7 +170,6 @@ impl FakeServer {
     fn start(mode: Mode, folder: &str) -> FakeServer {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        listener.set_nonblocking(true).unwrap();
         let mode = Arc::new(Mutex::new(mode));
         let requests = Arc::new(AtomicU64::new(5));
         let stop = Arc::new(AtomicBool::new(false));
@@ -202,16 +201,8 @@ impl FakeServer {
                         match mode {
                             Mode::Silent => held.push(out),
                             Mode::SlowFirst if compile && nth == 0 => {
-                                let stop = s.clone();
-                                std::thread::spawn(move || {
-                                    for _ in 0..40 {
-                                        if stop.load(Ordering::SeqCst) {
-                                            return;
-                                        }
-                                        std::thread::sleep(Duration::from_millis(100));
-                                    }
-                                    let _ = out.write_all(b"late\n");
-                                });
+                                // Answered only when the test ends: long after any limit.
+                                held.push(out);
                             }
                             _ => {
                                 let text = if compile {
@@ -226,7 +217,7 @@ impl FakeServer {
                             }
                         }
                     }
-                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    Err(_) => {}
                 }
             }
         });
@@ -248,6 +239,8 @@ impl FakeServer {
 impl Drop for FakeServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Wakes the accepting thread, which looks at the flag after each connection.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -506,7 +499,7 @@ fn a_busy_server_whose_request_counter_moves_is_never_touched() {
         std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
                 requests.fetch_add(1, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::yield_now();
             }
         })
     };
@@ -804,9 +797,7 @@ fn a_real_silent_server_process_is_proven_stuck_and_ended_by_its_real_identity()
         },
     );
     // A server that was not ended must fail this test, never hang it.
-    let Ok(status) = waited.recv_timeout(Duration::from_secs(10)) else {
-        panic!("the silent server was not ended: {out:?}");
-    };
+    let status = paddock_testkit::wait::recv("the silent server to end", &waited);
     assert!(!status.success(), "the silent server was ended by a signal: {status:?}");
     let events = std::fs::read_to_string(run_folder(&env).unwrap().join("events.jsonl")).unwrap();
     for e in ["probe-failed", "stuck-assessed", "restart", "restart-ended"] {
