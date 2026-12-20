@@ -21,7 +21,8 @@
 //!
 //! A line wait reads the file when the command starts, before it may queue for the worktree's lock, and looks in every pause of that
 //! queue too (a signal that comes while it queues ends it). Known gap: a file replaced while queueing that has already grown longer
-//! than the start position again is read from that position (a comparison of its first 64 bytes would find it; not built).
+//! than the start position again is read from that position (a comparison of its first 64 bytes would find it; not built). Also: an
+//! old last line without a line end joins the first new line written after it (it is read whole from its start) and can match.
 //!
 //! # Structure
 //!
@@ -1406,13 +1407,25 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     };
     // What the wait looks at is fixed once, when the command starts, before it may queue for the lock below: the file, its start position
     // and the probe for a line wait, the process for a pid wait. A line written, or a pid reused, while it queued must not change it.
-    let mut early = line_probe(args, env.files, plock_path.as_deref(), log)?;
-    let pid_id = args.pid.and_then(|p| (env.process)(p));
-    if let Some(p) = args.pid
-        && pid_id.is_none()
-        && (env.look)(p) == Presence::Gone
-    {
-        let _ = writeln!(log, "wait: pid {p} is not running; nothing to wait for");
+    let mut early: Option<Box<dyn Probe + '_>> = line_probe(args, env.files, plock_path.as_deref(), log)?.map(|p| Box::new(p) as _);
+    if let Some(pid) = args.pid {
+        match (env.process)(pid) {
+            Some(id) => early = Some(Box::new(PidProbe::new(id, env.alive))),
+            // Running (or not known) but without a readable start time: said after the queue, only if this wait looks itself (a wait that
+            // joins another one shares its result and needs no identity).
+            None if (env.look)(pid) != Presence::Gone => {}
+            None => {
+                // Already gone: said and done before any queueing.
+                let _ = writeln!(log, "wait: pid {pid} is not running; nothing to wait for");
+                return Ok(Report::new(
+                    json!({"kind": "pid", "result": "done", "detail": "not running at the start"}),
+                    format!("pid {pid} is not running."),
+                ));
+            }
+        }
+    }
+    if let Some(path) = &args.run {
+        early = Some(Box::new(RunEndProbe::new(env.files, path.clone())));
     }
     // The signal that comes while this wait queues ends it as done (looked at in every pause of the queue, bounded by --max).
     let mut seen_while_queued: Option<String> = None;
@@ -1461,7 +1474,15 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         let detail = format!("{found} (seen while queued for this worktree's running wait)");
         let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
         return finish(
-            if args.plock.is_some() { "plock" } else { "file" },
+            if args.plock.is_some() {
+                "plock"
+            } else if args.pid.is_some() {
+                "pid"
+            } else if args.run.is_some() {
+                "run"
+            } else {
+                "file"
+            },
             (Outcome::Done { detail, elapsed }, String::new()),
             log,
         );
@@ -1536,26 +1557,19 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 "the plock probe was not made at the start (a bug of this command).",
             ));
         };
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
-    } else if let Some(pid) = args.pid {
+        run_probe(&mut *probe, &mut health, clock, max, interval, log)
+    } else if args.pid.is_some() {
         kind = "pid";
-        let Some(id) = pid_id else {
-            if (env.look)(pid) != Presence::Gone {
-                // Running (or not known) but without a readable start time: it cannot be told from a recycled pid later.
-                let why = format!(
-                    "pid {pid} cannot be identified because its start time cannot be read; wait on something else (a log line with --file, a plock job, a CI run)"
-                );
-                let _ = writeln!(log, "::error::wait: {why}");
-                return Err(CliError::failure(format!("{why}.")));
-            }
-            let _ = writeln!(log, "wait: pid {pid} is not running; nothing to wait for");
-            return Ok(Report::new(
-                json!({"kind": kind, "result": "done", "detail": "not running at the start"}),
-                format!("pid {pid} is not running."),
-            ));
+        let Some(mut probe) = early.take() else {
+            // Running (or not known) but without a readable start time: it cannot be told from a recycled pid later.
+            let pid = args.pid.unwrap_or_default();
+            let why = format!(
+                "pid {pid} cannot be identified because its start time cannot be read; wait on something else (a log line with --file, a plock job, a CI run)"
+            );
+            let _ = writeln!(log, "::error::wait: {why}");
+            return Err(CliError::failure(format!("{why}.")));
         };
-        let mut probe = PidProbe::new(id, env.alive);
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
+        run_probe(&mut *probe, &mut health, clock, max, interval, log)
     } else if args.file.is_some() {
         kind = "file";
         let Some(mut probe) = early.take() else {
@@ -1563,11 +1577,15 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 "the file probe was not made at the start (a bug of this command).",
             ));
         };
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
-    } else if let Some(log_path) = &args.run {
+        run_probe(&mut *probe, &mut health, clock, max, interval, log)
+    } else if args.run.is_some() {
         kind = "run";
-        let mut probe = RunEndProbe::new(env.files, log_path.clone());
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
+        let Some(mut probe) = early.take() else {
+            return Err(CliError::failure(
+                "the run probe was not made at the start (a bug of this command).",
+            ));
+        };
+        run_probe(&mut *probe, &mut health, clock, max, interval, log)
     } else if let Some(run) = args.ci_run {
         kind = "ci-run";
         let token = (env.var)("GITEA_TOKEN")
@@ -2880,7 +2898,19 @@ mod tests {
         owner: &str,
         clock: &mut dyn Clock,
     ) -> (Result<Report, CliError>, String) {
-        run_world(argv, files, dir, root, pid, owner, clock, &|| None, Presence::Running)
+        run_world(
+            argv,
+            files,
+            dir,
+            root,
+            pid,
+            owner,
+            clock,
+            &|| None,
+            Presence::Running,
+            &|_| None,
+            Box::new(|_| Presence::Running),
+        )
     }
 
     /// [`run_clocked`] with the lock folder throttle resolves (`throttle_dir`) and the look at a pid (`look`) given.
@@ -2895,13 +2925,14 @@ mod tests {
         clock: &mut dyn Clock,
         throttle_dir: &dyn Fn() -> Option<PathBuf>,
         look: Presence,
+        process: &dyn Fn(u32) -> Option<ProcessId>,
+        alive: Box<dyn Fn(ProcessId) -> Presence>,
     ) -> (Result<Report, CliError>, String) {
         use crate::wait_lock::WorktreeLocks;
         use paddock_proc::StartTime;
         let a = args(argv);
         let running = |_: ProcessId| Presence::Running;
         let var = |_: &str| None;
-        let process = |_: u32| None;
         let mut http = FakeHttp {
             answers: vec![],
             urls: vec![],
@@ -2911,8 +2942,8 @@ mod tests {
             throttle_dir,
             files,
             http: &mut http,
-            alive: Box::new(|_| Presence::Running),
-            process: &process,
+            alive,
+            process,
             look: &|_| look,
             locks: None,
             worktree: Some(WorktreeLocks {
@@ -3118,7 +3149,7 @@ mod tests {
                 inner: FakeClock::default(),
                 on_sleep: &mut on_sleep,
             };
-            let mut argv = vec!["--plock", "job", "--max", "2m"];
+            let mut argv = vec!["--plock", "job", "--max", "30s"];
             if named {
                 argv.extend(["--plock-log", "/pl"]);
             }
@@ -3132,6 +3163,8 @@ mod tests {
                 &mut clock,
                 &throttle,
                 Presence::Running,
+                &|_| None,
+                Box::new(|_| Presence::Running),
             );
             assert!(
                 r.unwrap_err().message.contains("gave up"),
@@ -3153,7 +3186,7 @@ mod tests {
         let mut looks = 0;
         let mut on_sleep = || {
             looks += 1;
-            if looks == 60 {
+            if looks == 2 {
                 files.append("/l", "ready: new\n");
             }
         };
@@ -3161,7 +3194,7 @@ mod tests {
             inner: FakeClock::default(),
             on_sleep: &mut on_sleep,
         };
-        let argv = ["--file", "/l", "--line", "^ready", "--max", "1h"];
+        let argv = ["--file", "/l", "--line", "^ready", "--max", "30s"];
         let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut clock);
         let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
         assert!(done.data["detail"].as_str().unwrap().contains("ready: new"), "{log}");
@@ -3189,7 +3222,7 @@ mod tests {
         .unwrap();
         let files = FakeFiles::default();
         files.put("/l", "ready: old\n");
-        let argv = ["--file", "/l", "--line", "^ready", "--include-past", "--max", "1h"];
+        let argv = ["--file", "/l", "--line", "^ready", "--include-past", "--max", "30s"];
         let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut FakeClock::default());
         let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
         assert!(done.data["detail"].as_str().unwrap().contains("ready: old"), "{log}");
@@ -3198,7 +3231,7 @@ mod tests {
 
     /// A pid that is already gone is said before the queueing.
     #[test]
-    fn a_pid_that_is_already_gone_is_said_before_the_wait_queues() {
+    fn a_pid_that_is_already_gone_ends_the_wait_before_it_could_queue() {
         let dir = tempfile::tempdir().unwrap();
         let one = dir.path().join("one").display().to_string();
         let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
@@ -3220,11 +3253,92 @@ mod tests {
             &mut clock,
             &|| None,
             Presence::Gone,
+            &|_| None,
+            Box::new(|_| Presence::Running),
         );
-        assert!(r.is_ok(), "{log}");
-        let gone = log.find("pid 77 is not running").unwrap();
-        let queued = log.find("waiting for this worktree").unwrap();
-        assert!(gone < queued, "{log}");
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert_eq!(done.data["detail"], "not running at the start", "{log}");
+        assert!(log.contains("pid 77 is not running"), "{log}");
+        assert!(!log.contains("waiting for this worktree"), "it ends before it could queue: {log}");
+    }
+
+    /// A process that ends while the wait queues ends it as done (the same cause as a line: the look comes only after the lock).
+    #[test]
+    fn a_process_that_ends_while_the_wait_queues_ends_it() {
+        use paddock_proc::StartTime;
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let _first = holder(dir.path(), &one, "agent-first");
+        let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ended.clone();
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2 {
+                ended.set(true);
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let files = FakeFiles::default();
+        let (r, log) = run_world(
+            &["--pid", "77", "--max", "30s"],
+            &files,
+            dir.path(),
+            &one,
+            5,
+            "agent-second",
+            &mut clock,
+            &|| None,
+            Presence::Running,
+            &|_| Some(ProcessId::new(77, StartTime::from_micros(3))),
+            Box::new(move |_| if flag.get() { Presence::Gone } else { Presence::Running }),
+        );
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert!(done.text.contains("seen while queued"), "{log}");
+    }
+
+    /// A run that writes its end record while the wait queues ends it as done.
+    #[test]
+    fn a_run_that_writes_its_end_record_while_the_wait_queues_ends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let _first = holder(dir.path(), &one, "agent-first");
+        let log_path = paddock_testkit::path::abs(["runs", "agent", "20261215T000000.000Z-cargo-test.log"]);
+        let text = log_path.to_string_lossy().into_owned();
+        let files = FakeFiles::default();
+        files.put(&text, &format!("{}\n", paddock_throttle::capture::LOG_HEADER));
+        let end = paddock_throttle::capture::RunEnd {
+            exit: 0,
+            seconds: 1.0,
+            hung: false,
+            class: None,
+            quiet_max_secs: None,
+        };
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2 {
+                files.append(&text, &format!("{}\n", end.record(&log_path)));
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let (r, log) = run_clocked(
+            &["--run", &text, "--max", "30s"],
+            &files,
+            dir.path(),
+            &one,
+            5,
+            "agent-second",
+            &mut clock,
+        );
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert!(done.text.contains("seen while queued"), "{log}");
     }
 
     /// The start is the start of the last unfinished line: a half line is read whole, never matched in pieces; control characters of a
