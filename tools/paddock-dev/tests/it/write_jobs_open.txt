@@ -25,6 +25,7 @@ app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside th
 app-release.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION $REPLACE
 app-release.yml bundle: ./.gitea/actions/host-cleanup > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host host-cleanup ${args[@]}
 app-release.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh isolation $MODE
+app-release.yml bundle: ./.gitea/actions/job-tmpdir > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/job-tmpdir.sh $MODE
 app-release.yml bundle: ./.gitea/actions/kept-clone > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host kept-clone $NAME $PROFILE $FRESH
 app-release.yml bundle: ./.gitea/actions/macos-verify > foreign code beside the credential: bash ACTION_PATH/../../../conformance/release/macos-verify-bundle.sh ${args[@]+"${args[@]}"}
 app-release.yml bundle: ./.gitea/actions/node-caches > an action this test does not know: actions/cache@PINNED
@@ -128,6 +129,7 @@ app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code bes
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > sets GITHUB_PATH, which decides what a later command starts
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > sets PATH, which decides what a later command starts
 app-release.yml release: foreign code beside the credential: cargo install git-cliff --locked
+ci.yml dev-tool-prebuild: ./.gitea/actions/job-tmpdir > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/job-tmpdir.sh $MODE
 ci.yml dev-tool-prebuild: foreign code beside the credential: ./dev --print-binary
 ci.yml dev-tool-prebuild: foreign code beside the credential: ./dev ci role
 ci.yml dev-tool-prebuild: foreign code beside the credential: a script the reader does not understand
@@ -147,6 +149,7 @@ debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the cr
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh verify EXPRESSION EXPRESSION
 debrief.yml bundle: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION $REPLACE
 debrief.yml bundle: ./.gitea/actions/job-isolation > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh isolation $MODE
+debrief.yml bundle: ./.gitea/actions/job-tmpdir > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/job-tmpdir.sh $MODE
 debrief.yml bundle: ./.gitea/actions/node-caches > an action this test does not know: actions/cache@PINNED
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line Angular $NG_KEY $NG_HIT $NG_MATCHED pending
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line npm $NPM_KEY $NPM_HIT $NPM_MATCHED pending

@@ -5898,7 +5898,7 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **A package also brings settings.** npm applies everything in a package's `publishConfig` to the upload, a proxy and `strict-ssl` included:
   a package with a proxy of its own got the (dummy) login in a trial. So `./dev` refuses a `publishConfig` that is not the repository's.
 - **Found on the way.** 17 crates used `log` features (`kv`, `std`) that only the workspace hack switched on, so built from their packages
-  several did not compile. `./dev ci run crates packaged` builds every crate from its package, with all features, in the nightly and on a tag. And 48 of 62
+  several did not compile. `./dev ci run crates packaged` builds every crate from its package, with all features, in the nightly and on a tag. And 47 of 61
   crates had other files than at v0.3.0 under the same version: a tag would have skipped them as "already published". It now stops and names them.
 - **Still open:** Debrief's, the demos' and the shared release job still unpack artifacts with the download action (the list in
   `workflow_steps.rs`). On a tag the updater's signing key is in the step that runs `npm ci` (`tauri-bundle`, `debrief.yml`), and `tauri build` hands it to
