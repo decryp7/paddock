@@ -94,8 +94,12 @@ const SAFE_COMMANDS: [&str; 42] = [
     "wc",
 ];
 
-/// Our own images. A job's image is the first code that runs beside its secrets.
-const OUR_IMAGES: &str = "dev.decryptology.net/decryp7/";
+/// How the names of our own images start: the server and the owner from their one source. A job's image is the first code that runs beside
+/// its secrets.
+fn our_images() -> String {
+    let (server, repo) = (paddock_dev::ci_server::REAL, paddock_dev::ci_server::REPO);
+    format!("{}/{}/", server.trim_start_matches("https://"), repo.split('/').next().unwrap())
+}
 
 /// The places that are open (decision 829 of 2026-12-20): file, job, how many different problems, the secret, why, and what closes it. The
 /// numbers only go down, and a sixth place is a new decision. The list is not compared with main's yet, so an entry added together with its
@@ -328,7 +332,7 @@ fn problems(workflow: &str) -> BTreeSet<(String, String)> {
         if text(granted).contains("write") || !publishing(&text(job)).is_empty() || !publishing(&text(&doc["env"])).is_empty() {
             out.extend(steps.iter().flat_map(|s| step_problems(s, 0)).map(|p| (id.to_string(), p)));
             let image = job["container"]["image"].as_str().or(job["container"].as_str()).unwrap_or_default();
-            if !image.is_empty() && !image.contains("${{") && !image.starts_with(OUR_IMAGES) && !image.contains("@sha256:") {
+            if !image.is_empty() && !image.contains("${{") && !image.starts_with(&our_images()) && !image.contains("@sha256:") {
                 out.insert((id.to_string(), format!("an image of others under a name that can move: {image}")));
             }
         }
@@ -601,7 +605,7 @@ fn the_control_counts_a_new_secret_a_new_action_and_a_local_action_that_compiles
     for (image, n) in [
         ("someone/image:latest", 1),
         ("someone/image:latest@sha256:0a1b", 0),
-        ("dev.decryptology.net/decryp7/paddock-ci:v3", 0),
+        (&format!("{}paddock-ci:v3", our_images()), 0),
     ] {
         for container in [
             format!("    container: {image}\n"),
