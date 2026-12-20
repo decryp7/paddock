@@ -4971,3 +4971,12 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
+
+## 2026-12-20: the merge-check row of the push (fix/push-checks-every-merge)
+
+- **What:** `./dev merge check --no-generators <merge>... ` or `--range <base>..<tip>` (the merges the range holds that `origin/main` lacks), four
+  merges at a time, each its own measurement (`merge_check::check_many`).
+- **Measured** (debug binary of the branch, the first 1, 5 and 20 first-parent merges of origin/main 10296e2649, one run each, Mac mini at a
+  1-minute load of 67): 1 merge 5.8 s (the single-merge form: it also runs the stale-base and reverted-base steps), 5 merges 11.6 s, 20 merges
+  19.0 s (about 1 s a merge once four run at once). The real branches waiting that day: 1 to 22 merges in 1.7 to 14.7 s.
+- **Not measured:** a quiet machine; the push row inside a whole `./dev check --pre-push`.
