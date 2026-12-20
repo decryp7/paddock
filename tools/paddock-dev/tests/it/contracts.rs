@@ -49,7 +49,7 @@ fn configs() -> Vec<(String, Value)> {
 }
 
 #[test]
-fn tree_every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_exist() {
+fn every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_exist() {
     let tracked = tracked();
     let have: BTreeSet<String> = configs().into_iter().map(|(a, _)| a).collect();
     let cfg = configs();
@@ -792,7 +792,7 @@ mod doc_examples {
     }
 
     #[test]
-    fn tree_no_rust_doc_comment_holds_a_runnable_example() {
+    fn no_rust_doc_comment_holds_a_runnable_example() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let ls = paddock_proc::command("git")
             .current_dir(&root)

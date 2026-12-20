@@ -25,9 +25,29 @@ use serde_json::{Value, json};
 /// golden `ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main` is the control).
 pub const MODE: &str = "whole-tree-class";
 
-/// The nextest filterset of the class: every cost class's filter, one clause each.
+/// Tests that walk or read the whole tree and keep their names, so a developer's push (which leaves the `graph_` and `tree_` prefixes
+/// out of `tests tools/paddock-dev`, decision 450) still runs them as before, and the landing run's class holds them too: they run in
+/// both places. By full test name (`<module>::<test>` of the `paddock-dev::it` binary); a test that walks the tree and is not named
+/// here or by a class prefix is a gap the audit `tree::tree_a_test_that_reads_the_real_tree_model_is_named_for_the_whole_tree_class`
+/// does not see (it reads model builders only, and names that blind spot).
+pub const WALKERS: &[&str] = &[
+    "contracts::every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_exist",
+    "contracts::doc_examples::no_rust_doc_comment_holds_a_runnable_example",
+    "locks::every_tracked_lockfile_outside_the_golden_fixture_is_a_target",
+    "job_model::the_check_reads_the_real_tree_and_finds_no_model_problem",
+    "test_results_producers::every_nextest_ci_profile_writes_junit",
+    "test_results_producers::every_vitest_target_writes_its_json_report_under_the_folder_the_action_collects",
+    "test_results_producers::every_playwright_config_adds_the_json_results_reporter",
+];
+
+/// The nextest filterset of the class: every cost class's filter and the [`WALKERS`] by exact name, one clause each.
 pub fn class_filter() -> String {
-    Class::ALL.iter().map(|c| c.filter()).collect::<Vec<_>>().join(" | ")
+    Class::ALL
+        .iter()
+        .map(|c| c.filter())
+        .chain(WALKERS.iter().map(|n| format!("test(={n})")))
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// Whether every changed file is prose no audit reads (an empty list is not).

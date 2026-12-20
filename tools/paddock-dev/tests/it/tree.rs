@@ -1390,3 +1390,16 @@ fn tree_the_whole_tree_audit_sees_a_planted_test_and_a_helper_of_one_level_and_i
     assert!(unclassed_whole_tree_tests(fixture).is_empty(), "a fixture repository is not the real tree");
     assert!(unclassed_whole_tree_tests(&planted.replace("plan_reads_everything", "live_plan")).is_empty());
 }
+
+#[test]
+fn tree_every_named_whole_tree_walker_is_a_test_that_exists() {
+    // A renamed or deleted walker would leave a `test(=name)` clause that selects nothing (the class filter then says nothing, ER-33).
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for name in paddock_dev::plan_whole_tree::WALKERS {
+        let (module, test) = (name.split("::").next().unwrap(), name.rsplit("::").next().unwrap());
+        let text = std::fs::read_to_string(manifest.join("tests/it").join(format!("{module}.rs"))).unwrap();
+        let found = functions(&text).iter().any(|f| f.test && f.name == test);
+        assert!(found, "{name}: no #[test] fn {test} in tests/it/{module}.rs; fix WALKERS (plan_whole_tree)");
+    }
+}
+
