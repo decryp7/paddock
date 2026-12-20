@@ -72,6 +72,9 @@ pub const STATE_MISMATCH_WHAT: &str = "infra: Gitea state disagrees with the log
 /// runner's work root answered `Operation not permitted`.
 pub const DISK_ACCESS_WHAT: &str = "infra: runner lost disk access";
 
+/// What a job whose runner went away is called ("infra: runner <name> lost"; the table names it without the runner).
+pub const RUNNER_LOST_WHAT: &str = "infra: runner lost";
+
 /// What a job whose checkout lost the connection to the server is called in a report (run 11269, job 81786, 2026-12-20).
 pub const CHECKOUT_LOST_WHAT: &str = "infra: the checkout lost its connection to the server";
 
@@ -348,21 +351,87 @@ pub fn start_check_failed(job: &TimedJob, log: Option<&str>) -> bool {
 /// A shape of a failed job: its steps and log say whether it is this one.
 type Shape = fn(&TimedJob, Option<&str>) -> bool;
 
-/// The shapes of a failed job that a rerun of that job settles: a job of these that passed in the deciding attempt is accepted, named once.
-/// One table, read by the verdict reader's earlier attempts through [`rerun_accepts`] (ER-22). A shape alone never accepts: the verdict
-/// reader reads the job's own record first, and a failing record stays red.
-const ACCEPTED_AFTER_RERUN: [(Shape, &str); 3] = [
-    (state_mismatch, STATE_MISMATCH_WHAT),
-    (start_check_failed, START_CHECK_WHAT),
-    (checkout_lost_server, CHECKOUT_LOST_WHAT),
+/// Whether a passed rerun of a job of a shape counts for a landing (ER-8: a proven infrastructure fault). Every entry of
+/// [`RERUN_TABLE`] says so itself: there is no default, so a new shape must decide, and a fault that is not proven without doubt stays
+/// [`Landing::Refused`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    /// A passed rerun counts. Holds why the fault is proven (one line).
+    Counts(&'static str),
+    /// A passed rerun does not count for a landing. Holds why it is not proven.
+    Refused(&'static str),
+}
+
+/// A shape of a failed job, what it is called, and whether its passed rerun counts for a landing.
+type Entry = (Shape, &'static str, Landing);
+
+/// Every infra shape of this module and what a passed rerun of it does for a landing. One table, read by the verdict reader's earlier
+/// attempts through [`rerun_accepts`] (ER-22), and a test that every `*_WHAT` of the module is in it. A shape alone never accepts: the
+/// verdict reader reads the job's own record first, and a failing record stays red.
+const RERUN_TABLE: [Entry; 8] = [
+    (
+        state_mismatch,
+        STATE_MISMATCH_WHAT,
+        Landing::Counts(
+            "Gitea says failed while the job's own log ends `Job succeeded` with no failed step, or nothing ran and there is no log; no result record failing (decision 388)",
+        ),
+    ),
+    (
+        start_check_failed,
+        START_CHECK_WHAT,
+        Landing::Counts("`./dev start-check` ended the job with its own verdict line before any work of ours began (decision 688)"),
+    ),
+    (
+        checkout_lost_server,
+        CHECKOUT_LOST_WHAT,
+        Landing::Counts(
+            "git's own error shows the server connection died in the checkout, before any step of ours ran; the failed steps are the checkout and the actions that need its files",
+        ),
+    ),
+    (
+        |job, log| upload_timeout(&job.failed_steps, log),
+        UPLOAD_TIMEOUT_WHAT,
+        Landing::Refused(
+            "the upload failed after the work ran; it is not proven that the uploaded result matches the passed rerun (rule 54 reruns it, a landing does not count it)",
+        ),
+    ),
+    (
+        teardown_stall,
+        TEARDOWN_STALL_WHAT,
+        Landing::Refused("a lost report is judged by the verdict readers' own proof (decisions 137 and 172), not by this table"),
+    ),
+    (
+        |_, log| disk_access_lost(log),
+        DISK_ACCESS_WHAT,
+        Landing::Refused("the runner's disk was damaged in an unknown way; only a rerun of that job alone by rule 54"),
+    ),
+    (
+        follows,
+        FOLLOW_ON_WHAT,
+        Landing::Refused("it only reports another job's failure; it follows that job's own entry"),
+    ),
+    (
+        |_, _| false,
+        RUNNER_LOST_WHAT,
+        Landing::Refused("a lost runner needs the server's runner list, which this table has no access to; rule 54 reruns it alone"),
+    ),
 ];
 
-/// What `job`'s failure is called when a passed rerun settles it ([`ACCEPTED_AFTER_RERUN`]), or `None`.
+/// What `job`'s failure is called when a passed rerun settles it for a landing ([`RERUN_TABLE`]: an entry that is [`Landing::Counts`]),
+/// or `None`.
 pub fn rerun_accepts(job: &TimedJob, log: Option<&str>) -> Option<&'static str> {
-    ACCEPTED_AFTER_RERUN
+    RERUN_TABLE
         .iter()
-        .find(|(shape, _)| shape(job, log))
-        .map(|(_, what)| *what)
+        .find(|(shape, _, landing)| matches!(landing, Landing::Counts(_)) && shape(job, log))
+        .map(|(_, what, _)| *what)
+}
+
+/// The proof of a counting entry, for the notice and the body of a change that adds one.
+pub fn rerun_proof(what: &str) -> Option<&'static str> {
+    RERUN_TABLE.iter().find_map(|(_, w, l)| match l {
+        Landing::Counts(p) if *w == what => Some(*p),
+        _ => None,
+    })
 }
 
 /// An upload timeout: the log shows both parts of it AND every failed step is an upload step (there is at least one). A log that shows
@@ -640,6 +709,38 @@ mod tests {
             classify(&job(&[composite], &[composite]), Some(&log)),
             Fault::Infra(START_CHECK_WHAT)
         );
+    }
+
+    /// ER-8 for a landing: only these shapes count after a passed rerun. A new `*_WHAT` of this module must be in the table (so it must
+    /// decide), and the counting ones are exactly these three.
+    #[test]
+    fn every_infra_shape_decides_whether_its_rerun_counts_for_a_landing() {
+        let src = include_str!("infra.rs");
+        let consts: Vec<&str> = src
+            .lines()
+            .filter_map(|l| l.strip_prefix("pub const ")?.split(':').next())
+            .filter(|n| n.ends_with("_WHAT") && !n.starts_with("NEXT"))
+            .collect();
+        assert!(consts.len() >= 8, "{consts:?}");
+        for name in consts {
+            let in_table = src
+                .split("const RERUN_TABLE")
+                .nth(1)
+                .unwrap()
+                .split("pub fn rerun_accepts")
+                .next()
+                .unwrap();
+            assert!(
+                in_table.contains(&format!("{name},")),
+                "{name} has no entry in RERUN_TABLE: decide whether its rerun counts"
+            );
+        }
+        let counting: Vec<&str> = RERUN_TABLE
+            .iter()
+            .filter(|e| matches!(e.2, Landing::Counts(_)))
+            .map(|e| e.1)
+            .collect();
+        assert_eq!(counting, [STATE_MISMATCH_WHAT, START_CHECK_WHAT, CHECKOUT_LOST_WHAT]);
     }
 
     #[test]
