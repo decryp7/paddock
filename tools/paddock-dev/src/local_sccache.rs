@@ -1748,7 +1748,7 @@ mod tests {
 
     fn child_of(arg: &str, backend: &Backend, parent: &HashMap<String, String>) -> Vec<(String, String)> {
         let server = Server {
-            bin: Path::new("/h/tools/sccache/0.20.1/sccache"),
+            bin: Path::new("/h/tools/sccache/0.22.0/sccache"),
             run: Path::new("/h/sccache-run"),
             backend,
             creds: None,
@@ -1882,7 +1882,7 @@ mod tests {
         };
         let mut fake = StandIn::new(dir, "sccache")
             .records_args()
-            .stdout("sccache 0.20.1")
+            .stdout("sccache 0.22.0")
             .when_args(&["--stop-server"], Actions::new())
             .when(
                 &Case::new()
@@ -2242,7 +2242,7 @@ mod tests {
         let stage = home.path().join("stage").join(&name);
         std::fs::create_dir_all(&stage).unwrap();
         let packed = paddock_testkit::StandIn::new(&stage, "sccache")
-            .stdout("sccache 0.20.1")
+            .stdout("sccache 0.22.0")
             .files()
             .unwrap();
         paddock_testkit::exe::write_program(stage.join(&packed.program_name), packed.bundled()).unwrap();
@@ -2432,7 +2432,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             // The tool cache's layout: <home>/tools/sccache/<version>/{sccache,shim/sccache} and <home>/sccache-run.
             let home = d.path().join("home");
-            let bin_dir = home.join("tools").join("sccache").join("0.20.1");
+            let bin_dir = home.join("tools").join("sccache").join("0.22.0");
             let run = home.join("sccache-run");
             std::fs::create_dir_all(&bin_dir).unwrap();
             std::fs::create_dir_all(&run).unwrap();
@@ -2664,9 +2664,9 @@ mod tests {
 
     #[test]
     fn off_unix_the_wrapper_is_the_binary_itself_and_on_unix_a_shim_beside_it() {
-        let bin = Path::new("/t/sccache/0.20.1/sccache");
+        let bin = Path::new("/t/sccache/0.22.0/sccache");
         assert_eq!(shim_for(bin, false), bin);
-        assert_eq!(shim_for(bin, true), Path::new("/t/sccache/0.20.1/shim/sccache"));
+        assert_eq!(shim_for(bin, true), Path::new("/t/sccache/0.22.0/shim/sccache"));
     }
 
     #[test]
@@ -2677,7 +2677,7 @@ mod tests {
             why.contains("cc-rs") && why.contains("clang-cl") && why.contains("./dev sccache env"),
             "{why}"
         );
-        let ours = declined(&env(&[("RUSTC_WRAPPER", "/t/sccache/0.20.1/shim/sccache")])).unwrap();
+        let ours = declined(&env(&[("RUSTC_WRAPPER", "/t/sccache/0.22.0/shim/sccache")])).unwrap();
         assert!(!ours.contains("cc-rs"), "our own shim is not the cause: {ours}");
         // Positive control: another wrapper gets the short message.
         let other = declined(&env(&[("RUSTC_WRAPPER", "/opt/bin/other")])).unwrap();
@@ -2953,7 +2953,7 @@ mod tests {
         let rw = |a: Actions| a.stdout("Effective cache mode            ReadWrite");
         let installed = StandIn::new(dir, "sccache")
             .records_args()
-            .stdout("sccache 0.20.1")
+            .stdout("sccache 0.22.0")
             .when_args(&["--start-server"], Actions::new())
             .when_args(&["--stop-server"], Actions::new().writes(&stopped, ""))
             .when(
@@ -3078,7 +3078,7 @@ mod tests {
         let (b, _) = choose(&e, &|_| Ok(())).unwrap();
         let creds = read_creds(&e).unwrap();
         let server = Server {
-            bin: Path::new("/h/tools/sccache/0.20.1/sccache"),
+            bin: Path::new("/h/tools/sccache/0.22.0/sccache"),
             run: Path::new("/h/sccache-run"),
             backend: &b,
             creds: Some(&creds),
@@ -3308,14 +3308,14 @@ mod tests {
     fn the_wrapper_is_set_for_every_cargo_below_the_worktree_root_and_a_foreign_file_is_never_overwritten() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("wt");
-        let shim = Path::new("/h/tools/sccache/0.20.1/shim/sccache");
+        let shim = Path::new("/h/tools/sccache/0.22.0/shim/sccache");
         assert_eq!(ensure_machine_config(&root, shim).unwrap(), MachineConfig::Written);
         let file = root.join(".cargo").join("config.toml");
         let text = std::fs::read_to_string(&file).unwrap();
         let parsed: toml::Table = text.parse().unwrap();
         assert_eq!(
             parsed["build"]["rustc-wrapper"].as_str(),
-            Some("/h/tools/sccache/0.20.1/shim/sccache"),
+            Some("/h/tools/sccache/0.22.0/shim/sccache"),
             "{text}"
         );
         assert_eq!(
@@ -3420,7 +3420,7 @@ mod tests {
         };
         let mut fake = StandIn::new(&dir, "sccache")
             .records_args()
-            .stdout("sccache 0.20.1")
+            .stdout("sccache 0.22.0")
             .when_args(&["--start-server"], Actions::new())
             .when_args(&["--stop-server"], Actions::new().writes(&stopped, ""))
             .when(
@@ -3679,16 +3679,16 @@ mod tests {
     fn the_listener_is_ours_when_it_runs_a_sccache_binary_of_the_tool_home_in_any_version_and_stats_give_the_request_count() {
         let tools = Path::new("h/tools/sccache");
         for ours in [
-            "h/tools/sccache/0.20.1/sccache",
+            "h/tools/sccache/0.22.0/sccache",
             "h/tools/sccache/0.19.0/sccache",
-            "h/tools/sccache/0.20.1/sccache --start-server",
+            "h/tools/sccache/0.22.0/sccache --start-server",
         ] {
             assert!(is_our_program(ours, tools), "{ours}");
         }
         for other in [
-            "h/tools/sccache/0.20.1/sccache-other",
-            "h/tools/sccache/0.20.1/shim/sccache",
-            "h/tools/sccache-x/0.20.1/sccache",
+            "h/tools/sccache/0.22.0/sccache-other",
+            "h/tools/sccache/0.22.0/shim/sccache",
+            "h/tools/sccache-x/0.22.0/sccache",
             "usr/local/bin/sccache",
             "",
         ] {
