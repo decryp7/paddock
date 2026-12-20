@@ -603,6 +603,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); a tag's tools below may compile.
+      - uses: ./.gitea/actions/build-jobs
+
       # cargo-deny comes with the image; cargo-about does not. Pinned: the committed notices are its output, and a new
       # release can find more licence texts (0.9.3 found five more than 0.9.2 on 2026-10-28); bump it together with
       # scripts/notices/generate.sh's output.
