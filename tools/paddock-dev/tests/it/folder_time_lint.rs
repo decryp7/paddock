@@ -18,17 +18,15 @@
 //! finding is a place to read and a clean scan is not a proof: a handle passed to another function or returned, and a runtime guard
 //! (`if cfg!(windows) { return; }`).
 //!
-//! Report-only (ER-41): from 2026-12-05, the day it was written (branch fix/heavy-install-windows-folder-time), the live test prints each
-//! finding as a `::warning::` line and passes. It blocks once its first green run on the real tree is recorded here ([`REPORT_ONLY`]
-//! becomes false); review 2026-12-19, and it is deleted then if it caught nothing. The positive control below goes red when the detector
-//! goes blind (ER-33), and `member_audits` fails when this module leaves the `member-audits` profile.
+//! It blocks (ER-41): written 2026-12-05 as report-only (branch fix/heavy-install-windows-folder-time), it has had 0 findings on the real
+//! tree, and the review date 2026-12-19 passed, so it blocks from 2026-12-21. A split `File::open(..)` chain in a
+//! closure went through the push hook on feat/runs-timeline for exactly this reason: a report-only check prints a line nobody reads. The
+//! positive control below goes red when the detector goes blind (ER-33), and `member_audits` fails when this module leaves the
+//! `member-audits` profile.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 use syn::visit::Visit;
-
-/// True while the audit only reports (ER-41); see the module documentation for when it flips.
-const REPORT_ONLY: bool = true;
 
 /// The text of a `cfg` attribute's condition, or `None` for another attribute.
 fn cfg_condition(attr: &syn::Attribute) -> Option<String> {
@@ -305,11 +303,7 @@ fn no_code_under_tools_crates_or_apps_sets_a_time_through_file_open() {
             "::warning file={file},line={line}::{what} sets a time with File::open(..) and .set_modified(..), which is \"Access is denied\" on Windows for a folder. Next step: call paddock_env::file_time::set_modified (a test: paddock_testkit::file_time::set_folder_time), or gate the item with #[cfg(unix)]"
         );
     }
-    assert!(
-        REPORT_ONLY || found.is_empty(),
-        "{} hand-made time setting(s): {found:?}",
-        found.len()
-    );
+    assert!(found.is_empty(), "{} hand-made time setting(s): {found:?}", found.len());
 }
 
 /// ER-33, the positive control: each hand-made form, in test or product code, is found, and the forms the audit allows are not, so a detector that
@@ -359,8 +353,8 @@ fn each_hand_made_form_is_found_and_the_allowed_forms_are_not() {
         "a file under tests/ is test code"
     );
     // The shape of a retention test (branch feat/runs-timeline, 2026-12-21): a closure inside a test, the chain split over lines, the
-    // folder in a variable named `d`. It went through the push hook and the touched tests unflagged only because this audit is
-    // report-only ([`REPORT_ONLY`]); the detector sees it.
+    // folder in a variable named `d`. It went through the push hook and the touched tests unflagged because this audit was
+    // report-only then; the detector sees it.
     let split = "#[test]\nfn t() {\n    let make = |name: &str| {\n        let d = root.join(name);\n        std::fs::File::open(&d)\n            .unwrap()\n            .set_modified(now)\n            .unwrap();\n        d\n    };\n}\n";
     assert_eq!(
         hand_made(split, false).unwrap(),
