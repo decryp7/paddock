@@ -174,6 +174,18 @@ all matching `target.<cfg>` entries are joined. Developers' worktrees write no `
 Agents' builds use one local sccache 0.22.0 (the CI pin and checksums, `tools/paddock-dev/src/ci_setup_rust.rs`), set by Paddock's
 tools and never by your shell profile (user decision 2026-11-16; docs/research/sccache-basedirs-2026-11-16.md):
 
+- **The switch from 0.20.1 to 0.22.0 (decision 826 of 2026-12-20).** The running server keeps its release until `./dev sccache restart`.
+  The restart first puts this release's shim, its launcher copy (`<tools>/sccache/<version>/launch`, a copy of the tool that pins the
+  release), the file `launcher` and the shared configuration (`<worktree root>/.cargo/config.toml`) on the pinned release, so a compile
+  that arrives while the server is down starts the pinned release and not the one the main checkout pins. It asks and stops the running
+  server with the program it runs (a 0.22.0 client cannot read a 0.20.1 server's `--show-adv-stats`: exit 2), waits for compiles in flight,
+  starts the pinned one and then checks what holds: the program on the port, the launcher file and the configuration. A server of another
+  release on the port after the start is a failure with its next step, never a success. Unreadable statistics stop nothing and are never
+  reported as "busy". **Right after the switch, merge main into every active worktree.** A tool that still pins 0.20.1 does not stay
+  usable beside a 0.22.0 server: once that server has compiled something, the 0.20.1 client exits 2 on `--show-adv-stats` ("Mismatch of
+  client/server versions?") and its `sccache env` turns the cache off ("building without the compile cache"), so such a worktree builds
+  without the cache until main is merged into it. (The reviewer measured this on private ports in both directions; an earlier exit 0 of mine was taken before the server's first compile.) A 0.20.1 shim that still runs reads the launcher file, which an old tool rewrites to the
+  main checkout's old `./dev` when it prepares; the 0.22.0 tools write it back.
 - `eval "$(./dev sccache env)"` installs the pinned release into `<PADDOCK_DEV_HOME or ~/.paddock-dev>/tools/sccache/0.22.0/` (never
   `~/.cargo`), starts the one server on the default port 4226, and prints `export RUSTC_WRAPPER=...` lines for that shell. Run it
   once per machine to install; the push gates and `./dev gen check` then use the installed copy by themselves and never download.

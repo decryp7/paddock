@@ -101,6 +101,26 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
+
+- **Commit:** see the branch tip; base f4e776ac54
+- **Machine:** Mac mini, shared; the 1-minute load was 57 to 74 throughout, so there was no quiet moment (the numbers are an indication, benchmarks.md rule 2)
+- **Build:** debug build of `tools/paddock-dev` (what `./dev` runs)
+- **Command:** `./dev check unresolved --range origin/main..HEAD` (the row's command: the planner's model read at the merge base and at the tip; no compile, no test)
+- **Runs:** 1 run at load about 57, then 5 runs one after the other at load 65 to 74
+- **Numbers:**
+
+  | Measure | Before | After | Source |
+  |---|---|---|---|
+  | cost of the row on a push | no row: 0 s | 4.1 s (load about 57); 5.8 to 8.4 s over 5 runs (load 65 to 74) | measured, `time` |
+  | a push with a computed `import()` in a spec (cc0675f344^2..cc0675f344) | green in `./dev check --pre-push`; four `tree::graph_` tests red on the landing | red in the row: file, line 16, the import, the next step | measured |
+  | the `tree::graph_` tests the push check does not run | 185.3 s plus about 10 minutes of compiling | not run | measured earlier, see the lessons entry of run 11113 |
+
+- **Notes:** the row reads the same model `./dev plan --explain` uses (`repo_model::build_world`, twice: base and tip), so its cost is the
+  planner's own model build, not a new reader. A pair of quiet-machine runs (before and after, interleaved) is still due (ER-20); record it
+  here. The row is not static-first: it takes no `throttle` slot but runs for seconds, so it may be moved to `static_first` once a quiet run
+  shows it under about 5 s.
+
 ### 2026-12-17, static rows decide before any heavy row of a push starts (perf/no-heavy-after-static-red, speed lever 4)
 
 - **Commit:** see the branch tip; base 02b19d11d5
@@ -4945,15 +4965,45 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Hit rate across two checkouts**, `cargo build --locked` of `tools/throttle` (219 packages, 105 compiles through the wrapper), the
   second one from another path with the same sources, `SCCACHE_BASEDIRS` naming both, one server and one disk folder per version:
   0.22.0 100 of 105 hits (95.2%), 0.20.1 91 of 105 (86.7%). The first build is all misses in both (0 of 105).
-- **Built results.** Of 103 rlibs, 13 differ between two builds of the same source into two target folders with no cache at all (crates
-  that embed the build path); the same 13 differ between the cached and the uncached build, and no other. So the cache changes nothing
-  that a build does not change itself.
+- **Built results, and one wrong hit the review found.** In my build of `tools/throttle`, 13 of 103 rlibs differ between two builds of the
+  same source into two target folders with no cache at all, and the same 13 differ between the cached and the uncached build; for those
+  crates the cache added nothing. That is not a proof for every crate: the independent review (`review-sccache-8e4c7013/v22`, `hit.sh`
+  and `scan.py`) reproduced a wrong hit with 0.22.0 across two checkouts, because of the change of #3051 (the build folder is taken out of
+  env-dep values such as `OUT_DIR`):
+
+  | What the crate does | Across two checkouts with 0.22.0 |
+  |---|---|
+  | `include!(concat!(env!("OUT_DIR"), "/x.rs"))`: generated source included | right |
+  | `env!("OUT_DIR")` used as a value (a path in the output) | checkout 2 gets the path of checkout 1 |
+  | a path a build script passes with `cargo:rustc-env=NAME=<path>` | checkout 2 gets the path of checkout 1 |
+
+  None of our library code is affected, and none of the 1,366 of the 1,516 crates of our lockfiles that the review scanned (alsa-sys is settled: the library only uses `include!`); test programs are not
+  cached. A check that refuses `env!("OUT_DIR")` outside `include*!` in our library code, and path values in `cargo:rustc-env`, and the
+  scan as something to repeat when a lockfile changes, are proposed as their own branch (not built here).
 - **Old and new share entries, both ways, on the disk folder and on the S3 prefix.** A 0.22.0 server on the disk folder of a 0.20.1 run:
   5 of 5 hits; on an empty disk and the 0.20.1 run's S3 prefix: 5 of 5; and the reverse, 5 of 5 both times (plain Rust metadata
-  compiles; a crate with an `OUT_DIR` env dependency was not separately measured, see #3051 below). A 0.20.1 client works against a
+  compiles; a crate with an `OUT_DIR` env dependency: see the wrong hit above). A 0.20.1 client works against a
   0.22.0 server and a 0.22.0 client against a 0.20.1 server; neither replaces the server.
 - **Keys.** `CARGO_INCREMENTAL`, `CARGO_TERM_COLOR` and `CARGO_PKG_NAME` still change the Rust key in 0.22.0 (so `CI_KEY_ENV` stays
   needed); `CARGO_TRIM_PATHS_*` no longer does (#3114: a compile that differs only by it is a hit; in 0.20.1 a miss).
 - **S3 settings (opendal 0.59.4, #2902).** The two-level chain with `SCCACHE_ENDPOINT=host:port`, `SCCACHE_S3_USE_SSL=false`,
   `SCCACHE_REGION=auto` and a key prefix wrote and read (GET 404 then PUT, later GET 200 as a hit) against the fake store.
-- **Not measured:** Linux and Windows binaries; the real store; a crate with an `OUT_DIR` env dependency across checkouts (#3051).
+- **Not measured by me:** Linux and Windows binaries; the real store.
+
+## 2026-12-20: The planner's fixture repository built once per machine (`golden::fixture_repo`, chore/c174-tests-it)
+
+- **Machine:** Apple M4 Pro, macOS 27.3; debug test binaries of a8def12b9d (before) and of this branch (after)
+- **Command:** each test alone with `--exact`, with a wrapper named `git` first in `PATH` that writes one line per start. The starts the program
+  under test makes itself (`dev plan`) are not in the counts: its environment is cleared.
+- **Counts:** one fixture was 42 starts, 35 of them for the 11 `step-*` commits that only the tests of `cases.json` read.
+
+  | Test | git starts before | After, template there | After, first test of the build |
+  |---|---|---|---|
+  | `recorded_command_line_cases_…` (9 fixtures) | 431 | 53 | 95 |
+  | `ci_plan_declares_a_scope_…` (9) | 387 | 9 | 51 |
+  | `a_member_run_narrows_nextest_…` (6) | 276 | 24 | 66 |
+  | `the_plan_job_log_and_outputs_…` (7) | 336 | 42 | 84 |
+- **Windows** (debug, one iteration, the four side by side, no nightly load; in the order of the table): run 11084 (a8def12b9d, before) 52.8, 43.6,
+  32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
+- **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
+  775 and 583 s in nightly 11079.
