@@ -1060,8 +1060,9 @@ impl SincePlan {
 
     /// ci.yml's plan job outputs for this rerun. `legs` is the matrix of every app (the plan for everything): the failed app
     /// legs are taken from it, a narrowed one with its filter and only its tests (`tests_only`). Only for a ci.yml run without
-    /// [`SincePlan::everything`]. The warnings (a failed leg that today's matrix no longer has) go to `warn`.
-    pub fn ci_outputs(&self, legs: &[Value], warn: &mut dyn FnMut(String)) -> Vec<(String, String)> {
+    /// [`SincePlan::everything`]. `bundle_all` is the matrix of every installer leg the register wants (rule 54, user decision 784 (e)): a
+    /// failed `bundle` leg reruns from it, whole. The warnings (a failed leg that today's matrix no longer has) go to `warn`.
+    pub fn ci_outputs(&self, legs: &[Value], bundle_all: &[Value], warn: &mut dyn FnMut(String)) -> Vec<(String, String)> {
         let keys: BTreeSet<&str> = self.reruns.iter().filter_map(|r| r.key.as_deref()).collect();
         // One boolean output per project of the job table (`paddock-dev` is `paddock_dev`); `apps` is the legs below.
         let mut out: Vec<(String, String)> = PROJECT_OUTPUTS
@@ -1113,6 +1114,29 @@ impl SincePlan {
                 }
             }
         }
+        // The installer legs of a rerun: each failed `bundle (app, os)` job reruns its own leg, whole (the job has no narrower scope).
+        let mut bundle_legs: Vec<Value> = Vec::new();
+        for r in self.reruns.iter().filter(|r| r.key.as_deref() == Some("bundle")) {
+            let is = |l: &Value, field: &str, want: &Option<String>| want.as_ref().is_none_or(|w| l[field].as_str() == Some(w.as_str()));
+            let mut found: Vec<Value> = bundle_all
+                .iter()
+                .filter(|l| is(l, "app", &r.leg.app) && is(l, "os", &r.leg.os))
+                .cloned()
+                .collect();
+            if found.is_empty() {
+                warn(format!(
+                    "::warning::the failed leg \"{}\" is not in today's installer matrix; every installer leg of {} reruns",
+                    r.name,
+                    r.leg.app.as_deref().unwrap_or("every app")
+                ));
+                found = bundle_all.iter().filter(|l| is(l, "app", &r.leg.app)).cloned().collect();
+            }
+            for l in found {
+                if !bundle_legs.contains(&l) {
+                    bundle_legs.push(l);
+                }
+            }
+        }
         let os_legs = |key: &str| -> String {
             let runs: Vec<&Rerun> = self.reruns.iter().filter(|r| r.key.as_deref() == Some(key)).collect();
             if runs.is_empty() || runs.iter().any(|r| r.leg.os.is_none()) {
@@ -1146,6 +1170,8 @@ impl SincePlan {
         out.extend([
             ("apps".into(), serde_json::to_string(&app_legs).unwrap_or_default()),
             ("any_app".into(), (!app_legs.is_empty()).to_string()),
+            ("bundle_legs".into(), serde_json::to_string(&bundle_legs).unwrap_or_default()),
+            ("any_bundle".into(), (!bundle_legs.is_empty()).to_string()),
             ("rerun_jobs".into(), serde_json::to_string(&keys).unwrap_or_default()),
         ]);
         // The legs of a job that reruns, or every leg whole: ci.yml has no fallback of its own.
@@ -1735,7 +1761,7 @@ mod tests {
             (Some(", 2/3"), Some("pkg-b pkg-e"))
         );
         let plan = plan_of(vec![r]);
-        let out: BTreeMap<String, String> = plan.ci_outputs(&[], &mut |_| {}).into_iter().collect();
+        let out: BTreeMap<String, String> = plan.ci_outputs(&[], &[], &mut |_| {}).into_iter().collect();
         let legs: Vec<Value> = serde_json::from_str(&out["crate_legs"]).unwrap();
         assert_eq!(legs.len(), 1, "only the failed partition: {legs:?}");
         assert_eq!(legs[0]["os"], "ubuntu-latest");
@@ -1773,7 +1799,7 @@ mod tests {
         let r = classify(&failed, Ok("no header\n"), "ci.yml", &expected);
         assert_eq!(r.key.as_deref(), Some("paddock-dev"));
         let plan = plan_of(vec![r]);
-        let out: BTreeMap<String, String> = plan.ci_outputs(&[], &mut |_| {}).into_iter().collect();
+        let out: BTreeMap<String, String> = plan.ci_outputs(&[], &[], &mut |_| {}).into_iter().collect();
         let legs: Vec<Value> = serde_json::from_str(&out["paddock_dev_legs"]).unwrap();
         assert_eq!(legs.len(), 1, "only the failed partition: {legs:?}");
         assert_eq!(
@@ -1851,7 +1877,7 @@ mod tests {
             leg("spotter", "macos-latest", ""),
         ];
         let mut warned = Vec::new();
-        let out: BTreeMap<String, String> = plan.ci_outputs(&all_legs, &mut |w| warned.push(w)).into_iter().collect();
+        let out: BTreeMap<String, String> = plan.ci_outputs(&all_legs, &[], &mut |w| warned.push(w)).into_iter().collect();
         assert!(warned.is_empty(), "{warned:?}");
         assert_eq!(out["crates"], "true");
         assert_eq!(out["ui"], "true");
@@ -2021,7 +2047,7 @@ mod tests {
     #[test]
     fn the_project_outputs_are_every_project_of_the_job_table() {
         let out: Vec<String> = plan_of(vec![rerun("quick", Leg::default())])
-            .ci_outputs(&[], &mut |_| {})
+            .ci_outputs(&[], &[], &mut |_| {})
             .into_iter()
             .map(|(k, _)| k)
             .collect();
@@ -2029,7 +2055,7 @@ mod tests {
             assert!(out.contains(&output.to_string()), "{output} in {out:?}");
         }
         let c99: BTreeMap<String, String> = plan_of(vec![rerun("quick", Leg::default())])
-            .ci_outputs(&[], &mut |_| {})
+            .ci_outputs(&[], &[], &mut |_| {})
             .into_iter()
             .collect();
         assert_eq!(c99["c99"], "true", "the quick job's C99 step reruns");
@@ -2071,15 +2097,57 @@ mod tests {
         };
         let mut warned = Vec::new();
         let out: BTreeMap<String, String> = plan
-            .ci_outputs(&[leg("dyno", "ubuntu-latest", ""), leg("spotter", "ubuntu-latest", "")], &mut |w| {
-                warned.push(w)
-            })
+            .ci_outputs(
+                &[leg("dyno", "ubuntu-latest", ""), leg("spotter", "ubuntu-latest", "")],
+                &[],
+                &mut |w| warned.push(w),
+            )
             .into_iter()
             .collect();
         assert_eq!(warned.len(), 1);
         let apps: Vec<Value> = serde_json::from_str(&out["apps"]).unwrap();
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0]["app"], "dyno");
+    }
+
+    /// Rule 54, user decision 784 (e): a failed `bundle` leg reruns itself, whole and from the register's matrix, and only it; a leg today's
+    /// matrix no longer has reruns every leg of its app with a warning. A rerun that names no bundle leg writes none (the job stays off).
+    #[test]
+    fn a_failed_bundle_leg_reruns_its_own_installer_leg_and_no_other() {
+        let bundle = |app: &str, os: &str| json!({"app": app, "os": os, "bundles": "x", "sidecars": ""});
+        let all = [
+            bundle("shell-demo", "ubuntu-latest"),
+            bundle("shell-demo", "windows-latest"),
+            bundle("workbench-demo", "ubuntu-latest"),
+        ];
+        let failed = |app: &str, os: &str| Leg {
+            os: Some(os.into()),
+            app: Some(app.into()),
+            ..Leg::default()
+        };
+        let mut warned = Vec::new();
+        let out: BTreeMap<String, String> = plan_of(vec![rerun("bundle", failed("shell-demo", "windows-latest"))])
+            .ci_outputs(&[], &all, &mut |w| warned.push(w))
+            .into_iter()
+            .collect();
+        assert!(warned.is_empty(), "{warned:?}");
+        assert_eq!(out["any_bundle"], "true");
+        assert_eq!(out["rerun_jobs"], r#"["bundle"]"#);
+        let legs: Vec<Value> = serde_json::from_str(&out["bundle_legs"]).unwrap();
+        assert_eq!(legs, [bundle("shell-demo", "windows-latest")], "only the failed leg");
+        // The leg is gone from today's matrix: every leg of its app, with a warning.
+        let out: BTreeMap<String, String> = plan_of(vec![rerun("bundle", failed("shell-demo", "freebsd-latest"))])
+            .ci_outputs(&[], &all, &mut |w| warned.push(w))
+            .into_iter()
+            .collect();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert_eq!(serde_json::from_str::<Vec<Value>>(&out["bundle_legs"]).unwrap().len(), 2);
+        // Positive control: a rerun of another job leaves the installer job off.
+        let out: BTreeMap<String, String> = plan_of(vec![rerun("quick", Leg::default())])
+            .ci_outputs(&[], &all, &mut |_| {})
+            .into_iter()
+            .collect();
+        assert_eq!((out["bundle_legs"].as_str(), out["any_bundle"].as_str()), ("[]", "false"));
     }
 
     #[test]

@@ -124,3 +124,47 @@ fn every_reader_of_release_preparation_goes_through_the_one_function() {
         );
     }
 }
+
+// ---- the installers the counting ci.yml run owes (user decision 784 (e)) ----
+
+fn phased(apps: &str, preparation: &str) -> Register {
+    Register::parse(&format!(
+        "policy = \"p\"\nlast = []\nphase = \"foundation\"\nphase_apps = {apps}\nphase_decision = 431\nphase_decided = \"2026-12-16\"\nrelease_preparation = {preparation}\n"
+    ))
+    .expect("a register")
+}
+
+fn set(apps: &[&str]) -> BTreeSet<String> {
+    apps.iter().map(|a| a.to_string()).collect()
+}
+
+/// The wish: with a phase, its apps and the apps in release preparation, among the apps that declare installers; with none, every such
+/// app. An app that declares none is never wanted, whatever the register says (nothing could build it).
+#[test]
+fn the_register_wants_the_phase_apps_and_the_apps_in_release_preparation_among_those_that_declare_installers() {
+    let capable = set(&["shell-demo", "workbench-demo", "pitwall"]);
+    assert_eq!(
+        phased("[\"shell-demo\", \"workbench-demo\"]", "[]").bundles_wanted(&capable),
+        set(&["shell-demo", "workbench-demo"])
+    );
+    assert_eq!(
+        phased("[\"shell-demo\"]", "[\"pitwall\"]").bundles_wanted(&capable),
+        set(&["shell-demo", "pitwall"])
+    );
+    assert_eq!(
+        phased("[\"debrief\"]", "[]").bundles_wanted(&capable),
+        set(&[]),
+        "an app with no bundle block is not wanted"
+    );
+    assert_eq!(
+        with_preparation("[]").bundles_wanted(&capable),
+        capable,
+        "no phase: every app that declares installers"
+    );
+    // The real register: the demos are the phase and the wish names them (the positive control for the two tests above).
+    let real = register().bundles_wanted(&set(&["shell-demo", "workbench-demo", "pitwall"]));
+    assert!(
+        real.contains("shell-demo") && real.contains("workbench-demo") && !real.contains("pitwall"),
+        "{real:?}"
+    );
+}

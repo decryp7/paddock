@@ -226,6 +226,17 @@ fn primary_workspaces(graph: &RepoGraph, projects: &[paddock_repo_graph::model::
         .collect()
 }
 
+/// The apps whose installers the change reaches (`Selection.installers`: a release path of the app, rule 54 narrowed, user decision
+/// 2026-11-23), by app id. The counting run's `bundle` job builds them when the register wants them (user decision 784 (e)); a plan that
+/// is everything has its own answer (`plan["all"]`), which the caller reads first.
+pub fn installer_apps(reached: &Reached, world: &World) -> BTreeSet<String> {
+    selection(reached, &world.smoke)
+        .into_iter()
+        .filter(|(_, s)| s.installers)
+        .filter_map(|(id, _)| id.strip_prefix("app:").map(str::to_string))
+        .collect()
+}
+
 /// The graph's plan in the rule tables' JSON shape (`plan.rs` `affected`): the project flags, the apps and their halves, the reached
 /// packages and the reasons, plus `graph` (each narrowed project's [`narrowed`] record) and `planner: "graph"`; `root` holds the root
 /// projects' contracts. Every field comes from the model: the rule tables' plan is read for nothing.
@@ -240,6 +251,8 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
     }
     let apps: Vec<&String> = graph.apps.iter().filter(|a| runs(&format!("app:{a}"))).collect();
     out.insert("apps".into(), json!(apps));
+    // The apps whose installers the change reaches (rule 54, user decision 784 (e)): the counting run's `bundle` job builds the wanted ones.
+    out.insert("installers".into(), json!(installer_apps(reached, world)));
     let mut kinds = Map::new();
     let mut detail = Map::new();
     for a in &apps {
@@ -371,6 +384,8 @@ pub fn whole(graph: &RepoGraph, reason: &str) -> Value {
     }
     out.insert("docs".into(), json!(false));
     out.insert("apps".into(), json!(apps));
+    // Everything is reached, the installers too.
+    out.insert("installers".into(), json!(apps));
     let kinds: Map<String, Value> = apps.iter().map(|a| (a.to_string(), json!(["rust", "ui"]))).collect();
     out.insert("kinds".into(), Value::Object(kinds));
     // Everything is reached: every workspace is named, in full (an empty list), never left out (ER-33).

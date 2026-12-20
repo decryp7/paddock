@@ -124,6 +124,50 @@ fn set(k: &[Reach]) -> BTreeSet<Reach> {
     k.iter().copied().collect()
 }
 
+/// Rule 54, user decision 784 (e): ci.yml's `bundle` job is a release job (it uses the `bundle-app` action, a release action) that runs
+/// for every app, so what its action and the script the action runs change reaches each app as its INSTALLERS (`Release`), never as
+/// plumbing, and a setup-only action the action uses stays plumbing there. Positive control: without the `uses:` line of the action
+/// the script reaches nothing.
+#[test]
+fn the_bundle_action_and_its_script_reach_each_apps_installers_and_a_setup_only_action_does_not() {
+    let ci = format!(
+        "{CI}  bundle:\n    if: ${{{{ needs.plan.outputs.any_bundle == 'true' }}}}\n    steps:\n      - uses: ./.gitea/actions/bundle-app\n"
+    );
+    let action = "runs:\n  using: composite\n  steps:\n    - uses: ./.gitea/actions/setup-rust\n    - run: bash scripts/demo/bundle.sh\n";
+    let model_of = |action: &str| {
+        let m = repo(true)
+            .with(".gitea/workflows/ci.yml", &ci)
+            .with(".gitea/actions/bundle-app/action.yml", action)
+            .with("scripts/demo/bundle.sh", "#!/bin/sh\necho bundle\n");
+        let mut a = adapter();
+        a.decl.release_actions.insert("bundle-app".to_string());
+        let adapters: Vec<Box<dyn Extractor>> = vec![Box::new(a)];
+        let b = build(&m.paths(), &m, &adapters);
+        assert!(b.errors.is_empty(), "{:?}", b.errors);
+        b.model
+    };
+    let m = model_of(action);
+    assert!(
+        m.node("job:ci.yml#bundle").unwrap().release,
+        "a job using the bundle action is a release node"
+    );
+    for file in [".gitea/actions/bundle-app/action.yml", "scripts/demo/bundle.sh"] {
+        let r = projects(&m, file);
+        for app in ["app:dyno", "app:spotter"] {
+            assert_eq!(r[app], set(&[Reach::Release]), "{file} reaches {app}'s installers: {r:?}");
+        }
+    }
+    let s = projects(&m, ".gitea/actions/setup-rust/action.yml");
+    assert_eq!(
+        s["app:dyno"],
+        set(&[Reach::Plumbing]),
+        "a setup-only action stays plumbing through the bundle action: {s:?}"
+    );
+    let without = model_of(&action.replace("    - run: bash scripts/demo/bundle.sh\n", ""));
+    let r = projects(&without, "scripts/demo/bundle.sh");
+    assert!(!r.contains_key("app:dyno") && !r.contains_key("app:spotter"), "{r:?}");
+}
+
 #[test]
 fn every_ci_node_kind_is_emitted_and_owns_its_files() {
     let m = model(&repo(true));

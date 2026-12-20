@@ -343,6 +343,22 @@ impl Register {
             Some(p) => release.into_iter().filter(|(a, _)| p.apps.contains(a)).collect(),
         }
     }
+
+    /// The apps whose installers the counting `ci.yml` run owes (user decision 784 (e)), among `capable` (the apps with a `bundle` block):
+    /// with the phase set its apps and the apps in release preparation, with none every capable app. The one reader of the wish (ER-22):
+    /// the planner writes the record for these, `landing-held` asks the record about the same set.
+    pub fn bundles_wanted(&self, capable: &BTreeSet<String>) -> BTreeSet<String> {
+        match &self.phase {
+            None => capable.clone(),
+            Some(p) => p
+                .apps
+                .iter()
+                .chain(self.release_preparation.iter())
+                .filter(|a| capable.contains(*a))
+                .cloned()
+                .collect(),
+        }
+    }
 }
 
 /// The app of a release tag `refs/tags/<app>-v<version>` (`debrief-v1.2.0`, `shell-demo-v0.2.0`): the version starts with a digit, so the
@@ -485,6 +501,21 @@ pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, S
                 workflow,
             },
         );
+    }
+    Ok(out)
+}
+
+/// The apps of `src` that declare installers for the counting run: a `bundle` block in `apps/<app>/paddock.ci.json`.
+pub fn bundle_capable(src: &dyn Source) -> Result<BTreeSet<String>, String> {
+    let mut out = BTreeSet::new();
+    for app in src.apps()? {
+        let Some(text) = src.read(&format!("apps/{app}/paddock.ci.json"))? else {
+            continue;
+        };
+        let contract = serde_json::from_str::<Value>(&text).map_err(|e| format!("apps/{app}/paddock.ci.json is not JSON: {e}"))?;
+        if contract.get("bundle").is_some() {
+            out.insert(app);
+        }
     }
     Ok(out)
 }

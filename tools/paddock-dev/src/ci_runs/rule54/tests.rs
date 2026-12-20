@@ -422,7 +422,7 @@ fn a_red_that_is_not_only_the_act_gate_test_stays_red() {
 
 // ---- which apps, in which order ----
 
-fn target(app: &str, takes_gates: bool) -> (String, Target) {
+pub(super) fn target(app: &str, takes_gates: bool) -> (String, Target) {
     (
         app.to_string(),
         Target {
