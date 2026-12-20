@@ -221,6 +221,10 @@ fn supervised(
         use std::os::unix::process::CommandExt;
         // A terminal user keeps Ctrl-C going straight to the tool; otherwise it has its own group so a stop reaches its whole tree.
         if !std::io::stdin().is_terminal() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the shim waits for the tool and passes its stop on"
+            )]
             cmd.process_group(0);
         }
     }

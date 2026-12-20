@@ -1,4 +1,5 @@
 import { Debouncer, FrameScheduler, FrameThrottle } from './throttle';
+import { manualFrames } from '../../testing/helpers';
 import { bucketsForWidth, MAX_BUCKETS, MIN_BUCKETS } from './bucket-count';
 
 /** Frames the test advances by hand. */
@@ -44,11 +45,21 @@ describe('FrameThrottle', () => {
     t.cancel();
   });
 
-  it('uses animation frames by default', async () => {
-    const t = new FrameThrottle();
-    const task = vi.fn();
-    t.run(task);
-    await vi.waitFor(() => expect(task).toHaveBeenCalledOnce());
+  it('uses animation frames by default', () => {
+    // The default scheduler asks the global requestAnimationFrame at run time; the test owns that clock instead of waiting on a real frame.
+    const frames = manualFrames();
+    try {
+      const t = new FrameThrottle();
+      const task = vi.fn();
+      t.run(task);
+      expect(frames.pending).toBe(1);
+      expect(task).not.toHaveBeenCalled();
+      frames.flush();
+      expect(task).toHaveBeenCalledOnce();
+      expect(t.pending).toBe(false);
+    } finally {
+      frames.restore();
+    }
   });
 });
 
