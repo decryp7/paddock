@@ -139,7 +139,8 @@ here="$(dirname "$0")"
 ask() { exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT" || exit 7; printf '%s\n' "$1" >&3; out=$(cat <&3); [ -n "$out" ] || exit 8; printf '%s\n' "$out"; }
 case "$1" in
   --version) echo "sccache 0.22.0" ;;
-  --start-server) echo start >>"$here/calls" ;;
+  # Like the real one, it returns once the server listens (a condition, bounded at about 5 s), or at once when nothing will ever listen.
+  --start-server) echo start >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null && break; [ -e "$here/nolisten" ] && break; sleep 0.05; done ;;
   --stop-server) echo stop >>"$here/calls" ;;
   --show-adv-stats) [ -e "$here/failstats" ] && exit 5; ask stats ;;
   *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}|${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >>"$here/envs"; if [ -e "$here/failcompile" ]; then echo "sccache: error: Can't assign requested address (os error 49)" >&2; exit 2; fi; ask compile ;;
@@ -629,6 +630,7 @@ fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
             Prep::ClosedPort => {
                 let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
                 w.env.insert("SCCACHE_SERVER_PORT".into(), free.to_string());
+                std::fs::write(tools.with_file_name("nolisten"), "").unwrap();
             }
             Prep::FailCompile => std::fs::write(tools.with_file_name("failcompile"), "").unwrap(),
             Prep::OlderRelease => {
