@@ -7,8 +7,9 @@ import { ViewPrefs } from '../../core/view-prefs';
 import { HealthStore } from '../../state/health.store';
 import { HealthPage } from './health-page';
 
-function render(fail: string[] = []) {
+function render(fail: string[] = [], hold: string[] = []) {
   const mock = new MockBackend({ latencyMs: 0, now: () => 1_700_000_000_000, fail: new Set(fail) });
+  for (const name of hold) mock.hold(name);
   TestBed.configureTestingModule({ providers: [{ provide: BACKEND, useValue: mock }, provideRouter([])] });
   const f = TestBed.createComponent(HealthPage);
   f.detectChanges();
@@ -133,6 +134,36 @@ describe('dy-health-page', () => {
       toggles(el)[1]!.click();
       await settle(f);
       expect(el.querySelectorAll('[aria-label="Start-up items"] [role="row"][data-key]').length).toBe(total - os - signed);
+    });
+
+    it('cannot be used until the score above it and its own counts are there, so their arrival never moves a filter being pressed', async () => {
+      const { f, el, mock } = render();
+      const boxes = () => [...el.querySelectorAll<HTMLInputElement>('[aria-label="Hide from the list"] input')].map((i) => i.disabled);
+      expect(boxes()).toEqual([true, true]);
+      await settle(f);
+      expect(boxes()).toEqual([false, false]);
+      // Read again after a change: a filter in use stays usable.
+      mock.hold('startupOverview');
+      TestBed.inject(ViewPrefs).setStartupFilter({ hideOs: true, hideSigned: false });
+      await settle(f);
+      expect(boxes()).toEqual([false, false]);
+    });
+
+    it.each(['health', 'startupOverview'])('can be used when %s failed: an error moves nothing later', async (name) => {
+      const { f, el } = render([name]);
+      await settle(f);
+      expect([...el.querySelectorAll<HTMLInputElement>('[aria-label="Hide from the list"] input')].map((i) => i.disabled)).toEqual([false, false]);
+    });
+
+    it('waits for the score while the list is already there', async () => {
+      const { f, el, mock } = render([], ['health']);
+      await settle(f);
+      const signed = () => el.querySelector<HTMLInputElement>('[data-testid="hide-signed"] input')!;
+      expect(el.querySelectorAll('[role="row"][data-key]').length).toBeGreaterThan(0);
+      expect(signed().disabled).toBe(true);
+      mock.release('health');
+      await settle(f);
+      expect(signed().disabled).toBe(false);
     });
 
     it('remembers the choice for the next visit', async () => {
