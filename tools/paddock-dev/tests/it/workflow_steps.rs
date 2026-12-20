@@ -17,7 +17,7 @@ pub(crate) fn workflows() -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "yml"))
+        .filter(|p| is_yaml(p))
         .map(|p| {
             (
                 p.file_name().unwrap().to_string_lossy().into_owned(),
@@ -28,6 +28,11 @@ pub(crate) fn workflows() -> Vec<(String, String)> {
     out.sort();
     assert!(out.len() > 5, "the scan found only {} workflows: it is broken", out.len());
     out
+}
+
+/// Gitea runs both spellings.
+fn is_yaml(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "yml" || e == "yaml")
 }
 
 /// The steps of every job of a workflow text: `(job id, steps)`.
@@ -124,104 +129,211 @@ fn the_control_sees_a_run_number_given_as_a_run_id() {
     assert_eq!(run_number_as_run_id(text).len(), 1);
 }
 
-/// The steps of `text` (a workflow or a shared action) that receive artifacts with an action that unpacks them: an entry or an artifact
-/// name with `..` then replaces any file of the job, also the script a later step runs with a credential (shown on 2026-12-20 with the
-/// pinned ChristopherHX/gitea-download-artifact). `conformance/ci/receive-artifacts.mjs` takes named entries to paths the caller writes.
-fn unpacking_downloads(text: &str) -> usize {
-    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
-    let action = doc["runs"]["steps"].as_vec().cloned().unwrap_or_default();
-    let steps = jobs(text).into_iter().flat_map(|(_, steps)| steps).chain(action);
-    let unpacks = |s: &Yaml| {
-        let uses = s["uses"].as_str().unwrap_or_default().to_ascii_lowercase();
-        uses.contains("download") && uses.contains("artifact")
-    };
-    steps.filter(unpacks).count()
+/// The one action that may have an artifact in its name: it only uploads. Any version, but pinned to a commit.
+const UPLOAD: &str = "ChristopherHX/gitea-upload-artifact@";
+
+/// How many `uses:` of `text` (a workflow or a shared action, at any depth) may unpack an artifact: an entry or an artifact name with `..`
+/// then replaces any file of the job, also the script a later step runs with a credential (shown on 2026-12-20 with the pinned
+/// ChristopherHX/gitea-download-artifact). So every action with "artifact" in its name counts, whatever it says it does, and so does a local
+/// action from outside `.gitea`, which this test would not read. `conformance/ci/receive-artifacts.mjs` takes named entries to paths the
+/// caller writes. Not seen: an action that unpacks without saying so in its name, and a `run:` that downloads and unpacks.
+pub(super) fn unpacking_downloads(text: &str) -> usize {
+    fn count(node: &Yaml) -> usize {
+        match node {
+            Yaml::Array(a) => a.iter().map(count).sum(),
+            Yaml::Hash(h) => h
+                .iter()
+                .map(|(k, v)| match (k.as_str(), v.as_str()) {
+                    (Some("uses"), Some(uses)) => usize::from(refused(uses)),
+                    _ => count(v),
+                })
+                .sum(),
+            _ => 0,
+        }
+    }
+    fn refused(uses: &str) -> bool {
+        let pinned = |commit: &str| commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+        let upload = uses.strip_prefix(UPLOAD).is_some_and(pinned);
+        // `.paddock` is the second checkout of this repository in the release jobs.
+        let ours = ["./.gitea/", "./.paddock/.gitea/"].iter().any(|p| uses.starts_with(p)) && !uses.contains("..");
+        let unread = uses.starts_with('.') && !ours;
+        unread || (uses.to_ascii_lowercase().contains("artifact") && !upload)
+    }
+    YamlLoader::load_from_str(text).unwrap().iter().map(count).sum()
 }
 
-/// The places not converted yet, each with the branch that does it. A place that is converted leaves; none is added.
+/// Every YAML file below `dir`, by its path from `root`.
+fn yaml_below(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+    for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+        if path.is_dir() {
+            yaml_below(root, &path, out);
+        } else if is_yaml(&path) {
+            let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            out.push((name, std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+/// The places not converted yet, each with the branch that does it; the list goes with the last of them. This test sees a new step that has no
+/// entry and an entry that has no step. It does not see both added
+/// together: until fix/release-downloads compares both lists with the merge base, that is the review's to refuse.
 const UNPACKING: [(&str, usize, &str); 5] = [
     ("app-release.yml", 2, "with the signing job of its own (decision 819 of 2026-12-20)"),
-    ("debrief.yml", 1, "fix/publish-credentials, which changes the same job"),
+    ("debrief.yml", 1, "with the signing job of its own (decision 819 of 2026-12-20)"),
     (
         "shell-demo-release.yml",
         1,
-        "fix/ci-app-legs-token or its follow-up for the release jobs",
+        "fix/release-downloads, right after fix/ci-app-legs-token",
     ),
-    ("throttle-release.yml", 1, "the follow-up for the release jobs"),
+    // Its files could replace `publish.mjs`, which runs with RELEASE_TOKEN: no throttle tag before that branch.
+    (
+        "throttle-release.yml",
+        1,
+        "fix/release-downloads, right after fix/ci-app-legs-token",
+    ),
     (
         "workbench-demo-release.yml",
         1,
-        "fix/ci-app-legs-token or its follow-up for the release jobs",
+        "fix/release-downloads, right after fix/ci-app-legs-token",
     ),
 ];
 
 #[test]
 fn artifacts_are_received_by_name_and_never_unpacked_where_they_like() {
-    let mut files = workflows();
     let root: PathBuf = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    for e in std::fs::read_dir(root.join(".gitea/actions")).unwrap() {
-        let p = e.unwrap().path().join("action.yml");
-        if p.is_file() {
-            files.push((p.display().to_string(), std::fs::read_to_string(&p).unwrap()));
-        }
+    let mut files = Vec::new();
+    yaml_below(&root, &root.join(".gitea"), &mut files);
+    files.sort();
+    for known in [".gitea/workflows/ci.yml", ".gitea/actions/job-record/action.yml"] {
+        assert!(files.iter().any(|(f, _)| f == known), "{known} was not read: the scan is broken");
     }
     let found: Vec<(String, usize)> = files
         .iter()
-        .map(|(f, t)| (f.clone(), unpacking_downloads(t)))
+        .map(|(f, t)| (f.trim_start_matches(".gitea/workflows/").to_string(), unpacking_downloads(t)))
         .filter(|(_, n)| *n > 0)
         .collect();
     let listed: Vec<(String, usize)> = UNPACKING.iter().map(|(f, n, _)| (f.to_string(), *n)).collect();
     assert_eq!(
         found, listed,
-        "use conformance/ci/receive-artifacts.mjs; a converted place leaves the list, and nothing joins it"
+        "use conformance/ci/receive-artifacts.mjs; a converted place leaves the list"
     );
 }
 
 #[test]
-fn the_control_sees_an_unpacking_download_in_a_job_and_in_a_shared_action() {
-    let step = "uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7";
-    assert_eq!(unpacking_downloads(&format!("jobs:\n  a:\n    steps:\n      - {step}\n")), 1);
+fn the_control_sees_every_spelling_of_an_unpacking_download() {
+    let pinned = "75635f32b4c1c41c4b3d64e8f85210112ed4c9c7";
+    let job = |uses: &str| unpacking_downloads(&format!("jobs:\n  a:\n    steps:\n      - uses: {uses}\n"));
+    for bad in [
+        format!("ChristopherHX/gitea-download-artifact@{pinned}"),
+        format!("actions/upload-artifact/merge@{pinned}"),
+        format!("someone/fetch-artifacts@{pinned}"),
+        format!("someone/Get-ARTIFACT@{pinned}"),
+        format!("ChristopherHX/gitea-upload-artifact/merge@{pinned}"),
+        "ChristopherHX/gitea-upload-artifact@v4".to_string(),
+        "./tools/unpack".to_string(),
+        "./.gitea/actions/../../tools/unpack".to_string(),
+    ] {
+        assert_eq!(job(&bad), 1, "{bad}");
+    }
+    assert_eq!(job(&format!("{UPLOAD}{pinned}")), 0);
+    assert_eq!(job("./.gitea/actions/job-record"), 0);
+    assert_eq!(job("./.paddock/.gitea/actions/keychain"), 0);
+    let action = format!("runs:\n  steps:\n    - uses: a/download-artifact@{pinned}\n    - uses: actions/download-artifact@v4\n");
+    assert_eq!(unpacking_downloads(&action), 2);
+    let reused = format!("jobs:\n  a:\n    uses: someone/flows/.gitea/workflows/artifacts.yml@{pinned}\n");
+    assert_eq!(unpacking_downloads(&reused), 1);
+}
+
+#[test]
+fn the_scan_reads_both_spellings_and_nested_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    for file in [
+        "workflows/a.yaml",
+        "actions/one/action.yml",
+        "actions/group/two/action.yaml",
+        "actions/one/run.sh",
+    ] {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "runs: {}\n").unwrap();
+    }
+    let mut files = Vec::new();
+    yaml_below(dir.path(), dir.path(), &mut files);
+    files.sort();
+    let names: Vec<&str> = files.iter().map(|(f, _)| f.as_str()).collect();
     assert_eq!(
-        unpacking_downloads(&format!(
-            "runs:\n  steps:\n    - {step}\n    - uses: actions/download-artifact@v4\n"
-        )),
-        2
-    );
-    assert_eq!(
-        unpacking_downloads("jobs:\n  a:\n    steps:\n      - uses: ChristopherHX/gitea-upload-artifact@x\n"),
-        0
+        names,
+        ["actions/group/two/action.yaml", "actions/one/action.yml", "workflows/a.yaml"]
     );
 }
 
-/// The jobs of `text` that can run on our Linux runner and name no container for it. Such a job runs in the runner's own environment: what an
-/// earlier job left there can read its secrets, and what it leaves meets later jobs. `ubuntu-latest` looks like a fresh machine and is none
-/// (run 11149). Every job counts, not only one with a secret: the job that leaves something behind needs none.
-fn linux_jobs_without_a_container(text: &str) -> Vec<String> {
+/// The image of ci.yml's `bundle` job and the legs it comes from. The planner refuses a Linux leg without an image (`plan_ci::bundle_decl`, held by
+/// `bundle_due.rs`), so the empty value is only ever a macOS or Windows leg. It passes only in ci.yml,
+/// whose `plan` job is the planner, and only from a matrix with `include` and no other key: a list beside it makes legs of its own.
+const PLANNED_IMAGE: &str = "matrix.image && format('{0}/{1}/{2}', matrix.registry, github.repository_owner, matrix.image) || ''";
+const PLANNED_LEGS: &str = "${{ fromJSON(needs.plan.outputs.bundle_legs) }}";
+
+/// The jobs of `text` that may run on our Linux runner without a container of their own. Such a job runs in the runner's own environment: what
+/// an earlier job left there can read its secrets, and what it leaves meets later jobs. `ubuntu-latest` looks like a fresh machine and is none
+/// (run 11149). Every job counts, not only one with a secret: the job that leaves something behind needs none. A job passes when it names a
+/// container or when every label it can get is written out and is macOS or Windows; what cannot be read here does not pass.
+fn jobs_without_a_container(file: &str, text: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
-    let mut bad = Vec::new();
-    for (id, job) in doc["jobs"].as_hash().into_iter().flatten() {
-        let runs_on = job["runs-on"].as_str().unwrap_or_default();
-        let mut matrix = String::new();
-        if runs_on.contains("matrix.") {
-            yaml_rust2::YamlEmitter::new(&mut matrix).dump(&job["strategy"]["matrix"]).unwrap();
-        }
-        // A caller of a shared workflow has no `runs-on`; that workflow's own jobs are read in its file.
-        let linux = [runs_on, &matrix].iter().any(|t| t.contains("ubuntu"));
+    let blank = |v: &Yaml| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
+    let names_a_container = |job: &Yaml| {
         let container = &job["container"];
         let image = container.as_str().or(container["image"].as_str()).unwrap_or_default().trim();
-        // An expression names the image for Linux and nothing for the other systems of the matrix.
-        let named = match image.strip_prefix("${{") {
-            Some(e) => e.trim().starts_with("inputs.") || (e.contains("'ubuntu-latest' && ") && !e.contains("'ubuntu-latest' && ''")),
-            None => !image.is_empty(),
+        let Some(expression) = image.strip_prefix("${{").and_then(|e| e.strip_suffix("}}")) else {
+            return !image.is_empty() && !image.contains("${{");
         };
-        if linux && !named {
-            bad.push(id.as_str().unwrap_or("?").to_string());
+        // For a matrix: the image on Linux, nothing on the other systems. Our Linux runner has the one label `ubuntu-latest`.
+        let value = expression.trim();
+        let of_a_matrix = job["runs-on"].as_str() == Some("${{ matrix.os }}");
+        if value == PLANNED_IMAGE {
+            let matrix = &job["strategy"]["matrix"];
+            let only_include = matrix.as_hash().is_some_and(|m| m.len() == 1);
+            return file == "ci.yml" && of_a_matrix && only_include && matrix["include"].as_str() == Some(PLANNED_LEGS);
         }
-    }
-    bad
+        let value = value
+            .strip_prefix("matrix.os == 'ubuntu-latest' && ")
+            .filter(|_| of_a_matrix)
+            .and_then(|v| v.strip_suffix(" || ''"))
+            .unwrap_or(value);
+        match value.strip_prefix("inputs.") {
+            Some(input) => {
+                let input = &doc["on"]["workflow_call"]["inputs"][input];
+                input["required"].as_bool() == Some(true) || input["default"].as_str().is_some_and(|d| !d.trim().is_empty())
+            }
+            None => value.len() > 2 && value.starts_with('\'') && value.ends_with('\'') && value.matches('\'').count() == 2,
+        }
+    };
+    let host = |v: &Yaml| v.as_str().is_some_and(|s| s.starts_with("macos-") || s.starts_with("windows-"));
+    let hosts_only = |job: &Yaml| {
+        let labels = &job["runs-on"];
+        if labels.as_str() != Some("${{ matrix.os }}") {
+            return host(labels) || labels.as_vec().is_some_and(|l| !l.is_empty() && l.iter().all(host));
+        }
+        let matrix = &job["strategy"]["matrix"];
+        let (os, include) = (&matrix["os"], &matrix["include"]);
+        let listed = os.as_vec().is_some_and(|l| !l.is_empty() && l.iter().all(host));
+        let included = include
+            .as_vec()
+            .is_some_and(|l| !l.is_empty() && l.iter().all(|leg| host(&leg["os"]) || (listed && leg["os"].is_badvalue())));
+        (listed && include.is_badvalue()) || (included && (listed || os.is_badvalue()))
+    };
+    let jobs = doc["jobs"].as_hash().into_iter().flatten();
+    jobs.filter(|(_, job)| {
+        if job["uses"].as_str().is_some() {
+            // The shared workflow's own jobs are read in its file; here only that the caller does not hand it an empty image.
+            return blank(&job["with"]["image"]) && !job["with"]["image"].is_badvalue();
+        }
+        !names_a_container(job) && !hosts_only(job)
+    })
+    .map(|(id, _)| id.as_str().unwrap_or("?").to_string())
+    .collect()
 }
 
-/// Known, with the branch that repairs it.
+/// Known, with the branch that repairs it. As with `UNPACKING`, an entry added together with its job is the review's to refuse.
 const NO_CONTAINER: [(&str, &str, &str); 1] = [(
     "throttle-release.yml",
     "release",
@@ -233,7 +345,7 @@ fn every_linux_job_names_its_container() {
     let files = workflows();
     let found: Vec<(&str, String)> = files
         .iter()
-        .flat_map(|(f, t)| linux_jobs_without_a_container(t).into_iter().map(move |j| (f.as_str(), j)))
+        .flat_map(|(f, t)| jobs_without_a_container(f, t).into_iter().map(move |j| (f.as_str(), j)))
         .collect();
     let listed: Vec<(&str, String)> = NO_CONTAINER.iter().map(|(f, j, _)| (*f, j.to_string())).collect();
     assert_eq!(found, listed, "name a container image; a repaired job leaves the list");
@@ -243,27 +355,70 @@ fn every_linux_job_names_its_container() {
     let start = at + text[at..].find("    container:\n").expect("publish names a container");
     let end = start + text[start..].match_indices('\n').nth(1).unwrap().0 + 1;
     let without = format!("{}{}", &text[..start], &text[end..]);
-    assert_eq!(linux_jobs_without_a_container(&without), ["publish"]);
+    assert_eq!(jobs_without_a_container("dev-tool.yml", &without), ["publish"]);
 }
 
 #[test]
-fn the_control_sees_a_linux_leg_of_a_matrix_without_a_container() {
-    let job = |rest: &str| linux_jobs_without_a_container(&format!("jobs:\n  a:\n{rest}    steps: []\n")).len();
-    let matrix = "    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n";
-    assert_eq!(job(matrix), 1);
-    assert_eq!(job("    runs-on: ubuntu-latest\n    container: ''\n"), 1);
+fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
+    let files = workflows();
+    let ci = &files.iter().find(|(f, _)| f == "ci.yml").unwrap().1.replace("\r\n", "\n");
+    let at = ci.find("\n  app:\n").expect("ci.yml has the job app");
+    let app = |image: &str| format!("{}{}", &ci[..at], ci[at..].replacen("\n    container: ", image, 1));
     assert_eq!(
-        job(&format!(
-            "{matrix}    container: ${{{{ matrix.os == 'ubuntu-latest' && '' || '' }}}}\n"
-        )),
-        1
+        jobs_without_a_container("ci.yml", &app("\n    no-container: ")),
+        ["app"],
+        "its matrix comes from the plan job"
     );
-    assert_eq!(
-        job(&format!(
-            "{matrix}    container: ${{{{ matrix.os == 'ubuntu-latest' && 'a/b:1' || '' }}}}\n"
-        )),
-        0
-    );
-    assert_eq!(job("    runs-on: ubuntu-latest\n    container:\n      image: a/b:1\n"), 0);
-    assert_eq!(job("    runs-on: macos-latest\n"), 0);
+
+    let job_in = |file: &str, rest: &str| jobs_without_a_container(file, &format!("jobs:\n  a:\n{rest}    steps: []\n")).len();
+    let job = |rest: &str| job_in("ci.yml", rest);
+    let matrix = |legs: &str| format!("    runs-on: ${{{{ matrix.os }}}}\n    strategy:\n      matrix:\n        {legs}\n");
+    let image = |value: &str| format!("    container: ${{{{ matrix.os == 'ubuntu-latest' && {value} || '' }}}}\n");
+    let planned = matrix("include: ${{ fromJSON(needs.plan.outputs.legs) }}");
+    let planned_legs = format!("include: {PLANNED_LEGS}");
+    let planned_image = format!("    container: ${{{{ {PLANNED_IMAGE} }}}}\n");
+    for bad in [
+        "    runs-on: ubuntu-latest\n".to_string(),
+        format!("{planned}{planned_image}"),
+        format!("{}{planned_image}", matrix(&format!("os: [ubuntu-latest]\n        {planned_legs}"))),
+        format!("    runs-on: ubuntu-latest\n{planned_image}"),
+        format!("{}    container: ${{{{ matrix.image }}}}\n", matrix(&planned_legs)),
+        "    runs-on: ubuntu-latest\n    container: ''\n".into(),
+        "    runs-on: [ubuntu-latest]\n".into(),
+        "    runs-on: [macos-latest, self-hosted]\n".into(),
+        "    runs-on: ${{ inputs.os }}\n".into(),
+        "    runs-on: ${{ inputs.os }}\n    container: ${{ inputs.image }}\n".into(),
+        "    runs-on: ubuntu-latest\n    container: ${{ github.ref }}\n".into(),
+        "    uses: ./.gitea/workflows/b.yml\n    with:\n      image: ''\n".into(),
+        matrix("os: [ubuntu-latest, windows-latest]"),
+        matrix("include: [{ os: macos-latest }, { os: ubuntu-latest }]"),
+        matrix("include: [{ os: macos-latest }, { target: a }]"),
+        format!("{planned}{}", image("''")),
+        format!("    runs-on: ubuntu-latest\n{}", image("'a/b:1'")),
+        planned.clone(),
+    ] {
+        assert_eq!(job(&bad), 1, "{bad}");
+    }
+    // The same job in another workflow: a job called `plan` there could fill `bundle_legs` itself.
+    let planned_job = format!("{}{planned_image}", matrix(&planned_legs));
+    assert_eq!((job_in("ci.yml", &planned_job), job_in("dev-tool.yml", &planned_job)), (0, 1));
+    for good in [
+        "    runs-on: ubuntu-latest\n    container:\n      image: a/b:1\n".to_string(),
+        "    runs-on: macos-latest\n".into(),
+        "    runs-on: [windows-latest]\n".into(),
+        "    uses: ./.gitea/workflows/b.yml\n".into(),
+        "    uses: ./.gitea/workflows/b.yml\n    with:\n      image: a/b:1\n".into(),
+        matrix("include: [{ os: macos-latest, target: a }, { os: windows-latest, target: b }]"),
+        format!("{planned}{}", image("'a/b:1'")),
+    ] {
+        assert_eq!(job(&good), 0, "{good}");
+    }
+    let called = |input: &str| {
+        jobs_without_a_container("a.yml", &format!(
+            "on:\n  workflow_call:\n    inputs:\n      image: {{ type: string{input} }}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    container:\n      image: ${{{{ inputs.image }}}}\n"
+        ))
+        .len()
+    };
+    assert_eq!((called(""), called(", default: ''")), (1, 1), "such an image may be empty");
+    assert_eq!((called(", required: true"), called(", default: 'a/b:1'")), (0, 0));
 }
