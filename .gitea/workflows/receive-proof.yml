@@ -26,21 +26,7 @@ jobs:
         with:
           ref: aecd89a919155a6cb4188a00c211cbe7c173cfff
           persist-credentials: false
-          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
-          # A job that reads one of them is listed there as `reads` and is never given these lines.
           filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/ui/docs/review/
-            !/ui/docs/screenshots/
-            !/icons/archive/
-            !/icons/screenshots/
-            !/icons/alternative/
-            !/docs/design/
-            !/apps/*/docs/screenshots/
-            !/apps/*/docs/images/
-            !/apps/*/docs/design/
       - run: echo "checkout took $(( $(date +%s) - JOB_START )) s"
 
       - name: Build every crate from its package
