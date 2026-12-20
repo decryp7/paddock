@@ -357,6 +357,9 @@ pub struct Cell {
     pub outcome: Outcome,
 }
 
+/// One named test with where it ran and where it is expected: workspace, binary and path, systems it ran on, systems it is for.
+type Where<'a> = (&'a str, &'a (String, String), Vec<&'a str>, Vec<&'a str>);
+
 /// The lines and the exit of the whole command: red (5) before not measured (6) before ok. A named test that ran on no system is not
 /// measured; one that is missing on a system only is a line of its own, and the last line sums up where the tests ran.
 pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
@@ -397,7 +400,7 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
     let ran_on = |c: &Cell, t: &(String, String)| matches!(&c.outcome, Outcome::Ran { ran, .. } if ran.contains(t));
     // Where each named test (by workspace, binary and path) ran, in the order of the cells.
     // Each also carries the systems it is expected on.
-    let mut tests: Vec<(&str, &(String, String), Vec<&str>, Vec<&str>)> = Vec::new();
+    let mut tests: Vec<Where> = Vec::new();
     for c in cells {
         for t in &c.named {
             if !tests.iter().any(|(w, n, _, _)| *w == c.ws && *n == t) {
@@ -418,7 +421,10 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
         .collect();
     if !unplaced.is_empty() {
         bad = true;
-        lines.push(format!("for no system (every system is ruled out by its cfg): {}", unplaced.join(", ")));
+        lines.push(format!(
+            "for no system (every system is ruled out by its cfg): {}",
+            unplaced.join(", ")
+        ));
     }
     let shown = |t: &(String, String)| format!("{} {}", t.0, t.1);
     let nowhere: Vec<String> = tests
@@ -460,7 +466,10 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
             sum.push_str(&format!(", {only} on {os} only (not for {})", other.join(" and ")));
         }
     }
-    let short = tests.iter().filter(|t| !t.2.is_empty() && t.3.iter().any(|o| !t.2.contains(o))).count();
+    let short = tests
+        .iter()
+        .filter(|t| !t.2.is_empty() && t.3.iter().any(|o| !t.2.contains(o)))
+        .count();
     if short > 0 {
         sum.push_str(&format!(", {short} not run on every system they are for"));
     }
@@ -793,14 +802,23 @@ mod tests {
     fn a_windows_test_missing_from_the_windows_results_is_not_measured_and_absent_on_linux_is_not_for_it() {
         let linux = |got: &[&str]| cell_for("linux", &["t::x"], &["t::win"], ran("green", got, true, &[]));
         // control: the results file holds it on windows.
-        let ok = judge(&[linux(&["t::x"]), cell_for("windows", &["t::x", "t::win"], &[], ran("green", &["t::x", "t::win"], true, &[]))]);
+        let ok = judge(&[
+            linux(&["t::x"]),
+            cell_for("windows", &["t::x", "t::win"], &[], ran("green", &["t::x", "t::win"], true, &[])),
+        ]);
         assert_eq!(ok.1, Exit::Ok);
         assert!(ok.0.iter().any(|l| l.starts_with("not for linux: a t::win")), "{:?}", ok.0);
         // planted: the windows results lack it.
-        let planted = judge(&[linux(&["t::x"]), cell_for("windows", &["t::x", "t::win"], &[], ran("green", &["t::x"], true, &[]))]);
+        let planted = judge(&[
+            linux(&["t::x"]),
+            cell_for("windows", &["t::x", "t::win"], &[], ran("green", &["t::x"], true, &[])),
+        ]);
         assert_eq!(planted.1, Exit::NotMeasured);
         assert!(
-            planted.0.iter().any(|l| l.starts_with("ran on no system: ") && l.contains("a t::win")),
+            planted
+                .0
+                .iter()
+                .any(|l| l.starts_with("ran on no system: ") && l.contains("a t::win")),
             "{:?}",
             planted.0
         );
@@ -872,7 +890,11 @@ mod tests {
             cell("windows", ran("green", &["t::x"], true, &[])),
         ]);
         assert_eq!(one.1, Exit::NotMeasured);
-        assert!(one.0.iter().any(|l| l.starts_with("not measured on windows: a t::y (")), "{:?}", one.0);
+        assert!(
+            one.0.iter().any(|l| l.starts_with("not measured on windows: a t::y (")),
+            "{:?}",
+            one.0
+        );
         assert_eq!(
             one.0.last().map(String::as_str),
             Some("2 new tests: 1 ran on both systems, 1 not run on every system they are for")
@@ -890,14 +912,22 @@ mod tests {
             cell_for("windows", &[], &["t::x", "t::y"], Outcome::NotForSystem),
         ]);
         assert_eq!(unix_only.1, Exit::Ok);
-        assert!(unix_only.0.iter().any(|l| l.starts_with("not for windows: a t::x, a t::y")), "{:?}", unix_only.0);
+        assert!(
+            unix_only.0.iter().any(|l| l.starts_with("not for windows: a t::x, a t::y")),
+            "{:?}",
+            unix_only.0
+        );
         assert_eq!(
             unix_only.0.last().map(String::as_str),
             Some("2 new tests: 0 ran on both systems, 2 on linux only (not for windows)")
         );
         // expected on windows, and a run there that selected no test: not measured.
         assert_eq!(
-            judge(&[cell("linux", ran("green", &["t::x", "t::y"], true, &[])), cell("windows", Outcome::NothingRan(9))]).1,
+            judge(&[
+                cell("linux", ran("green", &["t::x", "t::y"], true, &[])),
+                cell("windows", Outcome::NothingRan(9))
+            ])
+            .1,
             Exit::NotMeasured
         );
         // nothing ran on any system: still not measured.
