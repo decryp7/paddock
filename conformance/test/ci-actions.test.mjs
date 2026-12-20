@@ -2218,25 +2218,6 @@ test('CI sets no job, thread or worker variable and no cargo command passes a fi
   assert.deepEqual(sizingAssignments(files), [], 'no machine number in CI: every tool uses its own default');
 });
 
-test('a job that builds several mutants at once splits its build jobs between them first', () => {
-  let seen = 0;
-  for (const file of workflowFiles()) {
-    for (const job of parseJobs(read(join(WORKFLOWS, file)))) {
-      const t = uncommented(job.text);
-      const m = /cargo mutants[^\n]*--jobs\s+"?(\$\w+|\d+)"?/.exec(t);
-      if (!m) continue;
-      seen++;
-      const before = t.slice(0, m.index);
-      const split = /uses: \.\/(?:\.paddock\/)?\.gitea\/actions\/build-jobs\n(?:\s+if: [^\n]+\n)?\s+with:\n\s+split: ("?)([^\n"]+)\1\n[^]*$/.exec(before);
-      assert.ok(split, `${file} ${job.id}: build-jobs with split before cargo mutants --jobs`);
-      const want = /^\d+$/.test(m[1]) ? m[1] : '${{ inputs.jobs }}';
-      if (m[1] === '$JOBS') assert.match(t, /JOBS: \$\{\{ inputs\.jobs \}\}/, `${file} ${job.id}: JOBS is the jobs input`);
-      assert.equal(split[2], want, `${file} ${job.id}: the split is the --jobs number`);
-    }
-  }
-  assert.ok(seen >= 1, 'the mutants workflow is found');
-});
-
 test('every job that runs cargo sets its build jobs (build-jobs or setup-rust); a host job before it takes a slot', () => {
   const builds = /\bcargo\s+(build|test|nextest|clippy|check|llvm-cov|mutants|fuzz|install|rustc|run|bench|doc|tauri)\b|\btauri build\b|actions\/(app-gates|tauri-bundle)\b|\bcargo\s+"\$\{[^}]+\}"\s+(clippy|test)\b/;
   const missing = [];

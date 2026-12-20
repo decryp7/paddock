@@ -190,9 +190,9 @@ const rehearsal = loadWorkflow('tag-rehearsal.yml');
 const appRelease = loadWorkflow('app-release.yml');
 const text = (f) => readFileSync(join(HERE, '..', '..', '.gitea', 'workflows', f), 'utf8');
 
-test('tag-rehearsal.yml: a schedule and a dispatch, main only, and it publishes nothing: no secret, no token, no push, no release step', () => {
+test('tag-rehearsal.yml: a dispatch only (decision 549: no schedule), main only, and it publishes nothing: no secret, no token, no push, no release step', () => {
   const on = rehearsal.on ?? rehearsal.true;
-  assert.ok(on.schedule?.length === 1 && 'workflow_dispatch' in on);
+  assert.ok(on.schedule === undefined && 'workflow_dispatch' in on);
   assert.match(expr(job(rehearsal, 'guard').steps[0].run), /refs\/heads\/main/);
   // the whole file, comments left out: nothing of a publisher or a credential
   const code = text('tag-rehearsal.yml').replace(/^\s*#.*$/gm, '');

@@ -1,4 +1,4 @@
-# The tag rehearsal (user, 2026-11-20; train B): the release path of a tag, run every day on main's head and by hand, with no tag, no
+# The tag rehearsal (user, 2026-11-20; train B): the release path of a tag, run by hand on main's head (decision 549 of 2026-12-17: no schedule), with no tag, no
 # release and nothing published. Two release-path failures showed only on a real tag: run 8384 (tag.yml's checker spawned a bare `dev`,
 # ENOENT) and run 8395 (Dyno's macOS helper unsigned: signing ran in the key-stripped hook). A dispatched release run is release=0, so it
 # never ran the tag-only paths.
@@ -30,22 +30,13 @@
 #   5. Apps without an app-release.yml caller are not rehearsed here: Debrief (its bundle step in debrief.yml honours the same switch
 #      but has no rehearsal caller yet; its tag checks ARE run), and the demos and `heavy` (manual releases, no updater key).
 # Report-only (ER-41): nothing waits on it: it is no job of a train, of ci.yml or of any tag gate, so a red run blocks no landing and no tag.
-# docs/gates.toml cannot list a workflow as report_only (its ids are checks and `step:<project>/<phase>`); its first green run is recorded
-# in docs/ci-schedules.md ("Tag rehearsal") by run id, and the schedule is enabled only after that run.
 #
-# Runner use (ER-24): a scheduled run ends early while a train is in CI (schedule-skip, never twice in a row, never past 36 h); the four
-# apps run one after the other (their jobs chain), each on its three OS jobs, in the 09:03 UTC+8 slot after nightly and debrief
-# (docs/ci-schedules.md). The schedule is DISABLED in Gitea like the other schedule-only workflows until Dyno 1.2.0 ships (memory
-# note scheduled-ci-paused: PUT /api/v1/repos/<owner>/<repo>/actions/workflows/tag-rehearsal.yml/disable, enable after the Dyno tag).
-# Gate for enabling it (ER-24): a dispatched run that really ran (no train skip) has been timed, its duration is in docs/ci-schedules.md and
-# fits the 09:03 slot before the next scheduled workflow, and the Mac and Windows runners are measured free then. The chain between apps
-# holds no reservation of the runner; only the start yields to a train (schedule-skip).
+# Runner use (ER-24): by hand only, so it is in no night's slot; a manual run always runs (the guard's schedule-skip never applies to it). The
+# four apps run one after the other (their jobs chain), each on its three OS jobs (docs/ci-schedules.md).
 
 name: tag-rehearsal
 
 on:
-  schedule:
-    - cron: "3 1 * * *" # 09:03 UTC+8
   workflow_dispatch:
 
 permissions:

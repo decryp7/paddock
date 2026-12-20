@@ -1263,7 +1263,6 @@ fn base_scope_clone<'a>(s: &Scope<'a>) -> Scope<'a> {
 pub const BRANCH_DISPATCH: &[&str] = &[
     ".gitea/workflows/ci.yml",
     ".gitea/workflows/debrief.yml",
-    ".gitea/workflows/debrief-mutants.yml",
 ];
 
 fn contexts(wf: &Workflow) -> Vec<Context> {
