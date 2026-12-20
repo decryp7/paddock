@@ -5808,6 +5808,9 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `unset` in the script does not help: the shell that had the secret keeps it in its starting environment, which a child can read.
 - **Now.** The build jobs have no write token; one job that compiles and installs nothing checks the files and uploads them. What a build
   job hands over is data there: compared, never started. The script's `--plan` and `--build` modes refuse to run with the write token.
+- **The first repair had a hole of the same class.** The download action unpacks before anything is compared. An archive entry
+  `x/../../conformance/ci/dev-tool-publish.sh` replaced the script that then ran with the token (found in review, reproduced with the pinned
+  version). Files from another job now come through `conformance/ci/receive-artifacts.mjs`: the caller names artifact, entry and path.
 
 ## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
 

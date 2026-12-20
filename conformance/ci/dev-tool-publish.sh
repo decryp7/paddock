@@ -220,33 +220,16 @@ fi
 assets=${2:?--upload needs a folder}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-tool_line='^([0-9a-f]{40}) (paddock-dev-[A-Za-z0-9_-]+(\.exe)?) ([0-9a-f]{64})$'
-# Every line and file is checked before the first one is uploaded.
-checked=()
-for os in linux windows macos; do
-  case "$os" in linux) line=${TOOL_LINUX:-} ;; windows) line=${TOOL_WINDOWS:-} ;; macos) line=${TOOL_MACOS:-} ;; esac
-  if [ -z "$line" ]; then
-    echo "dev-tool: $os: nothing to upload (already published, left out, or its build job did not finish)."
-    continue
-  fi
-  [[ "$line" =~ $tool_line ]] || err "$os: the build job's output is not \`<hash> <name> <sha256>\`, so nothing is uploaded. Next step: read the outputs of that build job."
-  hash=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]} sum=${BASH_REMATCH[4]}
-  folder="$assets/dev-tool-$os"
-  file="$folder/$name"
-  { [ -f "$file" ] && [ ! -L "$file" ]; } || err "$os: the file $name is missing from the artifact dev-tool-$os (or is a link), so nothing is uploaded."
-  [ "$(find "$folder" -mindepth 1 | wc -l | tr -d ' ')" = 1 ] || err "$os: the artifact dev-tool-$os holds more than $name, so nothing is uploaded."
-  [ "$(sha_of "$file")" = "$sum" ] || err "$os: $name is not the file its build job named (sha256 $sum), so nothing is uploaded. Next step: compare the build job's log with the artifact; run the workflow again."
-  checked+=("$hash $name $sum $file")
-done
-[ "${#checked[@]}" -gt 0 ] || err "no build job handed over a tool, so this job had nothing to do. Next step: read the job's \`if:\` in dev-tool.yml, which should have skipped it."
-phase "checked ${#checked[@]} file(s)"
+# One bad file or one failed upload does not hold back the others: `fail` reports it, and the step ends red.
+failed=0 handed=0
+fail() { echo "::error::dev-tool: $*" >&2; failed=$((failed + 1)); }
 
-# `-T` (not `--data-binary`, which labels the body as a form and makes Gitea answer 500 "isn't multipart/form-data", run 7769).
-# Binary first, checksum last: a consumer (and --plan) treats the checksum as "complete". A 409 means the file exists (another
-# run won, or an earlier run stopped half way): it counts only when the stored file is the one handed over, so a checksum is never
-# paired with a binary it does not describe.
-for entry in "${checked[@]}"; do
-  read -r hash name sum file <<<"$entry"
+# upload <hash> <name> <sha256> <file>. `-T` (not `--data-binary`, which labels the body as a form and makes Gitea answer 500 "isn't
+# multipart/form-data", run 7769). Binary first, checksum last: a consumer (and --plan) treats the checksum as "complete". A 409 means
+# the file exists (another run won, or an earlier run stopped half way): it counts only when the stored file is the one handed over, so a
+# checksum is never paired with a binary it does not describe.
+upload() {
+  local hash=$1 name=$2 sum=$3 file=$4 f code scode
   cp "$file" "$work/$name"
   printf '%s  %s\n' "$sum" "$name" >"$work/$name.sha256"
   for f in "$name" "$name.sha256"; do
@@ -255,14 +238,41 @@ for entry in "${checked[@]}"; do
       201 | 200) ;;
       409)
         scode=$(curl_auth "$PUBLISH_TOKEN" -o "$work/stored" -w '%{http_code}' "$base/paddock-dev/$hash/$f") || scode=000
-        [ "$scode" = 200 ] || err "$f already exists under $hash but reading it back failed (HTTP $scode), so it cannot be checked."
-        [ "$(sha_of "$work/stored")" = "$(sha_of "$work/$f")" ] || err "$f already exists under $hash and differs from the one this run built (another toolchain or a half-finished run): not publishing a checksum for it. Delete the version $hash from the package paddock-dev, then run again."
+        [ "$scode" = 200 ] || { fail "$f already exists under $hash but reading it back failed (HTTP $scode), so it cannot be checked."; return; }
+        [ "$(sha_of "$work/stored")" = "$(sha_of "$work/$f")" ] || { fail "$f already exists under $hash and differs from the one this run built (another toolchain or a half-finished run): not publishing a checksum for it. Delete the version $hash from the package paddock-dev, then run again."; return; }
         echo "::notice::dev-tool: $f already exists under $hash and is identical (another run published it first)."
         ;;
-      *) err "upload of $f failed (HTTP $code: $(head -c 200 "$work/put.out" | tr '\n' ' ')). 401 or 403: the token lacks write:package; 404: the package owner in PADDOCK_DEV_PACKAGES is wrong; 5xx: the server's own text is in the parentheses." ;;
+      *) fail "upload of $f failed (HTTP $code: $(head -c 200 "$work/put.out" | tr '\n' ' ')). 401 or 403: the token lacks write:package; 404: the package owner in PADDOCK_DEV_PACKAGES is wrong; 5xx: the server's own text is in the parentheses."; return ;;
     esac
   done
   phase "uploaded $name"
   echo "::notice::dev-tool: published $name for $hash."
   summary "- $name for \`$hash\`: built and published (sha256 \`$sum\`)."
+}
+
+# The file name of each system is fixed here: a build job's output chooses neither a name nor a path. A new runner target changes this
+# table and the `--entry` lines of dev-tool.yml together (tests/it/dev_tool_workflow.rs compares them).
+for target in linux:paddock-dev-x86_64-unknown-linux-gnu windows:paddock-dev-x86_64-pc-windows-msvc.exe macos:paddock-dev-aarch64-apple-darwin; do
+  os=${target%%:*} name=${target#*:}
+  case "$os" in linux) line=${TOOL_LINUX:-} ;; windows) line=${TOOL_WINDOWS:-} ;; macos) line=${TOOL_MACOS:-} ;; esac
+  if [ -z "$line" ]; then
+    echo "dev-tool: $os: nothing to upload (already published, left out, or its build job did not finish)."
+    continue
+  fi
+  handed=$((handed + 1))
+  if ! [[ "$line" =~ ^([0-9a-f]{40})\ ([^\ ]+)\ ([0-9a-f]{64})$ ]] || [ "${BASH_REMATCH[2]}" != "$name" ]; then
+    fail "$os: the build job's output is not \`<hash> $name <sha256>\`, so this file is not uploaded. Next step: read the outputs of that build job."
+    continue
+  fi
+  hash=${BASH_REMATCH[1]} sum=${BASH_REMATCH[3]} file="$assets/dev-tool-$os/$name"
+  if [ ! -f "$file" ] || [ -L "$file" ]; then
+    fail "$os: $name did not arrive (or is a link), so it is not uploaded. Next step: read the step that received the artifacts."
+  elif [ "$(sha_of "$file")" != "$sum" ]; then
+    fail "$os: $name is not the file its build job named (sha256 $sum), so it is not uploaded. Next step: compare the build job's log with the artifact; run the workflow again."
+  else
+    phase "checked $name"
+    upload "$hash" "$name" "$sum" "$file"
+  fi
 done
+[ "$handed" -gt 0 ] || err "no build job handed over a tool, so this job had nothing to do. Next step: read the job's \`if:\` in dev-tool.yml, which should have skipped it."
+[ "$failed" = 0 ] || err "$failed of $handed file(s) not published; the errors above name them. CI jobs build the tool themselves for those systems."

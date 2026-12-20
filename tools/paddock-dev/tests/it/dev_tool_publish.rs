@@ -148,7 +148,7 @@ fn output(file: &std::path::Path, key: &str) -> String {
 fn publish_with(store: &Store, tamper: impl FnOnce(&std::path::Path, &mut String)) -> Run {
     let f = Fixture::new();
     let scratch = tempfile::tempdir().unwrap();
-    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "x86_64-unknown-linux-gnu");
     let shims = f.cargo_home.path().join("shims");
     // The publish script passes `CARGO_TARGET_DIR` (one throw-away tool, no compile cache), not `--config build.target-dir`.
     install_cargo(&shims, false, |c| {
@@ -240,7 +240,10 @@ fn the_tool_is_uploaded_binary_first_then_its_checksum_under_the_consumers_hash_
     let order = store.order.lock().unwrap().clone();
     assert_eq!(
         names(&order),
-        ["paddock-dev-test-host", "paddock-dev-test-host.sha256"],
+        [
+            "paddock-dev-x86_64-unknown-linux-gnu",
+            "paddock-dev-x86_64-unknown-linux-gnu.sha256"
+        ],
         "binary first, checksum last"
     );
     // The consumer (the wrapper every CI job runs) asks for the version the script published under.
@@ -258,12 +261,15 @@ fn the_tool_is_uploaded_binary_first_then_its_checksum_under_the_consumers_hash_
 
 #[test]
 fn a_server_error_on_the_binary_stops_the_job_and_no_checksum_is_uploaded() {
-    let store = Store::start(BTreeMap::new(), Some(("paddock-dev-test-host", "503 Service Unavailable")));
+    let store = Store::start(
+        BTreeMap::new(),
+        Some(("paddock-dev-x86_64-unknown-linux-gnu", "503 Service Unavailable")),
+    );
     let r = publish(&store);
     assert!(!r.out.status.success());
     assert!(
         r.stderr()
-            .contains("::error::dev-tool: upload of paddock-dev-test-host failed (HTTP 503"),
+            .contains("::error::dev-tool: upload of paddock-dev-x86_64-unknown-linux-gnu failed (HTTP 503"),
         "{}",
         r.stderr()
     );
@@ -290,7 +296,7 @@ fn a_binary_that_is_already_stored_is_checked_before_its_checksum_is_uploaded() 
     assert!(r.out.status.success(), "{}\n{}", r.stdout(), r.stderr());
     assert_eq!(
         names(&same.order.lock().unwrap()),
-        ["paddock-dev-test-host.sha256"],
+        ["paddock-dev-x86_64-unknown-linux-gnu.sha256"],
         "only the missing checksum is uploaded"
     );
 
@@ -327,39 +333,39 @@ fn what_the_build_job_hands_over_is_checked_before_anything_is_uploaded() {
     let cases: [(&str, Tamper, &str); 8] = [
         (
             "other bytes",
-            |d, _| std::fs::write(d.join("paddock-dev-test-host"), b"another tool").unwrap(),
+            |d, _| std::fs::write(d.join("paddock-dev-x86_64-unknown-linux-gnu"), b"another tool").unwrap(),
             "is not the file its build job named",
         ),
         (
             "a missing file",
-            |d, _| std::fs::remove_file(d.join("paddock-dev-test-host")).unwrap(),
-            "is missing",
+            |d, _| std::fs::remove_file(d.join("paddock-dev-x86_64-unknown-linux-gnu")).unwrap(),
+            "did not arrive",
         ),
         (
             "a link",
             |d, _| {
-                std::fs::rename(d.join("paddock-dev-test-host"), d.join("../real")).unwrap();
-                std::os::unix::fs::symlink("../real", d.join("paddock-dev-test-host")).unwrap();
+                std::fs::rename(d.join("paddock-dev-x86_64-unknown-linux-gnu"), d.join("../real")).unwrap();
+                std::os::unix::fs::symlink("../real", d.join("paddock-dev-x86_64-unknown-linux-gnu")).unwrap();
             },
-            "is missing",
+            "did not arrive",
         ),
         (
-            "a second file",
-            |d, _| std::fs::write(d.join("extra"), b"x").unwrap(),
-            "holds more than",
+            "another system's file name",
+            |_, l| *l = l.replace("x86_64-unknown-linux-gnu", "aarch64-apple-darwin"),
+            "is not `<hash> paddock-dev-x86_64-unknown-linux-gnu <sha256>`",
         ),
         (
             "a path in the name",
-            |_, l| *l = l.replace("paddock-dev-test-host", "paddock-dev-../../x"),
-            "is not `<hash> <name> <sha256>`",
+            |_, l| *l = l.replace("paddock-dev-x86_64-unknown-linux-gnu", "paddock-dev-../../x"),
+            "the build job's output is not",
         ),
-        ("a short hash", |_, l| *l = l[1..].to_string(), "is not `<hash> <name> <sha256>`"),
+        ("a short hash", |_, l| *l = l[1..].to_string(), "the build job's output is not"),
         (
             "no checksum",
             |_, l| *l = l[..l.len() - 64].to_string(),
-            "is not `<hash> <name> <sha256>`",
+            "the build job's output is not",
         ),
-        ("a second line", |_, l| *l = format!("{l}\n{l}"), "is not `<hash> <name> <sha256>`"),
+        ("a second line", |_, l| *l = format!("{l}\n{l}"), "the build job's output is not"),
     ];
     for (what, tamper, said) in cases {
         let store = Store::start(BTreeMap::new(), None);
@@ -374,6 +380,67 @@ fn what_the_build_job_hands_over_is_checked_before_anything_is_uploaded() {
     }
 }
 
+/// One file that does not match, and one upload the server refuses, keep neither of the other files back; the step is still red.
+#[test]
+fn one_bad_file_or_failed_upload_does_not_hold_back_the_others() {
+    let assets = tempfile::tempdir().unwrap();
+    let hash = "a".repeat(40);
+    let line = |os: &str, name: &str, bytes: &str| {
+        let dir = assets.path().join(format!("dev-tool-{os}"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(name), bytes).unwrap();
+        let sum = TestCommand::new("shasum").args(["-a", "256"]).arg(dir.join(name)).output().unwrap();
+        format!("{hash} {name} {}", &String::from_utf8(sum.stdout).unwrap()[..64])
+    };
+    let (linux, windows, macos) = (
+        "paddock-dev-x86_64-unknown-linux-gnu",
+        "paddock-dev-x86_64-pc-windows-msvc.exe",
+        "paddock-dev-aarch64-apple-darwin",
+    );
+    let lines = [
+        line("linux", linux, "one"),
+        line("windows", windows, "two"),
+        line("macos", macos, "three"),
+    ];
+    let script = super::check::repo_root().join("conformance/ci/dev-tool-publish.sh");
+    let run = |store: &Store| {
+        let out = TestCommand::new("bash")
+            .arg(&script)
+            .arg("--upload")
+            .arg(assets.path())
+            .current_dir(super::check::repo_root())
+            .env("PADDOCK_DEV_PACKAGES", format!("http://{}/generic", store.addr))
+            .env_remove("GITHUB_OUTPUT")
+            .env_remove("GITHUB_STEP_SUMMARY")
+            .env("PUBLISH_TOKEN", SECRET)
+            .env("TOOL_LINUX", &lines[0])
+            .env("TOOL_WINDOWS", &lines[1])
+            .env("TOOL_MACOS", &lines[2])
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let refuses = Store::start(BTreeMap::new(), Some((linux, "503 Service Unavailable")));
+    let (ok, err) = run(&refuses);
+    assert!(
+        !ok && err.contains("HTTP 503") && err.contains("1 of 3 file(s) not published"),
+        "{err}"
+    );
+    let rest = [
+        windows.to_string(),
+        format!("{windows}.sha256"),
+        macos.to_string(),
+        format!("{macos}.sha256"),
+    ];
+    assert_eq!(names(&refuses.order.lock().unwrap()), rest);
+
+    std::fs::write(assets.path().join("dev-tool-linux").join(linux), "changed").unwrap();
+    let store = Store::start(BTreeMap::new(), None);
+    let (ok, err) = run(&store);
+    assert!(!ok && err.contains("is not the file its build job named"), "{err}");
+    assert_eq!(names(&store.order.lock().unwrap()), rest);
+}
+
 #[test]
 fn the_upload_never_starts_what_it_uploads_and_the_build_refuses_the_write_token() {
     let store = Store::start(BTreeMap::new(), None);
@@ -382,7 +449,7 @@ fn the_upload_never_starts_what_it_uploads_and_the_build_refuses_the_write_token
     let path = mark.path().join("started");
     let r = publish_with(&store, |d, line| {
         use std::os::unix::fs::PermissionsExt;
-        let f = d.join("paddock-dev-test-host");
+        let f = d.join("paddock-dev-x86_64-unknown-linux-gnu");
         std::fs::write(&f, format!("#!/bin/sh\ntouch '{}'\n", path.display())).unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
         let sum = TestCommand::new("shasum").args(["-a", "256"]).arg(&f).output().unwrap();

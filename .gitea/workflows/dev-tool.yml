@@ -37,6 +37,7 @@ on:
       - crates/paddock-workspace-hack/**
       - .cargo/config.toml
       - conformance/ci/dev-tool-publish.sh
+      - conformance/ci/receive-artifacts.mjs
       - .gitea/workflows/dev-tool.yml
   schedule:
     - cron: '3 22 * * *' # 06:03 UTC+8, Windows leg (30 minutes after the nightly's 05:30 start, as before; user decision 360)
@@ -125,6 +126,7 @@ jobs:
         id: plan
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash conformance/ci/dev-tool-publish.sh --plan
 
       - uses: ./.gitea/actions/build-jobs
@@ -191,6 +193,7 @@ jobs:
         id: plan
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash conformance/ci/dev-tool-publish.sh --plan
 
       - uses: ./.gitea/actions/build-jobs
@@ -233,9 +236,12 @@ jobs:
         with:
           mode: release
 
-  # The one job with the write token, in a fresh container of the runner's default image (git, curl and sha256sum are all it needs). It
-  # checks out the script, fetches the artifacts, compares each with its build job's output and uploads it. It builds nothing, installs
-  # nothing, starts nothing it fetched and uses no action of this repository. One failed build leg does not keep the others' files back.
+  # The one job with the write token, in a fresh container of the runner's default image (git, node, curl and sha256sum are all it needs). It
+  # checks out the script, receives the files by name, compares each with its build job's output and uploads it. It builds nothing, installs
+  # nothing, starts nothing it received and uses no action of this repository. One failed build leg does not keep the others' files back; it
+  # waits for the Mac leg, so a busy Mac delays the other two files (accepted: until then CI jobs build the tool themselves).
+  # The image has no digest: naming ours here would be a third mention of the server in this file, and C186's list of exceptions only
+  # shrinks. Follow-up: one shared place for the image's name, then the digest fits.
   publish:
     name: publish
     needs: [build, build-macos]
@@ -249,12 +255,27 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
-        with:
-          path: assets
-
-      - name: Check the built files and upload them
+      # The artifacts come from jobs that ran foreign code. No action that unpacks them: an archive could replace the script below.
+      - name: Receive the built files (no write token)
         env:
+          TOOL_LINUX: ${{ needs.build.outputs.linux }}
+          TOOL_WINDOWS: ${{ needs.build.outputs.windows }}
+          TOOL_MACOS: ${{ needs.build-macos.outputs.macos }}
+        run: |
+          node conformance/ci/receive-artifacts.mjs --max-bytes 500000000 \
+            --artifact dev-tool-linux --when "$TOOL_LINUX" \
+            --entry paddock-dev-x86_64-unknown-linux-gnu=assets/dev-tool-linux/paddock-dev-x86_64-unknown-linux-gnu \
+            --artifact dev-tool-windows --when "$TOOL_WINDOWS" \
+            --entry paddock-dev-x86_64-pc-windows-msvc.exe=assets/dev-tool-windows/paddock-dev-x86_64-pc-windows-msvc.exe \
+            --artifact dev-tool-macos --when "$TOOL_MACOS" \
+            --entry paddock-dev-aarch64-apple-darwin=assets/dev-tool-macos/paddock-dev-aarch64-apple-darwin
+
+      # Also after a file that did not arrive: the others are uploaded, and the job stays red.
+      - name: Check the built files and upload them
+        if: ${{ !cancelled() }}
+        env:
+          # No artifact is read or written here.
+          ACTIONS_RUNTIME_TOKEN: ''
           PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}
           TOOL_LINUX: ${{ needs.build.outputs.linux }}
           TOOL_WINDOWS: ${{ needs.build.outputs.windows }}
