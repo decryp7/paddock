@@ -222,6 +222,32 @@ fn the_merged_revert_intake_row_reads_every_pushed_range_and_skips_without_one()
     assert!(crate::gate_rows::row_set().contains(&"merged-revert-intake"));
 }
 
+/// The unresolved-imports row (landing run 11113, ER-21) runs for a change with no Rust file at all (a spec and a lesson), reads every
+/// pushed range, and a push with no commit of its own skips it with the reason.
+#[test]
+fn the_unresolved_imports_row_runs_for_a_change_without_rust_files() {
+    let planned = plan_gates(&plan(), &change(&["apps/debrief/app/src/a.spec.ts", "docs/lessons.md"]), &facts());
+    let row = run_gates(&planned)
+        .into_iter()
+        .find(|g| g.id == "unresolved-imports")
+        .unwrap_or_else(|| panic!("{:?}", ids(&planned)));
+    assert_eq!(row.args, ["check", "unresolved", "--range", "abc..HEAD"]);
+    assert!(row.next.contains("literal import"), "{}", row.next);
+    let none = Change {
+        ranges: vec![],
+        ..change(&["docs/x.md"])
+    };
+    let planned = plan_gates(&plan(), &none, &facts());
+    assert!(
+        planned.iter().any(
+            |p| matches!(p, Planned::Skip { id, reason } if id == "unresolved-imports" && reason.text().contains("no commit of its own"))
+        ),
+        "{:?}",
+        ids(&planned)
+    );
+    assert!(crate::gate_rows::row_set().contains(&"unresolved-imports"));
+}
+
 /// The contracts line of the conformance `tests` phase compiles paddock-dev's tests, so the row hands the executor the build folder
 /// (as configuration, through `PADDOCK_GATE_TARGET_DIR`, never a CARGO_* variable) and runs through heavy (ER-24).
 #[test]

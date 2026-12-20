@@ -101,6 +101,26 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
+
+- **Commit:** see the branch tip; base f4e776ac54
+- **Machine:** Mac mini, shared; the 1-minute load was 57 to 74 throughout, so there was no quiet moment (the numbers are an indication, benchmarks.md rule 2)
+- **Build:** debug build of `tools/paddock-dev` (what `./dev` runs)
+- **Command:** `./dev check unresolved --range origin/main..HEAD` (the row's command: the planner's model read at the merge base and at the tip; no compile, no test)
+- **Runs:** 1 run at load about 57, then 5 runs one after the other at load 65 to 74
+- **Numbers:**
+
+  | Measure | Before | After | Source |
+  |---|---|---|---|
+  | cost of the row on a push | no row: 0 s | 4.1 s (load about 57); 5.8 to 8.4 s over 5 runs (load 65 to 74) | measured, `time` |
+  | a push with a computed `import()` in a spec (cc0675f344^2..cc0675f344) | green in `./dev check --pre-push`; four `tree::graph_` tests red on the landing | red in the row: file, line 16, the import, the next step | measured |
+  | the `tree::graph_` tests the push check does not run | 185.3 s plus about 10 minutes of compiling | not run | measured earlier, see the lessons entry of run 11113 |
+
+- **Notes:** the row reads the same model `./dev plan --explain` uses (`repo_model::build_world`, twice: base and tip), so its cost is the
+  planner's own model build, not a new reader. A pair of quiet-machine runs (before and after, interleaved) is still due (ER-20); record it
+  here. The row is not static-first: it takes no `throttle` slot but runs for seconds, so it may be moved to `static_first` once a quiet run
+  shows it under about 5 s.
+
 ### 2026-12-17, static rows decide before any heavy row of a push starts (perf/no-heavy-after-static-red, speed lever 4)
 
 - **Commit:** see the branch tip; base 02b19d11d5
