@@ -174,16 +174,17 @@ fn run_with(root: &Path, spec: &'static Spec) -> paddock_dev::check::CheckOutput
 
 /// A repository whose merge base `main` names one file, and whose branch adds an entry that hides a new file.
 fn grown_repo() -> tempfile::TempDir {
-    let t = paddock_testkit::git_fixture::template("c173-grown-repo", include_str!("check_c173.rs"), |b, _| {
+    let t = paddock_testkit::git_fixture::template_with("c173-grown-repo", include_str!("check_c173.rs"), &[ALLOW], |b, _, inputs| {
+        let [allow] = *inputs else { unreachable!() };
         let base = allow_text(&["scripts/old.sh"]);
-        write_files(b, &[(ALLOW, &base), ("scripts/old.sh", "x\n")]);
+        write_files(b, &[(allow, &base), ("scripts/old.sh", "x\n")]);
         git(b, &["init", "-q", "-b", "main"]);
         paddock_testkit::git_fixture::lf_only(b);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "base"]);
         git(b, &["checkout", "-q", "-b", "topic"]);
         let grown = allow_text(&["scripts/old.sh", "scripts/hidden.sh"]);
-        std::fs::write(b.join(ALLOW), grown).unwrap();
+        std::fs::write(b.join(allow), grown).unwrap();
         std::fs::write(b.join("scripts/hidden.sh"), "x\n").unwrap();
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "hide a new file in the list"]);
@@ -215,15 +216,16 @@ fn c173_baseline_growth_is_red_when_blocking_and_a_warning_until_then() {
 /// Shrinking is fine: a list that dropped an entry and its file has no finding at all.
 #[test]
 fn c173_a_shrunk_baseline_is_clean() {
-    let t = paddock_testkit::git_fixture::template("c173-shrunk-repo", include_str!("check_c173.rs"), |b, _| {
+    let t = paddock_testkit::git_fixture::template_with("c173-shrunk-repo", include_str!("check_c173.rs"), &[ALLOW], |b, _, inputs| {
+        let [allow] = *inputs else { unreachable!() };
         let base = allow_text(&["scripts/old.sh", "scripts/gone.sh"]);
-        write_files(b, &[(ALLOW, &base), ("scripts/old.sh", "x\n"), ("scripts/gone.sh", "x\n")]);
+        write_files(b, &[(allow, &base), ("scripts/old.sh", "x\n"), ("scripts/gone.sh", "x\n")]);
         git(b, &["init", "-q", "-b", "main"]);
         paddock_testkit::git_fixture::lf_only(b);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "base"]);
         git(b, &["checkout", "-q", "-b", "topic"]);
-        std::fs::write(b.join(ALLOW), allow_text(&["scripts/old.sh"])).unwrap();
+        std::fs::write(b.join(allow), allow_text(&["scripts/old.sh"])).unwrap();
         git(b, &["rm", "-q", "scripts/gone.sh"]);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "port gone.sh"]);

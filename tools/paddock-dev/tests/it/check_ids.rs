@@ -25,9 +25,17 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 }
 
 fn reserve_file(dir: &Path, id: u32, branch: &str) {
-    let d = dir.join(RESERVED_DIR);
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(d.join(format!("C{id}-{}", slug(branch))), format!("C{id} {branch} 2026-11-13\n")).unwrap();
+    reserve_in(&dir.join(RESERVED_DIR), id, branch, &slug(branch));
+}
+
+/// [`reserve_file`] with the two things the tool decides given: the folder and the branch's slug. A template's builder calls this one.
+fn reserve_in(reserved: &Path, id: u32, branch: &str, slug_of_branch: &str) {
+    std::fs::create_dir_all(reserved).unwrap();
+    std::fs::write(
+        reserved.join(format!("C{id}-{slug_of_branch}")),
+        format!("C{id} {branch} 2026-11-13\n"),
+    )
+    .unwrap();
 }
 
 fn add_check(dir: &Path, id: u32) {
@@ -45,7 +53,16 @@ fn add_check(dir: &Path, id: u32) {
 /// Built once per machine and recipe (rule 102, ER-20) as the template `name`, and copied per call; the one absolute path in the copy,
 /// the url of `origin`, is pointed at the copy.
 fn built(name: &str, reserving: &[&str]) -> tempfile::TempDir {
-    let t = paddock_testkit::git_fixture::template_with(name, include_str!("check_ids.rs"), reserving, |b, _, reserving| {
+    // The inputs: the folder of the reservations, then each branch that reserves with its slug, `c` first.
+    let branches: Vec<&str> = ["c"].into_iter().chain(reserving.iter().copied()).collect();
+    let slugs: Vec<String> = branches.iter().map(|b| slug(b)).collect();
+    let mut inputs = vec![RESERVED_DIR];
+    inputs.extend(branches.iter().zip(&slugs).flat_map(|(b, s)| [*b, s.as_str()]));
+    let t = paddock_testkit::git_fixture::template_with(name, include_str!("check_ids.rs"), &inputs, |b, _, inputs| {
+        let (reserved, branches) = inputs.split_first().unwrap();
+        let [[c, c_slug], reserving @ ..] = branches.as_chunks().0 else {
+            unreachable!()
+        };
         let origin = b.join("origin.git");
         std::fs::create_dir_all(&origin).unwrap();
         git(&origin, &["init", "-q", "--bare"]);
@@ -67,16 +84,16 @@ fn built(name: &str, reserving: &[&str]) -> tempfile::TempDir {
             git(&r, &["commit", "-q", "-m", "feat: check"]);
         }
         git(&r, &["push", "-q", "origin", "b"]);
-        git(&r, &["checkout", "-q", "-b", "c", "main"]);
-        reserve_file(&r, 40, "c");
+        git(&r, &["checkout", "-q", "-b", c, "main"]);
+        reserve_in(&r.join(reserved), 40, c, c_slug);
         git(&r, &["add", "-A"]);
         git(&r, &["commit", "-q", "-m", "chore: reserve"]);
         git(&r, &["push", "-q", "origin", "c"]);
         git(&r, &["checkout", "-q", "main"]);
         git(&r, &["branch", "-q", "-D", "b", "c"]);
-        for branch in reserving {
+        for [branch, branch_slug] in reserving {
             git(&r, &["checkout", "-q", "-b", branch, "main"]);
-            reserve_file(&r, 50, branch);
+            reserve_in(&r.join(reserved), 50, branch, branch_slug);
             git(&r, &["add", "-A"]);
             git(&r, &["commit", "-q", "-m", "chore: reserve"]);
         }
