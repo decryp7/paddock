@@ -116,6 +116,10 @@ pub enum Step {
     /// The merge of main into the branch.
     MergeMain,
     /// The merge check against both parents.
+    /// The merged tree's own tool, built or fetched before any check starts (its build never counts against a check's limit).
+    TreeTool,
+    /// The prerequisites of docs/prerequisites.toml the merge check's due generators need (`worktree ready`), made before it starts.
+    Prerequisites,
     MergeCheck,
     /// The numbering of the `NEW-` rules of the merged tree (one commit, when there is any).
     NumberRules,
@@ -163,6 +167,8 @@ impl Step {
             Step::Head => "head",
             Step::Prepare => "prepare",
             Step::MergeMain => "merge-main",
+            Step::TreeTool => "tree-tool",
+            Step::Prerequisites => "prerequisites",
             Step::MergeCheck => "merge-check",
             Step::NumberRules => "number-rules",
             Step::PushCheck => "push-check",
@@ -307,6 +313,12 @@ pub trait Ports {
     /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
     /// could not run or the worktree could not be left clean.
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
+    /// Builds or fetches the merged tree's own tool at `head` (`./dev --print-binary`), once per head: what the merge check's generators
+    /// start in the tree, so that no check builds it under its own limit. The detail names the tool.
+    fn tree_tool_ready(&mut self, head: &str) -> Result<String, String>;
+    /// Makes the prerequisites (docs/prerequisites.toml: node_modules, ui/dist, ...) that the generators `head` makes due against `main`
+    /// `need`, through `worktree ready`, before the merge check. The detail names what was made.
+    fn prerequisites_ready(&mut self, main: &str, head: &str) -> Result<String, String>;
     /// The merge check of `head` against both parents. `Err` with the finding.
     fn merge_check(&mut self, head: &str) -> Result<(), String>;
     /// Numbers the `NEW-<slug>` rules of the merged tree at `head` with [`crate::rules_number::number_tree`] and commits the change on top
@@ -907,6 +919,42 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
                 e,
                 "the merge could not be made: read the step log; nothing was pushed",
             )),
+        },
+    )?;
+    // What the merge check's generators start in the tree is made first, each as its own phase with its duration: the tool's build and the
+    // prerequisites never count against a check's limit (a check that built the tool itself ran into its 300 s limit in a landing).
+    traced(
+        ports,
+        ev,
+        Step::TreeTool,
+        branch,
+        &format!("the merged tree's tool at {}", short(&head)),
+        |p| {
+            p.tree_tool_ready(&head).map(|d| ((), d)).map_err(|e| {
+                stop(
+                    Step::TreeTool,
+                    StopKind::NotMeasured,
+                    e,
+                    "the merged tree's tool could not be built or fetched: read the step log; no check ran and nothing was pushed",
+                )
+            })
+        },
+    )?;
+    traced(
+        ports,
+        ev,
+        Step::Prerequisites,
+        branch,
+        &format!("the prerequisites the checks of {} need", short(&head)),
+        |p| {
+            p.prerequisites_ready(main, &head).map(|d| ((), d)).map_err(|e| {
+                stop(
+                    Step::Prerequisites,
+                    StopKind::NotMeasured,
+                    e,
+                    "a prerequisite could not be made (`./dev worktree ready` says which): no check ran and nothing was pushed",
+                )
+            })
         },
     )?;
     traced(

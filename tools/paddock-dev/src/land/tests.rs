@@ -43,6 +43,8 @@ struct Fake {
     holds: Vec<(String, String)>,
     merge: Result<Merge, String>,
     merge_check: Result<(), String>,
+    tree_tool: Result<(), String>,
+    prerequisites: Result<(), String>,
     push_check: Result<(), String>,
     /// What numbering the NEW- rules answers (`None`: nothing to number, the head stays).
     numbering: Option<Result<Numbering, String>>,
@@ -92,6 +94,8 @@ impl Default for Fake {
             ],
             merge: Ok(Merge::Made(MERGED.into())),
             merge_check: Ok(()),
+            tree_tool: Ok(()),
+            prerequisites: Ok(()),
             push_check: Ok(()),
             numbering: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
@@ -166,6 +170,14 @@ impl Ports for Fake {
             Some((_, r)) => r.clone(),
             None => self.merge.clone(),
         }
+    }
+    fn tree_tool_ready(&mut self, _: &str) -> Result<String, String> {
+        self.log("tree-tool");
+        self.tree_tool.clone().map(|()| "tool t1".into())
+    }
+    fn prerequisites_ready(&mut self, _: &str, _: &str) -> Result<String, String> {
+        self.log("prerequisites");
+        self.prerequisites.clone().map(|()| "worktree ready (eager)".into())
     }
     fn merge_check(&mut self, _: &str) -> Result<(), String> {
         self.log("merge-check");
@@ -1442,4 +1454,67 @@ fn a_branch_that_holds_main_still_has_its_new_rules_numbered_checked_and_pushed(
         f.calls
     );
     assert!(ev.lines().join("\n").contains("\"Number\":122"));
+}
+
+/// A landing's merge check once built the merged tree's tool itself under its generator's 300 s limit (the push-names landing: 239 s and
+/// 214 s in the two before). The tool and the prerequisites are made first, each as its own step, and the merge check starts after both.
+#[test]
+fn the_trees_tool_and_prerequisites_are_made_before_the_merge_check_each_as_its_own_phase() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("no run".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { .. }), "{e:?}");
+    let pos = |c: &str| {
+        f.calls
+            .iter()
+            .position(|x| x == c)
+            .unwrap_or_else(|| panic!("{c} missing: {:?}", f.calls))
+    };
+    assert!(
+        pos("merge c") < pos("tree-tool") && pos("tree-tool") < pos("prerequisites") && pos("prerequisites") < pos("merge-check"),
+        "{:?}",
+        f.calls
+    );
+    assert_eq!(
+        f.calls.iter().filter(|c| *c == "tree-tool").count(),
+        1,
+        "made once, not again: {:?}",
+        f.calls
+    );
+    assert_eq!(Step::TreeTool.name(), "tree-tool");
+    assert_eq!(Step::Prerequisites.name(), "prerequisites");
+}
+
+/// A tool that cannot be built, or a prerequisite that cannot be made, ends the landing as not measured at its own step: the merge check
+/// never ran (it would have built the tool itself, under its own limit), and nothing was pushed.
+#[test]
+fn a_tool_or_prerequisite_that_cannot_be_made_stops_before_the_merge_check_ran() {
+    let lacks = || Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ..Fake::default()
+    };
+    let cases: [(Fake, Step); 2] = [
+        (
+            Fake {
+                tree_tool: Err("./dev --print-binary: the tool does not build".into()),
+                ..lacks()
+            },
+            Step::TreeTool,
+        ),
+        (
+            Fake {
+                prerequisites: Err("worktree ready: node-modules failed".into()),
+                ..lacks()
+            },
+            Step::Prerequisites,
+        ),
+    ];
+    for (mut f, step) in cases {
+        assert_eq!(stopped_at(&land(&mut f)), Some((step, StopKind::NotMeasured)));
+        assert!(!has(&f, "merge-check"), "{:?}", f.calls);
+        assert!(!f.calls.iter().any(|c| c.starts_with("push-")), "{:?}", f.calls);
+    }
 }

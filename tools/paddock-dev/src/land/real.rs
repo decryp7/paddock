@@ -511,6 +511,42 @@ impl Ports for Real {
         }
     }
 
+    fn tree_tool_ready(&mut self, _head: &str) -> Result<String, String> {
+        let bin = self.tree_tool()?;
+        let hash = self.tree.as_ref().map_or("?".to_string(), |(_, _, h)| h.clone());
+        Ok(format!("tool {hash} ({})", bin.display()))
+    }
+
+    fn prerequisites_ready(&mut self, main: &str, head: &str) -> Result<String, String> {
+        let wt = self.wt()?.to_path_buf();
+        let changed = self.git_ok("changed-files", &wt, &["diff", "--name-only", main, head])?;
+        let files: Vec<String> = changed.lines().map(String::from).collect();
+        // What the generators the change makes due `need`, from the one register (docs/generators.toml `needs` naming ids of
+        // docs/prerequisites.toml); the eager ones (node_modules, the cache wrapper) are made whatever is due.
+        let (needs, why) = crate::generators::needs_of(&wt, &|| Ok(files.clone()));
+        if let Some(why) = &why {
+            eprintln!("land: prerequisites: {why}; making the eager ones only");
+        }
+        let mut runs: Vec<Vec<String>> = vec![vec!["worktree".into(), "ready".into()]];
+        if !needs.is_empty() {
+            runs.push(vec!["worktree".into(), "ready".into(), "--needs".into(), needs.join(",")]);
+        }
+        for args in runs {
+            let ran = self.tree_run("prerequisites", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
+            if ran.code != Some(0) {
+                return Err(ran.why(&format!("./dev {}", args.join(" "))));
+            }
+        }
+        Ok(format!(
+            "worktree ready (eager){}",
+            if needs.is_empty() {
+                String::new()
+            } else {
+                format!(" and --needs {}", needs.join(","))
+            }
+        ))
+    }
+
     fn merge_check(&mut self, head: &str) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         let ran = self.own("merge-check", &wt, &["merge", "check", head], self.max)?;
@@ -1190,5 +1226,57 @@ a7\trefs/heads/main
         ]});
         assert_eq!(rule54_targets(&plan).unwrap(), ["shell-demo"]);
         assert!(rule54_targets(&serde_json::json!({})).is_err());
+    }
+
+    /// The real path of the two new steps, with a stand-in `./dev` in the landing worktree (ER-14: nothing builds, nothing is installed):
+    /// `--print-binary` names a stand-in tool, and that tool records every call it gets. The tool is asked before anything else, once, and
+    /// `worktree ready` runs through it (the eager prerequisites); a wrapper that names no binary is the failure of the tool step, with
+    /// nothing run through any tool.
+    #[cfg(unix)]
+    #[test]
+    fn the_trees_tool_is_asked_for_once_and_worktree_ready_runs_through_it_and_a_missing_tool_is_an_error_before_any_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let write_exec = |path: &Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let calls = dir.join("calls.log");
+        let tool = dir.join("stand-in-tool");
+        write_exec(
+            &tool,
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = self ]; then echo 'embedded abc123'; fi\nexit 0\n",
+                calls.display()
+            ),
+        );
+        // A wrapper that names no binary: the tool step fails, and nothing was started through any tool.
+        write_exec(&dir.join("dev"), "#!/bin/sh\necho 'no binary here'\nexit 0\n");
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        let main = git_in(dir, &["rev-parse", "main"]);
+        let mut r = ports_at(dir, logs.path());
+        let err = r.tree_tool_ready(&head).unwrap_err();
+        assert!(err.contains("named no binary"), "{err}");
+        assert!(!calls.exists(), "no tool was started");
+        // A wrapper that names the stand-in: made once, then `worktree ready` through it.
+        write_exec(&dir.join("dev"), &format!("#!/bin/sh\necho '{}'\nexit 0\n", tool.display()));
+        let mut r = ports_at(dir, logs.path());
+        let said = r.tree_tool_ready(&head).unwrap();
+        assert!(said.contains("abc123"), "{said}");
+        let made = r.prerequisites_ready(&main, &head).unwrap();
+        assert!(made.contains("worktree ready"), "{made}");
+        r.tree_tool_ready(&head).unwrap();
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(
+            log.lines().filter(|l| l.starts_with("self hash")).count(),
+            1,
+            "the tool is asked once per head: {log}"
+        );
+        assert!(
+            log.lines().any(|l| l.trim() == "worktree ready"),
+            "the eager prerequisites are made through the tool: {log}"
+        );
     }
 }
