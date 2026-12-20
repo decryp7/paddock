@@ -173,7 +173,8 @@ fn yaml_below(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
     }
 }
 
-/// The places not converted yet, each with the branch that does it. A place that is converted leaves; none is added.
+/// The places not converted yet, each with the branch that does it; the list goes with the last of them. This test sees a new step that has no
+/// entry and an entry that has no step. It does not see both added together: that is the review's to refuse.
 const UNPACKING: [(&str, usize, &str); 5] = [
     ("app-release.yml", 2, "with the signing job of its own (decision 819 of 2026-12-20)"),
     ("debrief.yml", 1, "with the signing job of its own (decision 819 of 2026-12-20)"),
@@ -212,7 +213,7 @@ fn artifacts_are_received_by_name_and_never_unpacked_where_they_like() {
     let listed: Vec<(String, usize)> = UNPACKING.iter().map(|(f, n, _)| (f.to_string(), *n)).collect();
     assert_eq!(
         found, listed,
-        "use conformance/ci/receive-artifacts.mjs; a converted place leaves the list, and nothing joins it"
+        "use conformance/ci/receive-artifacts.mjs; a converted place leaves the list"
     );
 }
 
