@@ -32,6 +32,12 @@ It does not prove that the file is honest:
 - The build reads the Actions cache of main's scope and, on Windows and macOS, the host's own toolchain. Whoever can change one of them
   changes the binary.
 
+- `publish` is not alone on its machine. Its container separates it from what earlier jobs left in the runner's own environment, not from a job
+  that controls Docker: our Linux runner mounts the Docker socket into the job container, writable, and the job is root (measured 2026-12-20, run
+  11162). Such a job can read what `publish` holds or put another image under the tag we name. Pinning the image by digest closes only the second.
+  The remedy is the runner's setting `container.docker_host: "-"`, which mounts no socket. Until it is set and measured, the way to the write token is
+  narrower, not shut.
+
 What stands against that are pinned versions, the lock file and the 7-day wait for new versions, as before.
 
 Accepted: `publish` waits for the Mac leg, so a busy Mac delays the other two files. Until then CI jobs build the tool themselves.
@@ -40,5 +46,5 @@ Accepted: `publish` waits for the Mac leg, so a busy Mac delays the other two fi
 
 `tools/paddock-dev/tests/it/dev_tool_workflow.rs` (one step holds the token, only the known steps are in its job, and no
 other workflow or shared action names it), `dev_tool_publish.rs` (what is
-refused before the upload) and `workflow_steps.rs` (no new step unpacks an artifact with a download action, and every Linux job names its container) in the paddock-dev job of ci.yml;
+refused before the upload) and `workflow_steps.rs` (no new step unpacks an artifact with a download action, and every job that may be Linux names its container) in the paddock-dev job of ci.yml;
 `conformance/test/receive-artifacts.test.mjs` in its conformance job.

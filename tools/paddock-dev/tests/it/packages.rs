@@ -76,7 +76,7 @@ fn an_unknown_flag_fails_and_publish_cannot_skip_the_build_or_the_registries() {
 fn packed_ui(built: &Value) -> Option<(tempfile::TempDir, NpmPackage)> {
     let npm_there = paddock_testkit::TestCommand::new("npm").arg("--version").output();
     if !npm_there.is_ok_and(|o| o.status.success()) {
-        paddock_testkit::not_measured!("npm is not on this machine. Next step: install Node");
+        paddock_testkit::not_measured::record(env!("CARGO_PKG_NAME"), "npm is not on this machine", "install Node");
         return None;
     }
     let d = tempfile::tempdir().unwrap();

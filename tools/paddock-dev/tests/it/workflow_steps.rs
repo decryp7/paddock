@@ -175,7 +175,8 @@ fn yaml_below(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
 }
 
 /// The places not converted yet, each with the branch that does it; the list goes with the last of them. This test sees a new step that has no
-/// entry and an entry that has no step. It does not see both added together: that is the review's to refuse.
+/// entry and an entry that has no step. It does not see both added
+/// together: until fix/release-downloads compares both lists with the merge base, that is the review's to refuse.
 const UNPACKING: [(&str, usize, &str); 5] = [
     ("app-release.yml", 2, "with the signing job of its own (decision 819 of 2026-12-20)"),
     ("debrief.yml", 1, "with the signing job of its own (decision 819 of 2026-12-20)"),
@@ -266,35 +267,62 @@ fn the_scan_reads_both_spellings_and_nested_actions() {
     );
 }
 
-/// The jobs of `text` that can run on our Linux runner and name no container for it. Such a job runs in the runner's own environment: what an
-/// earlier job left there can read its secrets, and what it leaves meets later jobs. `ubuntu-latest` looks like a fresh machine and is none
-/// (run 11149). Every job counts, not only one with a secret: the job that leaves something behind needs none.
-fn linux_jobs_without_a_container(text: &str) -> Vec<String> {
+/// The jobs of `text` that may run on our Linux runner without a container of their own. Such a job runs in the runner's own environment: what
+/// an earlier job left there can read its secrets, and what it leaves meets later jobs. `ubuntu-latest` looks like a fresh machine and is none
+/// (run 11149). Every job counts, not only one with a secret: the job that leaves something behind needs none. A job passes when it names a
+/// container or when every label it can get is written out and is macOS or Windows; what cannot be read here does not pass.
+fn jobs_without_a_container(text: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
-    let mut bad = Vec::new();
-    for (id, job) in doc["jobs"].as_hash().into_iter().flatten() {
-        let runs_on = job["runs-on"].as_str().unwrap_or_default();
-        let mut matrix = String::new();
-        if runs_on.contains("matrix.") {
-            yaml_rust2::YamlEmitter::new(&mut matrix).dump(&job["strategy"]["matrix"]).unwrap();
-        }
-        // A caller of a shared workflow has no `runs-on`; that workflow's own jobs are read in its file.
-        let linux = [runs_on, &matrix].iter().any(|t| t.contains("ubuntu"));
+    let blank = |v: &Yaml| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
+    let names_a_container = |job: &Yaml| {
         let container = &job["container"];
         let image = container.as_str().or(container["image"].as_str()).unwrap_or_default().trim();
-        // An expression names the image for Linux and nothing for the other systems of the matrix.
-        let named = match image.strip_prefix("${{") {
-            Some(e) => e.trim().starts_with("inputs.") || (e.contains("'ubuntu-latest' && ") && !e.contains("'ubuntu-latest' && ''")),
-            None => !image.is_empty(),
+        let Some(expression) = image.strip_prefix("${{").and_then(|e| e.strip_suffix("}}")) else {
+            return !image.is_empty() && !image.contains("${{");
         };
-        if linux && !named {
-            bad.push(id.as_str().unwrap_or("?").to_string());
+        // For a matrix: the image on Linux, nothing on the other systems. Our Linux runner has the one label `ubuntu-latest`.
+        let value = expression.trim();
+        let of_a_matrix = job["runs-on"].as_str() == Some("${{ matrix.os }}");
+        let value = value
+            .strip_prefix("matrix.os == 'ubuntu-latest' && ")
+            .filter(|_| of_a_matrix)
+            .and_then(|v| v.strip_suffix(" || ''"))
+            .unwrap_or(value);
+        match value.strip_prefix("inputs.") {
+            Some(input) => {
+                let input = &doc["on"]["workflow_call"]["inputs"][input];
+                input["required"].as_bool() == Some(true) || input["default"].as_str().is_some_and(|d| !d.trim().is_empty())
+            }
+            None => value.len() > 2 && value.starts_with('\'') && value.ends_with('\'') && value.matches('\'').count() == 2,
         }
-    }
-    bad
+    };
+    let host = |v: &Yaml| v.as_str().is_some_and(|s| s.starts_with("macos-") || s.starts_with("windows-"));
+    let hosts_only = |job: &Yaml| {
+        let labels = &job["runs-on"];
+        if labels.as_str() != Some("${{ matrix.os }}") {
+            return host(labels) || labels.as_vec().is_some_and(|l| !l.is_empty() && l.iter().all(host));
+        }
+        let matrix = &job["strategy"]["matrix"];
+        let (os, include) = (&matrix["os"], &matrix["include"]);
+        let listed = os.as_vec().is_some_and(|l| !l.is_empty() && l.iter().all(host));
+        let included = include
+            .as_vec()
+            .is_some_and(|l| !l.is_empty() && l.iter().all(|leg| host(&leg["os"]) || (listed && leg["os"].is_badvalue())));
+        (listed && include.is_badvalue()) || (included && (listed || os.is_badvalue()))
+    };
+    let jobs = doc["jobs"].as_hash().into_iter().flatten();
+    jobs.filter(|(_, job)| {
+        if job["uses"].as_str().is_some() {
+            // The shared workflow's own jobs are read in its file; here only that the caller does not hand it an empty image.
+            return blank(&job["with"]["image"]) && !job["with"]["image"].is_badvalue();
+        }
+        !names_a_container(job) && !hosts_only(job)
+    })
+    .map(|(id, _)| id.as_str().unwrap_or("?").to_string())
+    .collect()
 }
 
-/// Known, with the branch that repairs it.
+/// Known, with the branch that repairs it. As with `UNPACKING`, an entry added together with its job is the review's to refuse.
 const NO_CONTAINER: [(&str, &str, &str); 1] = [(
     "throttle-release.yml",
     "release",
@@ -306,7 +334,7 @@ fn every_linux_job_names_its_container() {
     let files = workflows();
     let found: Vec<(&str, String)> = files
         .iter()
-        .flat_map(|(f, t)| linux_jobs_without_a_container(t).into_iter().map(move |j| (f.as_str(), j)))
+        .flat_map(|(f, t)| jobs_without_a_container(t).into_iter().map(move |j| (f.as_str(), j)))
         .collect();
     let listed: Vec<(&str, String)> = NO_CONTAINER.iter().map(|(f, j, _)| (*f, j.to_string())).collect();
     assert_eq!(found, listed, "name a container image; a repaired job leaves the list");
@@ -316,27 +344,60 @@ fn every_linux_job_names_its_container() {
     let start = at + text[at..].find("    container:\n").expect("publish names a container");
     let end = start + text[start..].match_indices('\n').nth(1).unwrap().0 + 1;
     let without = format!("{}{}", &text[..start], &text[end..]);
-    assert_eq!(linux_jobs_without_a_container(&without), ["publish"]);
+    assert_eq!(jobs_without_a_container(&without), ["publish"]);
 }
 
 #[test]
-fn the_control_sees_a_linux_leg_of_a_matrix_without_a_container() {
-    let job = |rest: &str| linux_jobs_without_a_container(&format!("jobs:\n  a:\n{rest}    steps: []\n")).len();
-    let matrix = "    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n";
-    assert_eq!(job(matrix), 1);
-    assert_eq!(job("    runs-on: ubuntu-latest\n    container: ''\n"), 1);
+fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
+    let files = workflows();
+    let ci = &files.iter().find(|(f, _)| f == "ci.yml").unwrap().1.replace("\r\n", "\n");
+    let at = ci.find("\n  app:\n").expect("ci.yml has the job app");
+    let app = |image: &str| format!("{}{}", &ci[..at], ci[at..].replacen("\n    container: ", image, 1));
     assert_eq!(
-        job(&format!(
-            "{matrix}    container: ${{{{ matrix.os == 'ubuntu-latest' && '' || '' }}}}\n"
-        )),
-        1
+        jobs_without_a_container(&app("\n    no-container: ")),
+        ["app"],
+        "its matrix comes from the plan job"
     );
-    assert_eq!(
-        job(&format!(
-            "{matrix}    container: ${{{{ matrix.os == 'ubuntu-latest' && 'a/b:1' || '' }}}}\n"
-        )),
-        0
-    );
-    assert_eq!(job("    runs-on: ubuntu-latest\n    container:\n      image: a/b:1\n"), 0);
-    assert_eq!(job("    runs-on: macos-latest\n"), 0);
+
+    let job = |rest: &str| jobs_without_a_container(&format!("jobs:\n  a:\n{rest}    steps: []\n")).len();
+    let matrix = |legs: &str| format!("    runs-on: ${{{{ matrix.os }}}}\n    strategy:\n      matrix:\n        {legs}\n");
+    let image = |value: &str| format!("    container: ${{{{ matrix.os == 'ubuntu-latest' && {value} || '' }}}}\n");
+    let planned = matrix("include: ${{ fromJSON(needs.plan.outputs.legs) }}");
+    for bad in [
+        "    runs-on: ubuntu-latest\n".to_string(),
+        "    runs-on: ubuntu-latest\n    container: ''\n".into(),
+        "    runs-on: [ubuntu-latest]\n".into(),
+        "    runs-on: [macos-latest, self-hosted]\n".into(),
+        "    runs-on: ${{ inputs.os }}\n".into(),
+        "    runs-on: ${{ inputs.os }}\n    container: ${{ inputs.image }}\n".into(),
+        "    runs-on: ubuntu-latest\n    container: ${{ github.ref }}\n".into(),
+        "    uses: ./.gitea/workflows/b.yml\n    with:\n      image: ''\n".into(),
+        matrix("os: [ubuntu-latest, windows-latest]"),
+        matrix("include: [{ os: macos-latest }, { os: ubuntu-latest }]"),
+        matrix("include: [{ os: macos-latest }, { target: a }]"),
+        format!("{planned}{}", image("''")),
+        format!("    runs-on: ubuntu-latest\n{}", image("'a/b:1'")),
+        planned.clone(),
+    ] {
+        assert_eq!(job(&bad), 1, "{bad}");
+    }
+    for good in [
+        "    runs-on: ubuntu-latest\n    container:\n      image: a/b:1\n".to_string(),
+        "    runs-on: macos-latest\n".into(),
+        "    runs-on: [windows-latest]\n".into(),
+        "    uses: ./.gitea/workflows/b.yml\n".into(),
+        "    uses: ./.gitea/workflows/b.yml\n    with:\n      image: a/b:1\n".into(),
+        matrix("include: [{ os: macos-latest, target: a }, { os: windows-latest, target: b }]"),
+        format!("{planned}{}", image("'a/b:1'")),
+    ] {
+        assert_eq!(job(&good), 0, "{good}");
+    }
+    let called = |input: &str| {
+        jobs_without_a_container(&format!(
+            "on:\n  workflow_call:\n    inputs:\n      image: {{ type: string{input} }}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    container:\n      image: ${{{{ inputs.image }}}}\n"
+        ))
+        .len()
+    };
+    assert_eq!((called(""), called(", default: ''")), (1, 1), "such an image may be empty");
+    assert_eq!((called(", required: true"), called(", default: 'a/b:1'")), (0, 0));
 }
