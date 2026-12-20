@@ -280,10 +280,22 @@ fn a_base_dispatch_that_marks_everything_settles_no_installers() {
     let (out, log) = plan_job_with(true, &[("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.0\"\n")]);
     assert_eq!(out["code"], json!(0), "the plan job ends well: {log}");
     assert!(log.contains("\"whole\":true"), "the change marks everything: {log}");
-    let declared = paddock_dev::run_scope::read(&log).expect("a scope line").expect("a scope line that reads");
+    let declared = paddock_dev::run_scope::read(&log)
+        .expect("a scope line")
+        .expect("a scope line that reads");
     let bundles = declared.bundles.expect("the scope line carries a bundles record");
     let wanted: BTreeSet<String> = ["x".to_string()].into();
     let refused = bundles.covers(&bundles.head, &wanted, &BTreeMap::new());
     assert!(refused.is_err(), "a member run's record settles nothing: {refused:?}");
-    assert_eq!(out["outputs"]["any_bundle"], json!("false"), "a member run starts no bundle leg: {out}");
+    // The `none` state itself is what refuses: with nothing wanted a record without it would settle (Ok), so this fails if `covers` ignores it.
+    let nothing_wanted = bundles.covers(&bundles.head, &BTreeSet::new(), &BTreeMap::new());
+    assert!(
+        !bundles.none.is_empty() && nothing_wanted.is_err(),
+        "a record that builds none settles nothing, even when nothing is wanted: {nothing_wanted:?}"
+    );
+    assert_eq!(
+        out["outputs"]["any_bundle"],
+        json!("false"),
+        "a member run starts no bundle leg: {out}"
+    );
 }
