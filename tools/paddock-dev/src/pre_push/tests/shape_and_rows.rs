@@ -206,16 +206,19 @@ fn the_merge_check_row_reads_every_pushed_range_and_skips_without_one() {
         .into_iter()
         .find(|g| g.id == "merge-check")
         .unwrap_or_else(|| panic!("{:?}", ids(&planned)));
-    assert_eq!(row.args, ["merge", "check", "--no-generators", "--range", "a..b", "--range", "c..d"]);
+    assert_eq!(
+        row.args,
+        ["merge", "check", "--no-generators", "--range", "a..b", "--range", "c..d"]
+    );
     let none = Change {
         ranges: vec![],
         ..change(&["docs/x.md"])
     };
     let planned = plan_gates(&plan(), &none, &facts());
     assert!(
-        planned.iter().any(
-            |p| matches!(p, Planned::Skip { id, reason } if id == "merge-check" && reason.text().contains("no commit of its own"))
-        ),
+        planned
+            .iter()
+            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "merge-check" && reason.text().contains("no commit of its own"))),
         "{:?}",
         ids(&planned)
     );
