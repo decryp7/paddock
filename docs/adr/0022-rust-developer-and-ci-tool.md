@@ -1121,6 +1121,14 @@ Actions cache) that could fail it early. The release workflows (`app-release.yml
 `conformance/test/bundle-leg-tool.test.mjs` fails when one does. Nothing of the tool is in an installer: `bundle.sh`,
 `verify-macos.sh` and the sidecar self-test never start `./dev` (the same test reads them).
 
+**Trust.** `local` reads a tool another job put in `bin`, and that is a weaker promise than `0`, so it is allowed only where it is
+safe, and the facts are these. Any dispatched branch's job on that host can write `bin`, and so can a download of the CI tier. The hash
+in the folder name is the binary's own claim: nothing proves where the file came from. A miss builds and publishes into `bin` for
+other jobs, so a poisoned tool would reach them. Therefore `local` is for a job that holds no secret and publishes no output, and only
+the macOS and Windows legs of the `bundle` job use it; a tag ref and a tag rehearsal are strict whatever the variable says (the
+wrapper's one `strict_run` function, the same rule as `kit.sh release_reason`). The remaining exposure: a poisoned tool could alter a
+test installer of a landing run, which is built to prove it builds and is never published.
+
 Not decided here: the Linux bundle legs build the tool with the garage image's `stable` (1.99.1 in run 11206) while the tests use the
 pinned 1.100.0, so their installers are built with another compiler than the tests run with and their tool hash is not the one the plan
 job caches; that is a separate item before the first app release, and it is not changed by this amendment.

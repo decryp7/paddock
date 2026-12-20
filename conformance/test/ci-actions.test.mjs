@@ -2552,7 +2552,7 @@ function tagRuleProblems(file, text, isAction = false) {
     const jobRule = TAG_RULE.test(head);
     // `local` (ADR 0022 amendment) is the cache-only mode of a job that holds no read credential: beside a token or a secret it would be a
     // job that may download under a name that says it does not.
-    if (/&& '0' \|\| 'local'/.test(job.text) && /PADDOCK_DEV_TOKEN|secrets\./.test(job.text)) problems.push(`${file}:${job.id}: PADDOCK_DEV_DOWNLOAD local beside a token or a secret`);
+    if (/'local'/.test(job.text) && /PADDOCK_DEV_TOKEN|secrets\./.test(job.text)) problems.push(`${file}:${job.id}: PADDOCK_DEV_DOWNLOAD local beside a token or a secret`);
     if (/\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_TOKEN:/.test(`${head}\n`) && !jobRule) problems.push(`${file}:${job.id}: the job env has PADDOCK_DEV_TOKEN but not the tag rule`);
     for (const step of parseSteps(job.text)) {
       const own = TAG_RULE.test(step.text);
@@ -2925,9 +2925,9 @@ test('the unreported-step finder sees a cache step with no report after it (posi
 const BUNDLE_DOWNLOAD = "${{ (startsWith(github.ref, 'refs/tags/') || matrix.os == 'ubuntu-latest') && '0' || 'local' }}";
 /** The value of the bundle job's env for a ref and a runner: the one expression shape it uses, evaluated. */
 function bundleDownload(expression, ref, os) {
-  const m = /^\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os == 'ubuntu-latest'\) && '([^']*)' \|\| '([^']*)' \}\}$/.exec(expression);
-  assert.ok(m, `the expression has an unexpected shape: ${expression}`);
-  return ref.startsWith('refs/tags/') || os === 'ubuntu-latest' ? m[1] : m[2];
+  assert.equal(expression, BUNDLE_DOWNLOAD, `the expression has an unexpected shape: ${expression}`);
+  if (ref.startsWith('refs/tags/') || os === 'ubuntu-latest') return '0';
+  return 'local';
 }
 
 test('the bundle job builds from source on a tag and on Linux, and reads the host cache on the macOS and Windows legs of every other event', () => {

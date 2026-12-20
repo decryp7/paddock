@@ -735,3 +735,30 @@ fn zero_and_every_unknown_value_stay_on_the_strict_side() {
         assert!(source.exists(), "{value}: built into bin-source: {err}");
     }
 }
+
+/// A tag ref or a rehearsal is a release run whatever `PADDOCK_DEV_DOWNLOAD` says: the tool goes to `bin-source` and no request is sent
+/// (the same rule as kit.sh's `release_reason`).
+#[test]
+fn a_tag_ref_or_a_rehearsal_is_strict_even_with_local_or_no_value() {
+    let cases: [(&str, &str, &str, &str); 3] = [
+        ("tag ref and local", "refs/tags/v1.2.3", "", "local"),
+        ("rehearsal and local", "", "1", "local"),
+        ("tag ref and no value", "refs/tags/v1.2.3", "", ""),
+    ];
+    for (what, git_ref, rehearsal, value) in cases {
+        let s = setup();
+        let body = published_tool(&s.hash);
+        let sha = sha256_of(&body, s.scratch.path());
+        let server = Server::start(s.published(&body, &sha));
+        write_tool(&s.cached(), &downloaded_tool(&s.hash));
+        let mut env = CI_WITH_JOB_TOKEN.to_vec();
+        env.push(("PADDOCK_DEV_DOWNLOAD", value));
+        env.push(("GITHUB_REF", git_ref));
+        env.push(("PADDOCK_TAG_REHEARSAL", rehearsal));
+        let (code, out, err) = s.run(&server, &env);
+        assert_eq!((code, out.trim()), (0, "built-by-shim"), "{what}: a cached copy in bin is never used: {err}");
+        assert!(server.requests().is_empty(), "{what}: no request: {:?}", server.requests());
+        let source = s.scratch.path().join("home/bin-source").join(&s.hash).join("paddock-dev-test-host");
+        assert!(source.exists(), "{what}: built into bin-source: {err}");
+    }
+}
