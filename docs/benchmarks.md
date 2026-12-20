@@ -5014,7 +5014,7 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   "Write the test results" step took 56 s (13:47:20.8 to 13:48:17.2, then the upload): two `find "$root" -maxdepth 6` listings, then
   `./dev ci test-results write` on 5 nextest files (5347 lines). The same step in `paddock-dev (windows-latest)` (job 81301, 1 file, 1238
   lines) took 2.8 s in all, and in the Mac and Linux crate jobs the record and results steps together took 2 to 6 s.
-- **Cause: likely, not proven.** The log of job 81305 names the reports as `...\\.paddock-ci\\src\\paddock-checkout-Windows-s3/crates/target/nextest/ci/junit-*.xml`,
+- **Cause: likely, not proven.** The log of job 81305 names the reports as `...\.paddock-ci\src\paddock-checkout-Windows-s3/crates/target/nextest/ci/junit-*.xml`,
   so `crates/target` lies inside the checkout the two listings of it walk (unless that folder is a link: not checked), and the 20 s between the
   step's two `bash.exe` warnings (13:47:20.86 and 13:47:40.80) fits them. The third `find`, over `$PADDOCK_BUILD_FOLDER` (the kept build folder, to
   four levels), is a suspect of equal weight: it is the same folder when the build folder is `crates/target`. The split between the three listings,

@@ -59,14 +59,7 @@ pub fn find_reports(root: &Path, build_folder: Option<&Path>) -> Found {
             &mut cx,
         );
         for child in subfolders(bf, None, &mut cx) {
-            list(
-                &child.join("nextest").join("ci"),
-                "junit",
-                ".xml",
-                Some(Tool::Nextest),
-                &mut nextest,
-                &mut cx,
-            );
+            list(&child.join("nextest").join("ci"), "junit", ".xml", None, &mut nextest, &mut cx);
         }
     }
     walk(root, 0, &mut nextest, &mut vitest, &mut cx);
@@ -93,7 +86,7 @@ fn walk(dir: &Path, depth: usize, nextest: &mut BTreeMap<PathBuf, PathBuf>, vite
                 list(&child.join("nextest").join("ci"), "junit", ".xml", Some(Tool::Nextest), nextest, cx);
                 // One folder down: a build folder of its own beside `debug` (`llvm-cov-target/nextest/ci`, `<triple>/nextest/ci`).
                 for below in subfolders(&child, Some(Tool::Nextest), cx) {
-                    list(&below.join("nextest").join("ci"), "junit", ".xml", Some(Tool::Nextest), nextest, cx);
+                    list(&below.join("nextest").join("ci"), "junit", ".xml", None, nextest, cx);
                 }
             }
         } else if name == ".angular" {
@@ -309,6 +302,7 @@ mod tests {
         use super::super::results::Tool;
         let d = tempfile::tempdir().unwrap();
         touch(&d.path().join("crates/target/nextest"));
+        touch(&d.path().join("crates/target/llvm-cov-target/nextest"));
         touch(&d.path().join("ui/.angular/vitest-results"));
         let f = find_reports(d.path(), None);
         let nextest: Vec<&Problem> = f.problems.iter().filter(|p| p.tool == Some(Tool::Nextest)).collect();
@@ -321,5 +315,8 @@ mod tests {
         );
         assert_eq!(vitest.len(), 1, "{:?}", f.problems);
         assert!(vitest[0].why.contains("vitest-results"), "{}", vitest[0].why);
+        // One folder down is no report place of its own: its failure belongs to no one tool (a lint-only job must not get a nextest line).
+        let below: Vec<&Problem> = f.problems.iter().filter(|p| p.why.contains("llvm-cov-target")).collect();
+        assert!(below.len() == 1 && below[0].tool.is_none(), "{:?}", f.problems);
     }
 }
