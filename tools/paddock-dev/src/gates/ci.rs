@@ -1363,24 +1363,20 @@ pub fn build(src: &Sources) -> CiModel {
     }
     let mut contracts = BTreeMap::new();
     for (app, t) in &src.contracts {
-        match serde_json::from_str::<Json>(t) {
+        match crate::ci_run::contract::parse_text(t) {
             Ok(j) => {
                 contracts.insert(app.clone(), j);
             }
-            Err(e) => model
-                .problems
-                .push((format!("apps/{app}/paddock.ci.json"), format!("not valid JSON: {e}"))),
+            Err(e) => model.problems.push((format!("apps/{app}/paddock.ci.json"), e)),
         }
     }
     let mut root_contracts = BTreeMap::new();
     for (project, t) in &src.root_contracts {
-        match serde_json::from_str::<Json>(t) {
+        match crate::ci_run::contract::parse_text(t) {
             Ok(j) => {
                 root_contracts.insert(project.clone(), j);
             }
-            Err(e) => model
-                .problems
-                .push((format!("{project}/paddock.ci.json"), format!("not valid JSON: {e}"))),
+            Err(e) => model.problems.push((format!("{project}/paddock.ci.json"), e)),
         }
     }
     let exit_tools = match shell::ExitTools::parse(&src.exit_tools) {

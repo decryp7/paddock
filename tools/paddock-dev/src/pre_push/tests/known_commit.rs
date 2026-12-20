@@ -129,7 +129,7 @@ fn a_pass_record_of_the_exact_sha_and_tree_is_the_evidence() {
     let (found, trail) = known::find(&r, &state(&r), None, std::slice::from_ref(&two), &["origin/main"], &l);
     let found = found.unwrap();
     assert!(
-        matches!(&found[..], [Evidence::Record { id, outcome: paddock_cli::Outcome::KnownCommit(_) }] if *id == format!("{}@1700000000", &two[..12])),
+        matches!(&found[..], [Evidence::Record { id, outcome: paddock_cli::Outcome::KnownCommit(_), .. }] if *id == format!("{}@1700000000", &two[..12])),
         "{found:?}"
     );
     assert!(trail[0].contains("pass record"), "{trail:?}");

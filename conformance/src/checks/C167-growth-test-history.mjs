@@ -9,6 +9,7 @@
 // ER-41: blocking (mode gate) since its first green run on the real tree, ci.yml run 9030 (b3ad2dd2d, 2026-11-25).
 import { error, unwaivable } from '../finding.mjs';
 import { BASE_REF_VAR } from '../util/baseline.mjs';
+import { parseContract } from '../util/fs.mjs';
 
 export const SEVERITY = error;
 const FILE = /^\.gitea\/workflows\/[^/]+\.ya?ml$/;
@@ -25,7 +26,7 @@ function phaseRunsTests(ctx, project, phase) {
     const text = ctx.read(path);
     if (text === null || text === undefined) continue;
     try {
-      const commands = JSON.parse(text)[phase];
+      const commands = parseContract(path, text)[phase];
       return Array.isArray(commands) && commands.some((c) => GROWTH_TESTS.test(String(c)));
     } catch {
       return null;
