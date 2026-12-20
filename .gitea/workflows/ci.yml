@@ -1719,6 +1719,10 @@ jobs:
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
+      # The job's own temp folder before the first script that makes a temp file (run 11070: Git bash's /tmp, the runner user's shared temp
+      # folder, vanished in the middle of the step below and `mktemp` failed). The legs get it from `build-jobs`.
+      - uses: ./.gitea/actions/job-tmpdir
+
       - name: Build ./dev for this tree's hash (never fails the job)
         env:
           # The read token of the prebuilt download, in the one step that runs ./dev; never a tag or a release run (the job's `if`), and
@@ -1788,6 +1792,11 @@ jobs:
           # `./dev --print-binary` finds the tool the step above left; the tag rule of every step that runs ./dev (never on a tag anyway).
           PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
         run: bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove
 
   # The short Linux checks in one job (user, 2026-11-25): each took under 2 minutes as a job of its own (C99 0.7-0.9, the heavy tool
   # 0.6-1.2, audit 0.9; runs 8226 and 9021), mostly container start, checkout and setup, and each held a Linux lane. The secret scan

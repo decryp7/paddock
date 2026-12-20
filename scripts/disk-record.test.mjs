@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { makeTempDir } from '../conformance/test/helpers.mjs';
 import { fileURLToPath } from 'node:url';
 
 const SH = join(dirname(fileURLToPath(import.meta.url)), 'disk-record.sh');
 const fake = (body) => {
-  const d = mkdtempSync(join(tmpdir(), 'disk-record-'));
+  const d = makeTempDir('disk-record-');
   const dev = join(d, 'dev');
   writeFileSync(dev, `#!/bin/sh\n[ "$1" = disk ] || exit 1\n${body}\n`);
   chmodSync(dev, 0o755);
@@ -33,8 +33,8 @@ test('disk-record never fails its caller: no ./dev disk, a failing record, too f
 });
 
 test('disk-record uses the repository root\'s dev (from the script\'s place), never the current folder\'s', () => {
-  const root = mkdtempSync(join(tmpdir(), 'disk-record-root-'));
-  const other = mkdtempSync(join(tmpdir(), 'disk-record-cwd-'));
+  const root = makeTempDir('disk-record-root-');
+  const other = makeTempDir('disk-record-cwd-');
   mkdirSync(join(root, 'scripts'));
   copyFileSync(SH, join(root, 'scripts', 'disk-record.sh'));
   const mk = (dir, tag) => {

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { cargoTargetDir } from '../src/sidecar/sidecar.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 test('cargoTargetDir: the variable wins and cargo is not asked', () => {
   const never = () => {
@@ -35,7 +35,7 @@ test('cargoTargetDir: real cargo honours .cargo/ci.toml outside the checkout and
     t.skip('cargo is not installed');
     return;
   }
-  const dir = mkdtempSync(join(tmpdir(), 'target-dir-'));
+  const dir = makeTempDir('target-dir-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const ws = join(dir, 'ws');
   const kept = join(dir, 'kept');

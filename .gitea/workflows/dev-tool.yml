@@ -122,6 +122,9 @@ jobs:
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
+      # The job's own temp folder before its first script (conformance/test/ci-actions.test.mjs, EARLY_STEPS).
+      - uses: ./.gitea/actions/job-tmpdir
+
       # Before anything is compiled in this job: the hash and the file's name come from git and the compiler alone.
       - name: Name this runner's file and ask whether it is stored
         id: plan
@@ -190,6 +193,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+
+      # The job's own temp folder before its first script (conformance/test/ci-actions.test.mjs, EARLY_STEPS).
+      - uses: ./.gitea/actions/job-tmpdir
 
       # Before anything is compiled in this job: the hash and the file's name come from git and the compiler alone.
       - name: Name this runner's file and ask whether it is stored
