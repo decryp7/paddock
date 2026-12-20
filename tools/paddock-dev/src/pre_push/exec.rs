@@ -1251,12 +1251,9 @@ impl RealExec {
         if hands_folder || (crate::cargo_target::is_cargo(&gate.program) && crate::cargo_target::names_target_dir(&gate.args)) {
             call = call.without("CARGO_TARGET_DIR").without("CARGO_BUILD_TARGET_DIR");
             if gate.heavy {
-                call = match self.wrapper.get() {
-                    Some(w) => crate::local_sccache::apply(call, w),
-                    // No cache for this build: the worktree's own cargo configuration names the shim, which would use a server that
-                    // got no answer (decision 815 of 2026-12-20), so the shim is told.
-                    None => crate::local_sccache::apply_off(call, &self.env),
-                };
+                // No cache for this build: the worktree's own cargo configuration names the shim, which would use a server that got no
+                // answer (decision 815 of 2026-12-20), so the shim is told.
+                call = crate::local_sccache::apply_or_off(call, self.wrapper.get(), &self.env);
             }
         }
         call.output(Output::File(log.to_path_buf()))
