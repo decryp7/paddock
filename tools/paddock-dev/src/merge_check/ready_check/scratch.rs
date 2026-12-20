@@ -138,26 +138,7 @@ impl Lane {
     /// the push gates' and the CI runners' cap). Run while this value holds the lane, when its rows are done, so no build is in it. The
     /// lines it printed, and a warning per folder it could not cut.
     pub fn cap_builds(&self, cap: u64, dev_targets: Option<&Path>) -> Vec<String> {
-        // The cap in KiB (the prune unit setting set to `kb`) and the home folder the removal guard refuses.
-        let mut env: HashMap<String, String> = HashMap::from([(PADDOCK_PRUNE_UNIT.name.to_string(), "kb".to_string())]);
-        if let Ok(home) = std::env::var("HOME") {
-            env.insert("HOME".to_string(), home);
-        }
-        let mut said = Vec::new();
-        // per-item: one size walk per build folder of the lane (a handful), no process
-        let mut folders = build_folders(&self.path);
-        folders.extend(dev_targets.map(|d| kept_builds(&self.path, d)).unwrap_or_default());
-        for dir in folders {
-            let mut out = Vec::new();
-            if let Err(e) = prune::cap_folder(&env, &dir, cap.div_ceil(1024), &mut out) {
-                said.push(format!(
-                    "::warning::merge ready-check: {} could not be cut to its cap: {e}",
-                    dir.display()
-                ));
-            }
-            said.extend(String::from_utf8_lossy(&out).lines().map(str::to_string));
-        }
-        said
+        cap_builds_of(&self.path, cap, dev_targets)
     }
 
     /// Puts the lane at `base_sha` with no file of an earlier branch (two git starts, counted by `git`).
@@ -174,6 +155,30 @@ impl Lane {
         git.text(&["clean", "-ffd"]).map_err(|e| fail("clean", e))?;
         Ok(())
     }
+}
+
+/// [`Lane::cap_builds`] for any held checkout (a landing slot too): cuts each build folder of `path` to `cap` bytes.
+pub fn cap_builds_of(path: &Path, cap: u64, dev_targets: Option<&Path>) -> Vec<String> {
+    // The cap in KiB (the prune unit setting set to `kb`) and the home folder the removal guard refuses.
+    let mut env: HashMap<String, String> = HashMap::from([(PADDOCK_PRUNE_UNIT.name.to_string(), "kb".to_string())]);
+    if let Ok(home) = std::env::var("HOME") {
+        env.insert("HOME".to_string(), home);
+    }
+    let mut said = Vec::new();
+    // per-item: one size walk per build folder of the lane (a handful), no process
+    let mut folders = build_folders(path);
+    folders.extend(dev_targets.map(|d| kept_builds(path, d)).unwrap_or_default());
+    for dir in folders {
+        let mut out = Vec::new();
+        if let Err(e) = prune::cap_folder(&env, &dir, cap.div_ceil(1024), &mut out) {
+            said.push(format!(
+                "::warning::merge ready-check: {} could not be cut to its cap: {e}",
+                dir.display()
+            ));
+        }
+        said.extend(String::from_utf8_lossy(&out).lines().map(str::to_string));
+    }
+    said
 }
 
 impl Drop for Lane {

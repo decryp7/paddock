@@ -1416,21 +1416,6 @@ fn a_prepared_push_check_is_refused_when_the_branch_before_it_changes_the_tool()
 }
 
 #[test]
-fn two_names_that_make_one_worktree_name_are_refused_before_anything_starts() {
-    let mut f = two_branches();
-    let (mut ev, _) = events();
-    let out = land_queue(&mut f, &mut ev, &["fix/a-b".to_string(), "fix-a/b".to_string()], false);
-    assert_eq!(out.len(), 1);
-    assert!(
-        matches!(&out[0], Ended::Stopped { branch, kind: StopKind::Refused, why, .. } if branch == "fix-a/b" && why.contains("(fix-a-b)")),
-        "{out:?}"
-    );
-    assert!(f.trace().is_empty(), "nothing was fetched, forked or merged: {:#?}", f.trace());
-    assert_eq!(slug_clash(&["x/y".to_string(), "x-y".to_string()]), Some(("x/y", "x-y")));
-    assert_eq!(slug_clash(&["a".to_string(), "b".to_string()]), None);
-}
-
-#[test]
 fn a_queue_that_ends_early_never_leaves_the_preparation_running() {
     let mut f = two_branches();
     let (mut ev, _) = events();

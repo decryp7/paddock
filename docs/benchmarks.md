@@ -5007,3 +5007,13 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
+
+## `./dev land`: fixed landing slots instead of a worktree per branch (2026-12-21, perf/land-fixed-worktrees)
+
+Measured on landing 53 (2026-12-20): the goldens row took 537 s with 16 builds and 572 s of summed compile time; the landings before it about 180 s. Cause (read from
+`local_sccache::worktree_roots`, `docs/research/sccache-basedirs-2026-11-16.md`): the shared sccache server reads `SCCACHE_BASEDIRS` once, at its start, from
+`git worktree list`, so a worktree made later keeps its full path in the cache key and compiles cold; `land` made `land-<branch slug>` and a `gen-check` folder per landing.
+Change: `land-1` and `land-2` (`paddock.landSlots`, default 2) are made once and switched to each landing's commit; their build folders follow the name and replace the
+per-branch ones. Disk, measured 2026-12-20 for one landing: checkout 12.4 GiB, gen-check folder 22.6 GiB (13.2 GiB for another), build folder 2 to 3 GiB; four `land-*`
+worktrees held about 120 GiB. Limit: 20 GiB of build folders per slot, 40 GiB for both. Not measured yet: the goldens row of a landing in a slot that the server knows
+(the next landings show it in `step-history.jsonl`; expected near the 180 s of the landings before 53).
