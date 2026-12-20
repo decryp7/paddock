@@ -152,37 +152,53 @@ pub(crate) fn git(dir: &Path, args: &[&str]) {
 
 /// The fixture repository: the overlay over the fixture is commit `fixture-base`, the fixture alone (overlay-only files removed) is `fixture-head`.
 pub(crate) fn fixture_repo() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = paddock_env::winpath::real(dir.path()).unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
-    copy_tree(&golden_dir().join("fixture"), &root);
-    copy_tree(&golden_dir().join("base-overlay"), &root);
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "base"]);
-    git(&root, &["tag", "fixture-base"]);
-    copy_tree(&golden_dir().join("fixture"), &root);
-    let mut overlay = Vec::new();
-    files_below(&golden_dir().join("base-overlay"), &golden_dir().join("base-overlay"), &mut overlay);
-    for rel in overlay.into_iter().filter(|r| !golden_dir().join("fixture").join(r).exists()) {
-        std::fs::remove_file(root.join(rel)).unwrap(); // overlay-only files carry no renamed names
+    // Built once per machine and recipe (rule 102, ER-20): the recipe is this file and every file the repository is made of.
+    let mut recipe = String::from(include_str!("golden.rs"));
+    let mut files = Vec::new();
+    for sub in ["fixture", "base-overlay", "steps"] {
+        files_below(&golden_dir().join(sub), &golden_dir(), &mut files);
     }
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "head"]);
-    git(&root, &["tag", "fixture-head"]);
-    // The steps: one commit each on a side branch, so `main` and HEAD stay at `fixture-head` for the command line cases.
-    git(&root, &["checkout", "-q", "-b", "steps"]);
-    let mut steps: Vec<PathBuf> = std::fs::read_dir(golden_dir().join("steps"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    steps.sort();
-    for step in steps {
-        copy_tree(&step, &root);
+    files.sort();
+    for f in &files {
+        recipe.push_str(&format!("\n{}\n", f.display()));
+        recipe.push_str(&String::from_utf8_lossy(&std::fs::read(golden_dir().join(f)).unwrap()));
+    }
+    let t = paddock_testkit::git_fixture::template("golden-fixture-repo", &recipe, |b, _| {
+        let root = paddock_env::winpath::real(b).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(&root);
+        copy_tree(&golden_dir().join("fixture"), &root);
+        copy_tree(&golden_dir().join("base-overlay"), &root);
         git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "step"]);
-        git(&root, &["tag", &format!("step-{}", step.file_name().unwrap().to_string_lossy())]);
-    }
-    git(&root, &["checkout", "-q", "main"]);
+        git(&root, &["commit", "-q", "-m", "base"]);
+        git(&root, &["tag", "fixture-base"]);
+        copy_tree(&golden_dir().join("fixture"), &root);
+        let mut overlay = Vec::new();
+        files_below(&golden_dir().join("base-overlay"), &golden_dir().join("base-overlay"), &mut overlay);
+        for rel in overlay.into_iter().filter(|r| !golden_dir().join("fixture").join(r).exists()) {
+            std::fs::remove_file(root.join(rel)).unwrap(); // overlay-only files carry no renamed names
+        }
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "head"]);
+        git(&root, &["tag", "fixture-head"]);
+        // The steps: one commit each on a side branch, so `main` and HEAD stay at `fixture-head` for the command line cases.
+        git(&root, &["checkout", "-q", "-b", "steps"]);
+        let mut steps: Vec<PathBuf> = std::fs::read_dir(golden_dir().join("steps"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        steps.sort();
+        for step in steps {
+            copy_tree(&step, &root);
+            git(&root, &["add", "-A"]);
+            git(&root, &["commit", "-q", "-m", "step"]);
+            git(&root, &["tag", &format!("step-{}", step.file_name().unwrap().to_string_lossy())]);
+        }
+        git(&root, &["checkout", "-q", "main"]);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    paddock_testkit::git_fixture::copy_tree(&t, dir.path());
+    let root = paddock_env::winpath::real(dir.path()).unwrap();
     (dir, root)
 }
 
@@ -636,14 +652,12 @@ fn the_ci_jobs_table_equals_the_recorded_one() {
     assert_eq!(Value::Object(ours), recorded, "{REGENERATE}");
 }
 
-/// Adds a comment line to `rel` in `root` (inside the job `job` of a workflow, right under its key, when one is named).
-fn touch(root: &Path, rel: &str, job: Option<&str>) {
-    let path = root.join(rel);
-    let text = std::fs::read_to_string(&path).unwrap();
-    let edited = match job {
+/// `text` (the file `rel`) with a comment line added (inside the job `job` of a workflow, right under its key, when one is named).
+fn touched(text: &str, rel: &str, job: Option<&str>) -> String {
+    match job {
         Some(job) => {
             let key = regex::Regex::new(&format!(r"(?m)^  {}:[^\n]*\n", regex::escape(job))).unwrap();
-            let m = key.find(&text).unwrap_or_else(|| panic!("job {job} in {rel}"));
+            let m = key.find(text).unwrap_or_else(|| panic!("job {job} in {rel}"));
             // A real change of the job (a comment moves no job): the job runs itself.
             format!(
                 "{}    continue-on-error: false # touched by the narrowing test\n{}",
@@ -653,45 +667,126 @@ fn touch(root: &Path, rel: &str, job: Option<&str>) {
         }
         None if rel.ends_with(".mjs") => format!("{text}\n// touched by the narrowing test\n"),
         None => format!("{text}\n# touched by the narrowing test\n"),
-    };
-    std::fs::write(path, edited).unwrap();
+    }
 }
 
-/// A fresh one-commit repository in `dst` holding the files of `src` that are present on disk, as stored (LF for text).
+/// The base and the edits of a narrowing test: a repository holding this one's files ([`copy_checked_out_files`]) and one commit per
+/// edit on top of its first, so a plan of `HEAD..refs/edits/<n>` is the plan of that edit alone.
+struct Edits {
+    _keep: tempfile::TempDir,
+    copy: PathBuf,
+    graph: paddock_dev::plan::RepoGraph,
+}
+
+impl Edits {
+    /// One commit per `(file, text after)`: `after` gives them from the stored (LF) text of a file.
+    fn new(files: &[&str], after: impl FnOnce(&dyn Fn(&str) -> String) -> Vec<(String, String)>) -> Edits {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy");
+        let started = Instant::now();
+        copy_checked_out_files(&repo_root(), &copy, files);
+        eprintln!("copy of the repository: {:.1} s", started.elapsed().as_secs_f64());
+        let stored = |rel: &str| std::fs::read_to_string(copy.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        commit_edits(&copy, &after(&stored));
+        // The edits change the text of tracked files, never which files or manifests exist: one reading of the graph serves all, and
+        // it reads the checkout itself (the copy has no manifests on disk), for the files the copy holds.
+        let started = Instant::now();
+        let graph = read_graph(&repo_root(), &GitHistory::new(&copy, Duration::from_secs(60))).unwrap();
+        eprintln!("read_graph: {:.1} s", started.elapsed().as_secs_f64());
+        Edits { _keep: dir, copy, graph }
+    }
+
+    /// The plan of edit `n` (of `rel`) alone. Edits are commits, so any number of them can be planned at once.
+    fn plan(&self, n: usize, rel: &str, what: &str) -> Value {
+        let history = GitHistory::new(&self.copy, Duration::from_secs(60));
+        let req = Request {
+            files: Vec::new(),
+            all: false,
+            explain: true,
+            root: None,
+            base: Some("HEAD".into()),
+            head: format!("refs/edits/{n}"),
+        };
+        assert_eq!(
+            paddock_repo_graph::History::changed_files(&history, "HEAD", &req.head).unwrap(),
+            [rel],
+            "a positive control: edit {n} changes its file and nothing else"
+        );
+        let started = Instant::now();
+        let got = canonical(planned_on_graph(&self.copy, &history, &req, &self.graph).unwrap());
+        eprintln!("edit of {rel} ({what}): plan {:.1} s", started.elapsed().as_secs_f64());
+        got
+    }
+}
+
+/// Writes `refs/edits/<n>` for the n-th edit (a file and its new text), each one commit on `HEAD`, with one git process for all.
+fn commit_edits(repo: &Path, edits: &[(String, String)]) {
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(head.status.success(), "git rev-parse: {}", String::from_utf8_lossy(&head.stderr));
+    let head = String::from_utf8(head.stdout).unwrap();
+    let stream: String = edits
+        .iter()
+        .enumerate()
+        .map(|(n, (rel, text))| {
+            format!(
+                "commit refs/edits/{n}\ncommitter test <test@example.invalid> 0 +0000\ndata 4\nedit\nfrom {}\nM 100644 inline {rel}\ndata {}\n{text}\n",
+                head.trim(),
+                text.len()
+            )
+        })
+        .collect();
+    git_with_input(repo, &["fast-import", "--quiet"], stream.into_bytes());
+}
+
+/// Runs git in `dir` with `input` on its standard input.
+fn git_with_input(dir: &Path, args: &[&str], input: Vec<u8>) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The input is written from its own thread while this one drains stdout and stderr, so neither side can stall on a full pipe.
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// What the planner reads from the working tree even for a commit range: the inputs file and the CI contracts.
+const PLANNER_DISK: &[&str] = &["docs/repo-graph.toml", ":(glob)**/paddock.ci.json"];
+
+/// A fresh one-commit repository in `dst` holding the files of `src` that are present on disk, as stored (LF for text),
+/// with only `checkout` and what the planner reads from disk ([`PLANNER_DISK`]) written to its working tree.
 ///
 /// Not `git clone`: CI checks out a depth-1, blob-less, sparse clone, in which a local clone must fetch blobs from a promisor
 /// remote that is not there ("lazy fetching disabled"). The files this test reads are on disk in every kind of checkout.
 /// Ignore rules do not apply: the index is built from `src`'s, so tracked files that a rule matches stay in the graph, as in the
 /// real repository.
 ///
-/// Cheap by design (both live narrowing tests run it at once, on a loaded Windows host too): the copy borrows `src`'s object store
-/// (`objects/info/alternates`) and takes its index entries, so no file is hashed or compressed again, and git writes each file
-/// once, as stored (LF for text). The blob of every file on disk is in that store, a blob-less clone's included: checking a file out fetched it.
-/// Only files edited in `src` (`ls-files -m`, none in CI) are hashed, from their content on disk.
-fn copy_checked_out_files(src: &Path, dst: &Path) {
-    use std::io::Write;
-    use std::process::Stdio;
+/// Cheap by design (the live narrowing tests run it at once, on a loaded Windows host too): the copy borrows `src`'s object store
+/// (`objects/info/alternates`) and takes its index entries, so no file is hashed or compressed again. The blob of every file on disk is
+/// in that store, a blob-less clone's included: checking a file out fetched it. Only files edited in `src` (`ls-files -m`, none in CI)
+/// are hashed, from their content on disk.
+///
+/// The files are not checked out: the planner reads the texts of a commit range from git. Writing about 11,000 files took 584 to 874 s
+/// per copy on the Windows runner with five copies at once (nightly 11064, job 79629), past the 900 s guard.
+fn copy_checked_out_files(src: &Path, dst: &Path, checkout: &[&str]) {
     let git = |dir: &Path, args: &[&str]| {
         let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         out.stdout
-    };
-    let git_with_input = |dir: &Path, args: &[&str], input: Vec<u8>| {
-        let mut child = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // The input is written from its own thread while this one drains stdout and stderr, so neither side can stall on a full pipe.
-        let mut stdin = child.stdin.take().unwrap();
-        let writer = std::thread::spawn(move || stdin.write_all(&input));
-        let out = child.wait_with_output().unwrap();
-        writer.join().unwrap().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     };
     let on_disk = |rel: &str| std::fs::symlink_metadata(src.join(rel)).is_ok_and(|m| m.is_file());
     // `<mode> <blob> <stage>\t<path>` per entry. Files outside a sparse checkout are listed but not on disk (and their blobs are
@@ -710,22 +805,27 @@ fn copy_checked_out_files(src: &Path, dst: &Path) {
     let objects = paddock_env::winpath::real(&src.join(common.trim()).join("objects")).unwrap();
     std::fs::create_dir_all(dst).unwrap();
     git(dst, &["init", "-q"]);
-    // `input` stores LF whatever the host's checkout wrote, and checkouts in the copy write what is stored: LF.
-    git(dst, &["config", "core.autocrlf", "input"]);
-    git(dst, &["config", "core.eol", "lf"]);
-    // No automatic packing: the copy's own objects stay as written (and the mechanism test counts loose and packed alike).
-    git(dst, &["config", "gc.auto", "0"]);
+    // One write instead of three `git config` starts (ER-20). `input` stores LF whatever the host's checkout wrote, and checkouts in
+    // the copy write what is stored: LF. No automatic packing: the copy's own objects stay as written (and the mechanism test counts
+    // loose and packed alike).
+    {
+        use std::io::Write;
+        let mut config = std::fs::OpenOptions::new().append(true).open(dst.join(".git/config")).unwrap();
+        config
+            .write_all(b"[core]\n\tautocrlf = input\n\teol = lf\n[gc]\n\tauto = 0\n")
+            .unwrap();
+    }
     // `canonicalize` on Windows returns a verbatim path: `\\?\C:\...` for a drive, `\\?\UNC\server\share\...` for a share. Git
     // reads `C:/...` and `//server/share/...`.
     let objects = paddock_testkit::path::text(&objects);
     std::fs::write(dst.join(".git/objects/info/alternates"), format!("{objects}\n")).unwrap();
     git_with_input(dst, &["update-index", "-z", "--index-info"], entries);
-    // A fresh index has no file on disk to keep: every entry is written, and `-u` records what was written.
-    git(dst, &["checkout-index", "--all", "--force", "--quiet", "-u"]);
     let edited: Vec<String> = modified_files(src).into_iter().filter(|rel| on_disk(rel)).collect();
     if !edited.is_empty() {
         for rel in &edited {
-            std::fs::copy(src.join(rel), dst.join(rel)).unwrap_or_else(|e| panic!("copy {rel}: {e}"));
+            let to = dst.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(src.join(rel), to).unwrap_or_else(|e| panic!("copy {rel}: {e}"));
         }
         let list: Vec<u8> = edited.iter().flat_map(|rel| rel.bytes().chain([0])).collect();
         git_with_input(
@@ -738,13 +838,8 @@ fn copy_checked_out_files(src: &Path, dst: &Path) {
                 "--pathspec-from-file=-",
                 "--pathspec-file-nul",
             ],
-            list.clone(),
+            list,
         );
-        // The edited files as stored (LF), as the rest.
-        for rel in &edited {
-            std::fs::remove_file(dst.join(rel)).unwrap();
-        }
-        git_with_input(dst, &["checkout-index", "--force", "--quiet", "-u", "-z", "--stdin"], list);
     }
     git(
         dst,
@@ -759,6 +854,11 @@ fn copy_checked_out_files(src: &Path, dst: &Path) {
             "-m",
             "copy",
         ],
+    );
+    // As stored (LF), over an edited file's own copy too.
+    git(
+        dst,
+        &[&["checkout", "-q", "--force", "HEAD", "--"], PLANNER_DISK, checkout].concat(),
     );
 }
 
@@ -805,7 +905,7 @@ fn own_objects(repo: &Path) -> usize {
 fn tree_the_repository_copy_reuses_the_source_objects_instead_of_hashing_every_file() {
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("copy");
-    copy_checked_out_files(&repo_root(), &copy);
+    copy_checked_out_files(&repo_root(), &copy, &[]);
     let listed = Command::new("git")
         .arg("-C")
         .arg(&copy)
@@ -835,9 +935,8 @@ fn tree_the_repository_copy_reuses_the_source_objects_instead_of_hashing_every_f
     );
 }
 
-// It copies the checked-out files and runs the script and the planner for every edit. ADR 0103: the edits are split over a few
-// copies that run side by side (`run_cases`); one copy, one edit after the other, took 21 s at load 27 and 80-121 s on the loaded CI
-// Mac (runs 8060, 8066, 8099, SLOW lines).
+// ADR 0103: the plans run side by side (`run_cases`), at most four at once; one after the other they took 21 s at load 27 and 80-121 s
+// on the loaded CI Mac (runs 8060, 8066, 8099, SLOW lines). The edits are commits of one copy, so they need no working tree each.
 #[test]
 fn graph_workflow_action_and_script_edits_narrow_the_plan() {
     // The jobs of ci.yml that CI_JOBS names; one action, one reusable workflow, one script of conformance/ci and a helper it imports.
@@ -859,14 +958,28 @@ fn graph_workflow_action_and_script_edits_narrow_the_plan() {
         edits.push((rel.to_string(), None));
     }
     let narrowed = std::sync::atomic::AtomicUsize::new(0);
-    let per = edits.len().div_ceil(paddock_testkit::cases::case_threads().min(4));
-    let cases = edits
-        .chunks(per)
+    let files: BTreeSet<&str> = edits.iter().map(|(rel, _)| rel.as_str()).collect();
+    let repo = Edits::new(&files.into_iter().collect::<Vec<_>>(), |stored| {
+        // The workflow split reads LF text (a CRLF text cannot be split).
+        assert!(
+            !stored(".gitea/workflows/ci.yml").contains('\r'),
+            "the copy's ci.yml has CRLF line endings: the workflow split reads LF text, so every edit would mark everything"
+        );
+        edits
+            .iter()
+            .map(|(rel, job)| (rel.clone(), touched(&stored(rel), rel, job.as_deref())))
+            .collect()
+    });
+    let numbered: Vec<(usize, &(String, Option<String>))> = edits.iter().enumerate().collect();
+    let cases = numbered
+        .chunks(edits.len().div_ceil(paddock_testkit::cases::case_threads().min(4)))
         .enumerate()
         .map(|(n, chunk)| {
-            let narrowed = &narrowed;
-            paddock_testkit::case(format!("copy {n} ({} edits)", chunk.len()), move || {
-                edits_on_a_copy(chunk, narrowed)
+            let (narrowed, repo) = (&narrowed, &repo);
+            paddock_testkit::case(format!("part {n} ({} edits)", chunk.len()), move || {
+                for (at, (rel, job)) in chunk {
+                    job_edit_is_narrowed(repo, *at, rel, job.as_deref(), narrowed);
+                }
             })
         })
         .collect();
@@ -879,100 +992,53 @@ fn graph_workflow_action_and_script_edits_narrow_the_plan() {
     );
 }
 
-/// One case of [`graph_workflow_action_and_script_edits_narrow_the_plan`]: a copy of its own, then each edit
-/// in turn (the edits share the copy, so they run one after the other here), counting the plans that narrowed.
-fn edits_on_a_copy(edits: &[(String, Option<String>)], narrowed: &std::sync::atomic::AtomicUsize) {
-    let dir = tempfile::tempdir().unwrap();
-    let copy = dir.path().join("copy");
-    let started = Instant::now();
-    copy_checked_out_files(&repo_root(), &copy);
-    eprintln!("copy of the checked-out files: {:.1} s", started.elapsed().as_secs_f64());
-    // LF checkout on every host: the workflow split reads LF text (a CRLF checkout cannot be split by either planner).
-    assert!(
-        !std::fs::read_to_string(copy.join(".gitea/workflows/ci.yml"))
-            .unwrap()
-            .contains('\r'),
-        "the copy's ci.yml has CRLF line endings: the workflow split reads LF text, so every edit would mark everything"
-    );
-    let history = GitHistory::new(&copy, Duration::from_secs(60));
-    // The edits change the text of tracked files, never which files or manifests exist: one reading of the graph serves all.
-    let started = Instant::now();
-    let graph = read_graph(&copy, &history).unwrap();
-    eprintln!("read_graph: {:.1} s", started.elapsed().as_secs_f64());
-    for (rel, job) in edits {
-        touch(&copy, rel, job.as_deref());
-        let req = Request {
-            files: vec![rel.clone()],
-            all: false,
-            explain: true,
-            root: None,
-            base: None,
-            head: "HEAD".into(),
-        };
-        let started = Instant::now();
-        let got = canonical(planned_on_graph(&copy, &history, &req, &graph).unwrap());
-        eprintln!("edit of {rel} (job {job:?}): plan {:.1} s", started.elapsed().as_secs_f64());
-        // A job edit of ci.yml is CI plumbing (docs/repo-graph.toml `[ci] plumbing_files`): it cannot alter a test, so it is never
-        // everything (ADR 0117 G5/G6), and it also reaches paddock-dev (whose planner tests read ci.yml) and conformance. But an
-        // edited job always runs itself: the projects the job runs for are reached (as plumbing: the app's smoke set, the whole
-        // suite of a project with none). Coordinator's check of 2026-11-30: a job that did not run after its own edit is a fail-open.
-        match job {
-            Some(job) => {
-                assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
-                let have: std::collections::BTreeSet<String> = [
-                    "crates",
-                    "ui",
-                    "eslint",
-                    "conformance",
-                    "c99",
-                    "tools",
-                    "icons",
-                    "ciImage",
-                    "paddockDev",
-                ]
-                .iter()
-                .filter(|k| got[**k] == true)
-                .map(|k| {
-                    if *k == "paddockDev" {
-                        "paddock-dev".to_string()
-                    } else {
-                        k.to_string()
-                    }
-                })
-                .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
-                .collect();
-                let runs = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| j == job).unwrap().1;
-                let mut want: std::collections::BTreeSet<String> = ["conformance", "paddock-dev"].map(String::from).into();
-                want.extend(runs.iter().filter(|p| **p != "everything").map(|p| p.to_string()));
-                assert!(
-                    have.is_superset(&want),
-                    "an edit of job {job} of {rel} must run what the job runs: want {want:?}, have {have:?}"
-                );
-            }
-            None => assert_eq!(got["all"], false, "an edit of {rel} is narrowed"),
+/// One edit of [`graph_workflow_action_and_script_edits_narrow_the_plan`], counted in `narrowed` when its plan is.
+fn job_edit_is_narrowed(repo: &Edits, at: usize, rel: &str, job: Option<&str>, narrowed: &std::sync::atomic::AtomicUsize) {
+    let got = repo.plan(at, rel, &format!("job {job:?}"));
+    // A job edit of ci.yml is CI plumbing (docs/repo-graph.toml `[ci] plumbing_files`): it cannot alter a test, so it is never
+    // everything (ADR 0117 G5/G6), and it also reaches paddock-dev (whose planner tests read ci.yml) and conformance. But an
+    // edited job always runs itself: the projects the job runs for are reached (as plumbing: the app's smoke set, the whole
+    // suite of a project with none). Coordinator's check of 2026-11-30: a job that did not run after its own edit is a fail-open.
+    match job {
+        Some(job) => {
+            assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
+            let have: std::collections::BTreeSet<String> = [
+                "crates",
+                "ui",
+                "eslint",
+                "conformance",
+                "c99",
+                "tools",
+                "icons",
+                "ciImage",
+                "paddockDev",
+            ]
+            .iter()
+            .filter(|k| got[**k] == true)
+            .map(|k| {
+                if *k == "paddockDev" {
+                    "paddock-dev".to_string()
+                } else {
+                    k.to_string()
+                }
+            })
+            .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
+            .collect();
+            let runs = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| *j == job).unwrap().1;
+            let mut want: std::collections::BTreeSet<String> = ["conformance", "paddock-dev"].map(String::from).into();
+            want.extend(runs.iter().filter(|p| **p != "everything").map(|p| p.to_string()));
+            assert!(
+                have.is_superset(&want),
+                "an edit of job {job} of {rel} must run what the job runs: want {want:?}, have {have:?}"
+            );
         }
-        narrowed.fetch_add(usize::from(got["all"] == false), std::sync::atomic::Ordering::Relaxed);
-        let restored = Command::new("git")
-            .arg("-C")
-            .arg(&copy)
-            .args(["checkout", "-q", "--", rel])
-            .status()
-            .unwrap();
-        assert!(restored.success());
+        None => assert_eq!(got["all"], false, "an edit of {rel} is narrowed"),
     }
+    narrowed.fetch_add(usize::from(got["all"] == false), std::sync::atomic::Ordering::Relaxed);
 }
 
 #[test]
 fn graph_guard_edits_mark_conformance() {
-    let dir = tempfile::tempdir().unwrap();
-    let copy = dir.path().join("copy");
-    let started = Instant::now();
-    copy_checked_out_files(&repo_root(), &copy);
-    eprintln!("copy of the checked-out files: {:.1} s", started.elapsed().as_secs_f64());
-    let history = GitHistory::new(&copy, Duration::from_secs(60));
-    let started = Instant::now();
-    let graph = read_graph(&copy, &history).unwrap();
-    eprintln!("read_graph: {:.1} s", started.elapsed().as_secs_f64());
     // A new Rust test with an ignore and a TypeScript spec with an environment guard, and a comment-only edit of each (no mark).
     let edits: [(&str, &str, bool); 4] = [
         (
@@ -988,27 +1054,22 @@ fn graph_guard_edits_mark_conformance() {
         ),
         ("ui/projects/paddock-ui/src/public-api.ts", "\n// a comment\n", false),
     ];
-    for (rel, add, marks) in edits {
-        let path = copy.join(rel);
-        let original = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(&path, format!("{original}{add}")).unwrap();
-        let req = Request {
-            files: vec![rel.to_string()],
-            all: false,
-            explain: true,
-            root: None,
-            base: None,
-            head: "HEAD".into(),
-        };
-        let started = Instant::now();
-        let got = canonical(planned_on_graph(&copy, &history, &req, &graph).unwrap());
-        eprintln!("guard edit of {rel} ({add:?}): plan {:.1} s", started.elapsed().as_secs_f64());
+    let repo = Edits::new(
+        &["crates/paddock-cli/src/lib.rs", "ui/projects/paddock-ui/src/public-api.ts"],
+        |stored| {
+            edits
+                .iter()
+                .map(|(rel, add, _)| (rel.to_string(), format!("{}{add}", stored(rel))))
+                .collect()
+        },
+    );
+    for (at, (rel, add, marks)) in edits.into_iter().enumerate() {
+        let got = repo.plan(at, rel, &format!("{add:?}"));
         let reasons = got["why"]["conformance"].as_array().cloned().unwrap_or_default();
         let marked = reasons
             .iter()
             .any(|r| r.as_str().is_some_and(|r| r.starts_with("input test-guards")));
         assert_eq!(marked, marks, "the content rule on {rel} with {add:?}");
-        std::fs::write(&path, original).unwrap();
     }
 }
 

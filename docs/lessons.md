@@ -3709,7 +3709,7 @@ logged with what the rule saw (ER-27). Lesson: an admission rule needs a cost, n
 - **Class (ER-21, second instance).** A test that reads the repository graph but is outside the `repo-graph` group: the ownership test
   (run 8694, fix/owner-test-windows-cost) and this one (job 47457). Proposed check, not built here: nextest exports `NEXTEST_TEST_GROUP`
   and `NEXTEST_PROFILE` to every test (and a `./dev` the test starts inherits them, ER-47), so the one place that reads the graph
-  (`read_graph_placing`) can refuse to run under the ci or member-audits profile of paddock-dev unless the group is `repo-graph`. A new
+  (`plan::read_graph`) can refuse to run under the ci or member-audits profile of paddock-dev unless the group is `repo-graph`. A new
   reader then fails on its first run on every OS, with the next step named, instead of flaking under load. About half a day with its
   tests and positive control. Open design points for the coordinator: it puts a test-profile condition into the tool's code; and it
   must start report-only (ER-41), but nextest does not show a passing test's output, so a report-only warning would go unseen.
@@ -5289,7 +5289,8 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   committed). A FLAKY test inside the reach, a test that failed both tries, a failure the summary counts and the log does not name
   as flaky, and a reach that cannot be told (not measured) all keep the row from passing. A row that passed this way is never stored for reuse.
 - **Fix items, open (each FLAKY: failed once, passed its retry; reproduction first, ER-11, ER-28):**
-  `paddock-ipc` `peer::tests::the_open_phase_code_comes_from_the_call_site`;
+  `paddock-ipc` `peer::tests::the_open_phase_code_comes_from_the_call_site` (fixed 2026-12-20, `fix/ipc-close-reason`: "The log named the
+  wrong side of a close" below);
   `paddock-chromium` `launch::tests::a_browser_stopped_at_start_is_paused_and_waited_for_not_called_idle`;
   `tools/paddock-dev` `setup_rust::...` and `ci_host::host_tools::...` (the exact names are in the failing rows' logs). The last two are
   probably the macOS hard-link kill that train bb fixes (`fix/no-exec-via-shared-hard-link`); the cause is not confirmed (ER-28), so they stay open
@@ -5297,6 +5298,21 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   Next: a failing reproduction for each first.
 - **Class (ER-21).** A rule applied by one reader and not by its sibling readers of the same question (CI graded the FLAKY test, the local
   rows did not): the second instance after "two readers of one question" (rules.md, rule 5).
+
+## The log named the wrong side of a close (2026-12-20, fix/ipc-close-reason, ER-11, ER-12, ER-28)
+- **What happened.** `the_open_phase_code_comes_from_the_call_site` failed once with an empty last line (run 11116, job 80295; listed since
+  2026-12-07). `Peer::fail` shut the outgoing queue and recorded the reason after it. The shut queue ends the writer, the writer shuts the
+  socket, the reader reads the end, and when it came first the close was recorded as the other side's: `code=closed` in the end line, and "the
+  other side closed the connection" as the error of every call, for a close this side decided. A send in that window got "the connection
+  is gone". The test saw nothing at all, because it read the end lines of its own thread and the reader had written this one.
+- **Fix.** `mark_closed` records the reason, then shuts the queue, then cancels the served calls (the last two keep the order run 7761
+  needed). The tests read the one line of a connection by its id, whichever thread wrote it (`endlog::the_one_line`), and fail on two.
+- **Shown both ways.** Two seams guard the two steps: `the_reason_is_recorded_before_the_queue_shuts` is red when only the shutdown moves
+  before the reason, `close_shuts_the_queue_before_a_served_call_can_see_its_cancel` when it moves after the cancel (the first fix had a test
+  seam that moved along with the shutdown, so the tests stayed green; the review found it).
+  Under load the old order failed the listed test in 1 of 1,500 runs, the new one in 0 of 15,000.
+- **Class (ER-21).** A state others can act on was changed before its reason was recorded. Record who decided first, then make it visible.
+  Debrief's own copy (`debrief-ipc`, `Peer::close`, gone by debrief-v1.2.0) has the same order and is not changed here.
 
 ## Mutants measured nothing for a week behind green runs (2026-12-06, fix/mutants-control-shows-cause, fix/broken-check-not-green, decision 285)
 - **What happened.** Every mutants.yml run on main from at least 9521 (2026-11-30) to 9826 ended each shard in 0.2 s with
@@ -5751,3 +5767,146 @@ changed. The fix is one function, `paddock_dev::download::fetch` (ER-22): no `--
 curl exits 0 AND the file exists, no partial file left, every try logged. The shell sites use a small bounded loop with the same file check.
 `tests/it/download_lint.rs` refuses a `--retry` in tracked source (positive control on a real file's text). A fake curl that prints an
 error, writes no file and exits 0 is a failure in `download::tests::fake`.
+
+## 2026-12-20: five checkouts for four edits, and a look at a lock that came too late (nightly 11064, windows-latest)
+
+Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 79629).
+
+- **A test paid for files nobody read.** The two live narrowing tests of `tests/it/golden.rs` made five full checkouts at once, 584 to 874 s
+  each on the Windows disk, and met the 900 s guard. The planner reads a commit range from git, so each edit is now a commit on one
+  copy per test with no checkout (only `docs/repo-graph.toml`, the `paddock.ci.json` contracts and the edited files are written). The plans
+  of all 23 edits were the same JSON both ways. Third slow copy of this class (ADR 0095, cause 3, removed the hashing, not the writing).
+- **"It was held" read after the fact.** `slots::a_holder_lets_go_at_its_lifetime_cap_while_the_job_folder_still_exists` looked at the lock
+  after `acquire` had returned; with a 1 s cap the hold was over and it waited 300 s for a state that had passed. A short-lived state
+  is taken from the command that made it (its exit code and answer), never from a probe afterwards.
+
+## The throttle queue test took the holder's ticket for the next run's, and a slot given back could be overtaken (2026-12-20, fix/throttle-queue-order, ER-12, ER-21, ER-28, ER-44)
+
+- **What happened.** `contenders_are_served_in_queue_order_whatever_their_poll_rate` (tools/throttle/tests/it/real.rs) was served A, C, B once in CI run
+  11053 (Linux) and passed on the retry. Its log has the cause: "B queued" was true 33 microseconds after its wait began, before a new process can queue.
+- **Causes listed, each with what ruled it out.** (1) The branch under test changed the load reader: ruled out, it adds a method this program never calls, and the
+  test runs with `--no-gate`. (2) C overtook a queued B: not needed to explain the run, and refuted by the gated runs below, where the same product code serves A, B, C once
+  the wait is right. (3) The wait for B was met by something else: confirmed, below.
+- **Cause.** A take writes the lock record first and removes the run's ticket after it. The test waited for the record, then for "at least one ticket", which A's own
+  ticket met, so B and C started together. With both steps held 300 ms the old test failed 20 of 20 times with CI's output; with the fix it passed 20 of 20.
+  Held the same way, `a_queued_run_stopped_by_sigterm_leaves_no_ticket` failed too (B was signalled before it had queued and died of the signal).
+- **Found beside it, in the product.** `Acquirer::step_back` (a slot taken just as the load rose) freed the slot and then wrote the ticket back; a younger run that
+  polled between the two overtook. The ticket now comes back first.
+- **The rest of the class, found by the review.** A claim could vanish from the others' view in three more ways: `step_back` never put back a high marker or a drain
+  marker (and wrote a placeholder path for a run without a ticket); a missing ticket was made anew under a younger name; and a ticket or marker that was there but
+  could not be read was skipped as if it were gone. Now a claim comes back whole, under its own name and age, before the slot goes; only "not found" means gone, and an
+  unreadable one counts while the process its name gives lives (`crates/paddock-throttle/tests/it/claims.rs`).
+- **Fix.** `World::queued("B")` asks for the ticket by the run's name, and `World::locked()` also needs the holder's own ticket to be gone, so every test that uses them
+  waits for the settled state. `53d53b41c2` (2026-12-18) had fixed the same window in one shim test only; that special case is now the shared helper.
+- **Rule.** A wait names the thing it waits for (whose ticket, whose lock), never a count that something else can meet (ER-12). A reader treats only "not found" as
+  absent; "cannot look" is never "not there" (ER-33).
+
+## A plan asked git for every file by a branch name, and derived an answer nobody had asked for (2026-12-20, perf/plan-process-starts, ER-20, rule 85)
+
+- **What was found.** The in-process git reader answers full object ids only. The planner named files as `HEAD:<path>`, so all 3,964 reads of a
+  plan went through the pipe of `git cat-file`, one wait each, and no test saw it: the budget counted process starts (1), not round trips.
+  `read_graph` derived the OS placement for every caller (92% of its time); a plain plan never reads it.
+- **Also found.** A name asked for at several steps can name several commits. A `HEAD` that moved during a plan gave the changed files of one
+  commit and the model of another.
+- **Rule.** Turn a revision into a commit id once, where it enters (`repo_model::pinned`). A budget test counts the waits as well as the
+  starts. What only some callers read is worked out when it is first asked for.
+- **From the scheduled nightly run 11079 (95dca8df6), red; each job holds the next train's landing until it has a fix branch (`./dev ci nightly-ack`) or a later nightly is green:**
+  `paddock-dev (windows-latest)` (nightly run 11079): error: test run failed (step "Tests" exited with code 100). Fix on main: a8def12b9d.
+  `app dyno (windows-latest)` (nightly run 11079): failed (exit 100): cargo nextest run --workspace --profile ci. Fix on main: c40fc09eed.
+  `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
+  `flows.spec.ts:743` passed on the retry: cause found, "Dyno's Health page pushed its filters down" below. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
+
+## A spec file left a dead requestAnimationFrame for the next file of the worker, and the dock lazy-import wait is open (2026-12-20, fix/debrief-unit-waits, ER-12, ER-21, ER-28, ER-33)
+
+- **What was found.** Debrief's spec files share one jsdom window per worker (`isolate: false`). `dialog-windows/dialog-fit-fonts.spec.ts` stubbed `requestAnimationFrame` under
+  `vi.useFakeTimers()` and ended with `vi.useRealTimers()` before `vi.unstubAllGlobals()`: the stub's saved original was the fake frame function, so it was written back
+  after the fake clock was gone and no later frame in the worker ran. `throttle.spec.ts:51` then waited 1 s for a frame (nightly run 11095, 1006 ms, event loop alive).
+  Reproduced both ways: the old fonts spec followed by the old throttle test fails with the same assertion after 1002 ms; with the order swapped it passes. The earlier
+  guess (a busy runner) and the jsdom-interval route (a first frame requested while only `setInterval` is faked) did not explain it; the second is a real route of the same
+  class and has a control test, but no Debrief spec takes it.
+- **Rule.** Every app and `paddock-ui` now call `installTestKit()` from `test-setup.ts` (before `installLeakDetector`). The kit puts back any replaced timer global after
+  every test and fails that very test, so the wrong order is named at once and no later file sees a dead frame function; it now also unstubs globals before it puts real
+  timers back. It also installs `installFrameCheck()`: after each file one real frame must still come, whatever the route, and the first file after which none does is
+  named (its hook unstubs first, so a file that never undoes its stub is judged like the next one). Debrief had not used the kit; its own hooks do the same jobs, and the
+  kit adds only what is missing (matchMedia, ResizeObserver, pointer capture), so adopting it needed no spec change. Controls: `frames.spec.ts` (a window with only
+  `setInterval` faked and a closed window, each on a window of its own; the stub order; the hook with an injected `afterAll`: order, limit, blame once, throw without
+  `afterAll`), and in each of Debrief, Dyno, Pitwall, Pitcrew, Spotter, `paddock-ui` and workbench-demo a throwaway spec that closes the shared window failed with the
+  check's message. The old fonts spec under the kit fails its own two tests with "left requestAnimationFrame replaced". Unstub globals before restoring real timers.
+- **Open fix item (cause not proven, ER-28).** `dock-features.spec.ts:630` waited 1 s for a lazy chunk (`import('./dock-commands')`) in run 11095. The dead frame function does
+  not explain it: that file finished before `dialog-fit-fonts.spec.ts` in the run. Warm, the import takes 11 to 160 ms; its cold time on the runner was not measured. The
+  spec now loads the chunk before the wait, so a slow import shows as a slow test: if the test is slow again, read its duration in the run and the time of the
+  `await import('./dock-commands')` line, not the wait that follows it.
+- **Other apps, full unit suites with the kit and the check (one run each).** Dyno 168 files, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1 and Debrief 474: all green, no file named, no spec changed. Not found in one run each; the throwaway specs above show the check was live in each run's setup. Re-run on the final commit with the final ui/dist (setup of Debrief and the four apps reduced to what the kit does not cover): Debrief 474 files, Dyno 168, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1, all green (logs in the agent's scratch folder).
+
+- **A helper that outlives its step keeps that step's credentials (2026-12-20).** CI's slot holder and the guard in front of the compile
+  cache were started from steps that have the download token, the runner's token or the store's keys. Both inherited all of it and ran until
+  the job ended, so any later step of the job, an install script included, could have read them from `/proc/<pid>/environ`. Scoping a secret
+  to one step does not scope it when that step leaves a process behind. Now `paddock_proc::spawn_detached` has no default environment: the caller names what the child sees
+  (`DetachedEnv::Only`) or says why it gets the session's variables less the credentials (`Session`), and clippy forbids the raw ways to detach a child in the shared crates and the tools.
+  **Still open:** the job's sccache server keeps the store's keys until the job ends, because it uses them. The download token is set for the
+  whole job in many jobs (`ci.yml`, `app-release.yml`, `debrief.yml` and others), so every step there has it, whatever a helper keeps. Clippy sees
+  only the raw flags, not a plain `spawn()` whose `Child` is dropped, a shell's `&`, `posix_spawn` or `setsid`, and the apps' workspaces do not have
+  the ban (`lint/clippy.toml`).
+- **Taking a variable away is silent too; the second time (ER-47's lost `PADDOCK_DEV_DOWNLOAD=0` was the first).** The first version of this fix also
+  took `GITEA_TOKEN` from the detached slow run. Its remote rows would have run on this machine, and only a log would have said so
+  (nothing was lost: that run has had no caller since e40dcd92be). Now a run names the
+  credentials it uses itself (`child_env::spawn_own_run`), and every detached caller has a test of both sides: what must arrive and what must not.
+
+## The token that writes `./dev` was in the step that compiled it (2026-12-20, fix/dev-tool-publish-token, ER-54)
+
+- **What was wrong.** `dev-tool.yml` ran `cargo build` with `DEV_TOOL_PUBLISH_TOKEN` in the step's environment, so every dependency's build
+  script could read it. The token writes the binary every CI job runs. Found while taking tokens away from install steps; no sign it was used.
+- **The rule (ER-54, decision 820 of 2026-12-20):** a secret goes only to a step that runs no foreign code and leaves no process behind.
+  `unset` in the script does not help: the shell that had the secret keeps it in its starting environment, which a child can read.
+- **Now.** The build jobs have no write token; one job that compiles and installs nothing checks the files and uploads them. What a build
+  job hands over is data there: compared, never started. The script's `--plan` and `--build` modes refuse to run with the write token.
+- **The first repair had a hole of the same class.** The download action unpacks before anything is compared. An archive entry
+  `x/../../conformance/ci/dev-tool-publish.sh` replaced the script that then ran with the token (found in review, reproduced with the pinned
+  version). Files from another job now come through `conformance/ci/receive-artifacts.mjs`: the caller names artifact, entry and path.
+- **The script's own test was green for a route that cannot work in CI (ER-33; found in review).** The stand-in was one simple server that wanted no token
+  for the download, and a test even required that none was sent. With its cache server on, the real runner puts itself in front of Gitea: it answers 401
+  without the job's token, and 307 to Gitea when Gitea has an http address. The stand-ins now follow the sources of the runner and of Gitea and name
+  them. Class: a stand-in simpler than the real service proves nothing about it; build it from the real one's source, and run once against the real one.
+- **`ubuntu-latest` without `container:` is no fresh machine here.** The job runs in the Linux runner's own environment, which every such job shares and which
+  has no node. The publish job stood there with the write token, under a comment that said "fresh container", which nobody had checked.
+  The proof run against the real service found it (run 11149). Every Linux job names its container now (`tests/it/workflow_steps.rs`).
+- **Still open.** `ci.yml` gives the CI tier's write token to a step that starts `./dev` and the tool it uploads (`dev-tool-publish.sh --ci-tier`).
+  The role and hash checks belong in a step without the token; planned with the jobs whose read token is job-wide.
+
+## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
+
+- **What happened.** `flows.spec.ts:743` reloads Health and clicks "Hide signed apps". Twice the box stayed unchecked on WebKit.
+- **Cause, from both traces.** The click was aimed at y 257 while the score above was a three-line skeleton (box at y 243). The snapshot before the click has the
+  skeleton, the one after it, 47 and 60 ms later, has the score and its reasons, with the box at y 551. The browser sends no click when press and release land on
+  different elements. The trace does not say which of the two missed; both follow from the same move.
+- **Reproduced on purpose.** With the score's answer held until the mouse button is down, the old page fails every time in WebKit and Chromium (+308 and +309 px).
+  100 plain repeats on a Mac had all passed: waiting for two moments to meet is no reproduction.
+- **Fix, in the product.** A person loses the click the same way. The score is as tall as its reasons, so no reserved space is right for every machine: the filters are
+  disabled until this visit's reads of the score and of their own counts have answered or failed. A Playwright click waits for that by itself, so the flaky spec is unchanged.
+- **Class: a control that moves under the pointer while its view loads** (Debrief's ADR 0061; before it the timeline header, the toasts and the AI chip). The test for it is now one
+  kit helper, `pressAcrossLoad`, used by Debrief and Dyno. Open, all in Dyno: Network (44 px down, when the summary arrives) and Counters (27 px right, when the number
+  of sets arrives), found by a probe of 21 pages with the mock's data; and, below the same score on Health, the list's sortable headers, "Try again" and "Turn on
+  administrator readings". Those still move: `dy-reading-source` and `pd-table` have no input yet
+  to disable them while the page loads (the table's `loading` state swaps its rows for a skeleton and leaves the headers usable), and hiding the list
+  until the score is there would take away what can already be read.
+- **"It is loaded" is not "this visit has its answer".** The first fix asked the shared store whether there is a score. Coming from the Dashboard there is one, and Health
+  reads it again: the filters were usable at once and the new score could still push them. A page waits for the end of its own read, and the store ends a read only when the
+  newest one has answered: an older answer that arrives last is dropped (it used to win).
+
+## A computed import in a spec turned a landing red though no push row could see it (2026-12-20, landing run 11113; ER-21, ER-33)
+
+- **What happened:** a frame-check spec loaded `jsdom` through `await import(/* @vite-ignore */ NAME_VAR)`. The planner's model counts a computed
+  `import()` as an unresolved reference of its file, so the plan runs everything, and four `tree::graph_` tests of paddock-dev failed on the
+  landing. The push of that change had no Rust file, so no row ran those tests, and they are too dear for the push (about 185 s plus a build).
+- **Class (second sight of "a change the planner cannot read widens the plan, and only the landing finds out"):** the planner's unresolved
+  references were read by the plan and by those tests, and by no row of the push.
+- **Fix:** the row `unresolved-imports` (`./dev check unresolved --range <base>..<head>`) reads the planner's own model
+  (`repo_model::build_world`, no second reader) at the merge base and at the tip; a reference only the tip has is red with file, line, the
+  import and the next step (a literal import, or `graph.reads`); one main already has does not block; an unreadable side is not measured. It
+  runs for every push that has a commit, so also for a change with no Rust file and in `./dev land`'s push check. No conformance check could
+  carry it: none builds the model, and one would add the model build to every CI conformance run. Cost: `docs/benchmarks.md`, 2026-12-20.
+- **Review rounds (6e90d38b0f):** a model builder does not fail when one of its readers does, it lists the file in `world.errors` and returns a
+  model with a hole, so the row reads `errors` and a side with one is not measured (a Rust file that was not UTF-8 had turned a new computed
+  import green); the count of computed imports is compared per file (removing one of two is not red); a file the range only renamed keeps what the
+  base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
+  test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).

@@ -8,8 +8,8 @@ import { PADDOCK } from './helpers.mjs';
 
 const GATED = [
   ['debrief-fuzz.yml', 'fuzz'],
-  ['dev-tool.yml', 'publish'],
-  ['dev-tool.yml', 'publish-macos'],
+  ['dev-tool.yml', 'build'],
+  ['dev-tool.yml', 'build-macos'],
 ];
 
 /** The `if:` line of a top-level job. */

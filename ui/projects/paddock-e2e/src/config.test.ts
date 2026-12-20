@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { CHROME_ENV, CHROMIUM_TEST_ENV } from './browser.ts';
 import { paddockConfig, SCREENSHOT_SPECS } from './config.ts';
-import { repoRoot, worktreePort } from './env.ts';
+import { failureContextReporter, repoRoot, worktreePort } from './env.ts';
 
 const base = { app: 'demo', defaultPort: 4390 };
 const names = (c: { projects?: readonly { name?: string }[] }) => (c.projects ?? []).map((p) => p.name);
@@ -21,7 +21,7 @@ test('the preset: chromium and webkit, the port from the variable, no retries, t
   assert.deepEqual(c.globalSetup, [join(import.meta.dirname, 'global-setup.ts')]);
   for (const f of c.globalSetup as string[]) assert.ok(existsSync(f), `${f} exists`);
   assert.equal(c.webServer, undefined, "Playwright's own webServer is replaced: it fails without a cause");
-  assert.deepEqual(c.reporter, [['list']]);
+  assert.deepEqual(c.reporter, [['list'], failureContextReporter()]);
 });
 
 test('the port: a local default, a named variable, an error for a bad value and on CI without one', () => {
@@ -79,7 +79,7 @@ test('Chrome for Testing only through CHROMIUM_TEST_PATH (or the older variable)
 
 test('sharding: PADDOCK_E2E_BLOB writes a named blob report per shard', () => {
   const c = paddockConfig({ ...base, env: { PADDOCK_E2E_BLOB: '1', PADDOCK_E2E_SHARD: '2-of-4' } });
-  assert.deepEqual(c.reporter, [['blob', { outputDir: 'blob-report', fileName: 'demo-2-of-4.zip' }], ['list']]);
+  assert.deepEqual(c.reporter, [['blob', { outputDir: 'blob-report', fileName: 'demo-2-of-4.zip' }], ['list'], failureContextReporter()]);
   assert.deepEqual(paddockConfig({ ...base, env: { PADDOCK_E2E_BLOB: '1' } }).reporter?.[0], ['blob', { outputDir: 'blob-report', fileName: 'demo-all.zip' }]);
 });
 
@@ -91,7 +91,7 @@ test('extra reporters, window size, timeout and extensions are applied', () => {
     timeoutMs: 5000,
     env: {},
   });
-  assert.deepEqual(c.reporter, [['list'], ['@decryp7/paddock-e2e/retried-reporter']]);
+  assert.deepEqual(c.reporter, [['list'], failureContextReporter(), ['@decryp7/paddock-e2e/retried-reporter']]);
   assert.deepEqual(c.use?.viewport, { width: 1000, height: 700 });
   assert.equal(c.timeout, 5000);
 });

@@ -132,6 +132,10 @@ mod unix {
     pub const SIGKILL: i32 = libc::SIGKILL;
 
     /// Makes the child lead its own process group, so the whole tree can be signalled at once.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a supervised child, held and ended by its starter"
+    )]
     pub fn own_group(cmd: &mut Command) {
         cmd.process_group(0);
     }

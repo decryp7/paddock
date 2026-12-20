@@ -197,10 +197,14 @@ fn install_in(step: &mut Step<'_>, pin: &Pin, asset: &Asset, dest: &Path, work: 
     step.out.write_all(&log).ok();
     match ran {
         Ok(()) => {}
-        Err(crate::download::Failed::Tries { how, stderr, .. }) => {
+        Err(crate::download::Failed::Tries { how, stderr, tries }) => {
             return fail(
                 step,
-                format!("cargo-nextest {} download failed ({how}): {}", pin.version, stderr.trim()),
+                format!(
+                    "cargo-nextest {} download failed ({how}, after {tries} try(ies)): {}",
+                    pin.version,
+                    stderr.trim()
+                ),
                 "check the runner's network access to github.com, then re-run the job.",
             );
         }
@@ -532,7 +536,7 @@ mod tests {
         let errors: Vec<&str> = out.lines().filter(|l| l.starts_with("::error::")).collect();
         assert_eq!(errors.len(), 1, "{out}");
         assert!(
-            errors[0].contains("download failed (exit 22): curl: (22) The requested URL returned error: 404"),
+            errors[0].contains("download failed (exit 22, after 1 try(ies)): curl: (22) The requested URL returned error: 404"),
             "{}",
             errors[0]
         );

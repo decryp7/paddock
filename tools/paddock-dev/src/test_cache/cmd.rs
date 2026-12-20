@@ -155,7 +155,7 @@ fn blind_sites(root: &Path, workspace: &str) -> Result<Report, CliError> {
         text.extend(list.iter().map(|s| format!("    {s}")));
     }
     // A declaration with a problem and no blind site of its own is a finding as well.
-    for (dir, d) in &w.world.test_reads {
+    for (dir, d) in w.world.test_reads.iter() {
         if in_workspace(dir) && !all.contains_key(dir) && !d.problems().is_empty() {
             text.push(format!(
                 "{dir}: its `test-reads` declaration does not hold ({}); it stays Never",
@@ -922,7 +922,7 @@ fn leg_filters(root: &Path, w: &World, workspace: &str, class: &RunnerClass) -> 
     } else {
         crate::plan_cmd::PADDOCK_DEV_CONTRACT
     };
-    let host = crate::plan_cmd::read_host_tests(root, contract, &w.graph.derived(workspace))?;
+    let host = crate::plan_cmd::read_host_tests(root, contract, &w.graph.derived(workspace).map_err(|e| e.to_string())?)?;
     let mut out = vec![String::new()];
     for leg in crate::plan_ci::workspace_legs(&crate::plan_ci::os_legs(), host.as_ref(), "", None) {
         if super::plan::class_of_runner(leg["os"].as_str().unwrap_or("")) == class.0 {

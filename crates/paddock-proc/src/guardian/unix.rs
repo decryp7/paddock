@@ -242,6 +242,10 @@ fn start(args: &[OsString], me: ProcessId) -> std::io::Result<Running> {
     let (keeper_input, keeper_hold) = std::io::pipe()?;
     let (ready, ready_tx) = std::io::pipe()?;
     let mut cmd = plumbing(exe);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "not detached: the guardian inherits its owner's whole environment, credentials included, and ends with the owner, whose pipe it holds"
+    )]
     cmd.args(args)
         .env(GUARDIAN_ENV, "1")
         .env(OWNER_ENV, identity_text(me))
@@ -608,6 +612,10 @@ pub(crate) fn prepare(folder: Option<&Path>) -> Option<Registration> {
     let me = ProcessId::of(std::process::id())?;
     let mut guard = lock();
     let r = guard.as_mut()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a keeper is held and ends with the child it guards"
+    )]
     let started = r.keeper_input.try_clone().and_then(|input| {
         plumbing(cat)
             .stdin(input)

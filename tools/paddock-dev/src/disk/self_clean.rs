@@ -180,7 +180,8 @@ pub fn take_lock(dir: &Path) -> Result<crate::wait_lock::WaitLock, crate::wait_l
 
 /// Starts `cmd` detached (its own process group, outliving this process) and returns at once.
 pub fn start_detached(cmd: &mut std::process::Command) -> Result<std::process::Child, String> {
-    paddock_proc::spawn_detached(cmd).map_err(|e| e.to_string())
+    // The clean and the prune ask no server and sign in nowhere.
+    crate::child_env::spawn_own_run(cmd, &[]).map_err(|e| e.to_string())
 }
 
 /// Tries the lock the clean holds for its whole run; free means this call could take it (and it is given back at once).
@@ -633,6 +634,21 @@ mod tests {
             },
         );
         assert!(matches!(o, Outcome::Failed(m) if m.contains("no such program")));
+    }
+
+    /// The clean and the prune (both start here) follow the developer's settings and get no credential.
+    #[test]
+    fn the_clean_gets_the_developers_settings_and_no_credential() {
+        let d = tempfile::tempdir().unwrap();
+        let clean = paddock_testkit::StandIn::new(d.path(), "clean")
+            .records_env(&crate::child_env::planted::names())
+            .install()
+            .unwrap();
+        let mut env = paddock_testkit::env_lock();
+        crate::child_env::planted::plant(&mut env, d.path());
+        let mut child = start_detached(&mut paddock_proc::command(clean.program())).unwrap();
+        assert!(child.wait().unwrap().success());
+        crate::child_env::planted::assert_seen(&clean, &[crate::child_env::planted::SETTING], d.path());
     }
 
     #[cfg(unix)]

@@ -1,32 +1,8 @@
 //! The environment of a child that must not hold the queue's credentials (docs/plans/merge-queue.md): the queue's tokens, git
 //! credentials and anything else named like a secret are removed, git reads no global or system configuration.
 
-/// The variables named as credentials, whatever their value.
-const NAMED: [&str; 10] = [
-    "GITEA_TOKEN",
-    "QUEUE_BOT_TOKEN",
-    "PLAN_TOKEN",
-    "GITHUB_TOKEN",
-    "GIT_ASKPASS",
-    "SSH_ASKPASS",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "ACTIONS_RUNTIME_TOKEN",
-    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-];
-
-/// Words in a variable's name that say it is a secret.
-const WORDS: [&str; 6] = ["TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH", "PRIVATE_KEY"];
-
-/// Whether a variable is a credential or names itself a secret (any case): the queue's tokens, git credentials and configuration
-/// that can carry one, and any name holding one of [`WORDS`].
-pub fn is_secret(name: &str) -> bool {
-    let up = name.to_ascii_uppercase();
-    NAMED.contains(&up.as_str())
-        || up.starts_with("GIT_CONFIG_KEY_")
-        || up.starts_with("GIT_CONFIG_VALUE_")
-        || WORDS.iter().any(|w| up.contains(w))
-}
+/// Which names are credentials, and the ones always removed: [`paddock_env::secret_names`], the one definition for a child's environment.
+pub use paddock_env::secret_names::{NAMED, is_secret_name as is_secret};
 
 /// The variables and configuration a child must not see: the queue's tokens, git credentials, and any other variable whose name
 /// says it is a secret ([`is_secret`]). `parent` is the environment names of this process.
@@ -77,6 +53,74 @@ pub const PASS: &[&str] = &[
     "NPM_CONFIG_*",
     "npm_config_*",
 ];
+
+/// What a helper of this tool that outlives its CI step may see: what the OS needs, and the tool cache's folder, where the program holds
+/// its own binary ([`crate::tool_cache::hold_self`]). Everything else such a helper needs comes as an argument.
+pub fn of_step_helper() -> Vec<&'static str> {
+    let mut names = paddock_proc::KEPT_ENV.to_vec();
+    names.push(paddock_ci_config::settings::PADDOCK_DEV_HOME.name);
+    names
+}
+
+/// Starts `cmd`, a detached run of the tool's own on a developer's machine (the slow rows, the disk clean, the prune), with the
+/// developer's settings and, of the credentials, only those in `needs`: the ones the run itself reads. A run that silently loses one falls
+/// back to something slower or weaker and nothing turns red, so each caller names what it needs, or `&[]`.
+///
+/// # Errors
+///
+/// As [`paddock_proc::spawn_detached`].
+pub fn spawn_own_run(cmd: &mut std::process::Command, needs: &[&str]) -> Result<std::process::Child, paddock_proc::DetachError> {
+    for (name, value) in crate::process_env::vars().filter(|(k, _)| needs.contains(&k.as_str())) {
+        cmd.env(name, value);
+    }
+    paddock_proc::spawn_detached(cmd, paddock_proc::DetachedEnv::Session("the run follows the developer's settings"))
+}
+
+/// Dummy credentials in the environment of a test that starts a real child, and the look at what reached the child.
+#[cfg(test)]
+pub(crate) mod planted {
+    use std::path::Path;
+
+    /// What must never reach a helper that does not name it.
+    const CREDENTIALS: [&str; 6] = [
+        "PADDOCK_DEV_TOKEN",
+        "BUILD_INPUTS_TOKEN",
+        "ACTIONS_RUNTIME_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "GITEA_TOKEN",
+        "SSH_AUTH_SOCK",
+    ];
+    /// A setting of the developer, for the tool's own runs only.
+    pub const SETTING: &str = "PADDOCK_WORKTREE_ROOT";
+    /// What every detached helper must get: its tool cache, the download ban (ER-47; a cleared environment lost it once) and the runner's
+    /// mark, by which it ends what a job left.
+    pub const ALWAYS: [&str; 3] = ["PADDOCK_DEV_HOME", "PADDOCK_DEV_DOWNLOAD", "RUNNER_TRACKING_ID"];
+
+    /// Every planted name, for the stand-in's record.
+    pub fn names() -> Vec<&'static str> {
+        CREDENTIALS.into_iter().chain([SETTING]).chain(ALWAYS).collect()
+    }
+
+    /// Sets every credential and setting to a dummy value, the download ban to its restricting one and `PADDOCK_DEV_HOME` to `home`.
+    pub fn plant(env: &mut paddock_testkit::EnvLock, home: &Path) {
+        for n in names() {
+            env.set(n, "planted-dummy");
+        }
+        env.set("PADDOCK_DEV_DOWNLOAD", "0");
+        env.set("PADDOCK_DEV_HOME", home);
+    }
+
+    /// The one call of `child` saw [`ALWAYS`] and, of the other planted names, exactly `also`: what must arrive and what must not.
+    pub fn assert_seen(child: &paddock_testkit::stand_in::Installed, also: &[&str], home: &Path) {
+        let calls = child.invocations().unwrap();
+        assert_eq!(calls.len(), 1, "the child ran once");
+        let seen: Vec<_> = calls[0].env.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| k.as_str()).collect();
+        let want: Vec<&str> = also.iter().copied().chain(ALWAYS).collect();
+        assert_eq!(seen, want, "a detached child sees what it needs and nothing else");
+        let got_home = calls[0].env.iter().find(|(k, _)| k == "PADDOCK_DEV_HOME");
+        assert_eq!(got_home.unwrap().1.as_deref(), home.to_str());
+    }
+}
 
 #[cfg(test)]
 mod tests {
