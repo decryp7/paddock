@@ -5024,3 +5024,7 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Bound (test, a count and no clock):** a tree with `target/debug/deps` of 0 and of 300 folders reads the same number of folders (at most 12);
   a full walk of the larger one reads over 600.
 - **After:** to come from the real run (the step's own time lines); not measured yet.
+- **A copy of the same mechanism, left as it is:** `conformance/ci/kept-clone.sh:172` (`unlink_caches`) searches the kept clone with
+  `find "$stable" -maxdepth 6 -path '*/.angular/cache' -not -path '*/node_modules/*' -not -path "$stable/.git/*"`; `-not -path` does not prune, so
+  it still walks `node_modules`. It runs only when a clone is created. `ci_host/kept_clone.rs` (`angular_cache_links`) is the Rust copy. Fix it
+  where that script moves to Rust, with the Rust walk as the one implementation.
