@@ -63,11 +63,6 @@ fn committed_scratch() -> tempfile::TempDir {
     d
 }
 
-/// Commits every tracked change (the one commit the steps of these tests make on the branch).
-fn commit_all(root: &Path, message: &str) {
-    git(root, &["commit", "-qam", message]);
-}
-
 fn run(root: &Path) -> (Vec<(String, String)>, usize) {
     run_with(root, Some("origin/main"))
 }
@@ -334,7 +329,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
     edit_contract(root, "crates/paddock.ci.json", |v| {
         v["hostTests"]["add"] = serde_json::json!([{"name": "paddock-names", "reason": "a control for the free direction"}]);
     });
-    commit_all(root, "chore: an add");
+    git(root, &["commit", "-qam", "chore: an add"]);
     let (findings, _) = run(root);
     assert!(!findings.iter().any(|(_, m)| m.contains("[os-removal]")), "{findings:#?}");
     // A new `only`: it takes Windows away from a package the code puts there.
@@ -342,7 +337,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
         v["hostTests"]["only"] =
             serde_json::json!([{"os": "macos-latest", "name": "paddock-proc", "reason": "a control for the unsafe direction"}]);
     });
-    commit_all(root, "chore: an only");
+    git(root, &["commit", "-qam", "chore: an only"]);
     let (findings, _) = run(root);
     assert!(
         findings
@@ -386,7 +381,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
             .unwrap()
             .push(serde_json::json!({"os": "macos-latest", "name": "paddock-env", "reason": "a second control for the unsafe direction"}));
     });
-    commit_all(root, "chore: a second only");
+    git(root, &["commit", "-qam", "chore: a second only"]);
     let (findings, _) = run(root);
     assert!(
         findings
@@ -396,7 +391,7 @@ fn tree_a_new_skip_or_only_entry_is_an_os_removal_that_needs_the_user_and_an_add
     );
     // An approval that is not the user's approves nothing, and says so.
     approve("coordinator");
-    commit_all(root, "chore: a coordinator approval");
+    git(root, &["commit", "-qam", "chore: a coordinator approval"]);
     let (findings, _) = run(root);
     assert!(
         findings
@@ -557,12 +552,12 @@ fn tree_a_register_growth_is_cleared_only_by_the_users_gates_line_that_names_exa
     let (findings, _) = run(root);
     assert!(grew(&findings), "a digest of other additions approves nothing: {findings:#?}");
     std::fs::write(root.join("docs/gates.toml"), line(1, &digest, "coordinator")).unwrap();
-    commit_all(root, "chore: a gates line that is not the user's");
+    git(root, &["commit", "-qam", "chore: a gates line that is not the user's"]);
     let (findings, _) = run(root);
     assert!(grew(&findings), "a line that is not the user's approves nothing: {findings:#?}");
     // The user's line that matches.
     std::fs::write(root.join("docs/gates.toml"), line(1, &digest, "user")).unwrap();
-    commit_all(root, "chore: the user's gates line");
+    git(root, &["commit", "-qam", "chore: the user's gates line"]);
     let (findings, _) = run(root);
     assert!(!grew(&findings), "a matching line approves the growth: {findings:#?}");
 }
@@ -579,7 +574,7 @@ fn tree_stage_decides_whether_a_missing_or_stale_os_removal_approval_fails() {
         v["hostTests"]["only"] =
             serde_json::json!([{"os": "macos-latest", "name": "paddock-proc", "reason": "a control for the unsafe direction"}]);
     });
-    commit_all(root, "chore: an only without approval");
+    git(root, &["commit", "-qam", "chore: an only without approval"]);
     let removal = |stage| -> Vec<bool> {
         run_at(root, stage)
             .into_iter()

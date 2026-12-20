@@ -1130,8 +1130,8 @@ fn kept_fixture(fx: &Fx) {
     git(fx, &repo, &["add", "-A"]);
     git(fx, &repo, &["commit", "-qm", "one"]);
     git(fx, fx.root().as_path(), &["clone", "-q", "--bare", "work-repo", "origin.git"]);
-    // The server's partial-clone settings and the work repository's `origin`, written into the two config files: five `git config` and
-    // `git remote add` starts would build the same text (ER-20).
+    // The server's partial-clone settings and the work repository's `origin`, written into the two config files: two `git config` and
+    // one `git remote add` would be three starts for the same text (ER-20).
     let append = |file: PathBuf, text: String| {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().append(true).open(file).unwrap();

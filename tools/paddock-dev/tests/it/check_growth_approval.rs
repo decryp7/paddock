@@ -37,17 +37,15 @@ fn git(root: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// A repository whose merge base `main` holds `base` and whose `topic` commit holds `now` (files as (path, text)).
-fn repo(base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
-    // Built once per machine and recipe (rule 102, ER-20). The template is named by what it holds, so building one shape never evicts
-    // another that a test is copying. The inputs are the count of `base`'s files, then each file's path and text, `base` first.
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&(base, now), &mut h);
-    let name = format!("growth-approval-{:016x}", std::hash::Hasher::finish(&h));
+/// A repository whose merge base `main` holds `base` and whose `topic` commit holds `now` (files as (path, text)). `name` is its
+/// template's: one fixed name for each list, so a changed list evicts its old template and never another list's.
+fn repo(name: &str, base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
+    // Built once per machine and recipe (rule 102, ER-20). The inputs are the count of `base`'s files, then each file's path and text,
+    // `base` first.
     let count = base.len().to_string();
     let mut inputs = vec![count.as_str()];
     inputs.extend(base.iter().chain(now).flat_map(|(p, t)| [*p, *t]));
-    let t = paddock_testkit::git_fixture::template_with(&name, include_str!("check_growth_approval.rs"), &inputs, |b, _, inputs| {
+    let t = paddock_testkit::git_fixture::template_with(name, include_str!("check_growth_approval.rs"), &inputs, |b, _, inputs| {
         let (count, files) = inputs.split_first().unwrap();
         let (base, now) = files.split_at(2 * count.parse::<usize>().unwrap());
         for [path, text] in base.as_chunks().0 {
@@ -148,6 +146,7 @@ const R: &str = "paddock/e2e-ready-reads";
 fn c139_tree() -> TempDir {
     let supp = |n: u32| format!("{{\"e2e/a.spec.ts\":{{\"{R}\":{{\"count\":{n}}}}}}}");
     repo(
+        "growth-approval-c139",
         &[("ui/e2e/a.spec.ts", "const a = 1;\n"), ("ui/eslint-suppressions.json", &supp(1))],
         &[("ui/eslint-suppressions.json", &supp(2))],
     )
@@ -174,6 +173,7 @@ fn allow_text(paths: &[&str]) -> String {
 }
 fn c173_tree() -> TempDir {
     repo(
+        "growth-approval-c173",
         &[(ALLOW, &allow_text(&["scripts/old.sh"])), ("scripts/old.sh", "x\n")],
         &[
             (ALLOW, &allow_text(&["scripts/old.sh", "scripts/hidden.sh"])),
@@ -193,6 +193,7 @@ fn c53_tree() -> TempDir {
     let base = "{\"sites\":[{\"file\":\"a.rs\",\"line\":1,\"hash\":\"h1\"}]}";
     let now = "{\"sites\":[{\"file\":\"a.rs\",\"line\":1,\"hash\":\"h1\"},{\"file\":\"a.rs\",\"line\":2,\"hash\":\"h2\"}]}";
     repo(
+        "growth-approval-c53",
         &[("conformance/baselines/C53.json", base), ("a.rs", "fn main() {}\n")],
         &[("conformance/baselines/C53.json", now)],
     )
