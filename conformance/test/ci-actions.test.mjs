@@ -1867,6 +1867,9 @@ const EARLY_STEPS = new Map([
   ['debrief.yml:tauri-smoke:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
   ['debrief.yml:bundle:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
   ['run-test.yml:run-test:Check the inputs', 'validates inputs with `case`; no file'],
+  ['shell-demo-release.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
+  ['workbench-demo-release.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
+  ['ci.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
   ['shell-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
   ['workbench-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
   ['ci.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
@@ -2976,4 +2979,30 @@ test('nothing that makes an installer starts ./dev: the prebuilt tool cannot end
   assert.ok(startsDev('./dev ci job-record write'), './dev');
   assert.ok(startsDev('bash dev ci x'), 'bash dev');
   assert.ok(!startsDev('bash scripts/demo/bundle.sh "$APP" "$BUNDLES"'), 'bundle.sh');
+});
+
+// The Linux installer leg stops at once when the image's default Rust is not the pinned one, with the next step in one line (no silent
+// toolchain download, no installers with another compiler than the tests).
+test('bundle-app on Linux fails before any kit step when the image default Rust is not the channel of rust-toolchain.toml', (t) => {
+  const steps = stepsOf(loadAction('bundle-app'));
+  const idx = steps.findIndex((s) => s.name === "The image's Rust is the pinned one (Linux)");
+  assert.equal(idx, 0, 'it is the first step of the action, before build-jobs and job-isolation');
+  assert.equal(steps[idx].if, "runner.os == 'Linux'");
+  const root = makeTempDir('rust-pin-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(root, 'rust-toolchain.toml'), '[toolchain]\nchannel = "1.100.0"\nprofile = "minimal"\n');
+  const run = (have) => {
+    writeFileSync(join(bin, 'rustc'), `#!/bin/sh\necho "rustc ${have} (abc 2026-01-01)"\n`);
+    chmodSync(join(bin, 'rustc'), 0o755);
+    return spawnSync('bash', ['-c', steps[idx].run], { cwd: root, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
+  };
+  const same = run('1.100.0');
+  assert.equal(same.status, 0, same.stdout + same.stderr);
+  const other = run('1.99.1');
+  assert.equal(other.status, 1, other.stdout + other.stderr);
+  const lines = (other.stdout + other.stderr).split('\n').filter((l) => l.startsWith('::error::'));
+  assert.equal(lines.length, 1, 'one error line');
+  assert.match(lines[0], /default Rust is 1\.99\.1 but rust-toolchain\.toml pins 1\.100\.0: rebuild the CI image .* bump ci-image\/VERSION/);
 });

@@ -1135,8 +1135,8 @@ job caches; that is a separate item before the first app release, and it is not 
 
 ## Amendment (2026-12-21, Proposed): the Linux installer legs use the CI image and its pinned Rust
 
-Proposed in the branch `fix/bundle-pinned-compiler`; decision of the night 2026-12-21, coordinator. It changes nothing until it is accepted
-by the person who accepts this ADR. It answers the item "Not decided here" at the end of the amendment of 2026-12-20.
+Proposed in the branch `fix/bundle-pinned-compiler`, by the coordinator on 2026-12-21. It answers the item "Not decided here" at the end
+of the amendment of 2026-12-20.
 
 - **What was found.** The Linux legs of ci.yml's `bundle` job and of `shell-demo-release.yml` and `workbench-demo-release.yml` ran in the
   garage image and chose its `stable` through `RUSTUP_TOOLCHAIN=stable` (bundle-app, from the commit that made garage-image jobs use the
@@ -1147,8 +1147,11 @@ by the person who accepts this ADR. It answers the item "Not decided here" at th
   `paddock-ci:v<ci-image/VERSION>`, the image of every other Linux job, which holds 1.100.0 as its default (ci-image/Dockerfile) and builds on
   garage (so Tauri's libraries are there). bundle-app picks no toolchain. `scripts/ci-image.test.mjs` holds the contracts and the release
   workflows equal to `ci-image/VERSION`.
-- **Trust.** The image tag is mutable, as garage's was (the table of ADR 0085): nothing gets worse. The digest pin of this image is still to
-  come before the first app release.
+- **Trust.** The image has the same rights as garage had, but its tag is easier to change by accident. Garage's tag carries a date and a
+  run (`ubuntu-24.04-20261023-r5`); `paddock-ci:v3` is rebuilt under the same name from any branch (the Dockerfile changed on 2026-11-25,
+  2026-12-13 and 2026-12-20, `ci-image/VERSION` last on 2026-11-13). ADR 0085 D8 (the digest pin) has to be built before the first app release.
+- **Guard.** The first step of bundle-app on Linux stops the job, before any step that starts `./dev`, when the image's default Rust is not the
+  `channel` of rust-toolchain.toml, with one line naming the next step (rebuild the image, bump `ci-image/VERSION`). No toolchain is downloaded.
 - **Left as they are (not skew, for a later change).** Job-level `RUSTUP_TOOLCHAIN: stable` in garage-image jobs names the image's compiler
   until setup-rust settles the pin: `publish.yml` (two jobs), `shell-demo-release.yml` and `workbench-demo-release.yml` (the first job of
   each), `debrief-corpus.yml`, `debrief-bench.yml` (two), `throttle-release.yml`. `debrief-fuzz.yml` sets a dated nightly on purpose.

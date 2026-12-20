@@ -3,11 +3,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(root, p), 'utf8');
@@ -111,18 +112,33 @@ describe('the workflow and ci.yml', () => {
     for (const r of refs) assert.equal(r, image);
   });
 
-  test('the demos\' Linux installer legs and release legs run in the same image as the tests, with no toolchain of their own', () => {
+  test('every Linux installer leg runs in the image of VERSION with no toolchain of its own (read from the parsed YAML, apps found by their bundle block)', () => {
     const wanted = `paddock-ci:v${version}`;
-    for (const app of ['shell-demo', 'workbench-demo']) {
-      const legs = JSON.parse(read(`apps/${app}/paddock.ci.json`)).bundle.legs;
-      assert.equal(legs.find((l) => l.os === 'ubuntu-latest').image, wanted, `${app}'s contract names the CI image of VERSION`);
-      const release = read(`.gitea/workflows/${app}-release.yml`);
-      assert.ok(release.includes(`'dev.decryptology.net/decryp7/${wanted}' || ''`), `${app}-release.yml's Linux leg runs in ${wanted}`);
+    const yaml = (p) => parseYaml(read(p));
+    const legsOf = (app) => JSON.parse(read(`apps/${app}/paddock.ci.json`)).bundle?.legs;
+    const apps = readdirSync(join(root, 'apps')).filter((a) => existsSync(join(root, 'apps', a, 'paddock.ci.json')) && legsOf(a));
+    assert.ok(apps.length >= 2, `${apps.length} apps with a bundle block`);
+    for (const app of apps) assert.equal(legsOf(app).find((l) => l.os === 'ubuntu-latest').image, wanted, `${app}'s contract names the CI image of VERSION`);
+    const usesBundleApp = (job) => (job.steps ?? []).some((st) => String(st.uses ?? '').endsWith('/actions/bundle-app'));
+    const problems = [];
+    let jobs = 0;
+    for (const f of readdirSync(join(root, '.gitea/workflows')).filter((x) => /\.ya?ml$/.test(x))) {
+      const wf = yaml(`.gitea/workflows/${f}`);
+      for (const [id, job] of Object.entries(wf.jobs ?? {})) {
+        if (!usesBundleApp(job)) continue;
+        jobs += 1;
+        const c = typeof job.container === 'string' ? job.container : job.container?.image ?? '';
+        // ci.yml's job takes the image from the plan's leg (the contract above); a release workflow names it in the container expression.
+        const named = c.includes('matrix.image') || c.includes(`/${wanted}'`);
+        if (!named) problems.push(`${f}:${id}: container ${JSON.stringify(c)} is neither the plan's leg image nor ${wanted}`);
+        if (wf.env?.RUSTUP_TOOLCHAIN || job.env?.RUSTUP_TOOLCHAIN) problems.push(`${f}:${id}: sets RUSTUP_TOOLCHAIN`);
+      }
     }
-    const action = read('.gitea/actions/bundle-app/action.yml');
-    assert.ok(!/RUSTUP_TOOLCHAIN/.test(action.replace(/^\s*#.*$/gm, '').replace(/^description:.*$/m, '')), 'bundle-app picks no toolchain: the image default is the pin');
-    // Positive control: the check sees the step it forbids.
-    assert.ok(/RUSTUP_TOOLCHAIN/.test('run: echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"'));
+    assert.ok(jobs >= 3, `${jobs} jobs use bundle-app`);
+    assert.deepEqual(problems, []);
+    const action = yaml('.gitea/actions/bundle-app/action.yml');
+    const toolchainSteps = (action.runs.steps ?? []).filter((st) => /RUSTUP_TOOLCHAIN\s*=/.test(String(st.run ?? '')) || st.env?.RUSTUP_TOOLCHAIN);
+    assert.deepEqual(toolchainSteps, [], 'bundle-app picks no toolchain: the image default is the pin');
   });
 
   test('ci.yml no longer installs Node, browsers or system packages per job', () => {
