@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-proc`: a detached child sees only the variables its caller names
+- `spawn_detached` and `spawn_detached_clearing_handles` take a `DetachedEnv`: `Only(names)` clears the environment and gives back those names,
+  the restricting variables and the marks by which a test or a scope ends what it started; `Session(reason)` gives everything but
+  the variables that name themselves a credential (`paddock_env::secret_names`), for a program of the user's own session. There is no default (breaking, before v1). Clippy forbids `process_group` and `creation_flags` outside it in the shared crates and the tools.
+  Before this, CI's slot holder and the guard in front of the compile cache kept the download token, the runner's token and the
+  store's keys in their environment until the job ended.
+
 ### `paddock-ipc`: a connection this side closes is logged and reported as closed by this side
 - `Peer::close` and every other close this side decides record their reason before the outgoing queue shuts. Before, the reader could see the
   end first and record "the other side closed" (`code=closed` in the end line, and the error every pending call got); a send in that moment
