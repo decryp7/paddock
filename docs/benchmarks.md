@@ -5008,6 +5008,17 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
 
+## 2026-12-20: the whole-tree test class in the landing run (rule 132)
+
+What: `plan_whole_tree` adds the `graph_` and `tree_` classes of paddock-dev to the plan of a landing run that does not reach paddock-dev in full, as three Linux partitions without the lint steps.
+
+| Measure | Value | Source |
+|---|---|---|
+| One of three partitions, `ci` profile, warm build, `--partition hash:1/3` | 35 tests, 67 s | measured here, 14-core Mac at a 1-minute load of about 50, 2026-12-20 |
+| The whole class, estimated from that one partition | about 3 minutes of test time over 3 runners | estimate (3 x 67 s), not measured as a whole |
+| The class in a full run (3 Linux legs) | 1,146 s of test time in all (333, 435, 378 s) | run 11161 job logs |
+| The three job times in CI | not yet measured | to be filled from the first landing run that adds the class: `paddock-dev (ubuntu-latest, 1/3)`, `2/3`, `3/3` |
+
 ## `./dev land`: conformance-tests is left to the landing CI run (2026-12-20, perf/land-leaves-conformance-tests)
 
 **Question.** Does `land`'s push check need to run `conformance-tests` (115 to 153 s) when the landing's own CI run runs `./dev ci run conformance tests` once on the
