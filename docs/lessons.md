@@ -5289,7 +5289,8 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   committed). A FLAKY test inside the reach, a test that failed both tries, a failure the summary counts and the log does not name
   as flaky, and a reach that cannot be told (not measured) all keep the row from passing. A row that passed this way is never stored for reuse.
 - **Fix items, open (each FLAKY: failed once, passed its retry; reproduction first, ER-11, ER-28):**
-  `paddock-ipc` `peer::tests::the_open_phase_code_comes_from_the_call_site`;
+  `paddock-ipc` `peer::tests::the_open_phase_code_comes_from_the_call_site` (fixed 2026-12-20, `fix/ipc-close-reason`: "The log named the
+  wrong side of a close" below);
   `paddock-chromium` `launch::tests::a_browser_stopped_at_start_is_paused_and_waited_for_not_called_idle`;
   `tools/paddock-dev` `setup_rust::...` and `ci_host::host_tools::...` (the exact names are in the failing rows' logs). The last two are
   probably the macOS hard-link kill that train bb fixes (`fix/no-exec-via-shared-hard-link`); the cause is not confirmed (ER-28), so they stay open
@@ -5297,6 +5298,21 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   Next: a failing reproduction for each first.
 - **Class (ER-21).** A rule applied by one reader and not by its sibling readers of the same question (CI graded the FLAKY test, the local
   rows did not): the second instance after "two readers of one question" (rules.md, rule 5).
+
+## The log named the wrong side of a close (2026-12-20, fix/ipc-close-reason, ER-11, ER-12, ER-28)
+- **What happened.** `the_open_phase_code_comes_from_the_call_site` failed once with an empty last line (run 11116, job 80295; listed since
+  2026-12-07). `Peer::fail` shut the outgoing queue and recorded the reason after it. The shut queue ends the writer, the writer shuts the
+  socket, the reader reads the end, and when it came first the close was recorded as the other side's: `code=closed` in the end line, and "the
+  other side closed the connection" as the error of every call, for a close this side decided. A send in that window got "the connection
+  is gone". The test saw nothing at all, because it read the end lines of its own thread and the reader had written this one.
+- **Fix.** `mark_closed` records the reason, then shuts the queue, then cancels the served calls (the last two keep the order run 7761
+  needed). The tests read the one line of a connection by its id, whichever thread wrote it (`endlog::the_one_line`), and fail on two.
+- **Shown both ways.** Two seams guard the two steps: `the_reason_is_recorded_before_the_queue_shuts` is red when only the shutdown moves
+  before the reason, `close_shuts_the_queue_before_a_served_call_can_see_its_cancel` when it moves after the cancel (the first fix had a test
+  seam that moved along with the shutdown, so the tests stayed green; the review found it).
+  Under load the old order failed the listed test in 1 of 1,500 runs, the new one in 0 of 15,000.
+- **Class (ER-21).** A state others can act on was changed before its reason was recorded. Record who decided first, then make it visible.
+  Debrief's own copy (`debrief-ipc`, `Peer::close`, gone by debrief-v1.2.0) has the same order and is not changed here.
 
 ## Mutants measured nothing for a week behind green runs (2026-12-06, fix/mutants-control-shows-cause, fix/broken-check-not-green, decision 285)
 - **What happened.** Every mutants.yml run on main from at least 9521 (2026-11-30) to 9826 ended each shard in 0.2 s with
