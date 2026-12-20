@@ -2131,9 +2131,7 @@ fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], ch
 
 /// An app's CI contract (`apps/<app>/paddock.ci.json`), `None` when it is missing or not JSON.
 fn app_contract(root: &Path, app: &str) -> Option<Value> {
-    std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json")))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    crate::ci_run::contract::load(root, app).ok()
 }
 
 /// The nextest configuration file (`nextestConfig`, repository-relative) the contract of the app that owns workspace `ws` names: the one

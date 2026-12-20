@@ -15,6 +15,7 @@
 import { appendFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
+import { parseContract } from '../src/util/fs.mjs';
 import { isMain } from '../src/util/is-main.mjs';
 import { checkTag } from './check-tag.mjs';
 
@@ -70,8 +71,9 @@ export function checkVersion(app, tag, read) {
 
 /** The workflow that gates an app: `workflow` of its paddock.ci.json, else ci.yml (a leg of ci.yml; also the shared packages). */
 export function gateWorkflow(app, read) {
-  const text = app && read(`apps/${app}/paddock.ci.json`);
-  return (text && JSON.parse(text).workflow) || 'ci.yml';
+  const path = `apps/${app}/paddock.ci.json`;
+  const text = app && read(path);
+  return (text && parseContract(path, text).workflow) || 'ci.yml';
 }
 
 /**

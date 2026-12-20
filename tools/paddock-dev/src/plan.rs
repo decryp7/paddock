@@ -221,9 +221,9 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
     for app in &apps {
         let path = format!("apps/{app}/paddock.ci.json");
         let text = disk.read_to_string(&path)?;
-        let mut config: Value = serde_json::from_str(&text).map_err(|e| GraphError::Read {
+        let mut config = crate::ci_run::contract::parse_text(&text).map_err(|reason| GraphError::Read {
             path: path.clone(),
-            reason: format!("not valid JSON: {e}"),
+            reason,
         })?;
         if let Some(map) = config.as_object_mut() {
             map.insert("dir".into(), json!(format!("apps/{app}")));
@@ -238,9 +238,16 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
     for (ws, contract) in crate::os_placement::workspaces(&files) {
         let declared = match ws.strip_prefix("apps/") {
             Some(app) => configs.get(app).is_some_and(|c: &Value| c.get("hostTests").is_some()),
-            None => disk
-                .read_to_string(&contract)
-                .is_ok_and(|t| serde_json::from_str::<Value>(&t).is_ok_and(|c| c.get("hostTests").is_some())),
+            None => match disk.read_to_string(&contract) {
+                Ok(text) => crate::ci_run::contract::parse_text(&text)
+                    .map_err(|reason| GraphError::Read {
+                        path: contract.clone(),
+                        reason,
+                    })?
+                    .get("hostTests")
+                    .is_some(),
+                Err(_) => false,
+            },
         };
         if declared {
             host.of.insert(ws, (contract, OnceLock::new()));

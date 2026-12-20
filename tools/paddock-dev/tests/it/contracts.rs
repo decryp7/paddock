@@ -48,6 +48,91 @@ fn configs() -> Vec<(String, Value)> {
     out
 }
 
+/// Dyno's contract as it was on main from 2026-11-09 to 2026-12-20: `rustChecks` on lines 22 and 40 (conformance/test/core.test.mjs
+/// holds the JavaScript readers to the same file).
+const KEY_TWICE: &str = "conformance/test/fixtures/contract-key-twice.json";
+
+#[test]
+fn the_readers_refuse_a_contract_that_holds_a_key_twice_with_the_file_the_key_and_the_line() {
+    use paddock_dev::ci_run::contract;
+    let old = read(KEY_TWICE);
+    let says = |why: &str| {
+        ["line 40", "`rustChecks`", "line 22"]
+            .iter()
+            .all(|w| why.replace('"', "`").contains(w))
+    };
+
+    // What runs the commands of a phase.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("apps/dyno")).unwrap();
+    std::fs::write(dir.path().join("apps/dyno/paddock.ci.json"), &old).unwrap();
+    for why in [
+        contract::load(dir.path(), "dyno").unwrap_err(),
+        contract::of_workspace(dir.path(), "apps/dyno").unwrap_err(),
+    ] {
+        assert!(why.starts_with("apps/dyno/paddock.ci.json") && says(&why), "{why}");
+    }
+    // The CI model, which the push and CI read for every contract.
+    let mut src = paddock_dev::gates::ci::Sources::default();
+    src.contracts.insert("dyno".into(), old.clone());
+    src.root_contracts.insert("crates".into(), old);
+    let problems = paddock_dev::gates::ci::build(&src).problems;
+    for file in ["apps/dyno/paddock.ci.json", "crates/paddock.ci.json"] {
+        assert!(problems.iter().any(|(f, why)| f == file && says(why)), "{file}: {problems:?}");
+    }
+}
+
+#[test]
+fn a_key_is_twice_only_in_one_object_and_at_any_depth() {
+    use paddock_dev::ci_run::contract::parse_text;
+    for bad in [
+        r#"{"a": 1, "a": 1}"#,
+        r#"{"x": [{"b": {"a": 1, "a": 2}}]}"#,
+        r#"{"a": {"b": [1]}, "c": 2, "a": 3}"#,
+        // The same key in another spelling, and after text that only looks like JSON.
+        r#"{"a": 1, "\u0061": 2}"#,
+        r#"{"a": "}\" {", "a" : 2}"#,
+    ] {
+        let why = parse_text(bad).unwrap_err();
+        assert!(why.contains("already on line 1"), "{bad}: {why}");
+    }
+    for good in [
+        r#"{"a": {"a": 1}, "b": {"a": 1}}"#,
+        r#"[{"a": 1}, {"a": 2}]"#,
+        r#"{"a": ["a", "a"], "b": "a"}"#,
+        r#"{"a": "\"a\": 1, \"a\": 2"}"#,
+        "{}",
+    ] {
+        assert_eq!(parse_text(good).unwrap(), serde_json::from_str::<Value>(good).unwrap(), "{good}");
+    }
+    assert!(parse_text(r#"{"a": 1"#).unwrap_err().contains("not valid JSON"));
+}
+
+#[test]
+fn live_no_contract_holds_a_key_twice_and_dynos_two_lists_are_one() {
+    let contracts: Vec<String> = tracked().into_iter().filter(|f| f.ends_with("paddock.ci.json")).collect();
+    assert!(contracts.contains(&"apps/dyno/paddock.ci.json".to_string()), "{contracts:?}");
+    for f in contracts {
+        paddock_dev::ci_run::contract::parse(&f, &read(&f)).unwrap_or_else(|why| panic!("{why}"));
+    }
+    // Both lists of the old file, in its order.
+    let old = read(KEY_TWICE);
+    let lists: Vec<Value> = old
+        .split("\"rustChecks\": ")
+        .skip(1)
+        .map(|rest| {
+            serde_json::Deserializer::from_str(rest)
+                .into_iter::<Value>()
+                .next()
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let both: Vec<Value> = lists.iter().flat_map(|l| l.as_array().unwrap().clone()).collect();
+    assert_eq!((lists.len(), both.len()), (2, 4));
+    assert_eq!(json("apps/dyno/paddock.ci.json")["rustChecks"], Value::Array(both));
+}
+
 #[test]
 fn every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_exist() {
     let tracked = tracked();

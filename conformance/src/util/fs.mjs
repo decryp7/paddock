@@ -42,6 +42,28 @@ export function existsExact(root, rel, dirs = new Map()) {
   return existsSync(at);
 }
 
+/**
+ * The text of a CI contract (`paddock.ci.json`) of the checked-out tree, parsed. A key that one object holds twice throws, at any depth:
+ * `JSON.parse` takes the last one, so the first never counts and nothing says so. The Rust readers' twin is `ci_run::contract::parse`.
+ */
+export function parseContract(path, text) {
+  const value = JSON.parse(text);
+  const open = []; // the keys of each object that is open here, with their lines; the text is JSON, so a string before a colon is a key
+  for (const m of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}[\]]/g)) {
+    const [token, string, colon] = m;
+    if (token === '{' || token === '[') open.push(new Map());
+    else if (token === '}' || token === ']') open.pop();
+    else if (colon) {
+      const key = JSON.parse(string);
+      const line = text.slice(0, m.index).split('\n').length;
+      const first = open.at(-1).get(key);
+      if (first) throw new Error(`${path} is refused: line ${line}: the key ${string} is already on line ${first} of the same object; JSON takes the last one, so the first never counts. Next step: join the two`);
+      open.at(-1).set(key, line);
+    }
+  }
+  return value;
+}
+
 const gitIn = (root, args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
 
 /**

@@ -7,7 +7,9 @@ import { formatMarkdown } from '../src/report.mjs';
 import { runChecks } from '../src/runner.mjs';
 import { parseJobs, parseSteps } from '../src/util/workflows.mjs';
 import { applyWaivers, parseWaivers } from '../src/util/waivers.mjs';
-import { pathMatches } from '../src/util/fs.mjs';
+import { parseContract, pathMatches } from '../src/util/fs.mjs';
+import { gateWorkflow } from '../ci/request-tag.mjs';
+import { contractText } from '../src/derived-lists.mjs';
 import { makeApp, STAND_IN } from './helpers.mjs';
 
 const WF = `name: x
@@ -138,3 +140,18 @@ test('cli: exit status, json, out file, job summary file, only, list, usage', as
   assert.equal(await main(['run', 'echo'], io), 2);
 });
 
+// The Rust readers are held to the same file and the same cases: tools/paddock-dev/tests/it/contracts.rs.
+test('a contract that holds a key twice is refused with the file, the key and the line, and so do its readers', () => {
+  const old = readFileSync(join(import.meta.dirname, 'fixtures/contract-key-twice.json'), 'utf8');
+  const why = /apps\/dyno\/paddock\.ci\.json.*line 40.*"rustChecks".*line 22/;
+  assert.throws(() => parseContract('apps/dyno/paddock.ci.json', old), why);
+  assert.throws(() => gateWorkflow('dyno', () => old), why);
+  assert.throws(() => contractText(old, []), /conformance\/paddock\.ci\.json.*line 40/);
+  for (const bad of ['{"a": 1, "a": 1}', '{"x": [{"b": {"a": 1, "a": 2}}]}', '{"a": {"b": [1]}, "c": 2, "a": 3}', '{"a": 1, "\\u0061": 2}', '{"a": "}\\" {", "a" : 2}']) {
+    assert.throws(() => parseContract('c.json', bad), /already on line 1/, bad);
+  }
+  for (const good of ['{"a": {"a": 1}, "b": {"a": 1}}', '[{"a": 1}, {"a": 2}]', '{"a": ["a", "a"], "b": "a"}', '{"a": "\\"a\\": 1, \\"a\\": 2"}', '{}']) {
+    assert.deepEqual(parseContract('c.json', good), JSON.parse(good), good);
+  }
+  assert.throws(() => parseContract('c.json', '{"a": 1'), SyntaxError);
+});
