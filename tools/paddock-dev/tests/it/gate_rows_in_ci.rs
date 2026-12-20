@@ -140,23 +140,41 @@ fn a_changed_condition_or_command_of_the_conformance_job_is_found() {
     assert!(!landing_home_problems(&other).is_empty(), "the command");
 }
 
+/// `workflow` with `line` (a key of the step) put right after the name of the step `step` of the job `job`, whatever follows the name.
+/// Panics when the job has no such step or more than one: a control that changes nothing proves nothing (ER-33).
+fn with_step_line(workflow: &str, job: &str, step: &str, line: &str) -> String {
+    let (mut in_jobs, mut in_job, mut put) = (false, false, 0);
+    let mut out = String::new();
+    for l in workflow.lines() {
+        out.push_str(l);
+        out.push('\n');
+        if !l.starts_with([' ', '#']) && !l.is_empty() {
+            (in_jobs, in_job) = (l == "jobs:", false);
+        } else if in_jobs && l.strip_prefix("  ").is_some_and(|k| !k.starts_with([' ', '#'])) {
+            in_job = l.trim() == format!("{job}:");
+        } else if in_job && l == format!("      - name: {step}") {
+            out.push_str(&format!("        {line}\n"));
+            put += 1;
+        }
+    }
+    assert_eq!(put, 1, "job {job:?} has {put} steps named {step:?}");
+    out
+}
+
+#[test]
+#[should_panic(expected = "has 0 steps named")]
+fn a_line_for_a_step_that_is_not_in_the_job_is_refused() {
+    with_step_line(&ci_yml(), "conformance", "Tests (renamed)", "if: false");
+}
+
 /// One control for each way a step can be skipped or red with its job green: the step's own `if:`, `continue-on-error` on the step and on
 /// the job. Each is found for the landing home and for a `CI_HOMES` home (the same helper).
 #[test]
 fn a_step_that_can_be_skipped_or_red_with_a_green_job_is_found() {
     let wf = ci_yml();
-    let step_if = wf.replacen(
-        "      - name: Tests\n        run: ./dev ci run conformance tests",
-        "      - name: Tests\n        if: ${{ false }}\n        run: ./dev ci run conformance tests",
-        1,
-    );
-    assert_ne!(step_if, wf, "the replacement missed the step");
+    let step_if = with_step_line(&wf, "conformance", "Tests", "if: ${{ false }}");
     assert!(landing_home_problems(&step_if).iter().any(|p| p.contains("own `if:`")), "step if");
-    let step_coe = wf.replacen(
-        "      - name: Tests\n        run: ./dev ci run conformance tests",
-        "      - name: Tests\n        continue-on-error: true\n        run: ./dev ci run conformance tests",
-        1,
-    );
+    let step_coe = with_step_line(&wf, "conformance", "Tests", "continue-on-error: true");
     assert!(
         landing_home_problems(&step_coe).iter().any(|p| p.contains("`continue-on-error`")),
         "step continue-on-error"
@@ -174,12 +192,7 @@ fn a_step_that_can_be_skipped_or_red_with_a_green_job_is_found() {
         "job continue-on-error"
     );
     // the same helper reads the host tests' homes
-    let crates = wf.replacen(
-        "      - name: Tests (workspace, every feature)\n",
-        "      - name: Tests (workspace, every feature)\n        continue-on-error: true\n",
-        1,
-    );
-    assert_ne!(crates, wf, "the replacement missed the crates step");
+    let crates = with_step_line(&wf, "crate", "Tests (workspace, every feature)", "continue-on-error: true");
     assert!(
         homes_missing(&crates, CI_HOMES).iter().any(|p| p.contains("`continue-on-error`")),
         "CI_HOMES"
