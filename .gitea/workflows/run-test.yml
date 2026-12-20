@@ -170,6 +170,7 @@ jobs:
           name: run-test
 
       - uses: ./.gitea/actions/setup-rust
+        if: inputs.app == ''
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
@@ -177,6 +178,14 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      # A browser run compiles nothing it would share, and runs an app's packages: no shared compile cache and no key of its store.
+      - uses: ./.gitea/actions/setup-rust
+        if: inputs.app != ''
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        with:
+          sccache-backend: local
 
       - uses: ./.gitea/actions/host-tools
 

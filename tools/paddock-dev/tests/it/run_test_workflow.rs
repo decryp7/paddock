@@ -102,6 +102,17 @@ fn problems(text: &str) -> Vec<String> {
                 ));
             }
         }
+        for s in steps
+            .iter()
+            .filter(|s| s["uses"].as_str() == Some("./.gitea/actions/setup-rust"))
+        {
+            let browser = s["if"].as_str() != Some("inputs.app == ''");
+            let mut with = Vec::new();
+            strings(&s["with"], &mut with);
+            if browser && (s["with"]["sccache-backend"].as_str() != Some("local") || with.iter().any(|w| w.contains("s3"))) {
+                p.push("a browser run sets up the shared compile cache: use sccache-backend: local and pass no key of the store".into());
+            }
+        }
         let nextest: Vec<&str> = steps
             .iter()
             .filter_map(|s| s["run"].as_str())
