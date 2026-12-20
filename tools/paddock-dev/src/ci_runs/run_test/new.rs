@@ -162,7 +162,7 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
     let branch = super::branch(&a.git_ref).map_err(CliError::usage)?;
     let head = git
         .text(&["rev-parse", "HEAD"])
-        .map_err(|e| not_measured(e, "Run it inside the branch's checkout."))?
+        .map_err(|e| not_measured(e.to_string(), "Run it inside the branch's checkout."))?
         .trim()
         .to_string();
     let pushed = git
@@ -245,16 +245,8 @@ mod tests {
     use std::path::Path;
 
     fn git_in(dir: &Path, args: &[&str]) {
-        assert!(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(args)
-                .status()
-                .unwrap()
-                .success(),
-            "git {args:?}"
-        );
+        let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// `main` with a workspace `ws` (test `old_one` in `lib.rs`, a file `notes.txt`); the branch `fix/x` adds `new_one`, moves `old_one` to

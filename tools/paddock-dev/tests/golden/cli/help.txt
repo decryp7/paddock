@@ -1099,7 +1099,7 @@ Options:
 === ci run-test
 One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main or a train) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
 
-Usage: dev ci run-test [OPTIONS] --os <OS> --stress <STRESS> --ref <BRANCH> --max <DURATION>
+Usage: dev ci run-test [OPTIONS] --ref <BRANCH> --max <DURATION>
 
 Options:
       --json
@@ -1132,6 +1132,12 @@ Options:
           How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`)
           
           [alias: --repeat]
+
+      --new
+          Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run once on Linux and on Windows from the pushed branch head, one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
+
+      --base <REV>
+          With `--new`: the revision the branch is compared with (default `origin/main`)
 
       --ref <BRANCH>
           The pushed branch to run on (never `main` or `train/*`)
