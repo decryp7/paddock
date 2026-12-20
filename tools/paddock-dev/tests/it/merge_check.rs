@@ -703,6 +703,93 @@ fn a_range_with_a_whole_file_take_is_red_and_says_the_next_step_in_full() {
     assert!(!merge.is_empty());
 }
 
+/// The commands of the red text, run as written: a red merge, the branch's own commits, a later merge of main and one more commit. The
+/// commands are read back from the `::error::` line (the text and the commands come from one source, `many::REMAKE`), with the placeholders
+/// filled in; the person's part, the reason line in the merge message, is done where the text says. Afterwards the range is green.
+#[test]
+fn the_commands_of_the_next_step_remake_a_red_merge_and_the_range_goes_green() {
+    let r = Repo::new();
+    r.write("README.md", "start\n");
+    let base = r.commit("initial");
+    r.git(&["checkout", "-q", "-b", "br"]);
+    r.write("docs/gates.toml", "[gate]\nbranch = \"br\"\n");
+    r.commit("feat: the branch adds the register");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("docs/gates.toml", "[gate]\nmain = \"main\"\n");
+    let m1 = r.commit("feat: main adds the register");
+    r.git(&["checkout", "-q", "br"]);
+    r.git(&["merge", "-q", "-s", "ours", "-m", "Merge main", &m1]);
+    let red = r.git(&["rev-parse", "HEAD"]);
+    r.write("own.txt", "own 1\n");
+    r.commit("feat: own 1");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("later.txt", "later\n");
+    let m2 = r.commit("chore: main later");
+    r.git(&["update-ref", "refs/remotes/origin/main", &m2]);
+    r.git(&["checkout", "-q", "br"]);
+    r.git(&["merge", "-q", "--no-ff", "-m", "Merge main again", &m2]);
+    r.write("own2.txt", "own 2\n");
+    let old_tip = r.commit("feat: own 2");
+    let (code, out) = r.check(&["--range", &format!("{base}..{old_tip}")]);
+    assert_eq!(code, 5, "red before: {out}");
+    let error_line = out.lines().find(|l| l.starts_with("::error::")).expect("an error line").to_string();
+    let commands: Vec<String> = error_line
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|c| c.starts_with("git "))
+        .map(|c| {
+            c.replace("<new-name>", "fixed")
+                .replace("<merge>", &red)
+                .replace("<the merged commit>", &m1)
+                .replace("<old tip>", &old_tip)
+        })
+        .collect();
+    assert_eq!(commands.len(), 5, "the five commands of the text: {error_line}");
+    // Starts git like `Repo::git` but lets a conflict through: the add/add merge of step (2) stops for its resolution.
+    #[allow(clippy::disallowed_methods)]
+    let run = |command: &str| {
+        let args: Vec<&str> = command.split_whitespace().skip(1).collect();
+        r.cmd("git")
+            .arg("-c")
+            .arg("commit.gpgsign=false")
+            .env("GIT_MERGE_AUTOEDIT", "no")
+            .args(&args)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&commands[0]).status.success(), "{}", commands[0]);
+    // (2) conflicts on the register both sides added; the person keeps the branch's and says why in the merge message
+    let merged = run(&commands[1]);
+    assert!(
+        !merged.status.success(),
+        "the add/add merge stops for a resolution: {}",
+        commands[1]
+    );
+    r.git(&["checkout", "--ours", "docs/gates.toml"]);
+    r.git(&["add", "docs/gates.toml"]);
+    r.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Merge main",
+        "-m",
+        "Hunks-dropped: docs/gates.toml: the branch's register is the whole truth",
+    ]);
+    for command in &commands[2..4] {
+        let ran = run(command);
+        assert!(ran.status.success(), "{command}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+    let diff = run(&commands[4]);
+    assert!(
+        diff.status.success() && diff.stdout.is_empty(),
+        "nothing differs from the old tip: {}",
+        String::from_utf8_lossy(&diff.stdout)
+    );
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 0, "green after: {out}");
+}
+
 #[test]
 fn a_range_without_a_merge_says_so_and_passes_and_a_merge_main_holds_is_not_the_branchs() {
     let (r, base, merge) = add_add_merge("Merge feature");

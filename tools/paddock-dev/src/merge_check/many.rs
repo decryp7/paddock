@@ -77,6 +77,18 @@ fn measure_one(root: &Path, commit: &str) -> Verdict {
     (label, verdict)
 }
 
+/// The commands of the next step, in order, with their placeholders: the text of a red merge is built from these and the test that runs
+/// them reads them back from that text, so the words and the commands cannot drift apart. `<merge>` is the red merge, `<the merged commit>`
+/// its second parent, `<old tip>` the branch head that had it. `--no-merges` and `--not origin/main` keep the copy to the branch's own
+/// commits (a range with a merge of main in it stops the cherry-pick at that merge and copies main's commits first).
+pub const REMAKE: [&str; 5] = [
+    "git switch -c <new-name> <merge>^1",
+    "git merge --no-ff <the merged commit>",
+    "git merge --no-ff origin/main",
+    "git cherry-pick --no-merges <merge>..<old tip> --not origin/main",
+    "git diff <old tip>",
+];
+
 /// The red text of one merge: the findings, then ONE `::error::` line that carries the whole next step (`Ran::why` shows only the lines
 /// that start with `::error::`). A merge that is already pushed cannot be amended or force-pushed here, and neither a later reason line nor a
 /// later restoring commit changes what the check reads (the merge commit's own message and tree), so the steps make the merge anew on a
@@ -93,10 +105,11 @@ fn red_text(label: &str, found: &[Finding]) -> String {
         .collect();
     let hack = found.iter().any(|f| f.kind == Kind::WorkspaceHack);
     let other = found.iter().any(|f| f.kind != Kind::WorkspaceHack);
+    let [new_branch, merge_again, merge_main, own_commits, compare] = REMAKE;
     let mut steps = vec![
         "a later reason line or a later restoring commit does not count (the check reads the merge commit's own message and tree, and a pushed merge cannot be amended here)".to_string(),
-        "so: (1) make a new branch from the commit before the merge: `git switch -c <new-name> <merge>^1`".to_string(),
-        "(2) merge again: `git merge --no-ff <the merged commit>`".to_string(),
+        format!("so: (1) make a new branch from the commit before the merge: `{new_branch}`"),
+        format!("(2) merge again: `{merge_again}`"),
     ];
     if other {
         steps.push(
@@ -110,8 +123,12 @@ fn red_text(label: &str, found: &[Finding]) -> String {
                 .to_string(),
         );
     }
-    steps.push("(3) bring over the commits made after the merge: `git cherry-pick <merge>..<old tip>`".to_string());
-    steps.push("(4) push under a new name and land that name".to_string());
+    steps.push(format!("(3) merge main again: `{merge_main}`"));
+    steps.push(format!("(4) bring over your own later commits: `{own_commits}`"));
+    steps.push(format!(
+        "(5) compare with `{compare}`: only what you meant to restore and what is new on main may differ (a conflict solved inside a later merge is not carried over)"
+    ));
+    steps.push("(6) push under a new name and land that name".to_string());
     lines.push(format!(
         "::error::{label}: {} finding(s): {}. Next step: {}.",
         found.len(),

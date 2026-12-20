@@ -29,7 +29,7 @@ pub(super) fn merge_check(change: &Change, facts: &Facts) -> Planned {
                 "",
                 &[],
                 0,
-                "read the `::error::` line it printed: a later reason line or restoring commit does not count; make a new branch from the commit before the merge, merge again with the line in the merge message (or keeping what the other side added), cherry-pick the later commits, push under a new name".into(),
+                "read the `::error::` line it printed: a later reason line or restoring commit does not count; make a new branch from the commit before the merge, merge again with the line in the merge message (or keeping what the other side added), merge main again, then cherry-pick your own later commits, push under a new name".into(),
             )
         },
     )
