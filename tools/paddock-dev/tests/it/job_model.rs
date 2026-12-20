@@ -76,7 +76,7 @@ fn the_inputs_file_declares_what_no_condition_shows() {
 /// The probe that the check sees what it checks (ER-33): on the real tree it reads ci.yml's jobs and the action files, the model builds
 /// and the dev tool's restore is found in them, not in a hand list.
 #[test]
-fn the_check_reads_the_real_tree_and_finds_no_model_problem() {
+fn tree_the_check_reads_the_real_tree_and_finds_no_model_problem() {
     let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
     let unreadable: Vec<_> = found
         .iter()

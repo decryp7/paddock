@@ -289,6 +289,12 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
     let reference = env("GITHUB_REF").unwrap_or_default();
     let plan_app = env("PLAN_APP").filter(|a| !a.is_empty());
+    // A train's landing run (ADR 0117 WP-8): a dispatch with a landing base and no member base. The one definition, read here from the
+    // plan's own inputs because they are what `choose_base` turns into the diff this plan covers; `ci_runs::role::Landing` is read from
+    // the run's title token by the verdict side and is not an input of the plan job, so the plan cannot ask it.
+    let landing = event == "workflow_dispatch"
+        && env("PLAN_BASE").unwrap_or_default().trim().is_empty()
+        && !env("PLAN_LANDING_BASE").unwrap_or_default().trim().is_empty();
     let mut http = CurlHttp;
     let green = if event == "push" && reference == "refs/heads/main" {
         // A workflow command is read from standard output; with `--app` standard output is the answer, so it goes to the log.
@@ -340,11 +346,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             let changed = crate::repo_model::changed_files(&history, &req).map_err(fail)?;
             crate::text_audits::annotate(&mut plan, &graph, &changed).map_err(fail)?;
             // The whole-tree test class gates main in the landing run only (rule NEW-whole-tree-tests-always-run).
-            let landing_run = event == "workflow_dispatch"
-                && plan_app.is_none()
-                && env("PLAN_BASE").unwrap_or_default().trim().is_empty()
-                && !env("PLAN_LANDING_BASE").unwrap_or_default().trim().is_empty();
-            if let Some(line) = crate::plan_whole_tree::add_to_landing_plan(&mut plan, &changed, landing_run) {
+            if let Some(line) = crate::plan_whole_tree::add_to_landing_plan(&mut plan, &changed, landing && plan_app.is_none()) {
                 log(&format!("::notice::{line}"));
             }
             plan
@@ -617,16 +619,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         // paddock-dev is one package with about 2,700 tests: its Linux tests run as parallel nextest partitions (user decision 107a,
         // 2026-11-27; it has no coverage run, so every run splits). A narrowed leg stays whole.
         if key == "paddockDev" {
-            // The whole-tree class of a landing run (plan_whole_tree): its Linux leg splits like the full one and skips the lint steps
-            // (`part_extra` false on every part: no paddock-dev file changed).
-            let class_run = crate::plan_whole_tree::is_class_run(&plan);
-            if class_run {
-                legs_of.iter_mut().for_each(|l| l["whole_tree_class"] = serde_json::json!(true));
-            }
-            legs_of = crate::plan_ci::partition_nextest_legs(legs_of, crate::plan_ci::LINUX_PARTITIONS);
-            if class_run {
-                legs_of.iter_mut().for_each(|l| l["part_extra"] = serde_json::json!("false"));
-            }
+            legs_of = crate::plan_whole_tree::partition_legs(&plan, legs_of, crate::plan_ci::LINUX_PARTITIONS);
         }
         // Packages with a valid pass of the same key are left out of the legs' tests (never the declared filter: the run stays whole).
         let job = if key == "crates" { "crate" } else { "paddock-dev" };
@@ -677,9 +670,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // A push to main is its own measure (its plan is the diff from the last green main), and so is a train's landing run (its plan is
     // the diff from main's last complete commit, ADR 0117 WP-8: the push to main reuses it); every other run is measured against the
     // whole tree, which is what a run with a member base, an app only or a rerun is not.
-    let landing = event == "workflow_dispatch"
-        && env("PLAN_BASE").unwrap_or_default().trim().is_empty()
-        && !env("PLAN_LANDING_BASE").unwrap_or_default().trim().is_empty();
     // The need is the whole tree's except for a push to main and a landing (their own plan): a tag needs the former (P2-3).
     let need_whole = !((event == "push" || landing) && plan_app.is_none());
     let need_plan = if (event == "push" || landing) && plan_app.is_none() {

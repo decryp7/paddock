@@ -1237,17 +1237,19 @@ fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only_and_a_ui_only_ch
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The whole-tree test class runs in every diff run (NEW-whole-tree-tests-always-run; the cause: landing run 11113, 2026-12-20, where
-// four `graph_` tests went red on a change that reached no paddock-dev file).
+// The whole-tree test class (NEW-whole-tree-tests-always-run) runs in the landing run that gates main (`plan_whole_tree`). The case behind
+// it: landing run 11113 (2026-12-20) was red on four `graph_` tests and did run them, because a computed import in a spec widened its
+// plan to everything (docs/lessons.md); it was caught by that accident only. These tests close the case without the accident; it was
+// found by reading, not by a landing that escaped.
 
-/// The nextest filterset of the always-run class: one clause per declared cost class (`test_cost::Class`, the one definition).
+/// The nextest filterset of the whole-tree class: one clause per declared cost class (`test_cost::Class`, the one definition).
 fn whole_tree_class_clauses() -> Vec<String> {
     paddock_dev::test_cost::Class::ALL.iter().map(|c| c.filter()).collect()
 }
 
 #[test]
 fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_scss_file_and_an_app_file() {
-    // (a) one line in docs/, (b) one .scss in ui/, (c) one app's .ts (the files of run 11113's shapes): none reaches paddock-dev itself.
+    // (a) one line in docs/, (b) one .scss in ui/, (c) one app's .ts (shapes like run 11113's change): none reaches paddock-dev itself.
     for f in ["docs/rules.md", "ui/projects/paddock-ui/scss/_tokens.scss", "apps/spotter/app/src/test-setup.ts"] {
         let mut r = run(&[f]);
         assert!(!r["paddockDev"].as_bool().unwrap_or(false), "{f} reaches no paddock-dev file by itself");
@@ -1271,7 +1273,7 @@ fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line
 }
 
 /// `live_` is not in the class on purpose: those tests judge a conformance check over the tree, and the conformance job runs the same
-/// checks in every plan (user decision 2026-12-20), so a red there shows in a job that is always planned. Measured in run 11170: 11 to 17
+/// checks in every plan (the conformance project is always planned, `plan_graph::plan`), so a red there shows in a job that always runs. Measured in run 11170: 11 to 17
 /// tests, 85 to 122 s a Linux leg.
 const NOT_IN_THE_CLASS: &str = "live_";
 
@@ -1369,7 +1371,7 @@ fn tree_a_test_that_reads_the_real_tree_model_is_named_for_the_whole_tree_class(
     assert!(
         found.is_empty(),
         "a test that builds the repository model of the real tree must start with `graph_` or `tree_` (src/test_cost.rs), because the \
-         whole-tree class runs in every diff run (NEW-whole-tree-tests-always-run); no exception list exists: {found:?}"
+         whole-tree class runs in the landing run that gates main (NEW-whole-tree-tests-always-run); no exception list exists: {found:?}"
     );
 }
 

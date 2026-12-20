@@ -1,16 +1,19 @@
-//! The whole-tree test class in the run that gates main (rule NEW-whole-tree-tests-always-run): the `graph_` and `tree_` tests of
-//! paddock-dev read every tracked file, so a change that reaches no paddock-dev file can still turn one red (landing run 11113,
-//! 2026-12-20). A landing run (the full run of `./dev land`, the one that decides what reaches main) therefore adds them when its plan has
-//! not reached paddock-dev in full, and only then:
+//! The whole-tree test class in the run that gates main (rule NEW-whole-tree-tests-always-run). The `graph_` and `tree_` tests of
+//! paddock-dev read every tracked file, so a change that reaches no paddock-dev file can still turn one red. Landing run 11113
+//! (2026-12-20) was red on four of them and did run them: a computed `import()` in a spec widened its plan to everything (docs/lessons.md,
+//! "A computed import in a spec turned a landing red"). It was caught by that accident only. This module closes the case without the
+//! accident: it was found by reading that case, not by a landing that escaped. A landing run (the full run of `./dev land`, the one that
+//! decides what reaches main) adds the class when its plan has not reached paddock-dev in full, and only then:
 //!
 //! - **landing runs only** (trials and other branch runs do not pay; nothing reaches main without a landing run);
 //! - **not for prose no audit reads** ([`crate::pre_push::gates::AUDIT_BLIND`], the one list; an empty change list is never blind, ER-33);
 //! - **nothing extra when paddock-dev runs in full anyway** (its flag is set and the graph names no narrowing for it);
 //! - the class filters come from [`crate::test_cost::Class::filter`] (ER-22), so a new class is in the set without an edit here.
 //!
-//! The leg this makes is Linux only (`narrow_workspace_legs` drops the host legs), split like the full Linux leg (`plan_ci`'s
-//! `partition_nextest_legs` accepts it through the `whole_tree_class` leg mark) and without the lint steps (`part_extra` false: no
-//! paddock-dev file changed, so Format, Clippy and Deny would only repeat main's).
+//! The leg this makes is Linux only (`narrow_workspace_legs` drops the host legs), split like the full Linux leg ([`partition_legs`])
+//! and without the lint steps (`part_extra` false) only when this module made the paddock-dev entry itself: no paddock-dev file
+//! changed, so Format, Clippy and Deny would only repeat main's. When paddock-dev was already narrowed to affected tests, the class is
+//! joined to that selection and the leg stays whole with its lint steps, as before.
 
 use crate::pre_push::gates::AUDIT_BLIND;
 use crate::test_cost::Class;
@@ -58,7 +61,6 @@ pub fn add_to_landing_plan(plan: &mut Value, changed: &[String], landing: bool) 
             format!("({before}) | {filter}")
         };
         plan["graph"]["paddock-dev"]["nextest"] = json!(joined);
-        plan["graph"]["paddock-dev"]["wholeTreeClass"] = json!(true);
         return Some("whole-tree tests: joined the narrowed selection of paddock-dev (landing run)".to_string());
     }
     plan["paddockDev"] = json!(true);
@@ -68,7 +70,6 @@ pub fn add_to_landing_plan(plan: &mut Value, changed: &[String], landing: bool) 
         "nextest": filter,
         "affectedOnly": false,
         "targets": [],
-        "wholeTreeClass": true,
     });
     if let Some(why) = plan["why"].as_object_mut() {
         why.insert(
@@ -80,9 +81,25 @@ pub fn add_to_landing_plan(plan: &mut Value, changed: &[String], landing: bool) 
     Some("whole-tree tests: added to this landing run (paddock-dev not reached by the diff)".to_string())
 }
 
-/// Whether the plan's selection of paddock-dev is this class (the legs then split like the full leg and skip the lint steps).
+/// Whether this module made the plan's whole selection of paddock-dev (modes exactly [`MODE`]): a selection that was narrowed to
+/// affected tests or a smoke set and only joined by the class is not, and keeps its own lint steps.
 pub fn is_class_run(plan: &Value) -> bool {
-    plan["graph"]["paddock-dev"]["wholeTreeClass"].as_bool() == Some(true)
+    plan["graph"]["paddock-dev"]["modes"] == json!([MODE])
+}
+
+/// The paddock-dev legs of `plan` split into `parts` Linux partitions. A class-only selection ([`is_class_run`]) marks its legs
+/// `whole_tree_class` (so [`crate::plan_ci::partition_nextest_legs`] splits a filtered leg) and then sets `part_extra` to "false" on every
+/// part, which is what ci.yml reads to skip Lockfile, Format, Clippy and Deny; any other selection goes through unchanged.
+pub fn partition_legs(plan: &Value, mut legs: Vec<Value>, parts: usize) -> Vec<Value> {
+    let class_run = is_class_run(plan);
+    if class_run {
+        legs.iter_mut().for_each(|l| l["whole_tree_class"] = json!(true));
+    }
+    let mut legs = crate::plan_ci::partition_nextest_legs(legs, parts);
+    if class_run {
+        legs.iter_mut().for_each(|l| l["part_extra"] = json!("false"));
+    }
+    legs
 }
 
 #[cfg(test)]
@@ -162,5 +179,30 @@ mod tests {
             crate::plan_ci::partition_nextest_legs(vec![leg(false)], crate::plan_ci::LINUX_PARTITIONS).len(),
             1
         );
+    }
+
+    #[test]
+    fn only_a_selection_this_module_made_skips_the_lint_steps_and_a_narrowed_one_keeps_them() {
+        let leg = |filter: &str| json!({"os": crate::plan_ci::LINUX, "test_packages": "", "test_filter": filter, "test_skip": "", "part_extra": ""});
+        // The module's own selection: three parts, no lint on any of them.
+        let mut own = untouched();
+        add_to_landing_plan(&mut own, &files(&["apps/dyno/app/src/a.ts"]), true);
+        assert!(is_class_run(&own));
+        let parts = partition_legs(&own, vec![leg(&class_filter())], crate::plan_ci::LINUX_PARTITIONS);
+        assert_eq!(parts.len(), crate::plan_ci::LINUX_PARTITIONS);
+        assert!(parts.iter().all(|l| l["part_extra"] == "false"), "{parts:?}");
+        // paddock-dev already narrowed to affected tests (a change only in a test file): the class joins, the leg stays whole and its
+        // lint steps are not switched off (part_extra untouched).
+        let mut narrowed =
+            json!({"paddockDev": true, "graph": {"paddock-dev": {"modes": ["affected"], "nextest": "binary_id(paddock-dev::it)"}}});
+        assert!(add_to_landing_plan(&mut narrowed, &files(&["tools/paddock-dev/tests/it/x.rs"]), true).is_some());
+        assert!(!is_class_run(&narrowed));
+        let kept = partition_legs(
+            &narrowed,
+            vec![leg("binary_id(paddock-dev::it) | graph_")],
+            crate::plan_ci::LINUX_PARTITIONS,
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["part_extra"], "", "{kept:?}");
     }
 }

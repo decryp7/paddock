@@ -24,7 +24,7 @@ fn tracked(pattern_end: &str, under: &[&str]) -> Vec<PathBuf> {
 }
 
 #[test]
-fn every_nextest_ci_profile_writes_junit() {
+fn tree_every_nextest_ci_profile_writes_junit() {
     let mut files = tracked(".config/nextest.toml", &["apps", "tools"]);
     files.push(repo().join("crates/.config/nextest.toml"));
     files.push(repo().join("crates/.config/nextest-demos.toml"));
@@ -48,7 +48,7 @@ fn every_nextest_ci_profile_writes_junit() {
 }
 
 #[test]
-fn every_vitest_target_writes_its_json_report_under_the_folder_the_action_collects() {
+fn tree_every_vitest_target_writes_its_json_report_under_the_folder_the_action_collects() {
     let mut files = tracked("app/angular.json", &["apps"]);
     files.push(repo().join("ui/angular.json"));
     let mut targets = 0;
@@ -77,7 +77,7 @@ fn every_vitest_target_writes_its_json_report_under_the_folder_the_action_collec
 }
 
 #[test]
-fn every_playwright_config_adds_the_json_results_reporter() {
+fn tree_every_playwright_config_adds_the_json_results_reporter() {
     let mut files = tracked("app/playwright.config.ts", &["apps"]);
     files.push(repo().join("ui/playwright.config.ts"));
     assert!(files.len() >= 6, "{files:?}");

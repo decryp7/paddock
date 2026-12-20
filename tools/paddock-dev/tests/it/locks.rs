@@ -198,7 +198,7 @@ fn a_folder_without_lockfiles_is_an_error_that_says_what_to_do() {
 
 #[test]
 #[allow(clippy::disallowed_methods)] // git on this repository
-fn every_tracked_lockfile_outside_the_golden_fixture_is_a_target() {
+fn tree_every_tracked_lockfile_outside_the_golden_fixture_is_a_target() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
     let out = Command::new("git")
         .args(["-C"])
