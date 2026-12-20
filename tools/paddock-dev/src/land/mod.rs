@@ -344,7 +344,7 @@ pub trait Ports {
     /// The rule numbers taken on `origin/main` and on every open branch of origin now, read live with the one bulk reader
     /// ([`crate::rules_number::taken_numbers`]); `Err` when they cannot be read, so a number is never judged free by a partial read (ER-33).
     fn taken_rule_numbers(&mut self) -> Result<std::collections::BTreeSet<u32>, String>;
-    /// Every merge of main on `head`'s first-parent line since the fork point (a merge commit whose second parent `main` already holds),
+    /// Every merge of main in `head`'s history since the fork point (a merged sub-branch's own merge of main included) (a merge commit whose second parent `main` already holds),
     /// newest first: what the merge check runs on when the branch already holds main. Empty when there is none.
     fn main_merges(&mut self, head: &str, main: &str) -> Result<Vec<String>, String>;
     /// Whether a recorded green pre-push of exactly `head` stands for the landing push check (`main` is its base; a record of the land set
@@ -1128,7 +1128,7 @@ fn holds_merge_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main:
     let merges = ports.main_merges(head, main).map_err(not_measured(Step::MergeCheck))?;
     if merges.is_empty() {
         ev.note(&format!(
-            "{branch} holds main {} with no merge of main on its first-parent line: no merge to check",
+            "{branch} holds main {} with no merge of main since its fork point: no merge to check",
             short(main)
         ));
         return Ok(());

@@ -657,11 +657,11 @@ impl Ports for Real {
 
     fn main_merges(&mut self, head: &str, main: &str) -> Result<Vec<String>, String> {
         let wt = self.wt()?.to_path_buf();
-        // The merges of the branch's first-parent line that main does not hold, newest first: its own merges of main among them.
+        // The merges the branch holds that main does not, newest first, on every line of it (a merged sub-branch's own merge of main too).
         let lines = self.git_list(
             "main-merges",
             &wt,
-            &["rev-list", "--merges", "--first-parent", "--parents", head, &format!("^{main}")],
+            &["rev-list", "--merges", "--parents", head, &format!("^{main}")],
         )?;
         let mut candidates: Vec<(String, String)> = Vec::new();
         for line in lines.lines() {
@@ -690,20 +690,16 @@ impl Ports for Real {
     fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String> {
         let root = self.root.clone();
         let state = crate::git::state_dir(&root);
-        let Some((id, _rows)) = crate::pre_push::known::reusable_rows(&root, &state, head, main, crate::pre_push::known::Scope::Land)
-        else {
+        let Some(reuse) = crate::pre_push::known::reusable_rows(&root, &state, head, main, crate::pre_push::known::Scope::Land) else {
             return Ok(None);
         };
-        // A branch that changes the tool itself is not covered by a record made with another tool's rows (the record does not hold the
-        // tool's hash yet), so its push check runs.
-        let wt = self.wt()?.to_path_buf();
-        let changed = crate::git::Git::new(&wt)
-            .changed_paths(main, head)
-            .map_err(|e| format!("the paths {head} changes against {main} could not be listed: {e}"))?;
-        if changed.iter().any(|p| p.starts_with("tools/paddock-dev/")) {
+        // A record is made by one tool's rows (it does not hold the tool's hash yet): a branch whose tool inputs differ from main's, the
+        // tool's folder and the shared crates it lists, gets its push check. The hash is the one `./dev self hash` reports for a commit.
+        let (theirs, ours) = (self.tool_hash_at(head)?, self.tool_hash_at(main)?);
+        if theirs != ours {
             return Ok(None);
         }
-        Ok(Some(format!("record {id}")))
+        Ok(Some(format!("record {}", reuse.id)))
     }
 
     fn merge_check_only(&mut self, merge: &str) -> Result<(), String> {
@@ -1672,7 +1668,7 @@ a7\trefs/heads/main
         }
     }
 
-    /// The merges of main on a branch's first-parent line, in a real scratch repository: two merges of main (the newer first), a merge of
+    /// The merges of main in a branch, in a real scratch repository: two on its line, one in a merged sub-branch, a merge of
     /// something that is not main (left out), and a commit after the last merge (the head is not a merge itself).
     #[test]
     fn the_merges_of_main_are_all_found_newest_first_with_a_commit_after_and_a_merge_of_something_else_left_out() {
@@ -1703,16 +1699,33 @@ a7\trefs/heads/main
         main_commit("m2.txt");
         git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main 2", "main"]);
         let merge2 = git_in(dir, &["rev-parse", "HEAD"]);
+        // A sub-branch that took main in on its own and was merged into the branch: its merge of main is off the first-parent line.
+        main_commit("m3.txt");
+        git_in(dir, &["checkout", "-q", "-b", "sub", &merge2]);
+        std::fs::write(dir.join("sub.txt"), "sub").unwrap();
+        git_in(dir, &["add", "sub.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: sub"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main 3", "main"]);
+        let merge3 = git_in(dir, &["rev-parse", "HEAD"]);
+        git_in(dir, &["checkout", "-q", "br"]);
+        std::fs::write(dir.join("br-after.txt"), "br").unwrap();
+        git_in(dir, &["add", "br-after.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: br after"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge sub", "sub"]);
         std::fs::write(dir.join("after.txt"), "after").unwrap();
         git_in(dir, &["add", "after.txt"]);
         git_in(dir, &["commit", "-q", "-m", "fix: after the merge"]);
         let head = git_in(dir, &["rev-parse", "HEAD"]);
         let main = git_in(dir, &["rev-parse", "main"]);
         let mut r = ports_at(dir, logs.path());
+        // Order is git's (commit dates, equal inside one test second): the set is what counts.
+        let mut found = r.main_merges(&head, &main).unwrap();
+        found.sort();
+        let mut want = vec![merge1, merge2, merge3];
+        want.sort();
         assert_eq!(
-            r.main_merges(&head, &main).unwrap(),
-            [merge2, merge1],
-            "both merges of main, newest first, with a commit after"
+            found, want,
+            "every merge of main, with a commit after and one off the first-parent line; the side merge is left out"
         );
         // the control: a branch that has no merge of main
         assert_eq!(r.main_merges(&b1, &main).unwrap(), Vec::<String>::new());
@@ -1727,7 +1740,10 @@ a7\trefs/heads/main
         let old = git_in(dir, &["rev-parse", "main"]);
         git_in(dir, &["checkout", "-q", "main"]);
         std::fs::write(dir.join("newer.txt"), "n").unwrap();
-        git_in(dir, &["add", "newer.txt"]);
+        // The tool's input list at every commit (the hash reads it with `git show <rev>:...`): the tool's folder.
+        std::fs::create_dir_all(dir.join("tools/paddock-dev")).unwrap();
+        std::fs::write(dir.join("tools/paddock-dev/inputs.txt"), "tools/paddock-dev\n").unwrap();
+        git_in(dir, &["add", "newer.txt", "tools/paddock-dev/inputs.txt"]);
         git_in(dir, &["commit", "-q", "-m", "chore: newer"]);
         let newer = git_in(dir, &["rev-parse", "HEAD"]);
         git_in(dir, &["checkout", "-q", "-b", "h1", &newer]);
@@ -1767,7 +1783,7 @@ a7\trefs/heads/main
         assert_eq!(
             r.pass_record(&tool_head, &newer).unwrap(),
             None,
-            "a head that changes the tool is always checked"
+            "a head whose tool inputs differ from main's is always checked"
         );
     }
 
@@ -1985,5 +2001,27 @@ a7\trefs/heads/main
             !log.lines().any(|l| l.trim() == "worktree ready"),
             "the merged tree's tool makes no eager prerequisite (it would rewrite the shared cargo config for an unlanded branch): {log}"
         );
+    }
+
+    /// The arguments the two merge checks send to main's tool: the holds path reads a merge a commit may follow, so it passes
+    /// `--no-generators`; the merge path keeps the generator checks. A stand-in records what it is asked (ER-14: nothing builds).
+    #[cfg(unix)]
+    #[test]
+    fn the_holds_path_merge_check_passes_no_generators_and_the_merge_path_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let calls = dir.join("merge-check-calls.log");
+        let tool = dir.join("stand-in-main-tool");
+        std::fs::write(&tool, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 0\n", calls.display())).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut r = ports_at(dir, logs.path());
+        r.tool = tool;
+        r.merge_check_only("abc123").unwrap();
+        r.merge_check("def456").unwrap();
+        let log = std::fs::read_to_string(&calls).unwrap();
+        let lines: Vec<&str> = log.lines().map(str::trim).collect();
+        assert_eq!(lines, ["merge check abc123 --no-generators", "merge check def456"], "{log}");
     }
 }
