@@ -163,8 +163,9 @@ fn token_job_problems(text: &str) -> Vec<String> {
             out.push(format!("{id}: the token is in the job's env"));
         }
         let mut received = false;
-        if job["runs-on"].as_str() != Some("ubuntu-latest") {
-            out.push(format!("{id}: the token's job does not run in a fresh container"));
+        let image = job["container"]["image"].as_str().unwrap_or("");
+        if job["runs-on"].as_str() != Some("ubuntu-latest") || !image.contains("/paddock-ci:") {
+            out.push(format!("{id}: the token's job does not run in a container of the CI image"));
         }
         for s in &steps {
             let (uses, run) = (s["uses"].as_str().unwrap_or(""), s["run"].as_str().unwrap_or("").trim());
@@ -272,6 +273,11 @@ fn the_write_token_is_in_one_job_that_runs_no_foreign_code() {
             "        if: ${{ !cancelled() }}\n        env:\n          # No artifact",
             "        env:\n          # No artifact",
             "keeps the others from being uploaded",
+        ),
+        (
+            "    runs-on: ubuntu-latest\n    container:\n      image: dev.decryptology.net/decryp7/paddock-ci:v3\n    defaults:\n      run:\n        shell: bash\n    steps:",
+            "    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: bash\n    steps:",
+            "in a container of the CI image",
         ),
         ("persist-credentials: false", "persist-credentials: true", "git token on disk"),
         (

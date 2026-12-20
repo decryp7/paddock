@@ -12,7 +12,7 @@ its own environment, and the token can write the `./dev` binary that every CI jo
 
 - `build` (Linux, Windows) and `build-macos` name the file and its hash before anything is compiled, build the tool without the write
   token, hand the file over as an artifact and its SHA-256 as a job output.
-- `publish` is one Linux job with the token in one step, the upload. It checks out the scripts, receives the files, checks each against its
+- `publish` is one Linux job in a container of the CI image, with the token in one step, the upload. It checks out the scripts, receives the files, checks each against its
   job's output (form of the line, the file name fixed for that system, SHA-256) and uploads. It builds and installs nothing, and starts
   nothing it received. One bad file or failed upload does not keep the others back; the job is red.
 - It receives files with `conformance/ci/receive-artifacts.mjs`, not with a download action: the pinned action lets an archive's entry or an
@@ -40,5 +40,5 @@ Accepted: `publish` waits for the Mac leg, so a busy Mac delays the other two fi
 
 `tools/paddock-dev/tests/it/dev_tool_workflow.rs` (one step holds the token, only the known steps are in its job, and no
 other workflow or shared action names it), `dev_tool_publish.rs` (what is
-refused before the upload) and `workflow_steps.rs` (no new step unpacks an artifact with a download action) in the paddock-dev job of ci.yml;
+refused before the upload) and `workflow_steps.rs` (no new step unpacks an artifact with a download action, and every Linux job names its container) in the paddock-dev job of ci.yml;
 `conformance/test/receive-artifacts.test.mjs` in its conformance job.
