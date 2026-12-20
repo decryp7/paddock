@@ -624,12 +624,12 @@ describe('DockKeys', () => {
   it('runs window commands bound with Alt by physical key when the typed character differs', async () => {
     TestBed.configureTestingModule({ providers: [provideDocking()] });
     const { dock, press, done } = keys();
-    // The commands' code is a lazy import; its first load (a real file read and transform) can take seconds on a busy machine. Load it
-    // here, outside any wait, so what the wait below covers is only the promise chain that follows (no real time).
+    // The commands' code is a lazy import whose first load is real I/O (measured warm: 11 to 160 ms; in run 11095 the 1 s wait ran out).
+    // Load it here, outside any wait, so what the wait below covers is only the promise chain that follows.
     await import('./dock-commands');
     const full = press('keydown', { key: 'Í', code: 'Enter', shiftKey: true, altKey: true });
     expect(full.defaultPrevented).toBe(true);
-    // The window commands are stubs that run once their (now loaded) code is built: microtasks only.
+    // The window commands are stubs that run once their (now loaded) code is built: promise jobs only, seen at the next 50 ms poll of vi.waitFor.
     await vi.waitFor(() => expect(dock.fullScreen()).toBe(true));
     // The normal match is left to the command registry (no double run).
     expect(press('keydown', { key: 'Enter', code: 'Enter', shiftKey: true, altKey: true }).defaultPrevented).toBe(false);
