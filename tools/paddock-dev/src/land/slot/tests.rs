@@ -654,3 +654,23 @@ fn finish_reports_the_end_and_a_slot_dropped_after_finish_writes_nothing_more() 
     let rec = Record::parse(&std::fs::read_to_string(land_record_path(&f.repo(), 1)).unwrap()).unwrap();
     assert_eq!(rec.state, State::Ended);
 }
+
+#[test]
+fn a_file_saved_while_ci_ran_is_foreign_to_the_next_claim_and_what_was_recorded_before_the_wait_is_not() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    let mut slot = slot_of(f.claim("one", &f.b));
+    let path = slot.path().to_path_buf();
+    std::fs::write(path.join("made-by-the-push-check.txt"), "x").unwrap();
+    slot.record_untracked();
+    // the wait: somebody saves a file in the slot
+    std::fs::write(path.join("saved-during-the-wait.txt"), "x").unwrap();
+    let lines = slot.finish();
+    assert!(lines.iter().all(|l| !l.contains("could not")), "{lines:?}");
+    let why = busy_of(f.claim("two", &f.b));
+    assert!(
+        why[0].contains("saved-during-the-wait.txt") && !why[0].contains("made-by-the-push-check.txt"),
+        "the file of the wait is named, the landing's own is not: {why:?}"
+    );
+    assert!(path.join("saved-during-the-wait.txt").exists(), "and it is not deleted");
+}

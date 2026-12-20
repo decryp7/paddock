@@ -869,6 +869,11 @@ impl Ports for Real {
             &wt,
             self.max,
         )?;
+        // What the push check made in the slot (generator output) is the landing's own: recorded now, so a file that appears later, while CI
+        // runs, is foreign.
+        if let Some(s) = self.slot.as_mut() {
+            s.record_untracked();
+        }
         if ran.code == Some(0) {
             Ok(push_check_detail(&ran.text()))
         } else {
@@ -1206,12 +1211,10 @@ impl Ports for Real {
         // The landing slot stays (its path is in the compile cache's base list): its build folders are cut to their limit while the lock is
         // still held, then the lock goes. A worktree that is no slot (an older landing's) is released and dropped as before.
         if let Some(held) = self.slot.take() {
-            said.push(format!(
-                "kept {} for the next landing; its build folders are cut to their limit",
-                held.path().display()
-            ));
-            // Dropping the slot writes its end (with the untracked files it leaves), cuts its builds and lets the lock go.
-            drop(held);
+            said.push(format!("kept {} for the next landing", held.path().display()));
+            // The end is written (with the untracked files it leaves), each build folder is cut to its limit, the lock goes: `finish` hands
+            // back what the cut removed, one line each.
+            said.extend(held.finish());
             self.worktree = None;
         }
         if let Some(wt) = self.worktree.take() {
@@ -1378,6 +1381,49 @@ mod tests {
     /// ER-33: the merge of main into a branch, against a real local repository: a merge commit with both parents and the subject
     /// integrators wrote by hand, made through the one merge entry; a conflict is undone, named by its files, and leaves the checkout
     /// as it was.
+    /// The end of a landing through the real `clean`: the slot is kept, the lines of what the cut of its build folders removed come back in
+    /// the report (they were lost when the slot was only dropped), and a file saved while CI ran stays and is named by the next claim.
+    #[cfg(unix)]
+    #[test]
+    fn clean_keeps_the_slot_and_reports_what_the_cut_removed() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let root = tempfile::tempdir().unwrap();
+        git_in(dir, &["config", "paddock.worktreeRoot", root.path().join("wt").to_str().unwrap()]);
+        git_in(dir, &["config", "paddock.landSlots", "1"]);
+        let x = git_in(dir, &["rev-parse", "fix/x"]);
+        // A tool that only succeeds: `clean` also asks main's tool to drop the member worktrees of an earlier landing.
+        let stub = root.path().join("stub-tool");
+        std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut p = Real::new(
+            dir.to_path_buf(),
+            Duration::from_secs(120),
+            logs.path().to_path_buf(),
+            "https://gitea.invalid".into(),
+            "example/paddock".into(),
+            stub.clone(),
+        );
+        p.prepare("fix/x", &x).unwrap();
+        let slot_dir = p.worktree.clone().unwrap();
+        // a build folder far over the (test) cap: a Cargo workspace with a target folder
+        std::fs::create_dir_all(slot_dir.join("crates/target/debug")).unwrap();
+        std::fs::write(slot_dir.join("crates/Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(slot_dir.join("crates/target/debug/big"), vec![7u8; 256 * 1024]).unwrap();
+        p.slot.as_mut().unwrap().with_cap(1024);
+        p.slot.as_mut().unwrap().record_untracked();
+        std::fs::write(slot_dir.join("saved-during-the-wait.txt"), "x").unwrap();
+        let said = p.clean("fix/x").unwrap();
+        assert!(said.contains("kept") && said.contains("for the next landing"), "{said}");
+        assert!(
+            said.contains("prune:") && said.contains("crates/target"),
+            "what the cut removed is in the report: {said}"
+        );
+        assert!(slot_dir.join("saved-during-the-wait.txt").exists());
+        assert!(p.slot.is_none(), "the lock is let go");
+    }
+
     /// P1-3: the second `prepare` of one landing (round 2, after main moved) reuses the slot this world holds; with one slot a second claim
     /// would find it held by this very landing and stop it.
     #[test]

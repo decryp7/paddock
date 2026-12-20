@@ -681,8 +681,8 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
         }
     };
     let store = OwnerStore::open(&repo.common_dir);
-    let k = store
-        .update(|map| -> Result<String, CliError> {
+    let (k, _lane) = store
+        .update(|map| -> Result<(String, Option<super::pool::Removed>), CliError> {
             let (w, k) = find_secondary(repo, path)?;
             let mut free = false;
             match (map.get(&k), &caller.agent) {
@@ -739,15 +739,16 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
                 not_in_use(&k, procs::process_folders())?;
             }
             if opts.dry_run {
-                return Ok(k);
+                return Ok((k, None));
             }
             // The one removal (it holds the lane or slot lock): a lock that is lifted for it is put back when git refuses.
-            super::pool::remove(repo, &k, w.locked.as_deref()).map_err(|e| {
+            let held = super::pool::remove(repo, &k, w.locked.as_deref()).map_err(|e| {
                 CliError::failure(format!("{k} was not removed: {}.", e.0))
                     .with_hint("Nothing was removed; read the reason, then drop again.")
             })?;
             map.remove(&k);
-            Ok(k)
+            // The lane or slot lock goes on being held past the eviction of the kept folders below.
+            Ok((k, Some(held)))
         })
         .map_err(owner_failure)??;
     let (note, evicted) = evict_kept(repo, &k, opts.dry_run);

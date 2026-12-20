@@ -261,6 +261,8 @@ pub struct Slot {
     rec: Record,
     k: usize,
     dev_targets: Option<PathBuf>,
+    /// The size limit of each build folder ([`BUILD_CAP_BYTES`]; a test sets a small one).
+    cap: u64,
     /// The slot was given up unused: dropping it writes no end and cuts nothing, the record stays what the last user left.
     skipped: bool,
 }
@@ -331,6 +333,7 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
             rec: new_record(Vec::new()),
             k,
             dev_targets: env.dev_targets.clone(),
+            cap: BUILD_CAP_BYTES,
             skipped: false,
         };
         if made {
@@ -405,6 +408,12 @@ impl Slot {
     /// The checkout.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// A smaller limit for each build folder, for a test of the cut.
+    #[cfg(test)]
+    pub fn with_cap(&mut self, cap: u64) {
+        self.cap = cap;
     }
 
     /// The slot's number.
@@ -490,11 +499,15 @@ impl Slot {
         }
         self.skipped = true;
         self.rec.state = State::Ended;
-        self.rec.untracked = untracked_in(&self.path).ok();
+        // A list recorded before the CI wait stays: a file saved while CI ran is not the landing's, so the next claim finds it foreign. Only a
+        // landing that never recorded one (it ended before its push check) takes the files as they are now.
+        if self.rec.untracked.is_none() {
+            self.rec.untracked = untracked_in(&self.path).ok();
+        }
         if let Err(e) = write_record(&self.record, &self.rec) {
             return vec![format!("::warning::land: the end of slot {} could not be recorded: {e}", self.k)];
         }
-        crate::merge_check::ready_check::scratch::cap_builds_of(&self.path, BUILD_CAP_BYTES, self.dev_targets.as_deref())
+        crate::merge_check::ready_check::scratch::cap_builds_of(&self.path, self.cap, self.dev_targets.as_deref())
     }
 
     /// Records the commit land itself just made in the slot (the merge of main, the numbering, the growth release; only land's own commits

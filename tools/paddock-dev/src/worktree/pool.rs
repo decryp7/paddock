@@ -97,12 +97,19 @@ pub fn clean_untracked(git: &Git) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept(pub String);
 
+/// The lane or slot lock of a worktree [`remove`] took, held until this value is dropped: the caller keeps it until it is done with what
+/// belongs to the worktree (its kept build folders), so a run cannot take the lane again in between.
+#[must_use]
+pub struct Removed {
+    _held: Option<paddock_proc::InstanceLock>,
+}
+
 /// THE removal of a linked worktree (ER-22; class fix of the removal paths: `worktree drop`, `clean`, `release_expired`, `disk clean` and
 /// `safe_remove` all end here, and the audit `only_the_pool_removes_a_worktree` refuses a second `git worktree remove` in the sources). It
 /// takes the lane or slot lock of the folder first and keeps it through the removal: a `merge ready-check` lane or a landing slot some run
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
 /// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree.
-pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<(), Kept> {
+pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
     let _held = match lanes::hold(Path::new(path)) {
         Ok(lanes::Hold::Held) => return Err(Kept("a `merge ready-check` or `land` run holds it".to_string())),
         Err(why) => return Err(Kept(format!("whether a run holds it is not known: {why}"))),
@@ -127,7 +134,7 @@ pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<(), Kept>
         });
         return Err(Kept(format!("git would not remove it: {}{back}", e.stderr.trim())));
     }
-    Ok(())
+    Ok(Removed { _held })
 }
 
 #[cfg(test)]
@@ -145,14 +152,17 @@ mod tests {
         }
     }
 
-    /// The lines that start a linked worktree's removal through git, outside comments.
-    fn removals(text: &str) -> Vec<usize> {
-        let call = concat!("\"worktree\", ", "\"remove\"");
-        text.lines()
-            .enumerate()
-            .filter(|(_, l)| l.contains(call) && !l.trim_start().starts_with("//"))
-            .map(|(i, _)| i + 1)
-            .collect()
+    /// How many times the code (comments left out, whitespace and line breaks ignored) starts a linked worktree's removal through git:
+    /// `"worktree", "remove"` in an argument list, or `.arg("worktree")` followed by `.arg("remove")`.
+    fn removals(text: &str) -> usize {
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(|l| l.chars().filter(|c| !c.is_whitespace()))
+            .collect();
+        let list = concat!("\"worktree\",", "\"remove\"");
+        let chained = concat!(".arg(\"worktree\")", ".arg(\"remove\")");
+        code.matches(list).count() + code.matches(chained).count()
     }
 
     /// Source audit (ER-21, ER-22): the removal of a linked worktree is `pool::remove`, which takes the lane or slot lock. Only the throwaway
@@ -171,19 +181,24 @@ mod tests {
             if allowed.contains(&rel.as_str()) {
                 continue;
             }
-            for n in removals(&std::fs::read_to_string(f).unwrap()) {
-                bad.push(format!("{rel}:{n}"));
+            let n = removals(&std::fs::read_to_string(f).unwrap());
+            if n > 0 {
+                bad.push(format!("{rel} ({n})"));
             }
         }
         assert!(
             bad.is_empty(),
             "remove a worktree through worktree::pool::remove (it holds the lane lock): {bad:?}"
         );
-        let call = concat!("[\"worktree\", ", "\"remove\", &k]");
+        // The control: the three shapes of a removal are seen, a comment is not.
+        let one = concat!("git.text(&[\"worktree\", ", "\"remove\", &k]);");
+        let split = concat!("git.text(&[\"worktree\",\n    ", "\"remove\",\n    &k]);");
+        let chain = concat!("cmd.arg(\"worktree\")\n    ", ".arg(\"remove\");");
         assert_eq!(
-            removals(&format!("fn x() {{\n    git.text(&{call});\n}}\n")),
-            [2],
+            (removals(one), removals(split), removals(chain)),
+            (1, 1, 1),
             "the audit does not see a removal"
         );
+        assert_eq!(removals(&format!("// {one}\n")), 0);
     }
 }

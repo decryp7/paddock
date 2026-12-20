@@ -524,11 +524,15 @@ fn clean_rows(
         }
         // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it or its owner is released:
         // the one removal lifts the lock, removes, and puts the lock back when git refuses; it holds a lane's or slot's lock throughout.
-        if let Err(super::pool::Kept(why)) = super::pool::remove(repo, &k, r.info.locked.as_deref()) {
-            text.push_str(&format!("keep {k} ({why})\n"));
-            kept.push(json!({"path": k, "reason": why}));
-            continue;
-        }
+        // The returned lock is held until this iteration ends, past the eviction of the kept build folders below.
+        let _lane = match super::pool::remove(repo, &k, r.info.locked.as_deref()) {
+            Ok(held) => held,
+            Err(super::pool::Kept(why)) => {
+                text.push_str(&format!("keep {k} ({why})\n"));
+                kept.push(json!({"path": k, "reason": why}));
+                continue;
+            }
+        };
         let _ = store.update(|m| m.remove(&k));
         let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
         let mut branch_note = String::new();
