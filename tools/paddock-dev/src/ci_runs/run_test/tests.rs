@@ -6,13 +6,15 @@ use serde_json::json;
 
 fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -> RunTestArgs {
     RunTestArgs {
-        os,
+        os: Some(os),
+        new: false,
+        base: None,
         workspace: Some(ws.into()),
         filter: Some(filter.into()),
         app: None,
         spec: None,
         project: None,
-        stress,
+        stress: Some(stress),
         git_ref: git_ref.into(),
         max: max.into(),
         repo: "example/paddock".into(),
@@ -134,7 +136,7 @@ fn the_command_line_names_the_flags_the_brief_gives() {
         "2h",
     ])
     .unwrap();
-    assert_eq!(c.a.os, Os::Windows);
+    assert_eq!(c.a.os, Some(Os::Windows));
     assert_eq!(
         c.a.repo,
         crate::ci_server::REPO,
@@ -489,7 +491,7 @@ fn a_browser_request_is_checked_and_sent_as_the_declared_inputs() {
         (browser_args("dyno", "e2e/a.spec.ts:1", "webkit", 201), "1 to 200"),
         (
             RunTestArgs {
-                os: Os::Windows,
+                os: Some(Os::Windows),
                 ..browser_args("dyno", "e2e/a.spec.ts:1", "webkit", 1)
             },
             "--os linux",
@@ -511,7 +513,7 @@ fn the_command_line_takes_a_cargo_test_or_a_browser_test_and_never_half_of_one_o
     }
     let ok = |words: &str| {
         let common = ["x", "--os", "linux", "--ref", "b", "--max", "1h", "--repeat", "3"];
-        Cli::try_parse_from(common.into_iter().chain(words.split_whitespace())).map(|c| c.a.stress)
+        Cli::try_parse_from(common.into_iter().chain(words.split_whitespace())).map(|c| c.a.stress.unwrap())
     };
     assert_eq!(ok("--app dyno --spec e2e/a.spec.ts:1 --project webkit").unwrap(), 3);
     assert_eq!(ok("--workspace crates --filter f").unwrap(), 3);

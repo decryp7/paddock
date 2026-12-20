@@ -26,6 +26,7 @@
 //! Never on `main` or a train: those runs are what a landing reads, and this one tests a branch's question, not a landing.
 
 pub mod browser;
+pub mod new;
 #[cfg(test)]
 mod tests;
 
@@ -84,11 +85,11 @@ impl Os {
 #[derive(Debug, Clone, clap::Args)]
 pub struct RunTestArgs {
     /// The OS whose CI runner runs the test.
-    #[arg(long, value_enum)]
-    pub os: Os,
+    #[arg(long, value_enum, required_unless_present = "new")]
+    pub os: Option<Os>,
     /// The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a
     /// `Cargo.toml` with `[workspace]` and a `.config/nextest.toml` with a `ci` profile at the ref).
-    #[arg(long, required_unless_present = "app", requires = "filter")]
+    #[arg(long, required_unless_present_any = ["app", "new"], requires = "filter")]
     pub workspace: Option<String>,
     /// The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`.
     #[arg(long, requires = "workspace")]
@@ -105,8 +106,15 @@ pub struct RunTestArgs {
     #[arg(long, requires = "app")]
     pub project: Option<String>,
     /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`).
-    #[arg(long, visible_alias = "repeat")]
-    pub stress: u32,
+    #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
+    pub stress: Option<u32>,
+    /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run once on Linux and on Windows from the
+    /// pushed branch head, one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
+    #[arg(long, conflicts_with_all = ["app", "workspace", "filter", "os", "stress"])]
+    pub new: bool,
+    /// With `--new`: the revision the branch is compared with (default `origin/main`).
+    #[arg(long, requires = "new", value_name = "REV")]
+    pub base: Option<String>,
     /// The pushed branch to run on (never `main` or `train/*`).
     #[arg(long = "ref", value_name = "BRANCH")]
     pub git_ref: String,
@@ -220,13 +228,14 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
         None => None,
     };
     let most = if browser.is_some() { browser::MAX_REPEATS } else { MAX_STRESS };
-    if a.stress == 0 || a.stress > most {
-        return Err(format!("--stress {} is out of range: use 1 to {most}", a.stress));
+    let (os, stress) = (a.os.ok_or("--os is required")?, a.stress.ok_or("--stress is required")?);
+    if stress == 0 || stress > most {
+        return Err(format!("--stress {stress} is out of range: use 1 to {most}"));
     }
-    if browser.is_some() && a.os != Os::Linux {
+    if browser.is_some() && os != Os::Linux {
         return Err(format!(
             "--os {} has no Playwright browsers: a browser test runs with --os linux (the CI image holds them)",
-            a.os.input()
+            os.input()
         ));
     }
     let max = crate::wait::parse_duration(&a.max)?;
@@ -234,7 +243,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
         return Err(format!("--max {} is out of range: use 1s to 24h", crate::wait::fmt_duration(max)));
     }
     Ok(Request {
-        os: a.os,
+        os,
         workspace: if browser.is_some() {
             String::new()
         } else {
@@ -246,7 +255,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
             filter(&given(&a.filter))?
         },
         browser,
-        stress: a.stress,
+        stress,
         git_ref: branch(&a.git_ref)?,
         max,
     })
@@ -708,6 +717,9 @@ fn utc_now() -> String {
 /// `ci run-test`: checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` and reports.
 pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     use paddock_cli::{CliError, Report};
+    if a.new {
+        return new::command(a);
+    }
     let hint = "Run `./dev ci run-test --help`.";
     let started = std::time::Instant::now();
     let req = parse(a).map_err(|e| CliError::usage(e).with_hint(hint))?;

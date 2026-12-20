@@ -59,7 +59,8 @@ env:
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The OS is in the group so two systems of one branch run side by side (`ci run-test --new`).
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}
   cancel-in-progress: false
 
 jobs:

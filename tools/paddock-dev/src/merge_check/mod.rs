@@ -65,7 +65,7 @@ mod stale_base;
 mod static_rows;
 mod steps;
 pub mod sync_member;
-mod testnames;
+pub(crate) mod testnames;
 pub mod tool_merge;
 pub mod trial_dispatch;
 mod whole_file;
