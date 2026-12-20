@@ -173,7 +173,7 @@ pub fn has_record(root: &Path, state: &Path, sha: &str) -> bool {
 }
 
 /// What a landing record lets a push to main skip: the record's id, the rows it lists as passed, the generator ids its `goldens` row
-/// checked, and the rows it only covered through a base's record (row to base commit).
+/// checked.
 #[derive(Debug, Clone)]
 pub struct Reusable {
     /// The record's id.
@@ -182,8 +182,6 @@ pub struct Reusable {
     pub rows: Vec<String>,
     /// The generator ids its `goldens` row checked; `None` for a record that names none.
     pub generators: Option<Vec<String>>,
-    /// The rows listed only because a base's record held them: row to that base commit.
-    pub covered: std::collections::BTreeMap<String, String>,
 }
 
 impl Reusable {
@@ -207,67 +205,11 @@ impl Reusable {
 pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) -> Option<Reusable> {
     let (id, _, from, rows) = read_one(root, state, sha, need)?;
     covers(root, state, &from, base, MAX_CHAIN, need).ok()?;
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(record_path(state, sha)).ok()?).ok()?;
-    let covered = v["covered"]
-        .as_object()
-        .map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), c.as_str()?.to_string()))).collect())
-        .unwrap_or_default();
     Some(Reusable {
         id,
         rows,
         generators: record_generators(state, sha),
-        covered,
     })
-}
-
-/// The rows a record may list as covered by its base's record, not run: `goldens` only. A row's "untouched" answer comes from lists made
-/// to choose work (a generator's declared paths), not to key a result, so each row that wants this shortcut needs its own proof.
-pub const COVERABLE: [&str; 1] = ["goldens"];
-
-/// Changes that make an "untouched" answer unusable: the generator registry and the toolchain decide what the row checks, and the tool
-/// that reads the lists is itself in `tools/paddock-dev/`. A change to any of them since the base means the row runs.
-fn changes_what_untouched_means(files: &[String]) -> bool {
-    files
-        .iter()
-        .any(|f| f == "docs/generators.toml" || f == "rust-toolchain.toml" || f.starts_with("tools/paddock-dev/"))
-}
-
-/// One row a base's record covers on this commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Covered {
-    /// The row.
-    pub row: String,
-    /// The base commit whose record held it.
-    pub base_commit: String,
-    /// The generator ids that record's run checked (what the covered row stands for).
-    pub generators: Vec<String>,
-}
-
-/// The rows of `skipped` (ids a run left out because nothing the row's lists name changed since `base`) that `base`'s own record held
-/// as passed or covered, and that [`COVERABLE`] allows. `files` are the files changed since `base`. A base with no readable record, no
-/// generator ids in it, or a change to [`changes_what_untouched_means`] covers nothing: the row runs (ER-33).
-pub fn covered_rows(root: &Path, state: &Path, base: &str, skipped: &[String], need: Scope, files: &[String]) -> Vec<Covered> {
-    if changes_what_untouched_means(files) {
-        return Vec::new();
-    }
-    let Some(base_sha) = commit_of(root, base) else {
-        return Vec::new();
-    };
-    let Some((_, _, _, held)) = read_one(root, state, &base_sha, need) else {
-        return Vec::new();
-    };
-    let Some(generators) = record_generators(state, &base_sha) else {
-        return Vec::new();
-    };
-    skipped
-        .iter()
-        .filter(|id| COVERABLE.contains(&id.as_str()) && held.contains(id))
-        .map(|row| Covered {
-            row: row.clone(),
-            base_commit: base_sha.clone(),
-            generators: generators.clone(),
-        })
-        .collect()
 }
 
 /// The generator ids the record of `sha` says its `goldens` row checked (`goldens_ids`); `None` when it names none.
@@ -360,7 +302,7 @@ pub fn write_record_scoped(
 }
 
 /// [`write_record_scoped`] with `extra`, an object whose keys join the record: `goldens_ids` (the generator ids the `goldens` row
-/// stands for) and `covered` (row to the base commit whose record held it).
+/// stands for).
 #[allow(clippy::too_many_arguments)]
 pub fn write_record_with(
     root: &Path,
