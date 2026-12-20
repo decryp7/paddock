@@ -520,7 +520,17 @@ impl Ports for Real {
     fn prerequisites_ready(&mut self, main: &str, head: &str) -> Result<String, String> {
         let wt = self.wt()?.to_path_buf();
         let changed = self.git_ok("changed-files", &wt, &["diff", "--name-only", main, head])?;
-        let files: Vec<String> = changed.lines().map(String::from).collect();
+        let mut files: Vec<String> = changed.lines().map(String::from).collect();
+        // The merge check makes generators due by what the merge changed against its FIRST parent (the branch before main came in), so
+        // what main brought in counts too: a branch that touches no UI still has `i18n-paddock-ui` due when main moved the UI (landing
+        // 20261220084451: ui/dist was missing in the merge check). A head that is no merge (the branch already holds main) has one parent.
+        let parents = self.git_ok("parents", &wt, &["rev-list", "--parents", "-n", "1", head])?;
+        if let [_, first, _second] = parents.split_whitespace().collect::<Vec<_>>().as_slice() {
+            let more = self.git_ok("changed-files-first-parent", &wt, &["diff", "--name-only", first, head])?;
+            files.extend(more.lines().map(String::from));
+            files.sort();
+            files.dedup();
+        }
         // What the generators the change makes due `need`, from the one register (docs/generators.toml `needs` naming ids of
         // docs/prerequisites.toml); the eager ones (node_modules, the cache wrapper) are made whatever is due.
         let (needs, why) = crate::generators::needs_of(&wt, &|| Ok(files.clone()));
@@ -1226,6 +1236,71 @@ a7\trefs/heads/main
         ]});
         assert_eq!(rule54_targets(&plan).unwrap(), ["shell-demo"]);
         assert!(rule54_targets(&serde_json::json!({})).is_err());
+    }
+
+    /// Landing 20261220084451 (fix/dev-tool-publish-token): the branch touched nothing the UI generator marks, main had moved the UI, and the
+    /// merge check made `i18n-paddock-ui` due by what the merge changed against its first parent, so `ui/dist` was missing there. The
+    /// prerequisites are named from the same set: the branch against main AND the merge against its first parent. Control: a merge whose
+    /// main side touches nothing a generator marks needs nothing.
+    #[cfg(unix)]
+    #[test]
+    fn what_main_brought_into_the_merge_makes_its_generators_prerequisites_due() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let calls = dir.join("calls.log");
+        let tool = dir.join("stand-in-tool");
+        std::fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = self ]; then echo 'embedded abc123'; fi\nexit 0\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("dev"), format!("#!/bin/sh\necho '{}'\nexit 0\n", tool.display())).unwrap();
+        std::fs::set_permissions(dir.join("dev"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let g = "version = 1\n\n[[generator]]\nid = \"g\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g/**\"]\ncost = \"fast\"\nneeds = [\"ui-dist\"]\n";
+        git_in(dir, &["checkout", "-q", "-b", "side", "main"]);
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("docs/generators.toml"), g).unwrap();
+        std::fs::write(
+            dir.join("docs/prerequisites.toml"),
+            include_str!("../../../../docs/prerequisites.toml"),
+        )
+        .unwrap();
+        git_in(dir, &["add", "docs/generators.toml", "docs/prerequisites.toml"]);
+        git_in(dir, &["commit", "-q", "-m", "chore: registry"]);
+        for (what, main_file, wants_needs) in [
+            ("a marked file", "docs/g/new.txt", true),
+            ("an unmarked file", "elsewhere.txt", false),
+        ] {
+            git_in(dir, &["checkout", "-q", "-B", "work", "side"]);
+            std::fs::write(dir.join("branch-only.txt"), what).unwrap();
+            git_in(dir, &["add", "branch-only.txt"]);
+            git_in(dir, &["commit", "-q", "-m", "fix: branch"]);
+            git_in(dir, &["checkout", "-q", "-B", "main-now", "main"]);
+            std::fs::create_dir_all(dir.join("docs/g")).unwrap();
+            std::fs::write(dir.join(main_file), what).unwrap();
+            git_in(dir, &["add", main_file]);
+            git_in(dir, &["commit", "-q", "-m", "feat: main moves"]);
+            let main = git_in(dir, &["rev-parse", "HEAD"]);
+            git_in(dir, &["checkout", "-q", "work"]);
+            git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main", "main-now"]);
+            let head = git_in(dir, &["rev-parse", "HEAD"]);
+            let _ = std::fs::remove_file(&calls);
+            let mut r = ports_at(dir, logs.path());
+            let said = r.prerequisites_ready(&main, &head).unwrap();
+            assert_eq!(said.contains("--needs ui-dist"), wants_needs, "{what}: {said}");
+            let log = std::fs::read_to_string(&calls).unwrap_or_default();
+            assert_eq!(
+                log.lines().any(|l| l.trim() == "worktree ready --needs ui-dist"),
+                wants_needs,
+                "{what}: {log}"
+            );
+        }
     }
 
     /// The real path of the two new steps, with a stand-in `./dev` in the landing worktree (ER-14: nothing builds, nothing is installed):

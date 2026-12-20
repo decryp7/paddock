@@ -115,11 +115,11 @@ pub enum Step {
     Prepare,
     /// The merge of main into the branch.
     MergeMain,
-    /// The merge check against both parents.
     /// The merged tree's own tool, built or fetched before any check starts (its build never counts against a check's limit).
     TreeTool,
     /// The prerequisites of docs/prerequisites.toml the merge check's due generators need (`worktree ready`), made before it starts.
     Prerequisites,
+    /// The merge check against both parents.
     MergeCheck,
     /// The numbering of the `NEW-` rules of the merged tree (one commit, when there is any).
     NumberRules,
