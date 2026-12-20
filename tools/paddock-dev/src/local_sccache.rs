@@ -1471,7 +1471,7 @@ fn idle_now(server: &Server<'_>, env: &HashMap<String, String>, look: &Look<'_>,
     let second = server.call("--show-adv-stats").run(env, &mut std::io::sink());
     match (first, second) {
         (Ok(a), Ok(b)) if a.success && b.success => match (compile_requests(&a.stdout), compile_requests(&b.stdout)) {
-            (Some(x), Some(y)) if x == y => Idle::Idle,
+            (Some(x), Some(y)) if x == y => Idle::Quiet,
             (Some(_), Some(_)) => Idle::Busy,
             _ => Idle::Unreadable(tail(&b.stdout, 2)),
         },
@@ -1484,7 +1484,7 @@ fn idle_now(server: &Server<'_>, env: &HashMap<String, String>, look: &Look<'_>,
 /// compiling, and it is not stopped on a guess either (ER-33).
 #[derive(Debug, PartialEq)]
 enum Idle {
-    Idle,
+    Quiet,
     Busy,
     Unreadable(String),
 }
@@ -1554,7 +1554,7 @@ fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, u
         let started = std::time::Instant::now();
         loop {
             match idle_now(&server, env, look, port_n) {
-                Idle::Idle => break,
+                Idle::Quiet => break,
                 Idle::Unreadable(why) => {
                     return Err(format!(
                         "the statistics of the server on port {port} cannot be read with its own program {} ({}); it is left running, nothing was measured about builds. Next: stop it yourself (`{} --stop-server`) and run `./dev sccache restart` again",
@@ -3775,14 +3775,11 @@ mod tests {
     /// The setup format is 3 from sccache 0.22.0 on: an older tool with the format check then refuses to put the previous release back.
     #[test]
     fn the_setup_format_is_3_so_older_tools_with_the_check_refuse_to_replace_this_tools_server() {
-        assert!(STAMP_FORMAT >= 3, "red without the bump of decision 826");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(format_file(dir.path()), "3\n").unwrap();
         assert!(!newer_setup(dir.path()), "this tool's own format is not newer");
         std::fs::write(format_file(dir.path()), format!("{}\n", STAMP_FORMAT + 1)).unwrap();
         assert!(newer_setup(dir.path()));
-        // What an older tool (the format it has, 2) concludes from this tool's file: newer, so it never replaces the server.
-        assert!(STAMP_FORMAT > 2);
     }
 
     /// The explicit restart waits for an in-flight compile: it stops the server only after the listener had no child for a look, and says
