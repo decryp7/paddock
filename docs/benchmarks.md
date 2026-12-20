@@ -4910,6 +4910,42 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
 - **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
 
+## sccache stuck probe: the time of one test compile and the limit (2026-12-20, fix/sccache-stuck-probe, decision 815)
+
+- **What was measured.** One tiny real compile through a private sccache 0.20.1 server (`sccache rustc --crate-name paddock_sccache_probe
+  --crate-type lib --emit=metadata`, a new comment line in the source each time so that every one misses the cache and goes the whole way
+  through the server). A private server on its own port and cache folder, from a copy of the pinned binary, local disk only, or the two
+  levels with dummy keys against a store that this machine made (nothing of the machine's real server or store). Mac mini, 14 cores,
+  macOS 27.3, rustc 1.100.0, one run each.
+- **Results** (seconds of one compile, a miss; the first one or two of a server are slower because the server starts its compiler cache):
+
+  | Case | Load average at the time | First two | Later ones (n) | Max |
+  |---|---|---|---|---|
+  | local disk | 14 to 18 (the machine's own work) | 0.45, 0.33 | 0.08 to 0.10 (10) | 0.45 |
+  | local disk, 28 busy loops added | 23 | 0.50, 0.51 | 0.13 to 0.17 (8) | 0.51 |
+  | two levels, second level refuses | 29 | 0.62, 0.50 | 0.13 to 0.16 (6) | 0.62 |
+  | two levels, second level answers, then goes mute after 12 s | 80 | 0.84, 0.82 | 0.11 to 0.23 (38) | 0.84 |
+  | two levels, second level unreachable at the start (connect time-out) | 78 | 10.04 to 10.07 (6) | | 10.07 |
+
+  The last row is the server's start (its check of the second level) and a compile that cannot reach it: the connect time-out is 10 s.
+- **The limit, 20 s (`probe::PROBE_LIMIT`), and what it measures.** The slowest answer of a healthy, idle server at load average 80 was
+  0.84 s. A compile that misses the cache makes FOUR requests to the second level one after the other, so a store that needs 7 s a request
+  needs 21 s for one compile, and the connect time-out of an unreachable store is 10 s a request. A healthy answer of 11.2 s was seen on the
+  real server on 2026-12-20 (events.jsonl, 02:59:21Z). The limit does NOT mean that a healthy server stays inside it: the test compile waits
+  in the server's queue, so it measures load and queue length, not health (review of 2026-12-20: a private healthy server with 60 waiting
+  clients answered statistics in 0.02 to 0.06 s and the test compile in 68 s; the probe fired twice on the real server at 05:55:50Z and
+  06:06:36Z while it worked). So a compile with no answer within 20 s is not the verdict: two statistics answers a window apart (2 s) are
+  compared, and finished work (hits, misses, writes; never `Compile requests`) that moved is `probe-busy`: this one build goes uncached, no
+  file is written. Nothing moved, or statistics do not answer in 10 s (`STATS_LIMIT`): the bypass of 10 minutes (`BYPASS_MINUTES`), which
+  ends nothing and is fine for a slow store too. A healthy, idle server costs one compile (about 0.1 to 0.8 s), and one that answered less
+  than 30 s ago (`PROBE_REUSE`) is not asked again.
+- **Slow against stuck.** This change judges nothing as stuck and touches no server: no answer within the limit and no finished work between
+  two statistics answers is a bypass, whatever the cause (a stuck server and a slow store look the same from here); finished work that moved
+  is a busy server and no bypass.
+- **Not reproduced.** The 2026-12-20 hang itself did not reproduce: a second level that goes mute while the server runs did not slow the
+  compiles (38 compiles over 30 s after it went mute, 0.11 to 0.23 s). So the cause below is not proven by a repetition.
+- **Not measured:** Linux and Windows; a store that goes mute for longer than 30 s; the load of the nightly.
+
 ## sccache 0.22.0 against 0.20.1: slots, store requests, hit rate, sharing (2026-12-20, perf/sccache-0.22.0, decision 826)
 
 - **What was measured.** Private servers of the two release binaries (each in a file named `sccache`: a copy named otherwise runs as a
@@ -4971,3 +5007,14 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
+
+## 2026-12-20: the whole-tree test class in the landing run (rule NEW-whole-tree-tests-always-run)
+
+What: `plan_whole_tree` adds the `graph_` and `tree_` classes of paddock-dev to the plan of a landing run that does not reach paddock-dev in full, as three Linux partitions without the lint steps.
+
+| Measure | Value | Source |
+|---|---|---|
+| One of three partitions, `ci` profile, warm build, `--partition hash:1/3` | 35 tests, 67 s | measured here, 14-core Mac at a 1-minute load of about 50, 2026-12-20 |
+| The whole class, estimated from that one partition | about 3 minutes of test time over 3 runners | estimate (3 x 67 s), not measured as a whole |
+| The class in a full run (3 Linux legs) | 1,146 s of test time in all (333, 435, 378 s) | run 11161 job logs |
+| The three job times in CI | not yet measured | to be filled from the first landing run that adds the class: `paddock-dev (ubuntu-latest, 1/3)`, `2/3`, `3/3` |

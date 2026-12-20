@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openTree } from '../src/util/fs.mjs';
 import { baselineGrowth, enforceShrinkOnly, growthDigest, reconcile, unmeasuredFinding } from '../src/util/baseline.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const gitWith = (base) => (args) => {
   if (args[0] === 'rev-parse') return args[1] === 'HEAD' ? 'def\n' : 'abc\n';
@@ -86,7 +86,7 @@ const put = (root, files) => {
 };
 
 test('the tree lists what git tracks; an ignored and an untracked file come only by filesOnDisk (decision 196)', () => {
-  const root = mkdtempSync(join(tmpdir(), 'open-tree-'));
+  const root = makeTempDir('open-tree-');
   try {
     put(root, { '.gitignore': '/ignored/\n', 't/a.txt': 'x', 'ignored/b.txt': 'x', 'u/c.txt': 'x' });
     gitIn(root, 'init', '-q');
@@ -100,7 +100,7 @@ test('the tree lists what git tracks; an ignored and an untracked file come only
 });
 
 test('a folder that is not a work tree lists what is on disk', () => {
-  const root = mkdtempSync(join(tmpdir(), 'open-tree-'));
+  const root = makeTempDir('open-tree-');
   try {
     put(root, { 'a.txt': 'x', 'sub/b.txt': 'x' });
     const tree = openTree(root);

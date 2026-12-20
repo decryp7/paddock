@@ -3,8 +3,7 @@
 // (The scripts themselves are tested in ci-scripts.test.mjs, tools/test and the release tests.)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, lstatSync, statSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, existsSync, lstatSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
@@ -13,7 +12,7 @@ import { isMain } from '../src/util/is-main.mjs';
 import { productionLines } from '../src/util/rust-test-items.mjs';
 import { parseSteps } from '../src/util/workflows.mjs';
 import { conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, parseYaml, stepsOf } from './lib/workflow.mjs';
-import { PADDOCK, testLimitClass } from './helpers.mjs';
+import { makeTempDir, PADDOCK, testLimitClass } from './helpers.mjs';
 import { parse as parseYamlPackage } from 'yaml';
 
 const ACTIONS = join(PADDOCK, '.gitea', 'actions');
@@ -213,10 +212,10 @@ test('the sccache step uses the local disk: the runner home on a host, /sccache 
   assert.match(host, /^CARGO_INCREMENTAL=0$/m);
   assert.doesNotMatch(host, /REDIS/);
   // The mount path is injected: the test never looks at the runner's real /sccache.
-  const nomount = join(tmpdir(), 'paddock-nomount');
+  const nomount = makeTempDir('paddock-nomount-');
   const linux = runSccacheStep({ RUNNER_OS: 'Linux', RUNNER_TEMP: nomount, PADDOCK_SCCACHE_MOUNT: join(nomount, 'absent-mount') });
-  assert.match(linux, /^SCCACHE_DIR=.*paddock-nomount\/sccache$/m, 'no mount: a folder of the container');
-  const mount = mkdtempSync(join(tmpdir(), 'paddock-mount-'));
+  assert.match(linux, /^SCCACHE_DIR=.*paddock-nomount-\w+\/sccache$/m, 'no mount: a folder of the container');
+  const mount = makeTempDir('paddock-mount-');
   const mounted = runSccacheStep({ RUNNER_OS: 'Linux', RUNNER_TEMP: nomount, PADDOCK_SCCACHE_MOUNT: mount });
   const escaped = mount.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   assert.match(mounted, new RegExp(`^SCCACHE_DIR=${escaped}/sccache-s1$`, 'm'), 'a writable mount gives the job its lane folder (ADR 0111)');
@@ -241,7 +240,7 @@ test('a sccache server that cannot start or answer leaves RUSTC_WRAPPER unset an
 // exit 127 and no message (Git Bash reports 127 for a program Windows ended with an NTSTATUS crash code), the same step that
 // passed 17 minutes earlier. Run the real step with a shim rustup.
 function runToolchainStep(env, { toolchains = '', components = '', targets = '', installRc = 0 } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'paddock-rustup-'));
+  const dir = makeTempDir('paddock-rustup-');
   const text = read(join(ACTIONS, 'setup-rust', 'action.yml'));
   const at = text.indexOf('- name: Rust toolchain\n');
   const block = text.slice(at, text.indexOf('    # ./dev\'s own binary through the Actions cache', at));
@@ -289,7 +288,7 @@ test('setup-rust takes its toolchain from rust-toolchain.toml unless the job nam
   const channel = /^channel\s*=\s*"(\d+\.\d+\.\d+)"/m.exec(pin)?.[1];
   assert.ok(channel, 'rust-toolchain.toml pins an exact version, not a moving channel');
   assert.match(pin, /components\s*=\s*\[[^\]]*"rustfmt"[^\]]*"clippy"|components\s*=\s*\[[^\]]*"clippy"[^\]]*"rustfmt"/);
-  const ws = mkdtempSync(join(tmpdir(), 'paddock-pin-'));
+  const ws = makeTempDir('paddock-pin-');
   writeFileSync(join(ws, 'rust-toolchain.toml'), pin);
   const fromFile = runToolchainStep({ TOOLCHAIN: '', GITHUB_WORKSPACE: ws, RUNNER_OS: 'Linux' });
   assert.equal(fromFile.status, 0, fromFile.out);
@@ -297,7 +296,7 @@ test('setup-rust takes its toolchain from rust-toolchain.toml unless the job nam
   assert.match(fromFile.calls, new RegExp(`default ${channel.replace(/\./g, '\\.')}`));
   const named = runToolchainStep({ TOOLCHAIN: 'nightly', GITHUB_WORKSPACE: ws, RUNNER_OS: 'Linux' });
   assert.match(named.calls, /toolchain install nightly /, 'a job that names a toolchain keeps it');
-  const none = runToolchainStep({ TOOLCHAIN: '', GITHUB_WORKSPACE: mkdtempSync(join(tmpdir(), 'paddock-nopin-')), RUNNER_OS: 'Linux' });
+  const none = runToolchainStep({ TOOLCHAIN: '', GITHUB_WORKSPACE: makeTempDir('paddock-nopin-'), RUNNER_OS: 'Linux' });
   assert.match(none.calls, /toolchain install stable /, 'no file: stable, as before');
 });
 
@@ -307,9 +306,9 @@ test('setup-rust takes its toolchain from rust-toolchain.toml unless the job nam
 test('setup-rust settles the toolchain every later step runs through RUSTUP_TOOLCHAIN', () => {
   const pin = read(join(PADDOCK, 'rust-toolchain.toml'));
   const channel = /^channel\s*=\s*"(\d+\.\d+\.\d+)"/m.exec(pin)[1];
-  const ws = mkdtempSync(join(tmpdir(), 'paddock-pin-'));
+  const ws = makeTempDir('paddock-pin-');
   writeFileSync(join(ws, 'rust-toolchain.toml'), pin);
-  const ghEnv = () => join(mkdtempSync(join(tmpdir(), 'paddock-ghenv-')), 'env');
+  const ghEnv = () => join(makeTempDir('paddock-ghenv-'), 'env');
   const image = join(ws, 'release');
   writeFileSync(image, 'paddock-ci image\n');
   const envOf = (f) => (existsSync(f) ? read(f) : '');
@@ -579,7 +578,7 @@ test('the strict reader check catches the sccache-stats mistake and leaves block
 // sccache puts every CARGO_* variable into its cache key. The host runners' build folder differs per checkout, so CARGO_TARGET_DIR
 // alone made every key unique (2% hits on macOS, 0% on Windows, 95-99% in containers). Run the real step with a shim sccache.
 function runSccacheStep(env, shim = 'true') {
-  const dir = mkdtempSync(join(tmpdir(), 'paddock-sccache-'));
+  const dir = makeTempDir('paddock-sccache-');
   const action = join(ACTIONS, 'setup-rust');
   const text = read(join(action, 'action.yml'));
   const at = text.indexOf('- name: sccache\n');
@@ -655,6 +654,20 @@ test('the sccache pin is still the release that expands cargo\'s @argfile (LEGAC
   }
 });
 
+/**
+ * `text` followed by the text of every local composite action it uses (one level): a job that runs its steps through an action (the
+ * `bundle-app` action's build folder, job temp folder and tool build) is judged on those steps too, so the rules below keep guarding
+ * them where they moved to. Rules about the ORDER of a job's own steps (Git bash first on Windows) read the job, not this.
+ */
+function withLocalActions(text) {
+  let out = text;
+  for (const m of text.matchAll(/uses: \.\/\.gitea\/actions\/([A-Za-z0-9_-]+)/g)) {
+    const f = join(PADDOCK, '.gitea', 'actions', m[1], 'action.yml');
+    if (existsSync(f)) out += `\n${readFileSync(f, 'utf8')}`;
+  }
+  return out;
+}
+
 // One mechanism sets a job's build folder in every workflow: the shared build-folder action, which writes it to the Cargo
 // workspace's .cargo/ci.toml (a kept folder on a host, target/ in a container). CARGO_TARGET_DIR would put it in sccache's
 // key (every CARGO_* variable is hashed), a --config flag does not reach `tauri build`, and app copies drift (rule 43).
@@ -666,7 +679,8 @@ test('every job that builds Rust on a host sets its build folder with the build-
     const text = read(join(WORKFLOWS, file));
     const body = text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
     if (notYet.includes(file)) {
-      assert.match(body, /CARGO_TARGET_DIR/, `${file} moved onto the build-folder action: take it off the not-yet list`);
+      // The release workflows run the build through the `bundle-app` action: its steps are where CARGO_TARGET_DIR is set now.
+      assert.match(withLocalActions(body), /CARGO_TARGET_DIR/, `${file} moved onto the build-folder action: take it off the not-yet list`);
       continue;
     }
     assert.doesNotMatch(body, /PADDOCK_CARGO_TARGET|build\.target-dir|CARGO_(BUILD_)?TARGET_DIR\s*[=:]/, `${file}: the build folder is the build-folder action's, never a flag or a CARGO_* variable`);
@@ -700,7 +714,7 @@ test('every job that builds Rust on a host sets its build folder with the build-
 // printed nothing. Node gives the main module's import.meta.url its real path, so `import.meta.url === pathToFileURL(argv[1])`
 // was false and main() never ran; the real-browser test then failed with "CHROMIUM_TEST_PATH names no Chrome for Testing".
 test('the test-browser installer runs, prints and exports the browser when it is started through a linked folder', () => {
-  const root = mkdtempSync(join(tmpdir(), 'paddock-linked-'));
+  const root = makeTempDir('paddock-linked-');
   symlinkSync(PADDOCK, join(root, 'work'), 'dir');
   const dir = join(root, 'browser');
   const id = platformId();
@@ -725,7 +739,7 @@ test('the test-browser installer runs, prints and exports the browser when it is
 test('install-test-browser fails when the installer printed no CHROMIUM_TEST_PATH', () => {
   const text = read(join(ACTIONS, 'install-test-browser', 'action.yml'));
   const body = text.slice(text.indexOf('run: |\n') + 'run: |\n'.length).split('\n').map((l) => l.slice(8)).join('\n');
-  const root = mkdtempSync(join(tmpdir(), 'paddock-itb-'));
+  const root = makeTempDir('paddock-itb-');
   mkdirSync(join(root, 'bin'));
   const run = (out) => {
     writeFileSync(join(root, 'bin', 'node'), `#!/bin/sh\n${out}\nexit 0\n`);
@@ -756,7 +770,7 @@ test('every Node script decides it is the main module with isMain, which resolve
   const naive = /import\.meta\.url\s*===|===\s*import\.meta\.url|fileURLToPath\(import\.meta\.url\)\s*===|===\s*fileURLToPath\(import\.meta\.url\)(?!\))|pathToFileURL\(process\.argv\[1\]/;
   const bad = files.filter((f) => naive.test(read(join(PADDOCK, f))) && !f.endsWith('ci-actions.test.mjs'));
   assert.deepEqual(bad, [], 'compare real paths: isMain(import.meta.url) from conformance/src/util/is-main.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'paddock-ismain-'));
+  const root = makeTempDir('paddock-ismain-');
   writeFileSync(join(root, 'a.mjs'), '');
   symlinkSync(join(root, 'a.mjs'), join(root, 'b.mjs'));
   const url = pathToFileURL(realpathSync(join(root, 'a.mjs'))).href;
@@ -778,7 +792,7 @@ function runStableWorkspace(os, root, over = {}) {
 }
 
 function stableFixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-stable-')));
+  const root = realpathSync(makeTempDir('paddock-stable-'));
   mkdirSync(join(root, 'home'));
   mkdirSync(join(root, 'work', 'abc', 'hostexecutor'), { recursive: true });
   writeFileSync(join(root, 'work', 'abc', 'hostexecutor', 'Cargo.toml'), 'x');
@@ -1001,7 +1015,7 @@ test('paddock-dev has the same nextest ci profile as the crates, with no time li
 
 /** Runs host-tools' script with a PATH of shims; `nextest` is the version the shim `cargo-nextest` reports. */
 function runHostTools(os, { kept = null, onPath = null, curl = null } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-host-tools-')));
+  const root = realpathSync(makeTempDir('paddock-host-tools-'));
   const body = read(join(PADDOCK, 'conformance', 'ci', 'host', 'host-tools.sh'));
   const version = /^VERSION=(\S+)$/m.exec(body)[1];
   const shim = (dir, v) => {
@@ -1059,7 +1073,7 @@ const ciContract = (app) => JSON.parse(read(join(PADDOCK, 'apps', app, 'paddock.
 
 /** Runs conformance/ci/build-folder.sh for `os` on a scratch Cargo workspace; returns what it wrote. */
 function runBuildFolder(os, { include = true, name = 'spotter-rust', slot = 's1' } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-build-folder-')));
+  const root = realpathSync(makeTempDir('paddock-build-folder-'));
   const ws = join(root, 'ws');
   mkdirSync(join(ws, '.cargo'), { recursive: true });
   writeFileSync(join(ws, '.cargo', 'config.toml'), include ? 'include = [{ path = "ci.toml", optional = true }]\n' : '[alias]\n');
@@ -1295,7 +1309,7 @@ test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared
 });
 
 function runNodeCaches(os, env = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-node-caches-')));
+  const root = realpathSync(makeTempDir('paddock-node-caches-'));
   mkdirSync(join(root, 'ws', 'ui', '.angular', 'cache'), { recursive: true });
   writeFileSync(join(root, 'ws', 'ui', '.angular', 'cache', 'stale'), '');
   const r = spawnSync('bash', ['-e', '-o', 'pipefail', join(PADDOCK, 'conformance', 'ci', 'host', 'node-caches.sh')], {
@@ -1601,7 +1615,7 @@ test("app-gates runs every command list through `./dev ci run <app> <phase>` (th
  * Runs conformance/ci/job-tmpdir.sh (the one implementation: the job-tmpdir action and job-isolation's acquire and release
  * call it) in a fake runner folder. The socket base goes under a scratch folder (PADDOCK_SOCKET_ROOT), never the real /tmp.
  */
-function runJobTmpdir(mode, { os = 'macOS', root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-'))), extra = {} } = {}) {
+function runJobTmpdir(mode, { os = 'macOS', root = realpathSync(makeTempDir('paddock-job-tmpdir-')), extra = {} } = {}) {
   if (mode !== 'sweep') mkdirSync(join(root, 'runner-temp'), { recursive: true });
   mkdirSync(join(root, 'sockets'), { recursive: true });
   const envFile = join(root, 'github-env');
@@ -1613,6 +1627,34 @@ function runJobTmpdir(mode, { os = 'macOS', root = realpathSync(mkdtempSync(join
   const exported = Object.fromEntries(read(envFile).split('\n').filter(Boolean).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
   return { ...r, root, exported };
 }
+
+test('the Removable Volumes sentence is the same in job-isolation.sh, job-tmpdir.sh and volume.rs', () => {
+  const sentence = (text) => /re-grant it in .*?, then rerun/.exec(text)?.[0];
+  const sources = ['conformance/ci/job-isolation.sh', 'conformance/ci/job-tmpdir.sh', 'tools/paddock-dev/src/ci_isolation/volume.rs'];
+  const found = sources.map((f) => sentence(read(join(PADDOCK, f))));
+  assert.ok(found.every(Boolean), `each file has the sentence: ${JSON.stringify(found)}`);
+  assert.equal(new Set(found).size, 1, `one distinct sentence in three files: ${JSON.stringify(found)}`);
+  assert.equal(sentence('no such text'), undefined, 'positive control: a file without it finds nothing');
+});
+
+test('job-tmpdir on macOS says Removable Volumes access first when the runner cannot look at its temp folder, not that it does not exist', { skip: process.getuid?.() === 0 }, () => {
+  const root = realpathSync(makeTempDir('paddock-job-tmpdir-'));
+  const locked = join(root, 'locked');
+  mkdirSync(locked);
+  chmodSync(locked, 0o000);
+  let r;
+  try {
+    r = runJobTmpdir('setup', { root, extra: { RUNNER_TEMP: join(locked, 'runner-temp') } });
+  } finally {
+    chmodSync(locked, 0o755);
+  }
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Removable Volumes access lost for the runner: cannot look at .*locked\/runner-temp/, r.stderr);
+  assert.doesNotMatch(r.stderr, /does not exist/);
+  const missing = runJobTmpdir('setup', { root, extra: { RUNNER_TEMP: join(root, 'no-such-folder') } });
+  assert.match(missing.stderr, /does not exist/, 'a folder that is simply missing keeps its own message');
+  assert.doesNotMatch(missing.stderr, /Removable Volumes/);
+});
 
 test('job-tmpdir: the job\'s temp folder is the runner\'s per-job folder, and its sockets get a short private folder of their own', () => {
   const first = runJobTmpdir('setup');
@@ -1656,7 +1698,7 @@ function fakeDiskutil(root, internal) {
 }
 
 test('job-tmpdir: on macOS an external work volume gets the job folder on the internal disk, logged with its reason, removed and swept', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-')));
+  const root = realpathSync(makeTempDir('paddock-job-tmpdir-'));
   const bin = fakeDiskutil(root, 'false');
   const internal = join(root, 'internal-tmp');
   const extra = { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_INTERNAL_TMP_ROOT: internal };
@@ -1689,7 +1731,7 @@ test('job-tmpdir: on macOS an external work volume gets the job folder on the in
 });
 
 test('job-tmpdir: on macOS an internal volume keeps the runner folder, on other systems the check never runs', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-')));
+  const root = realpathSync(makeTempDir('paddock-job-tmpdir-'));
   const bin = fakeDiskutil(root, 'true');
   const extra = { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_INTERNAL_TMP_ROOT: join(root, 'internal-tmp') };
   const r = runJobTmpdir('setup', { root, extra });
@@ -1697,7 +1739,7 @@ test('job-tmpdir: on macOS an internal volume keeps the runner folder, on other 
   assert.equal(r.exported.TMPDIR, join(root, 'runner-temp'));
   assert.ok(!existsSync(join(root, 'internal-tmp')));
   assert.match(r.stderr, /is the runner's own: its volume is internal/);
-  const ext = fakeDiskutil(realpathSync(mkdtempSync(join(tmpdir(), 'paddock-job-tmpdir-'))), 'false');
+  const ext = fakeDiskutil(realpathSync(makeTempDir('paddock-job-tmpdir-')), 'false');
   for (const os of ['Linux', 'Windows']) {
     const o = runJobTmpdir('setup', { os, extra: { PATH: `${ext}:/usr/bin:/bin`, PADDOCK_INTERNAL_TMP_ROOT: join(root, 'other') } });
     assert.equal(o.exported.TMPDIR, join(o.root, 'runner-temp'), `${os} is unchanged`);
@@ -1746,7 +1788,7 @@ function jobsWithHost() {
   for (const file of readdirSync(WORKFLOWS).filter((f) => f.endsWith('.yml'))) {
     for (const job of parseJobs(read(join(WORKFLOWS, file)))) {
       const runsOn = /^ {4}runs-on: (.+)$/m.exec(job.text)?.[1] ?? '';
-      const kind = !runsOn ? 'none' : /macos|windows|matrix\.os|inputs\./.test(runsOn) ? 'host' : 'container';
+      const kind = !runsOn ? 'none' : runsOn.trim() === 'ubuntu-latest' ? 'container' : 'host';
       out.push({ file, job, kind, where: `${file}:${job.id}` });
     }
   }
@@ -1775,17 +1817,9 @@ test('every job that runs check-temp-leaks gets its temp and socket folders firs
 test('every job on a macOS or Windows host gets the job temp folder (job-isolation acquire or job-tmpdir), and only job-tmpdir.sh sets TMPDIR', () => {
   // Exempt, with the reason: a job that checks nothing out and writes no file (none now).
   const exempt = new Map();
-  // Exempt, with the reason, though it checks out: the optional early build of ./dev (ADR 0126). It builds the tool in
-  // the CI home's shared tools folder, as the legs' own `build-jobs` step does before their job-isolation, and takes no slot (a slot held
-  // for the build would be one the legs may need). It must stay an optional job (`continue-on-error: true` on the job).
-  const optionalHostJobs = new Map([['ci.yml:dev-tool-prebuild', 'builds ./dev in the shared tools folder before any slot; the legs do the same in build-jobs']]);
-  for (const where of optionalHostJobs.keys()) {
-    const j = jobsWithHost().find((x) => x.where === where);
-    assert.ok(j && /^ {4}continue-on-error: true$/m.test(j.job.text), `${where}: still an optional job`);
-  }
   for (const { job, kind, where } of jobsWithHost()) {
-    if (kind !== 'host' || exempt.has(where) || optionalHostJobs.has(where)) continue;
-    assert.ok(setsJobTemp(job.text), `${where}: runs on a host without its own TMPDIR (the runner user's temp folder is local runs' too)`);
+    if (kind !== 'host' || exempt.has(where)) continue;
+    assert.ok(setsJobTemp(withLocalActions(job.text)), `${where}: runs on a host without its own TMPDIR (the runner user's temp folder is local runs' too)`);
   }
   for (const where of exempt.keys()) assert.ok(jobsWithHost().some((j) => j.where === where && !j.job.text.includes('actions/checkout')), `${where}: still exempt (no checkout)`);
   // One owner (ER-22): no workflow, action or CI script writes TMPDIR, TMP or TEMP itself. The check also refuses a local
@@ -1797,6 +1831,102 @@ test('every job on a macOS or Windows host gets the job temp folder (job-isolati
   assert.ok(files.length > 10, `the files to check were listed (${files.length})`);
   const found = files.filter((f) => f !== 'conformance/ci/job-tmpdir.sh').flatMap((f) => tempWriterLines(read(join(PADDOCK, f))).map((l) => `${f}: ${l.trim()}`));
   assert.deepEqual(found, [], 'only conformance/ci/job-tmpdir.sh sets the temp folder variables');
+});
+
+/**
+ * What may run before a host job has its own temp folder. On a Windows host Git bash's /tmp is the shared temp folder of the runner's
+ * user, and run 11070 (dev-tool-prebuild) lost it in the middle of a script ("could not find /tmp, please create!", then `mktemp`
+ * failed): only the job's own folder is the job's to keep. So the rule is a short list, not a search for what a script uses (a script
+ * or an action that makes a temp file is not seen by a search of the workflow text: dev-tool-publish.sh, the gitleaks action).
+ * Before the step that sets the folder (job-tmpdir, job-isolation's acquire, or build-jobs, which starts with job-tmpdir) a host job may
+ * have only: a checkout, a `cmd` step (Git bash on PATH), and the named steps below, each with the reason it needs no temp file.
+ */
+const OWN_TEMP_STEP = /^\.\/(?:\.paddock\/)?\.gitea\/actions\/(?:job-tmpdir|job-isolation|build-jobs)$/;
+// A setter with an `if:` of its own does not count: it may be skipped on the OS the job runs on (the `if: runner.os != 'Linux'` inside
+// build-jobs is in the action, not on the job's step).
+const setsOwnTemp = (step) => OWN_TEMP_STEP.test(step.uses ?? '') && !['release', 'remove'].includes(step.with?.mode) && step.if === undefined;
+const GIT_BASH_STEP = 'Git bash on PATH (Windows)';
+// The step is early only while it is this one: its name alone could hide any script behind the name.
+const GIT_BASH_RUN = [
+  'if not exist "%ProgramFiles%\\Git\\bin\\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)',
+  'echo %ProgramFiles%\\Git\\bin>>"%GITHUB_PATH%"',
+].join('\n');
+const isGitBashStep = (s) => s.name === GIT_BASH_STEP && s.shell === 'cmd' && (s.run ?? '').trim() === GIT_BASH_RUN;
+const stepLabel = (step) => step.name ?? step.uses ?? (step.run ?? '').trim().split('\n')[0].slice(0, 80);
+const EARLY_STEPS = new Map([
+  ['app-release.yml:bundle:Rehearsal guard', 'reads two environment variables and prints; no file'],
+  ['app-release.yml:bundle:The kit is this commit', 'compares two environment values; no file'],
+  ['debrief.yml:tauri-smoke:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
+  ['debrief.yml:bundle:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
+  ['run-test.yml:run-test:Check the inputs', 'validates inputs with `case`; no file'],
+  ['shell-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
+  ['workbench-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
+  ['shell-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
+  ['workbench-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
+  ['ci.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
+  ['ci.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
+]);
+// The installer jobs run their steps through the composite `bundle-app` action (rule 54, decision 784 e): its steps are the job's, in its
+// order, so the check reads them in place of the one `uses:` line (a composite that is itself a setter, like job-isolation, is never opened).
+const EXPANDED_ACTIONS = new Set(['bundle-app']);
+const expandedSteps = (steps) =>
+  steps.flatMap((s) => {
+    const m = /^\.\/\.gitea\/actions\/([\w-]+)$/.exec(s.uses ?? '');
+    return m && EXPANDED_ACTIONS.has(m[1]) ? parseYamlPackage(read(join(ACTIONS, m[1], 'action.yml'))).runs.steps : [s];
+  });
+/** The labels of the steps of a host job that come before its own temp folder and are not on the short list. */
+const stepsBeforeOwnTemp = (steps, where, allowed = EARLY_STEPS) => {
+  const at = steps.findIndex(setsOwnTemp);
+  return (at < 0 ? steps : steps.slice(0, at))
+    .filter((s) => !/^actions\/checkout@/.test(s.uses ?? '') && !isGitBashStep(s))
+    .map(stepLabel)
+    .filter((label) => !allowed.has(`${where}:${label}`));
+};
+
+test('only a checkout, a cmd step and the named early steps come before a host job has its own temp folder (positive controls included)', () => {
+  const shaped = (...steps) => steps;
+  // The reviewer's two examples: a script that makes a temp file, and an action that does.
+  const publish = shaped({ run: 'bash conformance/ci/dev-tool-publish.sh --ci-tier x' }, { uses: './.gitea/actions/job-tmpdir' });
+  const gitleaks = shaped({ uses: './.gitea/actions/gitleaks' }, { uses: './.gitea/actions/build-jobs' });
+  const never = shaped({ run: 'blog=$(mktemp)' });
+  const fine = shaped({ uses: 'actions/checkout@abc' }, { name: 'Git bash on PATH (Windows)', shell: 'cmd', run: GIT_BASH_RUN }, { uses: './.gitea/actions/job-isolation' }, { run: 'mktemp' });
+  // The right name with another script, or another shell, is not the Git bash step.
+  const named = shaped({ name: 'Git bash on PATH (Windows)', shell: 'cmd', run: 'bash -c mktemp > %TEMP%\\x' }, { uses: './.gitea/actions/job-tmpdir' });
+  const otherShell = shaped({ name: 'Git bash on PATH (Windows)', shell: 'bash', run: GIT_BASH_RUN }, { uses: './.gitea/actions/job-tmpdir' });
+  // A cmd step that starts bash and writes to %TEMP% is not the Git bash step.
+  const cmdBash = shaped({ name: 'Make a temp file', shell: 'cmd', run: 'bash -c mktemp > %TEMP%\\x' }, { uses: './.gitea/actions/job-tmpdir' });
+  // A setter that may be skipped does not count.
+  const skipped = shaped({ uses: './.gitea/actions/job-isolation', if: "runner.os == 'macOS'" }, { run: 'mktemp' });
+  assert.deepEqual(stepsBeforeOwnTemp(publish, 'x.yml:j'), ['bash conformance/ci/dev-tool-publish.sh --ci-tier x']);
+  assert.deepEqual(stepsBeforeOwnTemp(gitleaks, 'x.yml:j'), ['./.gitea/actions/gitleaks']);
+  assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j'), ['blog=$(mktemp)'], 'no step that sets the folder at all');
+  assert.deepEqual(stepsBeforeOwnTemp(cmdBash, 'x.yml:j'), ['Make a temp file']);
+  assert.deepEqual(stepsBeforeOwnTemp(named, 'x.yml:j'), ['Git bash on PATH (Windows)'], 'the name alone is not enough');
+  assert.deepEqual(stepsBeforeOwnTemp(otherShell, 'x.yml:j'), ['Git bash on PATH (Windows)'], 'nor is the name with another shell');
+  assert.deepEqual(stepsBeforeOwnTemp(skipped, 'x.yml:j'), ['./.gitea/actions/job-isolation', 'mktemp'], 'a setter with an if is not the setup');
+  assert.deepEqual(stepsBeforeOwnTemp(fine, 'x.yml:j'), [], 'a checkout, a cmd step, then the folder: fine, and what follows is free');
+  assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j', new Map([['x.yml:j:blog=$(mktemp)', 'reason']])), [], 'a listed step is allowed');
+  assert.deepEqual(stepsBeforeOwnTemp(shaped({ uses: './.gitea/actions/job-isolation', with: { mode: 'release' } }), 'x.yml:j'), ['./.gitea/actions/job-isolation'], 'a release is not the setup');
+  const found = [];
+  const used = new Set();
+  for (const file of readdirSync(WORKFLOWS).filter((f) => f.endsWith('.yml'))) {
+    const jobs = parseYamlPackage(read(join(WORKFLOWS, file))).jobs ?? {};
+    for (const { where, kind, job } of jobsWithHost().filter((j) => j.file === file && j.kind === 'host')) {
+      const steps = expandedSteps(jobs[job.id]?.steps ?? []);
+      for (const label of stepsBeforeOwnTemp(steps, where)) found.push(`${where}: ${label}`);
+      for (const s of steps) if (EARLY_STEPS.has(`${where}:${stepLabel(s)}`)) used.add(`${where}:${stepLabel(s)}`);
+    }
+  }
+  assert.deepEqual(found, [], 'a host job runs a step before its own temp folder that is not on the short list (EARLY_STEPS, with a reason)');
+  assert.deepEqual([...EARLY_STEPS.keys()].filter((k) => !used.has(k)), [], 'an entry of the short list names a step that is not there any more');
+});
+
+test('build-jobs starts with the job temp folder step (before its own bash and the ./dev tool cache), on macOS and Windows, never in a Linux container', () => {
+  const steps = parseYamlPackage(read(join(ACTIONS, 'build-jobs', 'action.yml'))).runs.steps;
+  assert.equal(steps[0].uses, './.gitea/actions/job-tmpdir', 'its first step');
+  assert.equal(steps[0].if, "runner.os != 'Linux'", 'not in a Linux container (one job per host there; its TMPDIR is its own already)');
+  assert.ok(!steps[0].with || !steps[0].with.mode || steps[0].with.mode === 'setup');
+  assert.ok(steps.findIndex((s) => s.uses === './.gitea/actions/dev-tool-cache') > 0, 'before the ./dev tool cache');
 });
 
 /**
@@ -1871,7 +2001,7 @@ test('ci-home.sh is always assigned first: no workflow or action line takes it i
 });
 
 test('ci-home: PADDOCK_CI_HOME relocates the CI home, a missing relocated home stops the job, and nothing hard-codes the default', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-ci-home-')));
+  const root = realpathSync(makeTempDir('paddock-ci-home-'));
   const run = (env) => spawnSync('bash', [join(PADDOCK, 'conformance', 'ci', 'ci-home.sh')], { env: { PATH: '/usr/bin:/bin', ...env }, encoding: 'utf8' });
   const def = run({ HOME: join(root, 'home') });
   assert.equal(def.status, 0, def.stderr);
@@ -2086,7 +2216,7 @@ test('build-jobs sets no job, thread or worker number for any runner class, spli
   ];
   for (const env of cases) {
     for (const args of [[], ['3']]) {
-      const dir = mkdtempSync(join(tmpdir(), 'build-jobs-'));
+      const dir = makeTempDir('build-jobs-');
       const envFile = join(dir, 'github-env');
       const r = buildJobs({ ...env, GITHUB_ENV: envFile }, args);
       assert.equal(r.status, 0, r.stderr);
@@ -2268,7 +2398,7 @@ test('the plan job guard keeps CI green under the documented C100 rollback (--wa
   assert.ok(at > 0, 'the guard step exists');
   const block = /run: \|\n((?: {10}.*\n|\n)+)/.exec(ci.slice(at))[1].replace(/^ {10}/gm, '');
   const run = (line) => {
-    const dir = mkdtempSync(join(tmpdir(), 'guard-'));
+    const dir = makeTempDir('guard-');
     mkdirSync(join(dir, '.gitea', 'workflows'), { recursive: true });
     for (const f of ['ci.yml', 'nightly.yml']) writeFileSync(join(dir, '.gitea', 'workflows', f), `jobs:\n  x:\n    steps:\n${line}\n`);
     const r = spawnSync('bash', ['-c', block], { cwd: dir, encoding: 'utf8' });
@@ -2341,6 +2471,17 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
     tagJobs += 1;
   }
   assert.equal(tagJobs, 6, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: the three that take a host slot, conformance, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) set it on their ./dev steps only (WP-3 review)');
+  // The landing run's installer job (rule 54, decision 784 e) is the one job of ci.yml that downloads no tool and holds no read credential, and
+  // this is why: its steps run `tauri build` of the commit's own code (build scripts, proc macros), so no secret may be in its environment
+  // (ER-54). PADDOCK_DEV_DOWNLOAD=0 makes the kit take its shell route (kit.sh release_reason). That route is NOT "no ./dev": on a host
+  // (macOS, Windows) `job-isolation acquire` runs the host's tool for its slot (run 11185: a Windows leg waited 2 m 45 s for its build), so
+  // the job's text must not claim it (the claim was false once and nothing caught it).
+  const landingBundle = jobsOf('ci.yml').find((j) => j.id === 'bundle');
+  assert.ok(landingBundle, 'ci.yml has the landing run\'s bundle job');
+  assert.match(landingBundle.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, 'ci.yml:bundle downloads no tool (the kit takes its shell route)');
+  assert.doesNotMatch(landingBundle.text, /no \.\/dev is built or started|builds and runs no \.\/dev|pays no tool build/, 'ci.yml:bundle: a host leg runs the built tool for its slot, so the text must not say no ./dev runs');
+  assert.match(readFileSync(join(PADDOCK, 'conformance', 'ci', 'job-isolation.sh'), 'utf8'), /dev_tool ci slot acquire/, 'positive control: the shell route of job-isolation acquire does run the tool, which is what the text above says');
+  assert.doesNotMatch(landingBundle.text, /PADDOCK_DEV_TOKEN|secrets\./, 'ci.yml:bundle holds no secret');
   const root = join(PADDOCK, '.gitea');
   const texts = [...workflowTexts()].map(([f, t]) => [f, t]);
   for (const d of readdirSync(join(root, 'actions'))) {
@@ -2400,7 +2541,7 @@ function tagRuleProblems(file, text, isAction = false) {
     for (const step of parseSteps(job.text)) {
       const own = TAG_RULE.test(step.text);
       if (/^\s*PADDOCK_DEV_TOKEN:/m.test(step.text) && !own && !jobRule) problems.push(`${file}:${job.id}:${step.line}: a step env has PADDOCK_DEV_TOKEN but neither it nor the job has the tag rule`);
-      if (/actions\/job-isolation\b/.test(step.text) && !jobRule) problems.push(`${file}:${job.id}:${step.line}: job-isolation runs ./dev, the job env has no tag rule`);
+      if (/actions\/(?:job-isolation|bundle-app)\b/.test(step.text) && !jobRule) problems.push(`${file}:${job.id}:${step.line}: job-isolation runs ./dev, the job env has no tag rule`);
       if (/(?:^|[\s"(=;&|])\.\/dev\s/m.test(step.text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')) && !own && !jobRule) problems.push(`${file}:${job.id}:${step.line}: runs ./dev without the tag rule in the step or job env`);
     }
   }

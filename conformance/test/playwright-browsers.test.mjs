@@ -4,16 +4,16 @@
 // signer are stand-ins here, so nothing is installed or signed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { makeTempDir } from './helpers.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'ci', 'playwright-browsers.sh');
 
 function machine(os) {
-  const root = mkdtempSync(join(tmpdir(), 'paddock-pw-browsers-'));
+  const root = makeTempDir('paddock-pw-browsers-');
   const bin = join(root, 'bin');
   const log = join(root, 'calls.log');
   spawnSync('mkdir', ['-p', bin, join(root, 'home')]);

@@ -1036,6 +1036,28 @@ fn a_trace_of_the_wrapper_never_prints_what_a_config_holds() {
     assert_ne!(f.both(&[]).0, before);
 }
 
+/// The local sccache's machine file names its shim in `[build] rustc-wrapper`, and every worktree of another pin rewrites it: that must
+/// not change the tool's hash (each change made every worktree build the tool again: 190 s and 110 s in one landing). The wrapper and the
+/// tool agree (`both`); another target or a flag in the same file still changes the hash.
+#[cfg(unix)]
+#[test]
+fn a_config_that_only_names_the_compile_wrapper_does_not_change_the_hash_but_a_target_or_a_flag_does() {
+    let f = Fixture::new();
+    let config = f.cargo_home.path().join("config.toml");
+    let none = f.both(&[]).0;
+    let wrapper = |p: &str| format!("# Written by `./dev sccache env`\n[build]\nrustc-wrapper = \"{p}\"\n");
+    std::fs::write(&config, wrapper("/h/tools/sccache/a/shim/sccache")).unwrap();
+    assert_eq!(f.both(&[]).0, none, "a wrapper alone does not count");
+    std::fs::write(&config, wrapper("/h/tools/sccache/b/shim/sccache")).unwrap();
+    assert_eq!(f.both(&[]).0, none, "another wrapper path: the same hash");
+    std::fs::write(&config, format!("{}target = \"wasm32-unknown-unknown\"\n", wrapper("/h/x"))).unwrap();
+    let wasm = f.both(&[]).0;
+    assert_ne!(wasm, none, "another target counts");
+    std::fs::write(&config, format!("{}rustflags = [\"-Cx\"]\n", wrapper("/h/x"))).unwrap();
+    assert_ne!(f.both(&[]).0, none, "a flag counts");
+    assert_ne!(f.both(&[]).0, wasm);
+}
+
 #[cfg(unix)]
 #[test]
 fn on_a_ci_runner_the_tool_never_lives_on_the_kept_mount_and_an_explicit_home_still_wins() {

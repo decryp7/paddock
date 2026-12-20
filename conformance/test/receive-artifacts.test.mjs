@@ -1,20 +1,20 @@
 // conformance/ci/receive-artifacts.mjs: an archive of another job never chooses a path, a name or a size (ER-54).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
+import { makeTempDir } from './helpers.mjs';
 import { crc32, parseArgs, readEntries } from '../ci/receive-artifacts.mjs';
 
 const script = fileURLToPath(new URL('../ci/receive-artifacts.mjs', import.meta.url));
 const made = [];
 after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
 const folder = () => {
-  const d = mkdtempSync(join(tmpdir(), 'receive-artifacts-'));
+  const d = makeTempDir('receive-artifacts-');
   made.push(d);
   return d;
 };
@@ -329,7 +329,7 @@ test('an archive that is anything but the expected entries is refused', () => {
 });
 
 test('a path that leaves the folder and an unclear command line are refused', async () => {
-  for (const path of ['../x', 'a/../../x', join(tmpdir(), 'x')]) {
+  for (const path of ['../x', 'a/../../x', join(folder(), 'x')]) {
     const cwd = folder();
     const r = await receive(cwd, { tool: zip([{ name: 'a' }]) }, ['--max-bytes', '1000', '--artifact', 'tool', '--entry', `a=${path}`]);
     assert.equal(r.code, 1, r.out);

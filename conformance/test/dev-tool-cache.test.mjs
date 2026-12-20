@@ -3,20 +3,20 @@
 // and is saved only after the tool reported its own hash, and the summary never shows a failed save as a pass (ER-33).
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { symlinkSync } from 'node:fs';
 import { test } from 'node:test';
 import { PADDOCK } from './helpers.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'dev-tool-cache.sh');
 const HASH = 'a'.repeat(40);
 
 /** A repository root whose `dev` answers --wrapper-hash and `self hash` as the test says. */
 function fixture({ state = 'clean', embedded = HASH, stderr = '' } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-dev-tool-cache-')));
+  const root = realpathSync(makeTempDir('paddock-dev-tool-cache-'));
   const dev = `#!/bin/sh
 case "$1" in
   --wrapper-hash) { printf 'dev: hash ${HASH} inputs: stand-in\\n' >&2; printf '${HASH}\\n${state}\\n'; } ;;

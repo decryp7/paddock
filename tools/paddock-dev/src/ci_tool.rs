@@ -171,6 +171,13 @@ impl ToolCall {
         self
     }
 
+    /// A variable this call set itself is taken out again, and the caller's one is not passed either: the program never sees it.
+    pub fn without_own(mut self, name: &str) -> ToolCall {
+        self.env.retain(|(k, _)| k != name);
+        self.unset.push(name.to_string());
+        self
+    }
+
     /// The child's environment: the base list and the passed names from `parent`, then the call's own variables.
     pub fn child_env(&self, parent: &HashMap<String, String>) -> Vec<(String, String)> {
         let keep = |k: &str| {
