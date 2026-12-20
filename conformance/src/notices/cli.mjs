@@ -23,6 +23,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseContract } from '../util/fs.mjs';
 import { lf, nonPermissive, npmPackages, render, rustCrates } from './generate.mjs';
 
 const MANY = new Set(['manifest', 'out', 'rust-json']);
@@ -110,7 +111,7 @@ export function main(argv, { log = console.log, err = console.error, exec } = {}
     let componentRel = [];
     if (o.config) {
       const file = resolve(root, o.config);
-      const n = JSON.parse(readFileSync(file, 'utf8')).notices;
+      const n = parseContract(o.config, readFileSync(file, 'utf8')).notices;
       if (!n) throw new Error(`${o.config} has no "notices" block ({ "name": "<product>", "manifests": [...], "npm": "app", "out": [...] })`);
       base = dirname(file);
       name = o.app ?? n.name;

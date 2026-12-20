@@ -5970,3 +5970,15 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   range that `origin/main` lacks, through the one selection (`merge_check::merges_not_in`) that `./dev land` uses too. A reason line
   (`Hunks-dropped:`, `Reverted:`, `Tests-removed:`) counts only in the merge commit's own message, so the red text says the merge is made again with
   the line in it; a line in a later commit answers nothing.
+
+## A list of Dyno's contract never ran: its key was in the file twice (2026-12-20, fix/ci-contract-duplicate-keys, ER-21, ER-33)
+
+- **What happened:** `apps/dyno/paddock.ci.json` held `rustChecks` twice. Two branches had each added the key, d6b913a770 (a line that prints the
+  open-file limit) and 3a3345a7b4 (three Cargo checks); the merge 604b70997e of 2026-11-09 kept both without a conflict. JSON takes the last one,
+  so the first list did not run for six weeks, and nothing said so.
+- **Fix:** one list, in the file's order. The readers of a contract of the checked-out tree refuse a key that one object holds twice, at any depth,
+  with the file, the key and both lines: `ci_run::contract::parse` in Rust, `parseContract` in JavaScript, held to the same old file and the same
+  cases (`conformance/contract-key-cases.json`). The CI model is one of them, so the push and CI are red on it.
+- **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
+  such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
+  a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.
