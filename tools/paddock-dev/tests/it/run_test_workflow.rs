@@ -121,6 +121,9 @@ fn problems(text: &str) -> Vec<String> {
             .collect();
         match nextest.as_slice() {
             [line] => {
+                if !line.contains(" -u ACTIONS_RUNTIME_TOKEN ") {
+                    p.push("the tests see the runner's cache token: run nextest through `env -u ACTIONS_RUNTIME_TOKEN`".into());
+                }
                 for want in [
                     "--profile ci",
                     "--retries 0",
@@ -223,6 +226,14 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         (
             real.replacen("env -u ACTIONS_RUNTIME_TOKEN npm ci", "npm ci", 1),
             "npm ci sees the runner's cache token",
+        ),
+        (
+            real.replacen("-u ACTIONS_RUNTIME_TOKEN cargo nextest run", "cargo nextest run", 1),
+            "the tests see the runner's cache token",
+        ),
+        (
+            real.replacen("          sccache-backend: local\n", "          sccache-backend: s3\n", 1),
+            "a browser run sets up the shared compile cache",
         ),
         (
             real.replacen(
