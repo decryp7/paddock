@@ -16,6 +16,13 @@ Conventional Commits; one semver tag for the whole repo.
   server of another release than its pin says so once, naming both releases and `./dev sccache restart`. Known limit: the crate-level
   `env!("OUT_DIR")` used as a value gives checkout 2 the path of checkout 1 (docs/benchmarks.md); none of our code does that.
 
+### `paddock-testkit`: a copied git fixture holds the repository's files only
+- `git_fixture::copy_tree` leaves out the template's `.ready` marker, which `git add -A` in a test committed. An evicted template is renamed
+  away before it is deleted, so a process that dies meanwhile leaves no half of it under its name. A template the system refuses to rename
+  into place fails with that reason; before, the test got a folder that was not there.
+  A file where the template belongs is refused on every system; Windows replaced it. A change of the settings the kit writes into each
+  repository (`LF_CONFIG`) makes a new template.
+
 ### `paddock-proc`: a detached child sees only the variables its caller names
 - `spawn_detached` and `spawn_detached_clearing_handles` take a `DetachedEnv`: `Only(names)` clears the environment and gives back those names,
   the restricting variables and the marks by which a test or a scope ends what it started; `Session(reason)` gives everything but
