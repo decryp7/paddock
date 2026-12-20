@@ -272,6 +272,13 @@ pub struct WriteArgs {
     /// Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder).
     #[arg(long)]
     pub runner_reports: bool,
+    /// The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci` and vitest's
+    /// `vitest-*.json` of every `.angular/vitest-results`, none of it inside `node_modules` or `.git`. Added to the files named above.
+    #[arg(long)]
+    pub discover: Option<PathBuf>,
+    /// With `--discover`: the job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well.
+    #[arg(long)]
+    pub build_folder: Option<PathBuf>,
     /// The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`.
     #[arg(long)]
     pub job_name: Option<String>,
@@ -342,14 +349,29 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
         CliError::failure(format!("test-results write: {what}"))
             .with_hint("The job's result is unaffected; the readers read the job's log for the tests of this job.")
     };
+    let mut nextest = a.nextest.clone();
+    let mut vitest = a.vitest.clone();
+    // Seconds and folders of the search, and bytes and milliseconds of each file, are in the step's output (ER-27): a slow step names its cost.
+    let mut timing = Vec::new();
+    if let Some(root) = &a.discover {
+        let started = std::time::Instant::now();
+        let found = super::results_find::find_reports(root, a.build_folder.as_deref());
+        timing.push(format!(
+            "test results: searched {} in {} ms ({} folder(s) read): {} nextest, {} vitest report(s)\n",
+            root.display(),
+            started.elapsed().as_millis(),
+            found.folders,
+            found.nextest.len(),
+            found.vitest.len()
+        ));
+        let (have_n, have_v) = (nextest.clone(), vitest.clone());
+        nextest.extend(found.nextest.into_iter().filter(|f| !have_n.contains(f)));
+        vitest.extend(found.vitest.into_iter().filter(|f| !have_v.contains(f)));
+    }
     let mut lines = Vec::new();
     let mut seen = Vec::new();
     let mut left_out = Vec::new();
-    for (tool, files) in [
-        (Tool::Nextest, &a.nextest),
-        (Tool::Playwright, &playwright),
-        (Tool::Vitest, &a.vitest),
-    ] {
+    for (tool, files) in [(Tool::Nextest, &nextest), (Tool::Playwright, &playwright), (Tool::Vitest, &vitest)] {
         let mut mine: Vec<Line> = Vec::new();
         let mut read_any = false;
         for f in files {
@@ -357,10 +379,21 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
                 left_out.push(why);
                 continue;
             }
+            let read_at = std::time::Instant::now();
             let Ok(text) = std::fs::read_to_string(f) else { continue };
+            let read_ms = read_at.elapsed().as_millis();
             read_any = true;
             seen.push(f.display().to_string());
-            mine.extend(adapt(tool, &text).into_iter().filter(|l| !matches!(l, Line::End { .. })));
+            let parse_at = std::time::Instant::now();
+            let adapted = adapt(tool, &text);
+            timing.push(format!(
+                "test results: {}: {} B, read {read_ms} ms, parsed {} ms, {} test(s)\n",
+                f.display(),
+                text.len(),
+                parse_at.elapsed().as_millis(),
+                adapted.iter().filter(|l| matches!(l, Line::Test { .. })).count()
+            ));
+            mine.extend(adapted.into_iter().filter(|l| !matches!(l, Line::End { .. })));
         }
         if read_any {
             let n = mine.iter().filter(|l| matches!(l, Line::Test { .. })).count();
@@ -395,7 +428,11 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
             })
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
-    let skipped: String = left_out.iter().map(|w| format!("test results: {w}\n")).collect();
+    let skipped: String = timing
+        .iter()
+        .cloned()
+        .chain(left_out.iter().map(|w| format!("test results: {w}\n")))
+        .collect();
     let text = if lines.is_empty() && !left_out.is_empty() {
         // The job ran tests (reports exist) and every one was thrown away: a counted warning, never a quiet line (run 10753).
         format!(
@@ -403,7 +440,7 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
             left_out.len()
         )
     } else if lines.is_empty() {
-        "test results: no native report read; the readers read the log\n".to_string()
+        format!("{skipped}test results: no native report read; the readers read the log\n")
     } else {
         format!(
             "{skipped}test results written: {} ({} line(s) from {})\n",
@@ -487,6 +524,8 @@ mod tests {
             newer_than: marker,
             since_job_start: false,
             runner_reports: false,
+            discover: None,
+            build_folder: None,
             output: None,
         };
         // Stale: nothing is written, and the report says which file was left out.
@@ -516,6 +555,8 @@ mod tests {
             newer_than: None,
             since_job_start: false,
             runner_reports: false,
+            discover: None,
+            build_folder: None,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),
@@ -540,6 +581,8 @@ mod tests {
             newer_than: None,
             since_job_start: false,
             runner_reports: false,
+            discover: None,
+            build_folder: None,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),
@@ -577,6 +620,8 @@ mod tests {
             newer_than: None,
             since_job_start: true,
             runner_reports: false,
+            discover: None,
+            build_folder: None,
             output: None,
         };
         let r = write_with(&args(vec![old.clone(), new.clone()], "both"), Some(&temp)).unwrap();
@@ -604,6 +649,74 @@ mod tests {
         // No reports at all (the job ran no test tool): nothing to warn about.
         let r = write_with(&args(vec![], "empty"), Some(&temp)).unwrap();
         assert!(!r.text.contains("::warning::"), "{}", r.text);
+    }
+
+    /// `--discover` finds the reports itself and the step's output carries the time lines: the search (milliseconds, folders read, files
+    /// found) and, per file, its bytes and its reading and parsing milliseconds (ER-27). A report inside `node_modules` is not read.
+    #[test]
+    fn discover_reads_the_reports_it_finds_and_the_output_gives_their_cost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("checkout");
+        let report = include_str!("../../tests/ci-runs/nextest-junit-r1.xml");
+        for place in ["crates/target/nextest/ci/junit.xml", "node_modules/p/target/nextest/ci/junit.xml"] {
+            let f = root.join(place);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, report).unwrap();
+        }
+        let a = WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join("out"),
+            newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
+            discover: Some(root.clone()),
+            build_folder: None,
+            job_name: None,
+            attempt: None,
+            output: None,
+        };
+        let r = write_with(&a, None).unwrap();
+        let line = |starts: &str| {
+            r.text
+                .lines()
+                .find(|l| l.starts_with(starts))
+                .unwrap_or_else(|| panic!("no `{starts}` line: {}", r.text))
+        };
+        let search = line("test results: searched");
+        assert!(
+            search.contains(" ms (") && search.contains("folder(s) read): 1 nextest, 0 vitest report(s)"),
+            "{search}"
+        );
+        let file = r
+            .text
+            .lines()
+            .find(|l| l.contains("junit.xml: ") && l.contains(" B, read "))
+            .expect(&r.text);
+        assert!(
+            file.contains(" ms, parsed ") && file.ends_with(" test(s)") && !file.contains("node_modules"),
+            "{file}"
+        );
+        assert!(
+            r.text.contains("test results written") && !r.text.contains("node_modules"),
+            "{}",
+            r.text
+        );
+        // Control: a root with no report writes nothing and still says what was searched.
+        let none = write_with(
+            &WriteArgs {
+                discover: Some(tmp.path().join("out")),
+                ..a
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            none.text.contains("searched") && none.text.contains("no native report read"),
+            "{}",
+            none.text
+        );
     }
 
     /// Every job that writes test results (uses the `job-record` action) also passes a step that makes the job's start marker (the
@@ -672,6 +785,8 @@ mod tests {
                     newer_than: None,
                     since_job_start: false,
                     runner_reports: false,
+                    discover: None,
+                    build_folder: None,
                     output: None,
                 },
                 None,
@@ -821,6 +936,8 @@ mod tests {
             newer_than: None,
             since_job_start: true,
             runner_reports: on,
+            discover: None,
+            build_folder: None,
             output: None,
         };
         write_with(&args("on", true), Some(&runner)).unwrap();

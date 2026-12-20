@@ -5007,3 +5007,20 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
+
+## 2026-12-20: Test results search: one bounded walk of the checkout (`ci test-results write --discover`, perf/test-results-write)
+
+- **Before (measured, CI run 11200, landing 51's ci.yml, Windows runner, job `crate (windows-latest)`, job 81305):** the `job-record` action's
+  "Write the test results" step took 56 s (13:47:20.8 to 13:48:17.2, then the upload): two `find "$root" -maxdepth 6` listings, then
+  `./dev ci test-results write` on 5 nextest files (5347 lines). The same step in `paddock-dev (windows-latest)` (job 81301, 1 file, 1238
+  lines) took 2.8 s in all, and in the Mac and Linux crate jobs the record and results steps together took 2 to 6 s. In the crate job the build
+  folder `crates/target` is inside the checkout, so the listings walked it. The split between the two listings and the tool's reading of the
+  files is **not measured**: the log has one timestamp at the start of the step and one at its end, and the 20 s between the two `bash.exe`
+  warnings (13:47:20.86 and 13:47:40.80) is the nearest sign that the listings account for it.
+- **Change:** the tool finds the reports itself (`ci_runs/results_find.rs`): `<build folder>/[<folder>/]nextest/ci/junit*.xml`, every
+  `target/nextest/ci/junit*.xml` and every `.angular/vitest-results/vitest-*.json` within the old reach, never entering `node_modules`, `.git`,
+  `target` or `.angular` otherwise. Its output names the search (milliseconds, folders read, files found) and each file (bytes, read and parse
+  milliseconds).
+- **Bound (test, a count and no clock):** a tree with `target/debug/deps` of 0 and of 300 folders reads the same number of folders (at most 12);
+  a full walk of the larger one reads over 600.
+- **After:** to come from the real run (the step's own time lines); not measured yet.
