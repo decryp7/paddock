@@ -6,20 +6,12 @@
 # C100 reads `cmd || code=$?` plus the tool as a gate because the tool is declared in .gitea/exit-tools.toml.
 # Recorded first green run: run 9990 on fix/dyno-screenshots-render-cause (209cf1743): 185 passed, screenshots current: passed, no warning;
 # run 9989 (ac9cc6a07) had shown the stale pictures as a warning before they were regenerated.
-# Runs only when Dyno's UI, its mock or the pictures change (push to main, paths below), on demand, and in the nightly safety net.
+# By hand only (decision 822 of 2026-12-20): no push, no nightly, no release gate; it blocks nothing. Dyno's release checklist (apps/dyno/docs/releasing.md,
+# "Before tagging") runs it before a tag, and the pictures it reports as out of date are refreshed then.
 name: dyno-screenshots
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/dyno/app/src/**"
-      - "apps/dyno/app/e2e/**"
-      - "apps/dyno/app/playwright.config.ts"
-      - "apps/dyno/docs/screenshots/**"
-      - "ui/projects/paddock-ui/**"
-      - ".gitea/workflows/dyno-screenshots.yml"
   workflow_dispatch:
     inputs:
       dispatch_id:

@@ -102,7 +102,8 @@ In this order, on one commit:
      starts. The Windows VM has no audio device, so only silence was seen there.
    Test VMs: revert the Windows VM to the `gui-session-tools` snapshot (not `clean-baseline`) and delete Tart clones afterwards.
 4. Re-measure the overhead numbers in `docs/architecture.md` on a quiet machine (roadmap G13) and refresh `docs/screenshots`
-   against the built screens (`npm run screenshots` in `app/`).
+   against the built screens (`npm run screenshots` in `app/`). Run the `dyno-screenshots` workflow by hand first (Actions > dyno-screenshots > Run
+   workflow; decision 822 of 2026-12-20: it runs only by hand and blocks nothing) and refresh the pictures it reports as out of date.
 5. Check the notes: the `CHANGELOG.md` section reads well (it is the first release's notes). For a later release:
    `git cliff --latest --config apps/dyno/cliff.toml --include-path 'apps/dyno/**'` (Conventional Commits; no attribution trailers).
 6. Tag **that same commit** (below). Any later commit means steps 2 and 3 are run again.
