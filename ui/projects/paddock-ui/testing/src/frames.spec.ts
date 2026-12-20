@@ -1,4 +1,3 @@
-/// <reference path="./jsdom.d.ts" />
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installFrameCheck, noFramesMessage, windowHasFrames, type FrameCheckEnvironment, type FrameSource } from './frames';
