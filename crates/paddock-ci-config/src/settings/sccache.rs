@@ -307,3 +307,12 @@ pub fn basedir_vars(roots: &[String], windows: bool) -> Vec<(String, String)> {
 /// left alone (no colour codes in piped output, incremental builds stay). docs/benchmarks.md, "Local keys against CI's".
 pub const CI_KEY_ENV: [(&str, &str); 2] =
     [("CARGO_INCREMENTAL", "0"), ("CARGO_TERM_COLOR", "always")];
+
+/// What every sccache CLIENT gets, in CI (setup-rust), in `./dev sccache env`, for the server's own calls and in the agents' shim: the
+/// one list (ER-22), so the two can no longer drift apart (a test reads the shim's exports against it). `SCCACHE_IGNORE_SERVER_IO_ERROR=1`
+/// (sccache 0.21.0, #2756) makes a client that cannot connect to or start the server (for example `Can't assign requested address`, errno 49,
+/// when a burst of compiles has used the Mac's ephemeral ports) run the compiler itself instead of failing the build. Cost: that compile
+/// runs plainly and is NOT cached, silently, so a dead server hides as slow builds. What stays visible: the probe's bypass line of the
+/// shim ("sccache shim: the cache server on port N did not answer a test compile ...", once per bypass window) and the `::warning::`
+/// lines of `./dev sccache env`; sccache 0.20.1 ignores the variable.
+pub const CLIENT_ENV: [(&str, &str); 1] = [("SCCACHE_IGNORE_SERVER_IO_ERROR", "1")];
