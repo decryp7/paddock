@@ -141,7 +141,7 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
     let intake = (!ranges.is_empty()).then(|| merged_intake::command(Some(root), ranges).map(|r| r.text).unwrap_or_default());
     let scope = if ranges.is_empty() { commits.join(", ") } else { ranges.join(", ") };
     if merges.is_empty() {
-        let mut text = format!("merge check: no merge in {scope} that origin/main lacks: nothing to read.");
+        let mut text = format!("merge check: no merge in {scope} that origin/main lacks: nothing to read; generators not run.");
         if let Some(i) = intake.filter(|i| !i.is_empty()) {
             text.push('\n');
             text.push_str(&i);
@@ -183,6 +183,10 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
             merges.len()
         ));
     }
+    text.push(
+        "generators not run (several merges or a range: the generator checks read one merge's checkout; `./dev merge check <merge>` runs them)"
+            .to_string(),
+    );
     if let Some(i) = intake.filter(|i| !i.is_empty()) {
         text.push(i);
     }

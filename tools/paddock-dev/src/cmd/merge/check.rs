@@ -68,6 +68,27 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let a = args;
     // Several merges, or a range: the one function a push row and `./dev land` share ([`merge_check::check_many`]).
     if a.commit.len() > 1 || !a.range.is_empty() {
+        // Options of the single-merge form that a call of many merges would silently ignore are refused (the same list as `--range`'s conflicts).
+        let ignored: Vec<&str> = [
+            (a.branch.is_some(), "--branch"),
+            (a.gates, "--gates"),
+            (a.write_reverted.is_some(), "--write-reverted"),
+            (a.heavy_generators, "--heavy-generators"),
+            (a.old_base_anyway.is_some(), "--old-base-anyway"),
+            (a.no_trial.is_some(), "--no-trial"),
+            (a.no_rule54.is_some(), "--no-rule54"),
+            (a.gates_base.is_some(), "--gates-base"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect();
+        if !ignored.is_empty() {
+            return Flow::Report(Err(paddock_cli::CliError::usage(format!(
+                "{} apply to one merge and are not read for several merges or a range.",
+                ignored.join(", ")
+            ))
+            .with_hint("Run `./dev merge check <merge>` for one merge with them, or drop them (several merges run no generator checks and no member gate).")));
+        }
         let many = crate::repo_root::repo_root(a.root.as_deref()).and_then(|root| merge_check::check_many(&root, &a.range, &a.commit));
         return Flow::Report(many);
     }

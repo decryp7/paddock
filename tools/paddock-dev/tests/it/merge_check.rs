@@ -709,7 +709,7 @@ fn a_range_without_a_merge_says_so_and_passes_and_a_merge_main_holds_is_not_the_
     // no merge in the range: said, not silent
     let (code, out) = r.check(&["--range", &format!("{merge}..HEAD")]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("no merge in"), "{out}");
+    assert!(out.contains("no merge in") && out.contains("generators not run"), "{out}");
     // main holds the (red) merge now: the range that holds it still passes, it is main's own old merge
     r.git(&["update-ref", "refs/remotes/origin/main", &merge]);
     let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
@@ -728,9 +728,16 @@ fn a_range_is_not_measured_when_origin_main_cannot_be_read_and_several_merges_ea
     let (code, out) = r.check(&[&merge, "HEAD", "--no-generators"]);
     assert_eq!(code, 5, "{out}");
     assert!(out.contains("[whole-file] docs/gates.toml"), "{out}");
-    // a range cannot be combined with the member gate
+    // a range cannot be combined with the member gate, and several merges refuse the options of the single form with a usage error
     let (code, out) = r.check(&["--range", &format!("{base}..HEAD"), "--gates"]);
     assert_ne!(code, 0, "{out}");
+    let (code, out) = r.check(&[&merge, "HEAD", "--gates", "--old-base-anyway", "why"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("--gates") && out.contains("--old-base-anyway") && out.contains("not read for several merges"),
+        "{out}"
+    );
+    assert!(!out.contains("[whole-file]"), "nothing was checked: {out}");
 }
 
 /// A repository where main adds `added` to `file` after the base, the branch edits another line of it, and the merge result is
