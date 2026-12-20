@@ -37,7 +37,7 @@ Heavy steps: through the Rust `throttle` (`throttle run <agent> -- <command>`, o
 
 - Commit subjects are 100 characters or fewer (the commit-msg hook rejects longer ones); put the detail in the body. After a rejected commit run `git diff --cached --stat` so staged files do not ride along with the next one.
 - No attribution anywhere: no Co-Authored-By, no "Generated with", no session trailers, in commits, PRs, code or docs.
-- Run the gates (including `./dev gates check`) and pre-push on the FINAL commit, not on an earlier one.
+- Run `./dev gates check` on the FINAL commit, not on an earlier one; the push hook runs the rest.
 - Never filter `git commit` or `git push` output (no grep, head or tail): a hook rejection hidden by a filter went unseen 3 times on 2026-11-13.
 - Base shared-tooling branches on the newest train head, not main, and name the in-flight mechanisms (branches that touch the same tool) in the brief.
 - Check IDs come from `./dev check new-id`, never picked by hand.
