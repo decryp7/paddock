@@ -621,7 +621,7 @@ jobs:
       - name: Install
         if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true' || needs.plan.outputs.icons == 'true'
         working-directory: .
-        run: npm ci
+        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
 
       # WCAG contrast of every text/background pair and colour-vision separation of the chart palette.
       - env:
@@ -764,7 +764,7 @@ jobs:
 
       - name: Install
         working-directory: .
-        run: npm ci
+        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
 
       - name: Reference app checks
         # CI names its ports (@decryp7/paddock-e2e refuses a default there: another job could hold it), one pair per shard.
@@ -836,16 +836,16 @@ jobs:
 
       - name: Install
         working-directory: .
-        run: npm ci
+        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
 
       - name: Reference app checks in WebKit
         run: |
-          npx playwright test --project=gallery-webkit --project=shell-demo-webkit --project=workbench-demo-webkit
+          env -u ACTIONS_RUNTIME_TOKEN npx playwright test --project=gallery-webkit --project=shell-demo-webkit --project=workbench-demo-webkit
 
       # Its own step: a red first suite must not hide the kit's own WebKit self-test (it ran after the first command under `bash -e`).
       - name: Test kit self-test in WebKit
         if: ${{ !cancelled() }}
-        run: npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
+        run: env -u ACTIONS_RUNTIME_TOKEN npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
 
       # The traces of failed tests (retain-on-failure, paddockTrace) and each failure's error context: nightly 9103's chart spec failed with
       # only its timeout in the log and nothing kept to show why.
@@ -1463,8 +1463,7 @@ jobs:
       PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
       # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # The read credential of that download is set on the steps that make ./dev only (tools/paddock-dev/tests/it/job_credentials.rs).
       CARGO_TERM_COLOR: always
     steps:
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders (the actions, their scripts, paddock-dev's inputs)
@@ -1513,9 +1512,13 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: ./.gitea/actions/kept-clone
         if: runner.os != 'Linux'
@@ -1531,6 +1534,8 @@ jobs:
           name: ${{ matrix.app }}-${{ github.job }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           components: clippy rustfmt
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
@@ -1585,7 +1590,7 @@ jobs:
 
       - name: Install
         if: runner.os == 'Linux'
-        run: npm ci
+        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
 
       - uses: ./.gitea/actions/app-gates
         with:

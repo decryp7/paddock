@@ -5800,3 +5800,14 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
   Open, cause unknown: `flows.spec.ts:743` passed on the retry (as `page-layout.spec.ts:59` did in run 11064). A failed attempt now leaves its page and browser errors in the log.
   Next: a failing reproduction for the open one first.
+
+## 2026-12-20: install scripts could read the download token of `./dev` (fix/ci-app-legs-token)
+
+- **What.** Eleven jobs gave the read token of the build-inputs store to the whole job, so the install scripts of every npm package could read it. `npm ci`
+  also saw `ACTIONS_RUNTIME_TOKEN`, which the runner puts into every step (three more jobs). Found by review of `run-test.yml`, which had copied ci.yml.
+- **Rule.** In a job that installs packages, only the steps that make `./dev` (`build-jobs`, `job-isolation`'s acquire, `setup-rust`) get the token. `npm ci` and the
+  contract commands (`ci_run::JOB_ENV_DROPPED`) run without both. `tools/paddock-dev/tests/it/job_credentials.rs` judges every workflow.
+- **A step that loses the token does not fail, it gets slow:** it builds the tool from source. The first step with the token records the job's answer
+  (`PADDOCK_DEV_JOB_DOWNLOAD`), and later steps run the tool it fetched. A step that did not find it prints `dev: building paddock-dev <hash>`.
+- **Open.** `app-release.yml`'s `bundle` job still has it for the whole job (its `npm ci` is inside `conformance/ci/tauri-bundle.sh`), and so have the jobs that only build Rust, whose
+  build scripts are foreign code too. Debrief's own npm and Playwright commands still see the runner's cache token.

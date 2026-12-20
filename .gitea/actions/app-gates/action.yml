@@ -126,6 +126,8 @@ runs:
         HOST_FILTER: ${{ inputs.host-filter }}
         WINDOWS_CLIPPY: ${{ inputs.windows-clippy }}
       run: |
+        # The app's tests and build scripts get no token of the runner's cache, as in `./dev ci run` (ci_run::JOB_ENV_DROPPED).
+        unset ACTIONS_RUNTIME_TOKEN
         set -uo pipefail
         status=0
         # A failed step prints one error annotation with its command and, for nextest, the failing tests (ER-27): the

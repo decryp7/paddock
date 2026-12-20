@@ -153,8 +153,7 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
-      # Read credential and tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # Tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b).
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     defaults:
       run:
@@ -163,12 +162,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Vitest and Playwright use their own worker defaults (user decision 652); no share of the host's cores is computed.
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       - uses: ./.gitea/actions/node-caches
         with:
           name: nightly-dialog-commands
       - name: Install
         working-directory: .
-        run: npm ci
+        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
       - name: Record the commands and the visited dialogs
         env:
           PW_PORT: "4330"
@@ -206,8 +207,7 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: always
-      # Read credential and tag rule for ./dev's prebuilt download (ADR 0022 R0b; a run for a tag builds from source).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # Tag rule for ./dev's prebuilt download (ADR 0022 R0b; a run for a tag builds from source).
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -221,11 +221,17 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation; after Git bash on Windows): setup-rust's sccache folder and port are this job's.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           tauri-linux-deps: "true"
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
@@ -239,6 +245,7 @@ jobs:
 
       - name: Build the shell demo
         run: |
+          unset ACTIONS_RUNTIME_TOKEN
           npm ci
           npm run build -w ui
           npm run shell-demo:build -w ui
@@ -649,7 +656,6 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # Generator builds go outside the checkout and the home folder (tools/paddock-dev generators/run.rs).
       PADDOCK_DEV_TARGET_DIR: /var/tmp/paddock-gen-builds
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
@@ -658,6 +664,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -665,7 +673,7 @@ jobs:
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
       - uses: ./.gitea/actions/node-caches
       - name: Install
-        run: npm ci
+        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
       # The Debrief store crates link the official libduckdb: the image's when it has the pinned version, else the pinned download
       # (as debrief.yml does before it builds the workspace).
       - name: libduckdb
