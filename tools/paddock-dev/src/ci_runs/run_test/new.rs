@@ -631,7 +631,7 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
             return Outcome::NotMeasured(format!("the results file of run {} could not be read: {why}", r.data["run"]));
         }
     };
-    let failures = tests
+    let failures: Vec<String> = tests
         .iter()
         .flat_map(|t| {
             let id = format!("{} {}", name(t, "binary"), name(t, "test"));
@@ -795,7 +795,7 @@ mod tests {
         // control: the results file holds it on windows.
         let ok = judge(&[linux(&["t::x"]), cell_for("windows", &["t::x", "t::win"], &[], ran("green", &["t::x", "t::win"], true, &[]))]);
         assert_eq!(ok.1, Exit::Ok);
-        assert!(ok.0.iter().any(|l| l.starts_with("not for linux: ws a t::win")), "{:?}", ok.0);
+        assert!(ok.0.iter().any(|l| l.starts_with("not for linux: a t::win")), "{:?}", ok.0);
         // planted: the windows results lack it.
         let planted = judge(&[linux(&["t::x"]), cell_for("windows", &["t::x", "t::win"], &[], ran("green", &["t::x"], true, &[]))]);
         assert_eq!(planted.1, Exit::NotMeasured);
@@ -890,7 +890,7 @@ mod tests {
             cell_for("windows", &[], &["t::x", "t::y"], Outcome::NotForSystem),
         ]);
         assert_eq!(unix_only.1, Exit::Ok);
-        assert!(unix_only.0.iter().any(|l| l.starts_with("not for windows: ws a t::x, ws a t::y")), "{:?}", unix_only.0);
+        assert!(unix_only.0.iter().any(|l| l.starts_with("not for windows: a t::x, a t::y")), "{:?}", unix_only.0);
         assert_eq!(
             unix_only.0.last().map(String::as_str),
             Some("2 new tests: 0 ran on both systems, 2 on linux only (not for windows)")
