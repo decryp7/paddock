@@ -32,7 +32,6 @@ enum Mode {
 
 struct FakeServer {
     port: u16,
-    mode: Arc<Mutex<Mode>>,
     requests: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     seen_compiles: Arc<AtomicU64>,
@@ -95,16 +94,11 @@ impl FakeServer {
         });
         FakeServer {
             port,
-            mode,
             requests,
             stop,
             seen_compiles,
             thread: Some(thread),
         }
-    }
-
-    fn set(&self, mode: Mode) {
-        *self.mode.lock().unwrap() = mode;
     }
 }
 
