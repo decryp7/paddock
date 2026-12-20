@@ -11,6 +11,12 @@ Conventional Commits; one semver tag for the whole repo.
   back. Debrief, Dyno, Pitwall, Pitcrew and Spotter now call `installTestKit()` (their other setup is unchanged). It found `dialog-fit-fonts.spec.ts`, which left a
   dead frame function for `throttle.spec.ts` (nightly 11095).
 
+### `./dev ci run-test`: one browser test N times
+- `--app <app> --spec <file:line> --project <browser> --repeat <1..200>` (Linux) repeats one Playwright test of an app on a pushed branch with the
+  app's own end-to-end commands, no retry and one worker, and reports passed, failed and not run. A failed repeat is red; fewer repeats
+  than asked, no test or a browser that does not start is never a pass. In `@decryp7/paddock-e2e`, `resultsReporters()` adds the
+  reporter that counts the repeats when `PW_REPEATS` is set.
+
 ### `@decryp7/paddock-e2e`: a failed test's page and browser errors are in the job log
 - A failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed
   requests, bounded and saying when it was cut, without address queries or the values of text fields. `resultsReporters()` now returns the failure context reporter on every run (before: nothing
