@@ -97,7 +97,7 @@ path = "junit.xml"
 [profile.member-audits]
 default-filter = '''
 (binary(it) & (
-    (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|queued_wait_lint|download_lint|fixture_inputs_lint|folder_time_lint|build_cost)::/))
+    (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|queued_wait_lint|download_lint|fixture_inputs_lint|folder_time_lint|build_cost|job_model|workflow_steps|contracts|packages|gate_rows_in_ci|run_test_workflow)::/))
     | test(/^check::(tree_)?live_/)
     | test(/^check_c[0-9]+::(tree_)?(live_|this_working_tree_)/)
     | test(/^check_engine::(tree_)?this_working_tree_/)
@@ -108,6 +108,7 @@ default-filter = '''
 ))
 | test(/::no_source_file_/)
 | (kind(lib) & test(/^repo_model::tests::graph_every_tracked_file_of_the_tree_has_an_owner/))
+| (kind(lib) & test(/^cli::command_tree_snapshot::/))
 '''
 # Every failure of the run is listed, as in the ci profile.
 fail-fast = false
