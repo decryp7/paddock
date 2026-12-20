@@ -160,7 +160,7 @@ fn every_cargo_workspace_of_a_contract_keeps_its_target_within_the_search() {
     // Control: a workspace one folder deeper than the reach is found, one at the reach is not.
     let at = "apps/x/src-tauri".to_string();
     assert_eq!(depth(&at) + 1, TARGET_DEPTH);
-    assert!(too_deep(&[at.clone()], TARGET_DEPTH).is_empty());
+    assert!(too_deep(std::slice::from_ref(&at), TARGET_DEPTH).is_empty());
     assert_eq!(too_deep(&[format!("{at}/deeper")], TARGET_DEPTH), vec![format!("{at}/deeper")]);
 }
 
@@ -177,7 +177,7 @@ fn every_angular_project_keeps_its_dot_angular_within_the_search() {
         Vec::<String>::new(),
         "their `.angular` lies deeper than ci_runs::results_find::ANGULAR_DEPTH"
     );
-    let at = "apps/x/app/ui".to_string();
-    assert!(too_deep(&[at.clone()], ANGULAR_DEPTH).is_empty());
+    let at = "apps/x/app".to_string();
+    assert!(too_deep(std::slice::from_ref(&at), ANGULAR_DEPTH).is_empty());
     assert_eq!(too_deep(&[format!("{at}/deeper")], ANGULAR_DEPTH).len(), 1);
 }

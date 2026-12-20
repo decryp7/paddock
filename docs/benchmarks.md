@@ -5027,7 +5027,7 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   found) and each file (bytes, read and parse milliseconds); a folder or a report that exists and cannot be read is a `::warning::` with its path and
   a `problem` line of that tool. The step also runs from the kept clone (`working-directory`), as the other steps do.
 - **Bound (test, a count and no clock):** a checkout with 0 and with 300 folders in each of `target/debug/deps`, `node_modules` and a build
-  folder beside it reads the same number of folders (at most 40); a full walk of the larger one reads over 1500.
+  folder beside it reads the same number of folders (exactly 25); a full walk of the larger one reads over 1500.
 - **After:** to come from the real run (the step's own time lines); not measured yet.
 - **A copy of the same mechanism, left as it is:** `conformance/ci/kept-clone.sh:172` (`unlink_caches`) searches the kept clone with
   `find "$stable" -maxdepth 6 -path '*/.angular/cache' -not -path '*/node_modules/*' -not -path "$stable/.git/*"`; `-not -path` does not prune, so

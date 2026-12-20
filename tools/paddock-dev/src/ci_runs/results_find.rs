@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 /// by name instead (`target/nextest/ci`, `.angular/vitest-results`).
 const NEVER_ENTERED: [&str; 2] = ["node_modules", ".git"];
 
-/// How deep below the root a `target` folder may lie and an `.angular` folder (`.angular/vitest-results/<file>` below it). The old listings
+/// How deep below the root a `target` folder may lie (a test checks every contract's cargo folder against it). The old listings
 /// (`find -maxdepth 6`) reached a `target` at depth 3; a demo app's `apps/<demo>/src-tauri/target` lies at depth 4 and their reports were never
 /// found, so `target` is read one level deeper than before (the Linux legs of the demos run nextest there).
 pub const TARGET_DEPTH: usize = 4;
+/// How deep below the root an `.angular` folder may lie (a test checks every `angular.json` folder against it).
 pub const ANGULAR_DEPTH: usize = 4;
 
 /// The reports found and how many folders were read to find them (the bound a test counts; never a wall clock).
