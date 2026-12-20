@@ -220,6 +220,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   MEASURED) lacks, four at a time, the same selection `./dev land` uses (`merge_check::merges_not_in`). It blocks, runs first, and runs on `sync/*`
   pushes. A red merge needs the reason line in its own message (a later commit does not count), so the merge is made again. The same command warns
   about reverts a merge takes in (the former `merged-revert-intake` row).
+  A push's base is the nearest commit the remote already has, so a merge that is already pushed is not read again at the next push; `./dev land`
+  reads every merge the branch adds that main lacks, on both its paths (it holds main, or main was merged in).
 - **Old-base block (user, 2026-11-25).** `./dev merge check` refuses a train member that lacks the train's base (the newest commit of
   main, or of the earlier train, the train has merged) with one `::error::`: merge origin/main into the member and rerun its gate;
   `--old-base-anyway "<reason>"` is the logged emergency override (`tools/paddock-dev/src/merge_check/stale_base.rs`).
