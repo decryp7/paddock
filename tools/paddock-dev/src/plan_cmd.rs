@@ -339,6 +339,14 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             // The text audits of the changed files (crate::text_audits): named NOT MEASURED below for an inactive app.
             let changed = crate::repo_model::changed_files(&history, &req).map_err(fail)?;
             crate::text_audits::annotate(&mut plan, &graph, &changed).map_err(fail)?;
+            // The whole-tree test class gates main in the landing run only (rule NEW-whole-tree-tests-always-run).
+            let landing_run = event == "workflow_dispatch"
+                && plan_app.is_none()
+                && env("PLAN_BASE").unwrap_or_default().trim().is_empty()
+                && !env("PLAN_LANDING_BASE").unwrap_or_default().trim().is_empty();
+            if let Some(line) = crate::plan_whole_tree::add_to_landing_plan(&mut plan, &changed, landing_run) {
+                log(&format!("::notice::{line}"));
+            }
             plan
         }
         // The model could not be built: every project in full (fail closed), said in the log.
@@ -609,7 +617,16 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         // paddock-dev is one package with about 2,700 tests: its Linux tests run as parallel nextest partitions (user decision 107a,
         // 2026-11-27; it has no coverage run, so every run splits). A narrowed leg stays whole.
         if key == "paddockDev" {
+            // The whole-tree class of a landing run (plan_whole_tree): its Linux leg splits like the full one and skips the lint steps
+            // (`part_extra` false on every part: no paddock-dev file changed).
+            let class_run = crate::plan_whole_tree::is_class_run(&plan);
+            if class_run {
+                legs_of.iter_mut().for_each(|l| l["whole_tree_class"] = serde_json::json!(true));
+            }
             legs_of = crate::plan_ci::partition_nextest_legs(legs_of, crate::plan_ci::LINUX_PARTITIONS);
+            if class_run {
+                legs_of.iter_mut().for_each(|l| l["part_extra"] = serde_json::json!("false"));
+            }
         }
         // Packages with a valid pass of the same key are left out of the legs' tests (never the declared filter: the run stays whole).
         let job = if key == "crates" { "crate" } else { "paddock-dev" };

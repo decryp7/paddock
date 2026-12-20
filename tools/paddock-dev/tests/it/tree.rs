@@ -1246,36 +1246,28 @@ fn whole_tree_class_clauses() -> Vec<String> {
 }
 
 #[test]
-fn graph_a_change_that_reaches_no_paddock_dev_file_still_runs_the_whole_tree_tests_on_linux_alone() {
-    // The files of run 11113's head (ui testing helpers, an app's test setup, a lessons entry): no paddock-dev file among them.
-    for f in [
-        "ui/projects/paddock-ui/testing/src/frames.ts",
-        "apps/spotter/app/src/test-setup.ts",
-        "docs/lessons.md",
-    ] {
-        let r = run(&[f]);
-        assert_eq!(r["paddockDev"], true, "{f}: the whole-tree tests read this file, so paddock-dev runs");
+fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_scss_file_and_an_app_file() {
+    // (a) one line in docs/, (b) one .scss in ui/, (c) one app's .ts (the files of run 11113's shapes): none reaches paddock-dev itself.
+    for f in ["docs/rules.md", "ui/projects/paddock-ui/scss/_tokens.scss", "apps/spotter/app/src/test-setup.ts"] {
+        let mut r = run(&[f]);
+        assert!(!r["paddockDev"].as_bool().unwrap_or(false), "{f} reaches no paddock-dev file by itself");
+        let mut trial = r.clone();
+        assert!(paddock_dev::plan_whole_tree::add_to_landing_plan(&mut trial, &[f.to_string()], false).is_none());
+        assert_eq!(trial["paddockDev"], r["paddockDev"], "{f}: a trial or branch run adds nothing");
+        assert!(paddock_dev::plan_whole_tree::add_to_landing_plan(&mut r, &[f.to_string()], true).is_some());
+        assert_eq!(r["paddockDev"], true, "{f}");
         let nextest = r["graph"]["paddock-dev"]["nextest"].as_str().unwrap_or("");
         for clause in whole_tree_class_clauses() {
-            assert!(nextest.contains(&clause), "{f}: the smoke set of paddock-dev holds {clause}, it is {nextest:?}");
+            assert!(nextest.contains(&clause), "{f}: {nextest:?}");
         }
-        assert!(
-            list(&r["graph"]["paddock-dev"]["modes"]).contains(&"smoke"),
-            "{f}: only the declared set runs, not the whole suite"
-        );
-        let legs = legs(&r, MatrixOpts::default());
-        assert!(legs.iter().all(|l| l["app"].is_null()), "{f}: no app leg is added by the whole-tree tests: {legs:?}");
+        let leg = legs(&r, MatrixOpts::default());
+        assert!(leg.iter().all(|l| l["app"].is_null() || l["app"] != "paddock-dev"), "{f}: {leg:?}");
     }
-}
-
-#[test]
-fn graph_the_declared_smoke_set_of_paddock_dev_holds_every_class_filter_of_test_cost() {
-    let text = std::fs::read_to_string(root().join("tools/paddock-dev/paddock.ci.json")).unwrap();
-    let doc: Value = serde_json::from_str(&text).unwrap();
-    let smoke = doc["graph"]["smoke"]["nextest"].as_str().unwrap();
-    for clause in whole_tree_class_clauses() {
-        assert!(smoke.contains(&clause), "paddock.ci.json graph.smoke.nextest lacks {clause} (src/test_cost.rs Class::filter)");
-    }
+    // (d) only prose no audit reads: nothing is added.
+    let mut p = run(&["docs/adr/0014-monorepo-under-paddock.md"]);
+    let before = p.clone();
+    assert!(paddock_dev::plan_whole_tree::add_to_landing_plan(&mut p, &["docs/adr/0014-monorepo-under-paddock.md".into()], true).is_some());
+    assert_eq!(p, before);
 }
 
 /// `live_` is not in the class on purpose: those tests judge a conformance check over the tree, and the conformance job runs the same

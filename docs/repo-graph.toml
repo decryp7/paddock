@@ -100,18 +100,6 @@ doc_owner = ["*.md", "*.txt", "LICENSE*", "*.svg"]
 doc_assets = ["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.svg"]
 
 [[input]]
-# The whole-tree test class of paddock-dev (src/test_cost.rs, ADR 0121: `graph_` and `tree_`) reads every tracked file, so any change can alter
-# its answer, and its own diff reaches no paddock-dev file (landing run 11113, 2026-12-20: four `graph_` tests red on a change to ui and app
-# test files). A plumbing reach runs the project's declared smoke set (tools/paddock-dev/paddock.ci.json `graph.smoke`, which holds the two
-# class filters), on Linux alone. `live_` tests are not in the class: the conformance job, in every plan, runs the same checks. Rule
-# NEW-whole-tree-tests-always-run.
-name = "whole-tree-tests"
-files = ["*"]
-reaches = ["project:paddock-dev"]
-reach = "plumbing"
-adds = true
-
-[[input]]
 name = "rust-toolchain"
 files = ["/rust-toolchain", "/rust-toolchain.toml"]
 reaches = ["all"]

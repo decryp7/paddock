@@ -204,7 +204,7 @@ pub fn partition_nextest_legs(legs: Vec<Value>, parts: usize) -> Vec<Value> {
     for leg in legs {
         let whole = leg["os"].as_str() == Some(LINUX)
             && leg["test_packages"].as_str().unwrap_or("").is_empty()
-            && leg["test_filter"].as_str().unwrap_or("").is_empty()
+            && (leg["test_filter"].as_str().unwrap_or("").is_empty() || leg["whole_tree_class"].as_bool() == Some(true))
             && leg["test_skip"].as_str().unwrap_or("").is_empty();
         if !whole || parts < 2 {
             out.push(leg);

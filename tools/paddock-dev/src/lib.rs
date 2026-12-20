@@ -173,6 +173,7 @@ pub mod kept_folders;
 pub mod local_sccache;
 pub mod mutants_gate;
 pub mod plan_graph;
+pub mod plan_whole_tree;
 pub mod repo_model;
 pub mod run_scope;
 pub mod safe_remove;
