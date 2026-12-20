@@ -373,7 +373,7 @@ static STATUS: LazyLock<Regex> = LazyLock::new(|| {
     use crate::nextest_log::{ITERATION, POSITION};
     re(&format!(
         r"^\s*({})\s+\[[^\]]*\]\s+{ITERATION}\s+{POSITION}\s+(\S+)\s+(\S.*?)\s*$",
-        &*crate::nextest_log::STATUS_WORDS
+        *crate::nextest_log::STATUS_WORDS
     ))
 });
 /// Whether `line` is a test's end line of a stress run, the one question of the test over the recorded logs.

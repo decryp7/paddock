@@ -87,7 +87,6 @@ static FLAKY_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"\((\d+) flaky\)"));
 // nextest prints `Cancelling due to` before the summary and `N/M tests were not run due to test failure` after it.
 static NOT_RUN: LazyLock<Regex> = LazyLock::new(|| re(r"tests? (?:were |was )?not run"));
 static CANCELLING: LazyLock<Regex> = LazyLock::new(|| re(r"Cancelling due to"));
-// `ABORT` and `LEAK-FAIL` have no capture (nor `SIG*`): they are taken as failure labels without a real log to check them.
 // The position in the parentheses is anything: a try that is not the last prints `(───)` (a retry has no number), so `TRY 1 FAIL` and
 // `TMT` lines are read too; only [`POSITION`] (digits, for the stress status lines of `ci run-test`) is stricter.
 /// The final status words of a test that passed, as cargo-nextest 0.9.154 prints them (read from the installed binary's strings; its
@@ -95,8 +94,8 @@ static CANCELLING: LazyLock<Regex> = LazyLock::new(|| re(r"Cancelling due to"));
 /// its long form `TIMEOUT-PASS` (passed with a timeout).
 pub const PASSED_WORDS: &[&str] = &["PASS", "LEAK", "TMPASS", "TIMEOUT-PASS"];
 /// The final status words of a test that did not pass, same source: `FAIL`; `LKFAIL` and `LEAK-FAIL`, `FL+LK` and `FAIL + LEAK` (failed,
-/// leaked handles); `TMT` and `TIMEOUT` (timed out); `ABORT` (and `SIG*`, below); `XFAIL`, whose meaning is not verified here, so it
-/// counts as not passed (never a quiet green, ER-33).
+/// leaked handles); `TMT` and `TIMEOUT` (timed out); `ABORT` (and `SIG*`, below); `XFAIL` (a test that could not be
+/// started; the pages nexte.st has on status levels and configuration do not define it), which is not a pass either way (ER-33).
 pub const FAILED_WORDS: &[&str] = &[
     "FAIL + LEAK",
     "FL+LK",
@@ -128,7 +127,7 @@ pub static STATUS_WORDS: LazyLock<String> = LazyLock::new(|| {
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
         r"^\s*(TRY \d+ )?({})(?: \d+/\d+)?\s+\[([^\]]*)\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)\s*$",
-        &*STATUS_WORDS
+        *STATUS_WORDS
     ))
 });
 
