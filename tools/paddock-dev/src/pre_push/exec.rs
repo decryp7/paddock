@@ -2029,15 +2029,27 @@ mod tests {
         let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 24 * 3600);
         // Ages 40, 20, 10, 3, 1 days; 2 newest always stay; the 20- and 40-day ones are over 14 days.
         let f = folders(now, &[(40, 0), (20, 0), (10, 0), (3, 0), (1, 0)]);
-        assert_eq!(retention_drops(&f, &LAND, now), vec![0, 1], "older than 14 days, beyond the newest 2");
+        assert_eq!(
+            retention_drops(&f, &LAND, now),
+            vec![0, 1],
+            "older than 14 days, beyond the newest 2"
+        );
         // The newest 2 stay whatever their age or size.
         let f = folders(now, &[(90, 5), (80, 5)]);
         assert_eq!(retention_drops(&f, &LAND, now), Vec::<usize>::new());
         // Over the limit: the oldest of the young ones go until the total fits (sizes 3 + 3 + 3 + 1 + 1 = 11 GiB, limit 4).
         let f = folders(now, &[(10, 3), (8, 3), (6, 3), (3, 1), (1, 1)]);
-        assert_eq!(retention_drops(&f, &LAND, now), vec![0, 1, 2], "11 GiB: the oldest go until 4 GiB fit; the newest 2 stay");
+        assert_eq!(
+            retention_drops(&f, &LAND, now),
+            vec![0, 1, 2],
+            "11 GiB: the oldest go until 4 GiB fit; the newest 2 stay"
+        );
         let f = folders(now, &[(10, 1), (8, 1), (6, 1), (3, 1), (1, 1)]);
-        assert_eq!(retention_drops(&f, &LAND, now), vec![0], "5 young folders of 1 GiB: 5 > 4 drops the oldest one only");
+        assert_eq!(
+            retention_drops(&f, &LAND, now),
+            vec![0],
+            "5 young folders of 1 GiB: 5 > 4 drops the oldest one only"
+        );
     }
 
     #[test]
@@ -2056,7 +2068,11 @@ mod tests {
                 assert!(drops_before.contains(&d), "{spec:?}: folder {d} would go now but stayed before");
             }
         }
-        assert_eq!(retention_drops(&folders(now, &[(0, 0), (0, 0), (0, 0)]), &before, now), vec![0], "the push gate's rule is unchanged");
+        assert_eq!(
+            retention_drops(&folders(now, &[(0, 0), (0, 0), (0, 0)]), &before, now),
+            vec![0],
+            "the push gate's rule is unchanged"
+        );
     }
 
     /// An executor whose heavy step got no slot: `throttle` exited 79 and its log says who held the slot.
@@ -3064,7 +3080,14 @@ exit $rc
                     .unwrap();
                 let new = d.path().join("new");
                 std::fs::create_dir(&new).unwrap();
-                prune_run_logs_with(d.path(), &Retention::newest_only(1), &gone, alive, linux, std::time::SystemTime::now());
+                prune_run_logs_with(
+                    d.path(),
+                    &Retention::newest_only(1),
+                    &gone,
+                    alive,
+                    linux,
+                    std::time::SystemTime::now(),
+                );
                 old.exists()
             };
             assert!(run(6 * day, true, &running), "Linux, under a week: kept");
