@@ -24,7 +24,7 @@ jobs:
       - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: d7e5a5a92ea16efc2bd1789b33d90a1e85f77281
+          ref: aecd89a919155a6cb4188a00c211cbe7c173cfff
           persist-credentials: false
           # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
           # A job that reads one of them is listed there as `reads` and is never given these lines.
