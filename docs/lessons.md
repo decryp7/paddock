@@ -5829,6 +5829,8 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **The first repair had a hole of the same class.** The download action unpacks before anything is compared. An archive entry
   `x/../../conformance/ci/dev-tool-publish.sh` replaced the script that then ran with the token (found in review, reproduced with the pinned
   version). Files from another job now come through `conformance/ci/receive-artifacts.mjs`: the caller names artifact, entry and path.
+- **Still open.** `ci.yml` gives the CI tier's write token to a step that starts `./dev` and the tool it uploads (`dev-tool-publish.sh --ci-tier`).
+  The role and hash checks belong in a step without the token; planned with the jobs whose read token is job-wide.
 
 ## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
 

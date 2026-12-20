@@ -439,6 +439,24 @@ fn one_bad_file_or_failed_upload_does_not_hold_back_the_others() {
     let (ok, err) = run(&store);
     assert!(!ok && err.contains("is not the file its build job named"), "{err}");
     assert_eq!(names(&store.order.lock().unwrap()), rest);
+
+    // The build job named its file, but the artifact never arrived (its upload timed out).
+    std::fs::remove_file(assets.path().join("dev-tool-linux").join(linux)).unwrap();
+    let store = Store::start(BTreeMap::new(), None);
+    let (ok, err) = run(&store);
+    assert!(
+        !ok && err.contains("linux: paddock-dev-x86_64-unknown-linux-gnu did not arrive"),
+        "{err}"
+    );
+    assert_eq!(names(&store.order.lock().unwrap()), rest);
+
+    // An earlier run stored the binary and stopped before its checksum, and this run's build has other bytes: no checksum for it.
+    std::fs::write(assets.path().join("dev-tool-linux").join(linux), "one").unwrap();
+    let half = BTreeMap::from([(format!("/generic/paddock-dev/{hash}/{linux}"), b"an earlier build".to_vec())]);
+    let store = Store::start(half, None);
+    let (ok, err) = run(&store);
+    assert!(!ok && err.contains("already exists under") && err.contains("differs"), "{err}");
+    assert_eq!(names(&store.order.lock().unwrap()), rest);
 }
 
 #[test]

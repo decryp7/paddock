@@ -17,7 +17,8 @@
 //   encrypted entry, zip64 and an unknown compression are refused. Sizes are limited while downloading and while unpacking.
 // - A name from the archive never becomes a path. A file goes to the path the caller wrote, only when nothing is there yet and no folder on the
 //   way is a link. Nothing of an artifact is written before all of it is checked.
-// - The runner's token goes to the artifact service only. The signed address must be on the same server, and no redirect is followed.
+// - The runner's token goes to the artifact service only. Of the signed address only the signature is used, on the service's own server and
+//   its one download path, so an answer can send the job nowhere else. No redirect is followed. The address is never printed.
 // - One bad artifact does not hold back the others: each is reported, and the exit code is 1. `--when ''` leaves an artifact out.
 //
 // For callers whose file names hold a version (the release jobs): a name that comes from a build job's output is foreign data too. Check it
@@ -31,7 +32,7 @@ import { dirname, isAbsolute, join, normalize, sep } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { isMain } from '../src/util/is-main.mjs';
 
-const ROUTE = 'twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL';
+const SERVICE = 'twirp/github.actions.results.api.v1.ArtifactService';
 const TIME_LIMIT_MS = 300_000;
 
 const CRC = Uint32Array.from({ length: 256 }, (_, n) => {
@@ -193,12 +194,20 @@ async function download(name, maxBytes, env) {
   };
   const asked = { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.ACTIONS_RUNTIME_TOKEN}` } };
   const body = JSON.stringify({ ...backendIds(env.ACTIONS_RUNTIME_TOKEN), name });
-  const answer = JSON.parse((await get(new URL(ROUTE, service), { ...asked, body }, 'asking for its address', 65_536)).toString('utf8'));
-  const signed = new URL(answer.signed_url ?? answer.signedUrl);
-  if (signed.host !== service.host) throw new Error(`its address is on ${shown(signed.host)}, not on the artifact service's server`);
-  // A signed address: the token stays here. Over the service's own protocol, so that an answer cannot turn https into http.
-  signed.protocol = service.protocol;
-  return get(signed, {}, 'its download', maxBytes);
+  const answer = (await get(new URL(`${SERVICE}/GetSignedArtifactURL`, service), { ...asked, body }, 'asking for its address', 65_536)).toString('utf8');
+  let signed;
+  try {
+    const { signed_url, signedUrl } = JSON.parse(answer);
+    signed = new URL(signed_url ?? signedUrl);
+  } catch {
+    // probe-quiet: the error text would quote the answer, and a signed address is a credential
+    throw new Error('asking for its address: an unreadable answer');
+  }
+  // Gitea builds the address from its own settings, so host and protocol may be the public ones where the runner knows an internal address.
+  const from = new URL(`${SERVICE}/DownloadArtifact`, service);
+  if (!signed.pathname.endsWith(from.pathname)) throw new Error('its address is not one of the artifact service (a storage address?)');
+  from.search = signed.search;
+  return get(from, {}, 'its download', maxBytes);
 }
 
 /** The command line, or an error that names what is wrong with it. */

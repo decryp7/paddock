@@ -37,6 +37,7 @@ Accepted: `publish` waits for the Mac leg, so a busy Mac delays the other two fi
 
 ## Enforced by
 
-`tools/paddock-dev/tests/it/dev_tool_workflow.rs` (one step holds the token, and only the known steps are in its job), `dev_tool_publish.rs` (what is
+`tools/paddock-dev/tests/it/dev_tool_workflow.rs` (one step holds the token, only the known steps are in its job, and no
+other workflow or shared action names it), `dev_tool_publish.rs` (what is
 refused before the upload) and `workflow_steps.rs` (no new step unpacks an artifact with a download action) in the paddock-dev job of ci.yml;
 `conformance/test/receive-artifacts.test.mjs` in its conformance job.
