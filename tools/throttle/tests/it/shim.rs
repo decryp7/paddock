@@ -299,12 +299,9 @@ fn a_shim_that_waits_for_a_slot_says_so_in_its_own_words() {
     let r = rig();
     let (flag, out) = (r.w.flag(), r.w.path("out"));
     let hold = heavy_env(&r.w, &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()), &[]);
-    // H is admitted: it holds the slot AND its queue ticket is gone. Throttle takes the lock first and removes the ticket after
-    // (lock.rs, "queue wait over"), so between the two the shim truly is "queued, position 2 of 2, behind H" (a local pre-push run on
-    // 2026-12-18 failed with that line); the note this test reads is "held by H", which needs H out of the queue.
-    wait_until("H holds the slot and has left the queue", || {
-        r.w.locked() && r.w.count(paddock_throttle::lock::TICKET_PREFIX) == 0
-    });
+    // The note this test reads is "held by H", which needs H out of the queue: `locked` waits for both. Before that the shim truly is
+    // "queued, position 2 of 2, behind H" (a local pre-push run on 2026-12-18 failed with that line).
+    wait_until("H holds the slot", || r.w.locked());
     let mut g = r.start(&["build"], &[]);
     let stderr = g.child.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();

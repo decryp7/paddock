@@ -552,29 +552,50 @@ fn failures_of_the_slot_files_are_reported_with_exit_1_by_every_command() {
     assert!(err.contains("ended before it took a slot"), "{err}");
 }
 
+/// That the slot was held comes from `acquire` (exit 0 and the slot it names), never from a look at the lock afterwards: on a busy
+/// machine the 1 s cap is over before this process looks (nightly 11064, job 79629: it waited 300 s for a hold that had ended).
 #[test]
 fn a_holder_lets_go_at_its_lifetime_cap_while_the_job_folder_still_exists() {
     let d = tempfile::tempdir().unwrap();
     let (root, job) = (d.path().join("ci"), d.path().join("job"));
     std::fs::create_dir(&job).unwrap();
-    let (code, _, err) = dev(&[
-        "ci",
-        "slot",
-        "acquire",
-        "--max",
-        "1",
-        "--owner",
-        job.to_str().unwrap(),
-        "--root",
-        root.to_str().unwrap(),
-        "--poll-ms",
-        POLL,
-        "--max-hold-secs",
-        "1",
-    ]);
-    assert_eq!(code, 0, "{err}");
-    paddock_testkit::lock::await_held("held at first", || !is_free(&root, 1));
+    let args = |command| {
+        let (job, root) = (job.to_str().unwrap().to_string(), root.to_str().unwrap().to_string());
+        [
+            "ci",
+            "slot",
+            command,
+            "--max",
+            "1",
+            "--owner",
+            &job,
+            "--root",
+            &root,
+            "--poll-ms",
+            POLL,
+            "--max-hold-secs",
+            "1",
+        ]
+        .map(String::from)
+    };
+    let acquire = args("acquire");
+    let (code, v, err) = dev(&acquire.each_ref().map(String::as_str));
+    assert_eq!((code, v["slot"].as_str()), (0, Some("s1")), "{v} {err}");
     wait_until_free(&root, 1);
+    assert!(job.exists(), "the job folder was never removed");
+    // Why it let go: the detached holder's pipes are closed, so the same holder runs here in the foreground and names its reason.
+    let out = crate::dev_bin::command().arg("--json").args(args("hold")).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said} {}", String::from_utf8_lossy(&out.stderr));
+    let (announced, report) = said
+        .split_once('\n')
+        .unwrap_or_else(|| panic!("an announcement and a report: {said:?}"));
+    assert!(announced.contains("s1"), "it held the slot first: {said:?}");
+    let report: Value = serde_json::from_str(report.trim()).unwrap_or_else(|e| panic!("{e}: {said:?}"));
+    assert_eq!(
+        report["ended"], "s1 Expired",
+        "the cap ended the hold, not a release, the job folder or its lifeline"
+    );
     assert!(job.exists(), "the job folder was never removed");
 }
 

@@ -319,7 +319,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         prefetch_old_versions(root, env, b)?;
     }
     let history = GitHistory::new(root, TIMEOUT);
-    let req = Request {
+    let asked_for = Request {
         files: Vec::new(),
         all: plan_app.is_some() || base.is_none(),
         explain: true,
@@ -327,6 +327,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         base: if plan_app.is_some() { None } else { base.clone() },
         head: "HEAD".into(),
     };
+    // Every step below reads the same two commits (the model, the changed files, the record).
+    let req = crate::repo_model::pinned(root, &asked_for);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
     // One planner (user decision 178, 2026-11-30): the graph's selection; docs/repo-graph.toml [planner] holds the lint phases.
     let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
@@ -401,7 +403,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .map_err(fail)?;
         for a in crate::active_apps::resume(&mut plan, &base_active, &inactive, &graph.apps) {
             log(&format!(
-                "resumed: {a} is active here and was not at the base {b}; it is planned in full"
+                "resumed: {a} is active here and was not at the base {}; it is planned in full",
+                asked_for.base.as_deref().unwrap_or(b)
             ));
         }
     }
@@ -424,7 +427,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         },
     )
     .map_err(fail)?;
-    let legs = crate::plan_graph::narrow_app_legs(legs, &plan, &graph);
+    let legs = crate::plan_graph::narrow_app_legs(legs, &plan, &graph).map_err(|e| fail(e.to_string()))?;
     // The plan record (ADR 0117 D13): what this run's plan runs; never fails the plan.
     if plan_app.is_none() {
         let selected = crate::plan_graph::escape_selected(&plan, &legs, &crate::plan_ci::os_legs());
@@ -509,7 +512,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             let host = crate::host_tests::read(
                 graph.config(app),
                 &format!("apps/{app}/paddock.ci.json"),
-                &graph.derived(&format!("apps/{app}")),
+                &graph.derived(&format!("apps/{app}")).map_err(|e| fail(e.to_string()))?,
             )
             .map_err(fail)?;
             // A nightly or a tag run tests every package here too (`full_os` without PLAN_APP: the app's own workflow asks for it by name).
@@ -531,7 +534,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             if runs_it {
                 let dir = format!("apps/{app}");
                 let narrowed = plan["graph"].get(format!("app:{app}")).is_some();
-                let mut extra = crate::plan_graph::app_workflow_outputs(&plan, app, &graph, &dir).unwrap_or_default();
+                let mut extra = crate::plan_graph::app_workflow_outputs(&plan, app, &graph, &dir)
+                    .map_err(|e| fail(e.to_string()))?
+                    .unwrap_or_default();
                 // A narrowed selection this workflow cannot carry runs it in full; only the affected tests it carries are partial.
                 extra.push(("partial".into(), (narrowed && !extra.is_empty()).to_string()));
                 append(&path, &extra.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
@@ -576,7 +581,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         let host = if full_os(env) {
             None
         } else {
-            read_host_tests(root, contract, &graph.derived(workspace_dir)).map_err(fail)?
+            read_host_tests(root, contract, &graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?).map_err(fail)?
         };
         os_scoped |= host.is_some();
         // The packages a member run reaches in this workspace (the plan's list, when the run is narrowed to it: the member filter is set).
@@ -589,7 +594,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         let member = plan["filters"][key].as_str().unwrap_or("");
         let mut legs_of = workspace_legs(&os_runners, host.as_ref(), member, reached.as_deref());
         let id = if key == "crates" { "crates" } else { "paddock-dev" };
-        legs_of = crate::plan_graph::narrow_workspace_legs(legs_of, &plan, &graph, id, workspace_dir);
+        legs_of = crate::plan_graph::narrow_workspace_legs(legs_of, &plan, &graph, id, workspace_dir).map_err(|e| fail(e.to_string()))?;
         // The Linux tests of the `crate` job run as parallel jobs of whole packages when coverage does not run (user decision 2026-11-26):
         // a core change no longer runs as one long job. Before the reuse below, so a partition drops the packages it need not run.
         if key == "crates" && !coverage_run(env) {
@@ -769,10 +774,8 @@ fn graph_reach(
     req: &Request,
     graph: &crate::plan::RepoGraph,
 ) -> Result<(crate::repo_model::World, paddock_repo_graph::model::Reached), String> {
-    let world = crate::repo_model::build_world(root, history, graph, req.base.as_ref().map(|_| req.head.as_str()))?;
     let changed = crate::repo_model::changed_files(history, req)?;
-    let reached = crate::repo_model::reach_in(&world, root, req, &changed, graph);
-    Ok((world, reached))
+    crate::repo_model::world_reach(root, history, req, graph, &changed)
 }
 
 /// The contract that declares the `hostTests` of the shared crates.

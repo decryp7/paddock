@@ -117,12 +117,27 @@ for (const colorScheme of THEMES) {
 | `waitForStableFrame`, `captureStable` | Screenshots once the fonts are loaded, nothing animates and the layout held still between two looks (works under `page.clock`) |
 | `startFrameCost(page)`, `stopFrameCost(page)` | Frame cost while something happens (a drag): per frame, from its `requestAnimationFrame` callback to the first task after rendering; the sampler is a measurement, not a wait (C71) |
 | `readVersion(path)`, `RELEASE_VERSION` | The app's version from its single source (`package.json` or `Cargo.toml`), checked for a release-number shape (rule 6) |
+| `resultsReporters()` | The reporters every config spreads after `list`: the failure context (below) and, in CI, the JSON results file |
 | `@decryp7/paddock-e2e/retried-reporter` | Lists tests that passed only after a retry (console, `playwright-retried.md`, `$GITHUB_STEP_SUMMARY`); never changes the exit code |
 
 Build: `npm run build:e2e` in `ui/` (writes `ui/dist/paddock-e2e`). Its unit tests run with `npm run test:scripts`; the screenshot runner is
 also run for real on `data:` pages: `npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=screenshots`, and the
 axe helpers in both engines with `--project=chromium --project=webkit`.
 
+## What a failed test's page looked like, in the job log
+
+A failed attempt, a first try that passes on its retry included, prints a `[failure context]` block in every suite whose config has the reporter: the page's accessibility snapshot
+(what Playwright writes to `error-context.md`) and the browser log: console errors, uncaught page errors and failed requests (no answer, or
+HTTP 400 and up), each with its time from the start of the attempt. `resultsReporters()` and `paddockConfig` add the reporter, and
+`pinnedClockTest` collects the browser log, so an app has nothing to set up. Headers, cookies, storage and bodies are never read. A request's
+address is its scheme, host and path; in any other text, the snapshot's included, everything from a `?` or `#` to the next white space or
+double quote is removed. The value of a text field (`textbox`, `searchbox`, `combobox`, `spinbutton`) is removed, also from the quoted names
+Playwright builds from that field (a row, a cell, a checkbox, an option, a button) when it has 4 characters or more; a shorter one stays in
+such a name, because cutting it would garble ordinary words (`log-text.ts`). A secret in an address's path, or one the page itself shows as
+text, is printed. Limits: 300 snapshot lines, 300 characters a line and 40 log entries per attempt, 20 attempts in full per run; each cut says
+so. Something that could not be read is `not measured`, never an empty page: a spec that calls `browser.newContext()` itself has no browser log
+(use `newPinnedContext`). Three standalone picture runs have no reporter but `list`, so they print none of this:
+`apps/debrief/app/scripts/screenshots`, `apps/debrief/app/scripts/visual-qa` and `apps/pitwall/app/e2e/screenshots`. `selftest/failure-context.spec.ts` is its positive control.
 
 ## "Ready" per kind of thing: `ready.ts`
 

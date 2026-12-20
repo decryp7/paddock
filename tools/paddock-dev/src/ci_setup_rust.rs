@@ -691,7 +691,9 @@ impl Step<'_> {
             Err(failed) => {
                 // A failed download must not fail the job: the build runs without the cache.
                 let why = match failed {
-                    crate::download::Failed::Tries { how, stderr, .. } => format!("curl {how}; {}", stderr.trim()),
+                    crate::download::Failed::Tries { how, stderr, tries } => {
+                        format!("curl {how} after {tries} try(ies); {}", stderr.trim())
+                    }
                     crate::download::Failed::Start(e) => e,
                 };
                 self.say(format!(

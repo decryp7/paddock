@@ -9,7 +9,7 @@ use paddock_repo_graph::model::extract::{BulkRead, ExtractError, Read};
 use paddock_repo_graph::model::inputs::Inputs;
 use paddock_repo_graph::model::{Detected, Facts, Reached, reach_graded};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Every project id with its folder: the declared projects (`[[project]]` in `docs/repo-graph.toml`) and each app (`app:<name>` =
@@ -43,8 +43,10 @@ pub struct GitBulk {
     reader: RefCell<paddock_git::Reader>,
     rev: Option<String>,
     root: PathBuf,
-    /// Revisions already shown to exist (git answers "missing" for a path of a revision it does not know).
-    known: RefCell<BTreeSet<String>>,
+    /// The tree of each revision asked for, resolved once ([`GitBulk::tree_of`]).
+    trees: RefCell<BTreeMap<String, String>>,
+    /// The blob of each file of a listed revision ([`GitBulk::tracked_at`]).
+    blobs: RefCell<BTreeMap<String, HashMap<String, String>>>,
 }
 
 impl GitBulk {
@@ -55,7 +57,8 @@ impl GitBulk {
             reader: RefCell::new(paddock_git::Reader::open(root, move || git(&r))),
             rev: rev.map(str::to_string),
             root: root.to_path_buf(),
-            known: RefCell::default(),
+            trees: RefCell::default(),
+            blobs: RefCell::default(),
         }
     }
 
@@ -67,8 +70,14 @@ impl GitBulk {
             reader: RefCell::new(paddock_git::Reader::new(move || git(&r))),
             rev: rev.map(str::to_string),
             root: root.to_path_buf(),
-            known: RefCell::default(),
+            trees: RefCell::default(),
+            blobs: RefCell::default(),
         }
+    }
+
+    /// How many requests git answered, each a wait on its pipe (a budget test reads it).
+    pub fn round_trips(&self) -> usize {
+        self.reader.borrow().round_trips()
     }
 
     /// How many git processes it started (the spawn budget test reads it).
@@ -78,38 +87,53 @@ impl GitBulk {
 
     /// The tracked files of `rev`, sorted, through the same reader (no `git ls-tree` of its own).
     pub fn tracked_at(&self, rev: &str) -> Result<Vec<String>, String> {
-        self.check_rev(rev)?;
-        let spec = format!("{rev}^{{tree}}");
-        match self.reader.borrow_mut().walk(&spec) {
-            Ok(Some(entries)) => Ok(entries.into_iter().map(|e| e.path).collect()),
+        let tree = self.tree_of(rev)?;
+        match self.reader.borrow_mut().walk(&tree) {
+            Ok(Some(entries)) => {
+                let files = entries.iter().map(|e| e.path.clone()).collect();
+                let blobs = entries.into_iter().map(|e| (e.path, e.oid)).collect();
+                self.blobs.borrow_mut().insert(rev.to_string(), blobs);
+                Ok(files)
+            }
             Ok(None) => Err(format!("revision {rev} has no tree")),
             Err(e) => Err(format!("the files of {rev} cannot be listed: {e}")),
         }
     }
 
+    /// The object id of `rev`'s tree, resolved once per revision. Every read then names the tree by its id, which is answered in
+    /// process (gix): a ref name is git's to resolve, and one `cat-file` round trip per file cost a plan 3,964 of them
+    /// (docs/benchmarks.md, 2026-12-20). Only an object gix does not have still goes through git: a blob a blob-less clone left out.
+    ///
     /// Fails unless `rev` names a commit with a tree: `cat-file` answers "missing" for `<rev>:<path>` of a revision it does not
-    /// know, which would read as an absent file. Each revision is checked once.
-    fn check_rev(&self, rev: &str) -> Result<(), String> {
-        if self.known.borrow().contains(rev) {
-            return Ok(());
+    /// know, which would read as an absent file.
+    fn tree_of(&self, rev: &str) -> Result<String, String> {
+        if let Some(tree) = self.trees.borrow().get(rev) {
+            return Ok(tree.clone());
         }
-        match self.reader.borrow_mut().tree(&format!("{rev}^{{tree}}")) {
-            Ok(Some(_)) => {
-                self.known.borrow_mut().insert(rev.to_string());
-                Ok(())
+        match self.reader.borrow_mut().info(&format!("{rev}^{{tree}}")) {
+            Ok(Some(i)) => {
+                self.trees.borrow_mut().insert(rev.to_string(), i.oid.clone());
+                Ok(i.oid)
             }
             Ok(None) => Err(format!("revision {rev} is not in the repository")),
             Err(e) => Err(format!("revision {rev} cannot be checked: {e}")),
         }
     }
 
+    /// The full id of the commit `rev` names; `None` when git knows no such commit.
+    fn commit_of(&self, rev: &str) -> Option<String> {
+        let spec = format!("{rev}^{{commit}}");
+        self.reader.borrow_mut().info(&spec).ok().flatten().map(|i| i.oid)
+    }
+
     /// The bytes of each `(rev, path)`, in order, through the one process.
     pub fn bytes_all(&self, items: &[(String, String)]) -> Vec<RawRead> {
         let revs: BTreeSet<&str> = items.iter().map(|(r, _)| r.as_str()).collect();
-        let bad: BTreeMap<&str, String> = revs.into_iter().filter_map(|r| self.check_rev(r).err().map(|e| (r, e))).collect();
+        let trees: BTreeMap<&str, Result<String, String>> = revs.into_iter().map(|r| (r, self.tree_of(r))).collect();
         // Items of a revision git does not know fail; the others are read in the one call, in order.
-        let good: Vec<&(String, String)> = items.iter().filter(|(r, _)| !bad.contains_key(r.as_str())).collect();
-        let refs: Vec<(&str, &str)> = good.iter().map(|(r, p)| (r.as_str(), p.as_str())).collect();
+        let tree = |r: &str| trees.get(r).and_then(|t| t.as_deref().ok());
+        let good: Vec<&(String, String)> = items.iter().filter(|(r, _)| tree(r).is_some()).collect();
+        let refs: Vec<(&str, &str)> = good.iter().filter_map(|(r, p)| Some((tree(r)?, p.as_str()))).collect();
         let mut read = self
             .reader
             .borrow_mut()
@@ -119,9 +143,9 @@ impl GitBulk {
             .map(|(r, (rev, path))| r.map_err(|e| format!("{path} at {rev} cannot be read: {e}")));
         items
             .iter()
-            .map(|(r, _)| match bad.get(r.as_str()) {
-                Some(e) => Err(e.clone()),
-                None => read.next().unwrap_or(Ok(None)),
+            .map(|(r, _)| match trees.get(r.as_str()) {
+                Some(Err(e)) => Err(e.clone()),
+                _ => read.next().unwrap_or(Ok(None)),
             })
             .collect()
     }
@@ -160,6 +184,12 @@ impl BulkRead for GitBulk {
             }
         };
         raw.into_iter().zip(paths).map(|(r, p)| text_of(p, r)).collect()
+    }
+
+    fn ids(&self, paths: &[String]) -> Option<Vec<Option<String>>> {
+        let blobs = self.blobs.borrow();
+        let of = blobs.get(self.rev.as_ref()?)?;
+        Some(paths.iter().map(|p| of.get(p).cloned()).collect())
     }
 }
 
@@ -251,7 +281,23 @@ pub struct World {
     /// An adapter that could not read a file (the plan fails closed on them).
     pub errors: Vec<ExtractError>,
     /// What each crate declares its tests read (`[package.metadata.paddock] test-reads`), against the tracked files, by crate folder.
-    pub test_reads: BTreeMap<String, test_reads::Declared>,
+    pub test_reads: std::sync::Arc<BTreeMap<String, test_reads::Declared>>,
+}
+
+/// `req` with its base and head as full commit ids, asked of git once: every later read, diff and search of the plan then names the
+/// same two commits, so a `HEAD` or a branch that moves while a plan is made cannot mix two trees in one answer. A name git does not
+/// know stays as it was given, and the step that uses it names it in its error.
+pub fn pinned(root: &Path, req: &Request) -> Request {
+    let bulk = GitBulk::new(root, None);
+    let id = |rev: &str| bulk.commit_of(rev).unwrap_or_else(|| rev.to_string());
+    Request {
+        files: req.files.clone(),
+        all: req.all,
+        explain: req.explain,
+        root: req.root.clone(),
+        base: req.base.as_deref().map(id),
+        head: id(&req.head),
+    }
 }
 
 /// The model of the tree at `head_rev` (a revision, or the working tree for `None`).
@@ -318,8 +364,10 @@ pub fn build_world_with(
         scripts,
         tests: decls.values().map(|d| d.tests.clone()).collect(),
         dynamic: decls.values().flat_map(|d| d.reads.clone()).collect(),
-        rev: head_rev.map(str::to_string),
+        // The tree the files and their blob ids were listed from: what is kept for a blob is what that blob says.
+        rev: head_rev.map(|head| bulk.tree_of(head)).transpose()?,
         spawned: spawned.clone(),
+        memo: graph.memo.clone(),
     };
     let mut second: Vec<Box<dyn paddock_repo_graph::model::extract::Extractor + '_>> = vec![Box::new(code_adapter)];
     if !graph.metadata.is_empty() {
@@ -350,7 +398,7 @@ pub fn build_world_with(
     for json in graph.metadata.values() {
         declared.extend(paddock_repo_graph::parse_test_reads(json, &graph.root_text).map_err(|e| e.to_string())?);
     }
-    let test_reads = test_reads::resolve(&files, &declared);
+    let test_reads = graph.memo.test_reads(&files, declared, |d| test_reads::resolve(&files, d));
     test_reads::add_to_model(&mut model, &test_reads);
     let world = World {
         inputs,
@@ -373,8 +421,10 @@ pub fn world_reach(
     graph: &RepoGraph,
     changed: &[String],
 ) -> Result<(World, Reached), String> {
-    let world = build_world(root, history, graph, req.base.as_ref().map(|_| req.head.as_str()))?;
-    let reached = reach_in(&world, root, req, changed, graph);
+    let head = req.base.as_ref().map(|_| req.head.as_str());
+    let bulk = GitBulk::new(root, head);
+    let (world, _) = build_world_with(root, history, graph, head, &bulk)?;
+    let (reached, _) = reach_in_with(&world, root, req, changed, graph, &bulk);
     Ok((world, reached))
 }
 
@@ -465,27 +515,29 @@ fn reach_in_with(world: &World, root: &Path, req: &Request, changed: &[String], 
     let spawned: std::rc::Rc<std::cell::Cell<usize>> = Default::default();
     let base_reads = match (&req.base, deleted.is_empty()) {
         (Some(base), false) => {
-            let reader = code::CodeExtractor {
+            let reader = |tree: String| code::CodeExtractor {
                 root: root.to_path_buf(),
                 cargo: graph.cargo.clone(),
                 npm: graph.npm.clone(),
                 scripts: BTreeSet::new(),
                 tests: Vec::new(),
                 dynamic: BTreeMap::new(),
-                rev: Some(base.clone()),
+                rev: Some(tree),
                 spawned: spawned.clone(),
+                memo: graph.memo.clone(),
             };
             let base_bulk = GitBulk::new(root, Some(base));
             base_bulk
                 .tracked_at(base)
+                .and_then(|files| Ok((base_bulk.tree_of(base)?, files)))
                 .map_err(|e| ExtractError {
                     extractor: "code",
                     file: format!("the tree of {base}"),
                     reason: e,
                 })
-                .and_then(|base_files| {
+                .and_then(|(tree, base_files)| {
                     let base_files: BTreeSet<String> = base_files.into_iter().collect();
-                    reader.base_reads(base, &base_files, &base_bulk, &deleted)
+                    reader(tree.clone()).base_reads(&tree, &base_files, &base_bulk, &deleted)
                 })
         }
         _ => Ok(Default::default()),
@@ -634,6 +686,7 @@ pub mod comment_only;
 pub mod decl;
 pub mod grade;
 pub mod hash;
+pub mod memo;
 pub mod reads;
 pub mod test_reads;
 pub mod ts;

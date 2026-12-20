@@ -77,7 +77,7 @@ selected by lists of test names.
    layout of lanes and test threads stays in build-jobs (`ci_build_jobs.rs`), the one place that already warns when a host does not match
    it; nothing per machine.
 5. **The graph class is checked exactly, at run time** (the integrator's proposal, folded in): every place in the tool that starts
-   `cargo metadata` calls `test_cost::charge(Graph)` first (`plan::read_graph_placing`, `pre_push::members::read_members`,
+   `cargo metadata` calls `test_cost::charge(Graph)` first (`plan::read_graph`, `pre_push::members::read_members`,
    `pre_push::linux_inputs::left_out`, `locks_guard`'s metadata reader) or `charge_argv` for a command line it is handed (the `locks`
    runner, the pre-push gate runner). Under nextest in this workspace it reads `NEXTEST_TEST_GROUP` and refuses, with the next step,
    when the test is not in `repo-graph`. A `./dev` that a test starts inherits the variables (ER-47), so the binary's reads are judged as

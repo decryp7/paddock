@@ -1093,7 +1093,7 @@ impl RemoteJob {
 fn remote_scope(work: &Path, graph: &crate::plan::RepoGraph, ws: &str) -> Option<crate::host_tests::HostScope> {
     let os = crate::host_tests::own_os()?;
     let contract = format!("{ws}/paddock.ci.json");
-    crate::plan_cmd::read_host_tests(work, &contract, &graph.derived(ws))
+    crate::plan_cmd::read_host_tests(work, &contract, &graph.derived(ws).ok()?)
         .ok()
         .flatten()
         .map(|h| h.scope(os))

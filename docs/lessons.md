@@ -3709,7 +3709,7 @@ logged with what the rule saw (ER-27). Lesson: an admission rule needs a cost, n
 - **Class (ER-21, second instance).** A test that reads the repository graph but is outside the `repo-graph` group: the ownership test
   (run 8694, fix/owner-test-windows-cost) and this one (job 47457). Proposed check, not built here: nextest exports `NEXTEST_TEST_GROUP`
   and `NEXTEST_PROFILE` to every test (and a `./dev` the test starts inherits them, ER-47), so the one place that reads the graph
-  (`read_graph_placing`) can refuse to run under the ci or member-audits profile of paddock-dev unless the group is `repo-graph`. A new
+  (`plan::read_graph`) can refuse to run under the ci or member-audits profile of paddock-dev unless the group is `repo-graph`. A new
   reader then fails on its first run on every OS, with the next step named, instead of flaking under load. About half a day with its
   tests and positive control. Open design points for the coordinator: it puts a test-profile condition into the tool's code; and it
   must start report-only (ER-41), but nextest does not show a passing test's output, so a report-only warning would go unseen.
@@ -5751,3 +5751,71 @@ changed. The fix is one function, `paddock_dev::download::fetch` (ER-22): no `--
 curl exits 0 AND the file exists, no partial file left, every try logged. The shell sites use a small bounded loop with the same file check.
 `tests/it/download_lint.rs` refuses a `--retry` in tracked source (positive control on a real file's text). A fake curl that prints an
 error, writes no file and exits 0 is a failure in `download::tests::fake`.
+
+## 2026-12-20: five checkouts for four edits, and a look at a lock that came too late (nightly 11064, windows-latest)
+
+Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 79629).
+
+- **A test paid for files nobody read.** The two live narrowing tests of `tests/it/golden.rs` made five full checkouts at once, 584 to 874 s
+  each on the Windows disk, and met the 900 s guard. The planner reads a commit range from git, so each edit is now a commit on one
+  copy per test with no checkout (only `docs/repo-graph.toml`, the `paddock.ci.json` contracts and the edited files are written). The plans
+  of all 23 edits were the same JSON both ways. Third slow copy of this class (ADR 0095, cause 3, removed the hashing, not the writing).
+- **"It was held" read after the fact.** `slots::a_holder_lets_go_at_its_lifetime_cap_while_the_job_folder_still_exists` looked at the lock
+  after `acquire` had returned; with a 1 s cap the hold was over and it waited 300 s for a state that had passed. A short-lived state
+  is taken from the command that made it (its exit code and answer), never from a probe afterwards.
+
+## The throttle queue test took the holder's ticket for the next run's, and a slot given back could be overtaken (2026-12-20, fix/throttle-queue-order, ER-12, ER-21, ER-28, ER-44)
+
+- **What happened.** `contenders_are_served_in_queue_order_whatever_their_poll_rate` (tools/throttle/tests/it/real.rs) was served A, C, B once in CI run
+  11053 (Linux) and passed on the retry. Its log has the cause: "B queued" was true 33 microseconds after its wait began, before a new process can queue.
+- **Causes listed, each with what ruled it out.** (1) The branch under test changed the load reader: ruled out, it adds a method this program never calls, and the
+  test runs with `--no-gate`. (2) C overtook a queued B: not needed to explain the run, and refuted by the gated runs below, where the same product code serves A, B, C once
+  the wait is right. (3) The wait for B was met by something else: confirmed, below.
+- **Cause.** A take writes the lock record first and removes the run's ticket after it. The test waited for the record, then for "at least one ticket", which A's own
+  ticket met, so B and C started together. With both steps held 300 ms the old test failed 20 of 20 times with CI's output; with the fix it passed 20 of 20.
+  Held the same way, `a_queued_run_stopped_by_sigterm_leaves_no_ticket` failed too (B was signalled before it had queued and died of the signal).
+- **Found beside it, in the product.** `Acquirer::step_back` (a slot taken just as the load rose) freed the slot and then wrote the ticket back; a younger run that
+  polled between the two overtook. The ticket now comes back first.
+- **The rest of the class, found by the review.** A claim could vanish from the others' view in three more ways: `step_back` never put back a high marker or a drain
+  marker (and wrote a placeholder path for a run without a ticket); a missing ticket was made anew under a younger name; and a ticket or marker that was there but
+  could not be read was skipped as if it were gone. Now a claim comes back whole, under its own name and age, before the slot goes; only "not found" means gone, and an
+  unreadable one counts while the process its name gives lives (`crates/paddock-throttle/tests/it/claims.rs`).
+- **Fix.** `World::queued("B")` asks for the ticket by the run's name, and `World::locked()` also needs the holder's own ticket to be gone, so every test that uses them
+  waits for the settled state. `53d53b41c2` (2026-12-18) had fixed the same window in one shim test only; that special case is now the shared helper.
+- **Rule.** A wait names the thing it waits for (whose ticket, whose lock), never a count that something else can meet (ER-12). A reader treats only "not found" as
+  absent; "cannot look" is never "not there" (ER-33).
+
+## A plan asked git for every file by a branch name, and derived an answer nobody had asked for (2026-12-20, perf/plan-process-starts, ER-20, rule 85)
+
+- **What was found.** The in-process git reader answers full object ids only. The planner named files as `HEAD:<path>`, so all 3,964 reads of a
+  plan went through the pipe of `git cat-file`, one wait each, and no test saw it: the budget counted process starts (1), not round trips.
+  `read_graph` derived the OS placement for every caller (92% of its time); a plain plan never reads it.
+- **Also found.** A name asked for at several steps can name several commits. A `HEAD` that moved during a plan gave the changed files of one
+  commit and the model of another.
+- **Rule.** Turn a revision into a commit id once, where it enters (`repo_model::pinned`). A budget test counts the waits as well as the
+  starts. What only some callers read is worked out when it is first asked for.
+- **From the scheduled nightly run 11079 (95dca8df6), red; each job holds the next train's landing until it has a fix branch (`./dev ci nightly-ack`) or a later nightly is green:**
+  `paddock-dev (windows-latest)` (nightly run 11079): error: test run failed (step "Tests" exited with code 100). Fix on main: a8def12b9d.
+  `app dyno (windows-latest)` (nightly run 11079): failed (exit 100): cargo nextest run --workspace --profile ci. Fix on main: c40fc09eed.
+  `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
+  `flows.spec.ts:743` passed on the retry: cause found, next entry. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
+
+## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
+
+- **What happened.** `flows.spec.ts:743` reloads Health and clicks "Hide signed apps". Twice the box stayed unchecked on WebKit.
+- **Cause, from both traces.** The click was aimed at y 257 while the score above was a three-line skeleton (box at y 243). The snapshot before the click has the
+  skeleton, the one after it, 47 and 60 ms later, has the score and its reasons, with the box at y 551. The browser sends no click when press and release land on
+  different elements. The trace does not say which of the two missed; both follow from the same move.
+- **Reproduced on purpose.** With the score's answer held until the mouse button is down, the old page fails every time in WebKit and Chromium (+308 and +309 px).
+  100 plain repeats on a Mac had all passed: waiting for two moments to meet is no reproduction.
+- **Fix, in the product.** A person loses the click the same way. The score is as tall as its reasons, so no reserved space is right for every machine: the filters are
+  disabled until this visit's reads of the score and of their own counts have answered or failed. A Playwright click waits for that by itself, so the flaky spec is unchanged.
+- **Class: a control that moves under the pointer while its view loads** (Debrief's ADR 0061; before it the timeline header, the toasts and the AI chip). The test for it is now one
+  kit helper, `pressAcrossLoad`, used by Debrief and Dyno. Open, all in Dyno: Network (44 px down, when the summary arrives) and Counters (27 px right, when the number
+  of sets arrives), found by a probe of 21 pages with the mock's data; and, below the same score on Health, the list's sortable headers, "Try again" and "Turn on
+  administrator readings". Those still move: `dy-reading-source` and `pd-table` have no input yet
+  to disable them while the page loads (the table's `loading` state swaps its rows for a skeleton and leaves the headers usable), and hiding the list
+  until the score is there would take away what can already be read.
+- **"It is loaded" is not "this visit has its answer".** The first fix asked the shared store whether there is a score. Coming from the Dashboard there is one, and Health
+  reads it again: the filters were usable at once and the new score could still push them. A page waits for the end of its own read, and the store ends a read only when the
+  newest one has answered: an older answer that arrives last is dropped (it used to win).

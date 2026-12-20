@@ -61,6 +61,9 @@ pub struct Specifiers {
     pub dynamic: usize,
 }
 
+/// What one source text gave: its specifiers, or why the parser gave up.
+pub type Parsed = Arc<Result<Specifiers, String>>;
+
 struct Collect<'s> {
     out: &'s mut Specifiers,
 }
@@ -447,6 +450,23 @@ pub fn import_graph(
     read: &dyn Fn(&[String]) -> Vec<Option<String>>,
     follow: &dyn Fn(&str) -> bool,
 ) -> ImportGraph {
+    let parsed = |paths: &[String]| {
+        paths
+            .iter()
+            .zip(read(paths))
+            .map(|(f, t)| t.map(|t| Arc::new(specifiers(f, &t))))
+            .collect()
+    };
+    import_graph_of(seeds, resolver, &parsed, follow)
+}
+
+/// [`import_graph`] over the specifiers of each file (`None`: not readable as text), however the caller got them.
+pub fn import_graph_of(
+    seeds: &[String],
+    resolver: &Resolver,
+    parsed: &dyn Fn(&[String]) -> Vec<Option<Parsed>>,
+    follow: &dyn Fn(&str) -> bool,
+) -> ImportGraph {
     let mut g = ImportGraph::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut layer: Vec<String> = seeds
@@ -459,17 +479,17 @@ pub fn import_graph(
     while !layer.is_empty() {
         seen.extend(layer.iter().cloned());
         g.reads += 1;
-        let texts = read(&layer);
+        let answers = parsed(&layer);
         let mut next: BTreeSet<String> = BTreeSet::new();
-        for (f, text) in layer.iter().zip(texts) {
-            let Some(text) = text else {
+        for (f, answer) in layer.iter().zip(answers) {
+            let Some(answer) = answer else {
                 g.errors.insert(f.clone(), "not readable as text".into());
                 continue;
             };
-            let specs = match specifiers(f, &text) {
+            let specs = match &*answer {
                 Ok(s) => s,
                 Err(e) => {
-                    g.errors.insert(f.clone(), e);
+                    g.errors.insert(f.clone(), e.clone());
                     continue;
                 }
             };

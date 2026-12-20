@@ -4,7 +4,7 @@
 //! `contracts::doc_examples` (the conformance tests).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_dev::plan::read_graph_unplaced;
+use paddock_dev::plan::read_graph;
 use paddock_repo_graph::{GitHistory, parse_targets};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,7 +32,7 @@ fn doctested(json: &str, root: &str) -> Vec<String> {
 fn graph_every_library_target_has_doctests_off() {
     let root = root();
     let history = GitHistory::new(&root, Duration::from_secs(120));
-    let graph = read_graph_unplaced(&root, &history).unwrap();
+    let graph = read_graph(&root, &history).unwrap();
     let abs = paddock_testkit::path::text(paddock_env::winpath::real(&root).unwrap());
     assert!(
         graph.metadata.len() >= 5,

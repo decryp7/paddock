@@ -80,14 +80,18 @@ impl std::fmt::Display for Why {
     }
 }
 
+/// Whether this process is a CI job: the runners set `CI`, and Gitea's and GitHub's act runners set their own variable, to `true`.
+pub fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let on = |k: &str| env(k).is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"));
+    ["CI", "GITHUB_ACTIONS", "GITEA_ACTIONS"].iter().any(|k| on(k))
+}
+
 /// Why this process must not start a clean, `None` when it may.
 pub fn skip_reason(env: &dyn Fn(&str) -> Option<String>, test_run: bool) -> Option<&'static str> {
     if cfg!(not(unix)) {
         return Some("this platform cannot read which folders are in use, so the clean does not run here");
     }
-    // The CI runners set `CI`, and Gitea's and GitHub's act runners set their own variable, to `true`.
-    let on = |k: &str| env(k).is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"));
-    if ["CI", "GITHUB_ACTIONS", "GITEA_ACTIONS"].iter().any(|k| on(k)) {
+    if in_ci(env) {
         return Some("this is a CI job: the runner's disk is not the developer's");
     }
     if test_run {
@@ -229,7 +233,7 @@ pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String
     let lock_dir = lock_dir_of(&index);
     let log = index.parent().map(|p| p.join(LOG_FILE)).unwrap_or_else(|| PathBuf::from(LOG_FILE));
     let stamps = || read_stamps(&index);
-    let used = || super::check::used_percent(&disk_path, &df);
+    let used = || crate::env_health::read::used_percent(&disk_path, &df);
     let free = || lock_is_free(&lock_dir);
     let spawn = |why: &Why| spawn_clean(root, &log, why);
     let d = Deps {
