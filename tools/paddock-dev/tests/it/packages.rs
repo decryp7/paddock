@@ -89,6 +89,8 @@ fn packed_ui(built: &Value) -> Option<(tempfile::TempDir, NpmPackage)> {
     let mut p = npm("@decryp7/paddock-ui", "0.2.0");
     p.dist = dist.to_string_lossy().into_owned();
     pack_npm(&mut RealProcs, d.path(), &p).unwrap();
+    // The publishing run starts without the built folder.
+    std::fs::rename(&dist, d.path().join("built")).unwrap();
     Some((d, p))
 }
 
@@ -107,15 +109,18 @@ fn manifest() -> Value {
 #[test]
 fn a_package_is_packed_into_one_file_and_unpacked_again_and_none_of_its_scripts_run() {
     let Some((d, p)) = packed_ui(&manifest()) else { return };
+    let dist = Path::new(&p.dist);
+    std::fs::rename(d.path().join("built"), dist).unwrap();
     // Again: a pack that is there is replaced.
     pack_npm(&mut RealProcs, d.path(), &p).unwrap();
-    let left: Vec<_> = std::fs::read_dir(d.path().join("ui/dist/packed"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(left, ["paddock-ui.tgz"]);
-    let dist = Path::new(&p.dist);
-    std::fs::write(dist.join("left over"), "").unwrap();
+    let there = unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err();
+    assert!(there.contains("is there already"), "{there}");
+    std::fs::rename(dist, d.path().join("built")).unwrap();
+    let unpacked = p.packed().with_extension("unpacked");
+    std::fs::create_dir_all(unpacked.join("left over")).unwrap();
+    let interrupted = unpack_npm(&mut RealProcs, d.path(), &p).unwrap_err();
+    assert!(interrupted.contains("interrupted run"), "{interrupted}");
+    std::fs::rename(unpacked, d.path().join("old")).unwrap();
     unpack_npm(&mut RealProcs, d.path(), &p).unwrap();
     let files: Vec<_> = std::fs::read_dir(dist).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files, ["package.json"], "only what was packed, and no mark of a script");
@@ -149,7 +154,6 @@ fn a_packed_package_with_another_name_version_or_npm_setting_is_refused() {
 #[test]
 fn a_packed_file_that_is_missing_or_holds_a_link_or_a_second_folder_is_refused() {
     let Some((d, p)) = packed_ui(&manifest()) else { return };
-    let dist = Path::new(&p.dist);
     let repack = |names: &[&str]| {
         let dir = d.path().join("made");
         let out = paddock_testkit::TestCommand::new("tar")
@@ -164,7 +168,7 @@ fn a_packed_file_that_is_missing_or_holds_a_link_or_a_second_folder_is_refused()
     };
     std::fs::create_dir_all(d.path().join("made/package")).unwrap();
     std::fs::create_dir_all(d.path().join("made/other")).unwrap();
-    std::fs::copy(dist.join("package.json"), d.path().join("made/package/package.json")).unwrap();
+    std::fs::copy(d.path().join("built/package.json"), d.path().join("made/package/package.json")).unwrap();
     let second = repack(&["package", "other"]);
     assert!(second.contains("one folder `package`"), "{second}");
     std::os::unix::fs::symlink("/", d.path().join("made/package/link")).unwrap();

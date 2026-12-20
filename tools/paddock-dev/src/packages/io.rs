@@ -195,6 +195,19 @@ pub fn list_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage, out: &mut dy
     Ok(())
 }
 
+/// Makes `dir`, which is empty afterwards: what an interrupted run left there is named, not deleted.
+fn empty_folder(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    match std::fs::read_dir(dir).map(|mut entries| entries.next().is_none()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "{} holds the files of an interrupted run. Next step: delete it and run again",
+            dir.display()
+        )),
+        Err(e) => Err(format!("cannot read {}: {e}", dir.display())),
+    }
+}
+
 /// Unpacks the packed file of `p` ([`NpmPackage::packed`]) into its folder `p.dist` for a publishing run, and checks it before npm sees it: only
 /// plain files and folders, all below the one top folder, and a package.json that [`rules::packed_problem`] passes.
 pub fn unpack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<(), String> {
@@ -215,12 +228,13 @@ pub fn unpack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<
         ));
     }
     let fresh = file.with_extension("unpacked");
-    for old in [fresh.as_path(), dist] {
-        if old.exists() {
-            std::fs::remove_dir_all(old).map_err(|e| format!("cannot remove {}: {e}", old.display()))?;
-        }
+    if dist.exists() {
+        return Err(format!(
+            "{} is there already: a publishing run builds nothing and starts from a fresh checkout",
+            dist.display()
+        ));
     }
-    std::fs::create_dir_all(&fresh).map_err(|e| format!("cannot make {}: {e}", fresh.display()))?;
+    empty_folder(&fresh)?;
     procs.run("tar", &["-xzf", &packed, "-C", &fresh.to_string_lossy()], root)?;
     let top: Vec<_> = std::fs::read_dir(&fresh)
         .map_err(|e| format!("cannot read {}: {e}", fresh.display()))?
@@ -240,8 +254,7 @@ pub fn unpack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<
     if let Some(problem) = rules::packed_problem(&json(fresh.join("package/package.json"))?, &source, p) {
         return Err(problem);
     }
-    std::fs::rename(fresh.join("package"), dist).map_err(|e| format!("cannot put {shown} into {}: {e}", dist.display()))?;
-    std::fs::remove_dir(&fresh).map_err(|e| format!("cannot remove {}: {e}", fresh.display()))
+    std::fs::rename(fresh.join("package"), dist).map_err(|e| format!("cannot put {shown} into {}: {e}", dist.display()))
 }
 
 /// Packs the built npm package into the one file [`NpmPackage::packed`] names.
@@ -250,10 +263,7 @@ pub fn pack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<()
     let fail = |what: &str, e: std::io::Error| format!("cannot {what} {}: {e}", file.display());
     // npm names the file after package and version, so it packs into an empty folder and the one file there gets our name.
     let fresh = file.with_extension("new");
-    if fresh.exists() {
-        std::fs::remove_dir_all(&fresh).map_err(|e| fail("empty the folder for", e))?;
-    }
-    std::fs::create_dir_all(&fresh).map_err(|e| fail("make the folder for", e))?;
+    empty_folder(&fresh)?;
     let to = fresh.to_string_lossy().into_owned();
     procs.run(
         "npm",
@@ -267,8 +277,7 @@ pub fn pack_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage) -> Result<()
     let [one] = made.as_slice() else {
         return Err(format!("npm pack {} left {} files, not one", p.name, made.len()));
     };
-    std::fs::rename(one, &file).map_err(|e| fail("name", e))?;
-    std::fs::remove_dir(&fresh).map_err(|e| fail("clean up after", e))
+    std::fs::rename(one, &file).map_err(|e| fail("name", e))
 }
 
 /// Publishes one crate with `cargo hakari publish` (which drops the dependency on the workspace-hack crate for the upload and puts it
