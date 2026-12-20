@@ -842,7 +842,7 @@ const SHIM_DIR: &str = "shim";
 /// cost: the Windows cross C compiles are not cached. The documented cc-rs range is 1.8 to 1.11 ([`CC_RANGE`]; a test reads every
 /// lockfile).
 /// The shim's format number: a worktree whose tool is older than the installed shim never replaces a newer one.
-const SHIM_FORMAT: u32 = 2;
+const SHIM_FORMAT: u32 = 3;
 
 /// The format number a shim file declares (`0` when it declares none: written before the number existed).
 fn shim_format_of(text: &str) -> u32 {
@@ -860,6 +860,8 @@ fn shim_text(bin: &Path) -> String {
         .chain(CLIENT_ENV.iter())
         .map(|(k, v)| format!("export {k}={v}; "))
         .collect();
+    // A C compile (`sccache cc ...`) gets the client variables too, not the key variables (those are for rustc).
+    let client_env: String = CLIENT_ENV.iter().map(|(k, v)| format!("export {k}={v}; ")).collect();
     format!(
         "#!/bin/bash\n\
 # paddock-sccache-shim-format: {format}\n\
@@ -877,20 +879,22 @@ fn shim_text(bin: &Path) -> String {
 # answer a test compile (a stuck or very slow server still accepts connections, which `up` cannot tell): valid for {bypass} minutes, a file\n\
 # dated in the future counts as none, and one line says so per window (decision 815 of 2026-12-20).\n\
 port=${{SCCACHE_SERVER_PORT:-4226}}\n\
-run=\"$(dirname -- \"$0\")/../../../../sccache-run\"\n\
-fresh=$(find \"$run/bypass-$port\" -maxdepth 0 -mmin -{bypass} ! -newermt now 2>/dev/null)\n\
+run=\"${{0%/*}}/../../../../sccache-run\"\n\
+# No `dirname`, `basename` or `find` per compile unless a bypass file exists (measured: 25 ms against 9 ms a call).\n\
+fresh=\n\
+if [ -e \"$run/bypass-$port\" ]; then fresh=$(find \"$run/bypass-$port\" -maxdepth 0 -mmin -{bypass} ! -newermt now 2>/dev/null); fi\n\
 if [ \"${{PADDOCK_SCCACHE:-}}\" = off ] || [ -n \"$fresh\" ]; then\n\
   # cargo's first calls (`rustc -vV`, `--print ...`) drop stderr: the line waits for a compile, and the window is not marked said by them.\n\
   probing=0; for a in \"$@\"; do case \"$a\" in -vV|--print|--print=*) probing=1 ;; esac; done\n\
   if [ -n \"$fresh\" ] && [ \"$probing\" = 0 ] && [ ! -e \"$run/bypass-$port.said\" ]; then : >\"$run/bypass-$port.said\" 2>/dev/null && echo \"sccache shim: the cache server on port $port did not answer a test compile; compiles run without the cache for up to {bypass} minutes (or until \\`./dev sccache restart\\`)\" >&2; fi\n\
   exec \"$@\"\n\
 fi\n\
-case \"$(basename -- \"$1\")\" in\n\
+case \"${{1##*/}}\" in\n\
   rustc | rustc.exe)\n\
     up() {{ (exec 3<>/dev/tcp/127.0.0.1/\"$port\") 2>/dev/null; }}\n\
     if ! up; then\n\
       dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
-      own=\"$(dirname -- \"$0\")/../launch\"\n\
+      own=\"${{0%/*}}/../launch\"\n\
       if [ -x \"$own\" ]; then dev=$own; fi\n\
       lock=\"$run/start.lock\"\n\
       if [ -f \"$lock/pid\" ]; then\n\
@@ -913,7 +917,7 @@ esac\n\
 for a in \"$@\"; do\n\
   case \"$a\" in --target=*-windows-msvc) exec \"$@\" ;; esac\n\
 done\n\
-exec '{real}' \"$@\"\n",
+{client_env}exec '{real}' \"$@\"\n",
         bypass = probe::BYPASS_MINUTES,
         format = SHIM_FORMAT
     )
@@ -1416,12 +1420,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         let running_bin = if started_here {
             None
         } else {
-            server_port(env)
-                .parse::<u16>()
-                .ok()
-                .zip(tool_cache::home(env).ok())
-                .and_then(|(port_n, home)| (look.program_of)(port_n).and_then(|c| program_path(&c, &home.join("tools").join("sccache"))))
-                .filter(|p| p != &bin)
+            other_release_running(env, look, &bin)
         };
         let via;
         let asker: &Server<'_> = match &running_bin {
@@ -1539,7 +1538,17 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         );
     }
     if !fresh_start && let Ok(p) = port_text.parse::<u16>() {
-        match probe::check(&server, env, look, p, cwd) {
+        // The test compile goes through the client of the release the server runs (a client of another release cannot talk to it).
+        let running = other_release_running(env, look, &bin);
+        let via;
+        let asker: &Server<'_> = match &running {
+            Some(program) => {
+                via = server.via(program);
+                &via
+            }
+            None => &server,
+        };
+        match probe::check(asker, env, look, p, cwd) {
             probe::Checked::Healthy => probe::clear_bypass(&run, &port_text),
             probe::Checked::NotMeasured(why) => {
                 probe::event(&run, "probe-not-measured", serde_json::json!({ "port": p, "why": why }));
@@ -1613,6 +1622,15 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
     })
 }
 
+/// The program of a running server of this tool's home when it is not the pinned `bin` (another release): it is asked with its own client.
+fn other_release_running(env: &HashMap<String, String>, look: &Look<'_>, bin: &Path) -> Option<PathBuf> {
+    let port_n = server_port(env).parse::<u16>().ok()?;
+    let home = tool_cache::home(env).ok()?;
+    (look.program_of)(port_n)
+        .and_then(|c| program_path(&c, &home.join("tools").join("sccache")))
+        .filter(|p| p != bin)
+}
+
 /// The one warning when the server on `port` did not answer a test compile (`age`: a bypass that is still fresh): this build runs without
 /// the cache, and the command a person runs by hand is named.
 fn bypass_text(port: &str, age: Option<Duration>) -> String {
@@ -1621,7 +1639,7 @@ fn bypass_text(port: &str, age: Option<Duration>) -> String {
         |a| format!("did not answer a test compile {} s ago", a.as_secs()),
     );
     format!(
-        "the sccache server on port {port} {when} (it is stuck, or its shared store is very slow); it is not touched and builds run without the cache for up to {} minutes. Next: run `./dev sccache restart` when it stays so (it waits until nothing compiles); the server's log and `sccache-run/events.jsonl` say more",
+        "the sccache server on port {port} {when} (it is stuck, or its shared store is very slow); it is not touched and builds run without the cache for up to {} minutes. Next: run `./dev sccache restart` when it stays so (it waits until nothing compiles; when the server answers nothing at all it names the process, and a person ends it); the server's log and `sccache-run/events.jsonl` say more",
         probe::BYPASS_MINUTES
     )
 }
@@ -1834,8 +1852,8 @@ fn restart_with_setup(
     let run = run_folder(env)?;
     std::fs::create_dir_all(&run).map_err(|e| format!("cannot make the server's folder {}: {e}", run.display()))?;
     let port = server_port(env);
-    // A restart by hand puts the server right: the bypass about the old one ends.
-    probe::clear_bypass(&run, &port);
+    // The bypass is cleared only when the restart worked (below): a server that is still stuck keeps its bypass.
+    let silent = probe::bypass_age(&run, &port).is_some();
     let mut launch = None;
     let mut stopped: Option<Stopped> = None;
     if listening(env) {
@@ -1881,7 +1899,16 @@ fn restart_with_setup(
             match idle_now(&server, env, look, port_n) {
                 Idle::Quiet => break,
                 Idle::Unreadable(why) => {
-                    let next = if running.is_file() {
+                    let next = if silent {
+                        // This tool never ends a process it cannot ask: a person does.
+                        format!(
+                            "the server did not answer a test compile either, so it is stuck: end its process {} yourself (this tool never stops a server that answers nothing)",
+                            (look.listener_id)(port_n).map_or_else(
+                                || format!("(its pid could not be read; see `lsof -iTCP:{port} -sTCP:LISTEN`)"),
+                                |id| format!("{id:?}")
+                            )
+                        )
+                    } else if running.is_file() {
                         format!("stop it yourself (`{} --stop-server`)", running.display())
                     } else {
                         format!(
@@ -1931,6 +1958,8 @@ fn restart_with_setup(
     match prepare_look(env, Install::OnDemand, std::env::current_dir().ok().as_deref(), look) {
         Outcome::Ready(r) => {
             let fixed = after_start(env, &run, &bin, launch.as_deref(), setup, look, stopped.as_ref())?;
+            // The restart worked: the bypass was about the server it replaced.
+            probe::clear_bypass(&run, &port);
             let tail = if fixed.is_empty() {
                 String::new()
             } else {
@@ -2453,12 +2482,7 @@ mod tests {
         let say = |l: &str| said.borrow_mut().push(l.to_string());
         let real = listener_command;
         let kids = listener_has_children;
-        let out = prepare_look(
-            env,
-            install,
-            None,
-            &test_look(&real, &kids, &say),
-        );
+        let out = prepare_look(env, install, None, &test_look(&real, &kids, &say));
         (out, said.into_inner())
     }
 
@@ -4301,12 +4325,7 @@ mod tests {
         let said = std::cell::RefCell::new(Vec::new());
         let say = |l: &str| said.borrow_mut().push(l.to_string());
         let kids = |_: u16| false;
-        let out = prepare_look(
-            &r.env,
-            Install::Never,
-            None,
-            &test_look(&who, &kids, &say),
-        );
+        let out = prepare_look(&r.env, Install::Never, None, &test_look(&who, &kids, &say));
         assert!(matches!(out, Outcome::Ready(_)), "the cache stays on: {out:?}");
         assert!(
             said.borrow().iter().any(|l| l.contains("runs release 0.19.0")),
@@ -4366,12 +4385,7 @@ mod tests {
                 let say = |l: &str| said.borrow_mut().push(l.to_string());
                 let who = look_as(bin.clone());
                 let kids = |_: u16| busy;
-                let out = prepare_look(
-                    &r.env,
-                    install,
-                    None,
-                    &test_look(&who, &kids, &say),
-                );
+                let out = prepare_look(&r.env, install, None, &test_look(&who, &kids, &say));
                 assert!(matches!(out, Outcome::Ready(_)), "builds go on: {out:?}");
                 assert_eq!(calls(&r.bin), Vec::<String>::new(), "never stopped (busy {busy}, {install:?})");
                 assert!(
@@ -4502,6 +4516,10 @@ mod tests {
         let start = production.find("fn restart_with").unwrap();
         let end = production.find("fn port_n_is_ours").unwrap();
         assert!(at[0] > start && at[0] < end, "and it is `restart_with`'s");
+        // The probe never stops a server either (it asks, and a person ends a stuck one).
+        let probe_text = include_str!("local_sccache/probe.rs");
+        let probe_production = &crate::check::lex::rust::production_lines(probe_text).join("\n");
+        assert!(!probe_production.contains("--stop-server"), "probe.rs stops nothing");
     }
 
     #[cfg(unix)]

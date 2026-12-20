@@ -31,6 +31,8 @@ enum Mode {
     SlowFirst,
     /// A queue: every compile waits, while statistics answer at once and the finished work rises with each look.
     Queue,
+    /// Compiles are held for good (every slot is busy on a long compile), statistics answer at once and the finished work stands still.
+    Holds,
 }
 
 struct FakeServer {
@@ -82,7 +84,7 @@ impl FakeServer {
                         };
                         match mode {
                             Mode::Silent => held.push(out),
-                            Mode::Queue if compile => held.push(out),
+                            Mode::Queue | Mode::Holds if compile => held.push(out),
                             Mode::SlowFirst if compile && nth == 0 => {
                                 // Answered only when the test ends: long after any limit.
                                 held.push(out);
@@ -144,8 +146,8 @@ case "$1" in
   --version) echo "sccache 0.22.0" ;;
   --start-server) echo start >>"$here/calls" ;;
   --stop-server) echo stop >>"$here/calls" ;;
-  --show-adv-stats) ask stats ;;
-  *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}" >>"$here/envs"; ask compile ;;
+  --show-adv-stats) [ -e "$here/failstats" ] && exit 5; ask stats ;;
+  *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}|${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >>"$here/envs"; [ -e "$here/failcompile" ] && exit 3; ask compile ;;
 esac
 "#;
 
@@ -211,10 +213,21 @@ fn me() -> Option<ProcessId> {
 
 /// [`prepare_look`] against the world; `listener` is the identity the look reports for the port (each call).
 fn prepare_with(w: &World, program: Option<String>, limits: Limits, listener: &dyn Fn(u16) -> Option<ProcessId>) -> (Outcome, Vec<String>) {
+    prepare_with_kids(w, program, limits, listener, false)
+}
+
+/// As [`prepare_with`]; `children`: whether the listener has a child process (a compile runs).
+fn prepare_with_kids(
+    w: &World,
+    program: Option<String>,
+    limits: Limits,
+    listener: &dyn Fn(u16) -> Option<ProcessId>,
+    children: bool,
+) -> (Outcome, Vec<String>) {
     let said = std::cell::RefCell::new(Vec::new());
     let say = |l: &str| said.borrow_mut().push(l.to_string());
     let who = |_: u16| program.clone();
-    let kids = |_: u16| false;
+    let kids = move |_: u16| children;
     let out = prepare_look(
         &w.env,
         Install::Never,
@@ -349,26 +362,101 @@ fn a_fresh_start_clears_a_bypass_that_has_run_out() {
     );
 }
 
+/// A look for a restart: the listener is this process, `children` says whether a compile runs.
+fn restart_look<'a>(who: &'a dyn Fn(u16) -> Option<String>, kids: &'a dyn Fn(u16) -> bool, say: &'a dyn Fn(&str)) -> Look<'a> {
+    Look {
+        program_of: who,
+        has_children: kids,
+        say,
+        idle_window: Duration::ZERO,
+        listener_id: &|_| me(),
+        limits: quick(),
+    }
+}
+
 #[test]
-fn the_restart_by_hand_clears_the_bypass_of_its_port() {
+fn a_restart_that_does_not_happen_keeps_the_bypass_and_one_that_cannot_ask_names_the_process_to_end() {
     let w = world(Mode::Healthy);
     std::fs::create_dir_all(w.run()).unwrap();
     set_bypass(&w.run(), &w.server.port.to_string());
     assert!(w.bypass());
     let who = |_: u16| Some(w.program.clone());
-    let kids = |_: u16| false;
     let say = |_: &str| {};
-    let look = Look {
-        program_of: &who,
-        has_children: &kids,
-        say: &say,
-        idle_window: Duration::ZERO,
-        listener_id: &|_| me(),
-        limits: quick(),
+    // Busy for longer than it waits: nothing was restarted, so the bypass about the server stays.
+    let busy = |_: u16| true;
+    let err = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &restart_look(&who, &busy, &say), Duration::ZERO)
+        .unwrap_err();
+    assert!(err.contains("still busy"), "{err}");
+    assert!(w.bypass(), "a restart that did not happen does not end the bypass");
+    // Statistics that cannot be read while a bypass is fresh: the server is stuck, a person ends its process (this tool never does).
+    std::fs::write(install_path(&w.env).unwrap().with_file_name("failstats"), "").unwrap();
+    let idle = |_: u16| false;
+    let err = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &restart_look(&who, &idle, &say), Duration::ZERO)
+        .unwrap_err();
+    assert!(
+        err.contains("end its process") && err.contains(&format!("{:?}", me().unwrap())),
+        "the process is named: {err}"
+    );
+    assert!(w.bypass(), "still bypassed");
+    assert!(w.calls().is_empty(), "nothing was stopped by the tool: {:?}", w.calls());
+}
+
+#[test]
+fn a_server_with_a_child_process_is_busy_even_when_the_finished_work_stands_still() {
+    let w = world(Mode::Holds);
+    let limits = Limits {
+        probe: Duration::from_millis(300),
+        ..quick()
     };
-    // Whatever the restart ends with (the fake server keeps listening), it started by putting the old bypass right.
-    let _ = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &look, Duration::ZERO);
+    // Every slot busy on long compiles: the test compile waits, statistics answer, nothing finishes within the window.
+    let (out, _) = prepare_with_kids(&w, Some(w.program.clone()), limits, &|_| me(), true);
+    assert!(off_reason(&out).contains("busy"), "{out:?}");
+    assert!(!w.bypass(), "no bypass file for a working server");
+    assert_eq!(w.events(), ["probe-busy"]);
+    // Positive control: the same server without a compile running is stuck.
+    let w = world(Mode::Holds);
+    let (out, _) = prepare_with_kids(&w, Some(w.program.clone()), limits, &|_| me(), false);
+    assert!(off_reason(&out).contains("did not answer"), "{out:?}");
+    assert!(w.bypass());
+}
+
+#[test]
+fn the_probe_runs_without_the_fallback_and_a_failed_compile_is_not_a_healthy_server() {
+    let w = world(Mode::Healthy);
+    let mut env = w.env.clone();
+    env.insert("SCCACHE_IGNORE_SERVER_IO_ERROR".into(), "1".into());
+    let w = World { env, ..w };
+    let (out, _) = prepare(&w);
+    assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
+    let envs = std::fs::read_to_string(install_path(&w.env).unwrap().with_file_name("envs")).unwrap();
+    assert!(
+        envs.lines().all(|l| l.ends_with("|unset")),
+        "the test compile never saw the fallback variable: {envs:?}"
+    );
+    // A compile that fails is not measured, never healthy.
+    std::fs::write(install_path(&w.env).unwrap().with_file_name("failcompile"), "").unwrap();
+    let (out, _) = prepare(&w);
+    assert!(matches!(out, Outcome::Ready(_)), "no verdict, no bypass: {out:?}");
     assert!(!w.bypass());
+    assert!(w.events().contains(&"probe-not-measured".to_string()), "{:?}", w.events());
+}
+
+#[test]
+fn the_probe_goes_through_the_client_of_the_release_the_server_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world(Mode::Healthy);
+    let new = install_path(&w.env).unwrap();
+    let old = new.parent().unwrap().parent().unwrap().join("0.20.1").join("sccache");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, SCRIPT.replace("  *) echo \"", "  *) echo x >>\"$here/oldcompiles\"; echo \"")).unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (out, _) = prepare_with(&w, Some(old.display().to_string()), quick(), &|_| me());
+    assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
+    assert!(
+        old.with_file_name("oldcompiles").exists(),
+        "the test compile ran through the older client"
+    );
+    assert!(!new.with_file_name("envs").exists(), "and not through this tool's pin");
 }
 
 #[test]
@@ -638,6 +726,37 @@ fn the_shim_says_so_once_per_bypass_window() {
         false,
     );
     assert!(first.is_empty(), "already said in this window: {first:?}");
+}
+
+#[test]
+fn the_shim_gives_a_c_compile_the_client_variables_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("tools").join("sccache").join("0.22.0");
+    std::fs::create_dir_all(dir.join("shim")).unwrap();
+    let real = dir.join("sccache");
+    // The stand-in sccache prints its environment.
+    std::fs::write(&real, "#!/bin/sh\nenv\n").unwrap();
+    let cc = home.path().join("cc");
+    std::fs::write(&cc, "#!/bin/sh\n").unwrap();
+    let shim = dir.join("shim").join("sccache");
+    std::fs::write(&shim, crate::local_sccache::shim_text(&real)).unwrap();
+    for p in [&real, &cc, &shim] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::create_dir_all(home.path().join("sccache-run")).unwrap();
+    let mut cmd = paddock_proc::command(&shim);
+    cmd.arg(&cc)
+        .args(["-c", "x.c"])
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("PADDOCK_SCCACHE")
+        .env_remove("SCCACHE_IGNORE_SERVER_IO_ERROR");
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(30))).unwrap();
+    let text = out.stdout_text();
+    assert!(!paddock_ci_config::settings::sccache::CLIENT_ENV.is_empty());
+    for (k, v) in paddock_ci_config::settings::sccache::CLIENT_ENV {
+        assert!(text.lines().any(|l| l == format!("{k}={v}")), "{k} reaches a C compile: {text:?}");
+    }
 }
 
 #[test]

@@ -31,6 +31,12 @@ pub(super) const PROBE_REUSE: Duration = Duration::from_secs(30);
 /// The event file is moved aside when it grows past this.
 const EVENTS_LIMIT: u64 = 1024 * 1024;
 
+/// The client variable that makes a client run the compiler itself when it cannot reach the server (`paddock_ci_config` `CLIENT_ENV`).
+/// Measured 2026-12-20 with the 0.22.0 client on `SCCACHE_SERVER_PORT=0` (connect fails with os error 49, EADDRNOTAVAIL, the error of the
+/// builds that failed under load): without the variable exit 2 `sccache: error: Can't assign requested address (os error 49)`, with it exit 0
+/// `sccache: warning: failed to connect to or start server, compiling locally instead: ...`.
+const CLIENT_FALLBACK: &str = "SCCACHE_IGNORE_SERVER_IO_ERROR";
+
 /// The times of the probe; the real ones are the constants above, tests give short ones.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Limits {
@@ -207,12 +213,21 @@ fn probe_once(server: &Server<'_>, env: &HashMap<String, String>, cwd: Option<&P
         .args([dir.to_string_lossy().to_string(), source.to_string_lossy().to_string()])
         .env("RUSTUP_AUTO_INSTALL", "0")
         .cwd(here)
+        // Without the fallback: a client that cannot reach the server would run the compiler itself and report a dead server as healthy.
+        .without_own(CLIENT_FALLBACK)
         .timeout(limit)
         .run(env, sink);
     let _ = std::fs::remove_file(&source);
     let _ = std::fs::remove_file(dir.join("libpaddock_sccache_probe.rmeta"));
     match ran {
-        Ok(r) => Ok(!r.how.starts_with("timed out")),
+        Ok(r) if r.how.starts_with("timed out") => Ok(false),
+        Ok(r) if r.success => Ok(true),
+        // A compile that ended with an error is no answer about the server: not measured (ER-33), never healthy.
+        Ok(r) => Err(format!(
+            "the test compile failed ({}): {}",
+            r.how,
+            r.stderr.lines().last().unwrap_or("").trim()
+        )),
         Err(e) => Err(format!("the probe could not run: {e}")),
     }
 }
@@ -226,6 +241,10 @@ pub(super) fn check(server: &Server<'_>, env: &HashMap<String, String>, look: &L
     if answered_lately(server.run, before, look.limits.reuse) {
         return Checked::Healthy;
     }
+    // The first statistics answer comes BEFORE the test compile: the whole probe window is then the span in which finished work is compared
+    // (a few seconds would call a server with every slot busy on minutes-long compiles stuck).
+    let first = stats_once(server, env, look.limits.stats);
+    let first_at = std::time::Instant::now();
     let started = std::time::Instant::now();
     let answered = match probe_once(server, env, cwd, look.limits.probe) {
         Ok(a) => a,
@@ -234,13 +253,15 @@ pub(super) fn check(server: &Server<'_>, env: &HashMap<String, String>, look: &L
     let secs = started.elapsed().as_secs_f64();
     if !answered {
         // A queue is not a stuck server: the test compile waits behind the compiles in front of it (measured: 68 s behind 60 waiting clients
-        // while statistics answered in 0.02 to 0.06 s). Two statistics answers a window apart say whether work finished meanwhile.
-        let first = stats_once(server, env, look.limits.stats);
+        // while statistics answered in 0.02 to 0.06 s). A listener with a child process is compiling (sccache runs each compile as a child),
+        // and finished work between the answer before and the one after says the same.
+        let children = (look.has_children)(port);
         let second = first.and_then(|_| {
-            std::thread::sleep(look.limits.window);
+            if let Some(rest) = look.limits.window.checked_sub(first_at.elapsed()) {
+                std::thread::sleep(rest);
+            }
             stats_once(server, env, look.limits.stats)
         });
-        let children = (look.has_children)(port);
         let mut fields = serde_json::json!({
             "port": port,
             "limit_secs": look.limits.probe.as_secs_f64(),
@@ -254,6 +275,10 @@ pub(super) fn check(server: &Server<'_>, env: &HashMap<String, String>, look: &L
             (Some(a), Some(b)) if b.0 > a.0 => {
                 fields["finished_before"] = a.0.into();
                 fields["finished_after"] = b.0.into();
+                event(server.run, "probe-busy", fields);
+                Checked::Busy
+            }
+            _ if children => {
                 event(server.run, "probe-busy", fields);
                 Checked::Busy
             }
