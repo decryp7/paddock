@@ -32,6 +32,9 @@ It does not prove that the file is honest:
 - The build reads the Actions cache of main's scope and, on Windows and macOS, the host's own toolchain. Whoever can change one of them
   changes the binary.
 
+- The build takes compile results from the shared compile cache, the runner's folder and the S3 store. Every Linux job can write to the folder, so
+  a hostile job could leave a false result there that ends up in the binary. Release and tag builds read the same folder, without the S3 store.
+  This way in is open; building both without the shared cache closes it.
 - `publish` is not alone on its machine. Its container separates it from what earlier jobs left in the runner's own environment, not from a job
   that controls Docker: our Linux runner mounts the Docker socket into the job container, writable, and the job is root (measured 2026-12-20, run
   11162). Such a job can read what `publish` holds or put another image under the tag we name. Pinning the image by digest closes only the second.
