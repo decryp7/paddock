@@ -7,6 +7,9 @@
 //! start, which does not wait again) for [`BYPASS_MINUTES`]. A slow answer is an answer, and a test compile that waits behind a queue is
 //! not a stuck server (the finished work between two statistics answers says which). Nothing here stops or restarts a server (the restart of
 //! a proven-stuck server is a change of its own); a sccache client that finds none may start one, now with our settings.
+//!
+//! Known limit: a listener with a child process counts as busy, so a stuck server that holds a hung child is not given a bypass either (each
+//! build then asks again and goes uncached); a person ends the hung child.
 
 use super::{Look, Server};
 use paddock_proc::ProcessId;

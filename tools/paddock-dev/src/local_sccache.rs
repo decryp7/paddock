@@ -1436,6 +1436,22 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             .timeout(look.limits.stats)
             .run(env, &mut std::io::sink());
         if !started_here && matches!(&stats, Ok(t) if t.how.starts_with("timed out")) {
+            // A listener with a child process is compiling: slow statistics are a busy server, not a stuck one (no file for others).
+            if let Ok(p) = port_text.parse::<u16>()
+                && (look.has_children)(p)
+            {
+                probe::event(
+                    &run,
+                    "probe-busy",
+                    serde_json::json!({ "port": p, "why": "no answer to statistics, a compile runs" }),
+                );
+                return off(
+                    format!(
+                        "the sccache server on port {p} is busy (statistics did not answer in time while a compile runs); this build runs without the cache, the next one asks again"
+                    ),
+                    true,
+                );
+            }
             probe::set_bypass(&run, &port_text);
             probe::event(
                 &run,
@@ -1552,6 +1568,9 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             probe::Checked::Healthy => probe::clear_bypass(&run, &port_text),
             probe::Checked::NotMeasured(why) => {
                 probe::event(&run, "probe-not-measured", serde_json::json!({ "port": p, "why": why }));
+                (look.say)(&format!(
+                    "::warning::local-sccache: the compile probe could not look ({why}); the server on port {p} is used as it is"
+                ));
             }
             probe::Checked::Busy => {
                 // Work finished between two statistics answers: the server is busy, not stuck. This build only goes uncached; no file is
@@ -1955,11 +1974,14 @@ fn restart_with_setup(
         // No server ran: nothing to wait for, the same put-right before this call starts one.
         launch = put_launch_right(&bin, &run, setup)?;
     }
+    // Nothing listens any more (stopped here, or it was gone): the bypass was about the server that is gone, and with it still fresh the
+    // start below would start none. A server that still listens keeps its bypass (a restart that did not happen ends nothing).
+    if !listening(env) {
+        probe::clear_bypass(&run, &port);
+    }
     match prepare_look(env, Install::OnDemand, std::env::current_dir().ok().as_deref(), look) {
         Outcome::Ready(r) => {
             let fixed = after_start(env, &run, &bin, launch.as_deref(), setup, look, stopped.as_ref())?;
-            // The restart worked: the bypass was about the server it replaced.
-            probe::clear_bypass(&run, &port);
             let tail = if fixed.is_empty() {
                 String::new()
             } else {

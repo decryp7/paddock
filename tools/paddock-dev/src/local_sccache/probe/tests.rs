@@ -141,7 +141,8 @@ case "$1" in
   --version) echo "sccache 0.22.0" ;;
   # Like the real one, it returns once the server listens (a condition, bounded at about 5 s), or at once when nothing will ever listen.
   --start-server) echo start >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null && break; [ -e "$here/nolisten" ] && break; sleep 0.05; done ;;
-  --stop-server) echo stop >>"$here/calls" ;;
+  # Like the real one, it returns once the server no longer listens (bounded at about 5 s).
+  --stop-server) echo stop >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null || break; sleep 0.05; done ;;
   --show-adv-stats) [ -e "$here/failstats" ] && exit 5; ask stats ;;
   *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}|${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >>"$here/envs"; if [ -e "$here/failcompile" ]; then echo "sccache: error: Can't assign requested address (os error 49)" >&2; exit 2; fi; ask compile ;;
 esac
@@ -328,6 +329,70 @@ fn restart_look<'a>(who: &'a dyn Fn(u16) -> Option<String>, kids: &'a dyn Fn(u16
     }
 }
 
+/// A restart with a fresh bypass: the fake ends on `--stop-server` and comes up on `--start-server`, as the real one does. With
+/// `listening`: false nothing listens when the restart begins (the server was gone).
+fn restart_with_a_fresh_bypass(listening: bool) {
+    let w = world(Mode::Healthy);
+    let port = w.server.port;
+    let cache = w.home.path().join("cache").display().to_string();
+    std::fs::create_dir_all(w.run()).unwrap();
+    set_bypass(&w.run(), &port.to_string());
+    assert!(w.bypass(), "positive control: the bypass is fresh");
+    let calls = install_path(&w.env).unwrap().with_file_name("calls");
+    let World {
+        home,
+        env,
+        server,
+        program,
+    } = w;
+    let server = if listening {
+        Some(server)
+    } else {
+        drop(server);
+        None
+    };
+    let thread = {
+        let calls = calls.clone();
+        std::thread::spawn(move || {
+            let seen = |what: &'static str| {
+                let calls = calls.clone();
+                move || std::fs::read_to_string(&calls).is_ok_and(|t| t.lines().any(|l| l == what))
+            };
+            if server.is_some() {
+                paddock_testkit::wait::wait_until("the fake stop was called", seen("stop"));
+            }
+            drop(server);
+            paddock_testkit::wait::wait_until("the fake start was called", seen("start"));
+            FakeServer::start_on(Mode::Healthy, &cache, port)
+        })
+    };
+    let who = |_: u16| Some(program.clone());
+    let (kids, say) = (|_: u16| false, |_: &str| {});
+    let look = restart_look(&who, &kids, &say);
+    let done = crate::local_sccache::restart_with(&env, Duration::from_secs(5), &look, Duration::from_millis(200));
+    let _server = thread.join().unwrap();
+    assert!(done.is_ok(), "{done:?}");
+    let wanted: &[&str] = if listening { &["stop", "start"] } else { &["start"] };
+    let made = std::fs::read_to_string(&calls).unwrap_or_default();
+    assert_eq!(made.lines().collect::<Vec<_>>(), wanted, "the restart stops and starts");
+    let run = run_folder(&env).unwrap();
+    assert!(
+        !run.join(format!("bypass-{port}")).exists(),
+        "the bypass about the old server is gone"
+    );
+    drop(home);
+}
+
+#[test]
+fn a_restart_with_a_fresh_bypass_stops_the_server_and_starts_one() {
+    restart_with_a_fresh_bypass(true);
+}
+
+#[test]
+fn a_restart_with_a_fresh_bypass_and_nothing_listening_starts_one() {
+    restart_with_a_fresh_bypass(false);
+}
+
 #[test]
 fn a_restart_that_does_not_happen_keeps_the_bypass_and_one_that_cannot_ask_names_the_process_to_end() {
     let w = world(Mode::Healthy);
@@ -480,6 +545,8 @@ enum State {
     Silent,
     /// Accepts and closes the connection at once.
     AcceptsAndDrops,
+    /// Answers nothing, not even statistics, and the listener has a child process (a compile runs).
+    SilentWithChild,
     /// Answers statistics, holds the compile, and no compile runs (no child process).
     AnswersStatisticsButNoCompile,
     /// The server runs another release than this tool pins (asked through its own client).
@@ -496,7 +563,8 @@ fn after(s: State) -> Option<State> {
         State::Idle => Some(State::QueueOfShortCompiles),
         State::QueueOfShortCompiles => Some(State::AllSlotsOnLongCompiles),
         State::AllSlotsOnLongCompiles => Some(State::Silent),
-        State::Silent => Some(State::AcceptsAndDrops),
+        State::Silent => Some(State::SilentWithChild),
+        State::SilentWithChild => Some(State::AcceptsAndDrops),
         State::AcceptsAndDrops => Some(State::AnswersStatisticsButNoCompile),
         State::AnswersStatisticsButNoCompile => Some(State::AnotherRelease),
         State::AnotherRelease => Some(State::Absent),
@@ -579,6 +647,13 @@ fn row(s: State) -> Row {
             events: &["bypass"],
             ..base
         },
+        State::SilentWithChild => Row {
+            mode: Mode::Silent,
+            children: true,
+            off: Some("busy"),
+            events: &["probe-busy"],
+            ..base
+        },
         State::AcceptsAndDrops => Row {
             mode: Mode::Drops,
             off: Some(OFF_ASKING),
@@ -608,6 +683,7 @@ fn row(s: State) -> Row {
         },
         State::ConnectError49 => Row {
             prep: Prep::FailCompile,
+            reads: "the compile probe could not look",
             events: &["probe-not-measured"],
             ..base
         },
@@ -675,7 +751,7 @@ fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
         }
         state = after(s);
     }
-    assert_eq!(seen, 9, "every state ran");
+    assert_eq!(seen, 10, "every state ran");
 }
 
 // ---- the shim ----
