@@ -35,6 +35,8 @@ pub struct Options {
     pub offline: bool,
     /// Dry run that also leaves each npm package as one file for the job that publishes ([`NpmPackage::packed`]).
     pub pack: bool,
+    /// Only the check of the crates' versions ([`unbumped`]): tag.yml, before it makes a `v*` tag. Builds and lists nothing.
+    pub versions: bool,
 }
 
 /// Parses the command line; an unknown flag fails fast, and `--publish` refuses the dry-run switches.
@@ -42,11 +44,11 @@ pub fn parse_args(argv: &[String]) -> Result<Options, String> {
     let unknown: Vec<&str> = argv
         .iter()
         .map(String::as_str)
-        .filter(|a| !["--publish", "--skip-build", "--offline", "--pack"].contains(a))
+        .filter(|a| !["--publish", "--skip-build", "--offline", "--pack", "--versions"].contains(a))
         .collect();
     if !unknown.is_empty() {
         return Err(format!(
-            "unknown option {} (use --publish, --skip-build, --offline or --pack)",
+            "unknown option {} (use --publish, --skip-build, --offline, --pack or --versions)",
             unknown.join(" ")
         ));
     }
@@ -56,7 +58,11 @@ pub fn parse_args(argv: &[String]) -> Result<Options, String> {
         skip_build: has("--skip-build"),
         offline: has("--offline"),
         pack: has("--pack"),
+        versions: has("--versions"),
     };
+    if o.versions && argv.len() > 1 {
+        return Err("--versions is a check of its own: it takes no other option".into());
+    }
     if o.publish && (o.offline || o.skip_build || o.pack) {
         return Err("--publish never builds and always asks the registries; --skip-build, --offline and --pack are for the dry run".into());
     }
@@ -388,6 +394,8 @@ pub fn crate_trees(ls_tree: &str, versions: &str) -> CrateTrees {
 
 /// The crates a run would skip as "already published" although their files are not the published ones: `(row, tag)`. A version is published
 /// once, so it is compared with the first tag (`tags` is oldest first) that carried the number.
+///
+/// Not seen: a change in crates/Cargo.toml alone (a workspace dependency's version or features), which also changes what a crate's package holds.
 pub fn unbumped<'a>(rows: &'a [Row], head: &CrateTrees, tags: &[(String, CrateTrees)]) -> Vec<(&'a Row, String)> {
     rows.iter()
         .filter(|r| r.kind == "crate" && r.reason == ALREADY_PUBLISHED)

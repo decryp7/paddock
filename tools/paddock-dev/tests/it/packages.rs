@@ -46,7 +46,8 @@ fn dry_run_is_the_default_and_the_flags_set_their_fields() {
             publish: false,
             skip_build: false,
             offline: false,
-            pack: false
+            pack: false,
+            versions: false,
         }
     );
     assert_eq!(
@@ -55,7 +56,8 @@ fn dry_run_is_the_default_and_the_flags_set_their_fields() {
             publish: false,
             skip_build: true,
             offline: true,
-            pack: false
+            pack: false,
+            versions: false,
         }
     );
 }
@@ -751,6 +753,49 @@ fn registry_reads_give_versions_404_is_new_and_an_unreachable_one_warns_or_fails
     assert_eq!(e, "cannot ask the registry about paddock-down: HTTP 503");
 }
 
+/// The check before a `v*` tag (`--versions`, tag.yml) and the one at the tag (`--pack`): one crate, published as 0.1.0 with v0.1.0.
+#[test]
+fn the_version_check_of_a_tag_stops_on_a_changed_crate_and_when_the_registry_gives_no_answer() {
+    struct OneCrate(&'static str);
+    impl Procs for OneCrate {
+        fn run(&mut self, p: &str, _: &[&str], _: &Path) -> Result<(), String> {
+            Err(format!("{p} runs after the check"))
+        }
+        fn run_env(&mut self, p: &str, _: &[&str], _: &Path, _: &[(&str, &str)]) -> Result<Done, String> {
+            Err(format!("{p} runs after the check"))
+        }
+        fn capture(&mut self, _: &str, a: &[&str], _: &Path) -> Result<String, String> {
+            let head = a.contains(&"HEAD");
+            Ok(match a[0] {
+                "metadata" => json!({"workspace_members": ["a"], "packages": [{"id": "a", "name": "paddock-jobs", "version": "0.1.0",
+                    "publish": ["decryp7"], "dependencies": [], "manifest_path": "/r/crates/paddock-jobs/Cargo.toml"}]})
+                .to_string(),
+                "tag" => "v0.1.0\n".into(),
+                "ls-tree" => format!("040000 tree {}\tcrates/paddock-jobs\n", if head { self.0 } else { "aaaa" }),
+                _ => format!(
+                    "{0}:crates/paddock-jobs/Cargo.toml:[package]\n{0}:crates/paddock-jobs/Cargo.toml:version = \"0.1.0\"\n",
+                    if head { "HEAD" } else { "v0.1.0" }
+                ),
+            })
+        }
+    }
+    let check = |flag: &str, tree: &'static str, status: u16| {
+        let opts = parse_args(&[flag.to_string()]).unwrap();
+        let mut net = FakeNet::new(move |_| reply(status, "{\"vers\":\"0.1.0\"}\n"));
+        let root = tempfile::tempdir().unwrap();
+        paddock_dev::packages::run(&opts, root.path(), &MapVars::new(), &mut OneCrate(tree), &mut net, &mut |_| {})
+    };
+    for flag in ["--versions", "--pack"] {
+        let e = check(flag, "aaaa", 503).unwrap_err();
+        assert!(e.contains("cannot ask the registry about paddock-jobs: HTTP 503"), "{flag}: {e}");
+        let e = check(flag, "bbbb", 200).unwrap_err();
+        assert!(e.contains("paddock-jobs 0.1.0 (published with v0.1.0)"), "{flag}: {e}");
+        assert_eq!(e.contains("can't be used again"), flag == "--pack", "{e}");
+    }
+    assert_eq!(check("--versions", "aaaa", 200), Ok(()));
+    assert!(parse_args(&["--versions".to_string(), "--offline".to_string()]).is_err());
+}
+
 #[test]
 fn an_existing_release_is_left_alone_and_a_new_one_lists_what_was_published() {
     let vars = MapVars::new().with("GITEA_TOKEN", "g");
@@ -1064,6 +1109,7 @@ fn a_local_run_of_the_packaged_phase_writes_nothing_to_the_home_and_leaves_no_fo
     let contract: Value = serde_json::from_str(&std::fs::read_to_string(root.join("crates/paddock.ci.json")).unwrap()).unwrap();
     let phase = contract["packaged"][0].as_str().unwrap();
     for (in_ci, exit) in [(false, "0"), (false, "101"), (true, "0")] {
+        // A local run builds in the folder `./dev` names for this worktree, on the data disk, never in the system's temp folder.
         let d = tempfile::tempdir().unwrap();
         let at = |p: &str| d.path().join(p);
         for f in ["home/.cargo/registry/cache", "home/.cargo/registry/index", "temp", "bin"] {
@@ -1075,17 +1121,21 @@ fn a_local_run_of_the_packaged_phase_writes_nothing_to_the_home_and_leaves_no_fo
             "#!/bin/sh\nc=${CARGO_HOME:-$HOME/.cargo}\nmkdir -p \"$c/registry/src/ours\"\nls \"$c/registry/cache\"\nexit $STAND_IN_EXIT\n";
         std::fs::write(at("bin/cargo"), cargo).unwrap();
         std::fs::set_permissions(at("bin/cargo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dev = "#!/bin/sh\n[ \"$*\" = 'worktree build-dir crates' ] && echo \"$HOME/../temp/of-the-worktree\"\n";
+        std::fs::write(at("bin/dev"), dev).unwrap();
+        std::fs::set_permissions(at("bin/dev"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut c = paddock_testkit::TestCommand::new("bash");
         c.args(["-c", phase])
             .current_dir(&root)
             .path_first(&at("bin"))
             .env("HOME", at("home"))
-            .env("RUNNER_TEMP", at("temp"))
+            .env("PADDOCK_DEV", at("bin/dev"))
             .env("STAND_IN_EXIT", exit)
             .env_remove("CARGO_HOME")
+            .env_remove("RUNNER_TEMP")
             .env_remove("GITHUB_ACTIONS");
         if in_ci {
-            c.env("GITHUB_ACTIONS", "true");
+            c.env("GITHUB_ACTIONS", "true").env("RUNNER_TEMP", at("temp/of-the-worktree"));
         }
         let out = c.output().unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1093,6 +1143,10 @@ fn a_local_run_of_the_packaged_phase_writes_nothing_to_the_home_and_leaves_no_fo
         assert!(text.contains("here.crate"), "the downloads are there: {text}");
         // Control: in CI the container's own home is used, so the stand-in's write is seen there.
         assert_eq!(at("home/.cargo/registry/src").exists(), in_ci, "{text}");
-        assert_eq!(std::fs::read_dir(at("temp")).unwrap().count(), 0, "the run's folder is gone");
+        assert_eq!(
+            std::fs::read_dir(at("temp/of-the-worktree")).unwrap().count(),
+            0,
+            "the run's folder is gone"
+        );
     }
 }

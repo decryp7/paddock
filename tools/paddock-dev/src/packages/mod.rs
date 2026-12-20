@@ -11,6 +11,8 @@
 //!   publish.yml's gates job made (`--pack`), after it has checked what is in them ([`io::unpack_npm`]), and crates without cargo's verify build,
 //!   which that job runs.
 //! - `--pack` is the dry run that leaves those files, `ui/dist/packed/<folder>.tgz`.
+//! - `--versions` only checks that no crate changed under a published version, as `--pack` does too; tag.yml runs it before a `v*` tag is made.
+//!   Both stop when a registry gives no answer: not measured is not fine (ER-33).
 //!
 //! Held back, never published: crates and npm packages still marked as scaffolds (`[package.metadata.paddock] scaffold = true`,
 //! `"paddock": { "scaffold": true }`), crates with `publish = false`, and versions the registry already has (a crate bumps its own version
@@ -52,7 +54,7 @@ pub struct PublishArgs {
     /// The repository root (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
-    /// `--publish`, `--skip-build`, `--offline` or `--pack` (the script's own flags; anything else is refused, as the script did).
+    /// `--publish`, `--skip-build`, `--offline`, `--pack` or `--versions` (the script's own flags; anything else is refused, as the script did).
     #[arg(allow_hyphen_values = true, trailing_var_arg = true)]
     flags: Vec<String>,
 }
@@ -163,6 +165,19 @@ pub fn run(
         procs.capture("cargo", &["metadata", "--format-version", "1", "--locked"], &crates_dir)?;
     }
     let (_, crate_list) = workspace(procs, root)?;
+    let mut warn = |l: &str| eprintln!("{l}");
+    if opts.versions || opts.pack {
+        let published = net::registry_versions(net, &crate_list, &[], true, &mut warn)?;
+        let rows = rules::plan_rows(&crate_list, &[], Some(&published));
+        if let Some(text) = rules::unbumped_text(io::unbumped_crates(procs, root, &rows)?.as_deref()) {
+            let burnt = "\nIf a tag started this run, it can't be used again: raise the versions and request a new one";
+            return Err(format!("{text}{}", if opts.pack { burnt } else { "" }));
+        }
+        out(&format!("no crate of {} changed under a published version", rows.len()));
+        if opts.versions {
+            return Ok(());
+        }
+    }
     let packages = io::npm_packages(&ui.join("projects"), &ui.join("dist"))?;
     let lead = packages.iter().find(|p| p.name == LEAD_PACKAGE).cloned();
     let names: Vec<String> = crate_list.iter().map(|c| c.name.clone()).collect();
@@ -218,8 +233,8 @@ pub fn run(
     let published = if opts.offline {
         None
     } else {
-        let mut warn = |l: &str| eprintln!("{l}");
-        Some(net::registry_versions(net, &crate_list, &packages, opts.publish, &mut warn)?)
+        let required = opts.publish || opts.pack;
+        Some(net::registry_versions(net, &crate_list, &packages, required, &mut warn)?)
     };
     let rows = rules::plan_rows(&crate_list, &packages, published.as_ref());
     out(&format!(
@@ -232,12 +247,12 @@ pub fn run(
         rules::format_table(&rows)
     ));
 
-    if !opts.publish && published.is_some() {
-        match rules::unbumped_text(io::unbumped_crates(procs, root, &rows)?.as_deref()) {
-            Some(text) if opts.pack => return Err(text),
-            Some(text) => out(&format!("\n::warning::{}", text.replace('\n', " "))),
-            None => {}
-        }
+    if !opts.publish
+        && !opts.pack
+        && published.is_some()
+        && let Some(text) = rules::unbumped_text(io::unbumped_crates(procs, root, &rows)?.as_deref())
+    {
+        out(&format!("\n::warning::{}", text.replace('\n', " ")));
     }
 
     let version = lead.as_ref().map_or(String::new(), |l| l.version.clone());
@@ -271,7 +286,6 @@ pub fn run(
             io::publish_npm(procs, p, vars, &ui, out)?;
         }
     }
-    let mut warn = |l: &str| eprintln!("{l}");
     net::link_packages(net, &todo, vars, out, &mut warn);
     net::create_release(net, &version, &todo, vars, out)
 }

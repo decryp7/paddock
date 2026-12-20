@@ -1,6 +1,6 @@
 //! A job that names a write permission or a secret that can publish runs no foreign code beside it: it installs nothing, compiles nothing, starts
 //! only commands this file knows, and its checkout leaves no git token on disk. Read from the parsed workflows and the parsed shell (ER-42), the
-//! local actions such a job uses included. What is not known counts as a problem: a new secret can publish until [`CANNOT_PUBLISH`] says why not, a
+//! local actions such a job uses included. What is not known counts as a problem: a new secret can publish until conformance/ci/cannot-publish.json says why not, a
 //! new command or action is foreign until it is named here.
 //! The trigger, 2026-12-20: publish.yml ran `npm ci`, the Angular build and cargo's verify build in the job with the registry password and
 //! a git token that may push, and debrief.yml ran `npm ci` and an unpinned `npx --yes` in its release job. One bad package could have
@@ -12,28 +12,15 @@
 use super::workflow_steps::workflows;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::LazyLock;
 use tree_sitter::{Node, Parser};
 use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
 
-/// The secrets that publish nothing, and why. Every other secret counts as one that can. That the keys of the compile cache and of the test
-/// records are here although they write is decision 830 of 2026-12-20.
-const CANNOT_PUBLISH: [(&str, &str); 9] = [
-    ("BUILD_INPUTS_TOKEN", "reads the store of ./dev"),
-    (
-        "PADDOCK_SCCACHE_S3_ACCESS_KEY_ID",
-        "writes the shared compile cache, which every building job does",
-    ),
-    ("PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY", "the same key's second half"),
-    (
-        "PADDOCK_TEST_CACHE_KEY_ID",
-        "writes the records of passed tests, in the jobs that run them",
-    ),
-    ("PADDOCK_TEST_CACHE_SECRET", "the same key's second half"),
-    ("DOCKER_USERNAME", "a name; its password counts"),
-    ("APPLE_SIGNING_IDENTITY", "the name of an identity, no key"),
-    ("TAURI_UPDATER_PUBKEY", "public"),
-    ("PADDOCK_TAURI_UPDATER_PUBKEY", "public"),
-];
+/// The secrets that publish nothing, and why: the one list, which conformance/ci/request-tag.mjs reads too. Every other secret can.
+static CANNOT_PUBLISH: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    let list: serde_json::Value = serde_json::from_str(&file("conformance/ci/cannot-publish.json")).unwrap();
+    serde_json::from_value(list["secrets"].clone()).unwrap()
+});
 
 /// Actions of others that bring files or log in and run nothing of this repository or of a package.
 const SAFE_ACTIONS: [&str; 9] = [
@@ -101,14 +88,11 @@ fn our_images() -> String {
     format!("{}/{}/", server.trim_start_matches("https://"), repo.split('/').next().unwrap())
 }
 
-/// The places that are open (decision 829 of 2026-12-20): file, job, how many different problems, the secret, why, and what closes it. The
-/// numbers only go down, and a sixth place is a new decision. The list is not compared with main's yet, so an entry added together with its
-/// fault is the review's to refuse.
-const OPEN: [(&str, &str, usize, &str, &str, &str); 5] = [
+/// The places that are open (decision 829 of 2026-12-20): file, job, the secret, why, and what closes it. A sixth place is a new decision.
+const OPEN: [(&str, &str, &str, &str, &str); 5] = [
     (
         "app-release.yml",
         "bundle",
-        20,
         "TAURI_SIGNING_PRIVATE_KEY",
         "on a tag the step that installs packages and runs `tauri build` gets the updater's key",
         "the signing job of its own (decision 819 of 2026-12-20)",
@@ -116,7 +100,6 @@ const OPEN: [(&str, &str, usize, &str, &str, &str); 5] = [
     (
         "app-release.yml",
         "release",
-        2,
         "RELEASE_TOKEN",
         "setup-rust, and git-cliff is compiled when the image lacks it; the token is in a later step",
         "the signing job of its own, which rewrites this job",
@@ -124,7 +107,6 @@ const OPEN: [(&str, &str, usize, &str, &str, &str); 5] = [
     (
         "ci.yml",
         "dev-tool-prebuild",
-        6,
         "DEV_TOOL_CI_PUBLISH_TOKEN",
         "builds ./dev on the Windows machine; the token is in a later step",
         "an upload job of its own (after this branch)",
@@ -132,7 +114,6 @@ const OPEN: [(&str, &str, usize, &str, &str, &str); 5] = [
     (
         "debrief.yml",
         "bundle",
-        30,
         "PADDOCK_TAURI_SIGNING_PRIVATE_KEY",
         "as in app-release.yml",
         "the signing job of its own (decision 819 of 2026-12-20)",
@@ -140,12 +121,19 @@ const OPEN: [(&str, &str, usize, &str, &str, &str); 5] = [
     (
         "publish.yml",
         "publish",
-        1,
         "DOCKER_PASSWORD",
         "a step without a secret builds ./dev, which then gets the password: its own dependencies are trusted with it",
         "nothing: this is the design",
     ),
 ];
+
+/// Every problem of those places, one `file job: problem` a line. Compared by its text, so another command in the place of a listed one is red,
+/// and with the list at the merge base, so a line can only leave.
+const OPEN_LIST: &str = "tools/paddock-dev/tests/it/write_jobs_open.txt";
+
+fn file(path: &str) -> String {
+    std::fs::read_to_string(repo().join(path)).unwrap()
+}
 
 fn repo() -> std::path::PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
@@ -160,13 +148,31 @@ fn text(y: &Yaml) -> String {
     s
 }
 
-/// The secrets a text names that can publish.
+/// The secrets a text names that can publish. All of them at once (`toJSON(secrets)`) or a computed name (`secrets[matrix.key]`) counts as one.
+/// The same definition is `publishing` in conformance/ci/request-tag.mjs.
 fn publishing(text: &str) -> BTreeSet<String> {
-    text.split("secrets.")
-        .skip(1)
-        .map(|r| r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>())
-        .filter(|s| !CANNOT_PUBLISH.iter().any(|(n, _)| n == s))
-        .collect()
+    let name = |r: &str| r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>();
+    let mut out: BTreeSet<String> = text.split("secrets.").skip(1).map(name).collect();
+    for expression in text.split("${{").skip(1).map(|e| e.split("}}").next().unwrap()) {
+        let words = expression.match_indices("secrets").filter(|(at, _)| {
+            let before = expression[..*at].chars().next_back();
+            !before.is_some_and(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && !expression[at + 7..].starts_with('.')
+        });
+        out.extend(words.map(|_| "every secret, or one by a computed name".to_string()));
+    }
+    out.retain(|s| !CANNOT_PUBLISH.contains_key(s));
+    out
+}
+
+/// Whether a job can write or publish: it names a write permission or such a secret, in its own text or in the workflow's `env`.
+fn can_publish(doc: &Yaml, job: &Yaml) -> bool {
+    let granted = if job["permissions"].is_badvalue() {
+        &doc["permissions"]
+    } else {
+        &job["permissions"]
+    };
+    let inherits = job["secrets"].as_str() == Some("inherit");
+    text(granted).contains("write") || inherits || !publishing(&text(job)).is_empty() || !publishing(&text(&doc["env"])).is_empty()
 }
 
 /// Every `command` of a script with its words, the functions the script defines, and the values of its plain assignments.
@@ -184,8 +190,13 @@ fn read_script(script: &str) -> Script {
     let mut rest = script;
     while let Some(at) = rest.find("${{") {
         plain.push_str(&rest[..at]);
-        plain.push_str("EXPRESSION");
-        rest = rest[at..].split_once("}}").map_or("", |(_, r)| r);
+        let (inside, after) = rest[at + 3..].split_once("}}").unwrap_or((&rest[at + 3..], ""));
+        plain.push_str(if inside.trim() == "github.action_path" {
+            "ACTION_PATH"
+        } else {
+            "EXPRESSION"
+        });
+        rest = after;
     }
     plain.push_str(rest);
     let mut parser = Parser::new();
@@ -224,26 +235,60 @@ fn visit(n: Node, src: &str, out: &mut Script) {
     }
 }
 
-/// Whether `word` names a script of this repository that loads nothing but Node and itself, through the script's own variables.
-fn ours(word: &str, values: &BTreeMap<String, String>) -> bool {
+/// Whether `word`, read from `folder`, names a script of this repository that loads nothing but Node and itself. Only the checkout's root, the
+/// `.paddock` checkout and the path out of an action lead there: `artifacts/conformance/ci/x.mjs` is someone else's file.
+fn ours(word: &str, folder: Option<&str>, values: &BTreeMap<String, String>) -> bool {
     let mut w = word.to_string();
     for _ in 0..3 {
         for (k, v) in values {
             w = w.replace(&format!("${{{k}}}"), v).replace(&format!("${k}"), v);
         }
     }
-    if ["scripts/demo-release.mjs", "scripts/demo-release.test.mjs"].contains(&w.as_str()) {
-        return true;
-    }
-    let Some((_, tail)) = w.rsplit_once("conformance/") else {
-        return false;
+    let path = match (w.strip_prefix("ACTION_PATH/../../../"), folder) {
+        (Some(p), _) => p.to_string(),
+        (None, Some(folder)) => format!("{folder}/{w}"),
+        (None, None) => return false,
     };
-    (tail.starts_with("ci/") || tail.starts_with("release/")) && !tail.contains("..") && !tail.contains('$')
+    let mut parts: Vec<&str> = Vec::new();
+    for p in path.split('/') {
+        match p {
+            "" | "." => {}
+            ".." if parts.pop().is_none() => return false,
+            ".." => {}
+            p => parts.push(p),
+        }
+    }
+    let path = parts.join("/");
+    let path = path.strip_prefix(".paddock/").unwrap_or(&path);
+    let known = ["conformance/ci/", "conformance/release/", "scripts/demo-release."];
+    !w.starts_with('/') && !path.contains('$') && known.iter().any(|k| path.starts_with(k))
 }
 
-/// The commands of a script that may run foreign code, each as one line.
-fn foreign(script: &str) -> Vec<String> {
+/// Whether the text of a `node -e` or `-p` loads nothing but `fs` and JSON files.
+fn loads_only_data(code: &str) -> bool {
+    let mut rest = String::new();
+    for (i, part) in code.split("require(").enumerate() {
+        let (what, after) = if i == 0 {
+            ("", part)
+        } else {
+            part.split_once(')').unwrap_or((part, ""))
+        };
+        let what = what.trim_matches(['"', '\'', '\\', ' ']);
+        if i > 0 && !["fs", "node:fs"].contains(&what) && !what.ends_with(".json") {
+            return false;
+        }
+        rest.push_str(after);
+    }
+    !["require", "import", "getBuiltinModule", "binding"]
+        .iter()
+        .any(|w| rest.contains(w))
+}
+
+/// The commands of a script that may run foreign code, each as one line. `folder` is where it starts, `dev_binary` whether `$DEV_BINARY` is the
+/// `./dev` an earlier step without a secret has built.
+fn foreign(script: &str, folder: Option<&str>, dev_binary: bool) -> Vec<String> {
     let s = read_script(script);
+    let folder = folder.filter(|_| !s.commands.iter().any(|w| w.first().is_some_and(|c| c == "cd")));
     let mut out: Vec<String> = s
         .unread
         .then(|| "a script the reader does not understand".to_string())
@@ -267,12 +312,12 @@ fn foreign(script: &str) -> Vec<String> {
         let arg = |n: usize| w.get(n).map_or("", String::as_str);
         let known = SAFE_COMMANDS.contains(&name)
             || s.functions.contains(name)
-            || name == "node" && (["-p", "-e"].contains(&arg(1)) || ours(arg(usize::from(arg(1) == "--test") + 1), &s.values))
-            // The finished `./dev` an earlier step without a secret has built.
-            || name == "$DEV_BINARY"
+            || name == "node" && ["-p", "-e"].contains(&arg(1)) && loads_only_data(arg(2)) && !w.iter().skip(3).any(|a| a.starts_with('-'))
+            || name == "node" && ours(arg(usize::from(arg(1) == "--test") + 1), folder, &s.values)
+            || name == "$DEV_BINARY" && dev_binary && !s.values.contains_key("DEV_BINARY")
             // The two modes that compare and upload; `--plan` and `--build` compile.
-            || name == "bash" && ours(arg(1), &s.values) && arg(1).ends_with("dev-tool-publish.sh") && ["--upload", "--ci-tier"].contains(&arg(2))
-            || name == "bash" && ours(arg(1), &s.values) && arg(1).ends_with("first-release-notes.sh")
+            || name == "bash" && ours(arg(1), folder, &s.values) && arg(1).ends_with("dev-tool-publish.sh") && ["--upload", "--ci-tier"].contains(&arg(2))
+            || name == "bash" && ours(arg(1), folder, &s.values) && arg(1).ends_with("first-release-notes.sh")
             // Prints the hash and stops, or names a file; a build beside a secret is refused by ./dev itself.
             || name == "./dev" && arg(1) == "--wrapper-hash";
         // git runs what a hook or an alias names only from the checkout's own configuration, which a checkout does not bring.
@@ -289,9 +334,33 @@ fn local_action(uses: &str) -> Option<String> {
     std::fs::read_to_string(repo().join(path).join("action.yml")).ok()
 }
 
-/// What one step runs that is foreign. A local action is one problem, however many foreign commands it has.
-fn step_problems(s: &Yaml, depth: usize) -> Vec<String> {
+/// Names that decide which program a later command starts.
+const STARTERS: [&str; 4] = ["GITHUB_PATH", "PATH", "NODE_OPTIONS", "BASH_ENV"];
+
+/// Whether a script writes the variable `name`: `name=` as a whole word, for `GITHUB_PATH` any mention.
+fn writes(script: &str, name: &str) -> bool {
+    script.match_indices(name).any(|(at, _)| {
+        let whole = !script[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        whole && (name == "GITHUB_PATH" || script[at + name.len()..].starts_with('='))
+    })
+}
+
+/// What one step runs that is foreign, every command of a local action included. `above` are the job and the workflow around the step.
+fn step_problems(s: &Yaml, above: &[&Yaml], depth: usize) -> Vec<String> {
     let mut out = Vec::new();
+    let around = || std::iter::once(s).chain(above.iter().copied());
+    let setting = |key: &str| {
+        let outer = above.iter().map(|y| &y["defaults"]["run"][key]);
+        std::iter::once(&s[key]).chain(outer).find_map(Yaml::as_str)
+    };
+    if let Some(shell) = setting("shell").filter(|x| !["bash", "sh", "cmd"].contains(x)) {
+        out.push(format!("a shell of its own: {shell}"));
+    }
+    for name in STARTERS {
+        if around().any(|y| !y["env"][name].is_badvalue()) || s["run"].as_str().is_some_and(|r| writes(r, name)) {
+            out.push(format!("sets {name}, which decides what a later command starts"));
+        }
+    }
     if let Some(uses) = s["uses"].as_str() {
         if uses.starts_with("actions/checkout@") && s["with"]["persist-credentials"].as_bool() != Some(false) {
             out.push("the checkout leaves the job's git token on disk".to_string());
@@ -300,11 +369,10 @@ fn step_problems(s: &Yaml, depth: usize) -> Vec<String> {
             let inner: Option<Vec<String>> = local_action(uses).filter(|_| depth < 4).map(|t| {
                 let doc = &YamlLoader::load_from_str(&t).unwrap()[0];
                 let steps = doc["runs"]["steps"].as_vec().cloned().unwrap_or_default();
-                steps.iter().flat_map(|s| step_problems(s, depth + 1)).collect()
+                steps.iter().flat_map(|s| step_problems(s, &[], depth + 1)).collect()
             });
-            match inner.as_deref() {
-                Some([]) => {}
-                Some([first, ..]) => out.push(format!("{uses} runs foreign code: {first}")),
+            match inner {
+                Some(inner) => out.extend(inner.into_iter().map(|p| format!("{uses} > {p}"))),
                 None => out.push(format!("{uses} cannot be read")),
             }
         } else if !SAFE_ACTIONS.iter().any(|a| uses.starts_with(a)) {
@@ -312,7 +380,13 @@ fn step_problems(s: &Yaml, depth: usize) -> Vec<String> {
         }
     }
     if let Some(run) = s["run"].as_str() {
-        out.extend(foreign(run).into_iter().map(|c| format!("foreign code beside the credential: {c}")));
+        let folder = setting("working-directory").unwrap_or(".");
+        let binary = around().find_map(|y| y["env"]["DEV_BINARY"].as_str()) == Some("${{ steps.tool.outputs.binary }}");
+        out.extend(
+            foreign(run, Some(folder), binary)
+                .into_iter()
+                .map(|c| format!("foreign code beside the credential: {c}")),
+        );
     }
     out
 }
@@ -323,14 +397,16 @@ fn problems(workflow: &str) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
     for (id, job) in doc["jobs"].as_hash().unwrap() {
         let id = id.as_str().unwrap();
-        let Some(steps) = job["steps"].as_vec() else { continue };
-        let granted = if job["permissions"].is_badvalue() {
-            &doc["permissions"]
-        } else {
-            &job["permissions"]
-        };
-        if text(granted).contains("write") || !publishing(&text(job)).is_empty() || !publishing(&text(&doc["env"])).is_empty() {
-            out.extend(steps.iter().flat_map(|s| step_problems(s, 0)).map(|p| (id.to_string(), p)));
+        if can_publish(doc, job) {
+            if job["secrets"].as_str() == Some("inherit") {
+                out.insert((id.to_string(), "hands every secret on (secrets: inherit)".to_string()));
+            }
+            if let Some(called) = job["uses"].as_str().filter(|u| !u.starts_with("./")) {
+                out.insert((id.to_string(), format!("a workflow of others: {called}")));
+            }
+            let steps = job["steps"].as_vec().map_or(&[][..], Vec::as_slice);
+            let found = steps.iter().flat_map(|s| step_problems(s, &[job, doc], 0));
+            out.extend(found.map(|p| (id.to_string(), p)));
             let image = job["container"]["image"].as_str().or(job["container"].as_str()).unwrap_or_default();
             if !image.is_empty() && !image.contains("${{") && !image.starts_with(&our_images()) && !image.contains("@sha256:") {
                 out.insert((id.to_string(), format!("an image of others under a name that can move: {image}")));
@@ -340,37 +416,103 @@ fn problems(workflow: &str) -> BTreeSet<(String, String)> {
     out
 }
 
+/// The entries of the list's text.
+fn lines_of(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// What differs between the problems found and the ones listed.
+fn differences(found: &BTreeSet<String>, listed: &BTreeSet<String>) -> Vec<String> {
+    let new = found.difference(listed).map(|l| format!("not listed: {l}"));
+    new.chain(listed.difference(found).map(|l| format!("repaired, leaves the list: {l}")))
+        .collect()
+}
+
+fn found_in<'a>(workflows: impl IntoIterator<Item = (&'a String, &'a String)>) -> BTreeSet<String> {
+    let each = workflows.into_iter().map(|(name, yml)| (name, problems(yml)));
+    each.flat_map(|(name, found)| found.into_iter().map(move |(job, p)| format!("{name} {job}: {p}")))
+        .collect()
+}
+
 #[test]
 fn a_job_that_can_write_installs_and_compiles_nothing() {
-    let mut found: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for (name, yml) in workflows() {
-        for (job, what) in problems(&yml) {
-            found.entry((name.clone(), job)).or_default().push(what);
-        }
-    }
-    let open: BTreeMap<(String, String), usize> = OPEN.iter().map(|(f, j, n, _, _, _)| ((f.to_string(), j.to_string()), *n)).collect();
-    let mut bad = Vec::new();
-    for (at, what) in &found {
-        if open.get(at) != Some(&what.len()) {
-            let (f, j) = at;
-            bad.push(format!(
-                "{f}: {j}: {} listed, {} found:\n  {}",
-                open.get(at).unwrap_or(&0),
-                what.len(),
-                what.join("\n  ")
-            ));
-        }
-    }
-    bad.extend(
-        open.keys()
-            .filter(|k| !found.contains_key(*k))
-            .map(|(f, j)| format!("{f}: {j} is repaired: its entry leaves OPEN")),
-    );
+    let all: BTreeMap<String, String> = workflows().into_iter().collect();
+    let listed: BTreeSet<String> = lines_of(&file(OPEN_LIST)).into_iter().collect();
+    let bad = differences(&found_in(&all), &listed);
     assert!(
         bad.is_empty(),
         "build in a job without the credential and hand the files over as an artifact:\n{}",
         bad.join("\n")
     );
+    let places: BTreeSet<String> = OPEN.iter().map(|(f, j, _, _, _)| format!("{f} {j}")).collect();
+    let of_lines: BTreeSet<String> = listed.iter().map(|l| l.split(": ").next().unwrap().to_string()).collect();
+    assert_eq!(of_lines, places, "the list holds these five places and no other");
+}
+
+/// One command less and a worse one instead: the number is the same, the list is not.
+#[test]
+fn another_command_in_the_place_of_a_listed_one_is_red() {
+    let all: BTreeMap<String, String> = workflows().into_iter().collect();
+    let (name, from) = ("app-release.yml".to_string(), "cargo install git-cliff --locked");
+    let was = found_in([(&name, &all[&name])]);
+    let now = found_in([(&name, &all[&name].replace(from, "npx someone-else"))]);
+    assert_eq!(was.len(), now.len());
+    let said = differences(&now, &was);
+    assert!(
+        said.len() == 2 && said[0].ends_with("npx someone-else") && said[1].ends_with(from),
+        "{said:?}"
+    );
+}
+
+/// The list against the merge base, with the function every shrink-only list uses. Without a merge base (CI's shallow checkout) it is recorded as not
+/// measured; the push and member gates have one.
+#[test]
+fn the_list_of_open_places_only_gets_shorter() {
+    use paddock_dev::check::baseline::{Growth, growth};
+    let root = repo();
+    let base = super::check::live_base(&root);
+    let added = |list: &[String]| growth(&root, &base, OPEN_LIST, list, &|t| Some(lines_of(t)), &String::clone, None);
+    let mut list = lines_of(&file(OPEN_LIST));
+    let (commit, fresh) = match added(&list) {
+        Growth::Added { base, fresh, .. } => (base, fresh),
+        Growth::Unmeasured(why) => {
+            paddock_testkit::not_measured!(&format!("the list of open places is not compared: {}", why.reason()));
+        }
+    };
+    // The change that brings the list has nothing to compare with; decision 829 names its five places, which the test above holds it to.
+    let before = paddock_dev::git::Git::new(&root)
+        .text(&["ls-tree", "--name-only", &commit, OPEN_LIST])
+        .unwrap();
+    if !before.trim().is_empty() {
+        assert!(
+            fresh.is_empty(),
+            "the list may only get shorter, a new line is a new decision:\n{}",
+            fresh.join("\n")
+        );
+    }
+    // Control: a line more is seen.
+    list.push("x.yml y: z".to_string());
+    assert!(matches!(added(&list), Growth::Added { fresh, .. } if fresh.contains(&"x.yml y: z".to_string())));
+}
+
+/// The definition is written twice, here and in conformance/ci/request-tag.mjs; both are held to these cases.
+#[test]
+fn a_job_that_can_publish_is_the_same_here_and_in_the_tag_request() {
+    let cases: serde_json::Value = serde_json::from_str(&file("conformance/test/fixtures/publishing-jobs.json")).unwrap();
+    let cases = cases["cases"].as_array().unwrap();
+    assert!(cases.len() > 10);
+    for c in cases {
+        let doc = &YamlLoader::load_from_str(c["workflow"].as_str().unwrap()).unwrap()[0];
+        assert_eq!(
+            can_publish(doc, &doc["jobs"]["a"]),
+            c["publishes"].as_bool().unwrap(),
+            "{}",
+            c["why"]
+        );
+    }
 }
 
 /// The names `./dev` refuses to compile beside, from the launcher itself: the one list.
@@ -385,19 +527,25 @@ fn launcher_names() -> Vec<String> {
 
 /// For every step of `steps` that gets a publishing secret in its environment: the names it has there, and whether the step only runs what
 /// this file knows. `inputs` are the inputs of the surrounding action that carry such a secret, `outer` the names the job gives every step.
-fn secret_names(steps: &[Yaml], inputs: &BTreeSet<String>, outer: &BTreeSet<String>, out: &mut Vec<(BTreeSet<String>, bool)>) {
+fn secret_names(
+    steps: &[Yaml],
+    above: &[&Yaml],
+    inputs: &BTreeSet<String>,
+    outer: &BTreeSet<String>,
+    out: &mut Vec<(BTreeSet<String>, bool)>,
+) {
     for s in steps {
         let mut names = outer.clone();
         names.extend(env_names(&s["env"], inputs));
         if !names.is_empty() && s["run"].as_str().is_some() {
-            out.push((names.clone(), step_problems(s, 0).is_empty()));
+            out.push((names.clone(), step_problems(s, above, 0).is_empty()));
         }
         let Some(action) = s["uses"].as_str().filter(|u| u.starts_with('.')).and_then(local_action) else {
             continue;
         };
         let given: BTreeSet<String> = env_names(&s["with"], inputs);
         let doc = &YamlLoader::load_from_str(&action).unwrap()[0];
-        secret_names(doc["runs"]["steps"].as_vec().unwrap(), &given, &names, out);
+        secret_names(doc["runs"]["steps"].as_vec().unwrap(), &[], &given, &names, out);
     }
 }
 
@@ -429,7 +577,13 @@ fn secret_steps() -> Vec<(String, BTreeSet<String>, bool)> {
             let mut outer = env_names(&doc["env"], &none);
             outer.extend(env_names(&job["env"], &none));
             let mut found = Vec::new();
-            secret_names(job["steps"].as_vec().map_or(&[], Vec::as_slice), &none, &outer, &mut found);
+            secret_names(
+                job["steps"].as_vec().map_or(&[], Vec::as_slice),
+                &[job, doc],
+                &none,
+                &outer,
+                &mut found,
+            );
             out.extend(found.into_iter().map(|(n, quiet)| (name.clone(), n, quiet)));
         }
     }
@@ -528,6 +682,50 @@ fn the_control_goes_red_on_the_real_workflows_with_one_thing_put_back() {
         // The image job with its tag back in place of the digest.
         ("ci-image.yml", "ubuntu@sha256:", "ubuntu:act-latest # ", "an image of others"),
         ("publish.yml", publish, "x=$(env -i npx tool)", "env -i npx tool"),
+        // The same words, another program.
+        (
+            "publish.yml",
+            publish,
+            "DEV_BINARY=ui/x; \"$DEV_BINARY\" packages",
+            "$DEV_BINARY packages",
+        ),
+        (
+            "publish.yml",
+            "steps.tool.outputs.binary }}\n",
+            "steps.other.outputs.binary }}\n",
+            "$DEV_BINARY packages",
+        ),
+        ("publish.yml", publish, "node ui/dist/packed/conformance/ci/x.mjs", "node ui/dist"),
+        (
+            "publish.yml",
+            publish,
+            "cd ui/dist && node conformance/ci/x.mjs",
+            "node conformance/ci",
+        ),
+        ("publish.yml", publish, "node /tmp/conformance/ci/x.mjs", "node /tmp"),
+        ("publish.yml", publish, "node -e 'require(\"./x.mjs\")'", "node -e"),
+        ("publish.yml", publish, "node -p 'import(\"x\")'", "node -p"),
+        ("publish.yml", publish, "node -e 1 -r ./x.cjs", "node -e"),
+        ("publish.yml", publish, "echo ui/bin >> \"$GITHUB_PATH\"", "sets GITHUB_PATH"),
+        ("publish.yml", publish, "PATH=ui/bin:$PATH", "sets PATH"),
+        (
+            "publish.yml",
+            publish,
+            "echo NODE_OPTIONS=-r./x >> \"$GITHUB_ENV\"",
+            "sets NODE_OPTIONS",
+        ),
+        (
+            "publish.yml",
+            "          DEV_BINARY:",
+            "          BASH_ENV: ui/x\n          DEV_BINARY:",
+            "sets BASH_ENV",
+        ),
+        (
+            "publish.yml",
+            "    needs: [gates]\n",
+            "    needs: [gates]\n    defaults: { run: { shell: 'ui/x {0}' } }\n",
+            "a shell of its own",
+        ),
         ("debrief.yml", "cat artifacts/latest.json", "npx --yes tool", "npx --yes"),
         (
             "debrief.yml",
@@ -588,7 +786,7 @@ fn the_control_counts_a_new_secret_a_new_action_and_a_local_action_that_compiles
     for secret in ["RELEASE_TOKEN", "PADDOCK_TAURI_SIGNING_PRIVATE_KEY", "SOMETHING_NEW"] {
         assert_eq!(job(&env(secret), "run: npm ci"), 1, "{secret}");
     }
-    for (secret, _) in CANNOT_PUBLISH {
+    for secret in CANNOT_PUBLISH.keys() {
         assert_eq!(job(&env(secret), "run: npm ci"), 0, "{secret}");
     }
     let write = "    permissions:\n      contents: write\n";
@@ -599,7 +797,7 @@ fn the_control_counts_a_new_secret_a_new_action_and_a_local_action_that_compiles
         "uses: ./.gitea/actions/not-there",
         "run: \"$X\"",
     ] {
-        assert_eq!(job(write, bad), 1, "{bad}");
+        assert!(job(write, bad) > 0, "{bad}");
         assert_eq!(job("    permissions:\n      contents: read\n", bad), 0, "{bad}");
     }
     for (image, n) in [
@@ -618,6 +816,8 @@ fn the_control_counts_a_new_secret_a_new_action_and_a_local_action_that_compiles
         "uses: ./.gitea/actions/publish-release",
         "run: echo npm ci",
         "run: \"node conformance/release/publish.mjs --tag x\"",
+        "run: \"node .paddock/conformance/release/publish.mjs --tag x\"",
+        "run: \"node -p \\\"require('./x.json').version\\\"\"",
     ] {
         assert_eq!(job(write, good), 0, "{good}");
     }

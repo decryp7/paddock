@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { checkNotSkipCi, checkVerdict, checkVersion, gateWorkflow, parseTag, releaseWorkflow, runChecks, summary, unpackingSteps } from '../ci/request-tag.mjs';
+import { canPublish, checkNotSkipCi, checkVerdict, checkVersion, gateWorkflow, parseTag, releaseWorkflow, runChecks, summary, unpackingSteps } from '../ci/request-tag.mjs';
+import { parseYaml } from '../src/util/workflows.mjs';
 import { PADDOCK } from './helpers.mjs';
 import { job as jobOf, loadWorkflow, needsOf } from './lib/workflow.mjs';
 
@@ -222,17 +223,43 @@ test('the unpacking check follows the workflow an app names and the ones it call
   const at = (o) => (p) => o[p] ?? null;
   const w = '.gitea/workflows/';
   // A second level, a local action, the `.paddock` checkout and a flow map.
-  assert.equal(unpackingSteps('a.yml', at({ [`${w}a.yml`]: 'jobs:\n  x:\n    uses: ./.gitea/workflows/b.yml\n', [`${w}b.yml`]: uses('./.paddock/.gitea/actions/c'), '.gitea/actions/c/action.yml': `runs:\n  steps:\n    - { uses: ${get} }\n` })).length, 1);
+  assert.equal(unpackingSteps('a.yml', at({ [`${w}a.yml`]: 'jobs:\n  x:\n    uses: ./.gitea/workflows/b.yml\n', [`${w}b.yml`]: uses('./.paddock/.gitea/actions/c'), '.gitea/actions/c/action.yml': `runs:\n  using: composite\n  steps:\n    - { uses: ${get} }\n` })).length, 1);
   for (const [why, files] of Object.entries({
     'a.yml is missing': {},
     'a.yml > b.yml is missing': { [`${w}a.yml`]: 'jobs:\n  x:\n    uses: ./.gitea/workflows/b.yml\n' },
     'a.yml cannot be read': { [`${w}a.yml`]: 'x: &a\njobs: *a\n' },
     'a.yml has neither jobs': { [`${w}a.yml`]: 'name: a\n' },
     'does not follow': { [`${w}a.yml`]: 'jobs:\n  x:\n    uses: other/repo/.gitea/workflows/b.yml@main\n' },
+    'kind node20': { [`${w}a.yml`]: uses('./.gitea/actions/c'), '.gitea/actions/c/action.yml': 'runs:\n  using: node20\n  main: x.js\n' },
     'calls ./tools/x, which': { [`${w}a.yml`]: uses('./tools/x') },
   })) assert.throws(() => unpackingSteps('a.yml', at(files)), (e) => e.message.startsWith('not measured: ') && e.message.includes(why), why);
   // An app with no release workflow at all is named, never read as ci.yml.
   assert.throws(() => unpackingSteps(releaseWorkflow('nope', at({})), at({})), /nope-release\.yml is missing/);
+});
+
+test('a shared cache counts only in a job that can publish, also behind an action another job uses too', () => {
+  const at = (o) => (p) => o[p] ?? null;
+  const w = '.gitea/workflows/';
+  const action = { '.gitea/actions/c/action.yml': 'runs:\n  using: composite\n  steps:\n    - uses: actions/cache/restore@v4\n' };
+  const job = (id, head, step) => `  ${id}:\n${head}    steps:\n      - uses: ${step}\n`;
+  const secret = '    env:\n      T: ${{ secrets.RELEASE_TOKEN }}\n';
+  const of = (...jobs) => unpackingSteps('a.yml', at({ ...action, [`${w}a.yml`]: `jobs:\n${jobs.join('')}` }));
+  for (const step of ['./.gitea/actions/c', 'actions/cache@v4']) {
+    assert.deepEqual(of(job('build', '', step)), [], step);
+    const found = of(job('build', '', step), job('release', secret, step));
+    assert.equal(found.length, 1, step);
+    assert.match(found[0], /the shared cache, in a job that can publish/);
+  }
+  assert.deepEqual(of(job('release', secret, 'actions/cache/save@v4')), [], 'a save unpacks nothing');
+});
+
+test('a job that can publish is the same here and in the Rust check of the workflows', () => {
+  const { cases } = JSON.parse(readFileSync(join(PADDOCK, 'conformance', 'test', 'fixtures', 'publishing-jobs.json'), 'utf8'));
+  assert.ok(cases.length > 10);
+  for (const c of cases) {
+    const doc = parseYaml(c.workflow);
+    assert.equal(canPublish(doc, doc.jobs.a), c.publishes, c.why);
+  }
 });
 
 test('P1-3: a commit only on a feature branch is refused; main and release/* are accepted', async () => {
@@ -319,6 +346,8 @@ test('P1-2: both jobs run only from main, the checker comes from main in its own
   assert.match(check, /git [^\n]*archive "\$SHA" \| tar -x -C "\$target"/);
   assert.match(check, /\.\/dev gates ratchet --root "\$target"/);
   assert.match(check, /\.\/dev check ipc-endpoints --root "\$target"/);
+  // A `v*` tag: the versions are checked before the bot's job, which needs this one, makes the tag that can never be moved.
+  assert.match(check, /\.\/dev packages publish --root "\$target" --versions/);
   assert.doesNotMatch(runBlocks(check), /\bcd "?\$target|working-directory: \$|npm |cargo /);
 });
 

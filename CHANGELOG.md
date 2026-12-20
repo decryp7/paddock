@@ -13,6 +13,8 @@ Conventional Commits; one semver tag for the whole repo.
 - A dry run warns when a crate changed under a version that is already published; on a tag this stops the release.
 - 17 shared crates name the features of `log` they use (`kv`, `std`), so they compile from their packages; `./dev ci run crates packaged` builds them all that way.
 - `paddock-ipc`'s `test-support` and `paddock-dialogs`' `probe` switch on the features of other crates they use, so every crate compiles from its package with all features.
+- `./dev packages publish --versions` checks that no crate changed under a published version; the tag workflow runs it before it makes a `v*` tag. It and `--pack` stop when a registry gives no answer.
+- A tag is refused when its release restores the shared cache in a job that can publish, or uses an action whose program the check cannot read.
 - A local run of the packaged phase has a cargo home of its own, which goes with it; it left unpacked crates in the user's.
 
 ### `paddock-dev`, CI image: sccache 0.22.0 (decision 826 of 2026-12-20)

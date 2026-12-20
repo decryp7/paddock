@@ -1,0 +1,80 @@
+{
+  "$comment": "What counts as a job that can publish: the cases of both implementations, `publishing` in conformance/ci/request-tag.mjs and can_publish in tools/paddock-dev/tests/it/write_jobs.rs.",
+  "cases": [
+    {
+      "why": "no secret",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    runs-on: x\n"
+    },
+    {
+      "why": "a write permission",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    permissions:\n      contents: write\n"
+    },
+    {
+      "why": "a read permission of its own outranks the workflow's",
+      "publishes": false,
+      "workflow": "permissions:\n  contents: write\njobs:\n  a:\n    permissions:\n      contents: read\n"
+    },
+    {
+      "why": "the workflow's write permission",
+      "publishes": true,
+      "workflow": "permissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
+    },
+    {
+      "why": "a named secret",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets.RELEASE_TOKEN }}\n"
+    },
+    {
+      "why": "a secret nobody has listed",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets.SOMETHING_NEW }}\n"
+    },
+    {
+      "why": "a listed secret that can publish nothing",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets.BUILD_INPUTS_TOKEN }}\n"
+    },
+    {
+      "why": "a listed and an unlisted one",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets.DOCKER_USERNAME || secrets.DOCKER_PASSWORD }}\n"
+    },
+    {
+      "why": "the workflow's env",
+      "publishes": true,
+      "workflow": "env:\n  T: ${{ secrets.RELEASE_TOKEN }}\njobs:\n  a:\n    runs-on: x\n"
+    },
+    {
+      "why": "the bracket form",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets['RELEASE_TOKEN'] }}\n"
+    },
+    {
+      "why": "a computed name",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets[matrix.key] }}\n"
+    },
+    {
+      "why": "all of them",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ toJSON(secrets) }}\n"
+    },
+    {
+      "why": "all of them handed on",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    uses: ./.gitea/workflows/b.yml\n    secrets: inherit\n"
+    },
+    {
+      "why": "the word in another name",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ inputs.secrets_note }}\n"
+    },
+    {
+      "why": "the word in prose",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    steps:\n      - run: echo no secrets here\n"
+    }
+  ]
+}

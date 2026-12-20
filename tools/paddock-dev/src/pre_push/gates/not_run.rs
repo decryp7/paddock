@@ -13,7 +13,7 @@ pub const NOT_RUN: &[(&str, &str)] = &[
     ),
     (
         "every shared crate built from its package (./dev ci run crates packaged)",
-        "minutes of compiling; the nightly, a release and a tag run it",
+        "358 s for 61 crates on this Mac (2026-12-20), so a packaging fault is first seen in the nightly or at a tag",
     ),
     (
         "cargo deny outside Pitwall",

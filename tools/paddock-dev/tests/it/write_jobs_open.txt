@@ -1,0 +1,1 @@
+# The problems of the five open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs). A line only leaves.

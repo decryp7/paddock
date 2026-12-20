@@ -1091,7 +1091,9 @@ jobs:
         run: ./dev ci run crates machete
 
       # Every crate built as it is published, without the workspace-hack crate: on 2026-12-20 several compiled only because the hack switched a
-      # feature of `log` on, and nothing but a v* tag would have shown it. In the nightly, a release and a tag, as the coverage below.
+      # feature of `log` on, and nothing but a v* tag would have shown it. In the nightly, a release and a tag, as the coverage below: it took 358 s
+      # for 61 crates on the Mac (2026-12-20), so a packaging fault is first seen there and not on a branch. With every feature only: a crate that
+      # does not compile with its default features is not found.
       - name: Build every crate from its package
         if: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         run: ./dev ci run crates packaged
