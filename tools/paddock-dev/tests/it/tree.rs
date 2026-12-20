@@ -1286,13 +1286,12 @@ struct Func {
 /// a macro that generates tests is not seen, and a helper in another file or behind two calls is not followed.
 fn functions(text: &str) -> Vec<Func> {
     let mut out = Vec::new();
-    let mut test_next = false;
     let mut rest = text;
     while let Some(at) = rest.find("fn ") {
         let before = &rest[..at];
         let boundary = before.chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
         let attrs = before.rsplit('\n').take(3).collect::<Vec<_>>().join("\n");
-        test_next = boundary && attrs.contains("#[test]");
+        let test_next = boundary && attrs.contains("#[test]");
         let after = &rest[at + 3..];
         let name: String = after.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
         let Some(open) = after.find('{').filter(|_| boundary && !name.is_empty()) else {

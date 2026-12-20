@@ -16,8 +16,11 @@ use crate::pre_push::gates::AUDIT_BLIND;
 use crate::test_cost::Class;
 use serde_json::{Value, json};
 
-/// The mode name a narrowed project carries in `plan["graph"][id]["modes"]` when this module made its selection.
-pub const MODE: &str = "smoke";
+/// The mode name the selection carries in `plan["graph"][id]["modes"]` when this module made it. Neither `smoke` nor `affected` on
+/// purpose: `run_scope::Declared::complete` refuses a run that ran a smoke set of a project, and this class is an addition to what the
+/// push to main needs (paddock-dev was not needed by the diff), not a cut of something needed, so the landing run stays complete (the
+/// golden `ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main` is the control).
+pub const MODE: &str = "whole-tree-class";
 
 /// The nextest filterset of the class: every cost class's filter, one clause each.
 pub fn class_filter() -> String {
