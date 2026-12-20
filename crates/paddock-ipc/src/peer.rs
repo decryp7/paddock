@@ -271,6 +271,9 @@ struct Inner {
     /// peer: a close from the closing thread would wait for itself.
     #[cfg(test)]
     while_closing: Mutex<Option<tests::Hook>>,
+    /// A test's look at the closing thread after it recorded its reason, before it shuts the outgoing queue.
+    #[cfg(test)]
+    before_shut: Mutex<Option<tests::Hook>>,
     /// A test's look at a second closer as it starts waiting for the close under way (runs with the close state locked).
     #[cfg(test)]
     close_waits: Mutex<Option<tests::Hook>>,
@@ -470,6 +473,8 @@ impl Peer {
                 #[cfg(test)]
                 while_closing: Mutex::new(None),
                 #[cfg(test)]
+                before_shut: Mutex::new(None),
+                #[cfg(test)]
                 close_waits: Mutex::new(None),
                 #[cfg(test)]
                 after_drain: Mutex::new(None),
@@ -553,8 +558,6 @@ impl Peer {
 
     /// Closes the connection: pending calls fail, served calls see a cancel, the other side sees the end of the stream.
     pub fn close(&self) {
-        // The outgoing queue shuts first, as in a failure: a served call that answers its cancel at once must find it shut,
-        // or its "cancelled" answer reaches the caller before the end of the stream (CI run 7761, Windows).
         self.fail(
             EndCode::Stopping,
             IpcError::Closed(format!(
@@ -569,11 +572,16 @@ impl Peer {
         self.inner.dropped_pushes.load(Ordering::Relaxed)
     }
 
-    /// Records the close and ends every call; returns only when the close is done, also when another thread started it.
+    /// Records the reason, shuts the outgoing queue and ends every call, in that order; returns only when the close is done, also
+    /// when another thread started it.
     ///
-    /// The reader can start a close while the caller's `close` runs (the writer, stopped by the shut queue, shuts the socket and
-    /// the reader reads the end). Had the caller's `close` returned once it saw the reason recorded, a call waiting in the
-    /// queue could still start: the reader had not yet removed it. So the close is reported only when it is done.
+    /// The reason comes before the shut queue: that stops the writer, which shuts the socket, and the reader, reading the end, comes
+    /// here too. Were the reason not recorded yet, the log and every caller would get the reader's ("the other side closed") for a
+    /// close this side decided (CI run 11116). The queue shuts before the served calls are cancelled: one that answers its cancel at
+    /// once must find it shut, or its "cancelled" answer reaches the caller before the end of the stream (CI run 7761, Windows).
+    ///
+    /// A second closer waits: had it returned once it saw the reason recorded, a call waiting in the queue could still start, as the
+    /// first had not yet removed it. So the close is reported only when it is done.
     fn mark_closed(&self, code: EndCode, why: IpcError) {
         {
             let mut c = lock(&self.inner.closed);
@@ -601,6 +609,11 @@ impl Peer {
             peer: self,
             why: Some(why.clone()),
         };
+        #[cfg(test)]
+        if let Some(f) = lock(&self.inner.before_shut).as_ref() {
+            f(self);
+        }
+        self.inner.out.shutdown();
         #[cfg(test)]
         if let Some(f) = lock(&self.inner.while_closing).as_ref() {
             f(self);
@@ -720,10 +733,9 @@ impl Peer {
         IpcError::Timeout
     }
 
-    /// Closes the connection for `why`: the queue shuts first (so whoever sees the close can no longer queue a frame), pending
-    /// calls fail with it, and the socket closes.
+    /// Closes the connection for `why`: the reason is recorded, the queue shuts (so whoever sees the close can no longer queue a
+    /// frame), pending calls fail with the reason, and the socket closes. A close already under way keeps its own reason.
     fn fail(&self, code: EndCode, why: IpcError) {
-        self.inner.out.shutdown();
         self.mark_closed(code, why);
         self.inner.closer.close();
     }
@@ -1683,8 +1695,9 @@ mod tests {
         drop(theirs);
     }
 
-    fn last_end_line() -> String {
-        crate::endlog::TEST_LINES.with(|l| l.borrow().last().cloned().unwrap_or_default())
+    /// The one end line of this connection, whichever thread wrote it. Call it once the peer is closed (the line is written before).
+    fn end_line(peer: &Peer) -> String {
+        crate::endlog::the_one_line(&format!("id=p{} ", peer.id()))
     }
 
     /// WP-7: a peer that cannot start logs its end line (no reader exists to do it later), in the shared crate, so the link
@@ -1699,7 +1712,7 @@ mod tests {
             PeerOptions::new("the failing one"),
         );
         assert!(matches!(result, Err(IpcError::Spawn(_))));
-        let line = last_end_line();
+        let line = crate::endlog::the_one_line("conn=\"the failing one\"");
         for want in [
             "connection ended",
             "phase=hello",
@@ -1724,13 +1737,112 @@ mod tests {
         .unwrap();
         peer.close();
         assert!(peer.wait_closed(Some(Duration::from_secs(30))));
-        let line = last_end_line();
+        let line = end_line(&peer);
         assert!(
             line.contains("code=stopping") && line.contains("phase=open"),
             "{line}"
         );
-        assert!(line.contains(&format!("id=p{} ", peer.id())), "{line}");
         drop(theirs);
+    }
+
+    /// The reason is recorded while the outgoing queue is still open: a queue shut first lets the reader see the end of the stream and
+    /// record its own close (CI run 11116). The seam looks between the two steps, so it is red when the shutdown moves before them.
+    #[test]
+    fn the_reason_is_recorded_before_the_queue_shuts() {
+        let (ours, theirs) = endpoint::pair().unwrap();
+        let peer = Peer::start(
+            Connection::raw(ours, FrameLimit::default()),
+            Arc::new(NoCalls),
+            PeerOptions::new("the other side"),
+        )
+        .unwrap();
+        let (tx, seen) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        *lock(&peer.inner.before_shut) = Some(Box::new(move |p: &Peer| {
+            let _ = lock(&tx).send((recorded_reason(&p.inner).is_some(), p.inner.out.is_shut()));
+        }));
+        peer.close();
+        assert_eq!(
+            seen.recv_timeout(paddock_testkit::HANG_GUARD),
+            Ok((true, false)),
+            "(reason recorded, queue shut) before the close shuts the queue"
+        );
+        assert!(peer.inner.out.is_shut());
+        drop(theirs);
+    }
+
+    /// Closes a peer with `close` on this thread and holds it once the outgoing queue is shut, until the reader (which reads the end the
+    /// stopped writer made) waits for this close. Returns the peer, closed, and what a send got in that moment. Ends by events only.
+    fn closed_while_the_reader_sees_the_end(close: fn(&Peer)) -> (Peer, Result<(), IpcError>) {
+        let (ours, theirs) = endpoint::pair().unwrap();
+        let peer = Peer::start(
+            Connection::raw(ours, FrameLimit::default()),
+            Arc::new(NoCalls),
+            PeerOptions::new("the other side"),
+        )
+        .unwrap();
+        let (came, reader) = mpsc::channel();
+        let waits = Mutex::new(came);
+        *lock(&peer.inner.close_waits) = Some(Box::new(move |_: &Peer| {
+            let _ = lock(&waits).send(());
+        }));
+        let (sent_tx, sent) = mpsc::channel();
+        let held = Mutex::new((sent_tx, reader));
+        let owner = std::thread::current().id();
+        while_closing(&peer, move |p| {
+            // A reader that took the close over is the bug: it is not held, and the missing send below says so.
+            if std::thread::current().id() != owner {
+                return;
+            }
+            assert!(
+                p.inner.out.is_shut(),
+                "nothing ends the writer, so no reader comes"
+            );
+            let held = lock(&held);
+            let _ = held.0.send(p.push(b"late".to_vec()));
+            held.1
+                .recv_timeout(paddock_testkit::HANG_GUARD)
+                .expect("the reader never came to its close");
+        });
+        close(&peer);
+        assert!(peer.wait_closed(Some(paddock_testkit::HANG_GUARD)));
+        drop(theirs);
+        let sent = sent
+            .try_recv()
+            .expect("the reader took over the close this side decided");
+        (peer, sent)
+    }
+
+    /// Regression (FLAKY since 2026-12-07, CI run 11116): the side that decides to close has its reason recorded, also when the
+    /// reader sees the end of the stream before that close is done. The queue was shut before the reason was recorded, the writer
+    /// then shut the socket, and the reader could record its own close first: the log said the other side closed (`code=closed`),
+    /// and so did the error every call got.
+    #[test]
+    fn the_side_that_decides_to_close_has_its_reason_recorded_not_the_readers() {
+        fn check(close: fn(&Peer), code: &str, why: &str) {
+            let (peer, _) = closed_while_the_reader_sees_the_end(close);
+            let line = end_line(&peer);
+            assert!(line.contains(code) && line.contains(why), "{line}");
+            let reason = peer.closed().unwrap().to_string();
+            assert!(reason.contains(why), "{reason}");
+        }
+        check(Peer::close, "code=stopping ", "was closed by this side");
+        check(
+            |p| {
+                p.stalled();
+            },
+            "code=stalled ",
+            "stopped reading for",
+        );
+    }
+
+    /// A send that finds the queue shut gets the reason of the close, not a bare "gone": the reason is recorded before the queue shuts.
+    #[test]
+    fn a_send_that_finds_the_queue_shut_gets_the_reason_of_the_close() {
+        let (peer, sent) = closed_while_the_reader_sees_the_end(Peer::close);
+        assert_eq!(sent, Err(peer.closed().unwrap()));
+        let text = sent.unwrap_err().to_string();
+        assert!(text.contains("was closed by this side"), "{text}");
     }
 
     /// A second `close` while another is under way returns only once that close is done, and the call waiting in the queue
@@ -1885,16 +1997,17 @@ mod tests {
         .unwrap();
         let (tx, seen) = std::sync::mpsc::channel();
         let tx = Mutex::new(tx);
-        on_closed(&peer, move |p| {
+        // The calls are out of the map and not yet cancelled.
+        *lock(&peer.inner.after_drain) = Some(Box::new(move |p: &Peer| {
             let _ = lock(&tx).send(p.inner.out.is_shut());
-        });
+        }));
         peer.close();
         // Whichever thread wins `mark_closed` runs the seam; wait for it rather than assume it was this one.
         let shut = seen.recv_timeout(paddock_testkit::HANG_GUARD);
         assert_eq!(
             shut,
             Ok(true),
-            "the served calls were cancelled while the outgoing queue was still open"
+            "the served calls are about to be cancelled while the outgoing queue is still open"
         );
         drop(theirs);
     }

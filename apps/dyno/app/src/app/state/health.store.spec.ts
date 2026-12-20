@@ -62,6 +62,61 @@ describe('HealthStore', () => {
     expect(store.startupSignerRead()).toBe(false);
     expect(store.startupCoverage()).toBe('Lists Run entries.');
   });
+  describe('two reads at once: only the newest answer counts, and both calls end with it', () => {
+    /** Answers the calls of `name` by hand: `answers[i]` lets call i through, with `give(i)`'s value or failure. */
+    function byHand<T>(give: (i: number) => T) {
+      const answers: (() => void)[] = [];
+      const call = (): Promise<T> => {
+        const i = answers.length;
+        return new Promise<T>((resolve, reject) => {
+          answers.push(() => {
+            try {
+              resolve(give(i));
+            } catch (e) {
+              reject(e as Error);
+            }
+          });
+        });
+      };
+      return { answers, call };
+    }
+
+    it('the score', async () => {
+      const { store, mock } = setup();
+      const real = await mock.health();
+      const { answers, call } = byHand((i) => ({ ...real, score: 10 * (i + 1) }));
+      vi.spyOn(mock, 'health').mockImplementation(call);
+      // The score each caller finds when its call ends.
+      const found: (number | undefined)[] = [];
+      const calls = [1, 2].map(() => store.loadReport().then(() => found.push(store.report()?.score)));
+      answers[0]!();
+      await store.loadStartup();
+      expect(store.report()).toBeNull();
+      answers[1]!();
+      await Promise.all(calls);
+      expect(found).toEqual([20, 20]);
+    });
+
+    it('an older start-up list that answers last changes nothing, whether it is a list or a failure', async () => {
+      for (const fails of [false, true]) {
+        TestBed.resetTestingModule();
+        const { store, mock } = setup();
+        const real = await mock.startupOverview({ hideOs: false, hideSigned: false });
+        const { answers, call } = byHand((i) => {
+          if (i === 0 && fails) throw Object.assign(new Error('late'), { code: 'internal' });
+          return { ...real, total: 100 + i };
+        });
+        vi.spyOn(mock, 'startupOverview').mockImplementation(call);
+        const loads = [store.loadStartup(), store.loadStartup({ hideOs: true, hideSigned: false })];
+        answers[1]!();
+        await Promise.all(loads);
+        answers[0]!();
+        await store.loadReport();
+        expect(store.startupCounts().total).toBe(101);
+        expect(store.startupError()).toBeNull();
+      }
+    });
+  });
   it('asks the engine to filter the startup list and keeps the counts', async () => {
     const { store } = setup();
     await store.loadStartup();

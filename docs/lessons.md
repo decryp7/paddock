@@ -5317,7 +5317,8 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   committed). A FLAKY test inside the reach, a test that failed both tries, a failure the summary counts and the log does not name
   as flaky, and a reach that cannot be told (not measured) all keep the row from passing. A row that passed this way is never stored for reuse.
 - **Fix items, open (each FLAKY: failed once, passed its retry; reproduction first, ER-11, ER-28):**
-  `paddock-ipc` `peer::tests::the_open_phase_code_comes_from_the_call_site`;
+  `paddock-ipc` `peer::tests::the_open_phase_code_comes_from_the_call_site` (fixed 2026-12-20, `fix/ipc-close-reason`: "The log named the
+  wrong side of a close" below);
   `paddock-chromium` `launch::tests::a_browser_stopped_at_start_is_paused_and_waited_for_not_called_idle`;
   `tools/paddock-dev` `setup_rust::...` and `ci_host::host_tools::...` (the exact names are in the failing rows' logs). The last two are
   probably the macOS hard-link kill that train bb fixes (`fix/no-exec-via-shared-hard-link`); the cause is not confirmed (ER-28), so they stay open
@@ -5325,6 +5326,21 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   Next: a failing reproduction for each first.
 - **Class (ER-21).** A rule applied by one reader and not by its sibling readers of the same question (CI graded the FLAKY test, the local
   rows did not): the second instance after "two readers of one question" (rules.md, rule 5).
+
+## The log named the wrong side of a close (2026-12-20, fix/ipc-close-reason, ER-11, ER-12, ER-28)
+- **What happened.** `the_open_phase_code_comes_from_the_call_site` failed once with an empty last line (run 11116, job 80295; listed since
+  2026-12-07). `Peer::fail` shut the outgoing queue and recorded the reason after it. The shut queue ends the writer, the writer shuts the
+  socket, the reader reads the end, and when it came first the close was recorded as the other side's: `code=closed` in the end line, and "the
+  other side closed the connection" as the error of every call, for a close this side decided. A send in that window got "the connection
+  is gone". The test saw nothing at all, because it read the end lines of its own thread and the reader had written this one.
+- **Fix.** `mark_closed` records the reason, then shuts the queue, then cancels the served calls (the last two keep the order run 7761
+  needed). The tests read the one line of a connection by its id, whichever thread wrote it (`endlog::the_one_line`), and fail on two.
+- **Shown both ways.** Two seams guard the two steps: `the_reason_is_recorded_before_the_queue_shuts` is red when only the shutdown moves
+  before the reason, `close_shuts_the_queue_before_a_served_call_can_see_its_cancel` when it moves after the cancel (the first fix had a test
+  seam that moved along with the shutdown, so the tests stayed green; the review found it).
+  Under load the old order failed the listed test in 1 of 1,500 runs, the new one in 0 of 15,000.
+- **Class (ER-21).** A state others can act on was changed before its reason was recorded. Record who decided first, then make it visible.
+  Debrief's own copy (`debrief-ipc`, `Peer::close`, gone by debrief-v1.2.0) has the same order and is not changed here.
 
 ## Mutants measured nothing for a week behind green runs (2026-12-06, fix/mutants-control-shows-cause, fix/broken-check-not-green, decision 285)
 - **What happened.** Every mutants.yml run on main from at least 9521 (2026-11-30) to 9826 ended each shard in 0.2 s with
@@ -5828,3 +5844,60 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
   Open, cause unknown: `flows.spec.ts:743` passed on the retry (as `page-layout.spec.ts:59` did in run 11064). A failed attempt now leaves its page and browser errors in the log.
   Next: a failing reproduction for the open one first.
+
+## A spec file left a dead requestAnimationFrame for the next file of the worker, and the dock lazy-import wait is open (2026-12-20, fix/debrief-unit-waits, ER-12, ER-21, ER-28, ER-33)
+
+- **What was found.** Debrief's spec files share one jsdom window per worker (`isolate: false`). `dialog-windows/dialog-fit-fonts.spec.ts` stubbed `requestAnimationFrame` under
+  `vi.useFakeTimers()` and ended with `vi.useRealTimers()` before `vi.unstubAllGlobals()`: the stub's saved original was the fake frame function, so it was written back
+  after the fake clock was gone and no later frame in the worker ran. `throttle.spec.ts:51` then waited 1 s for a frame (nightly run 11095, 1006 ms, event loop alive).
+  Reproduced both ways: the old fonts spec followed by the old throttle test fails with the same assertion after 1002 ms; with the order swapped it passes. The earlier
+  guess (a busy runner) and the jsdom-interval route (a first frame requested while only `setInterval` is faked) did not explain it; the second is a real route of the same
+  class and has a control test, but no Debrief spec takes it.
+- **Rule.** Every app and `paddock-ui` now call `installTestKit()` from `test-setup.ts` (before `installLeakDetector`). The kit puts back any replaced timer global after
+  every test and fails that very test, so the wrong order is named at once and no later file sees a dead frame function; it now also unstubs globals before it puts real
+  timers back. It also installs `installFrameCheck()`: after each file one real frame must still come, whatever the route, and the first file after which none does is
+  named (its hook unstubs first, so a file that never undoes its stub is judged like the next one). Debrief had not used the kit; its own hooks do the same jobs, and the
+  kit adds only what is missing (matchMedia, ResizeObserver, pointer capture), so adopting it needed no spec change. Controls: `frames.spec.ts` (a window with only
+  `setInterval` faked and a closed window, each on a window of its own; the stub order; the hook with an injected `afterAll`: order, limit, blame once, throw without
+  `afterAll`), and in each of Debrief, Dyno, Pitwall, Pitcrew, Spotter, `paddock-ui` and workbench-demo a throwaway spec that closes the shared window failed with the
+  check's message. The old fonts spec under the kit fails its own two tests with "left requestAnimationFrame replaced". Unstub globals before restoring real timers.
+- **Open fix item (cause not proven, ER-28).** `dock-features.spec.ts:630` waited 1 s for a lazy chunk (`import('./dock-commands')`) in run 11095. The dead frame function does
+  not explain it: that file finished before `dialog-fit-fonts.spec.ts` in the run. Warm, the import takes 11 to 160 ms; its cold time on the runner was not measured. The
+  spec now loads the chunk before the wait, so a slow import shows as a slow test: if the test is slow again, read its duration in the run and the time of the
+  `await import('./dock-commands')` line, not the wait that follows it.
+- **Other apps, full unit suites with the kit and the check (one run each).** Dyno 168 files, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1 and Debrief 474: all green, no file named, no spec changed. Not found in one run each; the throwaway specs above show the check was live in each run's setup. Re-run on the final commit with the final ui/dist (setup of Debrief and the four apps reduced to what the kit does not cover): Debrief 474 files, Dyno 168, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1, all green (logs in the agent's scratch folder).
+  `flows.spec.ts:743` passed on the retry: cause found, next entry. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
+
+- **A helper that outlives its step keeps that step's credentials (2026-12-20).** CI's slot holder and the guard in front of the compile
+  cache were started from steps that have the download token, the runner's token or the store's keys. Both inherited all of it and ran until
+  the job ended, so any later step of the job, an install script included, could have read them from `/proc/<pid>/environ`. Scoping a secret
+  to one step does not scope it when that step leaves a process behind. Now `paddock_proc::spawn_detached` has no default environment: the caller names what the child sees
+  (`DetachedEnv::Only`) or says why it gets the session's variables less the credentials (`Session`), and clippy forbids the raw ways to detach a child in the shared crates and the tools.
+  **Still open:** the job's sccache server keeps the store's keys until the job ends, because it uses them. The download token is set for the
+  whole job in many jobs (`ci.yml`, `app-release.yml`, `debrief.yml` and others), so every step there has it, whatever a helper keeps. Clippy sees
+  only the raw flags, not a plain `spawn()` whose `Child` is dropped, a shell's `&`, `posix_spawn` or `setsid`, and the apps' workspaces do not have
+  the ban (`lint/clippy.toml`).
+- **Taking a variable away is silent too; the second time (ER-47's lost `PADDOCK_DEV_DOWNLOAD=0` was the first).** The first version of this fix also
+  took `GITEA_TOKEN` from the detached slow run. Its remote rows would have run on this machine, and only a log would have said so
+  (nothing was lost: that run has had no caller since e40dcd92be). Now a run names the
+  credentials it uses itself (`child_env::spawn_own_run`), and every detached caller has a test of both sides: what must arrive and what must not.
+
+## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
+
+- **What happened.** `flows.spec.ts:743` reloads Health and clicks "Hide signed apps". Twice the box stayed unchecked on WebKit.
+- **Cause, from both traces.** The click was aimed at y 257 while the score above was a three-line skeleton (box at y 243). The snapshot before the click has the
+  skeleton, the one after it, 47 and 60 ms later, has the score and its reasons, with the box at y 551. The browser sends no click when press and release land on
+  different elements. The trace does not say which of the two missed; both follow from the same move.
+- **Reproduced on purpose.** With the score's answer held until the mouse button is down, the old page fails every time in WebKit and Chromium (+308 and +309 px).
+  100 plain repeats on a Mac had all passed: waiting for two moments to meet is no reproduction.
+- **Fix, in the product.** A person loses the click the same way. The score is as tall as its reasons, so no reserved space is right for every machine: the filters are
+  disabled until this visit's reads of the score and of their own counts have answered or failed. A Playwright click waits for that by itself, so the flaky spec is unchanged.
+- **Class: a control that moves under the pointer while its view loads** (Debrief's ADR 0061; before it the timeline header, the toasts and the AI chip). The test for it is now one
+  kit helper, `pressAcrossLoad`, used by Debrief and Dyno. Open, all in Dyno: Network (44 px down, when the summary arrives) and Counters (27 px right, when the number
+  of sets arrives), found by a probe of 21 pages with the mock's data; and, below the same score on Health, the list's sortable headers, "Try again" and "Turn on
+  administrator readings". Those still move: `dy-reading-source` and `pd-table` have no input yet
+  to disable them while the page loads (the table's `loading` state swaps its rows for a skeleton and leaves the headers usable), and hiding the list
+  until the score is there would take away what can already be read.
+- **"It is loaded" is not "this visit has its answer".** The first fix asked the shared store whether there is a score. Coming from the Dashboard there is one, and Health
+  reads it again: the filters were usable at once and the new score could still push them. A page waits for the end of its own read, and the store ends a read only when the
+  newest one has answered: an older answer that arrives last is dropped (it used to win).

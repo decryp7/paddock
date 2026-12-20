@@ -58,6 +58,10 @@ pub fn lower_priority(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "no console window and a lower priority, not detached"
+        )]
         cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     }
     #[cfg(not(windows))]

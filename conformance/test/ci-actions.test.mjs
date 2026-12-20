@@ -586,7 +586,7 @@ function runSccacheStep(env, shim = 'true') {
   const block = text.slice(at, text.indexOf('- name: Linux dependencies', at));
   const body = block.slice(block.indexOf('run: |\n') + 'run: |\n'.length).split('\n').map((l) => l.slice(8)).join('\n');
   mkdirSync(join(dir, 'bin'));
-  writeFileSync(join(dir, 'bin', 'sccache'), `#!/bin/sh\n[ "$1" = --version ] && echo sccache 0.20.1\n${shim}\nexit 0\n`);
+  writeFileSync(join(dir, 'bin', 'sccache'), `#!/bin/sh\n[ "$1" = --version ] && echo sccache 0.22.0\n${shim}\nexit 0\n`);
   chmodSync(join(dir, 'bin', 'sccache'), 0o755);
   writeFileSync(join(dir, 'step.sh'), body.replaceAll('${{ github.action_path }}', action));
   const ghEnv = join(dir, 'github-env');
@@ -642,13 +642,14 @@ test('on Windows the sccache wrapper comes with cargo\'s legacy build-dir layout
 
 // The reminder for the workaround above, tied to its cause: a bump of the pinned sccache (Windows installs it through setup-rust, in
 // the shell step and in `./dev ci setup-rust`) must decide whether the opt-out can go.
+// Checked for 0.22.0 (decision 826 of 2026-12-20): the release notes of 0.21.0 and 0.22.0 name no change to response files, so the opt-out stays.
 test('the sccache pin is still the release that expands cargo\'s @argfile (LEGACY_BUILD_DIR_LAYOUT)', () => {
   const shell = read(join(ACTIONS, 'setup-rust', 'action.yml')).match(/^\s*VERSION=(\S+)$/m)?.[1];
   const rust = read(join(PADDOCK, 'tools', 'paddock-dev', 'src', 'ci_setup_rust.rs')).match(/pub const SCCACHE_VERSION: &str = "([^"]+)";/)?.[1];
   for (const pin of [shell, rust]) {
     assert.equal(
       pin,
-      '0.20.1',
+      '0.22.0',
       'sccache was bumped: check whether it now passes a response file through (mozilla/sccache#2787), then remove LEGACY_BUILD_DIR_LAYOUT or update this pin.',
     );
   }

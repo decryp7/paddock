@@ -2002,7 +2002,7 @@ mod tests {
         };
         let mut fake = StandIn::new(dir, "sccache")
             .records_args()
-            .stdout("sccache 0.20.1")
+            .stdout("sccache 0.22.0")
             .when_args(&["--stop-server"], Actions::new())
             .when(
                 &Case::new()
@@ -2364,7 +2364,7 @@ mod tests {
         let stage = home.path().join("stage").join(&name);
         std::fs::create_dir_all(&stage).unwrap();
         let packed = paddock_testkit::StandIn::new(&stage, "sccache")
-            .stdout("sccache 0.20.1")
+            .stdout("sccache 0.22.0")
             .files()
             .unwrap();
         paddock_testkit::exe::write_program(stage.join(&packed.program_name), packed.bundled()).unwrap();
@@ -2554,7 +2554,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             // The tool cache's layout: <home>/tools/sccache/<version>/{sccache,shim/sccache} and <home>/sccache-run.
             let home = d.path().join("home");
-            let bin_dir = home.join("tools").join("sccache").join("0.20.1");
+            let bin_dir = home.join("tools").join("sccache").join("0.22.0");
             let run = home.join("sccache-run");
             std::fs::create_dir_all(&bin_dir).unwrap();
             std::fs::create_dir_all(&run).unwrap();
@@ -3075,7 +3075,7 @@ mod tests {
         let rw = |a: Actions| a.stdout("Effective cache mode            ReadWrite");
         let installed = StandIn::new(dir, "sccache")
             .records_args()
-            .stdout("sccache 0.20.1")
+            .stdout("sccache 0.22.0")
             .when_args(&["--start-server"], Actions::new())
             .when_args(&["--stop-server"], Actions::new().writes(&stopped, ""))
             .when(
@@ -3542,7 +3542,7 @@ mod tests {
         };
         let mut fake = StandIn::new(&dir, "sccache")
             .records_args()
-            .stdout("sccache 0.20.1")
+            .stdout("sccache 0.22.0")
             .when_args(&["--start-server"], Actions::new())
             .when_args(&["--stop-server"], Actions::new().writes(&stopped, ""))
             .when(

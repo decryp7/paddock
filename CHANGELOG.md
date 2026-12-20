@@ -14,6 +14,40 @@ Conventional Commits; one semver tag for the whole repo.
   server in this change (the restart of a proven-stuck server follows in its own change); probe failures, busy answers and bypasses are
   events in `sccache-run/events.jsonl`. A shell that loaded `sccache env` keeps its cache for gates.
 
+### `paddock-dev`, CI image: sccache 0.22.0 (decision 826 of 2026-12-20)
+- The pinned sccache is 0.22.0 on every OS (setup-rust, `./dev ci setup-rust`, the local tool, the CI image's Dockerfile and README). The
+  server of 0.20.1 loses one job slot for good each time a client is killed while its compiler holds an extra one (14 of 14 free became 5
+  in the test); 0.22.0 keeps 14 (#3047, in 0.21.0). It also asks the store about half as often per cache-missing compile (#3122) and hit
+  more across checkouts in a two-checkout build (95.2% against 86.7%). The 7-day wait of ER-26 is waived for this one version.
+  A running server of 0.20.1 stays until `./dev sccache restart` (the tool never replaces it by itself); entries written by either
+  version are read by the other. The CI image keeps 0.20.1 until it is rebuilt (`ci-image/VERSION` is not bumped here): jobs download the
+  pinned 0.22.0 into the tool cache meanwhile.
+
+### `paddock-proc`: a detached child sees only the variables its caller names
+- `spawn_detached` and `spawn_detached_clearing_handles` take a `DetachedEnv`: `Only(names)` clears the environment and gives back those names,
+  the restricting variables and the marks by which a test or a scope ends what it started; `Session(reason)` gives everything but
+  the variables that name themselves a credential (`paddock_env::secret_names`), for a program of the user's own session. There is no default (breaking, before v1). Clippy forbids `process_group` and `creation_flags` outside it in the shared crates and the tools.
+  Before this, CI's slot holder and the guard in front of the compile cache kept the download token, the runner's token and the
+  store's keys in their environment until the job ended.
+
+### `paddock-ipc`: a connection this side closes is logged and reported as closed by this side
+- `Peer::close` and every other close this side decides record their reason before the outgoing queue shuts. Before, the reader could see the
+  end first and record "the other side closed" (`code=closed` in the end line, and the error every pending call got); a send in that moment
+  got "the connection is gone" and now gets the reason.
+
+### `@decryp7/paddock-ui/testing`: `installTestKit()` also checks that animation frames still come after each spec file
+- `installTestKit()` now installs `installFrameCheck()` (also exported, with `windowHasFrames`, `noFramesMessage`, `FrameSource`, `FrameCheckEnvironment`): after each spec
+  file it asks for one real `requestAnimationFrame` and fails the first file after which none comes (a timer global stubbed under fake timers and unstubbed after
+  `vi.useRealTimers()`, a frame requested while only `setInterval` is faked, `window.close()` on the shared window). The kit unstubs globals before it puts real timers
+  back. Debrief, Dyno, Pitwall, Pitcrew and Spotter now call `installTestKit()` (their other setup is unchanged). It found `dialog-fit-fonts.spec.ts`, which left a
+  dead frame function for `throttle.spec.ts` (nightly 11095).
+
+### `./dev ci run-test`: one browser test N times
+- `--app <app> --spec <file:line> --project <browser> --repeat <1..200>` (Linux) repeats one Playwright test of an app on a pushed branch with the
+  app's own end-to-end commands, no retry and one worker, and reports passed, failed and not run. A failed repeat is red; fewer repeats
+  than asked, no test or a browser that does not start is never a pass. In `@decryp7/paddock-e2e`, `resultsReporters()` adds the
+  reporter that counts the repeats when `PW_REPEATS` is set.
+
 ### `@decryp7/paddock-e2e`: a failed test's page and browser errors are in the job log
 - A failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed
   requests, bounded and saying when it was cut, without address queries or the values of text fields. `resultsReporters()` now returns the failure context reporter on every run (before: nothing
