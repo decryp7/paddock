@@ -137,7 +137,7 @@ job	conformance			P="${P%/}"
 job	conformance			PATH="$PINNED:$PATH"
 job	conformance			PER=$((TOTAL / SLOTS
 job	conformance			PER=2
-job	conformance			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
+job	conformance			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
 job	conformance			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	conformance			SEP=":"
 job	conformance			SEP=";"
@@ -151,10 +151,10 @@ job	conformance			SIZE=10G
 job	conformance			SIZE=20G
 job	conformance			SLOTS="$(bash "$iso" slots)"
 job	conformance			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
-job	conformance			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
-job	conformance			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
-job	conformance			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
-job	conformance			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	conformance			SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
+job	conformance			SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
+job	conformance			SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab
+job	conformance			SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0
 job	conformance			T=aarch64-apple-darwin
 job	conformance			T=aarch64-unknown-linux-musl
 job	conformance			T=x86_64-pc-windows-msvc
@@ -166,7 +166,7 @@ job	conformance			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
 job	conformance			UP=""
 job	conformance			UP=1
 job	conformance			USED="$(cg memory.current)"
-job	conformance			VERSION=0.20.1
+job	conformance			VERSION=0.22.0
 job	conformance			args+=(--nextest "$f"
 job	conformance			args+=(--vitest "$f"
 job	conformance			args=(
@@ -354,7 +354,7 @@ job	crates			P="${P%/}"
 job	crates			PATH="$PINNED:$PATH"
 job	crates			PER=$((TOTAL / SLOTS
 job	crates			PER=2
-job	crates			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
+job	crates			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
 job	crates			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	crates			SEP=":"
 job	crates			SEP=";"
@@ -368,10 +368,10 @@ job	crates			SIZE=10G
 job	crates			SIZE=20G
 job	crates			SLOTS="$(bash "$iso" slots)"
 job	crates			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
-job	crates			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
-job	crates			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
-job	crates			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
-job	crates			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	crates			SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
+job	crates			SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
+job	crates			SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab
+job	crates			SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0
 job	crates			T=aarch64-apple-darwin
 job	crates			T=aarch64-unknown-linux-musl
 job	crates			T=x86_64-pc-windows-msvc
@@ -383,10 +383,11 @@ job	crates			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
 job	crates			UP=""
 job	crates			UP=1
 job	crates			USED="$(cg memory.current)"
-job	crates			VERSION=0.20.1
+job	crates			VERSION=0.22.0
 job	crates			args+=(--nextest "$f"
 job	crates			args+=(--vitest "$f"
 job	crates			args=(
+job	crates			base="${RUNNER_TEMP:-$("$dev" worktree build-dir crates)}"
 job	crates			bash "conformance/ci/dev-tool-cache.sh" key
 job	crates			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	crates			bash "conformance/ci/dev-tool-cache.sh" probe
@@ -399,6 +400,8 @@ job	crates			bash "dev" ci setup-rust --help >/dev/null
 job	crates			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	crates			break
 job	crates			cargo --version
+job	crates			cargo hakari remove-deps --yes
+job	crates			cargo package --workspace --exclude paddock-workspace-hack --all-features --allow-dirty --registry decryp7
 job	crates			case "$P" in */) [ "${#P}" -gt 1 ]
 job	crates			case "$P" in /*
 job	crates			case "$P" in [A-Za-z]:/*
@@ -410,8 +413,11 @@ job	crates			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
 job	crates			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	crates			chmod +x "$DEST/$BIN.part.$$"
 job	crates			continue
+job	crates			copy="$(mktemp -d "$base/packaged-crates.XXXXXX")"
 job	crates			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
+job	crates			cp -R "${CARGO_HOME:-$HOME/.cargo}/registry/cache" "${CARGO_HOME:-$HOME/.cargo}/registry/index" "$copy/cargo-home/registry/"
 job	crates			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
+job	crates			dev="${PADDOCK_DEV:-./dev}"
 job	crates			dl=$(mktemp -d
 job	crates			do
 job	crates			done < /proc/meminfo
@@ -467,6 +473,7 @@ job	crates			else
 job	crates			exit 0
 job	crates			exit 1
 job	crates			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
+job	crates			export CARGO_HOME="$copy/cargo-home"
 job	crates			export PADDOCK_DEV_DOWNLOAD=0
 job	crates			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	crates			export SCCACHE_CONF="$CONF"
@@ -478,6 +485,7 @@ job	crates			for c in
 job	crates			for kv in "${SETTINGS[@]}"
 job	crates			for n in 1 2 3 4
 job	crates			for name in "" stable
+job	crates			git archive HEAD .cargo crates rust-toolchain.toml
 job	crates			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	crates			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	crates			iso="conformance/ci/job-isolation.sh"
@@ -487,6 +495,8 @@ job	crates			missing=0
 job	crates			missing=1
 job	crates			mkdir -p "$DEST"
 job	crates			mkdir -p "$DIR"
+job	crates			mkdir -p "$base"
+job	crates			mkdir -p "$copy/cargo-home/registry"
 job	crates			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	crates			ok=0
 job	crates			ok=1
@@ -510,9 +520,11 @@ job	crates			settle ""
 job	crates			settle "$name"
 job	crates			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
 job	crates			sleep "$n"
+job	crates			tar -x -C "$copy"
 job	crates			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	crates			then
 job	crates			toolchains=$(rustup toolchain list 2>/dev/null || true
+job	crates			trap 'rm -rf "$copy"' EXIT
 job	crates			unzip -q "$dl/$NAME.$EXT" -d "$dl"
 job	crates			{
 job	crates			} >> "$GITHUB_ENV"
@@ -577,7 +589,7 @@ job	e2e			P="${P%/}"
 job	e2e			PATH="$PINNED:$PATH"
 job	e2e			PER=$((TOTAL / SLOTS
 job	e2e			PER=2
-job	e2e			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
+job	e2e			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
 job	e2e			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	e2e			SEP=":"
 job	e2e			SEP=";"
@@ -591,10 +603,10 @@ job	e2e			SIZE=10G
 job	e2e			SIZE=20G
 job	e2e			SLOTS="$(bash "$iso" slots)"
 job	e2e			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
-job	e2e			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
-job	e2e			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
-job	e2e			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
-job	e2e			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	e2e			SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
+job	e2e			SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
+job	e2e			SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab
+job	e2e			SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0
 job	e2e			T=aarch64-apple-darwin
 job	e2e			T=aarch64-unknown-linux-musl
 job	e2e			T=x86_64-pc-windows-msvc
@@ -606,7 +618,7 @@ job	e2e			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
 job	e2e			UP=""
 job	e2e			UP=1
 job	e2e			USED="$(cg memory.current)"
-job	e2e			VERSION=0.20.1
+job	e2e			VERSION=0.22.0
 job	e2e			args+=(--nextest "$f"
 job	e2e			args+=(--vitest "$f"
 job	e2e			args=(
@@ -805,7 +817,7 @@ job	tools			P="${P%/}"
 job	tools			PATH="$PINNED:$PATH"
 job	tools			PER=$((TOTAL / SLOTS
 job	tools			PER=2
-job	tools			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
+job	tools			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
 job	tools			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	tools			SEP=":"
 job	tools			SEP=";"
@@ -819,10 +831,10 @@ job	tools			SIZE=10G
 job	tools			SIZE=20G
 job	tools			SLOTS="$(bash "$iso" slots)"
 job	tools			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
-job	tools			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
-job	tools			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
-job	tools			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
-job	tools			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	tools			SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
+job	tools			SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
+job	tools			SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab
+job	tools			SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0
 job	tools			T=aarch64-apple-darwin
 job	tools			T=aarch64-unknown-linux-musl
 job	tools			T=x86_64-pc-windows-msvc
@@ -834,7 +846,7 @@ job	tools			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
 job	tools			UP=""
 job	tools			UP=1
 job	tools			USED="$(cg memory.current)"
-job	tools			VERSION=0.20.1
+job	tools			VERSION=0.22.0
 job	tools			args+=(--nextest "$f"
 job	tools			args+=(--vitest "$f"
 job	tools			args=(
@@ -1031,7 +1043,7 @@ job	ui			P="${P%/}"
 job	ui			PATH="$PINNED:$PATH"
 job	ui			PER=$((TOTAL / SLOTS
 job	ui			PER=2
-job	ui			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
+job	ui			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
 job	ui			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	ui			SEP=":"
 job	ui			SEP=";"
@@ -1045,10 +1057,10 @@ job	ui			SIZE=10G
 job	ui			SIZE=20G
 job	ui			SLOTS="$(bash "$iso" slots)"
 job	ui			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
-job	ui			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
-job	ui			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
-job	ui			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
-job	ui			SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec
+job	ui			SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
+job	ui			SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
+job	ui			SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab
+job	ui			SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0
 job	ui			T=aarch64-apple-darwin
 job	ui			T=aarch64-unknown-linux-musl
 job	ui			T=x86_64-pc-windows-msvc
@@ -1060,7 +1072,7 @@ job	ui			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
 job	ui			UP=""
 job	ui			UP=1
 job	ui			USED="$(cg memory.current)"
-job	ui			VERSION=0.20.1
+job	ui			VERSION=0.22.0
 job	ui			args+=(--nextest "$f"
 job	ui			args+=(--vitest "$f"
 job	ui			args=(

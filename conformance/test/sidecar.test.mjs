@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { buildSidecars, findSidecars, hostTriple, main, parseSidecarSpec, planSidecars, profileDir, selfTestSidecars } from '../src/sidecar/sidecar.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const dyno = ['dyno-agent', 'dyno-helper', 'dyno=dyno-cli'].map(parseSidecarSpec);
 
@@ -87,7 +87,7 @@ test('build: an empty built file is an error, a universal build is joined with l
 });
 
 test('build with the real file operations: cargo is the only thing faked', () => {
-  const root = mkdtempSync(join(tmpdir(), 'sidecar-'));
+  const root = makeTempDir('sidecar-');
   const built = join(root, 'target', 'release');
   mkdirSync(built, { recursive: true });
   writeFileSync(join(built, 'svc'), '#!/bin/sh\necho hi\n');

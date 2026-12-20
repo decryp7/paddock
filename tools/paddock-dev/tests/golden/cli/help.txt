@@ -941,6 +941,7 @@ Options:
       --sha <SHA>            The full 40-hex commit id that landed
       --nightly              File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job
       --run <RUN>            With `--nightly`: this nightly run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer run of the same commit, such as the push to main, never stands in its way; user decision 758)
+      --note                 File the items as a note in the one file outside every worktree ([`fix_items::note_path`]) instead of docs/lessons.md, so the checkout stays clean: what a landing does. The next fix branch copies the bullets into the lessons file and removes the file
       --root <ROOT>          The checkout whose docs/lessons.md is written (default: the current folder)
       --repo <REPO>          The repository [default: decryp7/paddock]
       --server <SERVER>      The Gitea server [default: https://dev.decryptology.net]
@@ -1677,7 +1678,7 @@ Publish the crates and npm packages, then create the release of the tag; a dry r
 Usage: dev packages publish [OPTIONS] [FLAGS]...
 
 Arguments:
-  [FLAGS]...  `--publish`, `--skip-build` or `--offline` (the script's own flags; anything else is refused, as the script did)
+  [FLAGS]...  `--publish`, `--skip-build`, `--offline`, `--pack` or `--versions` (the script's own flags; anything else is refused, as the script did)
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)
@@ -1856,6 +1857,7 @@ Commands:
   lists                 The lists that name the Rust host's checks, written from the checks' own `impl Check` (user decision 2026-11-28, ER-40): `conformance.rust` of conformance/paddock.ci.json and the table of Rust checks in conformance/README.md. `--check` changes nothing and exits 1 with the difference when one is stale (`./dev gen check`, entry `rust-check-lists`)
   ipc-endpoints         C102 (ADR 0072): every listen site is in docs/ipc-endpoints.toml with an ending test or a reason, and the ratchet of connection endings is well formed. With `--tag`, also refuses a release tag that a ratchet entry blocks
   test-features         C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, and paddock-setup) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
+  unresolved            The push row `unresolved-imports`: a new import the planner cannot resolve is red (the model is read; nothing is compiled or run)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2005,6 +2007,17 @@ Options:
       --json         Write exactly one JSON object to standard output (errors included)
       --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
   -h, --help         Print help
+
+=== check unresolved
+The push row `unresolved-imports`: a new import the planner cannot resolve is red (the model is read; nothing is compiled or run)
+
+Usage: dev check unresolved [OPTIONS] --range <RANGE>
+
+Options:
+      --json           Write exactly one JSON object to standard output (errors included)
+      --range <RANGE>  The commit range of the push (`<base>..<head>`)
+      --root <ROOT>    The repository root (default: the folder containing .git)
+  -h, --help           Print help
 
 === worktree
 Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one

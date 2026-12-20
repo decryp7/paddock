@@ -171,10 +171,23 @@ all matching `target.<cfg>` entries are joined. Developers' worktrees write no `
 
 ### Local sccache
 
-Agents' builds use one local sccache 0.20.1 (the CI pin and checksums, `tools/paddock-dev/src/ci_setup_rust.rs`), set by Paddock's
+Agents' builds use one local sccache 0.22.0 (the CI pin and checksums, `tools/paddock-dev/src/ci_setup_rust.rs`), set by Paddock's
 tools and never by your shell profile (user decision 2026-11-16; docs/research/sccache-basedirs-2026-11-16.md):
 
-- `eval "$(./dev sccache env)"` installs the pinned release into `<PADDOCK_DEV_HOME or ~/.paddock-dev>/tools/sccache/0.20.1/` (never
+- **The switch from 0.20.1 to 0.22.0 (decision 826 of 2026-12-20).** The running server keeps its release until `./dev sccache restart`.
+  The restart first puts this release's shim, its launcher copy (`<tools>/sccache/<version>/launch`, a copy of the tool that pins the
+  release), the file `launcher` and the shared configuration (`<worktree root>/.cargo/config.toml`) on the pinned release, so a compile
+  that arrives while the server is down starts the pinned release and not the one the main checkout pins. It asks and stops the running
+  server with the program it runs (a 0.22.0 client cannot read a 0.20.1 server's `--show-adv-stats`: exit 2), waits for compiles in flight,
+  starts the pinned one and then checks what holds: the program on the port, the launcher file and the configuration. A server of another
+  release on the port after the start is a failure with its next step, never a success. Unreadable statistics stop nothing and are never
+  reported as "busy". **Right after the switch, merge main into every active worktree.** A tool that still pins 0.20.1 loses its own wrapper beside a 0.22.0
+  server: once that server has compiled something, the 0.20.1 client exits 2 on `--show-adv-stats` ("Mismatch of client/server
+  versions?") and its `sccache env` turns the cache off ("building without the compile cache") and exports no wrapper. Compiles that
+  still reach the server through a shim can still hit (the 0.20.1 client and the 0.22.0 server share entries), but such a worktree is not
+  set up for the cache until main is merged into it. A 0.20.1 shim that still runs reads the launcher file, which an old tool rewrites to
+  the main checkout's old `./dev` when it prepares; the 0.22.0 tools write it back.
+- `eval "$(./dev sccache env)"` installs the pinned release into `<PADDOCK_DEV_HOME or ~/.paddock-dev>/tools/sccache/0.22.0/` (never
   `~/.cargo`), starts the one server on the default port 4226, and prints `export RUSTC_WRAPPER=...` lines for that shell. Run it
   once per machine to install; the push gates and `./dev gen check` then use the installed copy by themselves and never download.
 - **Always on, in any shell.** Agents' Bash tool starts a fresh shell for every command, so an `eval` per shell never held (2026-11-26:
@@ -198,6 +211,14 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   (`SCCACHE_IGNORE_SERVER_IO_ERROR`). Only `./dev sccache env` restarts; the push gates never do. `./dev worktree add` runs it for the new worktree
   (the `sccache-config` prerequisite of docs/prerequisites.toml, user decision 263, 2026-12-04), which is what puts the worktree into the
   list; `eval "$(./dev sccache env)"` is only for exporting the variables into one shell.
+- **A server that accepts but answers nothing (decision 815 of 2026-12-20).** Before a build the tool sends one tiny real compile through
+  the server, in the server's own environment (20 s limit, `local_sccache/probe.rs`; a server that answered less than 30 s ago is not asked
+  again, and the answer counts only when the listener is still the same process). No answer: this build runs without the cache with one
+  warning that names `./dev sccache restart` (run it from the main checkout), the shim honours `PADDOCK_SCCACHE=off` and a
+  `bypass-<port>` file (10 minutes; one stderr line per window; a file dated in the future counts as none) in `<tool cache>/sccache-run`,
+  and the next tool start goes straight to uncached while the file is fresh. A restart or a fresh start clears it. Every probe failure and
+  bypass is a line of `<tool cache>/sccache-run/events.jsonl`. A test compile that waits behind a queue is not a failure: when it gets no answer, two statistics answers are compared, and finished work that moved (`probe-busy`) sends only that one build uncached, with no file written. Nothing here stops or restarts a server; restarting a server proven stuck
+  follows in its own change.
 - sccache hashes every `CARGO_*` variable of a compile into its key, and CI's setup-rust exports `CARGO_INCREMENTAL=0` and `CARGO_TERM_COLOR=always`
   to every job with the cache. The wrapper shim exports the same two for a rustc compile (`CI_KEY_ENV` in `local_sccache.rs`), so a local key equals CI's and a build here
   reuses what CI stored (docs/benchmarks.md, "Local keys against CI's"); your shell and cargo's output are unchanged.
@@ -338,7 +359,7 @@ organisations).
 |---|---|
 | `PADDOCK_DEV_PACKAGES` | the main store's base URL |
 | `PADDOCK_DEV_CI_PACKAGES` | the CI tier's base URL; unset: never read |
-| `DEV_TOOL_PUBLISH_TOKEN` (secret) | write token of the main store, `dev-tool.yml` only |
+| `DEV_TOOL_PUBLISH_TOKEN` (secret) | write token of the main store: only the upload step of `dev-tool.yml`'s `publish` job, which compiles and installs nothing |
 | `DEV_TOOL_CI_PUBLISH_TOKEN` (secret) | write token of the CI tier (a bot in `paddock-build-ci` only), the one publish step of the prebuild job |
 
 User decisions of 2026-11-29 (in chat, relayed by the coordinator): the `[ci.jobs]` entry `dev-tool-prebuild = ["paddock-dev"]` in docs/repo-graph.toml and the optional-job exemptions in conformance/test/ci-actions.test.mjs, ci-reuse-wiring.test.mjs and tests/it/tree.rs are approved growth (ER-46); the prebuild job starting without waiting for `runner-wait` (so it may overlap an older run's Windows jobs) is accepted.

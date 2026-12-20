@@ -22,6 +22,7 @@
 #     a base dispatch is never full, so it cannot clear a red full run; unreadable is not measured, never a pass;
 #     A run that is red only through FLAKY tests of untouched crates and apps is green with fix items for a landing but not for a tag
 #     (the reader exits 5): the one allowed retry (ER-49) is a manual workflow_dispatch of the gate workflow on that commit;
+#   - for a `v*` tag, no crate has other files than the published ones under the same version (`./dev packages publish --versions`);
 #   - for an app tag, the tag gates the release workflows also run (`./dev gates ratchet`, `./dev check ipc-endpoints --tag`).
 # The ADR 0093 scheduled-CI gate (WP-5) is not built yet; it joins here when it is.
 # Not covered (TOCTOU): a run can change between the check and the push (a rerun going red); the tag's own release workflow runs
@@ -102,19 +103,24 @@ jobs:
             --api "${{ github.server_url }}/api/v1" --repo "${{ github.repository }}"
 
       # The gates read the tagged commit as data: an extracted archive (no hooks, no checkout), looked at by the ./dev built from main.
-      - name: Tag gates (apps)
+      # For a `v*` tag that is the version check of `./dev packages publish --pack`, which publish.yml runs when the tag is already there: a crate
+      # changed under a published version would be left out of the release, and the tag could not be used again.
+      - name: Tag gates
         shell: bash
         working-directory: trusted
         run: |
-          if [[ "$TAG" =~ ^v[0-9] ]]; then
-            echo "The shared-package tag $TAG has no app tag gates."
-            exit 0
-          fi
           target="$RUNNER_TEMP/target"
           rm -rf "$target"
           mkdir -p "$target"
           git -c core.hooksPath=/dev/null archive "$SHA" | tar -x -C "$target"
           git -c core.hooksPath=/dev/null -C "$target" init -q
+          if [[ "$TAG" =~ ^v[0-9] ]]; then
+            # The commit and the earlier tags, to compare the crates' files with; nothing is checked out.
+            git -c core.hooksPath=/dev/null -C "$target" fetch -q "$GITHUB_WORKSPACE/trusted" '+refs/remotes/origin/*:refs/remotes/origin/*' '+refs/tags/v*:refs/tags/v*'
+            git -c core.hooksPath=/dev/null -C "$target" update-ref --no-deref HEAD "$SHA"
+            ./dev packages publish --root "$target" --versions
+            exit 0
+          fi
           git -c core.hooksPath=/dev/null -C "$target" fetch -q "$GITHUB_WORKSPACE/trusted" main:refs/remotes/origin/main
           ./dev gates ratchet --root "$target" --release-tag "$TAG"
           ./dev check ipc-endpoints --root "$target" --tag "$TAG"

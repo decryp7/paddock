@@ -174,14 +174,14 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        VERSION=0.20.1
+        VERSION=0.22.0
         # The pinned release on every OS (one version, one cache format). A runner that already has exactly it keeps it.
         if command -v sccache >/dev/null 2>&1 && [ "$(sccache --version | awk '{print $2}')" = "$VERSION" ]; then exit 0; fi
         case "$RUNNER_OS-$(uname -m)" in
-          Linux-x86_64)            T=x86_64-unknown-linux-musl;  EXT=tar.gz; SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9 ;;
-          Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-musl; EXT=tar.gz; SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230 ;;
-          macOS-arm64)             T=aarch64-apple-darwin;       EXT=tar.gz; SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec ;;
-          Windows-x86_64)          T=x86_64-pc-windows-msvc;     EXT=zip;    SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa ;;
+          Linux-x86_64)            T=x86_64-unknown-linux-musl;  EXT=tar.gz; SUM=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c ;;
+          Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-musl; EXT=tar.gz; SUM=cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0 ;;
+          macOS-arm64)             T=aarch64-apple-darwin;       EXT=tar.gz; SUM=6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab ;;
+          Windows-x86_64)          T=x86_64-pc-windows-msvc;     EXT=zip;    SUM=4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d ;;
           *) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."; exit 0 ;;
         esac
         DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
@@ -226,7 +226,7 @@ runs:
       run: |
         set -euo pipefail
         # The Install step added the pinned copy to PATH for later steps only; this step finds it by its folder.
-        PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
+        PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.22.0"
         if [ -d "$PINNED" ]; then PATH="$PINNED:$PATH"; fi
         if ! command -v sccache >/dev/null 2>&1; then
           echo "::warning::sccache is not available on this runner; building without the compile cache."

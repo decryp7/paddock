@@ -1,20 +1,20 @@
 // The shared pin script and the catalogue reader, against a local HTTP server (no network).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { cftDownloads, main, measure, moveUrl, parseArgs, pin } from '../ci/pin-runtime.mjs';
 import { extractCommand, installFromCatalogue, parseArgs as installArgs } from '../ci/install-test-browser.mjs';
 import { entryFor, platformKey, readCatalogue, writeCatalogue } from '../ci/runtime-catalogue.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const files = new Map();
 let server;
 let base;
-const scratch = mkdtempSync(join(tmpdir(), 'pin-runtime-test-'));
+const scratch = makeTempDir('pin-runtime-test-');
 
 before(async () => {
   server = createServer((req, res) => {

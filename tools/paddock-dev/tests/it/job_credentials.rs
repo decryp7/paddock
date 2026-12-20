@@ -28,22 +28,23 @@ const CACHE_TOKEN: &str = "ACTIONS_RUNTIME_TOKEN";
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 20] = [
+const EXPECTED: [&str; 21] = [
     "app-release.yml bundle",
     "ci.yml app",
+    "ci.yml bundle",
     "ci.yml e2e",
     "ci.yml e2e-webkit",
     "ci.yml ui",
     "debrief.yml bundle",
     "debrief.yml e2e",
     "debrief.yml frontend",
-    "debrief.yml release",
+    "debrief.yml licences",
     "debrief.yml tauri-smoke",
     "dyno-screenshots.yml screenshots",
     "nightly.yml dialog-commands",
     "nightly.yml dialog-window-probe",
     "nightly.yml generators",
-    "publish.yml publish",
+    "publish.yml gates",
     "run-test.yml run-test",
     "shell-demo-release.yml bundle",
     "shell-demo-release.yml gates",
@@ -52,7 +53,7 @@ const EXPECTED: [&str; 20] = [
 ];
 
 /// Findings that are known and have their own branch. The list only shrinks: an entry that matches nothing fails.
-const OPEN: [(&str, &str); 7] = [
+const OPEN: [(&str, &str); 3] = [
     (
         "app-release.yml bundle: every step sees BUILD_INPUTS_TOKEN; give it to the steps that need it only",
         "the branch for the jobs with a job-wide token",
@@ -64,22 +65,6 @@ const OPEN: [(&str, &str); 7] = [
     (
         "debrief.yml bundle: step \"Build installers\" runs package code and gets PADDOCK_TAURI_SIGNING_PRIVATE_KEY, PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
         "fix/signing-key-step",
-    ),
-    (
-        "debrief.yml release: step \"SBOMs (CycloneDX)\" runs package code and sees the runner's cache token: set ACTIONS_RUNTIME_TOKEN: '' in its env (unset and env -u leave it in the step's shell)",
-        "fix/publish-credentials",
-    ),
-    (
-        "debrief.yml release: step \"Publish the release\" gets RELEASE_TOKEN after package code has run",
-        "fix/publish-credentials",
-    ),
-    (
-        "publish.yml publish: step \"Install\" runs package code and sees the runner's cache token: set ACTIONS_RUNTIME_TOKEN: '' in its env (unset and env -u leave it in the step's shell)",
-        "fix/publish-credentials",
-    ),
-    (
-        "publish.yml publish: step \"Publish the crates and npm packages, create the release\" gets DOCKER_PASSWORD, DOCKER_USERNAME, github.token after package code has run",
-        "fix/publish-credentials",
     ),
 ];
 

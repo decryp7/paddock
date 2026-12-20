@@ -2,19 +2,19 @@
 // app-release.yml. The steps are read out of the workflow with parseSteps and run for real in a scratch repository.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseSteps } from '../src/util/workflows.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const PADDOCK = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const steps = parseSteps(readFileSync(join(PADDOCK, '.gitea/workflows/app-release.yml'), 'utf8'));
 const notesStep = steps.find((s) => s.name === 'Changelog of this release');
 const failFastStep = steps.find((s) => s.name === "The first release's CHANGELOG section is ready");
 
-const scratch = mkdtempSync(join(tmpdir(), 'first-notes-'));
+const scratch = makeTempDir('first-notes-');
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 // A stand-in git-cliff: `git cliff` runs the `git-cliff` found on PATH and the notes then say it ran.

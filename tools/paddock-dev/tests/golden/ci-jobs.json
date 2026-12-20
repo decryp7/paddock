@@ -37,6 +37,9 @@
  "app": [
   "apps"
  ],
+ "bundle": [
+  "apps"
+ ],
  "gitleaks": [
   "conformance"
  ],

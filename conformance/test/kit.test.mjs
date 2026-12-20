@@ -3,11 +3,10 @@
 // CI home. Fakes stand in for ./dev, the two scripts and rustc, in a scratch checkout (never the real runner or a real tool).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PADDOCK } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
 
 const exe = (p, body) => {
   writeFileSync(p, `#!/bin/sh\n${body}\n`);
@@ -16,7 +15,7 @@ const exe = (p, body) => {
 
 /** A scratch checkout with kit.sh, a fake ./dev (it logs its arguments and the variables that steer it), and fake scripts. */
 function checkout({ tools = true, rustc = true } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'kit-')));
+  const root = realpathSync(makeTempDir('kit-'));
   mkdirSync(join(root, 'conformance', 'ci'), { recursive: true });
   mkdirSync(join(root, 'bin'));
   copyFileSync(join(PADDOCK, 'conformance', 'ci', 'kit.sh'), join(root, 'conformance', 'ci', 'kit.sh'));
@@ -93,7 +92,7 @@ test('where ./dev cannot run the shell runs: no tool in the checkout, no rustc',
 
 test('another repository using the actions (its checkout has no tools/paddock-dev) keeps the shell; a kept clone of this one gets Rust', () => {
   const c = checkout();
-  const other = realpathSync(mkdtempSync(join(tmpdir(), 'kit-other-')));
+  const other = realpathSync(makeTempDir('kit-other-'));
   const run = (cwd) =>
     spawnSync('sh', [join(c.root, 'conformance', 'ci', 'kit.sh'), 'which'], {
       cwd,
@@ -452,7 +451,7 @@ test('after a failed toolchain install the job is marked, later steps neither re
 // GNU (`-c`; its `-f` prints file-system lines, the shape that once summed to about 1.2e10) or as BSD (`-f`; no `-c`). Both must sum
 // the readable files only, a hard link once: the flavour is probed from the tool, never taken from a failed call.
 test('portable file-bytes and file-allocated: an unreadable folder counts 0 with GNU and with BSD stat, whatever find exits', () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'kit-portable-')));
+  const root = realpathSync(makeTempDir('kit-portable-'));
   try {
     const bin = join(root, 'bin');
     const tree = join(root, 'tree');
@@ -523,16 +522,17 @@ const HOST = 'x86_64-unknown-linux-gnu';
 /** A scratch repository with the real wrapper and kit scripts, stand-ins for rustc, cargo and sccache, and a runner store. The folder
  * is removed when the test `t` ends, passed or failed: it holds a git repository with no remote, which `./dev worktree clean` keeps
  * ("it has no remote branch"), so a left one stranded under tt/ after every landing (six on 2026-12-18). */
-function linuxJob(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dev-tool-lookup-')));
+function linuxJob(t, { os = 'Linux', cargoBuilds = false } = {}) {
+  const root = realpathSync(makeTempDir('dev-tool-lookup-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo');
   mkdirSync(join(repo, 'conformance', 'ci'), { recursive: true });
   mkdirSync(join(repo, 'tools', 'paddock-dev'), { recursive: true });
   copyFileSync(join(PADDOCK, 'dev'), join(repo, 'dev'));
-  for (const s of ['kit.sh', 'dev-tool-cache.sh', 'cache-report.sh', 'job-isolation.sh', 'build-jobs.sh']) {
+  for (const s of ['kit.sh', 'dev-tool-cache.sh', 'cache-report.sh', 'job-isolation.sh', 'build-jobs.sh', 'kept-folders.txt', 'ci-home.sh']) {
     copyFileSync(join(PADDOCK, 'conformance', 'ci', s), join(repo, 'conformance', 'ci', s));
   }
+  writeFileSync(join(repo, '.gitignore'), 'target/\n');
   writeFileSync(join(repo, 'tools', 'paddock-dev', 'inputs.txt'), 'tools/paddock-dev\n');
   writeFileSync(join(repo, 'tools', 'paddock-dev', 'Cargo.toml'), '[package]\nname = "paddock-dev"\n');
   const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
@@ -545,7 +545,19 @@ function linuxJob(t) {
   const builds = join(root, 'builds.log');
   const runs = join(root, 'runs.log');
   exe(join(bin, 'rustc'), `printf 'rustc 1.100.0 (0123456789ab 2026-01-01)\\nbinary: rustc\\ncommit-hash: 0123456789abcdef0123456789abcdef01234567\\nhost: ${HOST}\\nrelease: 1.100.0\\n'`);
-  exe(join(bin, 'cargo'), `echo "cargo $*" >> '${builds}'\nexit 1`);
+  if (cargoBuilds) {
+    // A cargo that builds: it leaves a stand-in tool where the wrapper's `--config build.target-dir=...` says, which answers `self hash`
+    // (its own hash comes from PADDOCK_DEV_HASH, as cargo's build script gets it), the slot acquire and logs every other start.
+    exe(join(bin, 'cargo'), [
+      `echo "cargo $*" >> '${builds}'`,
+      `t=$(printf '%s' "$*" | sed -n "s/.*build.target-dir='\\([^']*\\)'.*/\\1/p")`,
+      'mkdir -p "$t/release"',
+      `printf '#!/bin/sh\\nif [ "$1 $2" = "self hash" ]; then echo "embedded %s"; exit 0; fi\\nif [ "$1 $2" = "self sweep-holds" ]; then exit 0; fi\\nif [ "$1 $2 $3" = "ci slot acquire" ]; then echo "s1 tok"; exit 0; fi\\necho "$*" >> %s\\n' "$PADDOCK_DEV_HASH" '${runs}' > "$t/release/paddock-dev"`,
+      'chmod +x "$t/release/paddock-dev"',
+    ].join('\n'));
+  } else {
+    exe(join(bin, 'cargo'), `echo "cargo $*" >> '${builds}'\nexit 1`);
+  }
   exe(join(bin, 'sccache'), 'exit 0');
   for (const d of ['home', 'cargo-home', 'rustup-home', 'store']) mkdirSync(join(root, d));
   const genv = join(root, 'github-env');
@@ -556,7 +568,7 @@ function linuxJob(t) {
     CARGO_HOME: join(root, 'cargo-home'),
     RUSTUP_HOME: join(root, 'rustup-home'),
     GITHUB_ACTIONS: 'true',
-    RUNNER_OS: 'Linux',
+    RUNNER_OS: os,
     RUNNER_ARCH: 'X64',
     GITHUB_ENV: genv,
     PADDOCK_DEV_TOOL_STORE: join(root, 'store'),
@@ -623,6 +635,58 @@ test('a Linux job whose tool was restored builds it zero times: the ui job\'s st
   assert.deepEqual(j.runs(), ['ci build-jobs', 'ci node-caches --angular-dir ui --name ui', 'ci run ui tokens', 'ci sccache-stats'], 'every step ran the restored tool');
 });
 
+// The landing's macOS and Windows bundle legs (ADR 0022 amendment "local"): build-jobs, the slot's acquire and the job-record step each
+// start ./dev, and the job builds it ONCE. Run 11206 built it twice per Windows leg (313 s and 168 s): the shell route used the CI
+// home's folder for the slot and the default folder for job-record. On the `./dev` route `tools_home` writes the folder to GITHUB_ENV, so
+// every later step finds the tool the first one built. Red with that write removed.
+const bundleHostSteps = (j) => [
+  ['build-jobs', kitIn(j, 'build-jobs')],
+  ['acquire', kitIn(j, 'isolation', 'acquire')],
+  ['job-record', ['bash', join(j.repo, 'dev'), 'ci', 'job-record', 'write']],
+];
+const LOCAL = { PADDOCK_DEV_DOWNLOAD: 'local', GITHUB_TOKEN: 'job-token-must-not-be-sent' };
+
+test('a local host job builds the tool once over build-jobs, the slot acquire and job-record', (t) => {
+  const j = linuxJob(t, { os: 'macOS', cargoBuilds: true });
+  for (const [name, args] of bundleHostSteps(j)) {
+    const r = j.step(args, LOCAL);
+    assert.equal(r.status, 0, `${name}: ${r.text}`);
+    assert.doesNotMatch(r.text, /job-token-must-not-be-sent/);
+  }
+  assert.equal(j.builds().length, 1, `one build in the whole job: ${j.builds().join(' | ')}`);
+  assert.deepEqual(j.runs(), ['ci build-jobs', 'ci isolation acquire', 'ci job-record write'], 'every step ran the one tool');
+});
+
+test('positive control: without the GITHUB_ENV write of tools_home the same job builds twice', (t) => {
+  const j = linuxJob(t, { os: 'macOS', cargoBuilds: true });
+  const kit = join(j.repo, 'conformance', 'ci', 'kit.sh');
+  const text = readFileSync(kit, 'utf8');
+  const cut = text.split('\n').filter((l) => !/PADDOCK_DEV_HOME=%s\\nPADDOCK_DEV_TARGET_DIR=%s/.test(l)).join('\n');
+  assert.notEqual(cut, text, 'the control removed the write');
+  writeFileSync(kit, cut);
+  for (const [name, args] of bundleHostSteps(j)) {
+    const r = j.step(args, LOCAL);
+    assert.equal(r.status, 0, `${name}: ${r.text}`);
+  }
+  assert.equal(j.builds().length, 2, `the build counter sees the second build: ${j.builds().join(' | ')}`);
+});
+
+test('PADDOCK_DEV_DOWNLOAD=local is no release run, and 0 and every value the kit does not know are one (ADR 0022 amendment "local")', () => {
+  const c = checkout();
+  try {
+    const ask = (value) => c.run(['release-path'], { PADDOCK_DEV_DOWNLOAD: value }).stdout.trim();
+    for (const v of ['', '1', 'local']) assert.equal(ask(v), 'false', `${JSON.stringify(v)} is not a release run`);
+    for (const v of ['0', 'banana', 'false', 'LOCAL', 'no']) assert.equal(ask(v), 'true', `${v} is the strict side`);
+    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: 'local' }).stdout.trim(), 'dev', 'local takes the ./dev route');
+    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: 'banana' }).stdout.trim(), 'shell', 'an unknown value takes the release route');
+    // A tag ref wins over `local`, whatever else the job sets.
+    const tag = c.run(['release-path'], { PADDOCK_DEV_DOWNLOAD: 'local', GITHUB_REF: 'refs/tags/shell-demo-v1.0.0' });
+    assert.equal(tag.stdout.trim(), 'true', 'a tag run stays a release run');
+  } finally {
+    c.done();
+  }
+});
+
 test('positive control: a job with no tool restored builds it, and the counter sees that build', (t) => {
   const j = linuxJob(t);
   const r = j.step(kitIn(j, 'host', 'sccache-stats'), {});
@@ -642,6 +706,11 @@ test('a job without the read token anywhere builds from source in every step and
   assert.notEqual(j.step(cacheIn(j, 'no-download'), {}).status, 0, 'a later step without the token reads the job\'s answer');
   // An explicit PADDOCK_DEV_DOWNLOAD=0 (a tag or release job) always wins over the record.
   assert.equal(j.step(cacheIn(j, 'no-download'), { PADDOCK_DEV_DOWNLOAD: '0' }).status, 0);
+  // `local` is not the build-from-source answer (the shared cache is read, nothing is downloaded), with or without a token; an unknown
+  // value is 0, the strict side.
+  assert.notEqual(j.step(cacheIn(j, 'no-download'), { PADDOCK_DEV_DOWNLOAD: 'local' }).status, 0, 'local without a token');
+  assert.notEqual(j.step(cacheIn(j, 'no-download'), { PADDOCK_DEV_DOWNLOAD: 'local', ...TOKEN }).status, 0, 'local with a token');
+  assert.equal(j.step(cacheIn(j, 'no-download'), { PADDOCK_DEV_DOWNLOAD: 'banana', ...TOKEN }).status, 0, 'an unknown value is 0');
 });
 
 test('the job\'s answer is asked through one function: kit.sh and setup-rust carry no token test of their own', () => {

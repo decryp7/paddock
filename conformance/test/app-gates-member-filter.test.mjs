@@ -3,11 +3,11 @@
 // by mistake (ER-33); a `nextest list` that fails is not an empty selection, and the run after it fails visibly.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { loadAction, stepsOf } from './lib/workflow.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const rustStep = () => stepsOf(loadAction('app-gates')).find((s) => s.run?.includes('cargo nextest run'));
 
@@ -16,7 +16,7 @@ const rustStep = () => stepsOf(loadAction('app-gates')).find((s) => s.run?.inclu
  * at the workspace root logs its calls too and exits with `devExit` (the rerun check's verdict).
  */
 function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '', graph = '', devExit = 0, nextestArgs = '' }) {
-  const dir = mkdtempSync(join(tmpdir(), 'app-gates-'));
+  const dir = makeTempDir('app-gates-');
   const calls = join(dir, 'calls');
   // `ci nextest-args` prints the workspace contract's build flags (FAKE_NEXTEST_ARGS); every other call ends with `devExit`.
   writeFileSync(

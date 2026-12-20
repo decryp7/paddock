@@ -32,7 +32,7 @@ serde_json = "1"
 thiserror = "2"
 # The protected copy of the helper is hashed while it is written.
 sha2 = "0.10"
-log = { version = "0.4", features = ["kv"] }
+log = { version = "0.4", features = ["kv", "std"] }
 tauri = { workspace = true, optional = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 

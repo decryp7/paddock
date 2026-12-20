@@ -92,7 +92,7 @@ impl Net for CurlNet {
 }
 
 /// Versions each registry already has. A name the registry could not answer for is left out of the map (a warning says so, or, when
-/// `required` (a real publish), the whole read fails).
+/// `required` (a real publish and the version check before a tag), the whole read fails).
 pub fn registry_versions(
     net: &mut dyn Net,
     crates: &[CrateInfo],

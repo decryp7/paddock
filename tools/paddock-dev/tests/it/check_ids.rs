@@ -25,9 +25,17 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 }
 
 fn reserve_file(dir: &Path, id: u32, branch: &str) {
-    let d = dir.join(RESERVED_DIR);
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(d.join(format!("C{id}-{}", slug(branch))), format!("C{id} {branch} 2026-11-13\n")).unwrap();
+    reserve_in(&dir.join(RESERVED_DIR), id, branch, &slug(branch));
+}
+
+/// [`reserve_file`] with the two things the tool decides given: the folder and the branch's slug. A template's builder calls this one.
+fn reserve_in(reserved: &Path, id: u32, branch: &str, slug_of_branch: &str) {
+    std::fs::create_dir_all(reserved).unwrap();
+    std::fs::write(
+        reserved.join(format!("C{id}-{slug_of_branch}")),
+        format!("C{id} {branch} 2026-11-13\n"),
+    )
+    .unwrap();
 }
 
 fn add_check(dir: &Path, id: u32) {
@@ -41,36 +49,65 @@ fn add_check(dir: &Path, id: u32) {
 }
 
 /// `<tmp>/origin.git` and `<tmp>/work`: main has C5 and C7; local `a` adds C20, `b` (pushed, then deleted locally) adds C30,
-/// `c` is only in the origin and reserves C40 without a file; `work` stays on main.
-fn repo() -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
-    let origin = d.path().join("origin.git");
-    std::fs::create_dir_all(&origin).unwrap();
-    git(&origin, &["init", "-q", "--bare"]);
-    let r = d.path().join("work");
-    std::fs::create_dir_all(&r).unwrap();
-    git(&r, &["init", "-q", "-b", "main"]);
-    add_check(&r, 5);
-    add_check(&r, 7);
-    git(&r, &["add", "-A"]);
-    git(&r, &["commit", "-q", "-m", "chore: base"]);
-    git(&r, &["remote", "add", "origin", origin.to_str().unwrap()]);
-    git(&r, &["push", "-q", "origin", "main"]);
-    for (branch, id) in [("a", 20), ("b", 30)] {
-        git(&r, &["checkout", "-q", "-b", branch, "main"]);
-        add_check(&r, id);
+/// `c` is only in the origin and reserves C40 without a file; `work` stays on main. Every branch of `reserving` then reserves C50.
+/// Built once per machine and recipe (rule 102, ER-20) as the template `name`, and copied per call; the one absolute path in the copy,
+/// the url of `origin`, is pointed at the copy.
+fn built(name: &str, reserving: &[&str]) -> tempfile::TempDir {
+    // The inputs: the folder of the reservations, then each branch that reserves with its slug, `c` first.
+    let branches: Vec<&str> = ["c"].into_iter().chain(reserving.iter().copied()).collect();
+    let slugs: Vec<String> = branches.iter().map(|b| slug(b)).collect();
+    let mut inputs = vec![RESERVED_DIR];
+    inputs.extend(branches.iter().zip(&slugs).flat_map(|(b, s)| [*b, s.as_str()]));
+    let t = paddock_testkit::git_fixture::template_with(name, include_str!("check_ids.rs"), &inputs, |b, _, inputs| {
+        let (reserved, branches) = inputs.split_first().unwrap();
+        let [[c, c_slug], reserving @ ..] = branches.as_chunks().0 else {
+            unreachable!()
+        };
+        let origin = b.join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "-q", "--bare"]);
+        paddock_testkit::git_fixture::lf_only(&origin);
+        let r = b.join("work");
+        std::fs::create_dir_all(&r).unwrap();
+        git(&r, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(&r);
+        add_check(&r, 5);
+        add_check(&r, 7);
         git(&r, &["add", "-A"]);
-        git(&r, &["commit", "-q", "-m", "feat: check"]);
-    }
-    git(&r, &["push", "-q", "origin", "b"]);
-    git(&r, &["checkout", "-q", "-b", "c", "main"]);
-    reserve_file(&r, 40, "c");
-    git(&r, &["add", "-A"]);
-    git(&r, &["commit", "-q", "-m", "chore: reserve"]);
-    git(&r, &["push", "-q", "origin", "c"]);
-    git(&r, &["checkout", "-q", "main"]);
-    git(&r, &["branch", "-q", "-D", "b", "c"]);
+        git(&r, &["commit", "-q", "-m", "chore: base"]);
+        git(&r, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&r, &["push", "-q", "origin", "main"]);
+        for (branch, id) in [("a", 20), ("b", 30)] {
+            git(&r, &["checkout", "-q", "-b", branch, "main"]);
+            add_check(&r, id);
+            git(&r, &["add", "-A"]);
+            git(&r, &["commit", "-q", "-m", "feat: check"]);
+        }
+        git(&r, &["push", "-q", "origin", "b"]);
+        git(&r, &["checkout", "-q", "-b", c, "main"]);
+        reserve_in(&r.join(reserved), 40, c, c_slug);
+        git(&r, &["add", "-A"]);
+        git(&r, &["commit", "-q", "-m", "chore: reserve"]);
+        git(&r, &["push", "-q", "origin", "c"]);
+        git(&r, &["checkout", "-q", "main"]);
+        git(&r, &["branch", "-q", "-D", "b", "c"]);
+        for [branch, branch_slug] in reserving {
+            git(&r, &["checkout", "-q", "-b", branch, "main"]);
+            reserve_in(&r.join(reserved), 50, branch, branch_slug);
+            git(&r, &["add", "-A"]);
+            git(&r, &["commit", "-q", "-m", "chore: reserve"]);
+        }
+        git(&r, &["checkout", "-q", "main"]);
+    });
+    let d = tempfile::tempdir().unwrap();
+    paddock_testkit::git_fixture::copy_tree(&t, d.path());
+    let origin = d.path().join("origin.git");
+    git(&d.path().join("work"), &["remote", "set-url", "origin", origin.to_str().unwrap()]);
     d
+}
+
+fn repo() -> tempfile::TempDir {
+    built("ids-repo", &[])
 }
 
 // Plain `git` and the tool under test, started and awaited here; nothing is killed by pid.
@@ -175,15 +212,8 @@ fn reserve_appends_one_line_and_is_idempotent_per_branch() {
 /// Two branches that reserved the same id at the same time touch different files (no merge conflict); the next scan names both.
 #[test]
 fn two_branches_reserving_the_same_id_are_detected() {
-    let d = repo();
+    let d = built("ids-repo-xy", &["x", "y"]);
     let root = d.path().join("work");
-    for branch in ["x", "y"] {
-        git(&root, &["checkout", "-q", "-b", branch, "main"]);
-        reserve_file(&root, 50, branch);
-        git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "chore: reserve"]);
-    }
-    git(&root, &["checkout", "-q", "main"]);
     let (code, _, err) = dev(&root, &[]);
     assert_eq!(code, 4, "{err}");
     assert!(err.contains("C50 is reserved by more than one branch (x, y)"), "{err}");

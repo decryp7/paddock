@@ -128,7 +128,7 @@ const PLAN_OUTPUT: &str = "needs.plan.outputs.";
 enum Output {
     /// A project flag of the plan (one of [`PROJECT_OUTPUTS`]): the project id.
     Project(&'static str),
-    /// An app output (`any_app`, `apps`): every app.
+    /// An app output (`any_app`, `apps`, `any_bundle`): every app.
     Apps,
     /// An output that shapes legs, filters or the rerun and adds no project.
     Shape,
@@ -141,7 +141,7 @@ fn classify(output: &str) -> Output {
         return Output::Project(project);
     }
     match output {
-        "any_app" | "apps" => Output::Apps,
+        "any_app" | "apps" | "any_bundle" => Output::Apps,
         "rerun_jobs" | "webkit" | "selection" | "partial" => Output::Shape,
         o if o.ends_with("_legs") || o.ends_with("_filter") => Output::Shape,
         _ => Output::Unknown,
