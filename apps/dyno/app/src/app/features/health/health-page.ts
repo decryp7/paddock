@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, OnInit, computed, effect, inject, linkedSignal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, computed, effect, inject, signal } from '@angular/core';
 import { isNotBuilt } from '../../core/command-error';
 import { ReadingSource } from '../../core/reading-source';
 import { PdCell, PdTable, type PdColumn } from '@decryp7/paddock-ui/table';
@@ -34,7 +34,7 @@ const IMPACT_ORDER: Record<ImpactRating, number> = { notMeasured: 0, low: 1, med
       </header>
 
       <section class="card" aria-label="Health score">
-        <dy-async [loaded]="store.report() !== null" [error]="store.reportError()" [empty]="false" what="health score" [rows]="3" (retry)="store.loadReport()">
+        <dy-async [loaded]="store.report() !== null" [error]="store.reportError()" [empty]="false" what="health score" [rows]="3" (retry)="loadReport()">
           <div class="hero-body"><dy-health-hero /></div>
         </dy-async>
       </section>
@@ -104,17 +104,16 @@ export class HealthPage implements OnInit {
     const e = this.store.startupError();
     return isNotBuilt(e) ? e : null;
   });
-  /** The start-up list has answered once. It stays true while the list is read again, so a filter in use is never disabled under the keyboard. */
-  private readonly startupAnswered = linkedSignal<boolean, boolean>({
-    source: () => this.store.startupLoaded() || this.store.startupError() !== null,
-    computation: (now, previous) => now || (previous?.value ?? false),
-  });
+  /** This visit's read of the score has answered or failed. The store outlives the page (the Dashboard reads the score too), so a score that is there can still be replaced. */
+  private readonly scoreAnswered = signal(false);
+  /** This visit's first read of the start-up list has answered or failed. It stays true while the list is read again, so a filter in use is never disabled under the keyboard. */
+  private readonly startupAnswered = signal(false);
   /**
-   * Nothing that arrives can move the start-up filters any more: the score above them (as tall as its reasons, so no space can be kept for it)
-   * and the counts in their labels are there, or failed. Until then they are disabled: a click pressed on a filter and released after the score
-   * pushed it down is lost (nightlies 10038 and 11079; Debrief's ADR 0061 has the rule).
+   * Nothing on its way can move the start-up filters any more: the score above them and the counts in their labels. Until then they are
+   * disabled: a click pressed on a filter and released after the score pushed it down is lost (nightlies 10038 and 11079). Debrief's ADR 0061
+   * says a control's place never depends on loaded data; this is a reasoned exception, because the score has no fixed height.
    */
-  protected readonly settled = computed(() => (this.store.report() !== null || this.store.reportError() !== null) && this.startupAnswered());
+  protected readonly settled = computed(() => this.scoreAnswered() && this.startupAnswered());
   protected readonly hidden = computed(() => this.store.startupCounts().total - this.store.startup().length);
   protected readonly emptyTitle = computed(() => (this.hidden() > 0 ? 'Everything is hidden by the filter' : 'No startup items'));
   protected readonly emptyText = computed(() =>
@@ -145,12 +144,18 @@ export class HealthPage implements OnInit {
     // Reload with the engine's filter whenever the person changes it (and once at the start).
     effect(() => {
       const f = this.filter();
-      void this.store.loadStartup(f);
+      void this.store.loadStartup(f).then(() => this.startupAnswered.set(true));
     });
   }
 
   ngOnInit(): void {
-    void this.store.loadReport();
+    this.loadReport();
+  }
+
+  /** Reads the score, at the start and on Retry. */
+  protected loadReport(): void {
+    this.scoreAnswered.set(false);
+    void this.store.loadReport().then(() => this.scoreAnswered.set(true));
   }
 
   protected reload(): void {
