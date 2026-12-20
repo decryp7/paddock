@@ -1,4 +1,14 @@
-# The problems of the five open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs). The places never grow; a new or changed line is added here.
+# The five open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs).
+# `holds`: what each can publish or write with, names only. The places and these lines never grow.
+holds app-release.yml bundle: TAURI_SIGNING_PRIVATE_KEY
+holds app-release.yml bundle: TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+holds app-release.yml release: RELEASE_TOKEN
+holds ci.yml dev-tool-prebuild: DEV_TOOL_CI_PUBLISH_TOKEN
+holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY
+holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+holds publish.yml publish: DOCKER_PASSWORD
+holds publish.yml publish: contents write
+# Their problems. A new or changed line is added here.
 app-release.yml bundle: ./.gitea/actions/build-env > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-env
 app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host build-folder $WORKSPACE $NAME
 app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host health

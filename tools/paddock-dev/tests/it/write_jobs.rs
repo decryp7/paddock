@@ -88,47 +88,44 @@ fn our_images() -> String {
     format!("{}/{}/", server.trim_start_matches("https://"), repo.split('/').next().unwrap())
 }
 
-/// The places that are open (decision 829 of 2026-12-20): file, job, the secret, why, and what closes it. A sixth place is a new decision.
-const OPEN: [(&str, &str, &str, &str, &str); 5] = [
+/// The places that are open (decision 829 of 2026-12-20): file, job, why, and what closes it. What each
+/// holds is in [`OPEN_LIST`]. A sixth place is a new decision.
+const OPEN: [(&str, &str, &str, &str); 5] = [
     (
         "app-release.yml",
         "bundle",
-        "TAURI_SIGNING_PRIVATE_KEY",
         "on a tag the step that installs packages and runs `tauri build` gets the updater's key",
         "the signing job of its own (decision 819 of 2026-12-20)",
     ),
     (
         "app-release.yml",
         "release",
-        "RELEASE_TOKEN",
         "setup-rust, and git-cliff is compiled when the image lacks it; the token is in a later step",
         "the signing job of its own, which rewrites this job",
     ),
     (
         "ci.yml",
         "dev-tool-prebuild",
-        "DEV_TOOL_CI_PUBLISH_TOKEN",
         "builds ./dev on the Windows machine; the token is in a later step",
         "an upload job of its own (after this branch)",
     ),
     (
         "debrief.yml",
         "bundle",
-        "PADDOCK_TAURI_SIGNING_PRIVATE_KEY",
         "as in app-release.yml",
         "the signing job of its own (decision 819 of 2026-12-20)",
     ),
     (
         "publish.yml",
         "publish",
-        "DOCKER_PASSWORD",
         "a step without a secret builds ./dev, which then gets the password: its own dependencies are trusted with it",
         "nothing: this is the design",
     ),
 ];
 
 /// Every problem of those places, one `file job: problem` a line. Compared by its text, so another command in the place of a listed one is red,
-/// and every new or changed line shows in the diff. Only the places are compared with the merge base: a sixth needs a decision, a line does not.
+/// and every new or changed line shows in the diff. Before them, one `holds file job: right` for every publishing secret and write permission the
+/// place has, no more and no fewer. The places and what they hold are compared with the merge base and never grow; a problem's line may be new.
 const OPEN_LIST: &str = "tools/paddock-dev/tests/it/write_jobs_open.txt";
 
 fn file(path: &str) -> String {
@@ -414,6 +411,21 @@ fn step_problems(s: &Yaml, above: &[&Yaml], depth: usize) -> Vec<String> {
     out
 }
 
+/// What a job can write or publish with: the names of its secrets, from its own text or the workflow's `env`, and its write permissions.
+fn rights(doc: &Yaml, job: &Yaml) -> BTreeSet<String> {
+    let mut out = publishing(&text(job));
+    out.extend(publishing(&text(&doc["env"])));
+    let granted = if job["permissions"].is_badvalue() {
+        &doc["permissions"]
+    } else {
+        &job["permissions"]
+    };
+    out.extend(granted.as_str().filter(|g| g.contains("write")).map(str::to_string));
+    let each = granted.as_hash().into_iter().flatten();
+    out.extend(each.filter_map(|(k, v)| (v.as_str() == Some("write")).then(|| format!("{} write", k.as_str().unwrap()))));
+    out
+}
+
 /// The problems of one workflow's jobs that hold a write credential: `(job, problem)`, each once.
 fn problems(workflow: &str) -> BTreeSet<(String, String)> {
     let doc = &YamlLoader::load_from_str(workflow).unwrap()[0];
@@ -430,6 +442,9 @@ fn problems(workflow: &str) -> BTreeSet<(String, String)> {
                 if CANNOT_PUBLISH.contains_key(&to) && !publishing(&text(value)).is_empty() {
                     out.insert((id.to_string(), format!("hands on a publishing secret as {to}")));
                 }
+            }
+            if !publishing(&text(&job["with"])).is_empty() {
+                out.insert((id.to_string(), "hands on a publishing secret as an input (with:)".to_string()));
             }
             if let Some(called) = job["uses"].as_str().filter(|u| !u.starts_with("./")) {
                 out.insert((id.to_string(), format!("a workflow of others: {called}")));
@@ -448,10 +463,24 @@ fn problems(workflow: &str) -> BTreeSet<(String, String)> {
 
 /// The entries of the list's text.
 fn lines_of(text: &str) -> Vec<String> {
-    text.lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
-        .collect()
+    let lines = text.lines().filter(|l| !l.is_empty() && !l.starts_with('#'));
+    lines.map(str::to_string).collect()
+}
+
+/// The lines of the list's text that name a problem, and the ones that name a right.
+fn problems_and_rights(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    lines_of(text).into_iter().partition(|l| !l.starts_with("holds "))
+}
+
+/// The rights the places of [`OPEN`] have in these workflows, as the list writes them.
+fn held_in(all: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let each = OPEN.iter().flat_map(|(f, j, _, _)| {
+        let doc = &YamlLoader::load_from_str(&all[*f]).unwrap()[0];
+        rights(doc, &doc["jobs"][*j])
+            .into_iter()
+            .map(move |r| format!("holds {f} {j}: {r}"))
+    });
+    each.collect()
 }
 
 /// What differs between the problems found and the ones listed.
@@ -477,14 +506,20 @@ fn found_in<'a>(workflows: impl IntoIterator<Item = (&'a String, &'a String)>) -
 #[test]
 fn a_job_that_can_write_installs_and_compiles_nothing() {
     let all: BTreeMap<String, String> = workflows().into_iter().collect();
-    let listed: BTreeSet<String> = lines_of(&file(OPEN_LIST)).into_iter().collect();
+    let (listed, rights) = problems_and_rights(&file(OPEN_LIST));
+    let bad = differences(&held_in(&all), &rights);
+    assert!(
+        bad.is_empty(),
+        "an open place holds what decision 829 gave it, nothing else:\n{}",
+        bad.join("\n")
+    );
     let bad = differences(&found_in(&all), &listed);
     assert!(
         bad.is_empty(),
         "build in a job without the credential and hand the files over as an artifact:\n{}",
         bad.join("\n")
     );
-    let places: BTreeSet<String> = OPEN.iter().map(|(f, j, _, _, _)| format!("{f} {j}")).collect();
+    let places: BTreeSet<String> = OPEN.iter().map(|(f, j, _, _)| format!("{f} {j}")).collect();
     let of_lines: BTreeSet<String> = listed.iter().map(|l| l.split(": ").next().unwrap().to_string()).collect();
     assert_eq!(of_lines, places, "the list holds these five places and no other");
 }
@@ -517,10 +552,11 @@ fn a_newer_pin_is_the_same_line_and_a_missing_pin_or_another_tool_is_not() {
     assert!(!same("curl 1.2.3.4/x", "curl 1.2.3.5/x"));
 }
 
-/// The places a list's text names, `file job` each once.
-fn places_of(text: &str) -> Vec<String> {
-    let places: BTreeSet<String> = lines_of(text).iter().map(|l| l.split(": ").next().unwrap().to_string()).collect();
-    places.into_iter().collect()
+/// What may not grow: the places a list's text names, `file job` each once, and what they hold.
+fn never_grows(text: &str) -> Vec<String> {
+    let (problems, rights) = problems_and_rights(text);
+    let places: BTreeSet<String> = problems.iter().map(|l| l.split(": ").next().unwrap().to_string()).collect();
+    places.into_iter().chain(rights).collect()
 }
 
 /// The places against the merge base, with the function every shrink-only list uses. Without a merge base (CI's shallow checkout) it is recorded as
@@ -535,8 +571,8 @@ fn the_open_places_never_grow_and_a_listed_line_may() {
             &root,
             &base,
             OPEN_LIST,
-            &places_of(list),
-            &|t| Some(places_of(t)),
+            &never_grows(list),
+            &|t| Some(never_grows(t)),
             &String::clone,
             None,
         )
@@ -553,7 +589,11 @@ fn the_open_places_never_grow_and_a_listed_line_may() {
         .text(&["ls-tree", "--name-only", &commit, OPEN_LIST])
         .unwrap();
     if !before.trim().is_empty() {
-        assert!(fresh.is_empty(), "a new place is a new decision: {}", fresh.join(", "));
+        assert!(
+            fresh.is_empty(),
+            "a new place, or a new right of one, is a new decision: {}",
+            fresh.join(", ")
+        );
     }
     // Controls: a sixth place is seen, a new line of a listed place is not.
     let with = |line: &str| match added(&format!("{list}{line}\n")) {
@@ -562,6 +602,39 @@ fn the_open_places_never_grow_and_a_listed_line_may() {
     };
     assert_eq!(with("x.yml y: z"), ["x.yml y"]);
     assert_eq!(with("app-release.yml bundle: a new command"), [""; 0]);
+    let stronger = "holds app-release.yml bundle: RELEASE_TOKEN";
+    assert_eq!(with(stronger), [stronger]);
+}
+
+/// A listed place gets a stronger secret or permission, on every way it can come; and one it no longer has leaves the list.
+#[test]
+fn an_open_place_holds_exactly_what_is_listed() {
+    let all: BTreeMap<String, String> = workflows().into_iter().collect();
+    let (_, listed) = problems_and_rights(&file(OPEN_LIST));
+    let with = |from: &str, to: &str| {
+        let mut all = all.clone();
+        let yml = all.get_mut("app-release.yml").unwrap();
+        *yml = yml.replace("\r\n", "\n");
+        assert!(yml.contains(from), "the control's text is gone: {from}");
+        *yml = yml.replace(from, to);
+        differences(&held_in(&all), &listed)
+    };
+    let bundle = "\n  bundle:\n";
+    let token = "${{ secrets.RELEASE_TOKEN }}";
+    for (to, right) in [
+        (format!("{bundle}    x-env: {{ T: '{token}' }}\n"), "RELEASE_TOKEN"),
+        (format!("{bundle}    permissions: {{ contents: write }}\n"), "contents write"),
+        (format!("{bundle}    permissions: write-all\n"), "write-all"),
+    ] {
+        assert_eq!(with(bundle, &to), [format!("not listed: holds app-release.yml bundle: {right}")]);
+    }
+    let in_workflow = with("\nenv:\n", &format!("\nenv:\n  T: {token}\n"));
+    assert_eq!(in_workflow, ["not listed: holds app-release.yml bundle: RELEASE_TOKEN"]);
+    let gone = with("secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "vars.NOTHING");
+    assert_eq!(
+        gone,
+        ["repaired, leaves the list: holds app-release.yml bundle: TAURI_SIGNING_PRIVATE_KEY_PASSWORD"]
+    );
 }
 
 /// A new command in a listed place: red while the list lacks its line, green with it.
@@ -629,6 +702,9 @@ fn a_harmless_name_never_carries_a_publishing_secret_to_another_workflow() {
     };
     assert_eq!(call("secrets.RELEASE_TOKEN").len(), 1);
     assert!(call("secrets.BUILD_INPUTS_TOKEN").is_empty());
+    // As an input, under any name: an input says nothing of what it carries.
+    let input = "jobs:\n  a:\n    uses: ./.gitea/workflows/b.yml\n    with:\n      x: ${{ secrets.RELEASE_TOKEN }}\n";
+    assert!(problems(input).iter().any(|(_, p)| p.contains("with:")));
 }
 
 /// The names `./dev` refuses to compile beside, from the launcher itself: the one list.
