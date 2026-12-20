@@ -742,9 +742,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     ))
 }
 
-/// The job model of ci.yml, which names the jobs of a scope (ADR 0123). A workflow that cannot be read or modelled gives an empty model
-/// (the warning is [`expected_names`]'s): the scope then names no per-runner or reference-app job and the line expects no job names, so
-/// a reader reports the run as not measured (ER-33), never a pass.
 /// What the `crate` and `paddock-dev` jobs' matrices hold, as the normal plan and the rerun-everything plan both write them (one
 /// definition, ER-22: the rerun path wrote neither list and its two jobs ran with an empty matrix, run 11185).
 struct WorkspaceLegs {
@@ -803,7 +800,7 @@ fn workspace_legs_of(
         host_scoped |= host.is_some();
         // The packages a member run reaches in this workspace (the plan's list, when the run is narrowed to it: the member filter is set).
         let reached: Option<Vec<String>> = (!plan["filters"][key].as_str().unwrap_or("").is_empty()).then(|| {
-            crate::plan::reached_workspaces(&plan)
+            crate::plan::reached_workspaces(plan)
                 .narrowed_names(workspace_dir)
                 .map(|n| n.into_iter().collect())
                 .unwrap_or_default()
@@ -811,7 +808,7 @@ fn workspace_legs_of(
         let member = plan["filters"][key].as_str().unwrap_or("");
         let mut legs_of = workspace_legs(&os_runners, host.as_ref(), member, reached.as_deref());
         let id = if key == "crates" { "crates" } else { "paddock-dev" };
-        legs_of = crate::plan_graph::narrow_workspace_legs(legs_of, &plan, &graph, id, workspace_dir).map_err(|e| fail(e.to_string()))?;
+        legs_of = crate::plan_graph::narrow_workspace_legs(legs_of, plan, graph, id, workspace_dir).map_err(|e| fail(e.to_string()))?;
         // The Linux tests of the `crate` job run as parallel jobs of whole packages when coverage does not run (user decision 2026-11-26):
         // a core change no longer runs as one long job. Before the reuse below, so a partition drops the packages it need not run.
         if key == "crates" && !coverage_run(env) {
@@ -849,6 +846,9 @@ fn workspace_legs_of(
     })
 }
 
+/// The job model of ci.yml, which names the jobs of a scope (ADR 0123). A workflow that cannot be read or modelled gives an empty model
+/// (the warning is [`expected_names`]'s): the scope then names no per-runner or reference-app job and the line expects no job names, so
+/// a reader reports the run as not measured (ER-33), never a pass.
 fn scope_model(root: &Path) -> paddock_ci_config::jobs::JobModel {
     load_model(root).unwrap_or(paddock_ci_config::jobs::JobModel { jobs: Vec::new() })
 }
@@ -1044,7 +1044,16 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
     let (graph, mut everything) = planned_with_graph(root, &history, &all).map_err(|e| fail(e.to_string()))?;
     // A rerun never runs an inactive app either (crate::active_apps).
     let set = crate::active_apps::ActiveApps::load(root).map_err(fail)?;
-    let inactive = crate::active_apps::inactive(&set, &graph.apps, crate::active_apps::every_app(env), &[]);
+    // The apps of the failed `app` legs count as asked for, as an explicit `--app` does: a leg of an inactive app (the demos, `active = []`) that
+    // failed must rerun, or the failed-only round plans no leg for it, runs nothing and can end green.
+    let asked_apps: Vec<String> = plan
+        .reruns
+        .iter()
+        .filter(|r| r.key.as_deref() == Some("app"))
+        .filter_map(|r| r.leg.app.clone())
+        .collect();
+    let asked: Vec<&str> = asked_apps.iter().map(String::as_str).collect();
+    let inactive = crate::active_apps::inactive(&set, &graph.apps, crate::active_apps::every_app(env), &asked);
     crate::active_apps::apply(&mut everything, &inactive);
     let legs = matrix(
         &everything,
@@ -1176,6 +1185,49 @@ mod tests {
                 assert!(!legs.is_empty(), "{job} is switched on ({switch}) and its matrix {list} is empty");
             }
         }
+    }
+
+    /// A failed-only round after a failed `app shell-demo (ubuntu-latest)` leg: the demos are inactive (`active = []` in
+    /// docs/ci-active-apps.toml), the rerun planner used to leave them out, planned no leg, ran nothing and could end green. The apps of the
+    /// failed legs count as asked for, so their leg is planned (and the guard would end the plan if it were not: `app` named by `rerun_jobs`).
+    #[test]
+    fn a_failed_leg_of_an_inactive_app_reruns_that_leg() {
+        use crate::plan_since::{Leg, Rerun, Scope};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let out_text = out.to_string_lossy().to_string();
+        let env = move |k: &str| (k == "GITHUB_OUTPUT").then(|| out_text.clone());
+        let plan = SincePlan {
+            run: 11180,
+            workflow: "ci.yml".into(),
+            head: "h".into(),
+            reruns: vec![Rerun {
+                id: 9,
+                name: "app shell-demo (ubuntu-latest)".into(),
+                key: Some("app".into()),
+                leg: Leg {
+                    app: Some("shell-demo".into()),
+                    os: Some("ubuntu-latest".into()),
+                    ..Leg::default()
+                },
+                scope: Scope::Job("its log could not be read".into()),
+                vitest: Vec::new(),
+            }],
+            not_rerun: 20,
+            everything: None,
+            full_ran: false,
+            expected: ExpectedMap::new(),
+        };
+        since_ci_with(root, &env, 11180, Ok(plan)).unwrap_or_else(|e| panic!("{}", e.text()));
+        let written = std::fs::read_to_string(&out).unwrap();
+        let get = |k: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{k}=")));
+        let legs: Vec<Value> = serde_json::from_str(get("apps").unwrap_or("")).unwrap_or_default();
+        assert!(
+            legs.iter().any(|l| l["app"] == "shell-demo" && l["os"] == "ubuntu-latest"),
+            "the failed leg of an inactive app is planned again: {written}"
+        );
+        assert_eq!(get("any_app"), Some("true"), "{written}");
     }
 
     fn debrief_plan(full_ran: bool, key: &str) -> SincePlan {
