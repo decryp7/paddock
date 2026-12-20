@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::rules_number::{RULES_FILE, apply, format_rust, plan, read_tree, taken_numbers};
 use paddock_testkit::TestCommand;
-use paddock_testkit::git_fixture::{copy_tree, template};
+use paddock_testkit::git_fixture::{copy_tree, template_with};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -44,10 +44,11 @@ fn put(root: &Path, rel: &str, text: &str) {
 
 /// A repository with the files above, copied for the test.
 fn repo() -> tempfile::TempDir {
-    let t = template("rules-number", include_str!("rules_number.rs"), |b, _| {
+    let t = template_with("rules-number", include_str!("rules_number.rs"), &[RULES_FILE], |b, _, inputs| {
+        let [rules_file] = *inputs else { unreachable!() };
         git(b, &["init", "-q", "-b", "main"]);
         paddock_testkit::git_fixture::lf_only(b);
-        put(b, RULES_FILE, RULES);
+        put(b, rules_file, RULES);
         put(b, "AGENTS.md", DOC);
         put(b, "crates/x/src/lib.rs", CODE);
         put(b, "tools/paddock-dev/src/check/c900.rs", RUST_CHECK);
