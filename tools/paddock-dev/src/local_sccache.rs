@@ -2104,6 +2104,22 @@ pub fn s3_error(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A [`Look`] of fakes for a test: no idle wait, the real listener lookup and the real probe times.
+    fn test_look<'a>(
+        program_of: &'a dyn Fn(u16) -> Option<String>,
+        has_children: &'a dyn Fn(u16) -> bool,
+        say: &'a dyn Fn(&str),
+    ) -> Look<'a> {
+        Look {
+            program_of,
+            has_children,
+            say,
+            idle_window: Duration::ZERO,
+            listener_id: &probe::listener_id,
+            limits: probe::Limits::real(),
+        }
+    }
+
     #[test]
     fn an_s3_error_body_gives_its_code_and_message_and_never_more() {
         let body = "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><Message>no</Message><Key>secret</Key></Error>";
@@ -2441,14 +2457,7 @@ mod tests {
             env,
             install,
             None,
-            &Look {
-                program_of: &real,
-                has_children: &kids,
-                say: &say,
-                idle_window: Duration::ZERO,
-                listener_id: &probe::listener_id,
-                limits: probe::Limits::real(),
-            },
+            &test_look(&real, &kids, &say),
         );
         (out, said.into_inner())
     }
@@ -4049,14 +4058,7 @@ mod tests {
         let who = move |_: u16| Some(if stopped.exists() { pinned.clone() } else { program.clone() });
         let kids = |_: u16| false;
         let say = |_: &str| {};
-        let look = Look {
-            program_of: &who,
-            has_children: &kids,
-            say: &say,
-            idle_window: Duration::ZERO,
-            listener_id: &probe::listener_id,
-            limits: probe::Limits::real(),
-        };
+        let look = test_look(&who, &kids, &say);
         let done = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO);
         assert!(done.is_ok(), "{done:?}");
         assert!(
@@ -4103,14 +4105,7 @@ mod tests {
             false
         };
         let say = |_: &str| {};
-        let look = Look {
-            program_of: &who,
-            has_children: &kids,
-            say: &say,
-            idle_window: Duration::ZERO,
-            listener_id: &probe::listener_id,
-            limits: probe::Limits::real(),
-        };
+        let look = test_look(&who, &kids, &say);
         let setup = Setup {
             exe: Some(exe),
             root: Some(root),
@@ -4290,14 +4285,7 @@ mod tests {
         let who = look_as(program);
         let kids = |_: u16| false;
         let say = |_: &str| {};
-        let look = Look {
-            program_of: &who,
-            has_children: &kids,
-            say: &say,
-            idle_window: Duration::ZERO,
-            listener_id: &probe::listener_id,
-            limits: probe::Limits::real(),
-        };
+        let look = test_look(&who, &kids, &say);
         let err = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO).unwrap_err();
         assert!(
             err.contains("runs release 0.19.0") && err.contains("--stop-server") && err.contains("restart"),
@@ -4317,14 +4305,7 @@ mod tests {
             &r.env,
             Install::Never,
             None,
-            &Look {
-                program_of: &who,
-                has_children: &kids,
-                say: &say,
-                idle_window: Duration::ZERO,
-                listener_id: &probe::listener_id,
-                limits: probe::Limits::real(),
-            },
+            &test_look(&who, &kids, &say),
         );
         assert!(matches!(out, Outcome::Ready(_)), "the cache stays on: {out:?}");
         assert!(
@@ -4341,14 +4322,7 @@ mod tests {
         let who = look_as(program);
         let kids = |_: u16| false;
         let say = |_: &str| {};
-        let look = Look {
-            program_of: &who,
-            has_children: &kids,
-            say: &say,
-            idle_window: Duration::ZERO,
-            listener_id: &probe::listener_id,
-            limits: probe::Limits::real(),
-        };
+        let look = test_look(&who, &kids, &say);
         let err = restart_with(&r.env, Duration::from_millis(300), &look, Duration::ZERO).unwrap_err();
         assert!(err.contains("cannot be read") && !err.contains("busy"), "{err}");
         assert!(!calls(&older).iter().any(|c| c == "--stop-server"), "not stopped on a guess");
@@ -4396,14 +4370,7 @@ mod tests {
                     &r.env,
                     install,
                     None,
-                    &Look {
-                        program_of: &who,
-                        has_children: &kids,
-                        say: &say,
-                        idle_window: Duration::ZERO,
-                        listener_id: &probe::listener_id,
-                        limits: probe::Limits::real(),
-                    },
+                    &test_look(&who, &kids, &say),
                 );
                 assert!(matches!(out, Outcome::Ready(_)), "builds go on: {out:?}");
                 assert_eq!(calls(&r.bin), Vec::<String>::new(), "never stopped (busy {busy}, {install:?})");
@@ -4484,14 +4451,7 @@ mod tests {
         };
         let who = look_as(bin);
         let say = |_: &str| {};
-        let look = Look {
-            program_of: &who,
-            has_children: &kids,
-            say: &say,
-            idle_window: Duration::ZERO,
-            listener_id: &probe::listener_id,
-            limits: probe::Limits::real(),
-        };
+        let look = test_look(&who, &kids, &say);
         let done = restart_with(&r.env, Duration::from_secs(30), &look, Duration::ZERO);
         assert!(done.is_ok(), "{done:?}");
         assert!(asked.get() >= 4, "it looked again and again while a compile ran: {}", asked.get());
@@ -4506,14 +4466,7 @@ mod tests {
         let kids = |_: u16| true;
         let who = look_as(bin);
         let say = |_: &str| {};
-        let look = Look {
-            program_of: &who,
-            has_children: &kids,
-            say: &say,
-            idle_window: Duration::ZERO,
-            listener_id: &probe::listener_id,
-            limits: probe::Limits::real(),
-        };
+        let look = test_look(&who, &kids, &say);
         let err = restart_with(&r.env, Duration::from_millis(200), &look, Duration::ZERO).unwrap_err();
         assert!(err.contains("still busy") && err.contains("left running"), "{err}");
         assert_eq!(calls(&r.bin), Vec::<String>::new());
@@ -4526,28 +4479,14 @@ mod tests {
         let kids = |_: u16| false;
         let say = |_: &str| {};
         let other = look_as("/usr/local/bin/some-other-sccache".to_string());
-        let look = Look {
-            program_of: &other,
-            has_children: &kids,
-            say: &say,
-            idle_window: Duration::ZERO,
-            listener_id: &probe::listener_id,
-            limits: probe::Limits::real(),
-        };
+        let look = test_look(&other, &kids, &say);
         let err = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO).unwrap_err();
         assert!(err.contains("not ours"), "{err}");
         let run = run_folder(&r.env).unwrap();
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(format_file(&run), format!("{}\n", STAMP_FORMAT + 1)).unwrap();
         let who = look_as(r.bin.program().display().to_string());
-        let ours = Look {
-            program_of: &who,
-            has_children: &kids,
-            say: &say,
-            idle_window: Duration::ZERO,
-            listener_id: &probe::listener_id,
-            limits: probe::Limits::real(),
-        };
+        let ours = test_look(&who, &kids, &say);
         let err = restart_with(&r.env, Duration::from_secs(5), &ours, Duration::ZERO).unwrap_err();
         assert!(err.contains("newer tool"), "{err}");
         assert_eq!(calls(&r.bin), Vec::<String>::new());
