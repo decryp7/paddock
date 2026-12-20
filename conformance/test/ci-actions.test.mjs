@@ -1841,8 +1841,8 @@ const stepLabel = (step) => step.name ?? step.uses ?? (step.run ?? '').trim().sp
 const EARLY_STEPS = new Map([
   ['app-release.yml:bundle:Rehearsal guard', 'reads two environment variables and prints; no file'],
   ['app-release.yml:bundle:The kit is this commit', 'compares two environment values; no file'],
-  ['debrief.yml:tauri-smoke:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file'],
-  ['debrief.yml:bundle:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file'],
+  ['debrief.yml:tauri-smoke:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
+  ['debrief.yml:bundle:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
   ['run-test.yml:run-test:Check the inputs', 'validates inputs with `case`; no file'],
   ['shell-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
   ['workbench-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
