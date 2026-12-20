@@ -421,8 +421,8 @@ fn rights(doc: &Yaml, job: &Yaml) -> BTreeSet<String> {
         &job["permissions"]
     };
     out.extend(granted.as_str().filter(|g| g.contains("write")).map(str::to_string));
-    let each = granted.as_hash().into_iter().flatten();
-    out.extend(each.filter_map(|(k, v)| (v.as_str() == Some("write")).then(|| format!("{} write", k.as_str().unwrap()))));
+    let written = granted.as_hash().into_iter().flatten().filter(|(_, v)| v.as_str() == Some("write"));
+    out.extend(written.map(|(k, _)| format!("{} write", k.as_str().unwrap())));
     out
 }
 
