@@ -530,6 +530,8 @@ pub struct RunReport {
     pub artifact: Option<bool>,
     /// The iterations asked.
     pub asked: u32,
+    /// The commit the run tested (`ci run-test --new` compares it with the one it checked).
+    pub head: String,
     /// The verdict.
     pub verdict: Verdict,
 }
@@ -572,6 +574,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             stress: StressLog::default(),
             artifact: None,
             asked,
+            head: info.head_sha.clone(),
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
     }
@@ -592,6 +595,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             stress: StressLog::default(),
             artifact,
             asked,
+            head: info.head_sha.clone(),
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
     };
@@ -618,6 +622,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         stress,
         artifact,
         asked,
+        head: info.head_sha.clone(),
         verdict,
     })
 }
@@ -698,6 +703,7 @@ impl RunReport {
             "job_url": self.job_url,
             "job_error": self.job_error,
             "asked": self.asked,
+            "head": self.head,
             "tests": tests,
             "iterations": self.stress.summary.map(|s| json!({"done": s.done, "total": s.total, "passed": s.passed, "failed": s.failed})),
             "artifact": self.artifact.map(|a| if a { ARTIFACT } else { "" }),
