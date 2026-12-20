@@ -228,9 +228,15 @@ pub fn untested_line(planned: &[Planned]) -> Option<String> {
     ))
 }
 
-/// `./dev land`'s push check (`--set land`): the slow rows turned into skips that say the landing CI run runs them once (ER-8, ER-33).
+/// The rows `./dev land`'s push check leaves to the landing CI run: the slow rows and the rows of [`rows::LANDING_CI_HOMES`].
+fn landing_ci_row(id: &str) -> bool {
+    detached_row(id) || rows::left_to_landing_ci(id)
+}
+
+/// `./dev land`'s push check (`--set land`): the slow rows and the rows of [`rows::LANDING_CI_HOMES`] turned into skips that say the
+/// landing CI run runs them once (ER-8, ER-33).
 pub fn skip_for_landing(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
-    skip_rows(planned, detached_row, NotHere::LandingCi)
+    skip_rows(planned, landing_ci_row, NotHere::LandingCi)
 }
 
 /// `planned` for a push to main with the rows a `--set land` pass record (`record`) lists as passed on this exact commit turned into

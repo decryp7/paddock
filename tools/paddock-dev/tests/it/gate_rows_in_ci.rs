@@ -3,7 +3,7 @@
 //! not run (`text-audits`, `member-audits`, `goldens`, the tests of `tools/throttle` whose macOS branch runs nowhere else) stays local.
 //! The homes are read from `.gitea/workflows/ci.yml` through the YAML parser, never a text match.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::gate_rows::{self, CI_HOMES, CiHome};
+use paddock_dev::gate_rows::{self, CI_HOMES, CiHome, LANDING_CI_HOMES};
 use yaml_rust2::YamlLoader;
 
 /// ci.yml through the workflow reader the tests already share (`workflow_steps::workflows`: sparse-tree check included).
@@ -69,4 +69,53 @@ fn a_row_is_slow_only_where_ci_runs_the_same_thing() {
             k.name
         );
     }
+}
+
+/// What `./dev land`'s push check may leave to the landing CI run (ER-8, ER-33): the job exists, its step runs the row's own command, and the
+/// job runs in every plan (its condition is the plan's `conformance` flag, which `conformance always runs` keeps true, and the failed-only
+/// round list), so a landing run narrowed to its diff still has it and `landing-held` waits for it.
+fn landing_home_problems(workflow: &str) -> Vec<String> {
+    let doc = &YamlLoader::load_from_str(workflow).unwrap()[0];
+    let mut out = homes_missing(workflow, LANDING_CI_HOMES);
+    for h in LANDING_CI_HOMES {
+        let job = &doc["jobs"][h.job];
+        let cond = job["if"].as_str().unwrap_or("");
+        if !cond.starts_with("${{ needs.plan.outputs.conformance == 'true' &&") {
+            out.push(format!(
+                "{}: the job's condition is not the plan's conformance flag: {cond:?}",
+                h.job
+            ));
+        }
+        let command = job["steps"]
+            .as_vec()
+            .and_then(|steps| steps.iter().find(|s| s["name"].as_str() == Some(h.step)))
+            .and_then(|s| s["run"].as_str())
+            .unwrap_or("");
+        if command != "./dev ci run conformance tests" {
+            out.push(format!("{}: step {:?} runs {command:?}, not the row's command", h.job, h.step));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_rows_land_leaves_to_ci_have_a_job_that_runs_their_command_in_every_plan() {
+    assert!(!LANDING_CI_HOMES.is_empty());
+    assert_eq!(landing_home_problems(&ci_yml()), Vec::<String>::new());
+    assert!(gate_rows::left_to_landing_ci("conformance-tests"));
+    // goldens is run by the nightly alone, so land keeps it; the host tests are the slow rows' business.
+    for id in ["goldens", "gates-register", "conformance", "tests crates", "member-audits"] {
+        assert!(!gate_rows::left_to_landing_ci(id), "{id} would run nowhere");
+    }
+}
+
+#[test]
+fn a_changed_condition_or_command_of_the_conformance_job_is_found() {
+    let narrowed = ci_yml().replace(
+        "needs.plan.outputs.conformance == 'true' &&",
+        "needs.plan.outputs.crates == 'true' &&",
+    );
+    assert!(!landing_home_problems(&narrowed).is_empty(), "the condition");
+    let other = ci_yml().replace("run: ./dev ci run conformance tests", "run: ./dev ci run conformance paddock");
+    assert!(!landing_home_problems(&other).is_empty(), "the command");
 }

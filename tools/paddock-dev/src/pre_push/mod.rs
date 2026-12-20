@@ -662,7 +662,7 @@ fn command_in(
         let (rest, left_out) = push_shape::skip_for_landing(std::mem::take(&mut planned));
         planned = rest;
         notes.push(format!(
-            "land push check: {left_out} slow row(s) (the host tests) are left to the landing CI run, which runs them once on the exact commit (ER-8); they are skipped here, never passed, and this run leaves a pass record of scope land: it stands for the same commit's developer push and the rows of a push to main it passed, for nothing wider (ER-33)"
+            "land push check: {left_out} row(s) (the host tests and conformance-tests) are left to the landing CI run, which runs each once on the exact commit (ER-8); they are skipped here, never passed, and this run leaves a pass record of scope land: it stands for the same commit's developer push and the rows of a push to main it passed, for nothing wider (ER-33)"
         ));
     }
     if let Some(sha) = &args.slow_held_by {

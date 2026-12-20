@@ -71,13 +71,15 @@ impl Evidence {
     }
 }
 
-/// Which rows a pass record covers. A `./dev land` push check (`--set land`) runs the fast rows and shows the slow ones as skipped, which is
-/// exactly what a developer's push hook runs, so that record stands for that push; it is no full-set pass for anything else (ER-33).
+/// Which rows a pass record covers. A `./dev land` push check (`--set land`) runs the fast rows and shows the slow ones and the rows left to
+/// the landing CI run as skipped; that record stands for the push to main that follows it and for the landing's own re-check, and is no
+/// full-set pass for anything else (ER-33).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// Every row of the plan ran or was skipped by the plan itself.
     Full,
-    /// The landing push check: every row but the slow ones (the host tests), which the landing CI run runs.
+    /// The landing push check: every row but the slow ones (the host tests) and `conformance-tests`, which the landing CI run runs. Only
+    /// `./dev land` and the push to main read it; a developer's push does not (its evidence is a full record or a green CI run).
     Land,
 }
 
