@@ -958,6 +958,10 @@ fn exec(
     if !std::io::stdin().is_terminal() {
         use std::os::unix::process::CommandExt;
         // Its own process group, so a stop reaches the whole tree (a terminal user keeps Ctrl-C going straight to the command).
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "throttle waits for the command and ends its group"
+        )]
         cmd.process_group(0);
     }
     // Both streams are pipes: throttle copies them to its own and to the run log, and counts them for the hang detector.

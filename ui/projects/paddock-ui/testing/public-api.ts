@@ -19,6 +19,7 @@ export {
   type LeakMode,
   type ResettableSingleton,
 } from './src/leaks';
+export { installFrameCheck, noFramesMessage, windowHasFrames, type FrameSource } from './src/frames';
 export { all, at, buttonByText, byText, manualFrames, must, one, press, text, typeInto } from './src/dom';
 export { until, type UntilOptions } from './src/until';
 export { FakeChart, FakeECharts } from './src/fake-chart';

@@ -35,7 +35,7 @@
 //! - [`warm_up`]: pays the first run of a program (`--version`) before the start that matters, memoised by file identity and
 //!   with its duration printed (ADR 0071); the start itself is waited for on ready or exit through [`StartWatch`].
 //!
-//! - [`spawn_detached`]: a child that outlives its starter (own process group, no console); [`spawn_detached_clearing_handles`]
+//! - [`spawn_detached`]: a child that outlives its starter and sees only the variables it was given ([`DetachedEnv`]) (own process group, no console); [`spawn_detached_clearing_handles`]
 //!   (single-threaded callers) also keeps every inheritable handle from it on Windows, fail closed, and [`close_inherited`] for the child's first line on Unix; the one place (rule 55).
 //! - [`own`]: what a process can prove it started (a test kit's reaper, ADR 0103): one look at the table with each process's
 //!   group, user, zombie state, an environment token and a command-line text; a group of its own; Linux's child subreaper; a
@@ -117,8 +117,8 @@ pub use command::{
     lower_spawned,
 };
 pub use detach::{
-    DetachError, close_inherited, keep_handles_from_children, note_inherited, spawn_detached,
-    spawn_detached_clearing_handles,
+    DetachError, DetachedEnv, close_inherited, keep_handles_from_children, note_inherited,
+    spawn_detached, spawn_detached_clearing_handles,
 };
 pub use identity::{Ending, Holder, ProcessId, StartTime, holder};
 pub use instance::{

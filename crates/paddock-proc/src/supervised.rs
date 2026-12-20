@@ -334,6 +334,10 @@ impl Supervised {
             .and_then(|g| i32::try_from(g.group()).ok().map(|pgid| (g, pgid)))
             .map(|(g, pgid)| {
                 use std::os::unix::process::CommandExt;
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a supervised child, held and ended by its starter"
+                )]
                 cmd.process_group(pgid);
                 g
             });

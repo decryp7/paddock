@@ -72,6 +72,7 @@ mod doctests_off;
 mod download_lint;
 mod dyno_check_bundle;
 mod dyno_release_units;
+mod fixture_inputs_lint;
 mod folder_time_lint;
 mod gate_rows_in_ci;
 mod gates_planner;

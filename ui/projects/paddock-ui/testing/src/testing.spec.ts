@@ -108,6 +108,18 @@ describe('installTestKit', () => {
       setTimeout(() => void (fired = true), 1);
       await vi.waitFor(() => expect(fired).toBe(true));
     });
+    // The order of the kit's clean-up: stubs are undone before real timers come back. A stub made under fake timers saves the fake as its
+    // original; undone after `useRealTimers()` it writes the dead fake back (the frame function that left the window without frames, run 11095).
+    const realFrame = globalThis.requestAnimationFrame;
+    it('leaves a frame function stubbed under fake timers, the test not undoing it', () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('requestAnimationFrame', () => 0);
+      expect(globalThis.requestAnimationFrame).not.toBe(realFrame);
+    });
+    it('finds the real frame function again, and the test before it was not failed for it', () => {
+      expect(vi.isFakeTimers()).toBe(false);
+      expect(globalThis.requestAnimationFrame).toBe(realFrame);
+    });
   });
 
   // The failure is raised after every afterEach (onTestFinished), not inside the chain: a throw there skipped Angular's
@@ -139,6 +151,12 @@ describe('installTestKit', () => {
       setTimeout(() => void (fired = true), 1);
       await vi.waitFor(() => expect(fired).toBe(true));
     });
+  });
+
+  it('registers the frame check, an afterAll that asks the window for a frame after each file', () => {
+    const afterAll = vi.spyOn(globalThis as unknown as { afterAll(fn: () => void): void }, 'afterAll').mockImplementation(() => undefined);
+    installTestKit();
+    expect(afterAll).toHaveBeenCalledTimes(1);
   });
 
   describe('a spy on the real timer made before fake timers', () => {

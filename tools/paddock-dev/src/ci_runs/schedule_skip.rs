@@ -571,12 +571,12 @@ mod tests {
             past(1, "2026-11-08T20:00:00+08:00", false),
         ];
         assert!(
-            bounded(a_skip(), "debrief-mutants.yml", Ok(weekly.clone()), now(), 200.0)
+            bounded(a_skip(), "weekly.yml", Ok(weekly.clone()), now(), 200.0)
                 .annotation()
                 .unwrap()
                 .contains("never skipped twice")
         );
-        assert!(bounded(a_skip(), "debrief-mutants.yml", Ok(weekly[1..].to_vec()), now(), 200.0).skip());
+        assert!(bounded(a_skip(), "weekly.yml", Ok(weekly[1..].to_vec()), now(), 200.0).skip());
         // Never measured, or the history unreadable: it runs.
         assert!(!bounded(a_skip(), "x.yml", Ok(vec![]), now(), 36.0).skip());
         assert!(
