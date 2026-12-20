@@ -152,6 +152,20 @@ export function recordHashes(path: string, entries: Readonly<Record<string, stri
  */
 export const DOC_SHOT_OPTIONS = { animations: 'disabled', caret: 'hide', style: '* { scrollbar-width: none !important; }' } as const;
 
+/**
+ * Hides every scrollbar before the page's first layout, in every frame (a constructed stylesheet is not blocked by the page's CSP).
+ * `DOC_SHOT_OPTIONS.style` only applies inside `page.screenshot()`, so the page was laid out with a classic scrollbar's 11 css px
+ * and measured by script (chart widths, truncated paths, wrapped lines) while the picture showed none: the second time the
+ * machine's "Show scroll bars" setting moved the pictures (docs/lessons.md).
+ */
+export async function hideScrollbarsBeforeLayout(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('* { scrollbar-width: none !important; } *::-webkit-scrollbar { display: none !important; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  });
+}
+
 export function captureDocScreens(options: DocScreensOptions): void {
   const env = options.env ?? process.env;
   const layout = options.layout ?? 'by-theme';
@@ -166,6 +180,7 @@ export function captureDocScreens(options: DocScreensOptions): void {
       test(`${screen.name} (${theme})`, async ({ page }) => {
         const { width, height } = screen.size ?? DOC_SCREEN_VIEWPORT;
         await page.setViewportSize({ width, height });
+        await hideScrollbarsBeforeLayout(page);
         // A fake clock at a fixed time: live values that are a function of the clock come out the same on every run.
         const frozenAt = options.frozenAt ?? FROZEN_AT;
         if (options.clock === 'paused') {

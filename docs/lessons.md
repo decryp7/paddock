@@ -5859,3 +5859,17 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **"It is loaded" is not "this visit has its answer".** The first fix asked the shared store whether there is a score. Coming from the Dashboard there is one, and Health
   reads it again: the filters were usable at once and the new score could still push them. A page waits for the end of its own read, and the store ends a read only when the
   newest one has answered: an older answer that arrives last is dropped (it used to win).
+
+## 2026-12-20: sixteen Dyno pictures went stale, and the first cause named (the macOS update) was wrong
+
+- **What happened.** From run 10345 (2026-12-14) 16 Dyno documentation pictures failed their pixel check. The first conclusion was a macOS update on the
+  Mac runner (2026-12-11), because nothing in the sources had changed and the old sources failed the same way today; the pictures were regenerated on that reading.
+- **What settled it.** An independent review measured the shift: in all six chart views the chart edge ends exactly 11 css px further left, the width of a
+  classic scrollbar. The page is laid out while the scrollbar takes 11 px (a script measures the width: chart sizes, a truncated path, two wrapped lines),
+  and `DOC_SHOT_OPTIONS.style` (`scrollbar-width: none`) applied only inside `page.screenshot()`. It is the second time the machine's "Show scroll bars"
+  setting changed the pictures (2026-12-09, ac9cc6a070 fixed only the moment of the shot).
+- **The rule.** Name a cause only after measuring the difference, not after excluding the sources. `hideScrollbarsBeforeLayout`
+  (`ui/projects/paddock-e2e/src/doc-screens.ts`) now hides scrollbars before the first layout, in every frame, and a test lays a page out with classic
+  scrollbars forced on and checks the width is the same (with a positive control, ER-33). The regenerated pictures were reverted (decision 822 of 2026-12-20:
+  the picture check runs by hand only and blocks nothing).
+
