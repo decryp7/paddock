@@ -5881,6 +5881,30 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   (nothing was lost: that run has had no caller since e40dcd92be). Now a run names the
   credentials it uses itself (`child_env::spawn_own_run`), and every detached caller has a test of both sides: what must arrive and what must not.
 
+## Jobs that can publish ran install and build scripts beside their credentials (2026-12-20, fix/publish-credentials, ER-54)
+
+- **What was wrong.** `publish.yml`'s publish job had a git token with write access on disk and ran `npm ci`; its last step ran the UI build and
+  cargo's verify build with the registry password in the environment. `debrief.yml`'s release job ran `npm ci` and an unpinned `npx --yes`. One
+  bad package could have pushed to the repository or published one. Found by reading; no sign it was used.
+- **The rule (ER-54, decision 820 of 2026-12-20):** a secret goes only to a step that runs no foreign code and leaves no process behind.
+- **Now.** The gates job builds and checks what a tag publishes, without a credential; the publish job receives two packed npm files by name
+  (`conformance/ci/receive-artifacts.mjs`), compares name, version and npm settings, installs and builds no package (`--no-verify`,
+  `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. `tests/it/write_jobs.rs` reads
+  every job that names a write permission or a secret that can publish: no git token left by the checkout, and only commands and actions it knows.
+  A job without a `permissions` block is not judged by its token. The places still open are listed there with what closes each.
+- **The first repair compiled `./dev` beside the password (found in review).** On a tag `build-jobs` takes the shell kit and builds nothing, so the
+  publish step was the first to start `./dev`. A comment said the opposite, and the test looked for known bad words, not for `./dev`. Now a step
+  without a secret builds it, and `./dev` itself refuses to compile beside a secret that can publish.
+- **A package also brings settings.** npm applies everything in a package's `publishConfig` to the upload, a proxy and `strict-ssl` included:
+  a package with a proxy of its own got the (dummy) login in a trial. So `./dev` refuses a `publishConfig` that is not the repository's.
+- **Found on the way.** 17 crates used `log` features (`kv`, `std`) that only the workspace hack switched on, so built from their packages
+  several did not compile. `./dev ci run crates packaged` builds every crate from its package, with all features, in the nightly and on a tag. And 47 of 61
+  crates had other files than at v0.3.0 under the same version: a tag would have skipped them as "already published". It now stops and names them.
+- **Still open:** Debrief's, the demos' and the shared release job still unpack artifacts with the download action (the list in
+  `workflow_steps.rs`). On a tag the updater's signing key is in the step that runs `npm ci` (`tauri-bundle`, `debrief.yml`), and `tauri build` hands it to
+  every build script; `app-release.yml`'s release job compiles git-cliff when the image lacks it. Our Linux runner mounts the Docker socket into
+  every job's container: a hostile job beside the publish job could read what it holds (ADR 0022, amendment of 2026-12-20).
+
 ## The token that writes `./dev` was in the step that compiled it (2026-12-20, fix/dev-tool-publish-token, ER-54)
 
 - **What was wrong.** `dev-tool.yml` ran `cargo build` with `DEV_TOOL_PUBLISH_TOKEN` in the step's environment, so every dependency's build
@@ -5939,3 +5963,15 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   import green); the count of computed imports is compared per file (removing one of two is not red); a file the range only renamed keeps what the
   base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
   test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
+
+## A list of Dyno's contract never ran: its key was in the file twice (2026-12-20, fix/ci-contract-duplicate-keys, ER-21, ER-33)
+
+- **What happened:** `apps/dyno/paddock.ci.json` held `rustChecks` twice. Two branches had each added the key, d6b913a770 (a line that prints the
+  open-file limit) and 3a3345a7b4 (three Cargo checks); the merge 604b70997e of 2026-11-09 kept both without a conflict. JSON takes the last one,
+  so the first list did not run for six weeks, and nothing said so.
+- **Fix:** one list, in the file's order. The readers of a contract of the checked-out tree refuse a key that one object holds twice, at any depth,
+  with the file, the key and both lines: `ci_run::contract::parse` in Rust, `parseContract` in JavaScript, held to the same old file and the same
+  cases (`conformance/contract-key-cases.json`). The CI model is one of them, so the push and CI are red on it.
+- **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
+  such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
+  a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.
