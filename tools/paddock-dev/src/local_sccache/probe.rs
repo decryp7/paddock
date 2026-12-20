@@ -4,8 +4,9 @@
 //! compiled nothing, while the shim only tested that the port accepts (docs/lessons.md, "A stuck sccache server held every build again").
 //! So [`check`] sends one tiny real compile through the server with a time limit before a build. No answer within the limit: this build
 //! runs without the cache, one warning names the next step, and a bypass file of the server's port tells the shim (and the next tool
-//! start, which does not wait again) for [`BYPASS_MINUTES`]. A slow answer is an answer; the server is never stopped or restarted here
-//! (the restart of a proven-stuck server is a change of its own).
+//! start, which does not wait again) for [`BYPASS_MINUTES`]. A slow answer is an answer, and a test compile that waits behind a queue is
+//! not a stuck server (the finished work between two statistics answers says which). Nothing here stops or restarts a server (the restart of
+//! a proven-stuck server is a change of its own); a sccache client that finds none may start one, now with our settings.
 
 use super::{Look, Server};
 use paddock_proc::ProcessId;
@@ -23,6 +24,8 @@ pub(super) const PROBE_LIMIT: Duration = Duration::from_secs(20);
 pub(super) const STATS_LIMIT: Duration = Duration::from_secs(10);
 /// How long a bypass lasts: the shim and every tool start run without the cache that long, unless the server is restarted by hand.
 pub(super) const BYPASS_MINUTES: u32 = 10;
+/// How long lies between the two statistics answers ([`Limits::window`]).
+pub(super) const COUNTER_WINDOW: Duration = Duration::from_secs(2);
 /// A probe that was answered is not repeated for this long by the same server.
 pub(super) const PROBE_REUSE: Duration = Duration::from_secs(30);
 /// The event file is moved aside when it grows past this.
@@ -33,6 +36,8 @@ const EVENTS_LIMIT: u64 = 1024 * 1024;
 pub(super) struct Limits {
     pub probe: Duration,
     pub stats: Duration,
+    /// How long lies between the two statistics answers that tell a busy server from a stuck one.
+    pub window: Duration,
     pub reuse: Duration,
 }
 
@@ -42,6 +47,7 @@ impl Limits {
         Limits {
             probe: PROBE_LIMIT,
             stats: STATS_LIMIT,
+            window: COUNTER_WINDOW,
             reuse: PROBE_REUSE,
         }
     }
@@ -59,8 +65,47 @@ pub(super) enum Checked {
     Healthy,
     /// The probe could not look (no `rustc`, no folder, the listener is not known or changed meanwhile): neither healthy nor silent (ER-33).
     NotMeasured(String),
-    /// Nothing came back within the limit.
+    /// The test compile got no answer, but finished work (hits, misses, writes) moved between two statistics answers: the server is working
+    /// through a queue. Only this build may go uncached; nothing is written for others.
+    Busy,
+    /// Nothing came back within the limit and nothing finished between two statistics answers (or they did not answer).
     Unanswered,
+}
+
+/// The finished work in a `--show-adv-stats` text: cache hits plus misses plus writes. Not `Compile requests`, which rises when a request
+/// is taken in, also by a server that finishes nothing. `None` when no such line is there (not a statistics text).
+pub(super) fn finished_work(text: &str) -> Option<u64> {
+    let mut seen = false;
+    let mut sum = 0u64;
+    for line in text.lines() {
+        let line = line.trim_start();
+        for label in ["Cache hits", "Cache misses", "Cache writes"] {
+            if let Some(rest) = line.strip_prefix(label)
+                && rest.starts_with(' ')
+                && let Some(n) = rest.trim().split_whitespace().next().and_then(|t| t.parse::<u64>().ok())
+            {
+                seen = true;
+                sum = sum.saturating_add(n);
+            }
+        }
+    }
+    seen.then_some(sum)
+}
+
+/// `Compile requests` of a statistics text (written to the event, never judged on).
+fn requests_in(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|l| l.trim_start().strip_prefix("Compile requests ").and_then(|r| r.trim().parse().ok()))
+}
+
+/// One statistics answer: `(finished work, compile requests, seconds)`; `None` when it did not answer within `limit`.
+fn stats_once(server: &Server<'_>, env: &HashMap<String, String>, limit: Duration) -> Option<(u64, Option<u64>, f64)> {
+    let t = std::time::Instant::now();
+    let r = server.call("--show-adv-stats").timeout(limit).run(env, &mut std::io::sink()).ok()?;
+    if !r.success {
+        return None;
+    }
+    Some((finished_work(&r.stdout)?, requests_in(&r.stdout), t.elapsed().as_secs_f64()))
 }
 
 /// One structured event in `<run>/events.jsonl`: one JSON object a line, bounded (the file is moved aside past [`EVENTS_LIMIT`]). Never an
@@ -188,12 +233,35 @@ pub(super) fn check(server: &Server<'_>, env: &HashMap<String, String>, look: &L
     };
     let secs = started.elapsed().as_secs_f64();
     if !answered {
-        event(
-            server.run,
-            "probe-failed",
-            serde_json::json!({ "port": port, "limit_secs": look.limits.probe.as_secs_f64(), "server_pid": before.pid() }),
-        );
-        return Checked::Unanswered;
+        // A queue is not a stuck server: the test compile waits behind the compiles in front of it (measured: 68 s behind 60 waiting clients
+        // while statistics answered in 0.02 to 0.06 s). Two statistics answers a window apart say whether work finished meanwhile.
+        let first = stats_once(server, env, look.limits.stats);
+        let second = first.and_then(|_| {
+            std::thread::sleep(look.limits.window);
+            stats_once(server, env, look.limits.stats)
+        });
+        let children = (look.has_children)(port);
+        let mut fields = serde_json::json!({
+            "port": port,
+            "limit_secs": look.limits.probe.as_secs_f64(),
+            "server_pid": before.pid(),
+            "children": children,
+            "requests_before": first.and_then(|f| f.1),
+            "requests_after": second.and_then(|f| f.1),
+            "stats_secs": second.or(first).map(|f| f.2),
+        });
+        return match (first, second) {
+            (Some(a), Some(b)) if b.0 > a.0 => {
+                fields["finished_before"] = a.0.into();
+                fields["finished_after"] = b.0.into();
+                event(server.run, "probe-busy", fields);
+                Checked::Busy
+            }
+            _ => {
+                event(server.run, "probe-failed", fields);
+                Checked::Unanswered
+            }
+        };
     }
     if (look.listener_id)(port) != Some(before) {
         return Checked::NotMeasured("the listener changed while the probe ran".into());

@@ -204,7 +204,7 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   warning that names `./dev sccache restart` (run it from the main checkout), the shim honours `PADDOCK_SCCACHE=off` and a
   `bypass-<port>` file (10 minutes; one stderr line per window; a file dated in the future counts as none) in `<tool cache>/sccache-run`,
   and the next tool start goes straight to uncached while the file is fresh. A restart or a fresh start clears it. Every probe failure and
-  bypass is a line of `<tool cache>/sccache-run/events.jsonl`. Nothing here stops or restarts a server; restarting a server proven stuck
+  bypass is a line of `<tool cache>/sccache-run/events.jsonl`. A test compile that waits behind a queue is not a failure: when it gets no answer, two statistics answers are compared, and finished work that moved (`probe-busy`) sends only that one build uncached, with no file written. Nothing here stops or restarts a server; restarting a server proven stuck
   follows in its own change.
 - sccache hashes every `CARGO_*` variable of a compile into its key, and CI's setup-rust exports `CARGO_INCREMENTAL=0` and `CARGO_TERM_COLOR=always`
   to every job with the cache. The wrapper shim exports the same two for a rustc compile (`CI_KEY_ENV` in `local_sccache.rs`), so a local key equals CI's and a build here

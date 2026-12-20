@@ -813,11 +813,23 @@ const SHIM_DIR: &str = "shim";
 /// `clang-cl` (and `cl`, or any compiler with `--target=...-windows-msvc`) past sccache. A `rustc` call always goes to sccache. The
 /// cost: the Windows cross C compiles are not cached. The documented cc-rs range is 1.8 to 1.11 ([`CC_RANGE`]; a test reads every
 /// lockfile).
+/// The shim's format number: a worktree whose tool is older than the installed shim never replaces a newer one.
+const SHIM_FORMAT: u32 = 2;
+
+/// The format number a shim file declares (`0` when it declares none: written before the number existed).
+fn shim_format_of(text: &str) -> u32 {
+    text.lines()
+        .find_map(|l| l.strip_prefix("# paddock-sccache-shim-format: "))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 fn shim_text(bin: &Path) -> String {
     let real = bin.display().to_string().replace('\'', r"'\''");
     let key_env: String = CI_KEY_ENV.iter().map(|(k, v)| format!("export {k}={v}; ")).collect();
     format!(
         "#!/bin/bash\n\
+# paddock-sccache-shim-format: {format}\n\
 # Written by `./dev sccache env` (tools/paddock-dev/src/local_sccache.rs, shim_text): sccache for everything but a Windows (MSVC) C compile.\n\
 # A rustc compile goes to sccache only when OUR server listens (never sccache's own auto-start, which would run with the caller's\n\
 # environment). With none up, the launcher recorded by `./dev sccache env` starts ours (one start at a time), and when it is still\n\
@@ -835,7 +847,9 @@ port=${{SCCACHE_SERVER_PORT:-4226}}\n\
 run=\"$(dirname -- \"$0\")/../../../../sccache-run\"\n\
 fresh=$(find \"$run/bypass-$port\" -maxdepth 0 -mmin -{bypass} ! -newermt now 2>/dev/null)\n\
 if [ \"${{PADDOCK_SCCACHE:-}}\" = off ] || [ -n \"$fresh\" ]; then\n\
-  if [ -n \"$fresh\" ] && [ ! -e \"$run/bypass-$port.said\" ]; then : >\"$run/bypass-$port.said\" 2>/dev/null && echo \"sccache shim: the cache server on port $port did not answer a test compile; compiles run without the cache for up to {bypass} minutes (or until \\`./dev sccache restart\\`)\" >&2; fi\n\
+  # cargo's first calls (`rustc -vV`, `--print ...`) drop stderr: the line waits for a compile, and the window is not marked said by them.\n\
+  probing=0; for a in \"$@\"; do case \"$a\" in -vV|--print|--print=*) probing=1 ;; esac; done\n\
+  if [ -n \"$fresh\" ] && [ \"$probing\" = 0 ] && [ ! -e \"$run/bypass-$port.said\" ]; then : >\"$run/bypass-$port.said\" 2>/dev/null && echo \"sccache shim: the cache server on port $port did not answer a test compile; compiles run without the cache for up to {bypass} minutes (or until \\`./dev sccache restart\\`)\" >&2; fi\n\
   exec \"$@\"\n\
 fi\n\
 case \"$(basename -- \"$1\")\" in\n\
@@ -865,7 +879,8 @@ for a in \"$@\"; do\n\
   case \"$a\" in --target=*-windows-msvc) exec \"$@\" ;; esac\n\
 done\n\
 exec '{real}' \"$@\"\n",
-        bypass = probe::BYPASS_MINUTES
+        bypass = probe::BYPASS_MINUTES,
+        format = SHIM_FORMAT
     )
 }
 
@@ -893,7 +908,12 @@ fn write_shim(bin: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let text = shim_text(bin);
-    if std::fs::read_to_string(&target).is_ok_and(|t| t == text) {
+    let existing = std::fs::read_to_string(&target);
+    if existing.as_ref().is_ok_and(|t| *t == text) {
+        return Ok(());
+    }
+    // An older tool in an older worktree never overwrites the shim a newer tool installed.
+    if existing.as_ref().is_ok_and(|t| shim_format_of(t) > SHIM_FORMAT) {
         return Ok(());
     }
     Ok(paddock_env::write_atomic_created(&target, text.as_bytes(), &mut |tmp| {
@@ -1431,6 +1451,16 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             probe::Checked::NotMeasured(why) => {
                 probe::event(&run, "probe-not-measured", serde_json::json!({ "port": p, "why": why }));
             }
+            probe::Checked::Busy => {
+                // Work finished between two statistics answers: the server is busy, not stuck. This build only goes uncached; no file is
+                // written, so no other build is told anything.
+                return off(
+                    format!(
+                        "the sccache server on port {p} is busy (its test compile waited behind others; finished work moved); this build runs without the cache, the next one asks again"
+                    ),
+                    true,
+                );
+            }
             probe::Checked::Unanswered => {
                 probe::set_bypass(&run, &port_text);
                 probe::event(
@@ -1683,9 +1713,13 @@ pub fn apply(call: ToolCall, ready: &Ready) -> ToolCall {
     ready.vars.iter().fold(call, |c, (k, v)| c.env(k, v))
 }
 
-/// A build that runs without the cache: `PADDOCK_SCCACHE=off`, which the shim honours (the worktree's cargo configuration names the shim
-/// even when this tool sets no `RUSTC_WRAPPER`).
-pub fn apply_off(call: ToolCall) -> ToolCall {
+/// A build that runs without the cache because the server did not answer or cannot be used: `PADDOCK_SCCACHE=off`, which the shim
+/// honours (the worktree's cargo configuration names the shim even when this tool sets no `RUSTC_WRAPPER`). A choice ([`declined`]: CI,
+/// `PADDOCK_SCCACHE=off`, a wrapper the caller set, our own shim in a shell that loaded `sccache env` included) is left as it is.
+pub fn apply_off(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
+    if declined(env).is_some() {
+        return call;
+    }
     call.env(PADDOCK_SCCACHE.name, "off")
 }
 

@@ -4908,16 +4908,20 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   | two levels, second level unreachable at the start (connect time-out) | 78 | 10.04 to 10.07 (6) | | 10.07 |
 
   The last row is the server's start (its check of the second level) and a compile that cannot reach it: the connect time-out is 10 s.
-- **The limit, 20 s (`probe::PROBE_LIMIT`).** The slowest answer of a healthy server at load average 80 was 0.84 s. A compile that misses
-  the cache makes FOUR requests to the second level one after the other (review of 2026-12-20), so a store that needs 7 s a request needs
-  21 s for one compile, and the connect time-out of an unreachable store is 10 s a request. A healthy server answered one probe after 11.2 s
-  on the real machine on 2026-12-20 (events.jsonl, 02:59:21Z, while its store was slow). 20 s is what a healthy server and a store of normal
-  speed stay inside. A slower store leads to a bypass of 10 minutes (`BYPASS_MINUTES`), which is fine: a bypass ends nothing, the build runs
-  without the cache and the next start after the bypass asks again. A server that does not answer costs one statistics request (at most 10 s,
-  `STATS_LIMIT`) or one probe (at most 20 s) once per 10 minutes, then nothing (a fresh bypass skips the wait); a healthy one costs one
-  compile (about 0.1 to 0.8 s), and a server that answered less than 30 s ago (`PROBE_REUSE`) is not asked again.
-- **Slow against stuck.** This change judges nothing as stuck and touches no server: "no answer within the limit" is a bypass, whatever
-  the cause (a stuck server or a slow store look the same from here).
+- **The limit, 20 s (`probe::PROBE_LIMIT`), and what it measures.** The slowest answer of a healthy, idle server at load average 80 was
+  0.84 s. A compile that misses the cache makes FOUR requests to the second level one after the other, so a store that needs 7 s a request
+  needs 21 s for one compile, and the connect time-out of an unreachable store is 10 s a request. A healthy answer of 11.2 s was seen on the
+  real server on 2026-12-20 (events.jsonl, 02:59:21Z). The limit does NOT mean that a healthy server stays inside it: the test compile waits
+  in the server's queue, so it measures load and queue length, not health (review of 2026-12-20: a private healthy server with 60 waiting
+  clients answered statistics in 0.02 to 0.06 s and the test compile in 68 s; the probe fired twice on the real server at 05:55:50Z and
+  06:06:36Z while it worked). So a compile with no answer within 20 s is not the verdict: two statistics answers a window apart (2 s) are
+  compared, and finished work (hits, misses, writes; never `Compile requests`) that moved is `probe-busy`: this one build goes uncached, no
+  file is written. Nothing moved, or statistics do not answer in 10 s (`STATS_LIMIT`): the bypass of 10 minutes (`BYPASS_MINUTES`), which
+  ends nothing and is fine for a slow store too. A healthy, idle server costs one compile (about 0.1 to 0.8 s), and one that answered less
+  than 30 s ago (`PROBE_REUSE`) is not asked again.
+- **Slow against stuck.** This change judges nothing as stuck and touches no server: no answer within the limit and no finished work between
+  two statistics answers is a bypass, whatever the cause (a stuck server and a slow store look the same from here); finished work that moved
+  is a busy server and no bypass.
 - **Not reproduced.** The 2026-12-20 hang itself did not reproduce: a second level that goes mute while the server runs did not slow the
   compiles (38 compiles over 30 s after it went mute, 0.11 to 0.23 s). So the cause below is not proven by a repetition.
 - **Not measured:** Linux and Windows; a store that goes mute for longer than 30 s; the load of the nightly.

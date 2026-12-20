@@ -14,6 +14,7 @@ fn quick() -> Limits {
     Limits {
         probe: Duration::from_millis(1500),
         stats: Duration::from_millis(1500),
+        window: Duration::from_millis(100),
         reuse: Duration::ZERO,
     }
 }
@@ -28,6 +29,8 @@ enum Mode {
     Silent,
     /// The first compile request is answered long after the limit, later ones at once (slow, not stuck).
     SlowFirst,
+    /// A queue: every compile waits, while statistics answer at once and the finished work rises with each look.
+    Queue,
 }
 
 struct FakeServer {
@@ -44,11 +47,13 @@ impl FakeServer {
         let port = listener.local_addr().unwrap().port();
         let mode = Arc::new(Mutex::new(mode));
         let requests = Arc::new(AtomicU64::new(5));
+        let hits = Arc::new(AtomicU64::new(7));
         let stop = Arc::new(AtomicBool::new(false));
         let seen_compiles = Arc::new(AtomicU64::new(0));
-        let (m, r, s, c, folder) = (
+        let (m, r, h, s, c, folder) = (
             mode.clone(),
             requests.clone(),
+            hits.clone(),
             stop.clone(),
             seen_compiles.clone(),
             folder.to_string(),
@@ -72,6 +77,7 @@ impl FakeServer {
                         };
                         match mode {
                             Mode::Silent => held.push(out),
+                            Mode::Queue if compile => held.push(out),
                             Mode::SlowFirst if compile && nth == 0 => {
                                 // Answered only when the test ends: long after any limit.
                                 held.push(out);
@@ -80,8 +86,12 @@ impl FakeServer {
                                 let text = if compile {
                                     "compiled\n".to_string()
                                 } else {
+                                    if mode == Mode::Queue {
+                                        h.fetch_add(1, Ordering::SeqCst);
+                                    }
                                     format!(
-                                        "Compile requests                      {}\nEffective cache mode            ReadWrite\nCache location                  Local disk: \"{folder}\"\n",
+                                        "Cache hits                            {}\nCache misses                          2\nCompile requests                      {}\nEffective cache mode            ReadWrite\nCache location                  Local disk: \"{folder}\"\n",
+                                        h.load(Ordering::SeqCst),
                                         r.load(Ordering::SeqCst)
                                     )
                                 };
@@ -130,7 +140,7 @@ case "$1" in
   --start-server) echo start >>"$here/calls" ;;
   --stop-server) echo stop >>"$here/calls" ;;
   --show-adv-stats) ask stats ;;
-  *) ask compile ;;
+  *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}" >>"$here/envs"; ask compile ;;
 esac
 "#;
 
@@ -258,6 +268,65 @@ fn a_server_too_slow_for_the_limit_leads_to_a_bypass_that_ends_nothing() {
 }
 
 #[test]
+fn a_server_working_through_a_queue_is_busy_not_stuck_and_leaves_no_bypass_file() {
+    let w = world(Mode::Queue);
+    let limits = Limits {
+        probe: Duration::from_millis(300),
+        ..quick()
+    };
+    let (out, _) = prepare_with(&w, Some(w.program.clone()), limits, &|_| me());
+    assert!(off_reason(&out).contains("busy"), "this build only goes uncached: {out:?}");
+    assert!(!w.bypass(), "no shared file: no other build is told anything");
+    assert_eq!(w.events(), ["probe-busy"]);
+    assert!(w.calls().is_empty());
+}
+
+#[test]
+fn the_probe_runs_in_the_servers_environment() {
+    let w = world(Mode::Healthy);
+    let (out, _) = prepare(&w);
+    assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
+    let envs = std::fs::read_to_string(install_path(&w.env).unwrap().with_file_name("envs")).unwrap();
+    let line = envs.lines().next().unwrap();
+    let (dir, log) = line.split_once('|').unwrap();
+    assert_eq!(dir, w.home.path().join("cache").display().to_string(), "{line}");
+    assert!(log.contains("sccache-run") && log != "unset", "{line}");
+}
+
+#[test]
+fn finished_work_counts_hits_misses_and_writes_and_never_the_requests_taken_in() {
+    assert_eq!(
+        finished_work("Compile requests  9\nCache hits  3\nCache misses  4\nCache writes  1\n"),
+        Some(8)
+    );
+    assert_eq!(finished_work("Cache hits rate  50 %\nCompile requests  9\n"), None);
+    assert_eq!(finished_work("Compile requests  9\nCache hits  3\n"), Some(3));
+    assert_eq!(finished_work("nothing here"), None);
+}
+
+#[test]
+fn the_restart_by_hand_clears_the_bypass_of_its_port() {
+    let w = world(Mode::Healthy);
+    std::fs::create_dir_all(w.run()).unwrap();
+    set_bypass(&w.run(), &w.server.port.to_string());
+    assert!(w.bypass());
+    let who = |_: u16| Some(w.program.clone());
+    let kids = |_: u16| false;
+    let say = |_: &str| {};
+    let look = Look {
+        program_of: &who,
+        has_children: &kids,
+        say: &say,
+        idle_window: Duration::ZERO,
+        listener_id: &|_| me(),
+        limits: quick(),
+    };
+    // Whatever the restart ends with (the fake server keeps listening), it started by putting the old bypass right.
+    let _ = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &look, Duration::ZERO);
+    assert!(!w.bypass());
+}
+
+#[test]
 fn a_silent_server_gives_a_bypass_one_warning_naming_the_hand_command_and_one_event_and_is_never_touched() {
     let w = world(Mode::Silent);
     let (out, _) = prepare(&w);
@@ -367,6 +436,10 @@ fn a_probe_answered_a_moment_ago_by_the_same_server_is_not_asked_again() {
 /// The shim as `./dev sccache env` writes it, in a home of its own, run with a stand-in `rustc` and a stand-in sccache. Returns what it
 /// printed on stdout and on stderr.
 fn shim_says(setup: impl FnOnce(&Path, u16), off: bool) -> (String, String) {
+    shim_says_with(setup, off, &["--crate-name", "x"])
+}
+
+fn shim_says_with(setup: impl FnOnce(&Path, u16), off: bool, args: &[&str]) -> (String, String) {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("tools").join("sccache").join("0.20.1");
@@ -388,7 +461,7 @@ fn shim_says(setup: impl FnOnce(&Path, u16), off: bool) -> (String, String) {
     setup(&home.path().join("sccache-run"), port);
     let mut cmd = paddock_proc::command(&shim);
     cmd.arg(&rustc)
-        .arg("-vV")
+        .args(args)
         .env("PATH", "/usr/bin:/bin")
         .env_remove("PADDOCK_SCCACHE")
         .env("SCCACHE_SERVER_PORT", port.to_string());
@@ -453,6 +526,61 @@ fn the_shim_uses_a_server_that_accepts_unless_off_or_bypassed() {
         "VIA-SCCACHE",
         "one dated in the future counts as none"
     );
+}
+
+#[test]
+fn a_build_without_the_cache_leaves_a_choice_alone_our_own_shim_in_a_shell_included() {
+    use crate::ci_tool::ToolCall;
+    let home = tempfile::tempdir().unwrap();
+    let shim = home.path().join("shim").join("sccache");
+    let env_of = |pairs: &[(&str, String)]| -> HashMap<String, String> { pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() };
+    let off_in = |env: &HashMap<String, String>| {
+        crate::local_sccache::apply_off(ToolCall::new("cargo"), env)
+            .child_env(&HashMap::new())
+            .iter()
+            .any(|(k, v)| k == "PADDOCK_SCCACHE" && v == "off")
+    };
+    assert!(
+        off_in(&env_of(&[])),
+        "positive control: no choice, so an unusable server turns it off"
+    );
+    assert!(
+        !off_in(&env_of(&[("RUSTC_WRAPPER", shim.display().to_string())])),
+        "a shell that loaded `sccache env` keeps its cache"
+    );
+    assert!(
+        !off_in(&env_of(&[("RUSTC_WRAPPER", "other-wrapper".into())])),
+        "a wrapper the caller set stays"
+    );
+}
+
+#[test]
+fn an_older_tool_never_replaces_a_newer_shim() {
+    let w = world(Mode::Healthy);
+    let bin = install_path(&w.env).unwrap();
+    let target = crate::local_sccache::rustc_wrapper_for(&bin);
+    let newer = "#!/bin/bash\n# paddock-sccache-shim-format: 99\necho newer\n";
+    std::fs::write(&target, newer).unwrap();
+    crate::local_sccache::write_shim(&bin).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), newer, "a newer format stays");
+    std::fs::write(&target, "#!/bin/bash\necho written before the number existed\n").unwrap();
+    crate::local_sccache::write_shim(&bin).unwrap();
+    assert!(
+        std::fs::read_to_string(&target).unwrap().contains("paddock-sccache-shim-format"),
+        "an older one is replaced"
+    );
+}
+
+#[test]
+fn the_shim_does_not_say_it_nor_mark_the_window_for_the_version_call_cargo_makes_first() {
+    for args in [&["-vV"][..], &["--print", "cfg"][..], &["--print=sysroot"][..]] {
+        let (out, err) = shim_says_with(|run, port| set_bypass(run, &port.to_string()), false, args);
+        assert_eq!(out, "PLAIN-RUSTC");
+        assert!(err.is_empty(), "{args:?}: {err:?}");
+    }
+    // The window stays unmarked, so the compile after it still says so.
+    let (_, err) = shim_says_with(|run, port| set_bypass(run, &port.to_string()), false, &["--crate-name", "x"]);
+    assert!(err.contains("without the cache"), "{err:?}");
 }
 
 #[test]

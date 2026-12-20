@@ -1255,7 +1255,7 @@ impl RealExec {
                     Some(w) => crate::local_sccache::apply(call, w),
                     // No cache for this build: the worktree's own cargo configuration names the shim, which would use a server that
                     // got no answer (decision 815 of 2026-12-20), so the shim is told.
-                    None => crate::local_sccache::apply_off(call),
+                    None => crate::local_sccache::apply_off(call, &self.env),
                 };
             }
         }

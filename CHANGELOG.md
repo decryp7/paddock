@@ -8,9 +8,11 @@ Conventional Commits; one semver tag for the whole repo.
 - Preparation sends one tiny real compile through the local sccache server with a 20 s limit, in the server's own environment; with no
   answer the build runs without the cache, one warning names `./dev sccache restart`, and the shim bypasses the cache for 10 minutes
   (once-a-window line on stderr; the file is named by the port; a file dated in the future counts as none; the next tool start does not
-  wait again). `PADDOCK_SCCACHE=off` now bypasses the cache in the shim too, and a restart or a fresh start clears the bypass. The server
-  is never stopped or restarted by this change (the automatic restart of a proven-stuck server follows in its own change); probe failures
-  and bypasses are events in `sccache-run/events.jsonl`.
+  wait again). `PADDOCK_SCCACHE=off` now bypasses the cache in the shim too, and a restart or a fresh start clears the bypass. A test compile that
+  waits behind a queue is not a stuck server: when it gets no answer, two statistics answers are compared and finished work (hits, misses,
+  writes) that moved gives a `probe-busy` event and an uncached build for that one build only. This tool never stops or restarts a
+  server in this change (the restart of a proven-stuck server follows in its own change); probe failures, busy answers and bypasses are
+  events in `sccache-run/events.jsonl`. A shell that loaded `sccache env` keeps its cache for gates.
 
 ### `@decryp7/paddock-e2e`: a failed test's page and browser errors are in the job log
 - A failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed

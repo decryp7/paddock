@@ -4333,7 +4333,8 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
   the server, in the environment the server was started with (a probe with fewer variables made a server that had just gone start a
   default one, and read it as healthy: the review of 2026-12-20), with a 20 s limit; no answer, this build runs without the cache
   (the shim reads `PADDOCK_SCCACHE=off`, and a `bypass-<port>` file for builds the tool did not start, valid for 10 minutes) with one warning
-  that names the command a person runs by hand. The server is never touched here.
+  that names the command a person runs by hand. This tool never stops or restarts the server here (a sccache client that finds none listening may start one, now with the tool's settings).
+- **What "stuck" means (wrong three ways so far; keep for the restart change).** Stuck is no FINISHED work (hits, misses, writes) between two looks at the statistics, never elapsed time alone: an open port was read as alive (the shim), a slow store as stuck (8 s a request, a working server ended), and a queue as stuck (60 waiting clients: statistics in 0.02 to 0.06 s, a test compile 68 s; the 20 s limit fired twice on 2026-12-20 at 05:55:50Z and 06:06:36Z while the server worked). `Compile requests` is not finished work: it rises when a request is taken in, also in a server that finishes nothing.
 - **Out of scope: a server that gets stuck in the middle of a running build, and its restart.** Compiles already waiting in `rustc` wrappers would need
   a watchdog that sees "no progress on this build while the server does nothing" and a client time-out in the shim (a wrapper that
   gives up on the server and runs the compile itself); sccache has no such client time-out of its own (measured 2026-11-25: a client
