@@ -2066,10 +2066,7 @@ mod tests {
             if owner {
                 std::fs::write(d.join("owner"), "4242\n").unwrap();
             }
-            std::fs::File::open(&d)
-                .unwrap()
-                .set_modified(now - Duration::from_secs(age_days * 24 * 3600))
-                .unwrap();
+            paddock_testkit::file_time::set_folder_time(&d, now - Duration::from_secs(age_days * 24 * 3600));
             d
         };
         let oldest = make("a-oldest", 5, true);
@@ -2090,10 +2087,7 @@ mod tests {
         let d = again.path().join("a-oldest");
         std::fs::create_dir(&d).unwrap();
         std::fs::write(d.join("events.clef"), vec![b'x'; 60]).unwrap();
-        std::fs::File::open(&d)
-            .unwrap()
-            .set_modified(now - Duration::from_secs(5 * 24 * 3600))
-            .unwrap();
+        paddock_testkit::file_time::set_folder_time(&d, now - Duration::from_secs(5 * 24 * 3600));
         let n = again.path().join("n");
         std::fs::create_dir(&n).unwrap();
         std::fs::write(n.join("events.clef"), vec![b'x'; 60]).unwrap();

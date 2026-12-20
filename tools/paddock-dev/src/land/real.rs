@@ -2046,10 +2046,7 @@ a7\trefs/heads/main
             std::fs::write(d.join("events.clef"), "x").unwrap();
             // Oldest first: the first is a day old, the rest minutes.
             let age = if i == 0 { 24 * 3600 } else { (21 - i) * 60 };
-            std::fs::File::open(&d)
-                .unwrap()
-                .set_modified(now - std::time::Duration::from_secs(age))
-                .unwrap();
+            paddock_testkit::file_time::set_folder_time(&d, now - std::time::Duration::from_secs(age));
             made.push(d);
         }
         let mine = root.path().join("land-new");
