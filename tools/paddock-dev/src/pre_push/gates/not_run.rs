@@ -12,6 +12,10 @@ pub const NOT_RUN: &[(&str, &str)] = &[
         "needs the CI image's pinned cargo-machete; WP-3",
     ),
     (
+        "every shared crate built from its package (./dev ci run crates packaged)",
+        "minutes of compiling; the nightly, a release and a tag run it",
+    ),
+    (
         "cargo deny outside Pitwall",
         "each workspace's deny.toml is checked by CI only; WP-3",
     ),

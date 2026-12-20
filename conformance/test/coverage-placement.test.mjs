@@ -36,6 +36,16 @@ test('the coverage step of the crates job runs in the nightly, a release and a t
   }
 });
 
+test('the crates are built from their packages where the coverage runs, with the one command a v* tag uses', () => {
+  const crates = job(loadWorkflow('ci.yml'), 'crates');
+  const name = 'Build every crate from its package';
+  const [nightly, tag] = [stepBy(crates, name), stepBy(job(loadWorkflow('publish.yml'), 'gates'), name)];
+  assert.equal(expr(nightly.if), expr(stepBy(crates, COVERAGE).if));
+  assert.equal(nightly.run, './dev ci run crates packaged');
+  assert.equal(tag.run, nightly.run);
+  assert.equal(tag.if, undefined);
+});
+
 test('the nightly calls ci.yml with os_full, so it runs the coverage step', () => {
   const nightly = loadWorkflow('nightly.yml');
   const call = job(nightly, 'ci');

@@ -1090,6 +1090,12 @@ jobs:
       - name: Unused dependencies
         run: ./dev ci run crates machete
 
+      # Every crate built as it is published, without the workspace-hack crate: on 2026-12-20 several compiled only because the hack switched a
+      # feature of `log` on, and nothing but a v* tag would have shown it. In the nightly, a release and a tag, as the coverage below.
+      - name: Build every crate from its package
+        if: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
+        run: ./dev ci run crates packaged
+
       # Merged line coverage over all test binaries, adapters included (the per-binary summary counts unused generic instances).
       # Native glue files are left out (crates/README.md: never logic, reviewed by hand), and so are paddock-proc's test child (a
       # re-executed test binary that its parent ends with SIGKILL, so its coverage data is never written) and paddock-ipc's (the same); paddock-ipc's endpoint/{unix,windows}.rs are

@@ -399,6 +399,8 @@ job	crates			bash "dev" ci setup-rust --help >/dev/null
 job	crates			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	crates			break
 job	crates			cargo --version
+job	crates			cargo hakari remove-deps --yes
+job	crates			cargo package --workspace --exclude paddock-workspace-hack --allow-dirty --registry decryp7
 job	crates			case "$P" in */) [ "${#P}" -gt 1 ]
 job	crates			case "$P" in /*
 job	crates			case "$P" in [A-Za-z]:/*
@@ -410,6 +412,7 @@ job	crates			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
 job	crates			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	crates			chmod +x "$DEST/$BIN.part.$$"
 job	crates			continue
+job	crates			copy="$(mktemp -d "${RUNNER_TEMP:-/tmp}/packaged-crates.XXXXXX")"
 job	crates			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
 job	crates			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	crates			dl=$(mktemp -d
@@ -478,6 +481,7 @@ job	crates			for c in
 job	crates			for kv in "${SETTINGS[@]}"
 job	crates			for n in 1 2 3 4
 job	crates			for name in "" stable
+job	crates			git archive HEAD .cargo crates rust-toolchain.toml
 job	crates			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	crates			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	crates			iso="conformance/ci/job-isolation.sh"
@@ -510,9 +514,11 @@ job	crates			settle ""
 job	crates			settle "$name"
 job	crates			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
 job	crates			sleep "$n"
+job	crates			tar -x -C "$copy"
 job	crates			tar -xzf "$dl/$NAME.$EXT" -C "$dl"
 job	crates			then
 job	crates			toolchains=$(rustup toolchain list 2>/dev/null || true
+job	crates			trap 'rm -rf "$copy"' EXIT
 job	crates			unzip -q "$dl/$NAME.$EXT" -d "$dl"
 job	crates			{
 job	crates			} >> "$GITHUB_ENV"

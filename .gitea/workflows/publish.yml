@@ -81,20 +81,14 @@ jobs:
           path: ui/dist/packed/*.tgz
           if-no-files-found: error
 
-      # The packaged crates have no workspace-hack dependency: `cargo hakari publish` drops it for the upload, `remove-deps` here. In a copy of
-      # the commit, because it edits the manifests and `./dev` (later steps run it) is built from them.
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-hakari@0.9.39
 
+      # The same command as in the nightly (ci.yml, crates): a package has no workspace-hack dependency, so a crate that only compiles with a
+      # feature the hack switches on fails here.
       - name: Build every crate from its package
-        run: |
-          copy="$RUNNER_TEMP/packaged-crates"
-          mkdir -p "$copy"
-          git archive HEAD | tar -x -C "$copy"
-          cd "$copy/crates"
-          cargo hakari remove-deps --yes
-          cargo package --workspace --exclude paddock-workspace-hack --allow-dirty --registry decryp7
+        run: ./dev ci run crates packaged
 
   # The one job with credentials. `./dev` is compiled here in the first step, before any secret is in a step: it is the program that gets
   # them, so its own dependencies are trusted with them whatever job compiles it.
