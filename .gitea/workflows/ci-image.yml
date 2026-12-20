@@ -22,7 +22,9 @@ jobs:
     name: Build and push paddock-ci
     runs-on: ubuntu-latest
     container:
-      image: catthehacker/ubuntu:act-latest
+      # `act-latest` as the Linux runner had it on 2026-12-20 (`docker image inspect`, RepoDigests): this job holds the registry password, and a
+      # tag can be moved to another image. Renewed only by a change of this line, to an image at least 7 days old (ER-26).
+      image: catthehacker/ubuntu@sha256:a885eaefeb10d9db35910b6932bdb3d9d03137956d24460974df78d753a9c5f8
     steps:
       - name: Check out the repo
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

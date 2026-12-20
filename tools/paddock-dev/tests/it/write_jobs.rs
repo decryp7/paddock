@@ -15,7 +15,8 @@ use std::path::Path;
 use tree_sitter::{Node, Parser};
 use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
 
-/// The secrets that publish nothing, and why. Every other secret counts as one that can.
+/// The secrets that publish nothing, and why. Every other secret counts as one that can. That the keys of the compile cache and of the test
+/// records are here although they write is decision 830 of 2026-12-20.
 const CANNOT_PUBLISH: [(&str, &str); 9] = [
     ("BUILD_INPUTS_TOKEN", "reads the store of ./dev"),
     (
@@ -96,9 +97,10 @@ const SAFE_COMMANDS: [&str; 42] = [
 /// Our own images. A job's image is the first code that runs beside its secrets.
 const OUR_IMAGES: &str = "dev.decryptology.net/decryp7/";
 
-/// The places that are open: file, job, how many different problems, the secret, why, and what closes it. The numbers only go down; the list
-/// is not compared with main's yet, so an entry added together with its fault is the review's to refuse.
-const OPEN: [(&str, &str, usize, &str, &str, &str); 6] = [
+/// The places that are open (decision 829 of 2026-12-20): file, job, how many different problems, the secret, why, and what closes it. The
+/// numbers only go down, and a sixth place is a new decision. The list is not compared with main's yet, so an entry added together with its
+/// fault is the review's to refuse.
+const OPEN: [(&str, &str, usize, &str, &str, &str); 5] = [
     (
         "app-release.yml",
         "bundle",
@@ -114,14 +116,6 @@ const OPEN: [(&str, &str, usize, &str, &str, &str); 6] = [
         "RELEASE_TOKEN",
         "setup-rust, and git-cliff is compiled when the image lacks it; the token is in a later step",
         "the signing job of its own, which rewrites this job",
-    ),
-    (
-        "ci-image.yml",
-        "push_to_registry",
-        1,
-        "DOCKER_PASSWORD",
-        "the job runs in an image of others under a tag that moves",
-        "naming the image by its digest, or building in our own image",
     ),
     (
         "ci.yml",
@@ -527,6 +521,8 @@ fn the_control_goes_red_on_the_real_workflows_with_one_thing_put_back() {
         ),
         // Not only known bad words: anything that is not named here.
         ("publish.yml", publish, "python3 -m something", "python3 -m something"),
+        // The image job with its tag back in place of the digest.
+        ("ci-image.yml", "ubuntu@sha256:", "ubuntu:act-latest # ", "an image of others"),
         ("publish.yml", publish, "x=$(env -i npx tool)", "env -i npx tool"),
         ("debrief.yml", "cat artifacts/latest.json", "npx --yes tool", "npx --yes"),
         (
