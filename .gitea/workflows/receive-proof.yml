@@ -30,12 +30,18 @@ jobs:
       windows: ${{ matrix.os == 'windows-latest' && steps.build.outputs.sha256 || '' }}
       macos: ${{ matrix.os == 'ubuntu-latest' && steps.build.outputs.macos || '' }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
       - name: Git bash on PATH (Windows)
         if: runner.os == 'Windows'
         shell: cmd
         run: |
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - uses: ./.gitea/actions/job-tmpdir
 
       - name: Make the files
         id: build
@@ -64,6 +70,11 @@ jobs:
           path: mac-out/*
           if-no-files-found: error
           retention-days: 1
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove
 
   # The runner's default image, as dev-tool.yml's publish job.
   receive:
