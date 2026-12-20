@@ -267,6 +267,11 @@ fn the_scan_reads_both_spellings_and_nested_actions() {
     );
 }
 
+/// The image of ci.yml's `bundle` job and the legs it comes from. The planner refuses a Linux leg without an image (`plan_ci::bundle_decl`, held by
+/// `bundle_due.rs`), so the empty value is only ever a macOS or Windows leg. From any other matrix the same expression does not pass.
+const PLANNED_IMAGE: &str = "matrix.image && format('{0}/{1}/{2}', matrix.registry, github.repository_owner, matrix.image) || ''";
+const PLANNED_LEGS: &str = "${{ fromJSON(needs.plan.outputs.bundle_legs) }}";
+
 /// The jobs of `text` that may run on our Linux runner without a container of their own. Such a job runs in the runner's own environment: what
 /// an earlier job left there can read its secrets, and what it leaves meets later jobs. `ubuntu-latest` looks like a fresh machine and is none
 /// (run 11149). Every job counts, not only one with a secret: the job that leaves something behind needs none. A job passes when it names a
@@ -283,6 +288,9 @@ fn jobs_without_a_container(text: &str) -> Vec<String> {
         // For a matrix: the image on Linux, nothing on the other systems. Our Linux runner has the one label `ubuntu-latest`.
         let value = expression.trim();
         let of_a_matrix = job["runs-on"].as_str() == Some("${{ matrix.os }}");
+        if value == PLANNED_IMAGE {
+            return of_a_matrix && job["strategy"]["matrix"]["include"].as_str() == Some(PLANNED_LEGS);
+        }
         let value = value
             .strip_prefix("matrix.os == 'ubuntu-latest' && ")
             .filter(|_| of_a_matrix)
@@ -363,8 +371,15 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
     let matrix = |legs: &str| format!("    runs-on: ${{{{ matrix.os }}}}\n    strategy:\n      matrix:\n        {legs}\n");
     let image = |value: &str| format!("    container: ${{{{ matrix.os == 'ubuntu-latest' && {value} || '' }}}}\n");
     let planned = matrix("include: ${{ fromJSON(needs.plan.outputs.legs) }}");
+    let planned_image = format!("    container: ${{{{ {PLANNED_IMAGE} }}}}\n");
     for bad in [
         "    runs-on: ubuntu-latest\n".to_string(),
+        format!("{planned}{planned_image}"),
+        format!("    runs-on: ubuntu-latest\n{planned_image}"),
+        format!(
+            "{}    container: ${{{{ matrix.image }}}}\n",
+            matrix(&format!("include: {PLANNED_LEGS}"))
+        ),
         "    runs-on: ubuntu-latest\n    container: ''\n".into(),
         "    runs-on: [ubuntu-latest]\n".into(),
         "    runs-on: [macos-latest, self-hosted]\n".into(),
@@ -389,6 +404,7 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
         "    uses: ./.gitea/workflows/b.yml\n    with:\n      image: a/b:1\n".into(),
         matrix("include: [{ os: macos-latest, target: a }, { os: windows-latest, target: b }]"),
         format!("{planned}{}", image("'a/b:1'")),
+        format!("{}{planned_image}", matrix(&format!("include: {PLANNED_LEGS}"))),
     ] {
         assert_eq!(job(&good), 0, "{good}");
     }
