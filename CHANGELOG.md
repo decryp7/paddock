@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-proc`: a detached child sees only the variables its caller names
+- `spawn_detached` and `spawn_detached_clearing_handles` take a `DetachedEnv`: `Only(names)` clears the environment and gives back those names,
+  the restricting variables and the marks by which a test or a scope ends what it started; `Whole(reason)` is for a program of the user's
+  own session. There is no default (breaking, before v1). Clippy forbids `process_group` and `creation_flags` outside it in the shared crates and the tools.
+  Before this, CI's slot holder and the guard in front of the compile cache kept the download token, the runner's token and the
+  store's keys in their environment until the job ended.
+
 ### `@decryp7/paddock-e2e`: a failed test's page and browser errors are in the job log
 - A failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed
   requests, bounded and saying when it was cut, without address queries or the values of text fields. `resultsReporters()` now returns the failure context reporter on every run (before: nothing

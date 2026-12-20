@@ -5800,3 +5800,9 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
   Open, cause unknown: `flows.spec.ts:743` passed on the retry (as `page-layout.spec.ts:59` did in run 11064). A failed attempt now leaves its page and browser errors in the log.
   Next: a failing reproduction for the open one first.
+
+- **A helper that outlives its step keeps that step's credentials (2026-12-20).** CI's slot holder and the guard in front of the compile
+  cache were started from steps that have the download token, the runner's token or the store's keys. Both inherited all of it and ran until
+  the job ended, so any later step of the job, an install script included, could have read them from `/proc/<pid>/environ`. Scoping a secret
+  to one step does not scope it when that step leaves a process behind. Now `paddock_proc::spawn_detached` has no default environment: the caller names what the child sees
+  (`DetachedEnv::Only`) or says why it gets everything (`Whole`), and clippy forbids the raw ways to detach a child in the shared crates and the tools.

@@ -78,6 +78,65 @@ pub const PASS: &[&str] = &[
     "npm_config_*",
 ];
 
+/// What a helper of this tool that outlives its CI step may see: what the OS needs, and the tool cache's folder, where the program holds
+/// its own binary ([`crate::tool_cache::hold_self`]). Everything else such a helper needs comes as an argument.
+pub fn of_step_helper() -> Vec<&'static str> {
+    let mut names = paddock_proc::KEPT_ENV.to_vec();
+    names.push(paddock_ci_config::settings::PADDOCK_DEV_HOME.name);
+    names
+}
+
+/// The names of this process's variables that are not a secret ([`is_secret`]): for a detached run of the tool's own on a
+/// developer's machine (the slow rows, the disk clean, the prune), whose rows follow the developer's settings.
+pub fn without_secrets() -> Vec<String> {
+    crate::process_env::vars().map(|(k, _)| k).filter(|k| !is_secret(k)).collect()
+}
+
+/// Starts `cmd` detached with [`without_secrets`].
+///
+/// # Errors
+///
+/// As [`paddock_proc::spawn_detached`].
+pub fn spawn_own_run(cmd: &mut std::process::Command) -> Result<std::process::Child, paddock_proc::DetachError> {
+    let names = without_secrets();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    paddock_proc::spawn_detached(cmd, paddock_proc::DetachedEnv::Only(&names))
+}
+
+/// Dummy credentials in the environment of a test that starts a real child, and the look at what reached the child.
+#[cfg(test)]
+pub(crate) mod planted {
+    use std::path::Path;
+
+    /// The credentials a step of CI has or had, then one variable a detached helper does need (the positive control: without it a child
+    /// that recorded nothing would pass).
+    pub const NAMES: [&str; 6] = [
+        "PADDOCK_DEV_TOKEN",
+        "BUILD_INPUTS_TOKEN",
+        "ACTIONS_RUNTIME_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "GITEA_TOKEN",
+        "PADDOCK_DEV_HOME",
+    ];
+
+    /// Sets every credential to a dummy value and `PADDOCK_DEV_HOME` to `home`.
+    pub fn plant(env: &mut paddock_testkit::EnvLock, home: &Path) {
+        for n in &NAMES[..5] {
+            env.set(n, "planted-dummy");
+        }
+        env.set(NAMES[5], home);
+    }
+
+    /// The one call of `child` saw `PADDOCK_DEV_HOME` and none of the credentials.
+    pub fn assert_kept_out(child: &paddock_testkit::stand_in::Installed, home: &Path) {
+        let calls = child.invocations().unwrap();
+        assert_eq!(calls.len(), 1, "the child ran once");
+        let seen: Vec<_> = calls[0].env.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| k.as_str()).collect();
+        assert_eq!(seen, ["PADDOCK_DEV_HOME"], "a detached child sees only what it was given");
+        assert_eq!(calls[0].env[5].1.as_deref(), home.to_str());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::PASS;

@@ -198,6 +198,37 @@ fn a_holder_lets_go_when_its_lifeline_process_ends() {
     assert!(job.exists(), "the job folder is still there: only the lifeline ended the hold");
 }
 
+/// The real holder, as the operating system shows it to any process of the same user: no credential of the step that started it
+/// (review N1). Linux only: macOS shows no process's environment, and the unit test of `acquire_with` covers every system with a stand-in.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_running_holder_shows_no_credential_in_its_environment() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, job) = (d.path().join("ci"), d.path().join("job"));
+    std::fs::create_dir(&job).unwrap();
+    let out = crate::dev_bin::command()
+        .args(["--json", "ci", "slot", "acquire", "--max", "1"])
+        .args(["--owner", job.to_str().unwrap(), "--root", root.to_str().unwrap()])
+        .args(["--poll-ms", POLL, "--max-hold-secs", "120", "--acquire-grace-ms", "50"])
+        .env("PADDOCK_DEV_TOKEN", "planted-dummy")
+        .env("ACTIONS_RUNTIME_TOKEN", "planted-dummy")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let environ = std::fs::read(format!("/proc/{}/environ", v["holder_pid"])).unwrap();
+    let names: Vec<String> = environ
+        .split(|b| *b == 0)
+        .filter_map(|e| String::from_utf8_lossy(e).split_once('=').map(|(k, _)| k.to_string()))
+        .collect();
+    assert_eq!(release(&root, v["slot"].as_str().unwrap(), v["token"].as_str().unwrap()).0, 0);
+    assert!(
+        names.iter().any(|n| n == paddock_env::lifeline::VAR),
+        "control: the environment was read: {names:?}"
+    );
+    assert!(!names.iter().any(|n| n.ends_with("_TOKEN")), "{names:?}");
+}
+
 #[test]
 fn racing_acquirers_never_share_a_slot() {
     const SLOTS: usize = 3;

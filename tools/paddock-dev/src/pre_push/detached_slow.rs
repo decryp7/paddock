@@ -280,7 +280,7 @@ impl Starter for Real {
             .stdin(std::process::Stdio::piped())
             .stdout(out)
             .stderr(err);
-        let mut child = paddock_proc::spawn_detached(&mut cmd).map_err(|e| e.to_string())?;
+        let mut child = crate::child_env::spawn_own_run(&mut cmd).map_err(|e| e.to_string())?;
         // The push's lines are a few hundred bytes: the pipe holds them, so the run reads them after the hook has ended.
         if let Some(mut stdin) = child.stdin.take() {
             stdin

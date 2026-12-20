@@ -231,6 +231,18 @@ struct GuardStarted {
     log: String,
 }
 
+/// Starts the timeout guard `exe` detached and without this step's handles: the runner ends every process that keeps a pipe of the
+/// step (run 8019).
+fn spawn_s3_guard(exe: &Path, endpoint: &str, log: &str) -> Result<std::process::Child, paddock_proc::DetachError> {
+    let mut cmd = paddock_proc::command(exe);
+    cmd.args(["ci", "s3-guard", "serve", "--upstream", endpoint, "--log", log])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let names = crate::child_env::of_step_helper();
+    paddock_proc::spawn_detached_clearing_handles(&mut cmd, paddock_proc::DetachedEnv::Only(&names))
+}
+
 /// The health check of the S3 store before a job uses it: an HTTP GET of [`S3_HEALTH_PATH`] that must answer 2xx. A TCP connect proved
 /// only that something listens (a store that accepts connections and then hangs passed it). curl's own limits end a dead or slow
 /// store at [`S3_HEALTH_CONNECT`] / [`S3_HEALTH_MAX`] seconds, the DNS lookup included. On the LAN the health check took 1 to 119 ms
@@ -1056,14 +1068,8 @@ impl Step<'_> {
         }
         let exe = crate::tool_cache::self_exe().map_err(|e| off(format!("the timeout guard cannot find this program to start it: {e}")))?;
         let log = self.temp_base().join("s3-guard.log").display().to_string();
-        let mut cmd = paddock_proc::command(&exe);
-        cmd.args(["ci", "s3-guard", "serve", "--upstream", &s3.endpoint, "--log", &log])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        // Detached and without this step's handles: the runner ends every process that keeps a pipe of the step (run 8019).
-        let mut child = paddock_proc::spawn_detached_clearing_handles(&mut cmd)
-            .map_err(|e| off(format!("the timeout guard could not be started: {e}")))?;
+        let mut child =
+            spawn_s3_guard(&exe, &s3.endpoint, &log).map_err(|e| off(format!("the timeout guard could not be started: {e}")))?;
         let line = crate::slots::first_line(&mut child, GUARD_START);
         let port = line
             .as_deref()
@@ -1338,6 +1344,23 @@ fn dir_writable(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The guard serves until the job ends, so it must not hold what the step that started it was given (review N1): the step has the
+    /// download token, the runner's token and the store's keys, and any process of the same user can read a live one's environment.
+    #[test]
+    fn the_s3_guard_never_holds_a_credential_of_the_step_that_started_it() {
+        let d = tempfile::tempdir().unwrap();
+        let guard = paddock_testkit::StandIn::new(d.path(), "guard")
+            .records_env(&crate::child_env::planted::NAMES)
+            .stdout("PORT 1")
+            .install()
+            .unwrap();
+        let mut env = paddock_testkit::env_lock();
+        crate::child_env::planted::plant(&mut env, d.path());
+        let mut child = spawn_s3_guard(guard.program(), "store.invalid:1", "guard.log").unwrap();
+        assert!(child.wait().unwrap().success());
+        crate::child_env::planted::assert_kept_out(&guard, d.path());
+    }
 
     #[test]
     fn every_runner_class_has_its_pin_and_others_have_none() {

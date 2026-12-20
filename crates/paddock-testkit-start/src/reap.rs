@@ -680,6 +680,10 @@ mod tests {
     fn a_runner_that_ends_the_tests_group_also_ends_the_reapers_children() {
         use std::os::unix::process::CommandExt;
         let exe = std::env::current_exe().unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test holds and ends the child"
+        )]
         let mut test = paddock_proc::command(&exe)
             .args([
                 "--exact",

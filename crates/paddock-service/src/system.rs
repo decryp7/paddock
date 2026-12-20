@@ -83,10 +83,13 @@ impl System for RealSystem {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        // Detached on purpose: the agent outlives the app that registered it (the OS starts it at the next log-in).
-        cmd.spawn()
+        // Detached on purpose: the agent outlives the app that registered it (the OS starts it at the next log-in, with the user's
+        // whole environment, so it gets the same here).
+        let env =
+            paddock_proc::DetachedEnv::Whole("the agent runs in the user's session, as at log-in");
+        paddock_proc::spawn_detached(&mut cmd, env)
             .map(drop)
-            .map_err(|e| format!("{} could not be started: {e}", program.display()))
+            .map_err(|e| e.to_string())
     }
 
     fn read(&mut self, path: &Path) -> std::io::Result<String> {
