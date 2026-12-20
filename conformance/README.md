@@ -238,6 +238,9 @@ Debrief's `install-test-browser.mjs`; `--pin` and `--rust-source` stay until the
 in `.gitea/actions/` run (see its README); they are plain Node and bash, tested here, and work from a Paddock checkout. A
 workflow that uses the actions can drop the steps they replace, and C15 accepts them.
 
+`receive-artifacts.mjs` receives files of another job of the run in a job that holds a credential: named artifacts, named entries, paths the
+caller writes, a size limit, anything else refused. No download action there: an archive could replace the job's own scripts (ER-54).
+
 ## Release scripts (`release/`)
 
 `publish.mjs`, `latest-json.mjs` (the apps' copies, unified; output equals Pitwall's), `strip-keys.mjs`
