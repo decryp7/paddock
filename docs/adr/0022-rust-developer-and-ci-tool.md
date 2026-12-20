@@ -1114,13 +1114,16 @@ The new value **`local`** is the first and only the first: the wrapper reads `<h
 (the embedded hash, the build lock), builds on a miss into `bin`, and never asks a store or sends a token, whatever the job's environment
 holds. It is not a release: `kit.sh release_reason` stays true only for a tag ref, a tag rehearsal and `0`. Every reader treats a value it
 does not know like `0` (the wrapper, `kit.sh`, `dev-tool-cache.sh`, and `paddock_env::command::RESTRICTING`, whose `loosens` list names
-`1` and `local`). Only the `bundle` job of ci.yml sets it, as `${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}`: a tag run
-is exactly as before. The release workflows (`app-release.yml`, `debrief.yml` and the other `*-release.yml`) do not use it, and
+`1` and `local`). Only the `bundle` job of ci.yml sets it, as `${{ (startsWith(github.ref, 'refs/tags/') || matrix.os == 'ubuntu-latest') && '0' || 'local' }}`:
+a tag run and the Linux leg are exactly as before, and the macOS and Windows legs of every other run take `local`. The Linux leg gains nothing
+from it (the garage image's compiler gives a hash nobody has built), and `local` would give it a new input (the runner store and the
+Actions cache) that could fail it early. The release workflows (`app-release.yml`, `debrief.yml` and the other `*-release.yml`) do not use it, and
 `conformance/test/bundle-leg-tool.test.mjs` fails when one does. Nothing of the tool is in an installer: `bundle.sh`,
 `verify-macos.sh` and the sidecar self-test never start `./dev` (the same test reads them).
 
 Not decided here: the Linux bundle legs build the tool with the garage image's `stable` (1.99.1 in run 11206) while the tests use the
-pinned 1.100.0, so their hash is not the one the plan job caches; that is a separate item, and so is the compiler difference itself.
+pinned 1.100.0, so their installers are built with another compiler than the tests run with and their tool hash is not the one the plan
+job caches; that is a separate item before the first app release, and it is not changed by this amendment.
 
 ## Sources
 
