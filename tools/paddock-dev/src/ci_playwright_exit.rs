@@ -19,7 +19,7 @@ use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-/// The mode of the step: report-only until its first green run on the real tree is recorded in `.gitea/workflows/dyno-screenshots.yml`
+/// The mode of the step: report-only until its first green run on the real tree is recorded in the workflow that calls it
 /// (ER-41), in the same change that sets [`Mode::Gate`]. Report-only never means green when the harness broke.
 pub const MODE: Mode = Mode::Gate;
 

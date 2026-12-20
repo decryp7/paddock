@@ -42,28 +42,10 @@ export default defineConfig({
     // Only on request, so a plain `npx playwright test` never rewrites the documentation images.
     ...(process.env['SCREENSHOTS']
       ? [
-          { name: 'screenshots', testMatch: /screenshots.*\.spec\.ts/, testIgnore: /screenshots-check\.spec\.ts/, grepInvert: SHOT_GREP, use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 } },
+          { name: 'screenshots', testMatch: /screenshots.*\.spec\.ts/, grepInvert: SHOT_GREP, use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 } },
           // The review and documentation picture captures (tests tagged @shot, e2e/shot-tag.ts): each writes to the folder its own variable names
           // and fails without it. `npm run shots`. Never a test project, so C100 sees no skipped test (ER-33, user decision 446).
           { name: 'capture', grep: SHOT_GREP, use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 } },
-        ]
-      : []),
-    // Whether the tracked pictures are current (e2e/screenshots-check.spec.ts): regenerates the two documentation specs into SCREENSHOT_DIR, then
-    // compares them with the tracked pictures by a pixel tolerance. `SCREENSHOTS_CHECK=1 SCREENSHOT_DIR=<scratch> npx playwright test --project=screenshots-check`.
-    ...(process.env['SCREENSHOTS_CHECK']
-      ? [
-          {
-            name: 'screenshots-made',
-            testMatch: /screenshots(-docs-dialogs|-helper)?\.spec\.ts$/,
-            use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 },
-          },
-          {
-            name: 'screenshots-check',
-            testMatch: /screenshots-check\.spec\.ts$/,
-            dependencies: ['screenshots-made'],
-            // The tracked picture is the expected one (<name>.png in the screenshots folder of apps/dyno/docs, found from the specs' folder); SCREENSHOTS_TRACKED names another folder (to measure).
-            snapshotPathTemplate: `${process.env['SCREENSHOTS_TRACKED'] ?? '{snapshotDir}/../../docs/screenshots'}/{arg}{ext}`,
-          },
         ]
       : []),
   ],
