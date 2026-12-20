@@ -1530,6 +1530,9 @@ fn the_trees_tool_and_prerequisites_are_made_before_the_merge_check_each_as_its_
         "{:?}",
         f.calls
     );
+    // the slot is switched (prepare) before the prerequisites are looked at, so a kept `node_modules` is judged by its content key on the new tree
+    let prepared = f.calls.iter().position(|c| c.starts_with("prepare ")).expect("prepare ran");
+    assert!(prepared < pos("prerequisites"), "{:?}", f.calls);
     assert_eq!(
         f.calls.iter().filter(|c| *c == "tree-tool").count(),
         1,

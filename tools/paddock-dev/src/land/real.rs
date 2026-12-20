@@ -503,16 +503,30 @@ impl Ports for Real {
             .file_name()
             .map_or_else(|| "land".to_string(), |n| n.to_string_lossy().into_owned());
         let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+        // A second `prepare` (round 2 of the same landing) reuses the slot this world already holds: claiming another one while the first is
+        // held would take a second slot, or fail with one slot (`paddock.landSlots` 1).
+        if let Some(held) = self.slot.as_mut() {
+            held.reuse(branch, head, &run)
+                .map_err(|e| format!("the landing slot {} could not be switched to {head}: {e}", held.path().display()))?;
+            self.worktree = Some(held.path().to_path_buf());
+            return Ok(());
+        }
         let known = |p: &Path| crate::local_sccache::started_with_base(&env, p).unwrap_or(true);
-        match slot::claim(&repo, &root, branch, head, &run, &known)? {
+        let processes = || crate::worktree::procs::process_folders();
+        let claim_env = slot::Env {
+            known_to_cache: &known,
+            process_folders: &processes,
+            dev_targets: root.parent().map(Path::to_path_buf),
+        };
+        match slot::claim(&repo, &root, branch, head, &run, &claim_env)? {
             slot::Claimed::Slot(held, notes) => {
                 self.worktree = Some(held.path().to_path_buf());
                 self.notes.extend(notes);
-                self.slot = Some(held);
+                self.slot = Some(*held);
                 Ok(())
             }
             slot::Claimed::Busy(why) => Err(format!(
-                "no landing slot is free or land's own: {}. Nothing was changed, nothing is pushed.",
+                "no landing slot is free or land's own: {}. Nothing was changed.",
                 why.join("; ")
             )),
         }
@@ -1184,9 +1198,12 @@ impl Ports for Real {
         // The landing slot stays (its path is in the compile cache's base list): its build folders are cut to their limit while the lock is
         // still held, then the lock goes. A worktree that is no slot (an older landing's) is released and dropped as before.
         if let Some(held) = self.slot.take() {
-            let dev_targets = self.worktree_root().ok().and_then(|r| r.parent().map(Path::to_path_buf));
-            said.extend(held.cap_builds(dev_targets.as_deref()));
-            said.push(format!("kept {} for the next landing", held.path().display()));
+            said.push(format!(
+                "kept {} for the next landing; its build folders are cut to their limit",
+                held.path().display()
+            ));
+            // Dropping the slot writes its end (with the untracked files it leaves), cuts its builds and lets the lock go.
+            drop(held);
             self.worktree = None;
         }
         if let Some(wt) = self.worktree.take() {
@@ -1353,6 +1370,32 @@ mod tests {
     /// ER-33: the merge of main into a branch, against a real local repository: a merge commit with both parents and the subject
     /// integrators wrote by hand, made through the one merge entry; a conflict is undone, named by its files, and leaves the checkout
     /// as it was.
+    /// P1-3: the second `prepare` of one landing (round 2, after main moved) reuses the slot this world holds; with one slot a second claim
+    /// would find it held by this very landing and stop it.
+    #[test]
+    fn a_second_prepare_of_one_landing_reuses_its_slot_with_a_single_slot() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let root = tempfile::tempdir().unwrap();
+        git_in(dir, &["config", "paddock.worktreeRoot", root.path().join("wt").to_str().unwrap()]);
+        git_in(dir, &["config", "paddock.landSlots", "1"]);
+        let (x, y) = (git_in(dir, &["rev-parse", "fix/x"]), git_in(dir, &["rev-parse", "fix/y"]));
+        let mut p = Real::new(
+            dir.to_path_buf(),
+            Duration::from_secs(120),
+            logs.path().to_path_buf(),
+            "https://gitea.invalid".into(),
+            "example/paddock".into(),
+            PathBuf::from("paddock-dev"),
+        );
+        p.prepare("fix/x", &x).unwrap();
+        let first = p.worktree.clone().unwrap();
+        p.prepare("fix/x", &y).expect("round 2 reuses the held slot");
+        assert_eq!(p.worktree.as_deref(), Some(first.as_path()));
+        assert_eq!(git_in(&first, &["rev-parse", "HEAD"]), y, "switched to the new commit");
+    }
+
     #[test]
     fn main_is_merged_into_the_branch_as_one_merge_commit_and_a_conflict_is_undone() {
         let d = repo();

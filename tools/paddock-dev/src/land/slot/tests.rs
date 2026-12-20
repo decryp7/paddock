@@ -59,7 +59,23 @@ impl Fixture {
     }
 
     fn claim(&self, branch: &str, target: &str) -> Claimed {
-        claim(&self.repo(), &self.root, branch, target, "run-1", &|_| true).unwrap()
+        claim_with(self, branch, target, &|_| true)
+    }
+
+    fn claim_one(&self, branch: &str, target: &str) -> Claimed {
+        self.claim(branch, target)
+    }
+
+    fn write_record_with(&self, k: usize, at: &str, untracked: Vec<String>) {
+        let rec = Record {
+            state: State::Ended,
+            run: "old".into(),
+            branch: "earlier".into(),
+            target: at.into(),
+            heads: Vec::new(),
+            untracked: Some(untracked),
+        };
+        write_record(&land_record_path(&self.repo(), k), &rec).unwrap();
     }
 
     fn write_record(&self, k: usize, state: State, branch: &str, target: &str, heads: &[&str]) {
@@ -69,14 +85,25 @@ impl Fixture {
             branch: branch.into(),
             target: target.into(),
             heads: heads.iter().map(|h| h.to_string()).collect(),
+            untracked: Some(Vec::new()),
         };
         write_record(&land_record_path(&self.repo(), k), &rec).unwrap();
     }
 }
 
+fn claim_with(f: &Fixture, branch: &str, target: &str, known: &dyn Fn(&Path) -> bool) -> Claimed {
+    let none = || Ok(Vec::new());
+    let env = Env {
+        known_to_cache: known,
+        process_folders: &none,
+        dev_targets: None,
+    };
+    claim(&f.repo(), &f.root, branch, target, "run-1", &env).unwrap()
+}
+
 fn slot_of(c: Claimed) -> Slot {
     match c {
-        Claimed::Slot(s, _) => s,
+        Claimed::Slot(s, _) => *s,
         Claimed::Busy(why) => panic!("no slot: {why:?}"),
     }
 }
@@ -96,6 +123,7 @@ fn a_record_is_read_back_and_a_text_that_is_none_is_refused() {
         branch: "fix/x".into(),
         target: "abc".into(),
         heads: vec!["d1".into(), "d2".into()],
+        untracked: Some(vec!["gen/out.txt".into(), "a b.txt".into()]),
     };
     assert_eq!(Record::parse(&rec.render()), Some(rec.clone()));
     assert!(rec.knows("abc") && rec.knows("d2") && !rec.knows("zzz"));
@@ -111,11 +139,13 @@ fn a_slot_is_land_own_only_when_nothing_is_unfinished_or_changed_and_head_is_a_c
         branch: "fix/x".into(),
         target: "t1".into(),
         heads: vec!["m1".into()],
+        untracked: Some(vec!["left.txt".into()]),
     };
     let tree = |head: &str, dirty: bool, unfinished| Tree {
         head: head.into(),
         tracked_dirty: dirty,
         unfinished,
+        untracked: Vec::new(),
     };
     assert_eq!(judge(Some(&rec), &tree("t1", false, None)), Ok(()));
     assert_eq!(judge(Some(&rec), &tree("m1", false, None)), Ok(()), "a merge land recorded");
@@ -176,7 +206,7 @@ fn the_switch_removes_untracked_and_ignored_files_except_what_a_prerequisite_pro
 fn a_switch_leaves_no_file_of_the_earlier_branch_behind_but_keeps_a_target_folder() {
     let f = fixture();
     let path = f.make(1, &f.a);
-    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    f.write_record_with(1, &f.a, vec!["untracked.txt".to_string()]);
     // what a landing of the earlier branch left: an untracked file, an ignored generator output, an ignored cache, a build folder
     std::fs::write(path.join("untracked.txt"), "x").unwrap();
     std::fs::write(path.join("out.gen"), "x").unwrap();
@@ -259,7 +289,7 @@ fn a_slot_not_in_the_compile_cache_base_list_gives_one_notice_and_is_still_used(
     let f = fixture();
     f.make(1, &f.a);
     f.write_record(1, State::Ended, "e", &f.a, &[]);
-    match claim(&f.repo(), &f.root, "next", &f.b, "r", &|_| false).unwrap() {
+    match claim_with(&f, "next", &f.b, &|_| false) {
         Claimed::Slot(_, notes) => {
             assert_eq!(notes.len(), 1);
             assert!(notes[0].contains("land-1 isn't known to the compile cache"), "{notes:?}");
@@ -282,10 +312,242 @@ fn the_slot_count_is_a_setting_with_a_default_and_a_limit() {
 
 #[test]
 fn a_slot_folder_is_named_by_number_and_a_landing_worktree_of_another_name_is_none() {
-    assert_eq!(crate::kept_folders::lanes::land_slot_index(Path::new("/w/land-2")), Some(2));
-    assert_eq!(crate::kept_folders::lanes::land_slot_index(Path::new("/w/land-main")), None);
-    assert_eq!(
-        crate::kept_folders::lanes::land_slot_index(Path::new("/w/land-fix-publish-credentials")),
-        None
+    let d = tempfile::tempdir().unwrap();
+    let index = |name: &str| crate::kept_folders::lanes::land_slot_index(&d.path().join(name));
+    assert_eq!(index("land-2"), Some(2));
+    assert_eq!(index("land-main"), None);
+    assert_eq!(index("land-fix-publish-credentials"), None);
+}
+
+const REGISTER: &str = r#"version = 1
+[[prerequisite]]
+id = "mods"
+what = "modules"
+scope = "worktree"
+when = "eager"
+cost = "fast"
+provides = ["node_modules/.package-lock.json"]
+keys = ["package-lock.json"]
+check = "files"
+setup = "./dev deps install"
+lock = "none"
+owner = "test"
+
+[[prerequisite]]
+id = "dist"
+what = "built output"
+scope = "worktree"
+when = "on-demand"
+cost = "fast"
+provides = ["ui/dist/p.json"]
+keys = ["package-lock.json"]
+check = "files"
+setup = "./dev deps ui"
+lock = "none"
+owner = "test"
+
+[[prerequisite]]
+id = "plain"
+what = "no key"
+scope = "worktree"
+when = "eager"
+cost = "fast"
+provides = ["tools/made.txt"]
+check = "files"
+setup = "./dev deps ui"
+lock = "none"
+owner = "test"
+"#;
+
+/// A commit of the fixture that carries a register and a lock file, ignoring the folders the register provides.
+fn with_register(f: &Fixture) -> String {
+    git_in(&f.main, &["checkout", "-q", "other"]);
+    std::fs::create_dir_all(f.main.join("docs")).unwrap();
+    std::fs::write(f.main.join("docs/prerequisites.toml"), REGISTER).unwrap();
+    std::fs::write(f.main.join("package-lock.json"), "{}\n").unwrap();
+    std::fs::write(
+        f.main.join(".gitignore"),
+        "*.gen\ncache/\ntarget/\nnode_modules/\nui/dist/\ntools/made.txt\n",
+    )
+    .unwrap();
+    git_in(&f.main, &["add", "-A"]);
+    git_in(&f.main, &["commit", "-q", "-m", "chore: register"]);
+    let c = git_in(&f.main, &["rev-parse", "HEAD"]);
+    git_in(&f.main, &["checkout", "-q", "main"]);
+    c
+}
+
+fn warm(path: &Path) {
+    for file in ["node_modules/.package-lock.json", "ui/dist/p.json", "tools/made.txt", "cache/c"] {
+        std::fs::create_dir_all(path.join(file).parent().unwrap()).unwrap();
+        std::fs::write(path.join(file), "x").unwrap();
+    }
+}
+
+/// What a landing slot keeps warm: an ignored folder a prerequisite provides stays when its stamp still matches its input at the new commit
+/// (so `worktree ready` finds it current by content), and goes when the stamp does not match, so it is made again; one nothing provides goes.
+/// That a changed lock file makes `worktree ready` run the setup again is
+/// `prerequisites::tests::the_step_acts_on_a_missing_file_and_a_changed_key_and_skips_a_present_current_one`.
+#[test]
+fn the_switch_keeps_what_the_register_provides_while_its_stamp_matches_and_removes_the_rest() {
+    let f = fixture();
+    let c = with_register(&f);
+    let path = f.make(1, &c);
+    f.write_record(1, State::Ended, "earlier", &c, &[]);
+    warm(&path);
+    let reg = crate::prerequisites::registry::load(&path).unwrap().unwrap();
+    // `mods` has a current stamp, `dist` has none: stale
+    crate::prerequisites::write_current_stamps(&path, &reg, &["mods"]).unwrap();
+    let slot = slot_of(f.claim("next", &c));
+    assert_eq!(slot.path(), path);
+    assert!(
+        path.join("node_modules/.package-lock.json").exists(),
+        "a current prerequisite stays warm"
     );
+    assert!(path.join("tools/made.txt").exists(), "an entry without keys is never stale");
+    assert!(
+        !path.join("ui/dist").exists(),
+        "a provided path whose stamp does not match is removed, to be made again"
+    );
+    assert!(
+        !path.join("cache").exists(),
+        "an ignored folder no prerequisite provides is removed"
+    );
+}
+
+/// The order of a landing: the switch (this claim) comes first and the prerequisites are made after it, from the new commit's inputs
+/// (`land::tests::the_trees_tool_and_prerequisites_are_made_before_the_merge_check_each_as_its_own_phase` asserts `prepare` before them).
+#[test]
+fn the_owner_record_of_a_slot_survives_the_switch() {
+    let f = fixture();
+    let path = f.make(1, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    git_in(&f.main, &["config", "core.excludesFile", "/dev/null"]);
+    std::fs::write(path.join(crate::disk::record::FILE), "kind = \"worktree\"\n").unwrap();
+    std::fs::write(f.main.join(".git/info/exclude"), format!("{}\n", crate::disk::record::FILE)).unwrap();
+    let _slot = slot_of(f.claim("next", &f.b));
+    assert!(
+        path.join(crate::disk::record::FILE).exists(),
+        "the owner record stays, so `worktree drop` and `clean` find the folder"
+    );
+}
+
+#[test]
+fn an_untracked_file_a_landing_did_not_leave_makes_the_slot_foreign_even_when_nothing_tracked_changed() {
+    let f = fixture();
+    let path = f.make(1, &f.a);
+    f.make(2, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    f.write_record(2, State::Ended, "earlier", &f.a, &[]);
+    std::fs::write(path.join("notes.txt"), "someone's own file").unwrap();
+    // slot 2 is free and land's own, so the claim goes on to it and names slot 1's file
+    let second = slot_of(f.claim("next", &f.b));
+    assert_eq!(second.index(), 2);
+    drop(second);
+    // with both foreign: one file in slot 2 as well, the reasons name the files
+    std::fs::write(f.root.join("land-2/other.txt"), "x").unwrap();
+    let why = busy_of(f.claim("again", &f.b));
+    assert!(why[0].contains("notes.txt") && why[1].contains("other.txt"), "{why:?}");
+    assert_eq!(
+        std::fs::read_to_string(path.join("notes.txt")).unwrap(),
+        "someone's own file",
+        "left untouched"
+    );
+}
+
+#[test]
+fn the_untracked_files_a_landing_leaves_are_its_own_and_a_killed_landing_with_untracked_files_is_skipped() {
+    let f = fixture();
+    let path = f.make(1, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    let slot = slot_of(f.claim("one", &f.b));
+    std::fs::write(path.join("generated.txt"), "a generator output a landing leaves").unwrap();
+    drop(slot);
+    let text = std::fs::read_to_string(land_record_path(&f.repo(), 1)).unwrap();
+    assert!(text.contains("untracked=generated.txt"), "{text}");
+    assert_eq!(slot_of(f.claim("two", &f.b)).index(), 1, "what the landing left is its own");
+    // killed: no list, and an untracked file is there
+    let killed = slot_of(f.claim("three", &f.b));
+    std::fs::write(path.join("late.txt"), "x").unwrap();
+    std::mem::forget(killed);
+    let tree = read_tree(&path).unwrap();
+    let rec = Record::parse(&std::fs::read_to_string(land_record_path(&f.repo(), 1)).unwrap()).unwrap();
+    assert!(
+        judge(Some(&rec), &tree).unwrap_err().contains("no list"),
+        "a killed landing leaves no list"
+    );
+}
+
+#[test]
+fn a_failed_checkout_leaves_a_slot_that_the_next_claim_can_use() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    // `other` tracks b.txt; the slot has an ignored-by-nothing untracked b.txt that would block the checkout without the clean first
+    let path = f.make(1, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    std::fs::write(path.join("b.txt"), "a generator wrote what the new branch tracks").unwrap();
+    // the untracked file was not recorded, so the slot is foreign: the claim skips it and names the file, nothing is switched
+    let why = busy_of(f.claim_one("next", &f.b));
+    assert!(why[0].contains("b.txt"), "{why:?}");
+    // a recorded list that names it makes it land's own, and the clean runs before the checkout
+    f.write_record_with(1, &f.a, vec!["b.txt".to_string()]);
+    let slot = slot_of(f.claim_one("next", &f.b));
+    assert_eq!(git_in(slot.path(), &["rev-parse", "HEAD"]), f.b);
+    drop(slot);
+    // a checkout that fails for another reason (a missing commit): the record knows the old HEAD, so the next claim works
+    let bad = "0123456789012345678901234567890123456789";
+    let why = busy_of(f.claim_one("broken", bad));
+    assert!(why[0].contains("could not be switched"), "{why:?}");
+    let slot = slot_of(f.claim_one("fine", &f.a));
+    assert_eq!(
+        git_in(slot.path(), &["rev-parse", "HEAD"]),
+        f.a,
+        "the slot was not blocked for good"
+    );
+}
+
+#[test]
+fn a_new_slot_has_its_record_before_it_is_made() {
+    let f = fixture();
+    let first = slot_of(f.claim("one", &f.b));
+    let text = std::fs::read_to_string(land_record_path(&f.repo(), 1)).unwrap();
+    assert!(text.contains("state=in-use") && text.contains("branch=one"), "{text}");
+    drop(first);
+}
+
+#[test]
+fn a_slot_with_a_process_inside_is_skipped() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    let path = f.make(1, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    let inside = || Ok(vec![path.join("crates")]);
+    let env = Env {
+        known_to_cache: &|_| true,
+        process_folders: &inside,
+        dev_targets: None,
+    };
+    let why = match claim(&f.repo(), &f.root, "next", &f.b, "r", &env).unwrap() {
+        Claimed::Busy(w) => w,
+        Claimed::Slot(..) => panic!("a slot with a process inside was taken"),
+    };
+    assert!(why[0].contains("a process works inside it"), "{why:?}");
+}
+
+#[test]
+fn a_folder_named_like_a_slot_that_is_no_worktree_is_noted_and_the_next_slot_is_used() {
+    let f = fixture();
+    std::fs::create_dir_all(f.root.join("land-1")).unwrap();
+    let slot = slot_of(f.claim("next", &f.b));
+    assert_eq!(slot.index(), 2);
+}
+
+#[test]
+fn a_second_use_of_a_held_slot_switches_it_and_takes_no_other() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    let mut slot = slot_of(f.claim("one", &f.b));
+    slot.reuse("one", &f.a, "run-2").unwrap();
+    assert_eq!(git_in(slot.path(), &["rev-parse", "HEAD"]), f.a);
+    assert_eq!(slot.index(), 1);
 }

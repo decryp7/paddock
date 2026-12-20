@@ -89,6 +89,11 @@ pub fn kept_builds(lane: &Path, dev_targets: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Whether the worktree at `dir` is named like a lane or a landing slot (no git start).
+pub fn is_pool_name(dir: &Path) -> bool {
+    lane_index(dir).is_some() || land_slot_index(dir).is_some()
+}
+
 /// Whether a run holds a worktree's lane or landing slot (`merge ready-check`, `land`).
 pub enum Hold {
     /// The worktree is not a lane (or is gone).
@@ -102,11 +107,13 @@ pub enum Hold {
 /// Takes the lane lock of the worktree at `dir` when it is a lane, without waiting. An error says why it could not be told (a caller
 /// counts that as held, ER-33).
 pub fn hold(dir: &Path) -> Result<Hold, String> {
-    if !dir.exists() {
+    // The name first: only a lane or a slot needs the repository (no git start for any other folder).
+    let (lane, slot) = (lane_index(dir), land_slot_index(dir));
+    if (lane.is_none() && slot.is_none()) || !dir.exists() {
         return Ok(Hold::NotALane);
     }
     let repo = Repo::discover(dir).map_err(|e| e.to_string())?;
-    let lock = match (lane_index(dir), land_slot_index(dir)) {
+    let lock = match (lane, slot) {
         (Some(k), _) => lock_path(&repo, k),
         (None, Some(k)) => land_lock_path(&repo, k),
         (None, None) => return Ok(Hold::NotALane),

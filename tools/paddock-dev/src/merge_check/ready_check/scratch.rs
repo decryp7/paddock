@@ -26,9 +26,9 @@ use crate::ci_host::prune;
 use crate::git::Git;
 pub use crate::kept_folders::lanes::{Hold, build_folders, hold, info_path, kept_builds, lane_index, lane_name, lock_path};
 use crate::worktree::git::Repo;
-use crate::worktree::ops::{self, Agent, Caller};
+use crate::worktree::pool;
 use paddock_ci_config::settings::PADDOCK_PRUNE_UNIT;
-use paddock_proc::{Claim, InstanceLock};
+use paddock_proc::InstanceLock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -72,55 +72,16 @@ impl Lane {
     /// a lane that exists is used as it is.
     pub fn claim(repo: &Repo, root: &Path, k: usize, base_sha: &str, note: &str) -> Result<Option<Lane>, String> {
         let name = lane_name(k);
-        let lock = match InstanceLock::claim(&lock_path(repo, k)) {
-            Ok(Claim::Acquired(l)) => l,
-            Ok(Claim::Held) => return Ok(None),
-            Ok(Claim::Unsupported) => {
-                return Err(format!(
-                    "the lock of {name} cannot be taken on this file system, so a lane cannot be held"
-                ));
-            }
-            Err(e) => return Err(e.to_string()),
+        // The one function a pool's lock and make go through (`worktree::pool`, shared with the landing slots).
+        let (lock, path) = match pool::take(repo, root, &name, &lock_path(repo, k), "ready-check", base_sha, &mut || Ok(()))? {
+            pool::Taken::Held => return Ok(None),
+            pool::Taken::Foreign(why) => return Err(format!("the lane {name} cannot be used: {why}")),
+            pool::Taken::Ready { lock, path, .. } => (lock, path),
         };
-        let wanted = root.join(&name);
         let info = info_path(repo, k);
         let mine = format!("{}\n{}\n", std::process::id(), note.lines().next().unwrap_or(""));
         // Written whole and renamed in, so a reader sees the old holder's text or this one's, never half of it.
         paddock_env::write_atomic(&info, mine.as_bytes(), false).map_err(|e| format!("{}: {e}", info.display()))?;
-        if wanted.join(".git").exists() {
-            return Ok(Some(Lane {
-                _lock: lock,
-                path: wanted,
-                info,
-                mine,
-            }));
-        }
-        let owner = format!("ready-check:{name}");
-        let caller = Caller {
-            agent: Some(Agent {
-                id: name.clone(),
-                kind: "ready-check".to_string(),
-            }),
-        };
-        let made = ops::add(
-            repo,
-            &caller,
-            &ops::AddRequest {
-                name: &name,
-                root,
-                branch: None,
-                base: base_sha,
-                owner: &owner,
-                sparse: &[],
-                // A lane belongs to the tool, not to an agent's session: no session is named (released after 7 days idle, decision 380).
-                session: None,
-            },
-        )
-        .map_err(|e| format!("the lane {name} could not be made: {}", first_line(&e.message)))?;
-        let path = made.data["path"]
-            .as_str()
-            .map(PathBuf::from)
-            .ok_or_else(|| format!("the lane {name} was made but its path is unknown"))?;
         Ok(Some(Lane {
             _lock: lock,
             path,
@@ -152,7 +113,7 @@ impl Lane {
         };
         git.text(&["reset", "--hard", base_sha]).map_err(|e| fail("reset", e))?;
         // conformance: scoped-cleanup — the checkout is this command's own lane worktree (made and held by it under its lock), never a shared one; `-ff` also removes a nested repository a row left
-        git.text(&["clean", "-ffd"]).map_err(|e| fail("clean", e))?;
+        pool::clean_untracked(git).map_err(|e| format!("the lane {lane} could not be reset (clean: {e}). Next step: look at it, then `./dev worktree release {lane}` and `./dev worktree drop {lane}`; the next run makes the lane again."))?;
         Ok(())
     }
 }

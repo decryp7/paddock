@@ -477,6 +477,31 @@ fn clean_rows(
         .filter(|r| !only_expired || (r.info.locked.is_some() && r.life.is_some_and(Life::releasable)))
     {
         let k = r.key();
+        // A pool worktree (a `merge ready-check` lane or a landing slot) is kept by design and never expires by the age of its lock; while
+        // a run holds it nothing of it goes either. The lock is taken here, in the one removal function, and held through the removal
+        // (class fix: `disk clean` and `release_expired` reach this same code). Held, or not known, is kept.
+        let pool = crate::kept_folders::lanes::is_pool_name(Path::new(&k));
+        let _pool_lock = match crate::kept_folders::lanes::hold(Path::new(&k)) {
+            Ok(crate::kept_folders::lanes::Hold::Held) => {
+                text.push_str(&format!("keep {k} (a `merge ready-check` or `land` run holds it)\n"));
+                kept.push(json!({"path": k, "reason": "a run holds it"}));
+                continue;
+            }
+            Err(why) => {
+                text.push_str(&format!("keep {k} (whether a run holds it is not known: {why})\n"));
+                kept.push(json!({"path": k, "reason": why}));
+                continue;
+            }
+            Ok(crate::kept_folders::lanes::Hold::Taken(l)) => Some(l),
+            Ok(crate::kept_folders::lanes::Hold::NotALane) => None,
+        };
+        if pool && landed.is_none() {
+            text.push_str(&format!(
+                "keep {k} (a pool worktree is kept by design; `worktree drop` removes it)\n"
+            ));
+            kept.push(json!({"path": k, "reason": "a pool worktree is kept by design"}));
+            continue;
+        }
         let scratch = landed.is_some_and(|l| r.info.branch.as_deref().is_some_and(|b| l.is_scratch(b)));
         let why = match keep_reason_in(r, base, landed.is_some(), scratch) {
             Some(w) if w == "uncommitted changes" => Some(match WorkState::of(Path::new(&k)) {
@@ -845,5 +870,69 @@ mod tests {
         ] {
             assert!(keep_reason(&r, "origin/main", true).unwrap().contains(want), "{want}");
         }
+    }
+
+    /// A repository with one commit and a merged, clean, unlocked worktree called `name`.
+    fn repo_with_worktree(name: &str) -> (tempfile::TempDir, Repo, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["config", "user.name", "t"]);
+        git(&main, &["config", "user.email", "t@example.invalid"]);
+        git(&main, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(main.join("a.txt"), "x\n").unwrap();
+        git(&main, &["add", "-A"]);
+        git(&main, &["commit", "-q", "-m", "chore: base"]);
+        // a remote that has the commit, so "no commit is lost" holds for a removal
+        let bare = d.path().join("origin.git");
+        git(d.path(), &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        git(&main, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&main, &["push", "-q", "origin", "main"]);
+        git(&main, &["fetch", "-q", "origin"]);
+        let wt = d.path().join("wt").join(name);
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        git(&main, &["worktree", "add", "--detach", "-q", wt.to_str().unwrap(), "HEAD"]);
+        let repo = Repo::discover(&main).unwrap();
+        (d, repo, wt)
+    }
+
+    fn caller() -> super::super::ops::Caller {
+        super::super::ops::Caller { agent: None }
+    }
+
+    /// Class fix (P1-2): `clean` and `release_expired` (the only code that removes a worktree of its own accord) take the pool lock in the one
+    /// removal function: a held landing slot is kept whatever its lock note says, and an idle one is never removed by age.
+    #[test]
+    fn a_held_landing_slot_is_never_removed_by_clean_or_release_expired_and_an_idle_one_is_kept_by_design() {
+        let (_d, repo, wt) = repo_with_worktree("land-1");
+        let lock = crate::kept_folders::lanes::land_lock_path(&repo, 1);
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let held = match paddock_proc::InstanceLock::claim(&lock).unwrap() {
+            paddock_proc::Claim::Acquired(l) => l,
+            _ => panic!("the lock was not free"),
+        };
+        for report in [
+            clean(&repo, "HEAD", false, None, &caller()).unwrap(),
+            release_expired(&repo, "HEAD", false).unwrap(),
+        ] {
+            assert!(wt.exists(), "a held slot stays: {}", report.text);
+        }
+        drop(held);
+        let report = clean(&repo, "HEAD", false, None, &caller()).unwrap();
+        assert!(wt.exists(), "an idle slot is kept by design, not removed by age: {}", report.text);
+        assert!(report.text.contains("kept by design"), "{}", report.text);
+        // the control: a worktree that is no pool worktree is removed by the same call
+        let (_d2, repo2, wt2) = repo_with_worktree("other");
+        let report = clean(&repo2, "HEAD", false, None, &caller()).unwrap();
+        assert!(
+            !wt2.exists(),
+            "the control: an idle merged worktree of another name goes: {}",
+            report.text
+        );
     }
 }

@@ -10,11 +10,13 @@
 //! - **Lock:** a slot is held under ONE lock for the whole landing (`slot-<k>.lock` under the git folder); the kernel drops it when the holder
 //!   ends, however it ends, so nothing is judged from a pid read earlier (rule 53). A held slot is skipped; every slot skipped stops the
 //!   landing with the reasons, before any push or dispatch.
-//! - **What is land's own:** the record `slot-<k>.record` is written BEFORE the switch (run, branch, target commit, `in-use`) and again at the
-//!   end (`ended`, with the commits land made there). A slot is reused only when no merge, rebase, cherry-pick or revert is unfinished, no
-//!   tracked file is changed, and its HEAD is the recorded target or a commit land recorded; so a landing that was killed (record `in-use`,
-//!   lock free) is still land's own, and a slot someone worked in is skipped with the reason and never cleaned. After a red landing nothing
-//!   is cleaned until the slot's next use.
+//! - **What is land's own:** the record `slot-<k>.record` is written BEFORE the slot is made or switched (run, branch, target commit,
+//!   `in-use`, the commit the slot was at) and again at the end (`ended`, with the commits land made there and the untracked files the landing
+//!   left). A slot is reused only when no merge, rebase, cherry-pick or revert is unfinished, no tracked file is changed, its HEAD is a
+//!   commit land recorded, no process works inside it and every untracked file is one the record lists; a killed landing has no list, so an
+//!   untracked file then makes the slot foreign. A slot that is not land's own is skipped with the reason (the file is named) and never
+//!   cleaned. After a red landing nothing is cleaned until the slot's next use. The removal functions of `worktree` keep a held slot and never
+//!   expire an idle one (`worktree::inventory`, one lock for the whole removal).
 //! - **The switch** leaves no file of the earlier branch: the checkout, then every untracked file that is not ignored, then the ignored ones
 //!   except what `docs/prerequisites.toml` declares (`provides`: `node_modules`, `ui/dist`, ...), the `target` folders and `.cargo`: those
 //!   stay warm, and a prerequisite whose input changed is renewed by `worktree ready` from its content key, not from its existence.
@@ -22,8 +24,8 @@
 
 use crate::kept_folders::lanes::{land_lock_path, land_record_path, land_slot_name};
 use crate::worktree::git::{Repo, git_at};
-use crate::worktree::ops::{self, Agent, Caller};
-use paddock_proc::{Claim, InstanceLock};
+use crate::worktree::pool::{self, Taken};
+use paddock_proc::InstanceLock;
 use std::path::{Path, PathBuf};
 
 /// The slots a landing may use when `paddock.landSlots` is not set.
@@ -65,8 +67,12 @@ pub struct Record {
     pub branch: String,
     /// The commit the slot was switched to.
     pub target: String,
-    /// The commits land made in the slot after the switch (the merge of main, the numbering, the growth release).
+    /// The commits land knows in the slot besides the target: the one the slot was at before the switch, and each commit land itself made
+    /// after it (the merge of main, the numbering, the growth release).
     pub heads: Vec<String>,
+    /// The untracked files (not ignored) the landing left when it ended; `None` while it is in use or when it was killed, which makes any
+    /// untracked file in the slot foreign.
+    pub untracked: Option<Vec<String>>,
 }
 
 impl Record {
@@ -76,13 +82,20 @@ impl Record {
             State::InUse => "in-use",
             State::Ended => "ended",
         };
-        format!(
+        let mut out = format!(
             "state={state}\nrun={}\nbranch={}\ntarget={}\nheads={}\n",
             self.run,
             self.branch,
             self.target,
             self.heads.join(" ")
-        )
+        );
+        if let Some(list) = &self.untracked {
+            out.push_str("untracked-list=yes\n");
+            for f in list.iter().filter(|f| !f.contains('\n')) {
+                out.push_str(&format!("untracked={f}\n"));
+            }
+        }
+        out
     }
 
     /// Reads a record; `None` when it is not one (unreadable counts as a slot land did not write, ER-33).
@@ -97,12 +110,19 @@ impl Record {
         if target.is_empty() {
             return None;
         }
+        let untracked = field("untracked-list").map(|_| {
+            text.lines()
+                .filter_map(|l| l.strip_prefix("untracked="))
+                .map(str::to_string)
+                .collect()
+        });
         Some(Record {
             state,
             run: field("run")?.to_string(),
             branch: field("branch")?.to_string(),
             target,
             heads: field("heads")?.split_whitespace().map(str::to_string).collect(),
+            untracked,
         })
     }
 
@@ -121,6 +141,8 @@ pub struct Tree {
     pub tracked_dirty: bool,
     /// The name of an unfinished merge, rebase, cherry-pick or revert.
     pub unfinished: Option<&'static str>,
+    /// The untracked files that are not ignored.
+    pub untracked: Vec<String>,
 }
 
 /// Whether a slot that exists may be used again: `Err` says what is there that land did not leave. Never cleans anything.
@@ -142,6 +164,21 @@ pub fn judge(record: Option<&Record>, tree: &Tree) -> Result<(), String> {
             short(&rec.target)
         ));
     }
+    let foreign: Vec<&str> = match &rec.untracked {
+        Some(list) => tree.untracked.iter().filter(|f| !list.contains(f)).map(String::as_str).collect(),
+        None => tree.untracked.iter().map(String::as_str).collect(),
+    };
+    if !foreign.is_empty() {
+        let shown = foreign.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+        let more = foreign.len().saturating_sub(3);
+        let why = if rec.untracked.is_some() {
+            "untracked files land did not leave"
+        } else {
+            "untracked files and no list of what land left (it was cut short)"
+        };
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        return Err(format!("{why}: {shown}{more}"));
+    }
     Ok(())
 }
 
@@ -149,14 +186,16 @@ fn short(sha: &str) -> &str {
     &sha[..9.min(sha.len())]
 }
 
-/// The ignored paths of a slot that the switch removes: every one of `ignored` (as `git clean -ndX` lists them, a folder with a trailing
-/// `/`) except a `target` or `.cargo` folder and what a prerequisite `provides` (the path itself, a folder it lies in, or a file or folder in it).
+/// The ignored paths of a slot that the switch removes: every one of `ignored` (a folder with a trailing `/`) except a `target` or `.cargo`
+/// folder, the owner record, and what a prerequisite `provides` (the path itself, a folder it lies in, or a file or folder in it).
 pub fn ignored_to_remove(ignored: &[String], provides: &[String]) -> Vec<String> {
     ignored
         .iter()
         .filter(|p| {
             let path = p.trim_end_matches('/');
-            let kept_name = path.split('/').any(|c| c == "target" || c == ".cargo");
+            let kept_name = path
+                .split('/')
+                .any(|c| c == "target" || c == ".cargo" || c == crate::disk::record::FILE);
             let provided = provides.iter().any(|q| {
                 let q = q.trim_end_matches('/');
                 q == path || q.starts_with(&format!("{path}/")) || path.starts_with(&format!("{q}/"))
@@ -181,6 +220,14 @@ fn unfinished_in(git_dir: &Path) -> Option<&'static str> {
     .map(|(_, what)| what)
 }
 
+/// The untracked files of a checkout that are not ignored (one start, NUL separated so a name with a space or a quote is exact).
+fn untracked_in(path: &Path) -> Result<Vec<String>, String> {
+    let text = git_at(path)
+        .text(&["ls-files", "-z", "--others", "--exclude-standard"])
+        .map_err(|e| format!("git ls-files: {e}"))?;
+    Ok(text.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect())
+}
+
 /// Reads a checkout the way [`judge`] needs.
 pub fn read_tree(path: &Path) -> Result<Tree, String> {
     let git = git_at(path);
@@ -192,7 +239,18 @@ pub fn read_tree(path: &Path) -> Result<Tree, String> {
         head,
         tracked_dirty: !dirty.trim().is_empty(),
         unfinished: unfinished_in(Path::new(git_dir.trim())),
+        untracked: untracked_in(path)?,
     })
+}
+
+/// What a claim needs from the machine, each behind a seam so a test hands its own.
+pub struct Env<'a> {
+    /// Whether the running compile cache server was started with this worktree among its base folders.
+    pub known_to_cache: &'a dyn Fn(&Path) -> bool,
+    /// The working folders of the running processes (`worktree::procs::process_folders`).
+    pub process_folders: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
+    /// Where the kept build folders live (the parent of the worktree root), when known.
+    pub dev_targets: Option<PathBuf>,
 }
 
 /// One held slot: the lock and its checkout, until the value is dropped.
@@ -202,12 +260,15 @@ pub struct Slot {
     record: PathBuf,
     rec: Record,
     k: usize,
+    dev_targets: Option<PathBuf>,
+    /// The slot was given up unused: dropping it writes no end and cuts nothing, the record stays what the last user left.
+    skipped: bool,
 }
 
 /// The slots one claim saw, and the notice for the first use of a slot.
 pub enum Claimed {
     /// A slot is held and switched to the target.
-    Slot(Slot, Vec<String>),
+    Slot(Box<Slot>, Vec<String>),
     /// No slot could be used: one reason per slot, in order.
     Busy(Vec<String>),
 }
@@ -219,137 +280,100 @@ fn write_record(path: &Path, rec: &Record) -> Result<(), String> {
     paddock_env::write_atomic(path, rec.render().as_bytes(), false).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Takes the first slot that is free and is land's own, switches it to `target` and returns it. A held, foreign or unreadable slot is skipped
-/// with its reason; the others are tried. Nothing in a skipped slot is touched.
-pub fn claim(
-    repo: &Repo,
-    root: &Path,
-    branch: &str,
-    target: &str,
-    run: &str,
-    known_to_cache: &dyn Fn(&Path) -> bool,
-) -> Result<Claimed, String> {
+fn read_record(path: &Path) -> Option<Record> {
+    std::fs::read_to_string(path).ok().and_then(|t| Record::parse(&t))
+}
+
+/// Takes the first slot that is free and is land's own, switches it to `target` and returns it. A held, foreign, unreadable or busy slot is
+/// skipped with its reason; the others are tried. Nothing in a skipped slot is touched.
+pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, env: &Env) -> Result<Claimed, String> {
     let mut why = Vec::new();
+    let new_record = |heads: Vec<String>| Record {
+        state: State::InUse,
+        run: run.to_string(),
+        branch: branch.to_string(),
+        target: target.to_string(),
+        heads,
+        untracked: None,
+    };
+    // The processes are read once, and only when a slot exists to look at.
+    let mut processes: Option<Result<Vec<PathBuf>, String>> = None;
     for k in 1..=slot_count(repo) {
         let name = land_slot_name(k);
-        let lock = match InstanceLock::claim(&land_lock_path(repo, k)) {
-            Ok(Claim::Acquired(l)) => l,
-            Ok(Claim::Held) => {
-                let by = std::fs::read_to_string(land_record_path(repo, k))
-                    .ok()
-                    .and_then(|t| Record::parse(&t))
-                    .map_or_else(String::new, |r| format!(" (landing {})", r.branch));
+        let record_path = land_record_path(repo, k);
+        // The record of a slot that is made now is written BEFORE it is made, so a landing killed in between leaves what it was doing.
+        let mut write_first = || write_record(&record_path, &new_record(Vec::new()));
+        let (lock, path, made) = match pool::take(repo, root, &name, &land_lock_path(repo, k), "land", target, &mut write_first)? {
+            Taken::Held => {
+                let by = read_record(&record_path).map_or_else(String::new, |r| format!(" (landing {})", r.branch));
                 why.push(format!("{name} is held by another landing{by}"));
                 continue;
             }
-            Ok(Claim::Unsupported) => {
-                return Err(format!(
-                    "the lock of {name} cannot be taken on this file system, so a slot cannot be held"
-                ));
+            Taken::Foreign(w) => {
+                why.push(format!("{name} is not usable: {w}; the next slot is tried"));
+                continue;
             }
-            Err(e) => return Err(e.to_string()),
+            Taken::Ready { lock, path, made } => (lock, path, made),
         };
-        let record = land_record_path(repo, k);
-        let wanted = root.join(&name);
         let mut notes = Vec::new();
-        let made = !wanted.join(".git").exists();
+        let mut slot = Slot {
+            _lock: lock,
+            path: path.clone(),
+            record: record_path.clone(),
+            rec: new_record(Vec::new()),
+            k,
+            dev_targets: env.dev_targets.clone(),
+            skipped: false,
+        };
         if made {
-            let owner = format!("integrator:{name}");
-            let caller = Caller {
-                agent: Some(Agent {
-                    id: name.clone(),
-                    kind: "land".to_string(),
-                }),
-            };
-            let req = ops::AddRequest {
-                name: &name,
-                root,
-                branch: None,
-                base: target,
-                owner: &owner,
-                sparse: &[],
-                // A slot belongs to the tool, not to an agent's session.
-                session: None,
-            };
-            ops::add(repo, &caller, &req).map_err(|e| format!("{name} could not be made: {}", e.message.lines().next().unwrap_or("")))?;
+            write_record(&record_path, &slot.rec)?;
         } else {
-            let rec = std::fs::read_to_string(&record).ok().and_then(|t| Record::parse(&t));
-            let tree = match read_tree(&wanted) {
+            slot.skipped = true;
+            let tree = match read_tree(&path) {
                 Ok(t) => t,
                 Err(e) => {
                     why.push(format!("{name} could not be read ({e})"));
                     continue;
                 }
             };
-            if let Err(w) = judge(rec.as_ref(), &tree) {
+            let procs = processes.get_or_insert_with(|| (env.process_folders)());
+            let inside = match procs {
+                Ok(folders) => crate::worktree::procs::any_inside(folders, &path).then(|| "a process works inside it".to_string()),
+                Err(e) => Some(format!("the process list cannot be read ({e})")),
+            };
+            let old = read_record(&record_path);
+            let verdict = match inside {
+                Some(w) => Err(w),
+                None => judge(old.as_ref(), &tree),
+            };
+            if let Err(w) = verdict {
                 why.push(format!(
                     "{name} holds work land did not leave: {w}; read it, then `./dev worktree release {}` and `./dev worktree drop {}`",
-                    wanted.display(),
-                    wanted.display()
+                    path.display(),
+                    path.display()
                 ));
                 continue;
             }
+            let mut heads = old.map(|r| r.heads).unwrap_or_default();
+            heads.push(tree.head.clone());
+            slot.rec = new_record(heads);
+            // From here the slot is used: its record says so, whether the switch works or not.
+            slot.skipped = false;
+            if let Err(e) = slot.switch(target) {
+                why.push(format!("{name} could not be switched: {e}"));
+                // The record keeps the old HEAD among its heads, so the next claim finds the slot land's own.
+                slot.skipped = true;
+                continue;
+            }
         }
-        if !known_to_cache(&wanted) {
+        if !(env.known_to_cache)(&path) {
             notes.push(format!(
                 "{name} isn't known to the compile cache: its compiles are cold until the cache server is restarted (`./dev sccache restart`)"
             ));
         }
-        let rec = Record {
-            state: State::InUse,
-            run: run.to_string(),
-            branch: branch.to_string(),
-            target: target.to_string(),
-            heads: Vec::new(),
-        };
-        // Before the switch: a killed landing leaves a record that says what it was doing.
-        write_record(&record, &rec)?;
-        if !made {
-            switch(&wanted, target)?;
-        }
-        return Ok(Claimed::Slot(
-            Slot {
-                _lock: lock,
-                path: wanted,
-                record,
-                rec,
-                k,
-            },
-            notes,
-        ));
+        return Ok(Claimed::Slot(Box::new(slot), notes));
     }
     Ok(Claimed::Busy(why))
-}
-
-/// Switches a slot that passed [`judge`] to `target` and leaves no file of the earlier branch behind (see the module doc).
-fn switch(path: &Path, target: &str) -> Result<(), String> {
-    let git = git_at(path);
-    let run = |args: &[&str]| {
-        git.text(args)
-            .map_err(|e| format!("git {} in {}: {e}", args.join(" "), path.display()))
-    };
-    run(&["checkout", "--quiet", "--detach", target])?;
-    // conformance: scoped-cleanup — the checkout is a landing slot (made and held by `land` under its lock, judged land's own by its record).
-    run(&["clean", "-fdq"])?;
-    let listed = run(&["clean", "-ndX"])?;
-    let ignored: Vec<String> = listed
-        .lines()
-        .filter_map(|l| l.strip_prefix("Would remove "))
-        .map(str::to_string)
-        .collect();
-    let provides: Vec<String> = match crate::prerequisites::registry::load(path)? {
-        Some(reg) => reg.entries.iter().flat_map(|e| e.provides.clone()).collect(),
-        None => Vec::new(),
-    };
-    let gone = ignored_to_remove(&ignored, &provides);
-    // per-item: one git start per 200 paths, not per path
-    for chunk in gone.chunks(200) {
-        let mut args: Vec<&str> = vec!["clean", "-fdXq", "--"];
-        args.extend(chunk.iter().map(String::as_str));
-        // conformance: scoped-cleanup — see above; only paths `git clean -ndX` listed as ignored in this slot.
-        run(&args)?;
-    }
-    Ok(())
 }
 
 impl Slot {
@@ -363,28 +387,87 @@ impl Slot {
         self.k
     }
 
-    /// Records a commit land made in the slot, so the next use knows it for land's own.
-    pub fn note_head(&mut self) {
-        if let Ok(t) = read_tree(&self.path)
-            && !self.rec.knows(&t.head)
-        {
-            self.rec.heads.push(t.head);
-            let _ = write_record(&self.record, &self.rec);
+    /// Switches a slot this value holds and has judged land's own to `target`, leaving no file of the earlier branch: the untracked files
+    /// first (so a file the new commit tracks cannot block the checkout), the record (before the checkout), the checkout, then the ignored
+    /// files except what the new tree keeps warm.
+    fn switch(&mut self, target: &str) -> Result<(), String> {
+        let git = git_at(&self.path);
+        let run = |args: &[&str]| {
+            git.text(args)
+                .map_err(|e| format!("git {} in {}: {e}", args.join(" "), self.path.display()))
+        };
+        pool::clean_untracked(&git)?;
+        write_record(&self.record, &self.rec)?;
+        run(&["checkout", "--quiet", "--detach", target])?;
+        let listed = run(&["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?;
+        let ignored: Vec<String> = listed.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
+        let mut provides: Vec<String> = Vec::new();
+        if let Some(reg) = crate::prerequisites::registry::load(&self.path)? {
+            // What a prerequisite provides stays only while its stamp still matches its inputs at the new commit: `worktree ready` then finds it
+            // current by content. A stale one goes, so it is made again, never mistaken for the new tree's.
+            let stale = crate::prerequisites::stale_provides(&self.path, &reg);
+            provides = reg
+                .entries
+                .iter()
+                .flat_map(|e| e.provides.clone())
+                .filter(|p| !stale.contains(p))
+                .collect();
         }
+        let gone = ignored_to_remove(&ignored, &provides);
+        // per-item: one git start per 200 paths, not per path
+        for chunk in gone.chunks(200) {
+            // conformance: scoped-cleanup — see `pool::clean_untracked`; the pathspec is only paths git listed as ignored in this slot.
+            let mut args: Vec<&str> = vec!["clean", "-fdXq", "--"];
+            args.extend(chunk.iter().map(String::as_str));
+            run(&args)?;
+        }
+        Ok(())
     }
 
-    /// Cuts the slot's build folders to [`BUILD_CAP_BYTES`], while the lock is held and no build runs in them.
-    pub fn cap_builds(&self, dev_targets: Option<&Path>) -> Vec<String> {
-        crate::merge_check::ready_check::scratch::cap_builds_of(&self.path, BUILD_CAP_BYTES, dev_targets)
+    /// Switches the slot this world holds to the commit of its next landing (a second round, or the next branch of a queue): the same switch as
+    /// a claim, for a slot that is already held. The untracked files it has now are its own.
+    pub fn reuse(&mut self, branch: &str, target: &str, run: &str) -> Result<(), String> {
+        let tree = read_tree(&self.path)?;
+        let mut heads = self.rec.heads.clone();
+        if !heads.contains(&tree.head) {
+            heads.push(tree.head);
+        }
+        self.rec = Record {
+            state: State::InUse,
+            run: run.to_string(),
+            branch: branch.to_string(),
+            target: target.to_string(),
+            heads,
+            untracked: None,
+        };
+        self.switch(target)
+    }
+
+    /// Records the commit land itself just made in the slot (the merge of main, the numbering, the growth release; only land's own commits
+    /// are named, never one found there), so the next use knows it.
+    pub fn note_head(&mut self) {
+        let Ok(sha) = git_at(&self.path).text(&["rev-parse", "HEAD"]) else {
+            return;
+        };
+        let sha = sha.trim().to_string();
+        if !self.rec.knows(&sha) {
+            self.rec.heads.push(sha);
+            let _ = write_record(&self.record, &self.rec);
+        }
     }
 }
 
 impl Drop for Slot {
-    /// The landing is over (green, red or stopped): the record says so and keeps the last commit; the checkout stays as it is.
+    /// The landing is over (green, red or stopped): the record says so with the files it left, the slot's build folders are cut to their limit
+    /// while the lock is still held, and the checkout stays as it is. A slot that was skipped writes and cuts nothing.
     fn drop(&mut self) {
-        self.note_head();
+        if self.skipped {
+            return;
+        }
         self.rec.state = State::Ended;
+        self.rec.untracked = untracked_in(&self.path).ok();
         let _ = write_record(&self.record, &self.rec);
+        let _ = crate::merge_check::ready_check::scratch::cap_builds_of(&self.path, BUILD_CAP_BYTES, self.dev_targets.as_deref());
     }
 }
 
