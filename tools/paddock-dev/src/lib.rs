@@ -169,6 +169,7 @@ pub mod deps_cache;
 pub mod escape;
 pub mod health;
 pub mod kept_folders;
+pub mod local_sccache;
 pub mod mutants_gate;
 pub mod plan_graph;
 pub mod repo_model;
