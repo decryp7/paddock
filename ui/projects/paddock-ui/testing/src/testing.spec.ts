@@ -141,6 +141,29 @@ describe('installTestKit', () => {
     });
   });
 
+  it('registers the frame check, an afterAll that asks the window for a frame after each file', () => {
+    const afterAll = vi.spyOn(globalThis as unknown as { afterAll(fn: () => void): void }, 'afterAll').mockImplementation(() => undefined);
+    installTestKit();
+    expect(afterAll).toHaveBeenCalledTimes(1);
+  });
+
+  // The order of the kit's clean-up: stubs are undone before real timers come back. A stub made under fake timers saves the fake as its
+  // original; undone after `useRealTimers()` it writes the dead fake back (the frame function that left the window without frames, run 11095).
+  describe('a frame function stubbed under fake timers and never unstubbed by the test', () => {
+    // These tests leave things behind on purpose, to show that the kit cleans them: the leak detector judges nothing here.
+    installLeakDetector({ mode: 'off' });
+    const realFrame = globalThis.requestAnimationFrame;
+    it('is left stubbed, with the fake clock on', () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('requestAnimationFrame', () => 0);
+      expect(globalThis.requestAnimationFrame).not.toBe(realFrame);
+    });
+    it('is the real one again, and the first test was not failed for it', () => {
+      expect(vi.isFakeTimers()).toBe(false);
+      expect(globalThis.requestAnimationFrame).toBe(realFrame);
+    });
+  });
+
   describe('a spy on the real timer made before fake timers', () => {
     // These tests leave things behind on purpose, to show that the kit cleans them: the leak detector judges nothing here.
     installLeakDetector({ mode: 'off' });

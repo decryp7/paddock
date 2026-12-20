@@ -5,8 +5,8 @@ import { installFrameCheck, noFramesMessage, windowHasFrames, type FrameCheckEnv
 const LIMIT_MS = 150;
 /** The part of a jsdom window the controls use (jsdom ships no types; loaded by name at run time so the build does not need them). */
 interface TestWindow {
-  requestAnimationFrame(cb: () => void): number;
-  cancelAnimationFrame(handle: number): void;
+  readonly requestAnimationFrame: (cb: () => void) => number;
+  readonly cancelAnimationFrame: (handle: number) => void;
   close(): void;
 }
 interface JsdomLike {
@@ -14,12 +14,14 @@ interface JsdomLike {
 }
 const JSDOM_MODULE = 'jsdom';
 const { JSDOM } = (await import(/* @vite-ignore */ JSDOM_MODULE)) as { JSDOM: new (html: string, options: { pretendToBeVisual: boolean }) => JsdomLike };
+/** One frame asked of a control window (a probe of its liveness, not a wait on frame turns). */
+const askFrame = (w: TestWindow, cb: () => void): number => w.requestAnimationFrame.call(w, cb);
 const windows: JsdomLike[] = [];
 function visualWindow(): { dom: JsdomLike; source: FrameSource } {
   const dom = new JSDOM('<!doctype html>', { pretendToBeVisual: true });
   windows.push(dom);
   const w = dom.window;
-  return { dom, source: { request: (cb) => w.requestAnimationFrame(() => cb()), cancel: (h) => w.cancelAnimationFrame(h as number) } };
+  return { dom, source: { request: (cb) => askFrame(w, () => cb()), cancel: (h) => w.cancelAnimationFrame(h as number) } };
 }
 
 describe('windowHasFrames (controls on separate jsdom windows)', () => {
@@ -35,7 +37,7 @@ describe('windowHasFrames (controls on separate jsdom windows)', () => {
   it('sees no frame in a window whose first frame was requested while only setInterval was faked (the check can see this route)', async () => {
     const { dom, source } = visualWindow();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    dom.window.requestAnimationFrame(() => undefined);
+    askFrame(dom.window, () => undefined);
     vi.useRealTimers();
     expect(await windowHasFrames(source, LIMIT_MS)).toBe(false);
   });

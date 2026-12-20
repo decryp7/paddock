@@ -19,12 +19,6 @@ installBrowserMocks(mocks);
 // afterAll before the ones below, so it runs after them; a file's own afterAll that throws skips it for that file.
 installTestKit();
 
-// Specs that stand in for Tauri set its window internals; spec files can share a window, so a leftover stub would make
-// the next spec believe it runs inside Tauri. Every spec starts and ends in a plain browser.
-const dropTauriStub = () => delete (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'];
-beforeEach(dropTauriStub);
-afterEach(dropTauriStub);
-
 // A timed-out test's body keeps running after Vitest moves on; helpers such as `settle()` stop once their test has ended
 // instead of acting on the next test's TestBed (testing/test-lifetime.ts).
 beforeEach(testStarted);
@@ -51,51 +45,6 @@ afterEach((ctx) => {
 });
 installLeakDetector({ mode: 'fail' });
 
-// The page is shared the same way: elements a spec left in the body (a dock with an active tab, an overlay) were read by
-// the next spec (the error logger records the active view's title). TestBed has removed its fixtures by now; every test
-// starts with an empty body.
-beforeEach(() => document.body.replaceChildren());
-
-class ResizeObserverStub {
-  constructor(private readonly cb: ResizeObserverCallback) {}
-  observe(target: Element): void {
-    // Report a (zero-sized) entry so libraries that read `entry.target` (dockview) keep working.
-    this.cb([{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry], this as unknown as ResizeObserver);
-  }
-  unobserve(): void {}
-  disconnect(): void {}
-}
-
-if (!('ResizeObserver' in globalThis)) {
-  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverStub;
-}
-
-if (!window.matchMedia) {
-  window.matchMedia = (query: string) =>
-    ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
-      dispatchEvent: () => false,
-    }) as MediaQueryList;
-}
-
-if (!Element.prototype.setPointerCapture) {
-  Element.prototype.setPointerCapture = () => undefined;
-  Element.prototype.releasePointerCapture = () => undefined;
-}
-
-if (!('PointerEvent' in globalThis)) {
-  class PointerEventPolyfill extends MouseEvent {
-    readonly pointerId: number;
-    constructor(type: string, init: PointerEventInit = {}) {
-      super(type, init);
-      this.pointerId = init.pointerId ?? 1;
-    }
-  }
-  (globalThis as unknown as { PointerEvent: unknown }).PointerEvent = PointerEventPolyfill;
-}
+// Not repeated here, because the kit above does them: the Tauri window stub dropped before and after every test, an empty body at the start
+// of every test (spec files share the page), and the jsdom gaps (matchMedia, ResizeObserver reporting a zero-sized entry for dockview, pointer
+// capture, PointerEvent).
