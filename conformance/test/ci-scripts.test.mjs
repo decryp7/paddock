@@ -544,3 +544,77 @@ test('tauri-bundle: a real macOS signing identity turns the hardened runtime bac
 test('the shared sources the scripts read exist in this checkout', () => {
   assert.ok(existsSync(join(PADDOCK, 'docs/blocks/first-launch.md')));
 });
+
+// ---- scripts/demo/bundle.sh: the npm install ---------------------------------------------------------------------------
+// A demo's installers need the UI workspace and the app's own (the Tauri CLI), not the whole repository's packages (about half of the
+// install, a long stretch on a busy Windows host: run 11242, 480 s against 56 s). The install is still `npm ci` from the lockfile.
+function bundleScriptRepo(t, { npmExit = 0, withModules = false } = {}) {
+  const root = makeTempDir('bundle-npm-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(join(repo, 'scripts', 'demo'), { recursive: true });
+  writeFileSync(join(repo, 'scripts', 'demo', 'bundle.sh'), readFileSync(join(PADDOCK, 'scripts', 'demo', 'bundle.sh')));
+  mkdirSync(join(repo, 'apps', 'shell-demo'), { recursive: true });
+  if (withModules) mkdirSync(join(repo, 'node_modules'));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const calls = join(root, 'calls.log');
+  const stand = (name, text) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  stand('node', 'case "$*" in *" version") echo 1.0.0 ;; esac');
+  stand(
+    'npm',
+    [
+      `echo "npm $*" >> '${calls}'`,
+      'echo "npm http cache zod@https://registry.npmjs.org/zod/-/zod-4.6.6.tgz 1ms (cache hit)"',
+      'echo "npm http cache yargs@https://registry.npmjs.org/yargs/-/yargs-18.1.0.tgz 0ms (cache hit)"',
+      'echo "npm http fetch GET 200 https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz 120ms (cache miss)"',
+      'echo "npm warn retry will retry, attempt 1, with timeout 10000"',
+      `exit ${npmExit}`,
+    ].join('\n'),
+  );
+  stand(
+    'npx',
+    [
+      `echo "npx $*" >> '${calls}'`,
+      'mkdir -p src-tauri/target/release/bundle/deb',
+      ': > src-tauri/target/release/bundle/deb/Demo_1.0.0_amd64.deb',
+    ].join('\n'),
+  );
+  return { repo, calls, bin };
+}
+const runBundleScript = ({ repo, bin }) =>
+  spawnSync('bash', [join(repo, 'scripts', 'demo', 'bundle.sh'), 'shell-demo', 'deb'], {
+    encoding: 'utf8',
+    cwd: repo,
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: repo, TMPDIR: dirname(repo) },
+  });
+
+test('bundle.sh installs only the UI workspace and the app, with the http lines in one group and one summary line', (t) => {
+  const r = bundleScriptRepo(t);
+  const out = runBundleScript(r);
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  const calls = readFileSync(r.calls, 'utf8').split('\n').filter(Boolean);
+  assert.equal(calls[0], 'npm ci --workspace ui --workspace apps/shell-demo --no-audit --no-fund --prefer-offline --loglevel http');
+  assert.equal(calls.filter((c) => c.startsWith('npm ')).length, 1);
+  const lines = out.stdout.split('\n');
+  const open = lines.indexOf('::group::npm ci (ui, apps/shell-demo)');
+  const close = lines.indexOf('::endgroup::');
+  assert.ok(open >= 0 && close > open, 'the install log is one group');
+  assert.ok(lines.slice(open, close).some((l) => l.includes('(cache hit)')), 'the http lines are inside it');
+  assert.ok(!lines.slice(close).some((l) => l.includes('(cache hit)')), 'and not outside');
+  assert.match(out.stdout, /bundle\.sh: npm ci for ui and apps\/shell-demo ended with exit 0 in \d+ s: 2 from the cache, 1 fetched, 1 retries/);
+});
+
+test('bundle.sh stops with npm\'s exit code after the summary line when the install fails, and installs nothing when node_modules is there', (t) => {
+  const failing = bundleScriptRepo(t, { npmExit: 7 });
+  const out = runBundleScript(failing);
+  assert.equal(out.status, 7, out.stdout + out.stderr);
+  assert.match(out.stdout, /ended with exit 7 in \d+ s: 2 from the cache, 1 fetched, 1 retries/);
+  assert.ok(!readFileSync(failing.calls, 'utf8').includes('npx '), 'no build after a failed install');
+  const there = bundleScriptRepo(t, { withModules: true });
+  assert.equal(runBundleScript(there).status, 0);
+  assert.ok(!readFileSync(there.calls, 'utf8').includes('npm '), 'an existing node_modules is not installed again');
+});

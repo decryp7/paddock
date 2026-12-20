@@ -15,8 +15,26 @@ if command -v cygpath >/dev/null; then dir="$(cygpath -u "$dir")"; fi
 # A build folder kept between runs must not hand an older version's installer to this one.
 rm -rf "$dir/release/bundle"
 
-# One npm workspace for the repo (ADR 0014 §1): the root install brings the UI's packages and the app's Tauri CLI.
-[ -d node_modules ] || npm ci
+# One npm workspace for the repo (ADR 0014 §1). Only what the build reads is installed, from the same lockfile and its integrity hashes
+# (`npm ci`, so a tag run is as clean as any): the UI workspace (Angular, which `tauri.conf.json`'s beforeBuildCommand runs) and the app's
+# own, which holds the Tauri CLI. The other apps' and the checks' packages are about half of the install and nothing here reads them.
+# The http lines (cache hit, fetch, retry) go into a collapsed group, and one line says what the install did; on a failure the whole
+# log is above that line.
+if [ ! -d node_modules ]; then
+  npm_log="$(mktemp)"
+  npm_start=$SECONDS
+  echo "::group::npm ci (ui, apps/$app)"
+  npm_rc=0
+  npm ci --workspace ui --workspace "apps/$app" --no-audit --no-fund --prefer-offline --loglevel http >"$npm_log" 2>&1 || npm_rc=$?
+  cat "$npm_log"
+  echo "::endgroup::"
+  npm_cached="$(grep -c '(cache hit)' "$npm_log" || true)"
+  npm_fetched="$(grep -c '^npm http fetch GET 2' "$npm_log" || true)"
+  npm_retries="$(grep -ci 'retry\|attempt [0-9]* failed' "$npm_log" || true)"
+  echo "bundle.sh: npm ci for ui and apps/$app ended with exit $npm_rc in $((SECONDS - npm_start)) s: $npm_cached from the cache, $npm_fetched fetched, $npm_retries retries"
+  rm -f "$npm_log"
+  [ "$npm_rc" -eq 0 ] || exit "$npm_rc"
+fi
 (cd apps/$app && npx tauri build --bundles "$bundles")
 
 # ADR 0032: no binary the Windows installer carries imports the VC++ runtime (the list comes from the Tauri configuration).
