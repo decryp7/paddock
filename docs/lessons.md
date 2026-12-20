@@ -5800,11 +5800,11 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
   `flows.spec.ts:743` passed on the retry: cause found, next entry. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
 
-## The token that writes `./dev` was in the step that compiled it (2026-12-20, fix/dev-tool-publish-token, ER-21)
+## The token that writes `./dev` was in the step that compiled it (2026-12-20, fix/dev-tool-publish-token, ER-54)
 
 - **What was wrong.** `dev-tool.yml` ran `cargo build` with `DEV_TOOL_PUBLISH_TOKEN` in the step's environment, so every dependency's build
   script could read it. The token writes the binary every CI job runs. Found while taking tokens away from install steps; no sign it was used.
-- **Proposed rule, the class in one sentence:** a secret is never given to a step that runs foreign code or leaves a process behind.
+- **The rule (ER-54, decision 820 of 2026-12-20):** a secret goes only to a step that runs no foreign code and leaves no process behind.
   `unset` in the script does not help: the shell that had the secret keeps it in its starting environment, which a child can read.
 - **Now.** The build jobs have no write token; one job that compiles and installs nothing checks the files and uploads them. What a build
   job hands over is data there: compared, never started. The script's `--plan` and `--build` modes refuse to run with the write token.
