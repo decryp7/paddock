@@ -215,8 +215,8 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         ),
         (
             real.replacen(
-                "      - name: Install\n",
-                "      - name: Install\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci",
+                "          ACTIONS_RUNTIME_TOKEN: ''\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n        run: npm ci",
                 1,
             ),
             "runs package code and gets BUILD_INPUTS_TOKEN",

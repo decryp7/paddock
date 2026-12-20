@@ -248,6 +248,7 @@ job	conformance			echo "sccache: this job has no lane ($SEEN)"
 job	conformance			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	conformance			echo "setup-rust: compile cache through the $kit implementation"
 job	conformance			else
+job	conformance			env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 job	conformance			exit 0
 job	conformance			exit 1
 job	conformance			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -289,7 +290,6 @@ job	conformance			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	conformance			rustc --version
 job	conformance			rustup default ""
 job	conformance			sccache --show-stats >/dev/null 2>&1
-job	conformance			sccache --start-server
 job	conformance			sccache --stop-server >/dev/null 2>&1
 job	conformance			sccache --version
 job	conformance			settle ""
@@ -470,6 +470,7 @@ job	crates			echo "sccache: this job has no lane ($SEEN)"
 job	crates			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	crates			echo "setup-rust: compile cache through the $kit implementation"
 job	crates			else
+job	crates			env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 job	crates			exit 0
 job	crates			exit 1
 job	crates			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -513,7 +514,6 @@ job	crates			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	crates			rustc --version
 job	crates			rustup default ""
 job	crates			sccache --show-stats >/dev/null 2>&1
-job	crates			sccache --start-server
 job	crates			sccache --stop-server >/dev/null 2>&1
 job	crates			sccache --version
 job	crates			settle ""
@@ -706,7 +706,7 @@ job	e2e			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	e2e			echo "setup-rust: compile cache through the $kit implementation"
 job	e2e			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	e2e			else
-job	e2e			npm ci
+job	e2e			env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 job	e2e			exit 0
 job	e2e			exit 1
 job	e2e			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -731,6 +731,7 @@ job	e2e			missing=1
 job	e2e			mkdir -p "$DEST"
 job	e2e			mkdir -p "$DIR"
 job	e2e			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
+job	e2e			npm ci
 job	e2e			ok=0
 job	e2e			ok=1
 job	e2e			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
@@ -747,7 +748,6 @@ job	e2e			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	e2e			rustc --version
 job	e2e			rustup default ""
 job	e2e			sccache --show-stats >/dev/null 2>&1
-job	e2e			sccache --start-server
 job	e2e			sccache --stop-server >/dev/null 2>&1
 job	e2e			sccache --version
 job	e2e			settle ""
@@ -934,6 +934,7 @@ job	tools			echo "sccache: this job has no lane ($SEEN)"
 job	tools			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	tools			echo "setup-rust: compile cache through the $kit implementation"
 job	tools			else
+job	tools			env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 job	tools			exit 0
 job	tools			exit 1
 job	tools			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -975,7 +976,6 @@ job	tools			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	tools			rustc --version
 job	tools			rustup default ""
 job	tools			sccache --show-stats >/dev/null 2>&1
-job	tools			sccache --start-server
 job	tools			sccache --stop-server >/dev/null 2>&1
 job	tools			sccache --version
 job	tools			settle ""
@@ -1159,7 +1159,7 @@ job	ui			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	ui			echo "setup-rust: compile cache through the $kit implementation"
 job	ui			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	ui			else
-job	ui			npm ci
+job	ui			env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 job	ui			exit 0
 job	ui			exit 1
 job	ui			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -1185,6 +1185,7 @@ job	ui			mkdir -p "$DEST"
 job	ui			mkdir -p "$DIR"
 job	ui			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
 job	ui			node icons/tools/install.mjs --check
+job	ui			npm ci
 job	ui			ok=0
 job	ui			ok=1
 job	ui			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
@@ -1201,7 +1202,6 @@ job	ui			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	ui			rustc --version
 job	ui			rustup default ""
 job	ui			sccache --show-stats >/dev/null 2>&1
-job	ui			sccache --start-server
 job	ui			sccache --stop-server >/dev/null 2>&1
 job	ui			sccache --version
 job	ui			settle ""
