@@ -390,7 +390,7 @@ fn since_outputs() -> Vec<String> {
         full_ran: false,
         expected: Default::default(),
     };
-    plan.ci_outputs(&[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
+    plan.ci_outputs(&[], &[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
 }
 
 /// The longest Linux job starts first and the short checks share one job (user, 2026-11-25): Gitea gives a runner the waiting job
