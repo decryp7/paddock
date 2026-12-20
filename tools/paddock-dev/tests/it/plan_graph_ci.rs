@@ -155,7 +155,10 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
             .find(|l| l.starts_with("plan scope:"))
             .unwrap()
             .to_string();
-        paddock_dev::run_scope::read(&line).unwrap().unwrap()
+        // The log masks every commit id as `<sha>`; the `bundles` record's head must read as one.
+        paddock_dev::run_scope::read(&line.replace("<sha>", &"0".repeat(40)))
+            .unwrap()
+            .unwrap()
     };
     let out = |case: &str, k: &str| got[case]["outputs"][k].as_str().map(str::to_string);
     for (case, _) in &cases {

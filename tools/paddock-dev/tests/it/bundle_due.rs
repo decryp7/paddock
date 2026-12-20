@@ -96,14 +96,20 @@ fn graph_every_file_an_installer_is_made_from_makes_it_due_and_a_code_change_doe
 }
 
 /// The files that change what every installer is built with mark everything (the planner cannot decide: due, never "not due"):
-/// the pinned Rust version, the root manifest, the build image's declaration.
+/// the pinned Rust version and the build image. The root npm manifest and lockfile are, since they bring the bundler (`installer-npm-tree`).
 #[test]
-fn graph_the_toolchain_and_the_root_manifest_make_every_installer_due() {
+fn graph_the_toolchain_and_the_build_image_make_every_installer_due() {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
     let capable = paddock_dev::plan_ci::bundle_capable(&graph);
-    for file in ["rust-toolchain.toml", "package.json", "ci-image/VERSION"] {
+    for file in [
+        "rust-toolchain.toml",
+        "ci-image/VERSION",
+        "ci-image/Dockerfile",
+        "package.json",
+        "package-lock.json",
+    ] {
         let plan = plan_of(&root, file);
         for app in &capable {
             assert!(
@@ -188,5 +194,23 @@ fn the_nightlys_plan_of_ci_yml_holds_the_demos_bundle_legs() {
             ["ubuntu-latest", "windows-latest", "macos-latest"],
             "{app}'s legs in the nightly's plan: {legs:?}"
         );
+    }
+}
+
+/// Positive control of the test above: a text change that touches no npm file, no toolchain and no installer input leaves the demos'
+/// installers not due, so "due" is a decision of the planner, not a constant.
+#[test]
+fn graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due() {
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    for file in ["docs/rules.md", "README.md"] {
+        let plan = plan_of(&root, file);
+        for app in paddock_dev::plan_ci::bundle_capable(&graph) {
+            assert!(
+                !due(&plan, &app),
+                "{app}: a change to {file} must not make its installers due: {plan}"
+            );
+        }
     }
 }

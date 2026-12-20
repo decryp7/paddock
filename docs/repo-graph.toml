@@ -406,6 +406,26 @@ adds = true
 except = ["apps/*/src-tauri/agent/tests/**", "apps/*/src-tauri/agent/target/**"]
 
 [[input]]
+# The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they bring @tauri-apps/cli, the program that makes the bundles, and
+# the front end the bundles hold, so a change can break a bundle. Measured on main 2026-12-20: 0 changes to either file in the last 30 days
+# (585 first-parent commits), so every one is rare and worth the Windows and macOS builds. If Renovate brings more of them, narrow this to the
+# lock lines of @tauri-apps/* (the `npm-lock` extractor) then, not now.
+name = "installer-npm-tree"
+files = ["/package.json", "/package-lock.json"]
+reaches = ["apps"]
+reach = "release"
+adds = true
+
+[[input]]
+# The image the installers are built in (rule 54, decision 784 (e)): a change to it can change what every app's installer holds, so it
+# makes the installers of every app that declares them due. The pinned Rust version (/rust-toolchain.toml) already marks everything.
+name = "installer-build-image"
+files = ["ci-image/**"]
+reaches = ["apps"]
+reach = "release"
+adds = true
+
+[[input]]
 name = "icon-tools"
 files = ["icons/tools/**", "icons/package.json"]
 reaches = ["apps"]
