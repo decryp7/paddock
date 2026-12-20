@@ -2058,19 +2058,22 @@ mod tests {
     fn a_size_limit_removes_the_oldest_real_folders_but_never_one_with_a_live_owner() {
         let root = tempfile::tempdir().unwrap();
         let now = std::time::SystemTime::now();
-        let make = |name: &str, age_days: u64| {
+        // The owner file is written before the folder's time is set: a write into a folder changes its time.
+        let make = |name: &str, age_days: u64, owner: bool| {
             let d = root.path().join(name);
             std::fs::create_dir(&d).unwrap();
             std::fs::write(d.join("events.clef"), vec![b'x'; 60]).unwrap();
+            if owner {
+                std::fs::write(d.join("owner"), "4242\n").unwrap();
+            }
             std::fs::File::open(&d)
                 .unwrap()
                 .set_modified(now - Duration::from_secs(age_days * 24 * 3600))
                 .unwrap();
             d
         };
-        let oldest = make("a-oldest", 5);
-        std::fs::write(oldest.join("owner"), "4242\n").unwrap();
-        let (b, c, newest) = (make("b", 4), make("c", 3), make("d-newest", 0));
+        let oldest = make("a-oldest", 5, true);
+        let (b, c, newest) = (make("b", 4, false), make("c", 3, false), make("d-newest", 0, false));
         let keep = Retention {
             newest: 1,
             max_age: Duration::from_secs(14 * 24 * 3600),

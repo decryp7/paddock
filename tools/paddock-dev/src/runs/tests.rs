@@ -287,7 +287,15 @@ fn a_recorded_run_goes_through_the_client_to_a_trace_with_every_job_and_step() {
         .clone();
     for j in &jobs {
         let name = j["name"].as_str().unwrap();
-        assert_eq!(of(&t, name, "queue").len(), 1, "{name}: its wait for a runner");
+        if j["conclusion"] == "skipped"
+            && j["started_at"]
+                .as_str()
+                .is_none_or(|t| t.starts_with("0001") || t.starts_with("1970"))
+        {
+            assert_eq!(of(&t, name, "job").len(), 1, "{name}: a skipped job is one point");
+            continue;
+        }
+        assert_eq!(of(&t, name, "queue").len(), 1, "{name}: its wait");
         let steps = j["steps"].as_array().unwrap().len();
         let drawn = of(&t, name, "steps")
             .iter()

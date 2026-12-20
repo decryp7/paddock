@@ -41,6 +41,7 @@ Commands:
   hook              Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`
   setup             Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
   hooks             Put the hook binary and its shim in place
+  runs              Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have
 
 Options:
       --json     Write exactly one JSON object to standard output (errors included)
@@ -2970,3 +2971,28 @@ Options:
       --root <ROOT>  The repository root (default: the top level of the current folder)
       --base <BASE>  The revision the launcher is read from [default: origin/main]
   -h, --help         Print help
+
+=== runs
+Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have
+
+Usage: dev runs [OPTIONS] <COMMAND>
+
+Commands:
+  open  Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== runs open
+Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
+
+Usage: dev runs open [OPTIONS] --ci <RUN> --out <FILE>
+
+Options:
+      --ci <RUN>         The CI run to draw (the id `./dev ci dispatch` printed, `run <id>`)
+      --json             Write exactly one JSON object to standard output (errors included)
+      --out <FILE>       The trace file to write
+      --repo <REPO>      The repository [default: decryp7/paddock]
+      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
+  -h, --help             Print help
