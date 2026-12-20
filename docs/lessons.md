@@ -5813,7 +5813,9 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **Class: a control that moves under the pointer while its view loads** (Debrief's ADR 0061; before it the timeline header, the toasts and the AI chip). The test for it is now one
   kit helper, `pressAcrossLoad`, used by Debrief and Dyno. Open, all in Dyno: Network (44 px down, when the summary arrives) and Counters (27 px right, when the number
   of sets arrives), found by a probe of 21 pages with the mock's data; and, below the same score on Health, the list's sortable headers, "Try again" and "Turn on
-  administrator readings". Those still move: they have no disabled state to show, and hiding the list until the score is there would take away what can already be read.
+  administrator readings". Those still move: `dy-reading-source` and `pd-table` have no input yet
+  to disable them while the page loads (the table's `loading` state swaps its rows for a skeleton and leaves the headers usable), and hiding the list
+  until the score is there would take away what can already be read.
 - **"It is loaded" is not "this visit has its answer".** The first fix asked the shared store whether there is a score. Coming from the Dashboard there is one, and Health
   reads it again: the filters were usable at once and the new score could still push them. A page waits for the end of its own read, and the store ends a read only when the
   newest one has answered: an older answer that arrives last is dropped (it used to win).
