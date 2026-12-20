@@ -119,7 +119,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   run, with the train yield and the 192 h bound of schedule-skip; (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
   and its job summary says `NOT MEASURED: nothing ran, the green mark of this run is its plan job only`. Every reader of this repository
   already counts such a run as not complete (its scope line declares `ran` as nothing); only Gitea's own conclusion says success, so read
-  a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25): those of debrief-bench, debrief-fuzz, debrief-corpus and debrief-mutants, pass `app: debrief` to the schedule-skip
+  a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25): those of debrief-bench, debrief-fuzz and debrief-corpus, pass `app: debrief` to the schedule-skip
   action (`./dev ci schedule-skip --app debrief`), which ends it with a notice while Debrief is inactive. Making the app active again
   turns its schedule back on with no edit of the workflow.
 - **Text audits of an inactive app (user decision 270, 2026-12-05).** The set above stays: CI plans nothing of an inactive app. A test of an app that

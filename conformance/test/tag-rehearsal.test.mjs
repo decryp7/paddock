@@ -1,4 +1,4 @@
-// The tag rehearsal (.gitea/workflows/tag-rehearsal.yml; user, 2026-11-20): a tag's release path run daily without a tag, a release or a publish.
+// The tag rehearsal (.gitea/workflows/tag-rehearsal.yml; user, 2026-11-20): a tag's release path run by hand without a tag, a release or a publish.
 // Two release-path failures showed only on a real tag (run 8384: a bare `dev` spawn; run 8395: Dyno's macOS helper unsigned in the key-stripped hook).
 // Every control here is paired with its positive control: the check is shown to go red when the thing it watches is removed.
 import assert from 'node:assert/strict';
@@ -220,16 +220,14 @@ test('tag-rehearsal.yml: each app calls app-release.yml with rehearsal: true and
   }
 });
 
-test('tag-rehearsal.yml: one app at a time (chained, ER-24), after the guard; a train in CI skips it; the verdict is red with the step named', () => {
+test('tag-rehearsal.yml: one app at a time (chained, ER-24), after the guard; the verdict is red with the step named', () => {
   // the paddock-setup Windows tests run first, as a real Dyno or Pitwall tag waits for them (named difference 6 is not needed)
   assert.deepEqual(needsOf(job(rehearsal, 'rehearse-setup-windows-tests')), ['guard', 'tag-checks']);
   assert.equal(job(rehearsal, 'rehearse-setup-windows-tests').uses, './.gitea/workflows/setup-windows-tests.yml');
   assert.deepEqual(needsOf(job(rehearsal, 'rehearse-dyno')), ['guard', 'tag-checks', 'rehearse-setup-windows-tests']);
   for (const app of ['dyno', 'pitwall']) assert.ok(needsOf(job(loadWorkflow(`${app}-release.yml`), 'release')).includes('setup-windows-tests'), `${app}'s tag needs the Windows tests, so the rehearsal runs them`);
   for (let i = 1; i < APPS.length; i++) assert.deepEqual(needsOf(job(rehearsal, `rehearse-${APPS[i]}`)), ['guard', `rehearse-${APPS[i - 1]}`]);
-  for (const app of APPS) assert.match(expr(job(rehearsal, `rehearse-${app}`).if), /needs\.guard\.outputs\.skip != 'true'/);
-  const guard = job(rehearsal, 'guard');
-  assert.ok(stepsOf(guard).some((s) => s.uses === './.gitea/actions/schedule-skip' && s.with.workflow === 'tag-rehearsal.yml'));
+  for (const app of APPS) assert.match(expr(job(rehearsal, `rehearse-${app}`).if), /needs\.guard\.result == 'success'/);
   const verdict = job(rehearsal, 'verdict');
   assert.match(expr(verdict.if), /^always\(\)/);
   assert.match(stepsOf(verdict)[0].run, /::error::tag rehearsal: failed step\(s\)/);
@@ -288,9 +286,9 @@ test('rehearsal guard: fails at once with an ::error:: when rehearsal is request
   assert.doesNotMatch(JSON.stringify(appRelease), /inputs\.rehearsal(?! (==|!=) true)/);
 });
 
-test('verdict: a skipped night skips the job (never green); cancelled, failed and not-run are named on their own lines', () => {
+test('verdict: cancelled, failed and not-run are named on their own lines', () => {
   const v = job(rehearsal, 'verdict');
-  assert.equal(expr(v.if), "always() && needs.guard.outputs.skip != 'true'");
+  assert.equal(expr(v.if), 'always()');
   const script = stepsOf(v)[0].run;
   const needsOf_ = (o) => Object.fromEntries(Object.entries(o).map(([k, r]) => [k, { result: r, outputs: {} }]));
   const dir = mkdtempSync(join(tmpdir(), 'rehearsal-verdict-'));

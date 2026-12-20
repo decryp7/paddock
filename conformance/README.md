@@ -286,7 +286,7 @@ side: `paddock_build::Build` (build.rs: the Windows manifest in every binary, em
 ## Hardening workflows (plan X41)
 
 The reusable fuzz, mutation and never-panics workflows of the separate repositories were deleted when nothing called them (ADR 0060); Debrief's own
-`debrief-fuzz.yml` runs them for Debrief. C36 finds parser crates without a fuzz target or a never-panics test; `paddock_testkit::{corpus,
+`debrief-fuzz.yml` only does the fuzzing for Debrief (mutation testing is `mutants.yml`, over `tools/paddock-dev` and `crates/`). C36 finds parser crates without a fuzz target or a never-panics test; `paddock_testkit::{corpus,
 never_panics}` is the dependency-free test for a parser. Debrief's `corpus.yml` stays in Debrief (its data and pins are its own); the
 `plan` and `nightly-mark` actions it hand-copied are the shared ones.
 
