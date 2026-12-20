@@ -404,3 +404,84 @@ fn a_landing_drops_the_trains_sync_worktrees_and_branches_of_every_named_member_
         again.json
     );
 }
+
+/// The folder name `kept_folders::test_tmp_folder` gives a worktree: 8 hex digits of an FNV-1a hash of its resolved path.
+fn test_tmp_name(worktree: &Path) -> String {
+    let path = paddock_env::winpath::real(worktree).unwrap();
+    let hash = path
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{:08x}", hash & 0xffff_ffff)
+}
+
+/// A worktree's test temp folder with a test clone inside, as `./dev throttle` leaves it.
+fn test_tmp_with_clone(fx: &Fixture, w: &Path) -> PathBuf {
+    let dir = fx.root.join("tt").join(test_tmp_name(w));
+    std::fs::create_dir_all(dir.join("full-checkout-abc")).unwrap();
+    fx.git(&dir.join("full-checkout-abc"), &["init", "-q"]);
+    std::fs::write(dir.join("full-checkout-abc/untracked.txt"), "x").unwrap();
+    let link = paddock_env::winpath::real(w).unwrap();
+    std::fs::write(
+        dir.join(".paddock-owner.toml"),
+        format!(
+            "version = 1\nkind = \"build\"\nowner = \"dev:test-tmp\"\nbranch = \"\"\nhead = \"\"\ncreated = \"2026-12-01T00:00:00Z\"\n\
+             last_used = \"2026-12-01T00:00:00Z\"\nrepo = \"\"\nlink = \"{}\"\n",
+            link.display()
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+/// Decision of 2026-12-20: a test temp folder of a worktree that is gone is judged by one rule. While the rule is off a drop leaves
+/// the folder and says why; `disk clean` lists it in a dry run and removes it only with `--apply --orphan-test-temp`.
+#[test]
+fn a_dropped_worktrees_test_clone_folder_is_listed_by_a_dry_run_and_removed_only_when_asked() {
+    let fx = Fixture::new();
+    let w = fx.add("w1");
+    let dir = test_tmp_with_clone(&fx, &w);
+    let other = fx.add("w2");
+    let alive = test_tmp_with_clone(&fx, &other);
+    assert_eq!(fx.dev(&["worktree", "claim", p(&w), "--agent", "a"]).code, 0);
+    fx.commit_in(&w, "x.txt");
+    fx.git(&w, &["push", "-q", "origin", "HEAD:refs/heads/w1"]);
+    let r = fx.dev(&["worktree", "drop", p(&w), "--agent", "a"]);
+    assert_eq!(r.code, 0, "{} {}", r.json, r.err);
+    assert!(!w.exists());
+    assert!(dir.exists(), "the rule is off: a drop only reports: {}", r.json);
+    assert!(r.json.to_string().contains("not active"), "{}", r.json);
+
+    let index = fx.root.join("index.sqlite");
+    let clean = |extra: &[&str]| {
+        let mut args = vec!["disk", "clean"];
+        args.extend_from_slice(extra);
+        args.extend(["--root", p(&fx.root), "--index", p(&index), "--live-hours", "0", "--jobs", "2"]);
+        super::run_of(fx.cmd(&fx.primary, &args).output().unwrap())
+    };
+    let dry = clean(&["--dry-run"]);
+    assert_eq!(dry.code, 0, "{} {}", dry.json, dry.err);
+    let list = &dry.json["orphan_test_temp"];
+    assert_eq!(list["removed"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["removed"][0]["path"], p(&dir), "{list}");
+    assert!(list["removed"][0]["worktree"].as_str().unwrap().ends_with("w1"), "{list}");
+    assert!(list["bytes"].as_u64().unwrap() > 0);
+    let live = list["kept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["path"] == p(&alive))
+        .expect("the live one is listed as kept");
+    assert!(live["reason"].as_str().unwrap().contains("still exists"), "{list}");
+    assert!(dir.exists() && alive.exists(), "a dry run removes nothing");
+
+    let plain = clean(&["--apply"]);
+    assert_eq!(plain.code, 0, "{} {}", plain.json, plain.err);
+    assert!(dir.exists(), "--apply alone does not turn the rule on");
+
+    let go = clean(&["--apply", "--orphan-test-temp"]);
+    assert_eq!(go.code, 0, "{} {}", go.json, go.err);
+    assert!(!dir.exists(), "{}", go.json);
+    assert!(alive.exists(), "the folder of a worktree that exists stays");
+    assert!(other.exists());
+}

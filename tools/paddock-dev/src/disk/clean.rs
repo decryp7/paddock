@@ -35,6 +35,10 @@ pub struct CleanArgs {
     /// for typing.
     #[arg(long, hide = true, requires = "apply")]
     pub scheduled: bool,
+    /// With `--apply`: also remove the test temp folders of worktrees that are gone (`kept_folders::orphan_tmp`, decision of
+    /// 2026-12-20). Off unless given; the self-scheduled clean never passes it. A dry run always lists them.
+    #[arg(long)]
+    pub orphan_test_temp: bool,
     /// The gen-check cap in bytes, for a test that cannot make 200 GiB (the production cap is
     /// [`crate::kept_folders::gen_check::CAP_BYTES`]). Not for typing.
     #[arg(long, hide = true, value_name = "BYTES")]
@@ -139,6 +143,75 @@ fn cap_gen_check(s: &Settings, apply: bool, cap: Option<u64>, note: &mut dyn FnM
     (data, text)
 }
 
+/// The test temp folders of worktrees that are gone ([`crate::kept_folders::orphan_tmp`]): listed always (path, size, worktree, why;
+/// then the kept ones with their reason), removed only with `--apply --orphan-test-temp`.
+fn orphan_test_temp(s: &Settings, a: &CleanArgs, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
+    use crate::kept_folders::orphan_tmp;
+    let commons: Vec<std::path::PathBuf> = {
+        let mut v: Vec<String> = discover(s)
+            .into_iter()
+            .filter_map(|f| f.record)
+            .filter(|r| r.kind == Kind::Worktree && !r.repo.is_empty())
+            .map(|r| r.repo)
+            .collect();
+        v.sort();
+        v.dedup();
+        v.into_iter().map(std::path::PathBuf::from).collect()
+    };
+    let facts = orphan_tmp::Facts::live(&commons);
+    let remove = a.apply && a.orphan_test_temp;
+    let (mut text, mut gone, mut kept, mut total) = (String::new(), Vec::new(), Vec::new(), 0u64);
+    for root in &s.roots {
+        let found = orphan_tmp::scan(root, &facts);
+        for (o, bytes) in found.orphans {
+            let p = o.path.display().to_string();
+            let result = if remove {
+                orphan_tmp::remove(root, &o.path, &facts).map(|_| ())
+            } else {
+                Ok(())
+            };
+            match result {
+                Ok(()) => {
+                    let verb = if remove { "removed" } else { "would remove" };
+                    note(&format!(
+                        "disk clean: {verb} {p} ({}, test temp folder of {})",
+                        gib(bytes),
+                        o.worktree
+                    ));
+                    text.push_str(&format!(
+                        "{verb} {p} ({}, test temp folder of {}: {})\n",
+                        gib(bytes),
+                        o.worktree,
+                        o.why
+                    ));
+                    gone.push(json!({"path": p, "bytes": bytes, "worktree": o.worktree, "why": o.why, "dry_run": !remove}));
+                    total += bytes;
+                }
+                Err(why) => {
+                    text.push_str(&format!("keep {p} ({why})\n"));
+                    kept.push(json!({"path": p, "reason": why}));
+                }
+            }
+        }
+        for (p, why) in found.kept {
+            text.push_str(&format!("keep {} ({why})\n", p.display()));
+            kept.push(json!({"path": p.display().to_string(), "reason": why}));
+        }
+    }
+    text.push_str(&format!(
+        "Test temp folders of worktrees that are gone: {} {} folder(s), {}{}\n",
+        if remove { "removed" } else { "would remove" },
+        gone.len(),
+        gib(total),
+        if a.apply && !remove {
+            " (not removed: add --orphan-test-temp)"
+        } else {
+            ""
+        }
+    ));
+    (json!({"removed": gone, "kept": kept, "bytes": total, "applied": remove}), text)
+}
+
 /// Runs `clean`.
 pub fn run(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn FnMut(&str)) -> Result<Report, CliError> {
     run_with(a, env, note, &mut |_| {})
@@ -179,7 +252,13 @@ pub fn run_with(
     text.push_str(&released_text);
     let (capped, capped_text) = cap_gen_check(&s, a.apply, a.gen_check_cap, note);
     text.push_str(&capped_text);
+    let (orphan_tmp, orphan_tmp_text) = orphan_test_temp(&s, a, note);
+    text.push_str(&orphan_tmp_text);
     for f in discover(&s) {
+        // A test temp folder is judged above, by its own rule.
+        if f.record.as_ref().is_some_and(|r| r.owner == crate::kept_folders::TEST_TMP_OWNER) {
+            continue;
+        }
         // The clock and the processes are read again for every folder: a long clean must not judge by what it saw minutes ago.
         let ctx = context(&s, crate::worktree::note::now_secs());
         let state = inspect(&f.path, f.record.as_ref(), &ctx).state;
@@ -345,7 +424,7 @@ pub fn run_with(
         None => json!({"skipped": "no TMPDIR, TEMP or TMP: the temp folder is not swept here (`./dev disk temp --root <folder>`)"}),
     };
     Ok(Report::new(
-        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "released_locks": released, "gen_check": capped}),
+        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "released_locks": released, "gen_check": capped, "orphan_test_temp": orphan_tmp}),
         text,
     ))
 }
@@ -406,6 +485,7 @@ mod tests {
             apply: false,
             dry_run: false,
             scheduled: false,
+            orphan_test_temp: false,
             gen_check_cap: None,
         };
         (d, a)
