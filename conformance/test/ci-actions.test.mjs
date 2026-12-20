@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, lstatSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { executableIn, platformId } from '../ci/install-test-browser.mjs';
 import { isMain } from '../src/util/is-main.mjs';
 import { productionLines } from '../src/util/rust-test-items.mjs';
@@ -290,6 +290,42 @@ function runToolchainStep(env, { toolchains = '', components = '', targets = '',
   return { status: r.status, out: r.stdout + r.stderr, calls: existsSync(calls) ? read(calls) : '' };
 }
 
+describe('the slow steps and the setup-rust steps run together', { concurrency: true }, () => {
+// The step that hangs takes its whole limit (20 s of the register's "script-phase": the limit bounds every phase, so it cannot be short).
+// It starts first in a group that runs together (`concurrency`), and the synchronous tests of the group (the setup-rust ones, 4 s each) run
+// while its process waits: the file takes the time of the longest, not the sum, and a run of one selected test starts nothing else. The
+// environment is its own: a folder, a PATH and a process of its own, no change to this process's.
+test('stable-workspace ends a hung phase with one ::error:: line naming it, and logs the duration of every phase', async () => {
+  const root = stableFixture();
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  // `mv` waits for ever, as on a runner where a process left from an earlier job holds a file.
+  writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "waiting for a lock" >&2\nexec sleep 120\n', { mode: 0o755 });
+  const limit = testLimitClass('script-phase').ms / 1000;
+  const script = join(PADDOCK, 'conformance', 'ci', 'host', 'stable-workspace.sh');
+  const ws = join(root, 'work', 'abc', 'hostexecutor');
+  const r = await new Promise((resolve) => {
+    const child = spawn('bash', ['-e', '-o', 'pipefail', script], {
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: join(root, 'home'), RUNNER_OS: 'macOS', PADDOCK_CI_SLOT: 's1', GITHUB_WORKSPACE: ws, GITHUB_ENV: join(root, 'github-env'), NAME: 'decryp7/paddock-crate', PADDOCK_STABLE_WORKSPACE_TIMEOUT: String(limit) },
+      cwd: ws,
+    });
+    let stdout = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.on('close', (status) => resolve({ status, stdout }));
+  });
+  // The test asserts no elapsed time (ER-12): the one ::error:: line that names the phase proves the step ended by its limit, because the
+  // sleeping mv would otherwise end it with the move done.
+  assert.notEqual(r.status, 0);
+  const errors = r.stdout.split('\n').filter((l) => l.startsWith('::error::'));
+  assert.equal(errors.length, 1, r.stdout);
+  assert.match(errors[0], new RegExp(`stable-workspace: 'move the checkout to .*decryp7_paddock-crate-s1' did not finish within ${limit} s`));
+  assert.match(errors[0], /waiting for a lock/, 'the last output of the phase is in the message');
+  assert.match(errors[0], /Next step:/);
+  assert.match(r.stdout, /stable-workspace: resolve the job slot's kept folder: done in \d+ s/);
+  assert.ok(!lstatSync(join(root, 'work', 'abc', 'hostexecutor')).isSymbolicLink());
+});
+
+
 // ADR 0090 D5(b): the version lives once, in the root rust-toolchain.toml; the step reads it when the job names no toolchain.
 test('setup-rust takes its toolchain from rust-toolchain.toml unless the job names one, and the repo pins one', () => {
   const pin = read(join(PADDOCK, 'rust-toolchain.toml'));
@@ -334,6 +370,19 @@ test('dev run_bounded polls in tenths of a second and keeps its limit in seconds
   const hung = run(`run_bounded 2 sh -c 'while :; do :; done'; echo rc=$?`);
   assert.match(hung.stdout, /rc=124/, hung.stderr);
   assert.equal(read(log).trim().split('\n').length, 20, 'the limit is 2 s of tenth-second polls');
+  // A `sleep` without fractions (it refuses `0.1`) polls by the whole second, and the limit still counts seconds: 2 s are exactly 2 calls.
+  writeFileSync(join(bin, 'sleep'), `#!/bin/sh\ncase "$1" in *.*) exit 1;; esac\necho "$1" >> '${log}'\ntouch '${flag}'\nexit 0\n`, { mode: 0o755 });
+  rmSync(log, { force: true });
+  rmSync(flag, { force: true });
+  const whole = run(`run_bounded 2 sh -c 'while :; do :; done'; echo rc=$?`);
+  assert.match(whole.stdout, /rc=124/, whole.stderr);
+  assert.deepEqual(read(log).trim().split('\n'), ['1', '1'], 'two whole-second polls end a 2 s limit');
+  // ... and a command that ends during the first whole-second poll is waited for and its status returned.
+  rmSync(log, { force: true });
+  rmSync(flag, { force: true });
+  const done = run(`run_bounded 30 sh -c 'while [ ! -f "${flag}" ]; do :; done; exit 3'; echo rc=$?`);
+  assert.match(done.stdout, /rc=3/, done.stderr);
+  assert.deepEqual(read(log).trim().split('\n'), ['1']);
 });
 
 // A rust-toolchain.toml outranks `rustup default`, so the step settles on one toolchain with RUSTUP_TOOLCHAIN (which outranks the file):
@@ -384,6 +433,7 @@ test('setup-rust settles the toolchain every later step runs through RUSTUP_TOOL
   );
   assert.match(o.calls, new RegExp(`toolchain install ${channel.replace(/\./g, '\\.')} `));
   assert.match(envOf(other), new RegExp(`^RUSTUP_TOOLCHAIN=${channel.replace(/\./g, '\\.')}$`, 'm'));
+});
 });
 
 test('the dated-nightly fuzz workflow names its toolchain in the fuzz job only; no workflow sets RUSTUP_TOOLCHAIN for every job', () => {
@@ -893,47 +943,6 @@ test('stable-workspace keeps a clone at the stable path at the checkout\'s commi
   assert.equal(readFileSync(join(stable, 'Cargo.toml'), 'utf8'), 'y');
   assert.equal(git(stable, 'rev-parse', 'HEAD'), git(ws, 'rev-parse', 'HEAD'));
   assert.ok(!existsSync(join(stable, 'left-over.rs')));
-});
-
-// CI run 7467 (spotter, Windows): the step printed nothing for over an hour and blocked the runner. Every phase is bounded now:
-// a hang ends in one ::error:: line that names the phase, and every phase logs its duration (ER-27).
-// The hung phase takes its whole limit (20 s of the register's "script-phase": the limit bounds every phase, so it cannot be short), so the step
-// starts when this file loads and the test below only waits for its end: the other tests of the file run meanwhile (ER-20: nothing else
-// waits for it). The environment is its own: a folder of its own, a PATH of its own, no change to this process's.
-const hungStable = (() => {
-  const root = stableFixture();
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  // `mv` waits for ever, as on a runner where a process left from an earlier job holds a file.
-  writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "waiting for a lock" >&2\nexec sleep 120\n', { mode: 0o755 });
-  // The limit bounds every phase, so it must stay above the slowest healthy one on a busy machine: the class "script-phase" of
-  // docs/test-time-limits.json (decision 392).
-  const limit = testLimitClass('script-phase').ms / 1000;
-  const script = join(PADDOCK, 'conformance', 'ci', 'host', 'stable-workspace.sh');
-  const ws = join(root, 'work', 'abc', 'hostexecutor');
-  const child = spawn('bash', ['-e', '-o', 'pipefail', script], {
-    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: join(root, 'home'), RUNNER_OS: 'macOS', PADDOCK_CI_SLOT: 's1', GITHUB_WORKSPACE: ws, GITHUB_ENV: join(root, 'github-env'), NAME: 'decryp7/paddock-crate', PADDOCK_STABLE_WORKSPACE_TIMEOUT: String(limit) },
-    cwd: ws,
-  });
-  let stdout = '';
-  child.stdout.on('data', (d) => { stdout += d; });
-  const done = new Promise((resolve) => child.on('close', (status) => resolve({ status, stdout })));
-  return { root, limit, done };
-})();
-
-test('stable-workspace ends a hung phase with one ::error:: line naming it, and logs the duration of every phase', async () => {
-  const { root, limit, done } = hungStable;
-  // The test asserts no elapsed time (ER-12): the one ::error:: line that names the phase proves the step ended by its limit, because the
-  // sleeping mv would otherwise end it with the move done.
-  const r = await done;
-  assert.notEqual(r.status, 0);
-  const errors = r.stdout.split('\n').filter((l) => l.startsWith('::error::'));
-  assert.equal(errors.length, 1, r.stdout);
-  assert.match(errors[0], new RegExp(`stable-workspace: 'move the checkout to .*decryp7_paddock-crate-s1' did not finish within ${limit} s`));
-  assert.match(errors[0], /waiting for a lock/, 'the last output of the phase is in the message');
-  assert.match(errors[0], /Next step:/);
-  assert.match(r.stdout, /stable-workspace: resolve the job slot's kept folder: done in \d+ s/);
-  assert.ok(!lstatSync(join(root, 'work', 'abc', 'hostexecutor')).isSymbolicLink());
 });
 
 // Runs 7706 to 7761 (d7-mac-mini, work folder on the internal disk, CI home on d7): `mv` across volumes copies the whole
