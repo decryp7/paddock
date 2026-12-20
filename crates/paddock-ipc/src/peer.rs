@@ -1789,23 +1789,21 @@ mod tests {
     /// and so did the error every call got.
     #[test]
     fn the_side_that_decides_to_close_has_its_reason_recorded_not_the_readers() {
-        let closers: [(fn(&Peer), &str, &str); 2] = [
-            (Peer::close, "code=stopping ", "was closed by this side"),
-            (
-                |p| {
-                    p.stalled();
-                },
-                "code=stalled ",
-                "stopped reading for",
-            ),
-        ];
-        for (close, code, why) in closers {
+        fn check(close: fn(&Peer), code: &str, why: &str) {
             let (peer, _) = closed_while_the_reader_sees_the_end(close);
             let line = end_line(&peer);
             assert!(line.contains(code) && line.contains(why), "{line}");
             let reason = peer.closed().unwrap().to_string();
             assert!(reason.contains(why), "{reason}");
         }
+        check(Peer::close, "code=stopping ", "was closed by this side");
+        check(
+            |p| {
+                p.stalled();
+            },
+            "code=stalled ",
+            "stopped reading for",
+        );
     }
 
     /// A send that finds the queue shut gets the reason of the close, not a bare "gone": the reason is recorded before the queue shuts.
