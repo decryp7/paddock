@@ -280,7 +280,7 @@ fn a_recorded_run_goes_through_the_client_to_a_trace_with_every_job_and_step() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/green-full-v3");
     let mut fake = Fake::from_dir(&dir, "example/paddock");
     let mut client = Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t");
-    let t = collect(&mut client, 9180, None).unwrap();
+    let t = collect(&mut client, 9180, None, NOW).unwrap();
     let jobs: Vec<Value> = serde_json::from_slice::<Value>(&std::fs::read(dir.join("jobs-9180.json")).unwrap()).unwrap()["jobs"]
         .as_array()
         .unwrap()
@@ -307,7 +307,7 @@ fn a_recorded_run_goes_through_the_client_to_a_trace_with_every_job_and_step() {
 fn a_run_the_server_does_not_have_is_an_error_naming_it() {
     let mut fake = Fake::default();
     let mut client = Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t");
-    let e = collect(&mut client, 5, None).unwrap_err();
+    let e = collect(&mut client, 5, None, NOW).unwrap_err();
     assert!(e.contains("run 5"), "{e}");
 }
 
