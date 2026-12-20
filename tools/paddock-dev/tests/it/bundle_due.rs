@@ -197,6 +197,7 @@ fn the_nightlys_plan_of_ci_yml_holds_the_demos_bundle_legs() {
     for l in &legs {
         let empty = l["image"].as_str().unwrap().is_empty();
         assert_eq!(l["os"] == "ubuntu-latest", !empty, "a leg's image is empty exactly off Linux: {l}");
+        assert_eq!(l["registry"].as_str().unwrap().is_empty(), empty, "and so is its registry: {l}");
     }
     for app in ["shell-demo", "workbench-demo"] {
         let oses: Vec<&str> = legs.iter().filter(|l| l["app"] == app).map(|l| l["os"].as_str().unwrap()).collect();
@@ -207,11 +208,13 @@ fn the_nightlys_plan_of_ci_yml_holds_the_demos_bundle_legs() {
         );
         let linux = legs.iter().find(|l| l["app"] == app && l["os"] == "ubuntu-latest").unwrap();
         assert!(
-            linux["image"].as_str().unwrap().starts_with(&format!(
-                "{}/decryp7/garage:",
-                paddock_dev::ci_server::REAL.trim_start_matches("https://")
-            )),
-            "{app}: the Linux leg runs in the garage image the contract names: {linux}"
+            linux["image"].as_str().unwrap().starts_with("garage:") && !linux["image"].as_str().unwrap().contains('/'),
+            "{app}: the Linux leg runs in the garage image the contract names, by name and tag alone: {linux}"
+        );
+        assert_eq!(
+            linux["registry"].as_str().unwrap(),
+            paddock_dev::ci_server::REAL.trim_start_matches("https://"),
+            "{app}: the registry host is the tool's one constant"
         );
     }
 }
@@ -282,4 +285,64 @@ fn graph_a_conformance_source_and_a_shared_crate_source_make_the_installers_due(
             "{app}: a change to {source} must make its installers due"
         );
     }
+}
+
+/// The runner drops a job output that holds a value it masks (run 11180: `ignore output "bundle_legs" because it may contain a secret`;
+/// the repository owner's name is one, and it was inside `image`), and the job that reads it then has an empty matrix. No output of the
+/// plan job holds the owner's name: the planner never writes it, and ci.yml joins `github.repository_owner` into the container name itself.
+/// The owner is read from the project's one repository constant, never written here. The rerun path takes its legs from the same
+/// function (`plan_cmd`'s `bundle_all`), so the second test reads that function for every app that declares installers.
+#[test]
+fn no_output_of_the_nightlys_plan_holds_the_repository_owners_name() {
+    let owner = paddock_dev::ci_server::REPO.split('/').next().unwrap();
+    assert!(!owner.is_empty());
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = crate::dev_bin::command();
+    program.arg("plan").arg("--ci").current_dir(&root);
+    for (k, _) in paddock_dev::process_env::vars() {
+        if k.starts_with("GITHUB_") || k.starts_with("PLAN_") || k == "PADDOCK_PLAN_SELECTION" {
+            program.env_remove(k);
+        }
+    }
+    program
+        .env("GITHUB_OUTPUT", dir.path().join("out"))
+        .env("GITHUB_REPOSITORY_OWNER", owner)
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REF", "refs/heads/main")
+        .env("GITHUB_SHA", "0123456789abcdef0123456789abcdef01234567")
+        .env("PLAN_FULL_OS", "true")
+        .env("PLAN_WEBKIT", "true");
+    let out = program.output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let written = std::fs::read_to_string(dir.path().join("out")).unwrap();
+    assert!(
+        written.contains("bundle_legs="),
+        "positive control: the output under test is there: {written}"
+    );
+    let holding: Vec<&str> = written
+        .lines()
+        .filter(|l| l.contains(owner))
+        .map(|l| l.split('=').next().unwrap_or(""))
+        .collect();
+    assert!(
+        holding.is_empty(),
+        "these plan outputs hold the repository owner's name, which the runner drops as a secret: {holding:?}"
+    );
+}
+
+#[test]
+fn no_installer_leg_of_any_app_holds_the_repository_owners_name() {
+    let owner = paddock_dev::ci_server::REPO.split('/').next().unwrap();
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    let every_app: std::collections::BTreeSet<String> = ["shell-demo", "workbench-demo"].map(String::from).into_iter().collect();
+    let legs = paddock_dev::plan_ci::bundle_legs(&graph, &every_app).unwrap();
+    assert!(!legs.is_empty(), "positive control: the demos declare installers");
+    let text = serde_json::to_string(&legs).unwrap();
+    assert!(
+        !text.contains(owner),
+        "the legs a rerun and a plan both write hold the owner: {text}"
+    );
 }

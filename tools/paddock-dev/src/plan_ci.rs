@@ -409,8 +409,9 @@ pub fn bundle_capable(graph: &RepoGraph) -> std::collections::BTreeSet<String> {
 /// An app's `bundle` block, read: its runners with their bundle lists, and the sidecars the Linux and Windows legs start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleDecl {
-    /// `(runner, bundle list, image)`, each runner once. The image is a path in the project's own registry (`decryp7/garage:<tag>`, no
-    /// host: the host is `ci_server::REAL`'s, so no site is written twice, ER-62) or empty for a runner that is not a container.
+    /// `(runner, bundle list, image)`, each runner once. The image is a name and tag in the project's own registry (`garage:<tag>`: no host,
+    /// which is `ci_server::REAL`'s so no site is written twice (ER-62), and no owner, which is the repository's and which the runner masks
+    /// in a job output) or empty for a runner that is not a container.
     pub legs: Vec<(String, String, String)>,
     /// The sidecar names.
     pub sidecars: Vec<String>,
@@ -441,9 +442,9 @@ pub fn bundle_decl(app: &Value, name: &str) -> Result<Option<BundleDecl>, String
         let os = text(leg, "os");
         let bundles = text(leg, "bundles");
         let image = text(leg, "image");
-        if !image.is_empty() && (os != "ubuntu-latest" || !is_word(&image.replace(['/', '.', ':', '-', '_'], "a"), &[])) {
+        if !image.is_empty() && (os != "ubuntu-latest" || !is_word(&image.replace(['.', ':', '-', '_'], "a"), &[])) {
             return Err(format!(
-                "{at}: the {os} leg's \"image\" is {image:?}: only the ubuntu-latest leg runs in a container, named as a registry path without a host (decryp7/garage:<tag>)"
+                "{at}: the {os} leg's \"image\" is {image:?}: only the ubuntu-latest leg runs in a container, named by name and tag alone (garage:<tag>): the registry host is the tool's and the owner is the repository's, so neither is written here (the runner drops a job output that holds the owner's name)"
             ));
         }
         if !OS_LEGS.contains(&os.as_str()) {
@@ -474,15 +475,17 @@ pub fn bundle_decl(app: &Value, name: &str) -> Result<Option<BundleDecl>, String
     // never an empty `matrix.image` (ER-54).
     if let Some((os, _, _)) = legs.iter().find(|(os, _, image)| os == "ubuntu-latest" && image.is_empty()) {
         return Err(format!(
-            "{at}: the {os} leg needs an \"image\" (a registry path such as decryp7/garage:<tag>): without one the job would run in the runner's own environment"
+            "{at}: the {os} leg needs an \"image\" (a name and tag such as garage:<tag>, without host or owner): without one the job would run in the runner's own environment"
         ));
     }
     Ok(Some(BundleDecl { legs, sidecars }))
 }
 
-/// The legs of ci.yml's `bundle` job: one object per due app and runner of its `bundle` block (`app`, `os`, `bundles`, `image` (the
-/// container's full name, empty off Linux), `sidecars` one per line). The tool names no app: what is built, and where, is the contract's. An app that is due and declares no block is an error
-/// (the caller asked for installers the app cannot make).
+/// The legs of ci.yml's `bundle` job: one object per due app and runner of its `bundle` block (`app`, `os`, `bundles`, `registry` (the
+/// host of the container's registry, empty off Linux), `image` (the container's name and tag, empty off Linux), `sidecars` one per
+/// line). No leg holds the repository owner's name: the runner drops a job output that contains a value it masks, and the job joins
+/// `registry`, `github.repository_owner` and `image` itself (run 11180). The tool names no app: what is built, and where, is the
+/// contract's. An app that is due and declares no block is an error (the caller asked for installers the app cannot make).
 pub fn bundle_legs(graph: &RepoGraph, due: &std::collections::BTreeSet<String>) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     for app in due {
@@ -491,12 +494,8 @@ pub fn bundle_legs(graph: &RepoGraph, due: &std::collections::BTreeSet<String>) 
         // The registry host is the project's one constant, never a literal of a workflow (C186).
         let host = crate::ci_server::REAL.trim_start_matches("https://");
         for (os, bundles, image) in &decl.legs {
-            let image = if image.is_empty() {
-                String::new()
-            } else {
-                format!("{host}/{image}")
-            };
-            out.push(json!({ "app": app, "os": os, "bundles": bundles, "image": image, "sidecars": decl.sidecars.join("\n") }));
+            let registry = if image.is_empty() { "" } else { host };
+            out.push(json!({ "app": app, "os": os, "bundles": bundles, "registry": registry, "image": image, "sidecars": decl.sidecars.join("\n") }));
         }
     }
     Ok(out)
@@ -1596,7 +1595,7 @@ mod tests {
     // ---- the installers (rule 54, user decision 784 (e)) ----
 
     fn bundle_block() -> Value {
-        json!({"bundle": {"legs": [{"os": "ubuntu-latest", "bundles": "deb,appimage", "image": "decryp7/garage:t-1"}, {"os": "windows-latest", "bundles": "nsis"}],
+        json!({"bundle": {"legs": [{"os": "ubuntu-latest", "bundles": "deb,appimage", "image": "garage:t-1"}, {"os": "windows-latest", "bundles": "nsis"}],
                           "sidecars": ["the-agent"]}})
     }
 
@@ -1647,21 +1646,29 @@ mod tests {
                 .all(|l| (l["os"] == "ubuntu-latest") == !l["image"].as_str().unwrap().is_empty()),
             "{legs:?}"
         );
-        // The container's full name takes the registry host from the project's one constant; a runner without one gets an empty name.
-        let images: Vec<(&str, &str)> = legs
+        // The registry host comes from the project's one constant and the image is a name and tag alone; a runner without a container gets
+        // neither. No leg holds an owner: the job joins the repository owner itself (the runner drops an output that holds it, run 11180).
+        let images: Vec<(&str, &str, &str)> = legs
             .iter()
-            .map(|l| (l["os"].as_str().unwrap(), l["image"].as_str().unwrap()))
+            .map(|l| {
+                (
+                    l["os"].as_str().unwrap(),
+                    l["registry"].as_str().unwrap(),
+                    l["image"].as_str().unwrap(),
+                )
+            })
             .collect();
         assert_eq!(
             images[..2],
             [
-                (
-                    "ubuntu-latest",
-                    format!("{}/decryp7/garage:t-1", crate::ci_server::REAL.trim_start_matches("https://")).as_str()
-                ),
-                ("windows-latest", "")
+                ("ubuntu-latest", crate::ci_server::REAL.trim_start_matches("https://"), "garage:t-1"),
+                ("windows-latest", "", "")
             ],
             "{images:?}"
+        );
+        assert!(
+            legs.iter().all(|l| !l["image"].as_str().unwrap().contains('/')),
+            "an image names no owner or path: {legs:?}"
         );
         // An app that is due without the block is an error, never a silent "no installers".
         let err = bundle_legs(&graph, &apps_of(&["beta"])).unwrap_err();
@@ -1685,6 +1692,8 @@ mod tests {
         assert!(bad(no_image).contains("needs an \"image\""));
         // An image names a registry path, never a host or a command, and only the Linux leg runs in a container.
         assert!(bad(json!({"legs": [{"os": "windows-latest", "bundles": "nsis", "image": "decryp7/x:1"}]})).contains("image"));
+        // A path with an owner is refused: the owner is the repository's, and a job output that holds it is dropped by the runner.
+        assert!(bad(json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb", "image": "decryp7/garage:1"}]})).contains("image"));
         assert!(bad(json!({"legs": [{"os": "ubuntu-latest", "bundles": "deb", "image": "x; rm -rf /"}]})).contains("image"));
         let leg = json!([{"os": "ubuntu-latest", "bundles": "deb"}]);
         assert!(bad(json!({"legs": leg, "sidecars": ["a b"]})).contains("sidecar"));

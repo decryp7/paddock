@@ -4,7 +4,7 @@
   "bundle": {
     "$comment": "The installers the counting CI run builds when this app is due them (rule 54, user decision 784 (e); ci.yml's `bundle` job through the bundle-app action): one leg per runner with its bundle list, and the sidecars the Linux and Windows legs start with --self-test.",
     "legs": [
-      {"os": "ubuntu-latest", "bundles": "deb,appimage", "image": "decryp7/garage:ubuntu-24.04-20261023-r5"},
+      {"os": "ubuntu-latest", "bundles": "deb,appimage", "image": "garage:ubuntu-24.04-20261023-r5"},
       {"os": "windows-latest", "bundles": "nsis"},
       {"os": "macos-latest", "bundles": "app,dmg"}
     ],
