@@ -68,30 +68,46 @@ fn state_dir(root: &Path) -> Result<PathBuf, String> {
 pub fn lock(dir: &Path, wait: Duration) -> Result<HeldLock, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let path = dir.join("ready.lock");
-    // The file is only a place for the kernel lock: opening it never claims anything by its existence (rule 105).
+    lock_file(
+        &path,
+        wait,
+        || {},
+        || {
+            format!(
+                "another `./dev worktree ready` holds {} and did not finish within {} s. Next: wait for it, or look for a stuck setup in this worktree",
+                path.display(),
+                wait.as_secs()
+            )
+        },
+    )
+}
+
+/// Takes the exclusive kernel lock of the file at `path` (made when missing; its folder must exist), waiting at most `wait` and polling
+/// (never blocking forever, ER-32): the one waiting lock of the tool. `busy` words the error when it was not free in time. The file is
+/// only a place for the lock: opening it never claims anything by its existence (rule 105). `waiting` runs once, when the lock is first
+/// found held (the caller says that a wait starts).
+pub fn lock_file(path: &Path, wait: Duration, waiting: impl FnOnce(), busy: impl FnOnce() -> String) -> Result<HeldLock, String> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&path)
+        .open(path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let deadline = Instant::now() + wait;
     let mut file = file;
+    let mut waiting = Some(waiting);
     loop {
         match HeldLock::attempt(file, Mode::Exclusive) {
             Ok(Attempt::Held(held)) => return Ok(held),
             Ok(Attempt::Busy(back)) if Instant::now() < deadline => {
+                if let Some(say) = waiting.take() {
+                    say();
+                }
                 file = back;
                 std::thread::sleep(LOCK_POLL.min(wait));
             }
-            Ok(Attempt::Busy(_)) => {
-                return Err(format!(
-                    "another `./dev worktree ready` holds {} and did not finish within {} s. Next: wait for it, or look for a stuck setup in this worktree",
-                    path.display(),
-                    wait.as_secs()
-                ));
-            }
+            Ok(Attempt::Busy(_)) => return Err(busy()),
             Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
         }
     }

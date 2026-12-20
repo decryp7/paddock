@@ -354,3 +354,141 @@ fn ci_yml_declares_the_one_ref_line_for_the_stage() {
     // positive control: the reader does see a line that is not there
     assert_eq!(env.get_text("PADDOCK_NO_SUCH_LINE"), None);
 }
+
+// A record the merge base's register already carries is spent: the growth it approved is in the base the tree inherits. It is never a
+// stale growth approval for that tree; only a record the branch itself adds, with no growth behind it, is (third instance of the class:
+// C155 f4903db9a1, C186 972e1741ba, C173 bbf99f6c14).
+
+fn spent_record() -> String {
+    gates("C173", "user", 1, &digest(&["scripts/hidden.sh\0tooling file"]))
+}
+
+/// The findings of C173 (growth does not block here: the allow list did not change) at the landing stage on the tree at `root`.
+fn c173_stale_run(root: &Path) -> Vec<Finding> {
+    c173_run(root)
+}
+
+/// A repository whose `main` landed an allow list and, in its tip commit, the user's record of growth that landed with it.
+fn main_with_spent_record() -> TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), ALLOW, &allow_text(&["scripts/old.sh"]));
+    write(d.path(), "scripts/old.sh", "x\n");
+    git(d.path(), &["init", "-q", "-b", "main"]);
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "base"]);
+    write(d.path(), "docs/gates.toml", &spent_record());
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "the growth landed with its record"]);
+    d
+}
+
+#[test]
+fn a_spent_record_on_the_tip_of_main_is_not_a_stale_growth_approval() {
+    let d = main_with_spent_record();
+    let found = c173_stale_run(d.path());
+    assert!(
+        found.iter().all(|f| f.severity != Severity::Error),
+        "main's own tip is not stale: {found:?}"
+    );
+}
+
+#[test]
+fn a_spent_record_a_branch_inherits_by_merging_main_is_not_stale_either() {
+    let d = main_with_spent_record();
+    git(d.path(), &["checkout", "-q", "-b", "topic", "HEAD^"]);
+    write(d.path(), "notes.txt", "a change of the branch\n");
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "topic"]);
+    git(d.path(), &["merge", "-q", "--no-ff", "-m", "merge main", "main"]);
+    let found = c173_stale_run(d.path());
+    assert!(
+        found.iter().all(|f| f.severity != Severity::Error),
+        "an inherited record is not stale: {found:?}"
+    );
+}
+
+/// Positive control: a record the branch itself adds, with no growth behind it, is still a stale growth approval (an error at landing).
+#[test]
+fn a_record_the_branch_adds_with_no_growth_behind_it_is_still_stale() {
+    let d = repo(
+        "growth-approval-unbacked-record",
+        &[(ALLOW, &allow_text(&["scripts/old.sh"])), ("scripts/old.sh", "x\n")],
+        &[("docs/gates.toml", &spent_record())],
+    );
+    let found = c173_stale_run(d.path());
+    let errors: Vec<&Finding> = found.iter().filter(|f| f.severity == Severity::Error).collect();
+    assert_eq!(errors.len(), 1, "{found:?}");
+    assert_eq!(errors[0].file, "docs/gates.toml");
+}
+
+/// A spent record cannot approve a repeat of the same key (count 1 to 2 landed with its record; 2 to 3 on a branch has the same digest):
+/// the repeat needs its own record. Main's own tip, where the record landed with its growth, stays unfiltered.
+fn c139_counts(count_on_main: u32, count_on_topic: Option<u32>, record_on_main: bool) -> TempDir {
+    let supp = |n: u32| format!("{{\"e2e/a.spec.ts\":{{\"{R}\":{{\"count\":{n}}}}}}}");
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "ui/e2e/a.spec.ts", "const a = 1;\n");
+    write(d.path(), "ui/eslint-suppressions.json", &supp(1));
+    git(d.path(), &["init", "-q", "-b", "main"]);
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "base"]);
+    write(d.path(), "ui/eslint-suppressions.json", &supp(count_on_main));
+    if record_on_main {
+        write(
+            d.path(),
+            "docs/gates.toml",
+            &gates("C139", "user", 1, &digest(&["e2e/a.spec.ts\0paddock/e2e-ready-reads"])),
+        );
+    }
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "the growth landed with its record"]);
+    if let Some(n) = count_on_topic {
+        git(d.path(), &["checkout", "-q", "-b", "topic"]);
+        write(d.path(), "ui/eslint-suppressions.json", &supp(n));
+        git(d.path(), &["add", "."]);
+        git(d.path(), &["commit", "-q", "-m", "topic"]);
+    }
+    d
+}
+
+fn growth_of(d: &TempDir) -> Vec<Finding> {
+    c139_run(d.path())
+        .into_iter()
+        .filter(|f| f.base == Some(BaseFinding::Growth))
+        .collect()
+}
+
+#[test]
+fn a_spent_record_does_not_approve_a_repeat_of_the_same_key_on_a_branch() {
+    let d = c139_counts(2, Some(3), true);
+    let found = growth_of(&d);
+    assert_eq!(found.len(), 1, "the repeat (2 to 3) needs its own record: {found:?}");
+    assert_eq!(found[0].severity, Severity::Error);
+}
+
+#[test]
+fn main_s_own_growth_with_its_record_is_judged_unfiltered() {
+    let d = c139_counts(2, None, true);
+    assert!(
+        growth_of(&d).is_empty(),
+        "the record that landed with its growth approves it on main"
+    );
+    // Positive control: the same growth with no record is a finding.
+    assert_eq!(growth_of(&c139_counts(2, None, false)).len(), 1);
+}
+
+/// Fourth case: main dropped the record (a landing removed it), the branch still carries it and has not merged main: the merge base
+/// carries it, so it is spent for the branch and nothing is reported.
+#[test]
+fn a_record_main_has_since_dropped_is_silent_on_a_branch_that_has_not_merged_main() {
+    let d = main_with_spent_record();
+    git(d.path(), &["checkout", "-q", "-b", "topic"]);
+    write(d.path(), "notes.txt", "the branch\n");
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "topic"]);
+    git(d.path(), &["checkout", "-q", "main"]);
+    git(d.path(), &["rm", "-q", "docs/gates.toml"]);
+    git(d.path(), &["commit", "-q", "-m", "a landing removed the spent record"]);
+    git(d.path(), &["checkout", "-q", "topic"]);
+    let found = c173_stale_run(d.path());
+    assert!(found.iter().all(|f| f.severity != Severity::Error), "{found:?}");
+}
