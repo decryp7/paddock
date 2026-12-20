@@ -282,6 +282,7 @@ fn a_fresh_start_clears_a_bypass_that_has_run_out() {
     let w = world(Mode::Healthy);
     // The port nothing listens on yet: the fake server of this test binds it when the fake `sccache --start-server` is called.
     let port = {
+        // conformance: freed-port — the fake server of this test binds this very port when the fake `--start-server` runs; holding it would block that
         let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         l.local_addr().unwrap().port()
     };
@@ -777,6 +778,7 @@ fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
         match r.prep {
             Prep::Nothing => {}
             Prep::ClosedPort => {
+                // conformance: freed-port — nothing may listen on it (a bound socket that does not listen never refuses on macOS); the fake client only connects
                 let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
                 w.env.insert("SCCACHE_SERVER_PORT".into(), free.to_string());
                 std::fs::write(tools.with_file_name("nolisten"), "").unwrap();
