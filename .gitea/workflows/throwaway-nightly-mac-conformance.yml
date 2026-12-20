@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+
 jobs:
   temp-sweep:
     name: temp sweep (the host's temp folder, our leftovers)
