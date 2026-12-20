@@ -4312,6 +4312,34 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
   the member gate's other-OS row (`merge_check/other_os.rs`) read an OS whose every job was skipped as clean; it is not applicable
   now.
 
+## A stuck sccache server held every build again, and nothing tested it (2026-12-20, fix/sccache-stuck-probe, decision 815)
+
+- **What happened.** At about 08:13 the machine's server (0.20.1, port 4226) took connections, used 0% CPU and compiled nothing; every
+  build waited. The shim only tests that the port accepts, which a stuck server does. `PADDOCK_SCCACHE=off` did nothing inside a worktree
+  (the worktree's cargo configuration names the shim, and the shim never read the variable). The automatic restart of 2026-11-25 to
+  2026-12-18 had been removed (it restarted a healthy server twice on 2026-12-18 and cut other builds).
+- **What is proven about the cause** (a read-only sample of the stuck process, its sockets and the tail of its log, saved at 08:33): the
+  process had 31 threads, all of them idle over 2363 samples: the main thread and all 28 async worker threads waited on condition variables,
+  one thread that is not an async worker sat in a blocking `read`, one was parked in the OS work queue; one connection was
+  established and the listener was open. The log's last lines were second-level (S3) reads answered "not found" at 08:12:49 local, with
+  no error in the 400 saved lines. So: no thread was running and no request was being worked on. **Not proven:** what the blocking `read` was.
+  It is consistent with a thread waiting for a job token (a jobserver helper reads a pipe for them), but the sample has no symbols and
+  nothing in it names the pipe; and no repetition (docs/benchmarks.md, "sccache stuck probe": a mute second level did not stall a running
+  server). The tool therefore proves "stuck" by what it can see and does not name a cause.
+- **Class (ER-21).** A helper that is only reachable through its own protocol hangs, and the tool's test of it (a port accepts) cannot see
+  the hang. Second instance after 2026-11-25. Removing the class: a probe that uses the helper's real function with a time limit, and a
+  restart that does not need the helper's help.
+- **Fix** (`tools/paddock-dev/src/local_sccache/probe.rs`): before a build, preparation sends one tiny real compile through the server
+  with a 20 s limit; no answer, this build runs without the cache (the shim reads `PADDOCK_SCCACHE=off` from the tool, and a `bypass` file
+  of the server's folder for builds the tool did not start, valid for 10 minutes) with one warning that names the next step. The server
+  is restarted only when proven stuck (all of: two compiles in a row unanswered; no child, no CPU, no request counter movement; ours by
+  identity), only by the installed tool, with its state saved first, ended by its verified process identity, one restart at a time and at
+  least 30 minutes between two. Each probe failure, bypass and restart is one line of `<tool cache>/sccache-run/events.jsonl`.
+- **Out of scope: a server that gets stuck in the middle of a running build.** Compiles already waiting in `rustc` wrappers would need
+  a watchdog that sees "no progress on this build while the server does nothing" and a client time-out in the shim (a wrapper that
+  gives up on the server and runs the compile itself); sccache has no such client time-out of its own (measured 2026-11-25: a client
+  waits for ever). Not built: the probe runs when a build starts, as decided on 2026-11-25.
+
 ## Two of the Mac's three runners were unregistered for a day, and nothing said so (2026-11-25)
 - **What.** While preparing ADR 0120's runner move (read-only), `d7-mac-mini-2` and `-3` had logged `fail to invoke Declare ...
   unregistered runner` at every start since 2026-11-24 10:35, the minutes after the WindowServer abort; launchd restarted them about

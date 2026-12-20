@@ -4889,3 +4889,34 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   test; run 11082 (3ae6ad60b8) took 22.2 s and 25.3 s: copy 5.9 s, `read_graph` 2.6 s, the first plan 7.6 s, each later one 1.4 to 2.1 s.
   In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
 - **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
+
+## sccache stuck probe: the time of one test compile and the limit (2026-12-20, fix/sccache-stuck-probe, decision 815)
+
+- **What was measured.** One tiny real compile through a private sccache 0.20.1 server (`sccache rustc --crate-name paddock_sccache_probe
+  --crate-type lib --emit=metadata`, a new comment line in the source each time so that every one misses the cache and goes the whole way
+  through the server). A private server on its own port and cache folder, from a copy of the pinned binary, local disk only, or the two
+  levels with dummy keys against a store that this machine made (nothing of the machine's real server or store). Mac mini, 14 cores,
+  macOS 27.3, rustc 1.100.0, one run each.
+- **Results** (seconds of one compile, a miss; the first one or two of a server are slower because the server starts its compiler cache):
+
+  | Case | Load average at the time | First two | Later ones (n) | Max |
+  |---|---|---|---|---|
+  | local disk | 14 to 18 (the machine's own work) | 0.45, 0.33 | 0.08 to 0.10 (10) | 0.45 |
+  | local disk, 28 busy loops added | 23 | 0.50, 0.51 | 0.13 to 0.17 (8) | 0.51 |
+  | two levels, second level refuses | 29 | 0.62, 0.50 | 0.13 to 0.16 (6) | 0.62 |
+  | two levels, second level answers, then goes mute after 12 s | 80 | 0.84, 0.82 | 0.11 to 0.23 (38) | 0.84 |
+  | two levels, second level unreachable at the start (connect time-out) | 78 | 10.04 to 10.07 (6) | | 10.07 |
+
+  The last row is the server's start (its check of the second level) and a compile that cannot reach it: the connect time-out is 10 s.
+- **The limit, 20 s (`probe::PROBE_LIMIT`).** The slowest answer of a healthy server at load average 80 was 0.84 s; the slowest wait of a
+  slow server was the 10.07 s connect time-out. Twice that is 20 s, so a slow or busy server answers inside it. A server that does not answer
+  costs two probes of 20 s (40 s) plus two statistics requests of at most 10 s each (`STATS_LIMIT`) and a 2 s counter window; a healthy
+  one costs one compile (about 0.1 to 0.8 s), and a server that answered less than 30 s ago (`PROBE_REUSE`) is not asked again.
+- **Slow against stuck.** A slow server answers the second compile (the probe tests: the first answered after the limit, the second at
+  once) and is called slow. A stuck one needs all of: two unanswered compiles, no child process, no CPU used by its process over both
+  probes (at most 250 ms), the request counter unmoved by more than the probes' own two requests, the program ours (`is_our_program`,
+  no newer setup) and identified by `lsof`. Each missing one keeps the server untouched and is a test.
+- **Not reproduced.** The 2026-12-20 hang itself did not reproduce: a second level that goes mute while the server runs did not slow the
+  compiles (38 compiles over 30 s after it went mute, 0.11 to 0.23 s). So the cause below is not proven by a repetition.
+- **Not measured:** Linux and Windows; a store that goes mute for longer than 30 s; the load of the nightly.
+

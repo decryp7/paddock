@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-dev`: a stuck compile-cache server no longer hangs a build (decision 815 of 2026-12-20)
+- Preparation sends one tiny real compile through the local sccache server with a 20 s limit; with no answer the build runs without the
+  cache and one warning names the next step. `PADDOCK_SCCACHE=off` now bypasses the cache in the shim too. The installed tool restarts a
+  server only when it is proven stuck (two unanswered compiles, nothing else moving, ours by identity), saves its state first and ends it
+  by its verified identity; probe failures, bypasses and restarts are events in `sccache-run/events.jsonl`.
+
 ### `@decryp7/paddock-e2e`: a failed test's page and browser errors are in the job log
 - A failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed
   requests, bounded and saying when it was cut, without address queries or the values of text fields. `resultsReporters()` now returns the failure context reporter on every run (before: nothing
