@@ -141,7 +141,7 @@ fn only_the_installed_tool_may_restart() {
     );
     assert!(!is_installed_tool(h, &held("xyz")), "a hold of a build from a worktree is not");
     assert!(!is_installed_tool(h, &h.join("bin-source").join("xyz").join("paddock-dev")));
-    assert!(!is_installed_tool(h, Path::new("/work/wt/target/debug/paddock-dev")));
+    assert!(!is_installed_tool(h, &h.join("elsewhere").join("paddock-dev")));
     assert!(installed_tool_hint(h).is_none(), "no program in the entry yet");
 }
 
