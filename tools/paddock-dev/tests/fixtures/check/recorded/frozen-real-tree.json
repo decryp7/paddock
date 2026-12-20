@@ -318,10 +318,28 @@
    "check": "C123",
    "severity": "error",
    "rule": 3,
+   "file": "tools/paddock-dev/src/hook/install.rs",
+   "line": 297,
+   "message": "a test sets GIT_CONFIG_GLOBAL, which hides the testkit's git config (ER-14: git then leaves a background maintenance behind)",
+   "fix": "Start git with `paddock_testkit::TestCommand::new(\"git\")` and leave the variable out: its private home has the testkit's git config. A test that needs a file of its own starts that file with `paddock_testkit::process::GITCONFIG` and carries `// conformance: test-env — <why>`."
+  },
+  {
+   "check": "C123",
+   "severity": "error",
+   "rule": 3,
    "file": "tools/paddock-dev/src/pre_push/tests.rs",
    "line": 1311,
    "message": "a test starts `\"sh\"` without paddock_testkit::TestCommand (ER-14: the child inherits the machine's environment)",
    "fix": "Start the child with `paddock_testkit::TestCommand::new(..)` (an empty environment plus the listed one, a private HOME and TMPDIR); add what the test needs with `.env(\"NAME\", value)`. A justified case carries `// conformance: test-env — <why>`."
+  },
+  {
+   "check": "C123",
+   "severity": "error",
+   "rule": 3,
+   "file": "tools/paddock-dev/tests/it/worktree/oracle.rs",
+   "line": 41,
+   "message": "a test sets GIT_CONFIG_GLOBAL, which hides the testkit's git config (ER-14: git then leaves a background maintenance behind)",
+   "fix": "Start git with `paddock_testkit::TestCommand::new(\"git\")` and leave the variable out: its private home has the testkit's git config. A test that needs a file of its own starts that file with `paddock_testkit::process::GITCONFIG` and carries `// conformance: test-env — <why>`."
   },
   {
    "check": "C131",
@@ -1549,6 +1567,6 @@
    }
   }
  ],
- "errors": 1,
+ "errors": 3,
  "warnings": 37
 }
