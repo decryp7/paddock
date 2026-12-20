@@ -5007,3 +5007,28 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
+
+## 2026-12-20: the whole-tree test class in the landing run (rule 132)
+
+What: `plan_whole_tree` adds the `graph_` and `tree_` classes of paddock-dev to the plan of a landing run that does not reach paddock-dev in full, as three Linux partitions without the lint steps.
+
+| Measure | Value | Source |
+|---|---|---|
+| One of three partitions, `ci` profile, warm build, `--partition hash:1/3` | 35 tests, 67 s | measured here, 14-core Mac at a 1-minute load of about 50, 2026-12-20 |
+| The whole class, estimated from that one partition | about 3 minutes of test time over 3 runners | estimate (3 x 67 s), not measured as a whole |
+| The class in a full run (3 Linux legs) | 1,146 s of test time in all (333, 435, 378 s) | run 11161 job logs |
+| The three job times in CI | not yet measured | to be filled from the first landing run that adds the class: `paddock-dev (ubuntu-latest, 1/3)`, `2/3`, `3/3` |
+
+## `./dev land`: conformance-tests is left to the landing CI run (2026-12-20, perf/land-leaves-conformance-tests)
+
+**Question.** Does `land`'s push check need to run `conformance-tests` (115 to 153 s) when the landing's own CI run runs `./dev ci run conformance tests` once on the
+exact commit (ER-8)? **Count (a small sample, named as such).** `.git/paddock-pre-push/land` of 2026-12-20 holds 20 land attempts; 12 reached the push to main
+and 11 push checks had finished (the 12th was running): 0 of the 11 was red after a green hook on the same branch. `step-history.jsonl` (all runs, not tied to land):
+`conformance-tests` red 10 of 224, `goldens` 4 of 247. **What runs where.** The `conformance` job of ci.yml runs in every plan (`conformance always runs`) and
+`landing-held` waits for every declared job, so a landing run narrowed to its diff has it too; `goldens` (`gen check`) runs only in the nightly, so `land` keeps it.
+**Cost of a red seen only in CI.** The landing run took about 10 minutes (landing 50: dispatch 20:22:50, wait ended 20:32:51); the conformance job's red comes an
+estimated 4 to 6 minutes after dispatch (not measured: the job times were not read), and the landing is refused before the push to main. **Expected.** The push check of a
+landing like 50 (205 to 220 s) falls to about 90 s with `goldens` (71 s) as the longest row. **Measured:** not yet; the next landings' `row-timings.tsv` show
+`conformance-tests` as skipped ("left to the landing CI run") and the check's total. **Not covered by CI's Linux job:** a few conformance tests run on macOS
+only (`c99-clippy-fixture:70`, `ci-scripts:171` and `:532`, `dyno-helper-sign:197`, `macos-verify-bundle`); they run in a builder's push only when the change reaches conformance, on the
+branch as pushed. On a merge made by `land` they don't run.

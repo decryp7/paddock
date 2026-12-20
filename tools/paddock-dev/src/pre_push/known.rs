@@ -33,6 +33,8 @@ pub enum Evidence {
         id: String,
         /// The record, adopted: a `known-commit` outcome that the commit's tree was re-read live for.
         outcome: Outcome,
+        /// The rows the record covers: a record of the land set left the host tests and `conformance-tests` to the landing CI run.
+        scope: Scope,
     },
     /// A complete green CI run.
     CiRun {
@@ -59,6 +61,11 @@ impl Evidence {
     }
     fn text(&self) -> String {
         match self {
+            Evidence::Record {
+                id, scope: Scope::Land, ..
+            } => format!(
+                "this tool's own pass record {id} (scope land: the host tests and `conformance-tests` are left to the landing CI run, not run for it)"
+            ),
             Evidence::Record { id, .. } => format!("this tool's own pass record {id}"),
             Evidence::CiRun { run, .. } => format!("a complete green {CI_WORKFLOW} run {run} on this exact commit"),
         }
@@ -71,13 +78,16 @@ impl Evidence {
     }
 }
 
-/// Which rows a pass record covers. A `./dev land` push check (`--set land`) runs the fast rows and shows the slow ones as skipped, which is
-/// exactly what a developer's push hook runs, so that record stands for that push; it is no full-set pass for anything else (ER-33).
+/// Which rows a pass record covers. A `./dev land` push check (`--set land`) runs the fast rows and shows the slow ones (the host tests) and
+/// `conformance-tests` as skipped, left to the landing CI run. That record stands for a developer's push of the same commit (known
+/// commit, [`Evidence::text`] names the rows left to CI), for the push to main that follows it and for the landing's own re-check; it is no
+/// full-set pass for anything else (ER-33).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// Every row of the plan ran or was skipped by the plan itself.
     Full,
-    /// The landing push check: every row but the slow ones (the host tests), which the landing CI run runs.
+    /// The landing push check: every row but the slow ones (the host tests) and `conformance-tests`, which the landing CI run runs. A
+    /// developer's push of the same commit accepts it too (`find_for`, `need` = this scope), as do `./dev land` and the push to main.
     Land,
 }
 
@@ -164,7 +174,12 @@ fn read_record(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) ->
     let (id, outcome, from, _) = read_one(root, state, sha, need)
         .ok_or("no valid pass record that covers the rows this push runs (a record of the land set covers only a developer's push)")?;
     covers(root, state, &from, base, MAX_CHAIN, need)?;
-    Ok(Evidence::Record { id, outcome })
+    let scope = std::fs::read_to_string(record_path(state, sha))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| Scope::of_record(&v))
+        .unwrap_or(Scope::Full);
+    Ok(Evidence::Record { id, outcome, scope })
 }
 
 /// Whether `sha` has a valid pass record (the push gate passed on it): evidence a later push may be measured from.
