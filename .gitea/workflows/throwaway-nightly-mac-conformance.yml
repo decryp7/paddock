@@ -1,0 +1,38 @@
+name: throwaway-nightly-mac-conformance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  temp-sweep:
+    name: temp sweep (the host's temp folder, our leftovers)
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.gitea/actions/build-jobs
+      - uses: ./.gitea/actions/job-isolation
+      - name: Sweep the user temp folder
+        run: ./dev disk temp --apply --root "$(getconf DARWIN_USER_TEMP_DIR)"
+      # The conformance tests that only run on macOS (c99-clippy-fixture, ci-scripts, dyno-helper-sign, macos-verify-bundle; the Linux
+      # `conformance` job skips them), on the merged tree: the one command of that job (`./dev ci run conformance tests`, ER-62), after its install.
+      # A builder's push runs them on its Mac for the branch as pushed (`gate_rows::LANDING_CI_HOMES`).
+      - uses: ./.gitea/actions/setup-node
+        with:
+          app-dir: .
+      - name: Conformance tests (macOS)
+        run: |
+          npm ci --ignore-scripts -w conformance
+          ./dev ci run conformance tests
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release
