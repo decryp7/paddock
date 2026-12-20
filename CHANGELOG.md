@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-ipc`: a connection this side closes is logged and reported as closed by this side
+- `Peer::close` and every other close this side decides record their reason before the outgoing queue shuts. Before, the reader could see the
+  end first and record "the other side closed" (`code=closed` in the end line, and the error every pending call got); a send in that moment
+  got "the connection is gone" and now gets the reason.
+
 ### `@decryp7/paddock-e2e`: a failed test's page and browser errors are in the job log
 - A failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed
   requests, bounded and saying when it was cut, without address queries or the values of text fields. `resultsReporters()` now returns the failure context reporter on every run (before: nothing
