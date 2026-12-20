@@ -1,4 +1,3 @@
-// ci-runs-reader: draws one run's times as a timeline through the one Gitea reader; it gives no pass/fail verdict on a commit
 use crate::ci_runs::{SERVER, client::Client, token};
 use crate::cmd::{Flow, Io};
 use crate::runs::{adapt_ci, model::human, trace};

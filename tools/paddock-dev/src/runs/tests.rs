@@ -1,3 +1,4 @@
+// ci-runs-reader: the tests serve recorded runs through the one Gitea reader to draw their timeline; no pass/fail verdict on a commit
 //! Tests of the run timeline: the core names nothing outside itself, the trace file has the documented shape, every phase without
 //! data is drawn as "not measured" with its length, and a recorded run goes through the real reader to a file.
 
