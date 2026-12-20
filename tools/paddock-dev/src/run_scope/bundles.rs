@@ -223,11 +223,11 @@ mod tests {
     fn an_empty_wish_list_says_so_and_a_missing_record_is_still_a_missing_record() {
         let none = Bundles {
             head: HEAD.into(),
-            note: "phase_apps and release_preparation are empty".into(),
+            note: "the register names no phase apps and no apps in release preparation".into(),
             ..Bundles::default()
         };
         let said = none.covers(HEAD, &BTreeSet::new(), &ExpectedMap::new()).unwrap();
-        assert!(said.contains("phase_apps"), "{said}");
+        assert!(said.contains("no phase apps"), "{said}");
         // A register that wants an app the record never heard of is not satisfied by a record that wanted none.
         assert!(none.covers(HEAD, &wanted(), &ExpectedMap::new()).is_err());
     }

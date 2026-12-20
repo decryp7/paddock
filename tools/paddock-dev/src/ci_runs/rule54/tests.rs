@@ -495,27 +495,12 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gat
         release["debrief"].takes_bundles && !release["debrief"].takes_gates,
         "debrief.yml takes bundles, not gates"
     );
-    // User decision 509: the demos take a `gates` input, so rule 54 builds their bundles only; read from the real workflows (ER-33).
+    // Decision 784 (e): the demos' installers are the counting run's `bundle` job, so their release workflows no longer take a `gates`
+    // input (a tag always runs the gates) and rule 54 asks nothing of them; read from the real workflows (ER-33).
     for demo in ["shell-demo", "workbench-demo"] {
         let t = &release[demo];
-        assert!(t.takes_gates, "{demo} takes gates (decision 509)");
-        assert_eq!(
-            dispatch_inputs(t, false),
-            vec![("gates".to_string(), "false".to_string())],
-            "{demo}: a bundles-only dispatch sends gates=false"
-        );
-        assert!(!t.gates_on(false), "{demo}: gates off really skips them");
-        assert_eq!(
-            t.proof.missing(&["bundle (ubuntu-latest)".to_string()], t.gates_on(false), false),
-            Vec::<String>::new(),
-            "{demo}: with gates off a bundle job is the whole proof"
-        );
-        assert!(
-            !t.proof
-                .missing(&["bundle (ubuntu-latest)".to_string()], t.gates_on(true), false)
-                .is_empty(),
-            "{demo}: with gates on the gates job is still required"
-        );
+        assert!(!t.takes_gates, "{demo} takes no gates input any more (decision 784 e)");
+        assert!(t.bundled, "{demo}: its contract declares a bundle block");
     }
     assert_eq!(
         release.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -1129,10 +1114,10 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
 }
 
-/// User decision 509 through the command itself, at a real commit whose active-apps file names dyno: the demo is planned with its gates
-/// off and the active product with its gates on (no counting run exists for this commit).
+/// At a real commit whose active-apps file names dyno: the demo is skipped (its installers are the counting run's bundle job, decision 784 e)
+/// and the active product is planned with its gates on (no counting run exists for this commit).
 #[test]
-fn at_a_tip_with_an_active_product_the_command_turns_only_the_demos_gates_off() {
+fn at_a_tip_with_an_active_product_the_command_skips_the_demos_and_keeps_the_products_gates_on() {
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().join("work");
     paddock_testkit::git_fixture::copy_tree(&template().join("work"), &work);
@@ -1168,7 +1153,10 @@ fn at_a_tip_with_an_active_product_the_command_turns_only_the_demos_gates_off() 
         String::from_utf8(out).unwrap()
     };
     let demo = plan("shell-demo");
-    assert!(demo.contains("shell-demo-release.yml gates=false"), "{demo}");
+    assert!(
+        demo.contains("shell-demo: skipped") && !demo.contains("shell-demo-release.yml"),
+        "{demo}"
+    );
     let product = plan("dyno");
     assert!(product.contains("dyno-release.yml gates=true"), "{product}");
 }

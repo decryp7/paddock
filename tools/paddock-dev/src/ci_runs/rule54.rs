@@ -352,12 +352,13 @@ impl Register {
     pub fn bundles_wanted(&self, capable: &BTreeSet<String>) -> BTreeSet<String> {
         match &self.phase {
             None => capable.clone(),
+            // The apps in release preparation come through `installers_planned`, the one reader of that list (ER-22).
             Some(p) => p
                 .apps
                 .iter()
-                .chain(self.release_preparation.iter())
-                .filter(|a| capable.contains(*a))
                 .cloned()
+                .chain(self.installers_planned("refs/heads/main"))
+                .filter(|a| capable.contains(a))
                 .collect(),
         }
     }

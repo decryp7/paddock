@@ -129,7 +129,7 @@ fn every_reader_of_release_preparation_goes_through_the_one_function() {
 
 fn phased(apps: &str, preparation: &str) -> Register {
     Register::parse(&format!(
-        "policy = \"p\"\nlast = []\nphase = \"foundation\"\nphase_apps = {apps}\nphase_decision = 431\nphase_decided = \"2026-12-16\"\nrelease_preparation = {preparation}\n"
+        "policy = \"p\"\nlast = [\"pitcrew\"]\nphase = \"foundation\"\nphase_apps = {apps}\nphase_decision = 431\nphase_decided = \"2026-12-16\"\nrelease_preparation = {preparation}\n"
     ))
     .expect("a register")
 }
