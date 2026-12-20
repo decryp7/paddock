@@ -667,3 +667,71 @@ fn a_checksum_tool_that_prefixes_a_backslash_does_not_make_a_good_download_fail(
     assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
     assert!(!s.built(), "{err}");
 }
+
+// `PADDOCK_DEV_DOWNLOAD` has three meanings that ADR 0022 amendment "local" names: no network, no read token and the release-trust
+// folder. `local` is the landing bundle job's value: it reads the shared `bin` cache by content hash and builds on a miss, and it
+// never sends a request or a token, whatever the job's environment holds. `0` and every value the wrapper does not know stay the
+// strict side: `bin-source`, no request.
+const CI_WITH_JOB_TOKEN: [(&str, &str); 2] = [("GITHUB_ACTIONS", "true"), ("GITHUB_TOKEN", "job-token-must-not-be-sent")];
+
+fn run_with(s: &Setup, server: &Server, value: &str) -> (i32, String, String) {
+    let mut env = CI_WITH_JOB_TOKEN.to_vec();
+    env.push(("PADDOCK_DEV_DOWNLOAD", value));
+    s.run(server, &env)
+}
+
+#[test]
+fn local_reads_the_shared_cache_and_asks_no_server_even_with_a_job_token() {
+    let s = setup();
+    let body = published_tool(&s.hash);
+    let sha = sha256_of(&body, s.scratch.path());
+    // The store holds the tool and the cache holds another copy: only the cache may be used.
+    let server = Server::start(s.published(&body, &sha));
+    write_tool(&s.cached(), &downloaded_tool(&s.hash));
+    let (code, out, err) = run_with(&s, &server, "local");
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
+    assert!(!s.built(), "a cache hit must not build: {err}");
+    assert!(server.requests().is_empty(), "no request, no token: {:?}", server.requests());
+    assert!(!err.contains("job-token-must-not-be-sent"));
+    assert!(
+        !s.scratch.path().join("home/bin-source").exists(),
+        "local does not use the release folder"
+    );
+}
+
+#[test]
+fn local_on_a_miss_builds_into_the_shared_cache_and_asks_no_server() {
+    let s = setup();
+    let body = published_tool(&s.hash);
+    let sha = sha256_of(&body, s.scratch.path());
+    let server = Server::start(s.published(&body, &sha));
+    let (code, out, err) = run_with(&s, &server, "local");
+    assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
+    assert!(server.requests().is_empty(), "no request, no token: {:?}", server.requests());
+    assert!(s.cached().exists(), "built into bin, where the other jobs of the host look: {err}");
+    assert!(!s.scratch.path().join("home/bin-source").exists());
+}
+
+#[test]
+fn zero_and_every_unknown_value_stay_on_the_strict_side() {
+    for value in ["0", "banana", "false", "LOCAL", "no"] {
+        let s = setup();
+        let body = published_tool(&s.hash);
+        let sha = sha256_of(&body, s.scratch.path());
+        let server = Server::start(s.published(&body, &sha));
+        write_tool(&s.cached(), &downloaded_tool(&s.hash));
+        let (code, out, err) = run_with(&s, &server, value);
+        assert_eq!(
+            (code, out.trim()),
+            (0, "built-by-shim"),
+            "{value}: a downloaded copy in bin is never used: {err}"
+        );
+        assert!(
+            server.requests().is_empty(),
+            "{value}: strict means no request: {:?}",
+            server.requests()
+        );
+        let source = s.scratch.path().join("home/bin-source").join(&s.hash).join("paddock-dev-test-host");
+        assert!(source.exists(), "{value}: built into bin-source: {err}");
+    }
+}

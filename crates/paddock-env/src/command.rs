@@ -63,12 +63,20 @@ pub struct Restriction {
     pub name: &'static str,
     /// The values that restrict (compared without case); the first is the one a policy pins when it must set one.
     pub values: &'static [&'static str],
+    /// The values that loosen it. When this is not empty, every value that is neither empty nor listed here restricts too: a value the
+    /// reader does not know is the strict side (`PADDOCK_DEV_DOWNLOAD=banana` reads as `0`).
+    pub loosens: &'static [&'static str],
 }
 
 impl Restriction {
     /// Whether `value` is one of the restricting values.
     pub fn restricts(&self, value: &OsStr) -> bool {
-        self.values.iter().any(|v| value.eq_ignore_ascii_case(v))
+        if self.values.iter().any(|v| value.eq_ignore_ascii_case(v)) {
+            return true;
+        }
+        !self.loosens.is_empty()
+            && !value.is_empty()
+            && !self.loosens.iter().any(|v| value == OsStr::new(v))
     }
 
     /// The value a policy pins: the first restricting one.
@@ -84,6 +92,7 @@ impl Restriction {
 ///   runs (ER-45).
 /// - `CARGO_NET_OFFLINE=true` (or `1`): cargo does not reach the network.
 /// - `PADDOCK_DEV_DOWNLOAD=0`: the download ban of release and tag jobs; without it `./dev` may download a prebuilt tool (ADR 0022).
+///   `1` and `local` (a landing's bundle job: the shared cache, no store) loosen it; any other value is read as `0`.
 /// - `PADDOCK_TOOLCHAIN_FAILED=1`: an earlier step of the job failed to install the toolchain, so `./dev` does not try again.
 ///
 /// What a clearing site does with the value differs by who it serves. A production child ([`clear_env`], `paddock_proc::clean_env`)
@@ -95,18 +104,22 @@ pub const RESTRICTING: &[Restriction] = &[
     Restriction {
         name: "RUSTUP_AUTO_INSTALL",
         values: &["0"],
+        loosens: &[],
     },
     Restriction {
         name: "CARGO_NET_OFFLINE",
         values: &["true", "1"],
+        loosens: &[],
     },
     Restriction {
         name: "PADDOCK_DEV_DOWNLOAD",
         values: &["0"],
+        loosens: &["1", "local"],
     },
     Restriction {
         name: "PADDOCK_TOOLCHAIN_FAILED",
         values: &["1"],
+        loosens: &[],
     },
 ];
 
@@ -268,6 +281,29 @@ mod tests {
             clear_env_pinned_from(&mut c, &[], |n| (n == k).then(|| OsString::from(v)));
             assert!(envs(&c).is_empty(), "{k}={v} reached the child");
         }
+    }
+
+    #[test]
+    fn a_download_value_the_reader_does_not_know_restricts_and_local_and_one_loosen() {
+        let r = RESTRICTING
+            .iter()
+            .find(|r| r.name == "PADDOCK_DEV_DOWNLOAD")
+            .unwrap();
+        for v in ["0", "banana", "false", "LOCAL", "no"] {
+            assert!(r.restricts(std::ffi::OsStr::new(v)), "{v} must restrict");
+        }
+        for v in ["", "1", "local"] {
+            assert!(
+                !r.restricts(std::ffi::OsStr::new(v)),
+                "{v:?} must not restrict"
+            );
+        }
+        // A variable with no loosening list keeps its exact list: an unknown value does not restrict.
+        let o = RESTRICTING
+            .iter()
+            .find(|r| r.name == "CARGO_NET_OFFLINE")
+            .unwrap();
+        assert!(!o.restricts(std::ffi::OsStr::new("banana")));
     }
 
     #[test]

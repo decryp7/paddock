@@ -622,6 +622,22 @@ test('a Linux job whose tool was restored builds it zero times: the ui job\'s st
   assert.deepEqual(j.runs(), ['ci build-jobs', 'ci node-caches --angular-dir ui --name ui', 'ci run ui tokens', 'ci sccache-stats'], 'every step ran the restored tool');
 });
 
+test('PADDOCK_DEV_DOWNLOAD=local is no release run, and 0 and every value the kit does not know are one (ADR 0022 amendment "local")', () => {
+  const c = checkout();
+  try {
+    const ask = (value) => c.run(['release-path'], { PADDOCK_DEV_DOWNLOAD: value }).stdout.trim();
+    for (const v of ['', '1', 'local']) assert.equal(ask(v), 'false', `${JSON.stringify(v)} is not a release run`);
+    for (const v of ['0', 'banana', 'false', 'LOCAL', 'no']) assert.equal(ask(v), 'true', `${v} is the strict side`);
+    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: 'local' }).stdout.trim(), 'dev', 'local takes the ./dev route');
+    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: 'banana' }).stdout.trim(), 'shell', 'an unknown value takes the release route');
+    // A tag ref wins over `local`, whatever else the job sets.
+    const tag = c.run(['release-path'], { PADDOCK_DEV_DOWNLOAD: 'local', GITHUB_REF: 'refs/tags/shell-demo-v1.0.0' });
+    assert.equal(tag.stdout.trim(), 'true', 'a tag run stays a release run');
+  } finally {
+    c.done();
+  }
+});
+
 test('positive control: a job with no tool restored builds it, and the counter sees that build', (t) => {
   const j = linuxJob(t);
   const r = j.step(kitIn(j, 'host', 'sccache-stats'), {});
@@ -641,6 +657,11 @@ test('a job without the read token anywhere builds from source in every step and
   assert.notEqual(j.step(cacheIn(j, 'no-download'), {}).status, 0, 'a later step without the token reads the job\'s answer');
   // An explicit PADDOCK_DEV_DOWNLOAD=0 (a tag or release job) always wins over the record.
   assert.equal(j.step(cacheIn(j, 'no-download'), { PADDOCK_DEV_DOWNLOAD: '0' }).status, 0);
+  // `local` is not the build-from-source answer (the shared cache is read, nothing is downloaded), with or without a token; an unknown
+  // value is 0, the strict side.
+  assert.notEqual(j.step(cacheIn(j, 'no-download'), { PADDOCK_DEV_DOWNLOAD: 'local' }).status, 0, 'local without a token');
+  assert.notEqual(j.step(cacheIn(j, 'no-download'), { PADDOCK_DEV_DOWNLOAD: 'local', ...TOKEN }).status, 0, 'local with a token');
+  assert.equal(j.step(cacheIn(j, 'no-download'), { PADDOCK_DEV_DOWNLOAD: 'banana', ...TOKEN }).status, 0, 'an unknown value is 0');
 });
 
 test('the job\'s answer is asked through one function: kit.sh and setup-rust carry no token test of their own', () => {

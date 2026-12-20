@@ -1094,6 +1094,34 @@ and `expected.json`; the whole-tree answers are a ceiling per check and file, si
 `./dev check shell-baseline`. The other checks, the engine and the helpers they share stay in JavaScript until WP-10 of
 docs/plans/ci-in-rust.md (register entry `conformance-check-host`); C139 is the one check left with a module in both hosts.
 
+## Amendment (2026-12-20, Proposed): `PADDOCK_DEV_DOWNLOAD` has three meanings; `local` separates them
+
+Proposed in the branch `perf/bundle-legs-prebuilt-tool`; it changes nothing until it is accepted by the person who accepts this ADR.
+The ADR's own text asks for a fresh build in release and tag jobs only (section 5, "releases build from source without shared caches";
+Decisions taken, item 2: "release and tag jobs always build fresh"). The variable `PADDOCK_DEV_DOWNLOAD=0` however stands for three
+things at once, and one value cannot say which is meant:
+
+1. **No network:** the wrapper asks no store (`download_enabled`).
+2. **No read token:** a job that has none cannot download (`dev-tool-cache.sh no-download`); setup-rust sets `0` for it.
+3. **The release-trust folder:** the tool lives in `bin-source/<hash>`, which a downloaded binary never reaches.
+
+Run 11206 showed the cost of the conflation. The landing's `bundle` legs (test installers for rule 54, decision 383; not a release) have
+no read credential by design (ER-54), so they got all three: every host leg built `./dev` from source (Windows 313 s and 168 s, Mac 86 s and
+91 s) though the crate and prebuild jobs of the same run had built the same hash into `bin`, and the Linux legs built it again in the
+job-record step (99 s and 105 s).
+
+The new value **`local`** is the first and only the first: the wrapper reads `<home>/bin/<hash>` by content hash with the existing checks
+(the embedded hash, the build lock), builds on a miss into `bin`, and never asks a store or sends a token, whatever the job's environment
+holds. It is not a release: `kit.sh release_reason` stays true only for a tag ref, a tag rehearsal and `0`. Every reader treats a value it
+does not know like `0` (the wrapper, `kit.sh`, `dev-tool-cache.sh`, and `paddock_env::command::RESTRICTING`, whose `loosens` list names
+`1` and `local`). Only the `bundle` job of ci.yml sets it, as `${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}`: a tag run
+is exactly as before. The release workflows (`app-release.yml`, `debrief.yml` and the other `*-release.yml`) do not use it, and
+`conformance/test/bundle-leg-tool.test.mjs` fails when one does. Nothing of the tool is in an installer: `bundle.sh`,
+`verify-macos.sh` and the sidecar self-test never start `./dev` (the same test reads them).
+
+Not decided here: the Linux bundle legs build the tool with the garage image's `stable` (1.99.1 in run 11206) while the tests use the
+pinned 1.100.0, so their hash is not the one the plan job caches; that is a separate item, and so is the compiler difference itself.
+
 ## Sources
 
 - Features research note: [2026-10-dev-tooling-features.md](../research/2026-10-dev-tooling-features.md)
