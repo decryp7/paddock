@@ -170,6 +170,9 @@ struct TrainFirstProbe<'a, 'b> {
 }
 
 impl Probe for TrainFirstProbe<'_, '_> {
+    fn policy(&self) -> crate::wait::Policy {
+        crate::wait::Policy::count()
+    }
     fn describe(&self) -> String {
         format!("the landing run of {} to finish", self.workflow)
     }
@@ -688,8 +691,8 @@ impl Probe for RunFinder<'_, '_> {
             many => Poll::Failed(format!("runs {many:?} all show dispatch id {}: the token is not unique", self.id)),
         })
     }
-    fn error_window(&self) -> Option<Duration> {
-        Some(FIND_ERROR_WINDOW)
+    fn policy(&self) -> crate::wait::Policy {
+        crate::wait::Policy::count_within(FIND_ERROR_WINDOW)
     }
     fn next_step(&self) -> String {
         format!(

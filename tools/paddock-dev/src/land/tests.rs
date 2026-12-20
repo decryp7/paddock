@@ -63,6 +63,11 @@ struct Fake {
     ci: VecDeque<CiState>,
     /// What the next waits fail with, one per call (an empty queue: the wait succeeds).
     wait_errors: VecDeque<String>,
+    /// The whole waiting time the landing may spend on a run ([`Ports::wait_budget`]) and how long each fake wait takes.
+    wait_total: Duration,
+    wait_takes: Duration,
+    /// The budget each wait was given, in order.
+    budgets: Vec<Duration>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
     /// The red run a failed-only round would rerun (decision 759), when one is due.
@@ -120,6 +125,9 @@ impl Default for Fake {
             released: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
             wait_errors: VecDeque::new(),
+            wait_total: Duration::from_secs(3 * 3600),
+            wait_takes: Duration::ZERO,
+            budgets: Vec::new(),
             faults: VecDeque::new(),
             dispatch: Ok(9),
             round_due: None,
@@ -259,8 +267,15 @@ impl Ports for Fake {
         self.log(format!("dispatch {branch}"));
         self.dispatch.clone()
     }
-    fn wait(&mut self, run: u64) -> Result<(), String> {
+    fn wait_budget(&self) -> Duration {
+        self.wait_total
+    }
+    fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
         self.log(format!("wait {run}"));
+        self.budgets.push(budget);
+        if !self.wait_takes.is_zero() {
+            std::thread::sleep(self.wait_takes);
+        }
         if let Some(e) = self.wait_errors.pop_front() {
             return Err(e);
         }
@@ -493,9 +508,16 @@ fn a_run_of_the_head_still_going_is_waited_on_never_dispatched_again() {
 }
 
 fn outage(for_how_long: &str) -> String {
+    // The text the wait really ends with (`wait::broken_message`), as `land` reads it from the child's output.
+    let failed_for = crate::wait::parse_duration(for_how_long).unwrap();
     format!(
-        "wait --ci-run ended exit 1: ::error::wait: the {} {for_how_long} in a row (the wait is 31m old): curl (28) timed out",
-        crate::wait::OUTAGE_MARK
+        "wait --ci-run ended exit 1: {}",
+        crate::wait::broken_message(
+            "curl (28) timed out",
+            failed_for + std::time::Duration::from_secs(60),
+            failed_for,
+            true
+        )
     )
 }
 
@@ -534,6 +556,29 @@ fn a_server_that_stays_silent_ends_the_landing_after_a_bounded_number_of_waits_n
     );
     let waits = f.calls.iter().filter(|c| *c == "wait 5").count();
     assert!(waits > 1 && waits <= 4, "bounded: {waits}");
+}
+
+#[test]
+fn the_waits_of_one_run_share_one_budget_and_the_last_one_gets_only_what_is_left() {
+    let mut f = Fake {
+        ci: VecDeque::from(vec![CiState::Running { run: 5 }; 12]),
+        wait_errors: VecDeque::from(vec![outage("30m"); 12]),
+        wait_total: Duration::from_secs(2),
+        wait_takes: Duration::from_millis(300),
+        ..Fake::default()
+    };
+    let _ = land(&mut f);
+    assert!(f.budgets.len() >= 2, "{:?}", f.budgets);
+    assert!(
+        f.budgets[0] > Duration::from_millis(1900),
+        "the first wait gets the whole budget: {:?}",
+        f.budgets
+    );
+    assert!(
+        f.budgets.windows(2).all(|w| w[1] < w[0]),
+        "each wait gets less than the one before: {:?}",
+        f.budgets
+    );
 }
 
 #[test]

@@ -148,6 +148,9 @@ struct AttemptProbe<'a, 'b> {
 }
 
 impl Probe for AttemptProbe<'_, '_> {
+    fn policy(&self) -> crate::wait::Policy {
+        crate::wait::Policy::count()
+    }
     fn describe(&self) -> String {
         format!("run {} to start attempt {}", self.run, self.after + 1)
     }
