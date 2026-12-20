@@ -95,9 +95,11 @@ path = "junit.xml"
 # graph path and stays out. dev_tool_workflow (dev-tool.yml's push paths against inputs.txt) is in: a missing path pulled a member of
 # train af from the slow `tests` row. The pre-push tests check that each `kind(lib)` clause selects a test of the lib.
 [profile.member-audits]
+# Every tests/it file that names `.gitea` is a module of the first name class (a test checks it, no exceptions): a change to a workflow or
+# action is judged by the tests that read it.
 default-filter = '''
 (binary(it) & (
-    (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|queued_wait_lint|download_lint|fixture_inputs_lint|folder_time_lint|build_cost|job_model|workflow_steps|contracts|packages|gate_rows_in_ci|run_test_workflow)::/))
+    (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|queued_wait_lint|download_lint|fixture_inputs_lint|folder_time_lint|build_cost|job_model|workflow_steps|contracts|packages|gate_rows_in_ci|run_test_workflow|bundle_due|check_c06|check_c15|check_c173|check_c180|check_c182|check_c184|check_c191|check_c194|check_growth_approval|check_util|deny_flags|dev_prebuild_job|dyno_release_units|host_steps|lean_checkout|old_versions|plan_graph_ci|plan_reach|port_retire|pr|repo_graph_net|setup_rust|write_jobs)::/))
     | test(/^check::(tree_)?live_/)
     | test(/^check_c[0-9]+::(tree_)?(live_|this_working_tree_)/)
     | test(/^check_engine::(tree_)?this_working_tree_/)

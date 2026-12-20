@@ -772,6 +772,90 @@ fn every_lib_clause_of_the_member_audits_selects_a_test_of_the_lib() {
     );
 }
 
+/// The modules of `tests/it` the member-audits filter takes whole: the alternation of its first name class (`test(/^(a|b|c)::/)`).
+fn member_audit_it_modules() -> std::collections::BTreeSet<String> {
+    use super::super::gates::split_audit_filter;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join(".config/nextest.toml")).unwrap();
+    let doc: toml::Table = text.parse().unwrap();
+    let whole = doc["profile"][AUDIT_PROFILE]["default-filter"].as_str().unwrap().to_string();
+    let (group, _) = split_audit_filter(&whole).expect("the filter starts with its binary(it) group");
+    let class = regex::Regex::new(r"test\(/\^\(([a-z0-9_|]+)\)::/\)").unwrap();
+    class.captures(&group).expect("the first name class of the binary(it) group")[1]
+        .split('|')
+        .map(str::to_string)
+        .collect()
+}
+
+/// A change to a workflow or action is judged by the tests that read `.gitea/` (landings 58 and 59 and four reds of 2026-12-21 came from
+/// tests a developer's push did not run): every file of `tests/it` that names `.gitea` is a module the member-audits filter takes, with no
+/// list of exceptions, so a new such file is red here until it is in the filter (ER-33, ER-41). The controls: the real cases that went red.
+#[test]
+fn every_it_file_that_names_gitea_is_a_member_audits_module() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let modules = member_audit_it_modules();
+    let mut named = 0;
+    let mut missing = Vec::new();
+    for e in std::fs::read_dir(root.join("tests/it")).unwrap().flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "rs") {
+            continue;
+        }
+        let stem = p.file_stem().unwrap().to_string_lossy().to_string();
+        if std::fs::read_to_string(&p).unwrap().contains(".gitea") {
+            named += 1;
+            if !modules.contains(&stem) && stem != "main" {
+                missing.push(stem);
+            }
+        }
+    }
+    assert!(named > 20, "the control: the files that name .gitea were found ({named})");
+    assert!(
+        missing.is_empty(),
+        "tests/it files that name `.gitea` and are not a module of the {AUDIT_PROFILE} filter (add them to its first name class in .config/nextest.toml): {missing:?}"
+    );
+    assert!(
+        !modules.contains("a_module_nobody_wrote"),
+        "the control: the reader tells a module from a stranger"
+    );
+}
+
+/// The three real cases of 2026-12-21 where a push passed and a later run was red, each named by its module and test: a push's filter
+/// (the profile's modules minus the `graph_` and `tree_` cost classes, [`audit_dev_filter`]) runs the first, the member gate (the whole
+/// profile) runs the second, and the conformance row runs the third. The second is a `graph_` test, so a push leaves it to the member gate
+/// by design; it must not be selected by a push.
+#[test]
+fn the_real_cases_of_a_workflow_change_are_selected_where_they_are_meant_to_run() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let modules = member_audit_it_modules();
+    let in_push = |module: &str, name: &str| modules.contains(module) && crate::test_cost::declared(name).is_none();
+    // 1. job-record/action.yml reading `env.` (C184): job_model, a plain test.
+    let job_record = "the_job_record_action_uploads_through_the_pinned_fork_and_calls_the_command_it_has";
+    assert!(
+        std::fs::read_to_string(root.join("tests/it/job_model.rs"))
+            .unwrap()
+            .contains(job_record),
+        "the case exists"
+    );
+    assert!(in_push("job_model", job_record), "a push runs the job-record action's audit");
+    // 2. a `run:` line of ci.yml that gates no clippy or nextest line: packages, a `graph_` test (the member gate's).
+    let graph = "graph_the_real_ci_model_gates_a_clippy_and_a_nextest_line_for_every_workspace_member";
+    assert!(
+        std::fs::read_to_string(root.join("tests/it/packages.rs")).unwrap().contains(graph),
+        "the case exists"
+    );
+    assert!(
+        modules.contains("packages") && !in_push("packages", graph),
+        "the member gate takes it, a push leaves a graph_ test out"
+    );
+    // 3. app-gates/action.yml: the conformance test that loads the action runs in the conformance row.
+    let mjs = root.join("../../conformance/test/app-gates-member-filter.test.mjs");
+    assert!(
+        std::fs::read_to_string(mjs).unwrap().contains("loadAction('app-gates')"),
+        "the case exists"
+    );
+}
+
 /// A developer's push runs the audits when the change reaches anything they read (they scan the whole tree: the tool's sources, the
 /// shared crates, conformance, the registers), so a builder meets safe_remove_lint, the parity corpus and the allow-list parity before
 /// the train does (the recurring miss of 2026-11-28: a push passed, the member gate failed member-audits). It skips with a reason only
