@@ -24,10 +24,10 @@ fn plan_of(root: &std::path::Path, file: &str) -> Value {
     planned_on_graph(root, &history, &req, &graph).unwrap()
 }
 
-/// What `plan_ci::bundle_record` reads: everything, or the app named among the installers, or the app reached at all.
+/// What `plan_ci::bundle_record` reads: everything, or the app named among the installers (its code or what they are made from, never
+/// a check a release job runs).
 fn due(plan: &Value, app: &str) -> bool {
-    let named = |key: &str| plan[key].as_array().unwrap().iter().any(|a| a == app);
-    plan["all"] == Value::Bool(true) || named("installers") || named("apps")
+    plan["all"] == Value::Bool(true) || plan["installers"].as_array().unwrap().iter().any(|a| a == app)
 }
 
 fn tracked(root: &std::path::Path, prefix: &str) -> Vec<String> {
@@ -223,13 +223,17 @@ fn graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due(
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
-    // Neither the app nor anything its installers are made from, and nothing the apps' gates run: the docs and the dev tool. (A conformance
-    // source is not here: the apps' gates run the conformance checks, so the app is in the plan and its installers are due, rule 54 (a6).)
+    // Neither the app nor anything its installers are made from: the docs, the dev tool, the conformance checks (a check a release job runs
+    // is not the release path: it selects the app's smoke set and checks phase, never the installers, rule 54 (a0)).
     let tool = tracked(&root, "tools/paddock-dev/src/")
         .into_iter()
         .find(|f| f.ends_with("/slots.rs"))
         .expect("the dev tool's own source");
-    for file in ["docs/rules.md", "README.md", tool.as_str()] {
+    let check = tracked(&root, "conformance/src/")
+        .into_iter()
+        .find(|f| f.ends_with(".mjs"))
+        .expect("a conformance source");
+    for file in ["docs/rules.md", "README.md", tool.as_str(), check.as_str()] {
         let plan = plan_of(&root, file);
         for app in paddock_dev::plan_ci::bundle_capable(&graph) {
             assert!(
@@ -237,5 +241,38 @@ fn graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due(
                 "{app}: a change to {file} must not make its installers due: {plan}"
             );
         }
+    }
+}
+
+/// The control of the row above: a source of a shared crate the app builds from is its code, so the installers hold it and are due
+/// (rule 54 (a0)), where one conformance source is not. Each demo's first shared crate is read from its own manifest.
+#[test]
+fn graph_a_shared_crate_source_makes_the_installers_due_where_a_conformance_source_does_not() {
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    let check = tracked(&root, "conformance/src/")
+        .into_iter()
+        .find(|f| f.ends_with(".mjs"))
+        .expect("a conformance source");
+    let capable = paddock_dev::plan_ci::bundle_capable(&graph);
+    assert!(!capable.is_empty(), "positive control: the demos declare a bundle block");
+    for app in &capable {
+        let manifest = std::fs::read_to_string(root.join(format!("apps/{app}/src-tauri/Cargo.toml"))).unwrap();
+        let krate = manifest
+            .lines()
+            .find_map(|l| {
+                l.split_once("path = \"../../../crates/")
+                    .map(|(_, r)| r.split('"').next().unwrap().to_string())
+            })
+            .unwrap_or_else(|| panic!("{app} builds from a shared crate"));
+        let source = format!("crates/{krate}/src/lib.rs");
+        assert!(tracked(&root, &source).len() == 1, "positive control: {source} exists");
+        assert!(
+            due(&plan_of(&root, &source), app),
+            "{app}: a change to {source} must make its installers due"
+        );
+        let plan = plan_of(&root, &check);
+        assert!(!due(&plan, app), "{app}: a change to {check} must not: {plan}");
     }
 }

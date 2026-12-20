@@ -571,12 +571,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .flatten()
         .filter_map(|a| a.as_str().map(str::to_string))
         .collect();
-    let reached_apps: BTreeSet<String> = planned["apps"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| a.as_str().map(str::to_string))
-        .collect();
     let none_because = if narrow {
         Some("a member run builds no installers: the landing run of the final head builds them")
     } else if reference.starts_with("refs/tags/") {
@@ -591,7 +585,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         wanted: &wanted,
         everything: planned["all"] == Value::Bool(true),
         installers: &installers,
-        reached: &reached_apps,
         none_because,
         head: &req.head,
     });

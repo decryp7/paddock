@@ -508,11 +508,9 @@ pub struct BundleAsk<'a> {
     pub wanted: &'a std::collections::BTreeSet<String>,
     /// The plan is everything (the whole tree, or a model that could not be read: the planner cannot decide, so it is due).
     pub everything: bool,
-    /// The apps whose installers the change reaches (`Selection.installers`).
+    /// The apps whose installers the change reaches: their code, a shared crate or a UI package they build from (reach `code`), or what
+    /// the installers are made from (reach `release`); never a check a release job runs (reach `gate`, rule 54 (a0)). The plan's `installers`.
     pub installers: &'a std::collections::BTreeSet<String>,
-    /// The apps the change reaches at all: their code, a shared crate or a UI package they build from (the plan's `apps`). The installers
-    /// hold that code, so an app so reached is due too (rule 54 (a0): the installers of what a change reaches are built).
-    pub reached: &'a std::collections::BTreeSet<String>,
     /// Why this run builds no installers at all (a member run: the final head's run builds them), when it does not.
     pub none_because: Option<&'a str>,
     /// The commit the plan runs for.
@@ -534,12 +532,7 @@ pub fn bundle_record(a: &BundleAsk) -> (crate::run_scope::Bundles, std::collecti
             BundleEntry::Due("the plan is everything (the whole tree, or the repository graph could not be read)".into())
         } else if a.installers.contains(app) {
             due.insert(app.clone());
-            BundleEntry::Due("the change reaches what its installers are made from (the repository graph's release reach)".into())
-        } else if a.reached.contains(app) {
-            due.insert(app.clone());
-            BundleEntry::Due(
-                "the change reaches the app (its code, a shared crate or a UI package it builds from), and its installers hold that".into(),
-            )
+            BundleEntry::Due("the change reaches the app's code or what its installers are made from (the repository graph's code or release reach, never a check a release job runs)".into())
         } else {
             BundleEntry::NotDue("the change reaches neither the app nor anything its installers are made from".into())
         };
@@ -1701,11 +1694,10 @@ mod tests {
         assert_eq!(ok.sidecars, ["the-agent"]);
     }
 
-    /// `installers` are the apps whose installers' inputs changed, `reached` the apps the change reaches at all.
+    /// `installers` are the apps whose code or installer inputs the change reaches.
     fn ask<'a>(
         wanted: &'a std::collections::BTreeSet<String>,
         installers: &'a std::collections::BTreeSet<String>,
-        reached: &'a std::collections::BTreeSet<String>,
         everything: bool,
         none_because: Option<&'a str>,
     ) -> BundleAsk<'a> {
@@ -1713,32 +1705,24 @@ mod tests {
             wanted,
             everything,
             installers,
-            reached,
             none_because,
             head: "0123456789abcdef0123456789abcdef01234567",
         }
     }
 
     #[test]
-    fn an_app_is_due_when_the_change_reaches_it_or_its_installers_or_the_plan_is_everything_and_never_otherwise() {
+    fn an_app_is_due_when_the_change_reaches_its_code_or_installers_or_the_plan_is_everything_and_never_otherwise() {
         use crate::run_scope::BundleEntry;
         let wanted = apps_of(&["alpha", "beta", "gamma"]);
         let none = apps_of(&[]);
         // Its installers' inputs changed.
-        let (rec, due) = bundle_record(&ask(&wanted, &apps_of(&["alpha"]), &none, false, None));
+        let (rec, due) = bundle_record(&ask(&wanted, &apps_of(&["alpha"]), false, None));
         assert_eq!(due, apps_of(&["alpha"]));
         assert!(matches!(rec.apps["alpha"], BundleEntry::Due(_)) && matches!(rec.apps["beta"], BundleEntry::NotDue(_)));
         assert_eq!(rec.head, "0123456789abcdef0123456789abcdef01234567");
         assert!(rec.note.is_empty() && rec.none.is_empty());
-        // The app itself is reached (its code, a shared crate, a UI package): the installers hold that code, so it is due (rule 54 (a0)).
-        let (rec, due) = bundle_record(&ask(&wanted, &none, &apps_of(&["beta"]), false, None));
-        assert_eq!(due, apps_of(&["beta"]));
-        assert!(
-            matches!(&rec.apps["beta"], BundleEntry::Due(w) if w.contains("reaches the app")),
-            "{rec:?}"
-        );
         // A change that reaches neither (tools/paddock-dev, conformance, docs): not due, and it says what it did not reach.
-        let (rec, due) = bundle_record(&ask(&wanted, &none, &none, false, None));
+        let (rec, due) = bundle_record(&ask(&wanted, &none, false, None));
         assert!(due.is_empty());
         assert!(
             rec.apps
@@ -1747,11 +1731,11 @@ mod tests {
             "{rec:?}"
         );
         // The planner cannot decide (everything, an unreadable model): every wanted app is due.
-        let (rec, due) = bundle_record(&ask(&wanted, &none, &none, true, None));
+        let (rec, due) = bundle_record(&ask(&wanted, &none, true, None));
         assert_eq!(due, wanted);
         assert!(rec.apps.values().all(|e| matches!(e, BundleEntry::Due(_))));
         // An app that is reached but not wanted is not recorded (the register's wish decides what is judged).
-        let (rec, due) = bundle_record(&ask(&apps_of(&["beta"]), &apps_of(&["alpha"]), &apps_of(&["alpha"]), false, None));
+        let (rec, due) = bundle_record(&ask(&apps_of(&["beta"]), &apps_of(&["alpha"]), false, None));
         assert!(due.is_empty() && rec.apps.len() == 1 && rec.apps.contains_key("beta"));
     }
 
@@ -1761,14 +1745,14 @@ mod tests {
     fn a_run_that_builds_none_says_so_once_and_records_no_decision_for_an_app() {
         let wanted = apps_of(&["alpha", "beta"]);
         let reached = apps_of(&["alpha"]);
-        let (rec, due) = bundle_record(&ask(&wanted, &reached, &reached, true, Some("a member run builds none")));
+        let (rec, due) = bundle_record(&ask(&wanted, &reached, true, Some("a member run builds none")));
         assert!(due.is_empty() && rec.apps.is_empty(), "{rec:?}");
         assert!(rec.none.contains("member run"), "{rec:?}");
     }
 
     #[test]
     fn nothing_wanted_is_said_in_the_record_never_left_as_an_empty_list() {
-        let (rec, due) = bundle_record(&ask(&apps_of(&[]), &apps_of(&["alpha"]), &apps_of(&[]), false, None));
+        let (rec, due) = bundle_record(&ask(&apps_of(&[]), &apps_of(&["alpha"]), false, None));
         assert!(due.is_empty() && rec.apps.is_empty());
         assert!(
             rec.note.contains("judges no installer") && rec.note.contains("docs/ci-rule54.toml"),
