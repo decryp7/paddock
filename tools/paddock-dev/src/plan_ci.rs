@@ -683,6 +683,43 @@ pub fn ci_outputs(plan: &Value, legs: &[Value]) -> Vec<(String, String)> {
     out
 }
 
+/// The jobs of ci.yml that run a matrix the plan writes: the plan output that switches the job on, the output that holds its legs, and the
+/// job. A job whose switch is on and whose list is empty starts with no legs and fails unstarted under its unexpanded name (runs 11180 for
+/// `bundle`, 11185 for `crate` and `paddock-dev`: the rerun-everything plan wrote the switches and not the lists), so [`matrix_gaps`] ends the plan
+/// job itself. A test reads every `fromJSON(needs.plan.outputs.<list>)` matrix of ci.yml and fails for one this table lacks.
+pub const MATRIX_OUTPUTS: [(&str, &str, &str); 4] = [
+    ("crates", "crate_legs", "crate"),
+    ("paddock_dev", "paddock_dev_legs", "paddock-dev"),
+    ("any_app", "apps", "app"),
+    ("any_bundle", "bundle_legs", "bundle"),
+];
+
+/// Whether the job's matrix list is empty: no text, or an empty JSON list.
+fn no_legs(list: &str) -> bool {
+    let t = list.trim();
+    t.is_empty() || serde_json::from_str::<Value>(t).is_ok_and(|v| v.as_array().is_some_and(Vec::is_empty))
+}
+
+/// The one sentence the plan job fails with when a job it switches on has no legs; `Ok` when every switched-on job has some. A job that a
+/// rerun leaves out (`rerun_jobs` names others) is not switched on for the run and is not asked.
+pub fn matrix_gaps(outputs: &[(String, String)]) -> Result<(), String> {
+    let get = |k: &str| outputs.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap_or("");
+    let rerun: Vec<String> = serde_json::from_str(get("rerun_jobs")).unwrap_or_default();
+    let gaps: Vec<String> = MATRIX_OUTPUTS
+        .iter()
+        .filter(|(switch, list, job)| get(switch) == "true" && (rerun.is_empty() || rerun.iter().any(|j| j == job)) && no_legs(get(list)))
+        .map(|(switch, list, job)| format!("job {job} is switched on ({switch}=true) but its matrix output {list} is empty"))
+        .collect();
+    if gaps.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the plan cannot start a job without legs: {}. Such a job starts with an empty matrix and fails unstarted; write its legs in this plan path (the same function the normal plan uses)",
+            gaps.join("; ")
+        ))
+    }
+}
+
 /// A short Markdown summary of a plan for the job summary.
 pub fn summary(plan: &Value, reason: &str, legs: &[Value]) -> String {
     let yes = |b: bool| if b { "yes" } else { "no" };
@@ -1914,5 +1951,50 @@ mod partition_tests {
         skipped["test_skip"] = json!("true");
         assert_eq!(partition_nextest_legs(vec![skipped], 3).len(), 1);
         assert_eq!(partition_nextest_legs(vec![leg("ubuntu-latest")], 1).len(), 1);
+    }
+
+    /// The guard (ER-21, seen twice on 2026-12-20): a job switched on with no legs ends the plan, naming the job and the output.
+    #[test]
+    fn a_job_switched_on_with_an_empty_matrix_ends_the_plan_and_each_cause_is_named() {
+        let on = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let fine = on(&[
+            ("crates", "true"),
+            ("crate_legs", r#"[{"os":"x"}]"#),
+            ("paddock_dev", "true"),
+            ("paddock_dev_legs", r#"[{"os":"x"}]"#),
+            ("any_app", "false"),
+            ("apps", "[]"),
+            ("any_bundle", "false"),
+            ("bundle_legs", "[]"),
+        ]);
+        assert_eq!(matrix_gaps(&fine), Ok(()), "positive control: legs for every switched-on job");
+        // The lists removed (run 11185: the rerun-everything plan wrote the switches only): red, naming both jobs.
+        let missing = on(&[("crates", "true"), ("paddock_dev", "true")]);
+        let e = matrix_gaps(&missing).unwrap_err();
+        assert!(
+            e.contains("job crate is switched on") && e.contains("crate_legs") && e.contains("job paddock-dev"),
+            "{e}"
+        );
+        // An empty list is the same as none.
+        let empty = on(&[("any_bundle", "true"), ("bundle_legs", "[]")]);
+        assert!(matrix_gaps(&empty).unwrap_err().contains("job bundle"));
+        // A rerun that names other jobs does not switch this one on.
+        let other = on(&[("crates", "true"), ("rerun_jobs", r#"["ui"]"#)]);
+        assert_eq!(matrix_gaps(&other), Ok(()));
+    }
+
+    /// Every matrix ci.yml reads from the plan has its guard entry: a new `fromJSON(needs.plan.outputs.<list>)` matrix without one fails here.
+    #[test]
+    fn every_planned_matrix_of_ci_yml_is_guarded() {
+        let ci = include_str!("../../../.gitea/workflows/ci.yml");
+        let re = regex::Regex::new(r"include: \$\{\{ fromJSON\(needs\.plan\.outputs\.([a-z_]+)\) \}\}").unwrap();
+        let used: std::collections::BTreeSet<&str> = re.captures_iter(ci).map(|c| c.get(1).unwrap().as_str()).collect();
+        assert!(used.len() >= 4, "positive control: the matrices were found: {used:?}");
+        for list in used {
+            assert!(
+                MATRIX_OUTPUTS.iter().any(|(_, l, _)| *l == list),
+                "ci.yml runs a matrix from plan output {list}: add it to MATRIX_OUTPUTS"
+            );
+        }
     }
 }
