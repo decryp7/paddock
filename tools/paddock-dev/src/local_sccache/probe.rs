@@ -82,7 +82,7 @@ pub(super) fn finished_work(text: &str) -> Option<u64> {
         for label in ["Cache hits", "Cache misses", "Cache writes"] {
             if let Some(rest) = line.strip_prefix(label)
                 && rest.starts_with(' ')
-                && let Some(n) = rest.trim().split_whitespace().next().and_then(|t| t.parse::<u64>().ok())
+                && let Some(n) = rest.split_whitespace().next().and_then(|t| t.parse::<u64>().ok())
             {
                 seen = true;
                 sum = sum.saturating_add(n);

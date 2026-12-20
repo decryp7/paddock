@@ -4054,6 +4054,8 @@ mod tests {
             has_children: &kids,
             say: &say,
             idle_window: Duration::ZERO,
+            listener_id: &probe::listener_id,
+            limits: probe::Limits::real(),
         };
         let done = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO);
         assert!(done.is_ok(), "{done:?}");
@@ -4106,6 +4108,8 @@ mod tests {
             has_children: &kids,
             say: &say,
             idle_window: Duration::ZERO,
+            listener_id: &probe::listener_id,
+            limits: probe::Limits::real(),
         };
         let setup = Setup {
             exe: Some(exe),
@@ -4138,6 +4142,8 @@ mod tests {
         let bin = install_path(&env).unwrap();
         let run = run_folder(&env).unwrap();
         std::fs::create_dir_all(&run).unwrap();
+        // "PINNED" stands for this tool's own program in this home.
+        let program = program.map(|p| if p == "PINNED" { bin.display().to_string() } else { p });
         let who = move |_: u16| program.clone();
         let kids = |_: u16| false;
         let say = |_: &str| {};
@@ -4163,10 +4169,7 @@ mod tests {
         let (out, _h, _) = after_start_with(None, None, None, &none, None);
         assert!(out.unwrap_err().contains("cannot be told"), "no program at all is not proof either");
         // The pinned program itself is a success (positive control for the two errors above).
-        let home = tempfile::tempdir().unwrap();
-        let env = super::private_run::private_env(home.path(), 47_010).unwrap();
-        let pinned = install_path(&env).unwrap().display().to_string();
-        let (out, _h, _) = after_start_with(Some(pinned), None, None, &none, None);
+        let (out, _h, _) = after_start_with(Some("PINNED".into()), None, None, &none, None);
         assert_eq!(out, Ok(vec![]));
     }
 
@@ -4292,6 +4295,8 @@ mod tests {
             has_children: &kids,
             say: &say,
             idle_window: Duration::ZERO,
+            listener_id: &probe::listener_id,
+            limits: probe::Limits::real(),
         };
         let err = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO).unwrap_err();
         assert!(
@@ -4317,6 +4322,8 @@ mod tests {
                 has_children: &kids,
                 say: &say,
                 idle_window: Duration::ZERO,
+                listener_id: &probe::listener_id,
+                limits: probe::Limits::real(),
             },
         );
         assert!(matches!(out, Outcome::Ready(_)), "the cache stays on: {out:?}");
@@ -4339,6 +4346,8 @@ mod tests {
             has_children: &kids,
             say: &say,
             idle_window: Duration::ZERO,
+            listener_id: &probe::listener_id,
+            limits: probe::Limits::real(),
         };
         let err = restart_with(&r.env, Duration::from_millis(300), &look, Duration::ZERO).unwrap_err();
         assert!(err.contains("cannot be read") && !err.contains("busy"), "{err}");
