@@ -847,6 +847,8 @@ case \"$(basename -- \"$1\")\" in\n\
     if ! up; then\n\
       run=\"$(dirname -- \"$0\")/../../../../sccache-run\"\n\
       dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
+      own=\"$(dirname -- \"$0\")/../launch\"\n\
+      if [ -x \"$own\" ]; then dev=$own; fi\n\
       lock=\"$run/start.lock\"\n\
       if [ -f \"$lock/pid\" ]; then\n\
         kill -0 \"$(cat \"$lock/pid\" 2>/dev/null)\" 2>/dev/null || {{ rm -f \"$lock/pid\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null; }}\n\
@@ -917,6 +919,32 @@ pub(crate) fn launcher_for(from: &Path) -> Option<PathBuf> {
     let primary = crate::worktree::git::Repo::discover(from).ok()?.primary;
     let dev = primary.join("dev");
     dev.is_file().then_some(dev)
+}
+
+/// Puts a copy of the running tool beside the pinned sccache (`<tools>/sccache/<version>/launch`) so that the shim of this release starts
+/// its own server through the tool that pins it, never through whichever checkout is the primary one (that checkout can be thousands of
+/// commits behind and pin an older sccache: after a reboot it would start the old release again). Returns the path and whether a copy
+/// was written. A copy is made when none is there, or its size differs, or `exe` is newer; it is written beside under another name and
+/// renamed over, so a shim running it keeps its inode (rule 112: a program that runs is never rewritten in place). The copy is one
+/// file per pinned release, replaced by the next tool of the same pin and removed with the release folder; declared in
+/// docs/kept-folders.toml (`sccache-launcher`). Not a hard link on macOS (rule 112): the same copy `tool_cache` makes for a hold.
+pub(crate) fn record_own_launch(bin: &Path, exe: &Path) -> std::io::Result<(PathBuf, bool)> {
+    let dest = bin.with_file_name("launch");
+    let (have, want) = (std::fs::metadata(&dest).ok(), std::fs::metadata(exe)?);
+    let current = have
+        .as_ref()
+        .is_some_and(|h| h.len() == want.len() && matches!((h.modified(), want.modified()), (Ok(a), Ok(b)) if a >= b));
+    if current {
+        return Ok((dest, false));
+    }
+    let tmp = bin.with_file_name(format!("launch.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::copy(exe, &tmp)?;
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok((dest, true))
 }
 
 /// Records [`launcher_for`] in the run folder for the shim; returns whether one was written (nothing is written, and an older file stays,
@@ -1440,10 +1468,28 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
     if let Err(why) = shim {
         return off(why, true);
     }
-    if matches!(install, Install::OnDemand)
-        && let Some(cwd) = cwd
-    {
-        record_launcher(&run, cwd);
+    if matches!(install, Install::OnDemand) {
+        // The shim of this release starts its server through this very tool (`launch`); the file `launcher` (what an older shim reads) is
+        // pointed there too, and falls back to the primary checkout's `./dev` only when this program cannot be copied (a test program).
+        let own = tool_cache::self_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| record_own_launch(&bin, &exe).map_err(|e| e.to_string()));
+        match own {
+            Ok((launch, replaced)) => {
+                if replaced {
+                    eprintln!(
+                        "local-sccache: the launcher for the shim of sccache {SCCACHE_VERSION} is now {}",
+                        launch.display()
+                    );
+                }
+                let _ = std::fs::write(run.join("launcher"), launch.display().to_string());
+            }
+            Err(_) => {
+                if let Some(cwd) = cwd {
+                    record_launcher(&run, cwd);
+                }
+            }
+        }
     }
     Outcome::Ready(Ready {
         vars: ready_vars(&bin, &backend, &basedirs),
@@ -2594,6 +2640,26 @@ mod tests {
             assert_eq!(f.dev.calls().unwrap().len(), 0, "nothing to start");
         }
 
+        /// The shim of a release starts its server through the copy of the tool beside its own sccache, not through the launcher the run
+        /// folder names (the primary checkout's old `./dev`, which pins an older release).
+        #[test]
+        fn with_no_server_the_shim_starts_through_its_own_release_launcher_and_not_the_recorded_one() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let own = StandIn::new(f.sccache.dir(), "launch").records_args().install().unwrap();
+            assert!(f.compile(super::free_port()), "the build never fails because the cache is down");
+            assert_eq!(
+                own.calls().unwrap(),
+                [["sccache", "env"]],
+                "the release's own launcher started the server"
+            );
+            assert_eq!(
+                f.dev.calls().unwrap().len(),
+                0,
+                "positive control: the recorded launcher was not used"
+            );
+        }
+
         #[test]
         fn with_no_server_the_recorded_launcher_starts_ours_once_and_a_server_that_stays_down_means_plain_rustc() {
             let f = fresh();
@@ -3449,6 +3515,38 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[build]\njobs = 3\n");
     }
+    #[cfg(unix)]
+    #[test]
+    fn the_own_launcher_copy_is_made_once_replaced_when_the_tool_changes_and_never_written_in_place() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("0.22.0").join("sccache");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let exe = d.path().join("paddock-dev");
+        std::fs::write(&exe, b"tool v1").unwrap();
+        let (launch, made) = record_own_launch(&bin, &exe).unwrap();
+        assert!(made && launch == bin.with_file_name("launch"));
+        assert_eq!(std::fs::read(&launch).unwrap(), b"tool v1");
+        let inode = std::fs::metadata(&launch).unwrap().ino();
+        let (_, again) = record_own_launch(&bin, &exe).unwrap();
+        assert!(!again, "the same tool: nothing is written");
+        assert_eq!(std::fs::metadata(&launch).unwrap().ino(), inode);
+        std::fs::write(&exe, b"tool version two").unwrap();
+        let (_, replaced) = record_own_launch(&bin, &exe).unwrap();
+        assert!(replaced, "another tool of the same pin replaces the copy");
+        assert_eq!(std::fs::read(&launch).unwrap(), b"tool version two");
+        assert_ne!(
+            std::fs::metadata(&launch).unwrap().ino(),
+            inode,
+            "renamed over, not rewritten in place"
+        );
+        assert_eq!(
+            std::fs::read_dir(bin.parent().unwrap()).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+    }
+
     /// The launcher the shim runs to start our server when it is down must outlive the run that recorded it. A run's own binary is a
     /// held hard link that is removed when the run ends (2026-11-26: the recorded launcher was always stale, so a down server meant plain
     /// rustc for good), so the launcher is the primary checkout's `./dev` script: it stays while the repository does, from any worktree.
