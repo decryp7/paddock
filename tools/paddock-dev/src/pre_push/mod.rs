@@ -683,12 +683,15 @@ fn command_in(
             // The landing check passed these rows on this exact commit (its record, scope land, measured from main's old tip or older): the
             // push needs main's guard (done above) and the rows no record holds, never the same rows twice (ER-8).
             if let [only] = pushed.as_slice()
-                && let Some((id, passed)) = known::reusable_rows(&root, &state, only, &base, known::Scope::Land)
+                && let Some(reuse) = known::reusable_rows(&root, &state, only, &base, known::Scope::Land)
             {
-                let (rest, n) = push_shape::skip_for_landing_record(std::mem::take(&mut planned), &passed, &id);
+                // `goldens` stands only for the generators the record's run checked; the others, and a record that names none, run.
+                let passed = reuse.rows_for(&facts.goldens);
+                let (rest, n) = push_shape::skip_for_landing_record(std::mem::take(&mut planned), &passed, &reuse.id);
                 planned = rest;
                 notes.push(format!(
-                    "push to main: {n} row(s) reused from the landing check's pass record {id} (same commit, scope land)"
+                    "push to main: {n} row(s) reused from the landing check's pass record {} (same commit, scope land; generators due here {:?}, generators the record's goldens row checked {:?})",
+                    reuse.id, facts.goldens, reuse.generators
                 ));
             }
             notes.push(
@@ -900,10 +903,11 @@ fn command_in(
             .filter(|(_, v)| v.kind() == Kind::Passed)
             .map(|(id, _)| id.clone())
             .collect();
+        let record_extra = record_extras(&passed, &facts.goldens);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        if let Err(e) = known::write_record_scoped(
+        if let Err(e) = known::write_record_with(
             &root,
             &state,
             &sha,
@@ -912,11 +916,22 @@ fn command_in(
             now,
             &run_outcome,
             known::scope_of(args).unwrap_or(known::Scope::Full),
+            record_extra,
         ) {
             eprintln!("::warning::pre-push: the pass record of {sha} was not written: {e}. A later push of it is checked again.");
         }
     }
     Ok(report)
+}
+
+/// What a pass record holds beyond its passed rows: the generator ids its `goldens` row checked (`goldens_ids`), so that a push to main
+/// reuses the row only for the generators it finds due ([`known::Reusable::rows_for`], ER-8 and ER-33: `goldens` passed for one generator
+/// is no pass for another). Nothing is written when the row did not pass here, or the due generators could not be told.
+fn record_extras(passed: &[String], goldens: &Result<Vec<String>, String>) -> Value {
+    match goldens {
+        Ok(ids) if passed.iter().any(|g| g == "goldens") => json!({ "goldens_ids": ids }),
+        _ => json!({}),
+    }
 }
 
 /// The report of a push whose shape runs no gate: a delete, the push of a gate ref of a slow run under way, or a reservation. Each says
