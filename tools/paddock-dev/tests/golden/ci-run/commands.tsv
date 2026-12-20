@@ -387,7 +387,7 @@ job	crates			VERSION=0.22.0
 job	crates			args+=(--nextest "$f"
 job	crates			args+=(--vitest "$f"
 job	crates			args=(
-job	crates			base="${RUNNER_TEMP:-$("${PADDOCK_DEV:-./dev}" worktree build-dir crates)}"
+job	crates			base="${RUNNER_TEMP:-$("$dev" worktree build-dir crates)}"
 job	crates			bash "conformance/ci/dev-tool-cache.sh" key
 job	crates			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	crates			bash "conformance/ci/dev-tool-cache.sh" probe
@@ -417,6 +417,7 @@ job	crates			copy="$(mktemp -d "$base/packaged-crates.XXXXXX")"
 job	crates			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
 job	crates			cp -R "${CARGO_HOME:-$HOME/.cargo}/registry/cache" "${CARGO_HOME:-$HOME/.cargo}/registry/index" "$copy/cargo-home/registry/"
 job	crates			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
+job	crates			dev="${PADDOCK_DEV:-./dev}"
 job	crates			dl=$(mktemp -d
 job	crates			do
 job	crates			done < /proc/meminfo
