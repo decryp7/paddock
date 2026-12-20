@@ -246,6 +246,130 @@ fn the_wrapper_finds_the_root_from_a_subfolder_and_refuses_to_run_outside_a_repo
     assert!(String::from_utf8_lossy(&out.stderr).contains("inside the Paddock repository"));
 }
 
+/// Runs `<script> --wrapper-hash` with `cwd` as the current folder: the exit code and stderr.
+fn hash_from(script: &Path, cwd: &Path) -> (Option<i32>, String, String) {
+    let out = TestCommand::new("sh")
+        .arg(script)
+        .arg("--wrapper-hash")
+        .current_dir(cwd)
+        .env("PADDOCK_DEV_HOME", cwd.join("no-home"))
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Another tree's script run from this folder used to build and use this folder's tool without a word (24 merge-check results were
+/// wrong once): it now stops with exit 2 and one line that names both trees and the command that works. Nothing runs.
+#[test]
+fn another_trees_script_run_from_this_folder_stops_and_names_both_trees_and_the_way_out() {
+    let (a, b) = (Fixture::new(), Fixture::new());
+    let (code, out, err) = hash_from(&a.root().join("dev"), b.root());
+    assert_eq!(code, Some(2), "stdout: {out} stderr: {err}");
+    assert!(out.is_empty(), "nothing is printed to stdout: {out}");
+    assert_eq!(err.lines().count(), 1, "one line: {err}");
+    // The physical spelling is `pwd -P`'s; on Windows canonicalize gives a `\\?\` form, so the names are read on unix only.
+    if !cfg!(unix) {
+        return;
+    }
+    let physical = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
+    assert!(err.contains(&physical(a.root())), "names the script's tree: {err}");
+    assert!(err.contains(&physical(b.root())), "names the current folder's tree: {err}");
+    assert!(
+        err.contains(&format!("cd {} && ./dev", physical(a.root()))),
+        "names the command that works: {err}"
+    );
+}
+
+/// The tree has no `dev` of its own at the root the folder is in (a sparse or foreign tree): the same stop, never the other tree's tool.
+#[test]
+fn a_current_tree_without_its_own_dev_file_stops_too() {
+    let (a, b) = (Fixture::new(), Fixture::new());
+    std::fs::remove_file(b.root().join("dev")).unwrap();
+    let (code, _, err) = hash_from(&a.root().join("dev"), b.root());
+    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(err.lines().count(), 1, "one line: {err}");
+}
+
+/// Controls: the check asks for the same file, never the same spelling.
+#[test]
+fn the_own_script_passes_from_the_root_a_subfolder_and_a_relative_or_other_spelling_of_the_path() {
+    let f = Fixture::new();
+    let root = f.root();
+    let sub = root.join("tools/paddock-dev/src");
+    assert_eq!(hash_from(&root.join("dev"), root).0, Some(0), "from the root");
+    assert_eq!(hash_from(&root.join("dev"), &sub).0, Some(0), "from a subfolder");
+    assert_eq!(hash_from(Path::new("dev"), root).0, Some(0), "as `sh dev` in the root");
+    assert_eq!(
+        hash_from(Path::new("../../../dev"), &sub).0,
+        Some(0),
+        "a relative path from a subfolder"
+    );
+    // The folder in its physical spelling (macOS: /private/var against /var), the script in the one the test was given.
+    let physical = std::fs::canonicalize(root).unwrap();
+    assert_eq!(
+        hash_from(&root.join("dev"), &physical).0,
+        Some(0),
+        "physical folder, given script path"
+    );
+    assert_eq!(
+        hash_from(&physical.join("dev"), root).0,
+        Some(0),
+        "physical script path, given folder"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_tree_is_the_same_tree_and_a_link_to_another_tree_is_not() {
+    let (a, b) = (Fixture::new(), Fixture::new());
+    let links = tempfile::tempdir().unwrap();
+    let to_a = links.path().join("to-a");
+    std::os::unix::fs::symlink(a.root(), &to_a).unwrap();
+    // Work folder a link to the tree (the macOS kept clone): a step in the link runs the tree's own script.
+    assert_eq!(hash_from(&a.root().join("dev"), &to_a).0, Some(0), "folder through a link");
+    assert_eq!(hash_from(&to_a.join("dev"), a.root()).0, Some(0), "script through a link");
+    assert_eq!(
+        hash_from(&to_a.join("dev"), b.root()).0,
+        Some(2),
+        "a link to another tree is another tree"
+    );
+}
+
+/// Outside any repository the old message stays (the check starts after it).
+#[test]
+fn outside_a_repository_the_old_message_stays() {
+    let f = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    let out = TestCommand::new("sh")
+        .arg(f.root().join("dev"))
+        .arg("--wrapper-hash")
+        .current_dir(outside.path())
+        .env("GIT_CEILING_DIRECTORIES", outside.path().parent().unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("inside the Paddock repository") && !err.contains("belongs to the tree"),
+        "{err}"
+    );
+}
+
+/// dev.cmd gives Git bash the script as a Windows path (`C:\...\dev`): the same file, so it passes; another tree's still stops.
+#[cfg(windows)]
+#[test]
+fn a_windows_spelled_script_path_is_the_same_tree_and_another_trees_is_not() {
+    let (a, b) = (Fixture::new(), Fixture::new());
+    let win = |p: &Path| PathBuf::from(p.display().to_string().replace('/', "\\"));
+    assert_eq!(hash_from(&win(&a.root().join("dev")), a.root()).0, Some(0));
+    assert_eq!(hash_from(&win(&a.root().join("dev")), &a.root().join("tools")).0, Some(0));
+    assert_eq!(hash_from(&win(&a.root().join("dev")), b.root()).0, Some(2));
+}
+
 // The flag checks are three tests, not one: each `both` runs the shell wrapper (about 35 programs, slow to start under Git bash)
 // and the Rust side, about 4 s on the Windows runner, so twelve in one test took 50 s of its 60 s and timed out in runs 7725,
 // 7812 and 7819; split, nextest runs them side by side.

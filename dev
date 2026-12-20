@@ -256,6 +256,20 @@ if [ "${1:-}" = "--install-toolchain" ]; then
 fi
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "dev: run this inside the Paddock repository." >&2; exit 2; }
+# This script must be the current folder's own ./dev: the tool below is built from, and runs in, the tree of `root`, so another tree's
+# script run from here would silently use this tree's tool (24 merge-check results were wrong once). Same file by device and inode, so
+# a link, /var against /private/var and case are no problem and no process starts. Git for Windows' bash is given a Windows path by
+# dev.cmd: where the plain test fails, cygpath (only there) names the same file in bash's form before the script gives up.
+if ! [ "$0" -ef "$root/dev" ]; then
+  _same=
+  if command -v cygpath >/dev/null 2>&1; then _same=$(cygpath -u "$0" 2>/dev/null) || _same=; fi
+  if [ -z "$_same" ] || ! [ "$_same" -ef "$root/dev" ]; then
+    case $0 in */* | *\\*) _dir=${0%[/\\]*} ;; *) _dir=. ;; esac
+    _dir=$(cd "$_dir" 2>/dev/null && pwd -P) || _dir=${0%[/\\]*}
+    echo "dev: this ./dev belongs to the tree $_dir but the current folder is in the tree $root, so nothing was built or run. Run it from its own tree: cd $_dir && ./dev ..." >&2
+    exit 2
+  fi
+fi
 tool="$root/tools/paddock-dev"
 [ -f "$tool/inputs.txt" ] || {
   echo "dev: tools/paddock-dev is not in this checkout (a sparse checkout without it). Run: git sparse-checkout add tools" >&2

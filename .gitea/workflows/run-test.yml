@@ -206,11 +206,13 @@ jobs:
 
       - name: Install
         if: inputs.app != ''
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         # The runner puts its cache token into every step; a package's install script has no use for it, nor have the app's commands below.
         run: env -u ACTIONS_RUNTIME_TOKEN npm ci
 
       - name: Browser test (repeats)
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app != '' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
           echo "::notice::run-test: $STRESS repeats of $SPEC of $APP in $PROJECT on $RUNNER_OS at $(git rev-parse HEAD)"
