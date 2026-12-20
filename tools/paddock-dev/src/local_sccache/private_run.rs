@@ -5,6 +5,7 @@
 //! without its own credentials file reads the user's real one and configures a private server for the real store.
 
 use super::{DEFAULT_PORT, env_file, parse_env_file};
+use paddock_ci_config::settings::{PADDOCK_DEV_HOME, PADDOCK_SCCACHE_ENV_FILE};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -13,7 +14,9 @@ use std::path::Path;
 /// `PATH` is left to the caller. An error, and nothing written, for the default port.
 pub(crate) fn private_env(home: &Path, port: u16) -> Result<HashMap<String, String>, String> {
     if port == DEFAULT_PORT {
-        return Err(format!("port {DEFAULT_PORT} is the machine's shared sccache server; a private run needs a port of its own"));
+        return Err(format!(
+            "port {DEFAULT_PORT} is the machine's shared sccache server; a private run needs a port of its own"
+        ));
     }
     std::fs::create_dir_all(home).map_err(|e| format!("cannot make {}: {e}", home.display()))?;
     let creds = home.join("no-credentials.env");
@@ -23,8 +26,8 @@ pub(crate) fn private_env(home: &Path, port: u16) -> Result<HashMap<String, Stri
         ("SCCACHE_SERVER_PORT".to_string(), port.to_string()),
         ("SCCACHE_DIR".to_string(), s(&home.join("cache"))),
         ("SCCACHE_ERROR_LOG".to_string(), s(&home.join("sccache.log"))),
-        ("PADDOCK_DEV_HOME".to_string(), s(home)),
-        ("PADDOCK_SCCACHE_ENV_FILE".to_string(), s(&creds)),
+        (PADDOCK_DEV_HOME.name.to_string(), s(home)),
+        (PADDOCK_SCCACHE_ENV_FILE.name.to_string(), s(&creds)),
     ]))
 }
 
@@ -37,12 +40,27 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let e = private_env(home.path(), 47001).unwrap();
         assert_eq!(e["SCCACHE_SERVER_PORT"], "47001");
-        for k in ["SCCACHE_DIR", "SCCACHE_ERROR_LOG", "PADDOCK_DEV_HOME", "PADDOCK_SCCACHE_ENV_FILE"] {
-            assert!(Path::new(&e[k]).starts_with(home.path()), "{k} stays under the private home: {}", e[k]);
+        for k in [
+            "SCCACHE_DIR",
+            "SCCACHE_ERROR_LOG",
+            PADDOCK_DEV_HOME.name,
+            PADDOCK_SCCACHE_ENV_FILE.name,
+        ] {
+            assert!(
+                Path::new(&e[k]).starts_with(home.path()),
+                "{k} stays under the private home: {}",
+                e[k]
+            );
         }
         let file = env_file(&e).unwrap();
-        assert!(file.starts_with(home.path()), "the credentials file is the private one, never the user's");
-        assert!(parse_env_file(&std::fs::read_to_string(&file).unwrap()).is_empty(), "it holds no keys");
+        assert!(
+            file.starts_with(home.path()),
+            "the credentials file is the private one, never the user's"
+        );
+        assert!(
+            parse_env_file(&std::fs::read_to_string(&file).unwrap()).is_empty(),
+            "it holds no keys"
+        );
     }
 
     #[test]
