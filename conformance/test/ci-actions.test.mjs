@@ -2929,7 +2929,9 @@ const scriptCode = (run) => String(run ?? '').split('\n').filter((l) => !l.trim(
 const callsDevThroughWorkspace = (step) => /PADDOCK_WORKSPACE/.test(scriptCode(step?.run)) && /(\}|\$root)\/dev["']/.test(scriptCode(step?.run));
 /** True for a step whose script runs `dev` from the folder PADDOCK_WORKSPACE names and whose working directory is not that folder. */
 function devWithoutWorkspaceFolder(step) {
-  return callsDevThroughWorkspace(step) && !/PADDOCK_WORKSPACE/.test(String(step['working-directory'] ?? ''));
+  // Named as the working directory, or entered by the script before it calls dev (a composite action gets no `env.` context, C184).
+  const entered = /^\s*cd\s+"(\$root|\$\{PADDOCK_WORKSPACE[^}]*\})"\s*$/m.test(scriptCode(step?.run));
+  return callsDevThroughWorkspace(step) && !entered && !/PADDOCK_WORKSPACE/.test(String(step['working-directory'] ?? ''));
 }
 test('every composite-action step that runs dev through PADDOCK_WORKSPACE names that folder as its working directory', () => {
   const bad = [];
@@ -2946,6 +2948,7 @@ test('every composite-action step that runs dev through PADDOCK_WORKSPACE names 
   const step = { run: '"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write' };
   assert.equal(devWithoutWorkspaceFolder(step), true);
   assert.equal(devWithoutWorkspaceFolder({ ...step, 'working-directory': '${{ env.PADDOCK_WORKSPACE || github.workspace }}' }), false);
+  assert.equal(devWithoutWorkspaceFolder({ run: `cd "\${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"\n${step.run}` }), false);
 });
 
 // The landing's bundle legs and the prebuilt `./dev` (ADR 0022 amendment "local"; run 11206: five of six legs compiled ./dev from source,

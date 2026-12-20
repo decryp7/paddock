@@ -16,7 +16,6 @@ runs:
     - id: write
       name: Write the result record
       shell: bash
-      working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
         JOB_NAME: ${{ inputs.job-name }}
         JOB_STATUS: ${{ inputs.status }}
@@ -26,6 +25,8 @@ runs:
       run: |
         # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
         # A record that cannot be written is a warning, never a failed job: it is a backstop for a lost report.
+        # The tool runs from the kept clone it came from (a composite action gets no `env.` context for `working-directory`, C184).
+        cd "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
         "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "$JOB_NAME" --status "$JOB_STATUS" --steps "$STEPS_JSON" \
           --dir "$RUNNER_TEMP/job-record" --run "$RUN_ID" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT" \
           || echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
@@ -54,12 +55,12 @@ runs:
     - id: results
       name: Write the test results
       shell: bash
-      working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
         JOB_NAME: ${{ inputs.job-name }}
         RUN_ATTEMPT: ${{ github.run_attempt }}
       run: |
         root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+        cd "$root"
         args=()
         # The tool finds the reports itself (`--discover`, ci_runs/results_find.rs): it replaces three `find` listings; cost and cause in docs/benchmarks.md ("Test results search").
         if [ -n "${PADDOCK_BUILD_FOLDER:-}" ]; then args+=(--build-folder "$PADDOCK_BUILD_FOLDER"); fi
