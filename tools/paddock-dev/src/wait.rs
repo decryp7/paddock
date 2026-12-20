@@ -1915,13 +1915,13 @@ mod tests {
                         let req = String::from_utf8_lossy(&buf[..n]).to_string();
                         arrived.fetch_add(1, Ordering::SeqCst);
                         // Held until all three have arrived (a condition variable, never a sleep); a reader that asks one after the
-                        // other makes this give up after 10 s (counted).
+                        // other never gets here: the test then hangs and nextest's one hang guard fails it (ER-12).
                         {
                             let (count, cv) = &*gate;
                             let mut n = count.lock().unwrap();
                             *n += 1;
                             cv.notify_all();
-                            let _ = cv.wait_timeout_while(n, Duration::from_secs(10), |n| *n < 3).unwrap();
+                            let _held = cv.wait_while(n, |n| *n < 3).unwrap();
                         }
                         if arrived.load(Ordering::SeqCst) < 3 {
                             held_too_long.fetch_add(1, Ordering::SeqCst);
