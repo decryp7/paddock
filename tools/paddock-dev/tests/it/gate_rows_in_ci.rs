@@ -185,3 +185,56 @@ fn a_step_that_can_be_skipped_or_red_with_a_green_job_is_found() {
         "CI_HOMES"
     );
 }
+
+/// The conditions of the host tests' homes as ci.yml has them today: `(job, step, the job's `if:`, the step's `if:`)`. A changed condition is a change of what
+/// a landing's green job covers, so it is compared exactly and a person reads the new text (ER-33). The crates step skips on Linux for
+/// `os_full`, a release and a tag, where the coverage job runs the same tests under llvm-cov; `--landing` refuses `os_full=true`
+/// (`cmd::ci::dispatch::landing_input_refused`).
+const HOME_CONDITIONS: &[(&str, &str, &str, &str)] = &[
+    (
+        "crate",
+        "Tests (workspace, every feature)",
+        "${{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"crate\"]'), 'crate') }}",
+        "${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (runner.os != 'Linux' || !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))) }}",
+    ),
+    (
+        "paddock-dev",
+        "Tests",
+        "${{ needs.plan.outputs.paddock_dev == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"paddock-dev\"]'), 'paddock-dev') }}",
+        "${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}",
+    ),
+];
+
+fn conditions_of(workflow: &str, job: &str, step: &str) -> (String, String) {
+    let doc = &YamlLoader::load_from_str(workflow).unwrap()[0];
+    let j = &doc["jobs"][job];
+    let s = j["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"].as_str() == Some(step))
+        .unwrap();
+    (
+        j["if"].as_str().unwrap_or("").to_string(),
+        s["if"].as_str().unwrap_or("").to_string(),
+    )
+}
+
+#[test]
+fn the_host_tests_homes_keep_their_known_conditions_exactly() {
+    for (job, step, job_if, step_if) in HOME_CONDITIONS {
+        assert!(CI_HOMES.iter().any(|h| h.job == *job && h.step == *step), "{job}/{step} is no home");
+        assert_eq!(
+            conditions_of(&ci_yml(), job, step),
+            (job_if.to_string(), step_if.to_string()),
+            "{job}/{step}"
+        );
+    }
+    // the control: a widened step condition is found
+    let widened = ci_yml().replace("env.PADDOCK_JOB_ABORTED != '1' }}", "env.PADDOCK_JOB_ABORTED != '1' || true }}");
+    assert_ne!(
+        conditions_of(&widened, "paddock-dev", "Tests"),
+        ("${{ needs.plan.outputs.paddock_dev == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"paddock-dev\"]'), 'paddock-dev') }}".into(),
+         "${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}".into())
+    );
+}

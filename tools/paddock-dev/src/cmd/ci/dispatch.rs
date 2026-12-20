@@ -108,6 +108,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if a.landing && crate::ci_runs::role::of_dispatch(&git_ref, true) != crate::ci_runs::role::Role::Landing {
         return Err(CliError::usage(format!("--landing needs a branch; `{git_ref}` is not one a landing can run on.")).with_hint(hint));
     }
+    if let Some(why) = landing_input_refused(a.landing, &inputs) {
+        return Err(CliError::usage(why).with_hint(hint));
+    }
     let waits = a.trial.is_some() || !crate::ci_runs::role::of_dispatch(&git_ref, a.landing).goes_first();
     let wait_for_trains = || -> Result<(), CliError> {
         let max = crate::wait::parse_duration(&a.max).map_err(|e| CliError::usage(e).with_hint(hint))?;
@@ -509,6 +512,19 @@ fn trial_merge(
 /// Declares the run's role in the request: `landing` is `--landing`; the request carries it and its dispatch token says so
 /// (`<nonce>.<kind>.landing`, [`crate::ci_runs::role`] reads it back). Returns the token, `None` for a workflow that declares no input
 /// for it. A `dispatch_id` the caller gave must agree with `landing`.
+/// Why a landing run may not carry this input: `os_full=true` makes the crates job's Linux leg leave its tests to the coverage job, which a
+/// landing run does not run (the job stays green with those tests unrun, ER-33). `None` when the input is fine or the run is no landing.
+fn landing_input_refused(landing: bool, inputs: &[String]) -> Option<String> {
+    let full = |i: &String| {
+        i.split_once('=')
+            .is_some_and(|(k, v)| k.trim() == "os_full" && matches!(v.trim(), "true" | "1"))
+    };
+    (landing && inputs.iter().any(full)).then(|| {
+        "--landing cannot carry `os_full=true`: it leaves the Linux crates tests to the coverage job, which a landing does not run."
+            .to_string()
+    })
+}
+
 fn declare_token(req: &mut dispatch::Request, landing: bool, read: dispatch::ReadWorkflow<'_>) -> Result<Option<String>, String> {
     req.landing = landing;
     let (inputs, id) = dispatch::with_dispatch_id(&req.workflow, read, std::mem::take(&mut req.inputs), landing)?;
@@ -553,5 +569,15 @@ mod tests {
         let mut plain = request();
         let id = declare_token(&mut plain, false, &read).unwrap().unwrap();
         assert!(!id.ends_with(".landing") && !plain.landing, "{id}");
+    }
+
+    #[test]
+    fn a_landing_run_refuses_os_full_and_any_other_run_keeps_it() {
+        let full = vec!["os_full=true".to_string()];
+        assert!(landing_input_refused(true, &full).is_some());
+        assert!(landing_input_refused(true, &["os_full=1".to_string()]).is_some());
+        assert!(landing_input_refused(false, &full).is_none(), "the nightly and a release keep it");
+        assert!(landing_input_refused(true, &["os_full=false".to_string(), "since_run=5".to_string()]).is_none());
+        assert!(landing_input_refused(true, &[]).is_none());
     }
 }
