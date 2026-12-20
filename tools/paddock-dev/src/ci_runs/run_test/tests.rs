@@ -627,3 +627,85 @@ fn a_counter_padded_to_the_width_of_the_total_loses_no_test() {
     log.push_str("        PASS [   0.006s] [ 2/10] ( 1/ 1) paddock-dev m::padded_iteration\n");
     assert_eq!(read_stress(&log).tests.len(), 17);
 }
+
+// ---- the results file wins over the log (`reconcile`) ----
+
+fn file(rows: &[(&str, crate::ci_runs::results::Outcome)]) -> Vec<(String, crate::ci_runs::results::Outcome)> {
+    rows.iter().map(|(n, o)| (n.to_string(), *o)).collect()
+}
+
+fn log_of(lines: &[&str]) -> StressLog {
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    read_stress(&text)
+}
+
+const PASS_A: &str = "        PASS [   0.1s] [ 1/2] ( 1/1) bin t::a";
+const PASS_A2: &str = "        PASS [   0.1s] [ 2/2] ( 1/1) bin t::a";
+
+#[test]
+fn a_failure_only_the_results_file_has_is_counted_and_has_no_error_text() {
+    use crate::ci_runs::results::Outcome::{Failed, Passed};
+    let mut s = log_of(&[PASS_A, PASS_A2]);
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed), ("bin t::a", Failed)]));
+    let t = &s.tests[&bid("t::a")];
+    let t = (t.passed, t.failed(), t.failures.len(), t.unlisted_failures);
+    assert_eq!(t, (1, 1, 0, 1));
+    assert_eq!(found.differences.len(), 1, "{:?}", found.differences);
+    assert!(found.missing_from_file.is_empty());
+}
+
+#[test]
+fn a_failure_only_the_log_has_stays_a_failure_and_the_difference_is_named() {
+    use crate::ci_runs::results::Outcome::Passed;
+    let mut s = log_of(&["        FAIL [   0.1s] [ 1/2] ( 1/1) bin t::a", PASS_A2]);
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed), ("bin t::a", Passed)]));
+    let t = &s.tests[&bid("t::a")];
+    assert_eq!((t.passed, t.failures.len()), (2, 1), "the log's failure is never dropped");
+    assert_eq!(found.differences.len(), 1, "{:?}", found.differences);
+    assert_eq!(judge(&s, 2, true, None), Verdict::Red);
+}
+
+#[test]
+fn a_test_the_log_shows_and_the_file_lacks_is_named_and_a_green_read_is_not_measured() {
+    use crate::ci_runs::results::Outcome::Passed;
+    let mut s = log_of(&[PASS_A, "        PASS [   0.1s] [ 1/2] ( 1/1) bin t::only_in_log"]);
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed)]));
+    assert_eq!(found.missing_from_file, vec![bid("t::only_in_log")]);
+    assert_eq!(s.tests[&bid("t::only_in_log")].passed, 1, "the log's count stays");
+    let why = counts_gap(&s, 1, &found.missing_from_file).expect("a gap");
+    assert!(why.contains("t::only_in_log"), "{why}");
+}
+
+#[test]
+fn fewer_results_than_asked_in_the_file_is_a_gap_never_green() {
+    use crate::ci_runs::results::Outcome::Passed;
+    let mut s = StressLog::default();
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed), ("bin t::a", Passed)]));
+    assert_eq!(s.tests[&bid("t::a")].passed, 2);
+    assert_eq!(counts_gap(&s, 2, &found.missing_from_file), None);
+    let why = counts_gap(&s, 3, &found.missing_from_file).expect("a gap");
+    assert!(why.contains("2 of 3 results"), "{why}");
+}
+
+#[test]
+fn the_same_test_name_in_two_binaries_is_counted_apart() {
+    use crate::ci_runs::results::Outcome::{Failed, Passed};
+    let mut s = StressLog::default();
+    reconcile(
+        &mut s,
+        &file(&[
+            ("one t::a", Passed),
+            ("one t::a", Passed),
+            ("two t::a", Failed),
+            ("two t::a", Passed),
+        ]),
+    );
+    let one = &s.tests[&("one".to_string(), "t::a".to_string())];
+    let two = &s.tests[&("two".to_string(), "t::a".to_string())];
+    assert_eq!((one.passed, one.failed()), (2, 0));
+    assert_eq!((two.passed, two.failed()), (1, 1));
+}
+
+fn bid(t: &str) -> TestId {
+    ("bin".to_string(), t.to_string())
+}

@@ -696,6 +696,18 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
             return Outcome::NotMeasured(format!("the results file of run {} could not be read: {why}", r.data["run"]));
         }
     };
+    // A failure the results file counts and the log does not list (`unlisted_failures`) is named too: red with no error text, never silent.
+    let unlisted: Vec<String> = tests
+        .iter()
+        .filter(|t| t["failed"].as_u64().unwrap_or(0) > t["failures"].as_array().map_or(0, |f| f.len() as u64))
+        .map(|t| {
+            format!(
+                "{} {}: failed (in the results file, no error text in the log)",
+                name(t, "binary"),
+                name(t, "test")
+            )
+        })
+        .collect();
     let failures: Vec<String> = tests
         .iter()
         .flat_map(|t| {
@@ -708,6 +720,7 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
                 )
             })
         })
+        .chain(unlisted)
         .collect();
     if ran.is_empty() && failures.is_empty() && !red {
         return Outcome::NothingRan(r.data["run"].as_u64().unwrap_or(0));

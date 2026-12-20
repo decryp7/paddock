@@ -1249,7 +1249,7 @@ fn the_ran_reader_says_so_when_a_recorded_windows_run_has_no_junit_and_reads_the
         "{:?}",
         r.counts
     );
-    assert!(r.text().contains("counts: the job log only"), "{}", r.text());
+    assert!(r.text().contains("counts: the job log (no results file: "), "{}", r.text());
     // Control: the same run with a report in the artifact. Names are `<binary id> <test>`, a stress suffix on the class is dropped, a
     // skipped test is not one that ran.
     let junit = r#"<testsuites tests="3"><testsuite name="paddock-dev">
@@ -1290,9 +1290,10 @@ fn the_ran_reader_reads_the_names_of_a_recorded_windows_new_run_from_its_junit()
     }
 }
 
-/// Run 11224 (`--stress 20` of 10 tests on the Linux runner): the job log kept the status lines of iterations 10 to 20 only (nothing before
-/// them), so the log reader said "11 passed, 9 not run of 20" for tests that passed 20 times. The results file holds all 200 cases, so the
-/// counts come from it, and the report says where they differ from the log (ER-33).
+/// Run 11224 (`--stress 20` of 10 tests on the Linux runner). The reader of an earlier build said "11 passed, 9 not run of 20" for tests
+/// that passed 20 times: nextest pads its counters (`[ 1/20]`) and the pattern lost every iteration below 10 (the same cause as 4 of 13 in
+/// runs 11234 and 11249). The recording holds the whole log (the recorder keeps padded counters) and the results file with all 200 cases:
+/// the counts agree, from the results file, with no difference to report (ER-33).
 const RUN_TEST_COUNTS_SHAPE: &str = "run-test-counts-11224";
 
 #[test]
@@ -1315,10 +1316,9 @@ fn the_counts_of_a_recorded_stress_run_come_from_its_results_file_and_say_where_
         r.text()
     );
     assert_eq!(r.counts, super::run_test::Counts::Results);
-    assert_eq!(
-        r.differences.len(),
-        10,
-        "every test's log count (11) differs from the results file (20): {:?}",
+    assert!(
+        r.differences.is_empty(),
+        "the log and the results file agree on every test: {:?}",
         r.differences
     );
     assert!(r.text().contains("counts: the results file"), "{}", r.text());

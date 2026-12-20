@@ -370,9 +370,10 @@ fn re(p: &str) -> Regex {
 /// A test's end in a stress run: status, `[iteration/total]`, `(n/m)`, binary id, test name. nextest pads both counters to the width of
 /// the total (`( 1/16)`, `[ 1/10]`): run 11189 listed 7 of 16 tests because this pattern took `(\d+/\d+)` only, losing every test numbered below 10.
 static STATUS: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"^\s*(PASS|LEAK|FAIL|LEAK-FAIL|TIMEOUT|TMT|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]*\]\s+\[\s*(\d+)/\s*\d+\]\s+\(\s*\d+/\s*\d+\)\s+(\S+)\s+(\S.*?)\s*$",
-    )
+    use crate::nextest_log::{ITERATION, POSITION};
+    re(&format!(
+        r"^\s*(PASS|LEAK|FAIL|LEAK-FAIL|TIMEOUT|TMT|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]*\]\s+{ITERATION}\s+{POSITION}\s+(\S+)\s+(\S.*?)\s*$"
+    ))
 });
 /// nextest's last line of a stress run.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Summary \[[^\]]*\]\s+(\d+)/(\d+) stress run iterations?: (.*)$"));
@@ -551,8 +552,9 @@ pub struct RunReport {
     pub verdict: Verdict,
 }
 
-/// Where a run's per-test counts come from. The results file (nextest's JUnit) holds one case per test and iteration; the job log can lose
-/// status lines (run 11224 kept only iterations 10 to 20 of 20, run 11249 and 11234 4 of 13 tests), so the log is the fallback only.
+/// Where a run's per-test counts come from. The results file (nextest's JUnit) holds one case per test and iteration, written by nextest
+/// itself; a log is text the runner streamed and a reader parsed (runs 11234 and 11249 read 4 of 13 tests from a log that held all 13), so
+/// the log is the fallback only, and the report names which one it used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Counts {
     /// The results file of the artifact.
@@ -561,9 +563,18 @@ pub enum Counts {
     Log(String),
 }
 
-/// Puts the counts of the results file into `stress` and returns, per test, where the job log's count differed (the file wins).
-/// A test the log shows and the file lacks keeps the log's count and is named.
-pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Outcome)]) -> Vec<String> {
+/// What [`reconcile`] found besides the counts it took from the results file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    /// Per test, where the job log's count differed from the file's (the file wins), in words.
+    pub differences: Vec<String>,
+    /// The tests the log shows and the file lacks: their count stays the log's, and the file cannot vouch for them.
+    pub missing_from_file: Vec<TestId>,
+}
+
+/// Puts the counts of the results file into `stress` and says where the job log differed. A test the log shows and the file lacks keeps
+/// the log's count and is named in `missing_from_file`.
+pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Outcome)]) -> Reconciled {
     use super::results::Outcome as O;
     let mut file: BTreeMap<TestId, (u32, u32)> = BTreeMap::new();
     for (id, outcome) in results {
@@ -575,7 +586,8 @@ pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Out
             O::Skipped => {}
         }
     }
-    let mut notes = Vec::new();
+    let mut out = Reconciled::default();
+    let notes = &mut out.differences;
     for ((bin, test), (passed, failed)) in &file {
         let t = stress.tests.entry((bin.clone(), test.clone())).or_default();
         if t.passed != *passed || t.failed() != *failed {
@@ -595,9 +607,28 @@ pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Out
                 t.passed,
                 t.failed()
             ));
+            out.missing_from_file.push((bin.clone(), test.clone()));
         }
     }
-    notes
+    out
+}
+
+/// Why a green read cannot stand when the counts come from the results file (ER-33): a test with fewer results than asked iterations, or
+/// one the log shows and the file lacks, was not measured as asked.
+pub fn counts_gap(stress: &StressLog, asked: u32, missing_from_file: &[TestId]) -> Option<String> {
+    if let Some((bin, test)) = missing_from_file.first() {
+        return Some(format!(
+            "{bin} {test} is in the log and not in the results file ({} such tests)",
+            missing_from_file.len()
+        ));
+    }
+    let short: Vec<String> = stress
+        .tests
+        .iter()
+        .filter(|(_, t)| t.not_run(asked) > 0)
+        .map(|((bin, test), t)| format!("{bin} {test}: {} of {asked} results", t.passed + t.failed()))
+        .collect();
+    (!short.is_empty()).then(|| format!("fewer results than asked in the results file: {}", short.join("; ")))
 }
 
 /// The verdict of a stress log, for `asked` iterations, from a job that ended `job_failed` (or not).
@@ -674,8 +705,13 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     let mut stress = log.as_deref().map(read_stress).unwrap_or_default();
     // The counts come from the results file when it is there, the log only as the fallback that names itself.
     let results = read_results(client, run);
+    let mut gap = None;
     let (counts, differences) = match &results {
-        Ok(r) => (Counts::Results, reconcile(&mut stress, r)),
+        Ok(r) => {
+            let found = reconcile(&mut stress, r);
+            gap = counts_gap(&stress, asked, &found.missing_from_file);
+            (Counts::Results, found.differences)
+        }
         Err(why) => (Counts::Log(why.clone()), Vec::new()),
     };
     let ran = results.map(|r| ran_names(&r));
@@ -689,7 +725,10 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     let verdict = match (&log, &job.outcome) {
         (None, _) => Verdict::NotMeasured(format!("the log of job {} could not be read", job.id)),
         (_, JobOutcome::Cancelled) => Verdict::NotMeasured(format!("job {:?} was cancelled", job.name)),
-        _ => judge(&stress, asked, job_failed, job_error.as_deref()),
+        _ => match (judge(&stress, asked, job_failed, job_error.as_deref()), gap) {
+            (Verdict::Green, Some(why)) => Verdict::NotMeasured(why),
+            (v, _) => v,
+        },
     };
     Ok(RunReport {
         run,
@@ -788,7 +827,7 @@ impl RunReport {
         }
         t.push_str(&match &self.counts {
             Counts::Results => format!("counts: the results file of artifact {ARTIFACT} (junit.xml)\n"),
-            Counts::Log(why) => format!("counts: the job log only, which can lose lines; the results file was not used: {why}\n"),
+            Counts::Log(why) => format!("counts: the job log (no results file: {why})\n"),
         });
         for d in &self.differences {
             t.push_str(&format!("counts differ: {d}\n"));
