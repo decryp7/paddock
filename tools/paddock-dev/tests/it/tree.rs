@@ -1250,9 +1250,16 @@ fn whole_tree_class_clauses() -> Vec<String> {
 #[test]
 fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_scss_file_and_an_app_file() {
     // (a) one line in docs/, (b) one .scss in ui/, (c) one app's .ts (shapes like run 11113's change): none reaches paddock-dev itself.
-    for f in ["docs/rules.md", "ui/projects/paddock-ui/scss/_tokens.scss", "apps/spotter/app/src/test-setup.ts"] {
+    for f in [
+        "docs/rules.md",
+        "ui/projects/paddock-ui/scss/_tokens.scss",
+        "apps/spotter/app/src/test-setup.ts",
+    ] {
         let mut r = run(&[f]);
-        assert!(!r["paddockDev"].as_bool().unwrap_or(false), "{f} reaches no paddock-dev file by itself");
+        assert!(
+            !r["paddockDev"].as_bool().unwrap_or(false),
+            "{f} reaches no paddock-dev file by itself"
+        );
         let mut trial = r.clone();
         assert!(paddock_dev::plan_whole_tree::add_to_landing_plan(&mut trial, &[f.to_string()], false).is_none());
         assert_eq!(trial["paddockDev"], r["paddockDev"], "{f}: a trial or branch run adds nothing");
@@ -1315,7 +1322,11 @@ fn functions(text: &str) -> Vec<Func> {
                 _ => {}
             }
         }
-        out.push(Func { name, test: test_next, body: after[open..end].to_string() });
+        out.push(Func {
+            name,
+            test: test_next,
+            body: after[open..end].to_string(),
+        });
         rest = &after[end..];
     }
     out
@@ -1326,7 +1337,10 @@ fn functions(text: &str) -> Vec<Func> {
 fn calls(body: &str, name: &str) -> bool {
     let needle = format!("{name}(");
     body.match_indices(&needle).any(|(i, _)| {
-        body[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':' || c == '.'))
+        body[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':' || c == '.'))
     })
 }
 
@@ -1385,9 +1399,15 @@ fn tree_the_whole_tree_audit_sees_a_planted_test_and_a_helper_of_one_level_and_i
     let helper = "fn world() {\n    build_world(&repo_root(), &h);\n}\n#[test]\nfn uses_it() {\n    world();\n}\n";
     assert_eq!(unclassed_whole_tree_tests(helper), ["uses_it"]);
     let method = "fn new() {\n    read_graph(&root(), &h);\n}\n#[test]\nfn builds_a_command() {\n    Command::new(\"git\");\n}\n";
-    assert!(unclassed_whole_tree_tests(method).is_empty(), "a path call of another `new` is not the helper");
+    assert!(
+        unclassed_whole_tree_tests(method).is_empty(),
+        "a path call of another `new` is not the helper"
+    );
     let fixture = "#[test]\nfn reads_a_fixture() {\n    let g = read_graph(d.path(), &h).unwrap();\n}\n";
-    assert!(unclassed_whole_tree_tests(fixture).is_empty(), "a fixture repository is not the real tree");
+    assert!(
+        unclassed_whole_tree_tests(fixture).is_empty(),
+        "a fixture repository is not the real tree"
+    );
     assert!(unclassed_whole_tree_tests(&planted.replace("plan_reads_everything", "live_plan")).is_empty());
 }
 
@@ -1396,10 +1416,18 @@ fn tree_every_named_whole_tree_walker_is_a_test_that_exists() {
     // A renamed or deleted walker would leave a `test(=name)` clause that selects nothing (the class filter then says nothing, ER-33).
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     for name in paddock_dev::plan_whole_tree::WALKERS {
-        let (module, test) = (name.split("::").next().unwrap(), name.rsplit("::").next().unwrap());
+        let parts: Vec<&str> = name.split("::").collect();
+        assert_eq!(
+            parts.len(),
+            2,
+            "{name}: a walker is `<tests/it file>::<test fn>`; a deeper path would be only half checked"
+        );
+        let (module, test) = (parts[0], parts[1]);
         let text = std::fs::read_to_string(manifest.join("tests/it").join(format!("{module}.rs"))).unwrap();
         let found = functions(&text).iter().any(|f| f.test && f.name == test);
-        assert!(found, "{name}: no #[test] fn {test} in tests/it/{module}.rs; fix WALKERS (plan_whole_tree)");
+        assert!(
+            found,
+            "{name}: no #[test] fn {test} in tests/it/{module}.rs; fix WALKERS (plan_whole_tree)"
+        );
     }
 }
-

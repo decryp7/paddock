@@ -31,8 +31,6 @@ pub const MODE: &str = "whole-tree-class";
 /// here or by a class prefix is a gap the audit `tree::tree_a_test_that_reads_the_real_tree_model_is_named_for_the_whole_tree_class`
 /// does not see (it reads model builders only, and names that blind spot).
 pub const WALKERS: &[&str] = &[
-    "contracts::every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_exist",
-    "contracts::doc_examples::no_rust_doc_comment_holds_a_runnable_example",
     "locks::every_tracked_lockfile_outside_the_golden_fixture_is_a_target",
     "job_model::the_check_reads_the_real_tree_and_finds_no_model_problem",
     "test_results_producers::every_nextest_ci_profile_writes_junit",

@@ -1127,21 +1127,36 @@ fn output_line<'a>(out: &'a str, name: &str) -> Option<&'a str> {
 #[test]
 fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
     let (_keep, root) = fixture_with_origin();
-    let base = String::from_utf8(Command::new("git").arg("-C").arg(&root).args(["rev-parse", "HEAD"]).output().unwrap().stdout)
-        .unwrap()
-        .trim()
-        .to_string();
+    let base = String::from_utf8(
+        Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
     std::fs::write(root.join("apps/x/app/src/main.ts"), "export const changed = 1;\n").unwrap();
     git(&root, &["commit", "-qam", "touch x"]);
     let env = |extra: &[(&'static str, String)]| {
-        let mut e: Vec<(&str, String)> = vec![("GITHUB_EVENT_NAME", "workflow_dispatch".into()), ("GITHUB_REF", "refs/heads/topic".into())];
+        let mut e: Vec<(&str, String)> = vec![
+            ("GITHUB_EVENT_NAME", "workflow_dispatch".into()),
+            ("GITHUB_REF", "refs/heads/topic".into()),
+        ];
         e.extend(extra.iter().cloned());
         let refs: Vec<(&str, &str)> = e.iter().map(|(k, v)| (*k, v.as_str())).collect();
         plan_ci_in(&root, &refs).0
     };
     let class = paddock_dev::plan_whole_tree::class_filter();
     let landing = env(&[("PLAN_LANDING_BASE", base.clone())]);
-    assert_eq!(output_line(&landing, "paddock_dev"), Some("true"), "the landing run switches paddock-dev on: {landing}");
+    assert_eq!(
+        output_line(&landing, "paddock_dev"),
+        Some("true"),
+        "the landing run switches paddock-dev on: {landing}"
+    );
     let legs: Vec<Value> = serde_json::from_str(output_line(&landing, "paddock_dev_legs").unwrap()).unwrap();
     let names: Vec<String> = legs
         .iter()
@@ -1149,7 +1164,11 @@ fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
         .collect();
     assert_eq!(
         names,
-        ["paddock-dev (ubuntu-latest, 1/3)", "paddock-dev (ubuntu-latest, 2/3)", "paddock-dev (ubuntu-latest, 3/3)"]
+        [
+            "paddock-dev (ubuntu-latest, 1/3)",
+            "paddock-dev (ubuntu-latest, 2/3)",
+            "paddock-dev (ubuntu-latest, 3/3)"
+        ]
     );
     for l in &legs {
         assert_eq!(l["test_filter"].as_str(), Some(class.as_str()), "{l}");
@@ -1161,7 +1180,10 @@ fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
     // No base at all plans everything: whole legs, never the class-only ones.
     let everything = env(&[]);
     let legs: Vec<Value> = serde_json::from_str(output_line(&everything, "paddock_dev_legs").unwrap()).unwrap();
-    assert!(legs.iter().all(|l| l.get("whole_tree_class").is_none() && l["test_filter"] == ""), "{everything}");
+    assert!(
+        legs.iter().all(|l| l.get("whole_tree_class").is_none() && l["test_filter"] == ""),
+        "{everything}"
+    );
 }
 
 /// A train's landing run switches on the inactive apps the train reaches (user decision 382, 2026-12-11; rule 54 (a3)): the counting

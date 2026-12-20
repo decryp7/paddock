@@ -289,9 +289,9 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
     let reference = env("GITHUB_REF").unwrap_or_default();
     let plan_app = env("PLAN_APP").filter(|a| !a.is_empty());
-    // A train's landing run (ADR 0117 WP-8): a dispatch with a landing base and no member base. The one definition, read here from the
-    // plan's own inputs because they are what `choose_base` turns into the diff this plan covers; `ci_runs::role::Landing` is read from
-    // the run's title token by the verdict side and is not an input of the plan job, so the plan cannot ask it.
+    // A train's landing run (ADR 0117 WP-8): a dispatch with a landing base and no member base. The plan reads its own inputs
+    // (`PLAN_BASE`, `PLAN_LANDING_BASE`) here because a dispatch can carry a landing base without the run-title token (`role::of_env`
+    // reads PADDOCK_DISPATCH_ID, set at ci.yml:92); for this plan the diff it covers is what counts, so the inputs `choose_base` turns into it decide.
     let landing = event == "workflow_dispatch"
         && env("PLAN_BASE").unwrap_or_default().trim().is_empty()
         && !env("PLAN_LANDING_BASE").unwrap_or_default().trim().is_empty();
