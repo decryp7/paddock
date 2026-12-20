@@ -23,14 +23,16 @@ jobs:
         shell: bash
         run: |
           yes_no() { if "$@"; then echo yes; else echo no; fi; }
+          echo "fact: job image dev.decryptology.net/decryp7/paddock-ci:v3"
           echo "fact: user id $(id -u)"
           echo "fact: /.dockerenv is there: $(yes_no test -e /.dockerenv)"
           for s in /var/run/docker.sock /run/docker.sock; do
             echo "fact: $s is a socket: $(yes_no test -S "$s"), writable for this user: $(yes_no test -w "$s")"
           done
           echo "fact: DOCKER_HOST is set: $(yes_no test -n "${DOCKER_HOST:-}")"
-          for d in /sccache /opt/hostedtoolcache "${RUNNER_TOOL_CACHE:-/nowhere}"; do
-            echo "fact: $d is a folder: $(yes_no test -d "$d"), writable for this user: $(yes_no test -w "$d")"
-          done
+          d="${RUNNER_TOOL_CACHE:-/nowhere}"
+          echo "fact: the tool cache is a folder: $(yes_no test -d "$d"), writable for this user: $(yes_no test -w "$d")"
           # Field 5 is the mount point, field 6 starts with ro or rw; field 4 and the source, which can hold host paths, are left out.
-          awk '{ split($6, o, ","); print "mount: " $5 " " o[1] }' /proc/self/mountinfo | grep -vE '^mount: /(proc|sys|dev)(/| )' | sort
+          awk '{ split($6, o, ","); print $5, o[1] }' /proc/self/mountinfo | grep -vE '^/(proc|sys|dev)(/| )' | sort | while read -r at mode; do
+            echo "mount: $at $mode, writable for this user: $(yes_no test -w "$at")"
+          done
