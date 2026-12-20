@@ -895,11 +895,40 @@ fn command_in(
     if let Some(sha) = checked.filter(|_| {
         known::recordable(args, accept.len(), extra.len(), report.exit) && rule.leaves_record() && outcome::leaves_record(&run_outcome)
     }) {
-        let passed: Vec<String> = rows
+        let mut passed: Vec<String> = rows
             .iter()
             .filter(|(_, v)| v.kind() == Kind::Passed)
             .map(|(id, _)| id.clone())
             .collect();
+        // A row left out because nothing it reads changed since the base holds on this commit when the base's own record held it: the
+        // record lists it, so a push to main does not run it again (ER-8; landing 39: `goldens` ran 208 s twice for one commit).
+        let untouched: Vec<String> = planned
+            .iter()
+            .filter_map(|p| match p {
+                gates::Planned::Skip {
+                    id,
+                    reason: skip::SkipReason::Untouched(_),
+                } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        let scope = known::scope_of(args).unwrap_or(known::Scope::Full);
+        let covered = known::covered_rows(&root, &state, &base, &untouched, scope);
+        eprintln!(
+            "pre-push: record rows: measured from base {base}; skipped as untouched since it: {}; its record held {} of them (listed as passed here, a push to main does not run them again); the others run at a push to main",
+            if untouched.is_empty() {
+                "none".to_string()
+            } else {
+                untouched.join(", ")
+            },
+            if covered.is_empty() {
+                "none".to_string()
+            } else {
+                covered.join(", ")
+            },
+        );
+        let fresh: Vec<String> = covered.into_iter().filter(|id| !passed.contains(id)).collect();
+        passed.extend(fresh);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());

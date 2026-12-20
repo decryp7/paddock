@@ -901,3 +901,42 @@ fn a_land_record_gives_a_push_to_main_the_rows_it_passed_and_only_those() {
     // Another commit has none.
     assert!(known::reusable_rows(&r, &state(&r), &"b".repeat(40), "origin/main", Scope::Land).is_none());
 }
+
+/// Landing 39 (feat/run-test-browser): the branch's push check was measured from an earlier head of the same branch that had a pass
+/// record, skipped `goldens` because no generator input changed since, and left no mention of it in its own record; the push to main
+/// then ran the 208 s row again for the very same commit. A row skipped as untouched is covered when the base's record held it (ER-8:
+/// one run per input), and the new record says so; a base with no readable record covers nothing, so the row runs (ER-33).
+#[test]
+fn a_row_skipped_as_untouched_since_a_base_with_a_record_is_covered_and_the_push_to_main_does_not_run_it_again() {
+    use known::Scope;
+    let (_d, r, one, two) = repo();
+    let skipped = vec!["goldens".to_string(), "member-audits".to_string()];
+    assert!(
+        known::covered_rows(&r, &state(&r), &one, &skipped, Scope::Land).is_empty(),
+        "the base has no record: nothing is covered, the rows run"
+    );
+    known::write_record_scoped(
+        &r,
+        &state(&r),
+        &one,
+        "origin/main",
+        &["goldens".into()],
+        5,
+        &pass_for(&r, &one),
+        Scope::Land,
+    )
+    .unwrap();
+    let covered = known::covered_rows(&r, &state(&r), &one, &skipped, Scope::Land);
+    assert_eq!(covered, ["goldens"], "only the row the base's record held");
+    assert!(
+        known::covered_rows(&r, &state(&r), &"b".repeat(40), &skipped, Scope::Land).is_empty(),
+        "a base that is no commit here covers nothing"
+    );
+    // The branch's own record (what the run writes: the rows it passed plus the covered ones) is what the push to main reads.
+    let mut gates = vec!["fmt crates".to_string()];
+    gates.extend(covered);
+    known::write_record_scoped(&r, &state(&r), &two, "origin/main", &gates, 6, &pass_for(&r, &two), Scope::Land).unwrap();
+    let (_, got) = known::reusable_rows(&r, &state(&r), &two, "origin/main", Scope::Land).unwrap();
+    assert!(got.contains(&"goldens".to_string()), "the push to main reuses it: {got:?}");
+    assert!(!got.contains(&"member-audits".to_string()));
+}

@@ -180,6 +180,19 @@ pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Sco
     Some((id, gates))
 }
 
+/// The rows of `skipped` (ids a run left out because nothing they read changed since `base`) that `base`'s own record held as passed or
+/// covered: they hold on this commit too, so its record lists them and a push to main does not run them again (ER-8). A base with no
+/// readable record, or that is no commit, covers nothing: the row runs there (ER-33).
+pub fn covered_rows(root: &Path, state: &Path, base: &str, skipped: &[String], need: Scope) -> Vec<String> {
+    let Some(base_sha) = commit_of(root, base) else {
+        return Vec::new();
+    };
+    let Some((_, _, _, held)) = read_one(root, state, &base_sha, need) else {
+        return Vec::new();
+    };
+    skipped.iter().filter(|id| held.contains(id)).cloned().collect()
+}
+
 /// One record of at least `need`, adopted: its id, outcome, base commit and passed rows.
 fn read_one(root: &Path, state: &Path, sha: &str, need: Scope) -> Option<(String, Outcome, String, Vec<String>)> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(record_path(state, sha)).ok()?).ok()?;
