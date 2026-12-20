@@ -198,6 +198,55 @@ fn a_holder_lets_go_when_its_lifeline_process_ends() {
     assert!(job.exists(), "the job folder is still there: only the lifeline ended the hold");
 }
 
+/// The names in the environment of `pid`, as the operating system shows them to any process of the same user. macOS shows them too, but not
+/// for a program Apple ships (docs/lessons.md, ADR 0112); paddock-dev is none.
+#[cfg(unix)]
+fn shown_names(pid: u64) -> Vec<String> {
+    let words: Vec<String> = if cfg!(target_os = "linux") {
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+        environ
+            .split(|b| *b == 0)
+            .map(|v| String::from_utf8_lossy(v).into_owned())
+            .collect()
+    } else {
+        let out = TestCommand::new("/bin/ps")
+            .args(["eww", "-o", "command=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).split_whitespace().map(String::from).collect()
+    };
+    words.iter().filter_map(|w| w.split_once('=').map(|(k, _)| k.to_string())).collect()
+}
+
+/// The real holder, as the operating system shows it to any process of the same user: no credential of the step that started it, and the
+/// runner's mark, by which the runner ends what a job left. On Windows the unit test of `acquire_with` covers it with a stand-in.
+#[cfg(unix)]
+#[test]
+fn the_running_holder_shows_no_credential_in_its_environment() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, job) = (d.path().join("ci"), d.path().join("job"));
+    std::fs::create_dir(&job).unwrap();
+    let out = crate::dev_bin::command()
+        .args(["--json", "ci", "slot", "acquire", "--max", "1"])
+        .args(["--owner", job.to_str().unwrap(), "--root", root.to_str().unwrap()])
+        .args(["--poll-ms", POLL, "--max-hold-secs", "120", "--acquire-grace-ms", "50"])
+        .env("PADDOCK_DEV_TOKEN", "planted-dummy")
+        .env("ACTIONS_RUNTIME_TOKEN", "planted-dummy")
+        .env("RUNNER_TRACKING_ID", "planted-mark")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let names = shown_names(v["holder_pid"].as_u64().unwrap());
+    assert_eq!(release(&root, v["slot"].as_str().unwrap(), v["token"].as_str().unwrap()).0, 0);
+    assert!(
+        names.iter().any(|n| n == paddock_env::lifeline::VAR),
+        "control: the environment was read: {names:?}"
+    );
+    assert!(names.iter().any(|n| n == "RUNNER_TRACKING_ID"), "{names:?}");
+    assert!(!names.iter().any(|n| n.ends_with("_TOKEN")), "{names:?}");
+}
+
 #[test]
 fn racing_acquirers_never_share_a_slot() {
     const SLOTS: usize = 3;
@@ -552,29 +601,50 @@ fn failures_of_the_slot_files_are_reported_with_exit_1_by_every_command() {
     assert!(err.contains("ended before it took a slot"), "{err}");
 }
 
+/// That the slot was held comes from `acquire` (exit 0 and the slot it names), never from a look at the lock afterwards: on a busy
+/// machine the 1 s cap is over before this process looks (nightly 11064, job 79629: it waited 300 s for a hold that had ended).
 #[test]
 fn a_holder_lets_go_at_its_lifetime_cap_while_the_job_folder_still_exists() {
     let d = tempfile::tempdir().unwrap();
     let (root, job) = (d.path().join("ci"), d.path().join("job"));
     std::fs::create_dir(&job).unwrap();
-    let (code, _, err) = dev(&[
-        "ci",
-        "slot",
-        "acquire",
-        "--max",
-        "1",
-        "--owner",
-        job.to_str().unwrap(),
-        "--root",
-        root.to_str().unwrap(),
-        "--poll-ms",
-        POLL,
-        "--max-hold-secs",
-        "1",
-    ]);
-    assert_eq!(code, 0, "{err}");
-    paddock_testkit::lock::await_held("held at first", || !is_free(&root, 1));
+    let args = |command| {
+        let (job, root) = (job.to_str().unwrap().to_string(), root.to_str().unwrap().to_string());
+        [
+            "ci",
+            "slot",
+            command,
+            "--max",
+            "1",
+            "--owner",
+            &job,
+            "--root",
+            &root,
+            "--poll-ms",
+            POLL,
+            "--max-hold-secs",
+            "1",
+        ]
+        .map(String::from)
+    };
+    let acquire = args("acquire");
+    let (code, v, err) = dev(&acquire.each_ref().map(String::as_str));
+    assert_eq!((code, v["slot"].as_str()), (0, Some("s1")), "{v} {err}");
     wait_until_free(&root, 1);
+    assert!(job.exists(), "the job folder was never removed");
+    // Why it let go: the detached holder's pipes are closed, so the same holder runs here in the foreground and names its reason.
+    let out = crate::dev_bin::command().arg("--json").args(args("hold")).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said} {}", String::from_utf8_lossy(&out.stderr));
+    let (announced, report) = said
+        .split_once('\n')
+        .unwrap_or_else(|| panic!("an announcement and a report: {said:?}"));
+    assert!(announced.contains("s1"), "it held the slot first: {said:?}");
+    let report: Value = serde_json::from_str(report.trim()).unwrap_or_else(|e| panic!("{e}: {said:?}"));
+    assert_eq!(
+        report["ended"], "s1 Expired",
+        "the cap ended the hold, not a release, the job folder or its lifeline"
+    );
     assert!(job.exists(), "the job folder was never removed");
 }
 

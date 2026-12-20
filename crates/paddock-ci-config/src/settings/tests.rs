@@ -3,6 +3,22 @@ use super::sccache::*;
 use super::*;
 use paddock_env::MapVars;
 
+/// A child that must get no credential is told them by name (`paddock_env::secret_names`), so every declared secret has a telling name.
+#[test]
+fn every_declared_secret_is_a_secret_by_its_name() {
+    let secrets: Vec<&str> = DECLARED
+        .iter()
+        .filter(|d| d.kind.is_secret())
+        .map(|d| d.name)
+        .collect();
+    assert!(secrets.len() > 5, "found only {secrets:?}");
+    let missed: Vec<&&str> = secrets
+        .iter()
+        .filter(|n| !paddock_env::secret_names::is_secret_name(n))
+        .collect();
+    assert!(missed.is_empty(), "not told by name: {missed:?}");
+}
+
 #[test]
 fn the_table_is_sorted_named_and_consistent() {
     let names: Vec<&str> = DECLARED.iter().map(|d| d.name).collect();

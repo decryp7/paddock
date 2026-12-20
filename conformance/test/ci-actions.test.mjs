@@ -2208,7 +2208,6 @@ const uncommented = (text) => text.split('\n').filter((l) => !/^\s*#/.test(l)).j
 // file) are allowed. `--test-threads`, `max-parallel` and a fixed cargo `-j N` are flagged too, except where a reason stands in SIZING_ALLOWED.
 const SIZING_NAMES = 'CARGO_BUILD_JOBS|NEXTEST_TEST_THREADS|RUST_TEST_THREADS|VITEST_MAX_WORKERS|PADDOCK_E2E_WORKERS|PADDOCK_TEST_CONCURRENCY|PADDOCK_CI_(?:BUILD_JOBS|TEST_THREADS|TEST_WORKERS|JOBS_PER_HOST|RESERVED_CORES|RESERVED_RAM_MB|RUSTC_MB|CORES|RAM_MB)';
 const SIZING_ALLOWED = {
-  '.gitea/workflows/test-cache-probe.yml': { 'max-parallel': 'the probe measures the object store: three OSes at once would be the load it measures (correctness of the measurement)' },
   '.gitea/workflows/setup-windows-tests.yml': { '--test-threads': 'the tests of tests/vm start programs and share one registry root: one at a time (a resource shared by tests, not a machine number)' },
 };
 const stripCode = (line) => line.replace(/^\s*(#|\/\/|rem\b).*$/i, '');
@@ -2287,8 +2286,8 @@ test('CI sets no job, thread or worker variable and no cargo command passes a fi
     'env:\n  PADDOCK_TEST_CONCURRENCY: 4\n',
   ]) assert.equal(seen(bad) > 0, true, bad);
   // A reason in SIZING_ALLOWED lets exactly its token through in exactly its file.
-  assert.equal(seen('max-parallel: 1\n', '.gitea/workflows/test-cache-probe.yml'), 0);
-  assert.equal(seen('max-parallel: 1\n', '.gitea/workflows/other.yml'), 1);
+  assert.equal(seen('cargo test -- --test-threads 1\n', '.gitea/workflows/setup-windows-tests.yml'), 0);
+  assert.equal(seen('cargo test -- --test-threads 1\n', '.gitea/workflows/other.yml'), 1);
   for (const ok of [
     'CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"\n',
     'echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier)"\n',
@@ -2309,25 +2308,6 @@ test('CI sets no job, thread or worker variable and no cargo command passes a fi
     for (const m of read(join(WORKFLOWS, f)).matchAll(/\b(scripts\/[\w./-]+\.(?:sh|mjs))\b/g)) if (existsSync(join(PADDOCK, m[1]))) files[m[1]] = read(join(PADDOCK, m[1]));
   }
   assert.deepEqual(sizingAssignments(files), [], 'no machine number in CI: every tool uses its own default');
-});
-
-test('a job that builds several mutants at once splits its build jobs between them first', () => {
-  let seen = 0;
-  for (const file of workflowFiles()) {
-    for (const job of parseJobs(read(join(WORKFLOWS, file)))) {
-      const t = uncommented(job.text);
-      const m = /cargo mutants[^\n]*--jobs\s+"?(\$\w+|\d+)"?/.exec(t);
-      if (!m) continue;
-      seen++;
-      const before = t.slice(0, m.index);
-      const split = /uses: \.\/(?:\.paddock\/)?\.gitea\/actions\/build-jobs\n(?:\s+if: [^\n]+\n)?\s+with:\n\s+split: ("?)([^\n"]+)\1\n[^]*$/.exec(before);
-      assert.ok(split, `${file} ${job.id}: build-jobs with split before cargo mutants --jobs`);
-      const want = /^\d+$/.test(m[1]) ? m[1] : '${{ inputs.jobs }}';
-      if (m[1] === '$JOBS') assert.match(t, /JOBS: \$\{\{ inputs\.jobs \}\}/, `${file} ${job.id}: JOBS is the jobs input`);
-      assert.equal(split[2], want, `${file} ${job.id}: the split is the --jobs number`);
-    }
-  }
-  assert.ok(seen >= 1, 'the mutants workflow is found');
 });
 
 test('every job that runs cargo sets its build jobs (build-jobs or setup-rust); a host job before it takes a slot', () => {

@@ -4853,3 +4853,57 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Folder size:** the incremental caches of macOS slot 1 are 2.2 to 2.3 GiB on a 19.7 GiB folder, 22 GiB in all, over the 20 GiB cap of
   `prune-build-folder`; slots 2 to 4 had not run the leg and hold none. Windows folder size: not measured.
 - **Not measured:** Windows incremental cache size and Defender effect; the `crate` legs (their trials rebuilt nothing); a landing run.
+
+### 2026-12-20, a plan reads its revision in process, places OS code on demand and keeps what it parsed (perf/plan-process-starts)
+
+- **Question:** where does the time of one plan and of one `read_graph` go, and what does each cut save?
+- **Commit:** d6f0b522f7 against 12905f3ae3 (main 95dca8df6e plus one commit that changes tests and a comment)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.3; 1-minute load 18 to 31 for the release runs and the first debug round, up to
+  69 in the second debug round (an indication, not a quiet run)
+- **Command:** prebuilt binaries, run in turn (before, after), one at a time: `paddock-dev plan origin/main` on d6f0b522f7, and the test binary with
+  `--exact golden::<test> --nocapture`; memory is "peak memory footprint" of `/usr/bin/time -l`
+- **Counts before** (this repository, about 17,000 files): one plan of `origin/main..HEAD` made 3,964 round trips to `git cat-file` and read
+  3,960 files, 48 MB, each time; `read_graph` started `cargo metadata` 24 times (0.5 s) and read 4,286 Rust files, 54 MB, for the OS
+  placement: 92% of its time, for an answer only the CI matrix, the narrowed legs, the test cache and the push gate ask for.
+- **Counts after:** 2 round trips per plan (base and head to commit ids); the placement is derived at the first question, once per graph;
+  a second plan on one graph parses only the blobs it has not seen (two plans of one tree: 0 Rust sources and 0 scripts).
+
+  | What | Release before | Release after | Debug before | Debug after |
+  |---|---|---|---|---|
+  | `plan origin/main` (3 runs) | 2.86 to 2.89 s | 1.72 to 2.32 s | 9.74 to 9.88 s | 3.54 to 4.63 s |
+  | `read_graph` (4 runs release, 2 debug) | 1.0 to 1.8 s | 0.4 s | 6.6 to 7.0 s | 0.5 s |
+  | `graph_guard_edits_mark_conformance` (4 plans) | 8.2 to 9.2 s | 2.7 s | 23.7 s | 6.8 s |
+  | `graph_workflow_action_and_script_edits_narrow_the_plan` (19 plans) | 19.1 to 19.2 s | 5.2 s | 36.7 s | 10.2 s |
+
+  The debug columns of the last three rows are the first round; in the second, at a load that rose to 69, the two tests took 48.3 and
+  55.1 s before, 12.2 and 19.0 s after. A later plan on the same graph took 0.2 to 0.3 s (release) against 1.7 s.
+- **Answers:** old and new binary (12905f3ae3 and 4232264c09) gave the same standard output, error output and exit code for the last 100 first-parent
+  commits of main (`plan <parent> <commit> --explain`, the files of 95dca8df6e on disk; 5 ranges delete files, 2 rename), and for 26 runs of
+  `plan --ci` over 13 of those commits, each checked out, with the parent as base (outputs, summary and plan record too). The 100 ranges
+  planned on one graph in one process gave the plans of the 100 separate runs. The recorded goldens are unchanged.
+- **Memory:** the kept answers are 3.4 MB after one plan and 3.5 MB after a plan over 40 commits. The whole plan process peaks at 181 to 199 MB
+  (release; 161 to 187 MB before), mostly the object cache of gix (16 MB for each reader) and the trees kept by it. The workflow test,
+  four plans at once, peaks at 690 to 714 MB (539 to 559 MB before).
+- **Not cut:** the 24 `cargo metadata` starts (0.5 s of the Mac's time one after another; more on Windows, where the split is not measured).
+- **Windows** (debug, one iteration each, the two tests side by side): run 11074 (before) took 408 s for the guard test and 425 s for the workflow
+  test; run 11082 (3ae6ad60b8) took 22.2 s and 25.3 s: copy 5.9 s, `read_graph` 2.6 s, the first plan 7.6 s, each later one 1.4 to 2.1 s.
+  In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
+- **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
+
+## 2026-12-20: The planner's fixture repository built once per machine (`golden::fixture_repo`, chore/c174-tests-it)
+
+- **Machine:** Apple M4 Pro, macOS 27.3; debug test binaries of a8def12b9d (before) and of this branch (after)
+- **Command:** each test alone with `--exact`, with a wrapper named `git` first in `PATH` that writes one line per start. The starts the program
+  under test makes itself (`dev plan`) are not in the counts: its environment is cleared.
+- **Counts:** one fixture was 42 starts, 35 of them for the 11 `step-*` commits that only the tests of `cases.json` read.
+
+  | Test | git starts before | After, template there | After, first test of the build |
+  |---|---|---|---|
+  | `recorded_command_line_cases_…` (9 fixtures) | 431 | 53 | 95 |
+  | `ci_plan_declares_a_scope_…` (9) | 387 | 9 | 51 |
+  | `a_member_run_narrows_nextest_…` (6) | 276 | 24 | 66 |
+  | `the_plan_job_log_and_outputs_…` (7) | 336 | 42 | 84 |
+- **Windows** (debug, one iteration, the four side by side, no nightly load; in the order of the table): run 11084 (a8def12b9d, before) 52.8, 43.6,
+  32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
+- **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
+  775 and 583 s in nightly 11079.

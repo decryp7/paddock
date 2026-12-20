@@ -72,7 +72,7 @@ jobs:
           port=$(bash ../../../conformance/ci/kit.sh isolation port webkit)
           export PW_PORT=$port SCREENSHOT_DIR="$RUNNER_TEMP/dyno-screenshots" PLAYWRIGHT_JSON_OUTPUT_NAME="$RUNNER_TEMP/dyno-screenshots-report.json"
           code=0
-          npm run screenshots:check -- --reporter=list,json || code=$?
+          npm run screenshots:check -- --reporter=list,json,../../../ui/projects/paddock-e2e/src/failure-context-reporter.ts || code=$?
           ../../../dev ci playwright-exit --code "$code" --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --finding-project screenshots-check --name "screenshots current"
       # What the run made and where it differs, kept 14 days so a person can look at a picture that does not match (ER-23: the pictures are
       # reviewed, never trusted). The tracked pictures are the ones in the commit. A missing folder is a warning, never a failure of the step.

@@ -4,6 +4,8 @@
 use crate::procutil::*;
 use paddock_proc::{ProcessId, ask};
 use paddock_testkit_start::Recorded;
+use paddock_throttle::lock::TICKET_PREFIX;
+use paddock_throttle::record::format_ticket;
 use std::fs;
 
 #[test]
@@ -108,6 +110,34 @@ fn usage_errors_exit_2() {
     assert_eq!(heavy_out(&w, &["run", "--wat", "X", "--", "true"], &[]).0, 64);
 }
 
+/// The moment after a take, held still: A's lock record is written and A's own ticket is not removed yet. The waits of these tests must
+/// not read it as "A has left the queue" or as "B has queued" (CI run 11053: A, C, B).
+#[test]
+fn the_holders_own_ticket_is_not_read_as_the_next_runs() {
+    let w = World::new();
+    let ticket = |us: u32, pid: u32| w.root().join(format!("{TICKET_PREFIX}{us:016}-{pid}"));
+    let body = |pid: u32, name: &str| format_ticket(pid, "", name, 1, false);
+    fs::write(w.lock_dir(), "101\nstart\nA\n1\n/w\nsh\n").unwrap();
+    fs::write(ticket(1, 101), body(101, "A")).unwrap();
+    assert!(!w.queued("B"), "only A's ticket is there");
+    assert!(!w.locked(), "A still has its ticket");
+    fs::write(format!("{}.tmp", ticket(2, 102).display()), body(102, "B")).unwrap();
+    assert!(!w.queued("B"), "a ticket being written is no place in the queue");
+    fs::write(ticket(2, 102), body(102, "B")).unwrap();
+    assert!(w.queued("B"));
+    fs::remove_file(ticket(1, 101)).unwrap();
+    assert!(w.locked(), "A left the queue; B's ticket does not hide that");
+}
+
+/// A ticket that is there and cannot be read (here: a folder with a ticket's name) ends the test; it is never "nobody has queued".
+#[test]
+#[should_panic(expected = "cannot read")]
+fn a_ticket_that_cannot_be_read_ends_the_test() {
+    let w = World::new();
+    fs::create_dir(w.root().join(format!("{TICKET_PREFIX}{:016}-101", 1))).unwrap();
+    w.queued("A");
+}
+
 #[test]
 fn contenders_are_served_in_queue_order_whatever_their_poll_rate() {
     let w = World::new();
@@ -116,9 +146,9 @@ fn contenders_are_served_in_queue_order_whatever_their_poll_rate() {
     let mut a = throttle(&w, &hold_args("A", flag, out));
     wait_until("A holds", || w.locked());
     let mut b = heavy_env(&w, &echo_args("B", out), &[("PLOCK_POLL", "1.5")]);
-    wait_until("B queued", || w.count("pitcrew-heavy.ticket.") >= 1);
+    wait_until("B queued", || w.queued("B"));
     let mut c = heavy_env(&w, &echo_args("C", out), &[("PLOCK_POLL", "0.1")]);
-    wait_until("C queued", || w.count("pitcrew-heavy.ticket.") >= 2);
+    wait_until("C queued", || w.queued("C"));
     w.release();
     for g in [&mut a, &mut b, &mut c] {
         assert!(g.finish().success());
@@ -135,7 +165,7 @@ fn high_goes_before_an_earlier_normal_waiter() {
         let mut a = throttle(&w, &hold_args("A", flag, out));
         wait_until("A holds", || w.locked());
         let mut b = heavy_env(&w, &echo_args("B", out), &[("PLOCK_POLL", "0.1")]);
-        wait_until("B queued", || w.count("pitcrew-heavy.ticket.") >= 1);
+        wait_until("B queued", || w.queued("B"));
         let mut args = echo_args("H", out);
         args.insert(1, "--high");
         let mut h = heavy_env(&w, &args, &[("PLOCK_POLL", "1.5")]);
@@ -311,7 +341,7 @@ fn a_queued_run_stopped_by_sigterm_leaves_no_ticket() {
     let mut a = throttle(&w, &hold_args("A", flag, out));
     wait_until("A holds", || w.locked());
     let mut b = throttle(&w, &echo_args("B", out));
-    wait_until("B queued", || w.count("pitcrew-heavy.ticket.") >= 1);
+    wait_until("B queued", || w.queued("B"));
     assert!(ask(ProcessId::of(b.pid()).expect("B runs")));
     assert_eq!(b.finish().code(), Some(143));
     assert_eq!(w.count("pitcrew-heavy.ticket."), 0);

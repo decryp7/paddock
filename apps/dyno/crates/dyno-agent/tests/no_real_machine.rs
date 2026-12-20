@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-const NEEDLES: [&str; 24] = [
+const NEEDLES: [&str; 26] = [
     "OsVolumes",
     "DiskPorts::os",
     "start_os",
@@ -26,6 +26,9 @@ const NEEDLES: [&str; 24] = [
     "KeyringSecrets",
     // The helper's production readers (helper-wiring plan section 4.2): the rig serves fakes, so no test builds these.
     "SystemMemory",
+    // The local memory-slot reader runs powershell.exe twice on Windows, system_profiler on macOS: a test agent serves a fixed one.
+    "read_memory_layout",
+    "OsMemory",
     "tools::smart_reader",
     "tools::process_sweeper",
     "tools::holder_source",
@@ -127,6 +130,41 @@ fn the_check_catches_what_it_is_meant_to() {
     );
     let with_test = format!("{prod}#[cfg(test)]\nmod tests {{ fn t() {{ OsAccess; }} }}\n");
     assert_eq!(offenders(&[f(ALLOWED[0], &with_test)]).len(), 1);
+    // A real memory reader named in the agent's own code (agent.rs is not on the list) is caught.
+    assert_eq!(
+        offenders(&[f(
+            "crates/dyno-agent/src/agent.rs",
+            "let m = dyno_platform::inventory::read_memory_layout;"
+        )])
+        .len(),
+        1
+    );
     // A similarly named file elsewhere is not on the list.
     assert_eq!(offenders(&[f("crates/dyno-agent/src/other/volumes.rs", prod)]).len(), 1);
+}
+
+/// ER-14 at run time, as the needles cannot see a reader chosen in production code: a test agent is built on the fake platform, so
+/// it starts no `powershell.exe` or `system_profiler` to read this machine's memory slots.
+#[test]
+fn a_test_agent_reads_no_memory_slots_from_this_machine() {
+    use dyno_agent::cli::ask_within;
+    use dyno_agent::paths::Dirs;
+    use dyno_agent::Running;
+    use dyno_core::inventory::MemoryLayout;
+    use dyno_core::protocol::{Reply, Request};
+    use dyno_platform::fake::Fake;
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = Dirs::at(tmp.path().join("data"));
+    let fake = Fake::new();
+    let running = Running::start(dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+    let (peer, _) = dyno_agent::cli::connect(&dirs).unwrap();
+    let Reply::Inventory(inv) = ask_within(&peer, Request::Inventory, std::time::Duration::from_secs(60)).unwrap() else {
+        panic!("inventory")
+    };
+    running.stop();
+    assert!(
+        matches!(&inv.memory, MemoryLayout::TotalOnly { reason, .. } if reason.reason == dyno_platform::fake::FAKE_MEMORY_REASON),
+        "this agent read the machine's memory slots: {:?}",
+        inv.memory
+    );
 }

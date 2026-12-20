@@ -22,6 +22,15 @@ pub fn read_memory_layout(total: u64) -> MemoryLayout {
     read_impl(total)
 }
 
+/// The real memory reader as the platform's port: [`read_memory_layout`].
+pub struct OsMemory;
+
+impl dyno_core::ports::MemoryLayoutSource for OsMemory {
+    fn layout(&self, total: u64) -> MemoryLayout {
+        read_memory_layout(total)
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn read_impl(total: u64) -> MemoryLayout {
     let mut cmd = crate::process::command("/usr/sbin/system_profiler");
