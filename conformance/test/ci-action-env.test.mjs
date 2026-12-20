@@ -16,7 +16,9 @@ const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
  * `when` is a predicate on the value of another variable of the same job; a requirement is skipped when it is false.
  * - PADDOCK_DEV_DOWNLOAD: the release expression (`'0'` on a tag or release run, so ./dev is built from the tagged tree) or the
  *   literal "0" of a release job. Without it a tag run would download a stored tool binary (ADR 0022 amendment).
- * - PADDOCK_DEV_TOKEN: the read credential for that download; a job that never downloads (literal "0") needs none.
+ * - PADDOCK_DEV_TOKEN: the read credential for that download; a job that never downloads (literal "0") needs none. The release step of
+ *   job-isolation, at the job's end, needs none after an acquire step that has it: the tool is there by then, and the job's answer
+ *   (PADDOCK_DEV_JOB_DOWNLOAD, dev-tool-cache.sh) says where. It runs after packages' and the branch's own code, which must not get a credential.
  */
 export const REQUIRED_ENV = {
   'setup-rust': [
@@ -29,6 +31,8 @@ export const REQUIRED_ENV = {
     { name: 'PADDOCK_DEV_TOKEN', value: /secrets\.BUILD_INPUTS_TOKEN/, unless: (env) => env.PADDOCK_DEV_DOWNLOAD === '"0"', why: 'secrets.BUILD_INPUTS_TOKEN' },
   ],
 };
+
+const isRelease = (step) => /^\s*mode: release\s*$/m.test(step.text);
 
 const indentOf = (l) => l.length - l.trimStart().length;
 
@@ -60,6 +64,8 @@ export function missingEnv(file, text, table = REQUIRED_ENV) {
         const env = { ...workflowEnv, ...jobEnv, ...step.env };
         for (const r of required) {
           if (r.unless?.(env)) continue;
+          const toolIsThere = () => users.some((s) => s.line < step.line && !isRelease(s) && r.value.test({ ...workflowEnv, ...jobEnv, ...s.env }[r.name] ?? ''));
+          if (r.name === 'PADDOCK_DEV_TOKEN' && isRelease(step) && toolIsThere()) continue;
           const got = env[r.name];
           if (got === undefined) problems.push(`${file}:${job.id}:${r.name}: job ${job.id} (line ${job.line}) uses ${action} without ${r.name} (${r.why})`);
           else if (!r.value.test(got)) problems.push(`${file}:${job.id}:${r.name}: job ${job.id} (line ${job.line}) sets ${r.name}: ${got}, expected ${r.why}`);
@@ -120,4 +126,16 @@ test('job-isolation needs the same settings as setup-rust (it builds and runs ./
   assert.equal(bad.length, 2, bad.join('\n'));
   assert.match(bad[0], /uses job-isolation without PADDOCK_DEV_DOWNLOAD/);
   assert.deepEqual(missingEnv('t.yml', wf('    env:\n      PADDOCK_DEV_DOWNLOAD: "0"\n')), []);
+});
+
+test('the release step of job-isolation needs no token after an acquire step that has it, and needs it otherwise', () => {
+  const token = '        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n';
+  const acquire = (env) => `      - uses: ./.gitea/actions/job-isolation\n${env}`;
+  const release = '      - uses: ./.gitea/actions/job-isolation\n        if: always()\n        with:\n          mode: release\n';
+  const wf = (steps) => `name: t\njobs:\n  b:\n    runs-on: x\n    env:\n      PADDOCK_DEV_DOWNLOAD: "\${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}"\n    steps:\n${steps}`;
+  assert.deepEqual(missingEnv('t.yml', wf(acquire(token) + release)), []);
+  assert.equal(missingEnv('t.yml', wf(acquire('') + release)).length, 2, 'an acquire without the token: both steps are named');
+  assert.equal(missingEnv('t.yml', wf(acquire(token) + acquire(''))).length, 1, 'only a release step may go without: a second acquire needs the token');
+  assert.equal(missingEnv('t.yml', wf(release)).length, 1, 'no acquire before it');
+  assert.equal(missingEnv('t.yml', wf(release + acquire(token))).length, 1, 'an acquire after it does not count');
 });
