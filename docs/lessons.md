@@ -5970,7 +5970,7 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   unpushed commit. The process was git's own. `git commit` starts `git maintenance run --auto --detach`, which outlives it in the worktree. The
   testkit's git config turns that off, but the fixture named its own file in `GIT_CONFIG_GLOBAL`, which hides it.
 - **Shown both ways:** with a due and slow gc planted, 7 of 10 runs were red with that reason; with the testkit's text in the fixture's file, 0 of 40.
-- **Class (second sight, after the kept-clone fixture of `host_steps.rs`):** 19 more test files gave git an empty global config. They start git
+- **Class (second sight, after the kept-clone fixture of `host_steps.rs`):** 22 more Rust files gave git an empty global config. They start git
   through `TestCommand` without the variable now; only the worktree fixture keeps a file of its own, which starts with `process::GITCONFIG`.
 - **Check:** C123 refuses `GIT_CONFIG_GLOBAL` given to a child in Rust test code, unless `conformance: test-env` and a reason stand beside it. Not
   covered: JavaScript and shell tests, and a plain `command("git")` in a test, which reads the machine's own git config.
