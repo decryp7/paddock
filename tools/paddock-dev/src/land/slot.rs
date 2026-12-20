@@ -298,12 +298,21 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
     };
     // The processes are read once, and only when a slot exists to look at.
     let mut processes: Option<Result<Vec<PathBuf>, String>> = None;
+    let mut notes: Vec<String> = Vec::new();
+    let mut process_notice = false;
     for k in 1..=slot_count(repo) {
         let name = land_slot_name(k);
         let record_path = land_record_path(repo, k);
         // The record of a slot that is made now is written BEFORE it is made, so a landing killed in between leaves what it was doing.
         let mut write_first = || write_record(&record_path, &new_record(Vec::new()));
-        let (lock, path, made) = match pool::take(repo, root, &name, &land_lock_path(repo, k), "land", target, &mut write_first)? {
+        let taken = match pool::take(repo, root, &name, &land_lock_path(repo, k), "land", target, &mut write_first) {
+            Ok(t) => t,
+            Err(e) => {
+                why.push(format!("{name} could not be made: {e}; the next slot is tried"));
+                continue;
+            }
+        };
+        let (lock, path, made) = match taken {
             Taken::Held => {
                 let by = read_record(&record_path).map_or_else(String::new, |r| format!(" (landing {})", r.branch));
                 why.push(format!("{name} is held by another landing{by}"));
@@ -315,7 +324,6 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
             }
             Taken::Ready { lock, path, made } => (lock, path, made),
         };
-        let mut notes = Vec::new();
         let mut slot = Slot {
             _lock: lock,
             path: path.clone(),
@@ -329,6 +337,23 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
             write_record(&record_path, &slot.rec)?;
         } else {
             slot.skipped = true;
+            // The process list first (`lsof` can take a minute), the tree last, right before the judgement and the clean.
+            let procs = processes.get_or_insert_with(|| (env.process_folders)());
+            let inside = match procs {
+                Ok(folders) => crate::worktree::procs::any_inside(folders, &path)
+                    .then(|| "a process works inside it: close it or wait until it ends".to_string()),
+                // Where no list exists at all (Windows) the claim goes on, with a notice; a list that FAILED to be read skips the slot (ER-33).
+                Err(e) if e.contains("not implemented on this OS") => {
+                    if !process_notice {
+                        notes.push(format!(
+                            "which processes work inside a slot cannot be read on this OS ({e}): slots are judged without it"
+                        ));
+                        process_notice = true;
+                    }
+                    None
+                }
+                Err(e) => Some(format!("the process list cannot be read ({e})")),
+            };
             let tree = match read_tree(&path) {
                 Ok(t) => t,
                 Err(e) => {
@@ -336,22 +361,22 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
                     continue;
                 }
             };
-            let procs = processes.get_or_insert_with(|| (env.process_folders)());
-            let inside = match procs {
-                Ok(folders) => crate::worktree::procs::any_inside(folders, &path).then(|| "a process works inside it".to_string()),
-                Err(e) => Some(format!("the process list cannot be read ({e})")),
-            };
             let old = read_record(&record_path);
             let verdict = match inside {
                 Some(w) => Err(w),
                 None => judge(old.as_ref(), &tree),
             };
             if let Err(w) = verdict {
-                why.push(format!(
-                    "{name} holds work land did not leave: {w}; read it, then `./dev worktree release {}` and `./dev worktree drop {}`",
-                    path.display(),
-                    path.display()
-                ));
+                let next = if w.starts_with("a process") || w.starts_with("the process list") {
+                    "close what runs there or try again later".to_string()
+                } else {
+                    format!(
+                        "read it, then `./dev worktree release {}` and `./dev worktree drop {}`",
+                        path.display(),
+                        path.display()
+                    )
+                };
+                why.push(format!("{name} holds work land did not leave: {w}; {next}"));
                 continue;
             }
             let mut heads = old.map(|r| r.heads).unwrap_or_default();
@@ -371,7 +396,7 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
                 "{name} isn't known to the compile cache: its compiles are cold until the cache server is restarted (`./dev sccache restart`)"
             ));
         }
-        return Ok(Claimed::Slot(Box::new(slot), notes));
+        return Ok(Claimed::Slot(Box::new(slot), std::mem::take(&mut notes)));
     }
     Ok(Claimed::Busy(why))
 }
@@ -428,6 +453,9 @@ impl Slot {
     /// a claim, for a slot that is already held. The untracked files it has now are its own.
     pub fn reuse(&mut self, branch: &str, target: &str, run: &str) -> Result<(), String> {
         let tree = read_tree(&self.path)?;
+        // The slot is still land's own, judged as a claim judges it: no tracked file changed, nothing unfinished, a HEAD land knows and no
+        // untracked file but those recorded before the wait (a later `git add --all` would commit somebody's edit).
+        judge(Some(&self.rec), &tree).map_err(|w| format!("the slot is not land's own any more: {w}"))?;
         let mut heads = self.rec.heads.clone();
         if !heads.contains(&tree.head) {
             heads.push(tree.head);
@@ -441,6 +469,32 @@ impl Slot {
             untracked: None,
         };
         self.switch(target)
+    }
+
+    /// Records the untracked files the landing has made so far (generator output of the push check), before it waits for CI: a file that
+    /// appears later is foreign to the next use or to a second round.
+    pub fn record_untracked(&mut self) {
+        self.rec.untracked = untracked_in(&self.path).ok();
+        let _ = write_record(&self.record, &self.rec);
+    }
+
+    /// The landing is over: the record says so with the files it left, and each build folder of the slot is cut to its limit while the lock
+    /// is still held. Returns what was removed or could not be, one line each, for the landing's log.
+    pub fn finish(mut self) -> Vec<String> {
+        self.end()
+    }
+
+    fn end(&mut self) -> Vec<String> {
+        if self.skipped {
+            return Vec::new();
+        }
+        self.skipped = true;
+        self.rec.state = State::Ended;
+        self.rec.untracked = untracked_in(&self.path).ok();
+        if let Err(e) = write_record(&self.record, &self.rec) {
+            return vec![format!("::warning::land: the end of slot {} could not be recorded: {e}", self.k)];
+        }
+        crate::merge_check::ready_check::scratch::cap_builds_of(&self.path, BUILD_CAP_BYTES, self.dev_targets.as_deref())
     }
 
     /// Records the commit land itself just made in the slot (the merge of main, the numbering, the growth release; only land's own commits
@@ -458,16 +512,9 @@ impl Slot {
 }
 
 impl Drop for Slot {
-    /// The landing is over (green, red or stopped): the record says so with the files it left, the slot's build folders are cut to their limit
-    /// while the lock is still held, and the checkout stays as it is. A slot that was skipped writes and cuts nothing.
+    /// A slot dropped without [`Slot::finish`] (an early return, a panic) ends the same way; its lines are lost, so `finish` is the way.
     fn drop(&mut self) {
-        if self.skipped {
-            return;
-        }
-        self.rec.state = State::Ended;
-        self.rec.untracked = untracked_in(&self.path).ok();
-        let _ = write_record(&self.record, &self.rec);
-        let _ = crate::merge_check::ready_check::scratch::cap_builds_of(&self.path, BUILD_CAP_BYTES, self.dev_targets.as_deref());
+        let _ = self.end();
     }
 }
 

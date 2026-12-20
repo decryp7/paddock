@@ -73,8 +73,8 @@ shared_by = "one slot: the branches `./dev land` lands in it, one after the othe
 key = "the slot; never shared by the slots, for the reason of ready-check-lane-builds (cargo judges a path crate fresh by mtimes); the path stays in the compile cache's base list, so a build is warm"
 lock = "the slot's lock (`<git common dir>/paddock/land/slot-<k>.lock`, paddock_proc::InstanceLock), held by the landing for the whole use, the switch, the merge, every row, the push and the cap; the kernel drops it with the process, so a killed landing frees it"
 owner = "./dev land (land/slot.rs); the record `slot-<k>.record` beside the lock says what a landing did there, and the owner record of each folder links it to the slot's worktree"
-cap = "20 GiB per slot, 40 GiB for the two (slot::BUILD_CAP_BYTES, applied by Slot::cap_builds when a landing ends green; measured 2026-12-20: one landing's gen-check folder 22.6 GiB and 13.2 GiB, its build folder 2 to 3 GiB, its checkout 12.4 GiB; the disk is at 71%)"
-eviction = "the incremental caches go first when a landing ends above the cap (cap_builds); the gen-check cap (gen_check::enforce) takes a slot as one unit and never one a landing holds; `./dev worktree drop` removes a slot with its folders when a person wants it gone, and the next landing makes it again"
+cap = "20 GiB per build folder of a slot (each gen-check workspace folder and each `worktree build-dir` folder is cut to it on its own, not their sum; slot::BUILD_CAP_BYTES, applied by Slot::finish, or its drop, when a landing ends, green or red, and printed line by line; measured 2026-12-20: one landing's gen-check folder 22.6 GiB and 13.2 GiB, its build folder 2 to 3 GiB, its checkout 12.4 GiB; the disk is at 71%)"
+eviction = "the incremental caches go first when a landing ends above the cap (Slot::finish, scratch::cap_builds_of); the gen-check cap (gen_check::enforce) takes a slot as one unit and never one a landing holds; `./dev worktree drop` removes a slot with its folders when a person wants it gone, and the next landing makes it again"
 per_worktree = false
 sites = []
 

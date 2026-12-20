@@ -5,6 +5,7 @@
 use super::git::Repo;
 use super::ops::{self, Agent, Caller};
 use crate::git::Git;
+use crate::kept_folders::lanes;
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 
@@ -90,4 +91,99 @@ pub fn take(
 pub fn clean_untracked(git: &Git) -> Result<(), String> {
     // conformance: scoped-cleanup — only a checkout a pool user holds under its lock and has judged its own (lane reset, land slot switch).
     git.text(&["clean", "-ffdq"]).map(|_| ()).map_err(|e| format!("git clean: {e}"))
+}
+
+/// Why [`remove`] left a worktree: the sentence for a report, in the words of the caller's "keep <path> (<why>)".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept(pub String);
+
+/// THE removal of a linked worktree (ER-22; class fix of the removal paths: `worktree drop`, `clean`, `release_expired`, `disk clean` and
+/// `safe_remove` all end here, and the audit `only_the_pool_removes_a_worktree` refuses a second `git worktree remove` in the sources). It
+/// takes the lane or slot lock of the folder first and keeps it through the removal: a `merge ready-check` lane or a landing slot some run
+/// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
+/// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree.
+pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<(), Kept> {
+    let _held = match lanes::hold(Path::new(path)) {
+        Ok(lanes::Hold::Held) => return Err(Kept("a `merge ready-check` or `land` run holds it".to_string())),
+        Err(why) => return Err(Kept(format!("whether a run holds it is not known: {why}"))),
+        Ok(lanes::Hold::Taken(l)) => Some(l),
+        Ok(lanes::Hold::NotALane) => None,
+    };
+    let git = repo.git();
+    if locked.is_some()
+        && let Err(e) = git.text(&["worktree", "unlock", path])
+    {
+        return Err(Kept(format!("git would not unlock it: {}", e.stderr.trim())));
+    }
+    if let Err(e) = git.text(&["worktree", "remove", path]) {
+        let back = locked.map_or(String::new(), |reason| {
+            match git.text(&["worktree", "lock", "--reason", reason, path]) {
+                Ok(_) => "; the lock was put back".to_string(),
+                Err(le) => format!(
+                    "; the lock could NOT be put back ({}): run `git worktree lock --reason \"{reason}\" {path}`",
+                    le.stderr.trim()
+                ),
+            }
+        });
+        return Err(Kept(format!("git would not remove it: {}{back}", e.stderr.trim())));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    fn rs(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rs(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// The lines that start a linked worktree's removal through git, outside comments.
+    fn removals(text: &str) -> Vec<usize> {
+        let call = concat!("\"worktree\", ", "\"remove\"");
+        text.lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains(call) && !l.trim_start().starts_with("//"))
+            .map(|(i, _)| i + 1)
+            .collect()
+    }
+
+    /// Source audit (ER-21, ER-22): the removal of a linked worktree is `pool::remove`, which takes the lane or slot lock. Only the throwaway
+    /// pre-push worktrees (`pre_push/mod.rs`, `--force`, a folder of their own that no lane or slot is) and the hook rule that refuses a
+    /// forced removal are outside it. The control: the same text in another file is found.
+    #[test]
+    fn only_the_pool_removes_a_worktree() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rs(&src, &mut files);
+        assert!(files.len() > 50, "read {} files: wrong folder?", files.len());
+        let allowed = ["worktree/pool.rs", "pre_push/mod.rs", "hook/rules/no_unscoped_cleanup.rs"];
+        let mut bad = Vec::new();
+        for f in &files {
+            let rel = f.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+            if allowed.contains(&rel.as_str()) {
+                continue;
+            }
+            for n in removals(&std::fs::read_to_string(f).unwrap()) {
+                bad.push(format!("{rel}:{n}"));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "remove a worktree through worktree::pool::remove (it holds the lane lock): {bad:?}"
+        );
+        let call = concat!("[\"worktree\", ", "\"remove\", &k]");
+        assert_eq!(
+            removals(&format!("fn x() {{\n    git.text(&{call});\n}}\n")),
+            [2],
+            "the audit does not see a removal"
+        );
+    }
 }

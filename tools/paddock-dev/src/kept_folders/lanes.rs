@@ -89,11 +89,6 @@ pub fn kept_builds(lane: &Path, dev_targets: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Whether the worktree at `dir` is named like a lane or a landing slot (no git start).
-pub fn is_pool_name(dir: &Path) -> bool {
-    lane_index(dir).is_some() || land_slot_index(dir).is_some()
-}
-
 /// Whether a run holds a worktree's lane or landing slot (`merge ready-check`, `land`).
 pub enum Hold {
     /// The worktree is not a lane (or is gone).

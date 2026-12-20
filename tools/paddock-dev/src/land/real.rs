@@ -919,6 +919,10 @@ impl Ports for Real {
     }
 
     fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, String> {
+        // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
+        if let Some(s) = self.slot.as_mut() {
+            s.record_untracked();
+        }
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, None);
@@ -990,6 +994,10 @@ impl Ports for Real {
     }
 
     fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
+        // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
+        if let Some(s) = self.slot.as_mut() {
+            s.record_untracked();
+        }
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, Some(since));

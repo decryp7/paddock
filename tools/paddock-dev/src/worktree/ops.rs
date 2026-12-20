@@ -741,21 +741,11 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             if opts.dry_run {
                 return Ok(k);
             }
-            if let Some(reason) = &w.locked {
-                repo.git().text(&["worktree", "unlock", &k]).map_err(git_failure)?;
-                if let Err(e) = repo.git().text(&["worktree", "remove", &k]) {
-                    let relock = repo.git().text(&["worktree", "lock", "--reason", reason, &k]);
-                    let hint = match relock {
-                        Ok(_) => "The lock was put back; nothing was removed.".to_string(),
-                        Err(le) => {
-                            format!("The lock could NOT be put back ({le}); run `git worktree lock --reason \"{reason}\" {k}` yourself.")
-                        }
-                    };
-                    return Err(git_failure(e).with_hint(hint));
-                }
-            } else {
-                repo.git().text(&["worktree", "remove", &k]).map_err(git_failure)?;
-            }
+            // The one removal (it holds the lane or slot lock): a lock that is lifted for it is put back when git refuses.
+            super::pool::remove(repo, &k, w.locked.as_deref()).map_err(|e| {
+                CliError::failure(format!("{k} was not removed: {}.", e.0))
+                    .with_hint("Nothing was removed; read the reason, then drop again.")
+            })?;
             map.remove(&k);
             Ok(k)
         })

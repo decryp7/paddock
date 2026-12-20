@@ -255,9 +255,7 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
     if proof.linked_worktree {
         let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
         let k = key(path);
-        repo.git()
-            .text(&["worktree", "remove", &k])
-            .map_err(|e| format!("git would not remove it: {}", e.stderr.trim()))?;
+        crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)?;
         if let Some(warning) = forget_owner(&repo.common_dir, &k) {
             eprintln!("{warning}");
         }

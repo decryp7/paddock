@@ -531,7 +531,11 @@ fn a_slot_with_a_process_inside_is_skipped() {
         Claimed::Busy(w) => w,
         Claimed::Slot(..) => panic!("a slot with a process inside was taken"),
     };
-    assert!(why[0].contains("a process works inside it"), "{why:?}");
+    assert!(
+        why[0].contains("a process works inside it") && why[0].contains("close it"),
+        "{why:?}"
+    );
+    assert!(!why[0].contains("drop"), "a process inside is never answered with drop: {why:?}");
 }
 
 #[test]
@@ -550,4 +554,103 @@ fn a_second_use_of_a_held_slot_switches_it_and_takes_no_other() {
     slot.reuse("one", &f.a, "run-2").unwrap();
     assert_eq!(git_in(slot.path(), &["rev-parse", "HEAD"]), f.a);
     assert_eq!(slot.index(), 1);
+}
+
+#[test]
+fn a_slot_that_cannot_be_made_leaves_its_record_and_is_noted_and_the_next_is_tried() {
+    let f = fixture();
+    // the worktree root is below a regular file, so `worktree add` fails for every slot
+    let file = f.root.join("not-a-folder");
+    std::fs::write(&file, "x").unwrap();
+    let bad_root = file.join("wt");
+    let none = || Ok(Vec::new());
+    let env = Env {
+        known_to_cache: &|_| true,
+        process_folders: &none,
+        dev_targets: None,
+    };
+    let why = match claim(&f.repo(), &bad_root, "one", &f.b, "r", &env).unwrap() {
+        Claimed::Busy(w) => w,
+        Claimed::Slot(..) => panic!("a slot was made below a file"),
+    };
+    assert_eq!(why.len(), 2, "every slot is tried: {why:?}");
+    assert!(why.iter().all(|w| w.contains("could not be made")), "{why:?}");
+    let rec = Record::parse(&std::fs::read_to_string(land_record_path(&f.repo(), 1)).unwrap()).unwrap();
+    assert_eq!(
+        (rec.state, rec.branch.as_str()),
+        (State::InUse, "one"),
+        "the record was written before the make was tried"
+    );
+}
+
+#[test]
+fn where_no_process_list_exists_the_claim_goes_on_with_a_notice_and_a_failed_list_skips_the_slot() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    f.make(1, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    let unsupported = || Err("reading other processes' folders is not implemented on this OS".to_string());
+    let env = Env {
+        known_to_cache: &|_| true,
+        process_folders: &unsupported,
+        dev_targets: None,
+    };
+    match claim(&f.repo(), &f.root, "next", &f.b, "r", &env).unwrap() {
+        Claimed::Slot(_, notes) => assert!(notes.iter().any(|n| n.contains("cannot be read on this OS")), "{notes:?}"),
+        Claimed::Busy(w) => panic!("{w:?}"),
+    }
+    let failed = || Err("lsof was ended before it finished".to_string());
+    let env = Env {
+        process_folders: &failed,
+        ..env
+    };
+    let why = busy_of(claim(&f.repo(), &f.root, "again", &f.b, "r", &env).unwrap());
+    assert!(why[0].contains("the process list cannot be read"), "{why:?}");
+}
+
+#[test]
+fn a_second_round_refuses_a_slot_that_is_not_land_own_any_more_and_a_file_added_after_the_record_is_foreign() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    let mut slot = slot_of(f.claim("one", &f.b));
+    let path = slot.path().to_path_buf();
+    // generator output the push check made, recorded before the wait
+    std::fs::write(path.join("made.txt"), "x").unwrap();
+    slot.record_untracked();
+    slot.reuse("one", &f.b, "run-2").expect("what was recorded is land's own");
+    // a file added during the wait
+    std::fs::write(path.join("added.txt"), "x").unwrap();
+    let why = slot.reuse("one", &f.b, "run-3").unwrap_err();
+    assert!(why.contains("not land's own") && why.contains("added.txt"), "{why}");
+    std::fs::remove_file(path.join("added.txt")).unwrap();
+    // somebody's edit of a tracked file
+    std::fs::write(path.join("a.txt"), "an edit\n").unwrap();
+    assert!(slot.reuse("one", &f.b, "run-4").unwrap_err().contains("tracked files"));
+    git_in(&path, &["checkout", "--", "a.txt"]);
+    // a HEAD land never made
+    git_in(
+        &path,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "x",
+        ],
+    );
+    assert!(slot.reuse("one", &f.b, "run-5").unwrap_err().contains("not a commit land left"));
+}
+
+#[test]
+fn finish_reports_the_end_and_a_slot_dropped_after_finish_writes_nothing_more() {
+    let f = fixture();
+    let slot = slot_of(f.claim("one", &f.b));
+    let lines = slot.finish();
+    assert!(lines.iter().all(|l| !l.contains("could not")), "{lines:?}");
+    let rec = Record::parse(&std::fs::read_to_string(land_record_path(&f.repo(), 1)).unwrap()).unwrap();
+    assert_eq!(rec.state, State::Ended);
 }
