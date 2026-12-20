@@ -2179,6 +2179,7 @@ pub fn s3_error(body: &str) -> String {
 mod tests {
     /// As [`test_look`], for a fixture whose listener cannot end (a held socket of the test): its process is not told, so a stop that
     /// "did not end" cannot be read from the pid (the real ones end, and the table tests below do).
+    #[cfg(unix)]
     fn test_look_unknown_pid<'a>(
         program_of: &'a dyn Fn(u16) -> Option<String>,
         has_children: &'a dyn Fn(u16) -> bool,
@@ -2191,6 +2192,7 @@ mod tests {
     }
 
     /// A [`Look`] of fakes for a test: no idle wait, the real listener lookup and the real probe times.
+    #[cfg(unix)]
     fn test_look<'a>(
         program_of: &'a dyn Fn(u16) -> Option<String>,
         has_children: &'a dyn Fn(u16) -> bool,
