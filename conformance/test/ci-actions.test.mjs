@@ -20,6 +20,14 @@ const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
 const names = readdirSync(ACTIONS, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
 const read = (p) => readFileSync(p, 'utf8');
 
+test('our own YAML reader reads every workflow and action as the yaml package does (the tag request relies on it)', () => {
+  const files = [...readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f)).map((f) => join(WORKFLOWS, f)), ...names.map((n) => join(ACTIONS, n, 'action.yml'))];
+  assert.ok(files.length > 30, `only ${files.length} files found`);
+  // A block scalar's last line break is the one known difference (the reader always ends it with one).
+  const trimmed = (v) => JSON.parse(JSON.stringify(v, (_, x) => (typeof x === 'string' ? x.trimEnd() : x)));
+  for (const f of files) assert.deepEqual(trimmed(parseYaml(read(f))), trimmed(parseYamlPackage(read(f))), f);
+});
+
 /** Declared input names of an action.yml / a workflow_call block: keys at the first indent under `inputs:`. */
 function declaredInputs(text) {
   const lines = text.split('\n');

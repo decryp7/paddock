@@ -179,6 +179,30 @@ fn a_pid_handed_on_to_another_process_is_not_the_owner() {
 }
 
 #[test]
+fn a_commit_of_the_fixture_starts_no_maintenance_that_stays_in_the_worktree() {
+    // `git commit` starts `git maintenance run --auto --detach`, which outlives it with the worktree as its current folder, and `clean` then
+    // rightly says "a process has its current folder inside" (landing run 11219: one try of the test below). git's trace names the start
+    // before the commit returns, so nothing is waited for.
+    let fx = Fixture::new();
+    let s = Session::start();
+    let path = add_owned(&fx, "quiet", &s);
+    let starts = |config: &[&str]| {
+        let trace = fx.root.join("trace.txt");
+        let _ = std::fs::remove_file(&trace);
+        let mut git = fx.git_cmd(&path);
+        for c in config {
+            git.args(["-c", c]);
+        }
+        let commit = git.args(["commit", "-q", "--allow-empty", "-m", "more"]).env("GIT_TRACE", &trace);
+        assert!(commit.status().unwrap().success());
+        std::fs::read_to_string(&trace).unwrap().contains("git maintenance run")
+    };
+    assert!(!starts(&[]));
+    // Control: the trace does show it where it is on (in the foreground here, so that nothing is left behind).
+    assert!(starts(&["maintenance.auto=true", "maintenance.autoDetach=false"]));
+}
+
+#[test]
 fn commits_no_remote_has_are_listed_with_their_reason_and_never_removed() {
     let fx = Fixture::new();
     let mut s = Session::start();

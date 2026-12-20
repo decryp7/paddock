@@ -459,17 +459,20 @@ jobs:
     env:
       # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
       PADDOCK_DEV_DOWNLOAD: "0"
+    # The release is written with RELEASE_TOKEN, in the last step only.
     permissions:
-      contents: write
+      contents: read
     container:
       image: ${{ inputs.image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           repository: decryp7/paddock
           ref: ${{ inputs.paddock-ref }}
           path: .paddock

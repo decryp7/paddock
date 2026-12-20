@@ -133,6 +133,7 @@ mod workflow_steps;
 mod worktree;
 mod wrapper;
 mod wrapper_download;
+mod write_jobs;
 // generated-mods:end
 
 /// The repository root, after checking that the tree around it is whole: the tests that read the repository fail with one
