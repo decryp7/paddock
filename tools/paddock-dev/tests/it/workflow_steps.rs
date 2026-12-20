@@ -16,7 +16,7 @@ pub(crate) fn workflows() -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "yml"))
+        .filter(|p| is_yaml(p))
         .map(|p| {
             (
                 p.file_name().unwrap().to_string_lossy().into_owned(),
@@ -27,6 +27,11 @@ pub(crate) fn workflows() -> Vec<(String, String)> {
     out.sort();
     assert!(out.len() > 5, "the scan found only {} workflows: it is broken", out.len());
     out
+}
+
+/// Gitea runs both spellings.
+fn is_yaml(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "yml" || e == "yaml")
 }
 
 /// The steps of every job of a workflow text: `(job id, steps)`.
@@ -123,18 +128,49 @@ fn the_control_sees_a_run_number_given_as_a_run_id() {
     assert_eq!(run_number_as_run_id(text).len(), 1);
 }
 
-/// The steps of `text` (a workflow or a shared action) that receive artifacts with an action that unpacks them: an entry or an artifact
-/// name with `..` then replaces any file of the job, also the script a later step runs with a credential (shown on 2026-12-20 with the
-/// pinned ChristopherHX/gitea-download-artifact). `conformance/ci/receive-artifacts.mjs` takes named entries to paths the caller writes.
+/// The one action that may have an artifact in its name: it only uploads. Any version, but pinned to a commit.
+const UPLOAD: &str = "ChristopherHX/gitea-upload-artifact@";
+
+/// How many `uses:` of `text` (a workflow or a shared action, at any depth) may unpack an artifact: an entry or an artifact name with `..`
+/// then replaces any file of the job, also the script a later step runs with a credential (shown on 2026-12-20 with the pinned
+/// ChristopherHX/gitea-download-artifact). So every action with "artifact" in its name counts, whatever it says it does, and so does a local
+/// action from outside `.gitea`, which this test would not read. `conformance/ci/receive-artifacts.mjs` takes named entries to paths the
+/// caller writes. Not seen: an action that unpacks without saying so in its name, and a `run:` that downloads and unpacks.
 fn unpacking_downloads(text: &str) -> usize {
-    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
-    let action = doc["runs"]["steps"].as_vec().cloned().unwrap_or_default();
-    let steps = jobs(text).into_iter().flat_map(|(_, steps)| steps).chain(action);
-    let unpacks = |s: &Yaml| {
-        let uses = s["uses"].as_str().unwrap_or_default().to_ascii_lowercase();
-        uses.contains("download") && uses.contains("artifact")
-    };
-    steps.filter(unpacks).count()
+    fn count(node: &Yaml) -> usize {
+        match node {
+            Yaml::Array(a) => a.iter().map(count).sum(),
+            Yaml::Hash(h) => h
+                .iter()
+                .map(|(k, v)| match (k.as_str(), v.as_str()) {
+                    (Some("uses"), Some(uses)) => usize::from(refused(uses)),
+                    _ => count(v),
+                })
+                .sum(),
+            _ => 0,
+        }
+    }
+    fn refused(uses: &str) -> bool {
+        let pinned = |commit: &str| commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+        let upload = uses.strip_prefix(UPLOAD).is_some_and(pinned);
+        // `.paddock` is the second checkout of this repository in the release jobs.
+        let ours = ["./.gitea/", "./.paddock/.gitea/"].iter().any(|p| uses.starts_with(p)) && !uses.contains("..");
+        let unread = uses.starts_with('.') && !ours;
+        unread || (uses.to_ascii_lowercase().contains("artifact") && !upload)
+    }
+    YamlLoader::load_from_str(text).unwrap().iter().map(count).sum()
+}
+
+/// Every YAML file below `dir`, by its path from `root`.
+fn yaml_below(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+    for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+        if path.is_dir() {
+            yaml_below(root, &path, out);
+        } else if is_yaml(&path) {
+            let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            out.push((name, std::fs::read_to_string(&path).unwrap()));
+        }
+    }
 }
 
 /// The places not converted yet, each with the branch that does it. A place that is converted leaves; none is added.
@@ -144,29 +180,33 @@ const UNPACKING: [(&str, usize, &str); 5] = [
     (
         "shell-demo-release.yml",
         1,
-        "fix/ci-app-legs-token or its follow-up for the release jobs",
+        "fix/release-downloads, right after fix/ci-app-legs-token",
     ),
-    ("throttle-release.yml", 1, "the follow-up for the release jobs"),
+    // Its files could replace `publish.mjs`, which runs with RELEASE_TOKEN: no throttle tag before that branch.
+    (
+        "throttle-release.yml",
+        1,
+        "fix/release-downloads, right after fix/ci-app-legs-token",
+    ),
     (
         "workbench-demo-release.yml",
         1,
-        "fix/ci-app-legs-token or its follow-up for the release jobs",
+        "fix/release-downloads, right after fix/ci-app-legs-token",
     ),
 ];
 
 #[test]
 fn artifacts_are_received_by_name_and_never_unpacked_where_they_like() {
-    let mut files = workflows();
     let root: PathBuf = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    for e in std::fs::read_dir(root.join(".gitea/actions")).unwrap() {
-        let p = e.unwrap().path().join("action.yml");
-        if p.is_file() {
-            files.push((p.display().to_string(), std::fs::read_to_string(&p).unwrap()));
-        }
+    let mut files = Vec::new();
+    yaml_below(&root, &root.join(".gitea"), &mut files);
+    files.sort();
+    for known in [".gitea/workflows/ci.yml", ".gitea/actions/job-record/action.yml"] {
+        assert!(files.iter().any(|(f, _)| f == known), "{known} was not read: the scan is broken");
     }
     let found: Vec<(String, usize)> = files
         .iter()
-        .map(|(f, t)| (f.clone(), unpacking_downloads(t)))
+        .map(|(f, t)| (f.trim_start_matches(".gitea/workflows/").to_string(), unpacking_downloads(t)))
         .filter(|(_, n)| *n > 0)
         .collect();
     let listed: Vec<(String, usize)> = UNPACKING.iter().map(|(f, n, _)| (f.to_string(), *n)).collect();
@@ -177,17 +217,49 @@ fn artifacts_are_received_by_name_and_never_unpacked_where_they_like() {
 }
 
 #[test]
-fn the_control_sees_an_unpacking_download_in_a_job_and_in_a_shared_action() {
-    let step = "uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7";
-    assert_eq!(unpacking_downloads(&format!("jobs:\n  a:\n    steps:\n      - {step}\n")), 1);
+fn the_control_sees_every_spelling_of_an_unpacking_download() {
+    let pinned = "75635f32b4c1c41c4b3d64e8f85210112ed4c9c7";
+    let job = |uses: &str| unpacking_downloads(&format!("jobs:\n  a:\n    steps:\n      - uses: {uses}\n"));
+    for bad in [
+        format!("ChristopherHX/gitea-download-artifact@{pinned}"),
+        format!("actions/upload-artifact/merge@{pinned}"),
+        format!("someone/fetch-artifacts@{pinned}"),
+        format!("someone/Get-ARTIFACT@{pinned}"),
+        format!("ChristopherHX/gitea-upload-artifact/merge@{pinned}"),
+        "ChristopherHX/gitea-upload-artifact@v4".to_string(),
+        "./tools/unpack".to_string(),
+        "./.gitea/actions/../../tools/unpack".to_string(),
+    ] {
+        assert_eq!(job(&bad), 1, "{bad}");
+    }
+    assert_eq!(job(&format!("{UPLOAD}{pinned}")), 0);
+    assert_eq!(job("./.gitea/actions/job-record"), 0);
+    assert_eq!(job("./.paddock/.gitea/actions/keychain"), 0);
+    let action = format!("runs:\n  steps:\n    - uses: a/download-artifact@{pinned}\n    - uses: actions/download-artifact@v4\n");
+    assert_eq!(unpacking_downloads(&action), 2);
+    let reused = format!("jobs:\n  a:\n    uses: someone/flows/.gitea/workflows/artifacts.yml@{pinned}\n");
+    assert_eq!(unpacking_downloads(&reused), 1);
+}
+
+#[test]
+fn the_scan_reads_both_spellings_and_nested_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    for file in [
+        "workflows/a.yaml",
+        "actions/one/action.yml",
+        "actions/group/two/action.yaml",
+        "actions/one/run.sh",
+    ] {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "runs: {}\n").unwrap();
+    }
+    let mut files = Vec::new();
+    yaml_below(dir.path(), dir.path(), &mut files);
+    files.sort();
+    let names: Vec<&str> = files.iter().map(|(f, _)| f.as_str()).collect();
     assert_eq!(
-        unpacking_downloads(&format!(
-            "runs:\n  steps:\n    - {step}\n    - uses: actions/download-artifact@v4\n"
-        )),
-        2
-    );
-    assert_eq!(
-        unpacking_downloads("jobs:\n  a:\n    steps:\n      - uses: ChristopherHX/gitea-upload-artifact@x\n"),
-        0
+        names,
+        ["actions/group/two/action.yaml", "actions/one/action.yml", "workflows/a.yaml"]
     );
 }
