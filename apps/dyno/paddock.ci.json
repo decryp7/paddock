@@ -19,9 +19,6 @@
     "{build}[/\\\\]debug[/\\\\](dyno-test-plugin|dyno-bench|dyno-bench-gpu)(\\.exe)?( |$)",
     "{tmp}[/\\\\]dyno-it-plugins-[A-Za-z0-9]+[/\\\\][^/\\\\]+[/\\\\]plugin(\\.exe)?( |$)"
   ],
-  "rustChecks": [
-    "echo \"Open files for the tests (ulimit -n, ER-27; CI run 7763): soft $(ulimit -Sn), hard $(ulimit -Hn)\" | tee -a \"${GITHUB_STEP_SUMMARY:-/dev/null}\""
-  ],
   "checks": [
     "node conformance/bin/paddock-conformance.mjs --app dyno --root apps/dyno --only C13 --paddock .",
     "cd apps/dyno",
@@ -38,6 +35,7 @@
     "cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring"
   ],
   "rustChecks": [
+    "echo \"Open files for the tests (ulimit -n, ER-27; CI run 7763): soft $(ulimit -Sn), hard $(ulimit -Hn)\" | tee -a \"${GITHUB_STEP_SUMMARY:-/dev/null}\"",
     "cd apps/dyno",
     "cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper",
     "cargo nextest run --locked --profile ci -p dyno-platform --test no_ungated_doubles"

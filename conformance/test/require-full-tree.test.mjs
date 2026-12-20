@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { SPARSE_MESSAGE, isSparse } from './require-full-tree.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const script = fileURLToPath(new URL('./require-full-tree.mjs', import.meta.url));
 const NEEDED = ['tools/paddock-dev/Cargo.toml', 'conformance/package.json', '.gitea/workflows/ci.yml'];
 const tree = (files) => {
-  const dir = mkdtempSync(join(tmpdir(), 'sparse-'));
+  const dir = makeTempDir('sparse-');
   for (const f of files) {
     mkdirSync(dirname(join(dir, f)), { recursive: true });
     writeFileSync(join(dir, f), 'x');

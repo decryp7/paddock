@@ -226,6 +226,20 @@ fn primary_workspaces(graph: &RepoGraph, projects: &[paddock_repo_graph::model::
         .collect()
 }
 
+/// The apps whose installers the change reaches, by app id: reach `code` (the app's code, a shared crate or a UI package it builds from:
+/// the installers hold that code) or `release` (what they are made from), rule 54 (a0). Reach `gate` (a check a release job runs, such as
+/// a conformance source), `plumbing`, `test` and `docs` are not the release path (user decision 2026-11-23). The counting run's `bundle` job builds them when the register wants them (user decision 784 (e)); a plan that
+/// is everything has its own answer (`plan["all"]`), which the caller reads first.
+pub fn installer_apps(reached: &Reached, _world: &World) -> BTreeSet<String> {
+    use paddock_repo_graph::model::Reach;
+    reached
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.kinds.iter().any(|k| matches!(k, Reach::Code | Reach::Release)))
+        .filter_map(|(id, _)| id.strip_prefix("app:").map(str::to_string))
+        .collect()
+}
+
 /// The graph's plan in the rule tables' JSON shape (`plan.rs` `affected`): the project flags, the apps and their halves, the reached
 /// packages and the reasons, plus `graph` (each narrowed project's [`narrowed`] record) and `planner: "graph"`; `root` holds the root
 /// projects' contracts. Every field comes from the model: the rule tables' plan is read for nothing.
@@ -240,6 +254,8 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
     }
     let apps: Vec<&String> = graph.apps.iter().filter(|a| runs(&format!("app:{a}"))).collect();
     out.insert("apps".into(), json!(apps));
+    // The apps whose installers the change reaches (rule 54, user decision 784 (e)): the counting run's `bundle` job builds the wanted ones.
+    out.insert("installers".into(), json!(installer_apps(reached, world)));
     let mut kinds = Map::new();
     let mut detail = Map::new();
     for a in &apps {
@@ -371,6 +387,8 @@ pub fn whole(graph: &RepoGraph, reason: &str) -> Value {
     }
     out.insert("docs".into(), json!(false));
     out.insert("apps".into(), json!(apps));
+    // Everything is reached, the installers too.
+    out.insert("installers".into(), json!(apps));
     let kinds: Map<String, Value> = apps.iter().map(|a| (a.to_string(), json!(["rust", "ui"]))).collect();
     out.insert("kinds".into(), Value::Object(kinds));
     // Everything is reached: every workspace is named, in full (an empty list), never left out (ER-33).

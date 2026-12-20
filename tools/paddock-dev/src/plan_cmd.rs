@@ -222,6 +222,20 @@ fn landing_reached_apps(
         .collect()
 }
 
+/// The apps whose installers the counting run owes (rule 54, user decision 784 (e)): the register's wish at `root` among the apps that
+/// declare a `bundle` block. A tree without the register wants every such app (the side that builds more); a register that does not
+/// parse stops the plan (ER-33).
+fn bundles_wanted(root: &Path, graph: &crate::plan::RepoGraph) -> Result<BTreeSet<String>, String> {
+    let capable = crate::plan_ci::bundle_capable(graph);
+    let path = root.join(crate::ci_runs::rule54::REGISTER);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(capable),
+        Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
+    };
+    Ok(crate::ci_runs::rule54::Register::parse(&text)?.bundles_wanted(&capable))
+}
+
 /// The phase of rule 54's register in the checkout `root` (decision 431's one switch), for the landing run's switch. A tree without the
 /// register has no phase (382's switch, the side that tests more); a register that does not parse stops the plan (ER-33).
 fn landing_phase(root: &Path) -> Result<Option<crate::ci_runs::rule54::Phase>, String> {
@@ -289,6 +303,12 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
     let reference = env("GITHUB_REF").unwrap_or_default();
     let plan_app = env("PLAN_APP").filter(|a| !a.is_empty());
+    // A train's landing run (ADR 0117 WP-8): a dispatch with a landing base and no member base. The plan reads its own inputs
+    // (`PLAN_BASE`, `PLAN_LANDING_BASE`) here because a dispatch can carry a landing base without the run-title token (`role::of_env`
+    // reads PADDOCK_DISPATCH_ID, set at ci.yml:92); for this plan the diff it covers is what counts, so the inputs `choose_base` turns into it decide.
+    let landing = event == "workflow_dispatch"
+        && env("PLAN_BASE").unwrap_or_default().trim().is_empty()
+        && !env("PLAN_LANDING_BASE").unwrap_or_default().trim().is_empty();
     let mut http = CurlHttp;
     let green = if event == "push" && reference == "refs/heads/main" {
         // A workflow command is read from standard output; with `--app` standard output is the answer, so it goes to the log.
@@ -339,6 +359,10 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             // The text audits of the changed files (crate::text_audits): named NOT MEASURED below for an inactive app.
             let changed = crate::repo_model::changed_files(&history, &req).map_err(fail)?;
             crate::text_audits::annotate(&mut plan, &graph, &changed).map_err(fail)?;
+            // The whole-tree test class gates main in the landing run only (rule 132).
+            if let Some(line) = crate::plan_whole_tree::add_to_landing_plan(&mut plan, &changed, landing && plan_app.is_none()) {
+                log(&format!("::notice::{line}"));
+            }
             plan
         }
         // The model could not be built: every project in full (fail closed), said in the log.
@@ -548,81 +572,59 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     plan["filters"] = package_filters(&plan, &graph, narrow);
     plan["webkit"] = serde_json::json!(wants_webkit(env));
     let mut outputs = ci_outputs(&plan, &legs);
-    // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs with what each runner tests (`hostTests` of their contracts).
-    let os_runners = crate::plan_ci::os_legs();
-    let mut workspace_oses: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    // Whether this run is OS-scoped: some leg tests only the packages with OS-specific code (declared in its scope line, `os_full`).
-    let mut os_scoped = legs
-        .iter()
-        .any(|l| !l["host_packages"].as_str().unwrap_or("").is_empty() || !l["host_filter"].as_str().unwrap_or("").is_empty());
-    // The test-result cache's plan (ADR 0116 §5): the packages each runner class skips, from the file `ci test-cache plan` wrote. No file,
-    // an unreadable one, or an empty plan (the switch is off) means nothing is skipped; a bad file is said, never read as a plan.
-    let reuse_plan = env(crate::test_cache::plan::ENV_FILE)
-        .filter(|p| !p.trim().is_empty())
-        .and_then(|p| {
-            match std::fs::read_to_string(&p)
-                .map_err(|e| e.to_string())
-                .and_then(|t| crate::test_cache::plan::ReusePlan::parse(&t))
-            {
-                Ok(plan) => Some(plan),
-                Err(e) => {
-                    log(&format!("::notice::test-cache: no reuse in this plan: {e}"));
-                    None
-                }
-            }
-        })
-        .unwrap_or_default();
-    let mut cache_reused: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut emitted_legs: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-    for (name, contract, key, workspace_dir) in [
-        ("crate_legs", CRATES_CONTRACT, "crates", "crates"),
-        ("paddock_dev_legs", PADDOCK_DEV_CONTRACT, "paddockDev", "tools/paddock-dev"),
-    ] {
-        let host = if full_os(env) {
-            None
+    // The installers this run owes (rule 54, user decision 784 (e)): which apps the register wants built, which of them this run's change
+    // makes due, their legs and the record the scope line carries. A reused run plans nothing and records nothing.
+    let reuse_run = env("PLAN_REUSE").as_deref() == Some("true");
+    let installers: BTreeSet<String> = planned["installers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str().map(str::to_string))
+        .collect();
+    let none_because = if narrow {
+        Some("a member run builds no installers: the landing run of the final head builds them")
+    } else if reference.starts_with("refs/tags/") {
+        Some("a tag run of ci.yml builds no installers: the app's own release workflow does")
+    } else if plan_app.is_some() || env("PLAN_RELEASE").is_some_and(|v| !v.is_empty()) {
+        Some("an app's own gates (a release workflow's call of ci.yml) build no demo installers: the counting landing run does")
+    } else {
+        None
+    };
+    let wanted = bundles_wanted(root, &graph).map_err(fail)?;
+    let (bundle_record, due) = crate::plan_ci::bundle_record(&crate::plan_ci::BundleAsk {
+        wanted: &wanted,
+        everything: planned["all"] == Value::Bool(true),
+        installers: &installers,
+        none_because,
+        head: &req.head,
+    });
+    let bundle_legs = if reuse_run {
+        Vec::new()
+    } else {
+        crate::plan_ci::bundle_legs(&graph, &due).map_err(fail)?
+    };
+    for (app, entry) in &bundle_record.apps {
+        let word = if matches!(entry, crate::run_scope::BundleEntry::Due(_)) {
+            "due"
         } else {
-            read_host_tests(root, contract, &graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?).map_err(fail)?
+            "not due"
         };
-        os_scoped |= host.is_some();
-        // The packages a member run reaches in this workspace (the plan's list, when the run is narrowed to it: the member filter is set).
-        let reached: Option<Vec<String>> = (!plan["filters"][key].as_str().unwrap_or("").is_empty()).then(|| {
-            crate::plan::reached_workspaces(&plan)
-                .narrowed_names(workspace_dir)
-                .map(|n| n.into_iter().collect())
-                .unwrap_or_default()
-        });
-        let member = plan["filters"][key].as_str().unwrap_or("");
-        let mut legs_of = workspace_legs(&os_runners, host.as_ref(), member, reached.as_deref());
-        let id = if key == "crates" { "crates" } else { "paddock-dev" };
-        legs_of = crate::plan_graph::narrow_workspace_legs(legs_of, &plan, &graph, id, workspace_dir).map_err(|e| fail(e.to_string()))?;
-        // The Linux tests of the `crate` job run as parallel jobs of whole packages when coverage does not run (user decision 2026-11-26):
-        // a core change no longer runs as one long job. Before the reuse below, so a partition drops the packages it need not run.
-        if key == "crates" && !coverage_run(env) {
-            let packages: Vec<String> = graph
-                .cargo
-                .iter()
-                .filter(|(_, n)| n.workspace == workspace_dir)
-                .map(|(_, n)| n.name.clone())
-                .collect();
-            legs_of = crate::plan_ci::partition_linux_legs(legs_of, &packages, crate::plan_ci::LINUX_PARTITIONS);
-        }
-        // paddock-dev is one package with about 2,700 tests: its Linux tests run as parallel nextest partitions (user decision 107a,
-        // 2026-11-27; it has no coverage run, so every run splits). A narrowed leg stays whole.
-        if key == "paddockDev" {
-            legs_of = crate::plan_ci::partition_nextest_legs(legs_of, crate::plan_ci::LINUX_PARTITIONS);
-        }
-        // Packages with a valid pass of the same key are left out of the legs' tests (never the declared filter: the run stays whole).
-        let job = if key == "crates" { "crate" } else { "paddock-dev" };
-        let applied = crate::test_cache::plan::apply(legs_of, job, &reuse_plan, key != "crates" || !coverage_run(env));
-        legs_of = applied.legs;
-        cache_reused.extend(applied.reused);
-        emitted_legs.insert(if key == "crates" { "crate" } else { "paddock-dev" }, legs_of.clone());
-        workspace_oses.insert(
-            if key == "crates" { "crate" } else { "paddock-dev" },
-            crate::plan_graph::legs_oses(&legs_of),
-        );
-        outputs.push((name.into(), serde_json::to_string(&legs_of).unwrap_or_default()));
+        log(&format!("bundles: {app} {word}: {}", entry.why()));
     }
+    if !bundle_record.note.is_empty() {
+        log(&format!("::notice::bundles: {}", bundle_record.note));
+    }
+    outputs.push(("bundle_legs".into(), serde_json::to_string(&bundle_legs).unwrap_or_default()));
+    outputs.push(("any_bundle".into(), (!bundle_legs.is_empty()).to_string()));
+    // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
+    let ws = workspace_legs_of(root, env, &graph, &plan, &log)?;
+    outputs.extend(ws.outputs);
+    let (emitted_legs, workspace_oses, cache_reused) = (ws.emitted, ws.oses, ws.reused);
+    // Whether this run is OS-scoped: some leg tests only the packages with OS-specific code (declared in its scope line, `os_full`).
+    let os_scoped = ws.host_scoped
+        || legs
+            .iter()
+            .any(|l| !l["host_packages"].as_str().unwrap_or("").is_empty() || !l["host_filter"].as_str().unwrap_or("").is_empty());
     // The graph's narrowed projects (ADR 0117 §5): `./dev ci run` reads them (`selection`), and the run is partial when any.
     let (smoke, affected) = crate::plan_graph::partial_projects(&plan);
     let [selection, partial] = crate::plan_graph::OUTPUTS;
@@ -660,9 +662,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // A push to main is its own measure (its plan is the diff from the last green main), and so is a train's landing run (its plan is
     // the diff from main's last complete commit, ADR 0117 WP-8: the push to main reuses it); every other run is measured against the
     // whole tree, which is what a run with a member base, an app only or a rerun is not.
-    let landing = event == "workflow_dispatch"
-        && env("PLAN_BASE").unwrap_or_default().trim().is_empty()
-        && !env("PLAN_LANDING_BASE").unwrap_or_default().trim().is_empty();
     // The need is the whole tree's except for a push to main and a landing (their own plan): a tag needs the former (P2-3).
     let need_whole = !((event == "push" || landing) && plan_app.is_none());
     let need_plan = if (event == "push" || landing) && plan_app.is_none() {
@@ -718,6 +717,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             crate_legs: emitted_legs.get("crate").unwrap_or(&empty),
             paddock_dev_legs: emitted_legs.get("paddock-dev").unwrap_or(&empty),
             apps: &legs,
+            bundles: &bundle_legs,
         },
         &log,
     );
@@ -726,6 +726,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .with_base(need_base)
         .with_inactive(inactive.clone())
         .with_reused(cache_reused)
+        .with_bundles((!reuse_run).then_some(bundle_record))
         .line();
     log(&scope_line);
     // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.
@@ -735,6 +736,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if narrow {
         log("narrowed to the packages the change reaches (a member run; the final head's full run tests the rest)");
     }
+    crate::plan_ci::matrix_gaps(&outputs).map_err(fail)?;
     if let Some(path) = env("GITHUB_OUTPUT") {
         append(&path, &outputs.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
     }
@@ -745,6 +747,110 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         serde_json::json!({ "base": base, "reason": reason, "apps": legs.len() }),
         String::new(),
     ))
+}
+
+/// What the `crate` and `paddock-dev` jobs' matrices hold, as the normal plan and the rerun-everything plan both write them (one
+/// definition, ER-22: the rerun path wrote neither list and its two jobs ran with an empty matrix, run 11185).
+struct WorkspaceLegs {
+    /// `crate_legs` and `paddock_dev_legs`, as plan job outputs.
+    outputs: Vec<(String, String)>,
+    /// The legs by job id (`crate`, `paddock-dev`), for the expected job names.
+    emitted: BTreeMap<&'static str, Vec<Value>>,
+    /// The runners each job's legs run on.
+    oses: BTreeMap<&'static str, BTreeSet<String>>,
+    /// Some leg tests only the packages with OS-specific code (the run is OS-scoped).
+    host_scoped: bool,
+    /// The packages the test cache left out, by job.
+    reused: BTreeMap<String, Vec<String>>,
+}
+
+/// The legs of the `crate` and `paddock-dev` jobs with what each runner tests (`hostTests` of their contracts), for `plan`.
+fn workspace_legs_of(
+    root: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    graph: &crate::plan::RepoGraph,
+    plan: &Value,
+    log: &dyn Fn(&str),
+) -> Result<WorkspaceLegs, CliError> {
+    let mut outputs: Vec<(String, String)> = Vec::new();
+    let mut host_scoped = false;
+    let os_runners = crate::plan_ci::os_legs();
+    let mut workspace_oses: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+    // The test-result cache's plan (ADR 0116 §5): the packages each runner class skips, from the file `ci test-cache plan` wrote. No file,
+    // an unreadable one, or an empty plan (the switch is off) means nothing is skipped; a bad file is said, never read as a plan.
+    let reuse_plan = env(crate::test_cache::plan::ENV_FILE)
+        .filter(|p| !p.trim().is_empty())
+        .and_then(|p| {
+            match std::fs::read_to_string(&p)
+                .map_err(|e| e.to_string())
+                .and_then(|t| crate::test_cache::plan::ReusePlan::parse(&t))
+            {
+                Ok(plan) => Some(plan),
+                Err(e) => {
+                    log(&format!("::notice::test-cache: no reuse in this plan: {e}"));
+                    None
+                }
+            }
+        })
+        .unwrap_or_default();
+    let mut cache_reused: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut emitted_legs: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
+    for (name, contract, key, workspace_dir) in [
+        ("crate_legs", CRATES_CONTRACT, "crates", "crates"),
+        ("paddock_dev_legs", PADDOCK_DEV_CONTRACT, "paddockDev", "tools/paddock-dev"),
+    ] {
+        let host = if full_os(env) {
+            None
+        } else {
+            read_host_tests(root, contract, &graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?).map_err(fail)?
+        };
+        host_scoped |= host.is_some();
+        // The packages a member run reaches in this workspace (the plan's list, when the run is narrowed to it: the member filter is set).
+        let reached: Option<Vec<String>> = (!plan["filters"][key].as_str().unwrap_or("").is_empty()).then(|| {
+            crate::plan::reached_workspaces(plan)
+                .narrowed_names(workspace_dir)
+                .map(|n| n.into_iter().collect())
+                .unwrap_or_default()
+        });
+        let member = plan["filters"][key].as_str().unwrap_or("");
+        let mut legs_of = workspace_legs(&os_runners, host.as_ref(), member, reached.as_deref());
+        let id = if key == "crates" { "crates" } else { "paddock-dev" };
+        legs_of = crate::plan_graph::narrow_workspace_legs(legs_of, plan, graph, id, workspace_dir).map_err(|e| fail(e.to_string()))?;
+        // The Linux tests of the `crate` job run as parallel jobs of whole packages when coverage does not run (user decision 2026-11-26):
+        // a core change no longer runs as one long job. Before the reuse below, so a partition drops the packages it need not run.
+        if key == "crates" && !coverage_run(env) {
+            let packages: Vec<String> = graph
+                .cargo
+                .iter()
+                .filter(|(_, n)| n.workspace == workspace_dir)
+                .map(|(_, n)| n.name.clone())
+                .collect();
+            legs_of = crate::plan_ci::partition_linux_legs(legs_of, &packages, crate::plan_ci::LINUX_PARTITIONS);
+        }
+        // paddock-dev is one package with about 2,700 tests: its Linux tests run as parallel nextest partitions (user decision 107a,
+        // 2026-11-27; it has no coverage run, so every run splits). A narrowed leg stays whole.
+        if key == "paddockDev" {
+            legs_of = crate::plan_whole_tree::partition_legs(plan, legs_of, crate::plan_ci::LINUX_PARTITIONS);
+        }
+        // Packages with a valid pass of the same key are left out of the legs' tests (never the declared filter: the run stays whole).
+        let job = if key == "crates" { "crate" } else { "paddock-dev" };
+        let applied = crate::test_cache::plan::apply(legs_of, job, &reuse_plan, key != "crates" || !coverage_run(env));
+        legs_of = applied.legs;
+        cache_reused.extend(applied.reused);
+        emitted_legs.insert(if key == "crates" { "crate" } else { "paddock-dev" }, legs_of.clone());
+        workspace_oses.insert(
+            if key == "crates" { "crate" } else { "paddock-dev" },
+            crate::plan_graph::legs_oses(&legs_of),
+        );
+        outputs.push((name.into(), serde_json::to_string(&legs_of).unwrap_or_default()));
+    }
+    Ok(WorkspaceLegs {
+        outputs,
+        emitted: emitted_legs,
+        oses: workspace_oses,
+        host_scoped,
+        reused: cache_reused,
+    })
 }
 
 /// The job model of ci.yml, which names the jobs of a scope (ADR 0123). A workflow that cannot be read or modelled gives an empty model
@@ -788,7 +894,7 @@ pub(crate) fn read_host_tests(root: &Path, path: &str, derived: &crate::host_tes
     let Ok(text) = std::fs::read_to_string(root.join(path)) else {
         return Ok(None);
     };
-    let contract: Value = serde_json::from_str(&text).map_err(|e| format!("{path} is not valid JSON: {e}"))?;
+    let contract = crate::ci_run::contract::parse(path, &text)?;
     crate::host_tests::read(&contract, path, derived)
 }
 
@@ -815,6 +921,7 @@ pub(crate) fn read_since_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, 
 
 /// Appends the outputs and the summary of a `--ci` run to the files the workflow names.
 fn write_ci(env: &dyn Fn(&str) -> Option<String>, outputs: &[(String, String)], md: &str) -> Result<(), CliError> {
+    crate::plan_ci::matrix_gaps(outputs).map_err(fail)?;
     if let Some(path) = env("GITHUB_OUTPUT") {
         append(&path, &outputs.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())?;
     }
@@ -944,7 +1051,16 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
     let (graph, mut everything) = planned_with_graph(root, &history, &all).map_err(|e| fail(e.to_string()))?;
     // A rerun never runs an inactive app either (crate::active_apps).
     let set = crate::active_apps::ActiveApps::load(root).map_err(fail)?;
-    let inactive = crate::active_apps::inactive(&set, &graph.apps, crate::active_apps::every_app(env), &[]);
+    // The apps of the failed `app` legs count as asked for, as an explicit `--app` does: a leg of an inactive app (the demos, `active = []`) that
+    // failed must rerun, or the failed-only round plans no leg for it, runs nothing and can end green.
+    let asked_apps: Vec<String> = plan
+        .reruns
+        .iter()
+        .filter(|r| r.key.as_deref() == Some("app"))
+        .filter_map(|r| r.leg.app.clone())
+        .collect();
+    let asked: Vec<&str> = asked_apps.iter().map(String::as_str).collect();
+    let inactive = crate::active_apps::inactive(&set, &graph.apps, crate::active_apps::every_app(env), &asked);
     crate::active_apps::apply(&mut everything, &inactive);
     let legs = matrix(
         &everything,
@@ -970,14 +1086,25 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
     let model = scope_model(root);
     let need = scope_of(&model, &everything, &need_legs, true, &crate::plan_ci::os_legs(), &[]);
     eprintln!("{}", ci_scope(Scope::default(), true, need, true).with_inactive(inactive).line());
+    // Every installer leg the register wants: a failed `bundle` leg of the earlier run reruns from this matrix, and an everything rerun runs
+    // them all (a rerun is never a landing's counting run, so it writes no bundles record).
+    let wanted = bundles_wanted(root, &graph).map_err(fail)?;
+    let bundle_all = crate::plan_ci::bundle_legs(&graph, &wanted).map_err(fail)?;
     if let Some(why) = &plan.everything {
         println!("::warning::dev plan --since-run {id}: {why}; this run tests everything");
         let reason = format!("everything: the rerun of run {id} cannot be narrowed ({why})");
         eprintln!("base: {reason}");
-        write_ci(env, &ci_outputs(&everything, &legs), &summary(&everything, &reason, &legs))?;
+        let mut outputs = ci_outputs(&everything, &legs);
+        // The `crate` and `paddock-dev` jobs are switched on by the same plan, so their matrices come from the one function the normal plan
+        // uses; without them both jobs ran with an empty matrix and failed unstarted (run 11185, also on main).
+        let ws = workspace_legs_of(root, env, &graph, &everything, &|l| crate::log_text::eline(l))?;
+        outputs.extend(ws.outputs);
+        outputs.push(("bundle_legs".into(), serde_json::to_string(&bundle_all).unwrap_or_default()));
+        outputs.push(("any_bundle".into(), (!bundle_all.is_empty()).to_string()));
+        write_ci(env, &outputs, &summary(&everything, &reason, &legs))?;
         return Ok(Report::new(serde_json::json!({ "sinceRun": id, "everything": why }), String::new()));
     }
-    let outputs = plan.ci_outputs(&legs, &mut |w| println!("{w}"));
+    let outputs = plan.ci_outputs(&legs, &bundle_all, &mut |w| println!("{w}"));
     eprintln!("{}", serde_json::to_string_pretty(&plan.to_json()).unwrap_or_default());
     write_ci(env, &outputs, &plan.summary())?;
     Ok(Report::new(plan.to_json(), String::new()))
@@ -1029,6 +1156,85 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.text().contains("run 7 is running"), "{}", e.text());
+    }
+
+    /// Run 11185: a rerun that plans everything (run 11180's `bundle` job never started) switched on `crate` and `paddock-dev` and wrote
+    /// neither matrix, so both jobs failed unstarted under their unexpanded names (the same on main). Every job the rerun-everything plan
+    /// switches on gets its legs from the one function the normal plan uses; the guard (`plan_ci::matrix_gaps`) would end the plan otherwise.
+    #[test]
+    fn the_rerun_everything_plan_writes_the_legs_of_every_job_it_switches_on() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let out_text = out.to_string_lossy().to_string();
+        let env = move |k: &str| (k == "GITHUB_OUTPUT").then(|| out_text.clone());
+        let plan = SincePlan {
+            run: 11180,
+            workflow: "ci.yml".into(),
+            head: "h".into(),
+            reruns: Vec::new(),
+            not_rerun: 0,
+            everything: Some("a failed job this ci.yml cannot gate alone".into()),
+            full_ran: false,
+            expected: ExpectedMap::new(),
+        };
+        since_ci_with(root, &env, 11180, Ok(plan)).unwrap_or_else(|e| panic!("{}", e.text()));
+        let written = std::fs::read_to_string(&out).unwrap();
+        let get = |k: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{k}=")));
+        assert_eq!(
+            get("crates"),
+            Some("true"),
+            "positive control: the rerun-everything plan switches the crates on: {written}"
+        );
+        for (switch, list, job) in crate::plan_ci::MATRIX_OUTPUTS {
+            if get(switch) == Some("true") {
+                let legs: Vec<Value> = serde_json::from_str(get(list).unwrap_or("")).unwrap_or_default();
+                assert!(!legs.is_empty(), "{job} is switched on ({switch}) and its matrix {list} is empty");
+            }
+        }
+    }
+
+    /// A failed-only round after a failed `app shell-demo (ubuntu-latest)` leg: the demos are inactive (`active = []` in
+    /// docs/ci-active-apps.toml), the rerun planner used to leave them out, planned no leg, ran nothing and could end green. The apps of the
+    /// failed legs count as asked for, so their leg is planned (and the guard would end the plan if it were not: `app` named by `rerun_jobs`).
+    #[test]
+    fn a_failed_leg_of_an_inactive_app_reruns_that_leg() {
+        use crate::plan_since::{Leg, Rerun, Scope};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let out_text = out.to_string_lossy().to_string();
+        let env = move |k: &str| (k == "GITHUB_OUTPUT").then(|| out_text.clone());
+        let plan = SincePlan {
+            run: 11180,
+            workflow: "ci.yml".into(),
+            head: "h".into(),
+            reruns: vec![Rerun {
+                id: 9,
+                name: "app shell-demo (ubuntu-latest)".into(),
+                key: Some("app".into()),
+                leg: Leg {
+                    app: Some("shell-demo".into()),
+                    os: Some("ubuntu-latest".into()),
+                    ..Leg::default()
+                },
+                scope: Scope::Job("its log could not be read".into()),
+                vitest: Vec::new(),
+            }],
+            not_rerun: 20,
+            everything: None,
+            full_ran: false,
+            expected: ExpectedMap::new(),
+        };
+        since_ci_with(root, &env, 11180, Ok(plan)).unwrap_or_else(|e| panic!("{}", e.text()));
+        let written = std::fs::read_to_string(&out).unwrap();
+        let get = |k: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{k}=")));
+        let legs: Vec<Value> = serde_json::from_str(get("apps").unwrap_or("")).unwrap_or_default();
+        assert!(
+            legs.iter().any(|l| l["app"] == "shell-demo" && l["os"] == "ubuntu-latest"),
+            "the failed leg of an inactive app is planned again: {written}"
+        );
+        assert_eq!(get("any_app"), Some("true"), "{written}");
     }
 
     fn debrief_plan(full_ran: bool, key: &str) -> SincePlan {

@@ -4312,6 +4312,35 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
   the member gate's other-OS row (`merge_check/other_os.rs`) read an OS whose every job was skipped as clean; it is not applicable
   now.
 
+## A stuck sccache server held every build again, and nothing tested it (2026-12-20, fix/sccache-stuck-probe, decision 815)
+
+- **What happened.** At about 08:13 the machine's server (0.20.1, port 4226) took connections, used 0% CPU and compiled nothing; every
+  build waited. The shim only tests that the port accepts, which a stuck server does. `PADDOCK_SCCACHE=off` did nothing inside a worktree
+  (the worktree's cargo configuration names the shim, and the shim never read the variable). The automatic restart of 2026-11-25 to
+  2026-12-18 had been removed (it restarted a healthy server twice on 2026-12-18 and cut other builds).
+- **What is proven about the cause** (a read-only sample of the stuck process, its sockets and the tail of its log, saved at 08:33): the
+  process had 31 threads, all of them idle over 2363 samples: the main thread and all 28 async worker threads waited on condition variables,
+  one thread that is not an async worker sat in a blocking `read`, one was parked in the OS work queue; one connection was
+  established and the listener was open. The log's last lines were second-level (S3) reads answered "not found" at 08:12:49 local, with
+  no error in the 400 saved lines. So: no thread was running and no request was being worked on. **Not proven:** what the blocking `read` was.
+  It is consistent with a thread waiting for a job token (a jobserver helper reads a pipe for them), but the sample has no symbols and
+  nothing in it names the pipe; and no repetition (docs/benchmarks.md, "sccache stuck probe": a mute second level did not stall a running
+  server). The tool therefore proves "stuck" by what it can see and does not name a cause.
+- **Class (ER-21).** A helper that is only reachable through its own protocol hangs, and the tool's test of it (a port accepts) cannot see
+  the hang. Second instance after 2026-11-25. Removing the class: a probe that uses the helper's real function with a time limit; a
+  restart that does not need the helper's help follows in its own change (branch `fix/sccache-stuck-restart`).
+- **Fix in this change** (`tools/paddock-dev/src/local_sccache/probe.rs`): before a build, preparation sends one tiny real compile through
+  the server, in the environment the server was started with (a probe with fewer variables made a server that had just gone start a
+  default one, and read it as healthy: the review of 2026-12-20), with a 20 s limit; no answer, this build runs without the cache
+  (the shim reads `PADDOCK_SCCACHE=off`, and a `bypass-<port>` file for builds the tool did not start, valid for 10 minutes) with one warning
+  that names the command a person runs by hand. This tool never stops or restarts the server here (a sccache client that finds none listening may start one, now with the tool's settings).
+- **What "stuck" means (wrong three ways so far; keep for the restart change).** Stuck is no FINISHED work (hits, misses, writes) between two looks at the statistics, never elapsed time alone: an open port was read as alive (the shim), a slow store as stuck (8 s a request, a working server ended), and a queue as stuck (60 waiting clients: statistics in 0.02 to 0.06 s, a test compile 68 s; the 20 s limit fired twice on 2026-12-20 at 05:55:50Z and 06:06:36Z while the server worked). `Compile requests` is not finished work: it rises when a request is taken in, also in a server that finishes nothing.
+- **A test or scratch run of a client for a shared server keeps the tool's file name `sccache` and sets its own port, its own cache folder and an empty credential file before its first call, `--version` included (2026-12-20, twice in one day).** A copy under another name runs as a compiler wrapper and talks to the default port 4226 (the machine's server grew about 14 `-vV` children and lost slots), and a private `./dev sccache restart` without a credential-file setting read the default one and configured the private server for the real store. The private-run helper sets port, folder, `PADDOCK_DEV_HOME` and the empty credential file together and refuses 4226; use it, never set them by hand.
+- **Out of scope: a server that gets stuck in the middle of a running build, and its restart.** Compiles already waiting in `rustc` wrappers would need
+  a watchdog that sees "no progress on this build while the server does nothing" and a client time-out in the shim (a wrapper that
+  gives up on the server and runs the compile itself); sccache has no such client time-out of its own (measured 2026-11-25: a client
+  waits for ever). Not built: the probe runs when a build starts, as decided on 2026-11-25.
+
 ## Two of the Mac's three runners were unregistered for a day, and nothing said so (2026-11-25)
 - **What.** While preparing ADR 0120's runner move (read-only), `d7-mac-mini-2` and `-3` had logged `fail to invoke Declare ...
   unregistered runner` at every start since 2026-11-24 10:35, the minutes after the WindowServer abort; launchd restarted them about
@@ -5852,6 +5881,30 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   (nothing was lost: that run has had no caller since e40dcd92be). Now a run names the
   credentials it uses itself (`child_env::spawn_own_run`), and every detached caller has a test of both sides: what must arrive and what must not.
 
+## Jobs that can publish ran install and build scripts beside their credentials (2026-12-20, fix/publish-credentials, ER-54)
+
+- **What was wrong.** `publish.yml`'s publish job had a git token with write access on disk and ran `npm ci`; its last step ran the UI build and
+  cargo's verify build with the registry password in the environment. `debrief.yml`'s release job ran `npm ci` and an unpinned `npx --yes`. One
+  bad package could have pushed to the repository or published one. Found by reading; no sign it was used.
+- **The rule (ER-54, decision 820 of 2026-12-20):** a secret goes only to a step that runs no foreign code and leaves no process behind.
+- **Now.** The gates job builds and checks what a tag publishes, without a credential; the publish job receives two packed npm files by name
+  (`conformance/ci/receive-artifacts.mjs`), compares name, version and npm settings, installs and builds no package (`--no-verify`,
+  `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. `tests/it/write_jobs.rs` reads
+  every job that names a write permission or a secret that can publish: no git token left by the checkout, and only commands and actions it knows.
+  A job without a `permissions` block is not judged by its token. The places still open are listed there with what closes each.
+- **The first repair compiled `./dev` beside the password (found in review).** On a tag `build-jobs` takes the shell kit and builds nothing, so the
+  publish step was the first to start `./dev`. A comment said the opposite, and the test looked for known bad words, not for `./dev`. Now a step
+  without a secret builds it, and `./dev` itself refuses to compile beside a secret that can publish.
+- **A package also brings settings.** npm applies everything in a package's `publishConfig` to the upload, a proxy and `strict-ssl` included:
+  a package with a proxy of its own got the (dummy) login in a trial. So `./dev` refuses a `publishConfig` that is not the repository's.
+- **Found on the way.** 17 crates used `log` features (`kv`, `std`) that only the workspace hack switched on, so built from their packages
+  several did not compile. `./dev ci run crates packaged` builds every crate from its package, with all features, in the nightly and on a tag. And 47 of 61
+  crates had other files than at v0.3.0 under the same version: a tag would have skipped them as "already published". It now stops and names them.
+- **Still open:** Debrief's, the demos' and the shared release job still unpack artifacts with the download action (the list in
+  `workflow_steps.rs`). On a tag the updater's signing key is in the step that runs `npm ci` (`tauri-bundle`, `debrief.yml`), and `tauri build` hands it to
+  every build script; `app-release.yml`'s release job compiles git-cliff when the image lacks it. Our Linux runner mounts the Docker socket into
+  every job's container: a hostile job beside the publish job could read what it holds (ADR 0022, amendment of 2026-12-20).
+
 ## The token that writes `./dev` was in the step that compiled it (2026-12-20, fix/dev-tool-publish-token, ER-54)
 
 - **What was wrong.** `dev-tool.yml` ran `cargo build` with `DEV_TOOL_PUBLISH_TOKEN` in the step's environment, so every dependency's build
@@ -5910,3 +5963,15 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   import green); the count of computed imports is compared per file (removing one of two is not red); a file the range only renamed keeps what the
   base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
   test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
+
+## A list of Dyno's contract never ran: its key was in the file twice (2026-12-20, fix/ci-contract-duplicate-keys, ER-21, ER-33)
+
+- **What happened:** `apps/dyno/paddock.ci.json` held `rustChecks` twice. Two branches had each added the key, d6b913a770 (a line that prints the
+  open-file limit) and 3a3345a7b4 (three Cargo checks); the merge 604b70997e of 2026-11-09 kept both without a conflict. JSON takes the last one,
+  so the first list did not run for six weeks, and nothing said so.
+- **Fix:** one list, in the file's order. The readers of a contract of the checked-out tree refuse a key that one object holds twice, at any depth,
+  with the file, the key and both lines: `ci_run::contract::parse` in Rust, `parseContract` in JavaScript, held to the same old file and the same
+  cases (`conformance/contract-key-cases.json`). The CI model is one of them, so the push and CI are red on it.
+- **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
+  such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
+  a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.

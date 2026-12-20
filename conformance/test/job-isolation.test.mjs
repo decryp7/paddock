@@ -3,12 +3,11 @@
 // that no CI file reaches a CI-home folder except through the script.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseJobs, parseSteps } from '../src/util/workflows.mjs';
-import { PADDOCK } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
 
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'job-isolation.sh');
 const TABLE = join(PADDOCK, 'conformance', 'ci', 'kept-folders.txt');
@@ -80,7 +79,7 @@ esac
 
 /** A fake host: a HOME (the CI home is its .paddock-ci) and a runner work folder with per-job folders. */
 function host() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-isolation-')));
+  const root = realpathSync(makeTempDir('paddock-isolation-'));
   mkdirSync(join(root, 'home'));
   const dev = join(root, 'dev');
   writeFileSync(dev, FAKE_DEV);
@@ -647,7 +646,7 @@ test('the sweep locks a slot only when something of it is due', () => {
 });
 
 test('the tables read the same with Windows line ends (a checkout there turns kept-folders.txt and ports.txt into CRLF)', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'paddock-crlf-'));
+  const dir = makeTempDir('paddock-crlf-');
   try {
     const ci = join(dir, 'ci');
     mkdirSync(ci);
@@ -716,7 +715,7 @@ test('the job-isolation action, once it runs the Rust path, releases with the pi
 // cause and the next step. A fake unreadable folder stands for the volume. Both implementations run these cases (ISOLATION_CMD).
 const ROOT = process.getuid?.() === 0;
 function volumeMachine(runnerOs = 'macOS') {
-  const root = mkdtempSync(join(tmpdir(), 'paddock-volume-access-'));
+  const root = makeTempDir('paddock-volume-access-');
   for (const d of ['work', 'tmp', 'home', 'cihome']) mkdirSync(join(root, d));
   const githubEnv = join(root, 'github-env');
   writeFileSync(githubEnv, '');

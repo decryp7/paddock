@@ -7,6 +7,7 @@ mod benchmarks_merge;
 mod build_cost;
 mod build_env;
 mod build_jobs;
+mod bundle_due;
 mod cargo_target_lint;
 mod check;
 mod check_allow_list;
@@ -132,6 +133,7 @@ mod workflow_steps;
 mod worktree;
 mod wrapper;
 mod wrapper_download;
+mod write_jobs;
 // generated-mods:end
 
 /// The repository root, after checking that the tree around it is whole: the tests that read the repository fail with one
