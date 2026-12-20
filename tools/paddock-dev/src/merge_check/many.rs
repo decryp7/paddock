@@ -13,9 +13,7 @@
 //! own `Git` (its answer caches are not shared between threads). The selection and the readability of `origin/main` are two git starts
 //! for any number of merges (rule 85).
 
-use super::{
-    CliError, Exit, Finding, Git, Merge, Outcome, Report, Request, analyze, findings_text, json, merged_intake, not_measured, resolve,
-};
+use super::{CliError, Exit, Finding, Git, Kind, Merge, Outcome, Report, Request, analyze, json, merged_intake, not_measured, resolve};
 use std::path::Path;
 
 /// How many merges are measured at once.
@@ -79,14 +77,48 @@ fn measure_one(root: &Path, commit: &str) -> Verdict {
     (label, verdict)
 }
 
-/// What a person does with a red merge: the reason lines count only in the merge commit's own message, so a later commit answers nothing.
-fn next_step(label: &str) -> String {
-    format!(
-        "{label}: either make the result keep what the other side added, or, if dropping it was meant, give the reason in the message of the merge \
-         commit itself: `Hunks-dropped: <path>: <reason>` (`Reverted: <path>: <reason>` for a backwards or re-added file, `Tests-removed: <name>: \
-         <reason>` for a test). A line in a commit after the merge does not count, so the merge has to be made again, from the commit before it, \
-         with the line in its message (`git merge --no-ff -m`). Then run `./dev merge check <merge>` again."
-    )
+/// The red text of one merge: the findings, then ONE `::error::` line that carries the whole next step (`Ran::why` shows only the lines
+/// that start with `::error::`). A merge that is already pushed cannot be amended or force-pushed here, and neither a later reason line nor a
+/// later restoring commit changes what the check reads (the merge commit's own message and tree), so the steps make the merge anew on a
+/// new branch. A stale workspace-hack is its own step: no message excuses it.
+fn red_text(label: &str, found: &[Finding]) -> String {
+    let mut lines = vec![format!("merge check: {label}: {} finding(s)", found.len())];
+    for f in found {
+        lines.push(format!("  [{}] {}: {}", f.kind.name(), f.subject, f.detail));
+        lines.extend(f.excerpts.iter().map(|e| format!("      {e}")));
+    }
+    let causes: Vec<String> = found
+        .iter()
+        .map(|f| format!("[{}] {}: {}", f.kind.name(), f.subject, f.detail))
+        .collect();
+    let hack = found.iter().any(|f| f.kind == Kind::WorkspaceHack);
+    let other = found.iter().any(|f| f.kind != Kind::WorkspaceHack);
+    let mut steps = vec![
+        "a later reason line or a later restoring commit does not count (the check reads the merge commit's own message and tree, and a pushed merge cannot be amended here)".to_string(),
+        "so: (1) make a new branch from the commit before the merge: `git switch -c <new-name> <merge>^1`".to_string(),
+        "(2) merge again: `git merge --no-ff <the merged commit>`".to_string(),
+    ];
+    if other {
+        steps.push(
+            "keep what the other side added in that merge, or, if dropping it was meant, put the reason in the merge message: `Hunks-dropped: <path>: <reason>` (`Reverted: <path>: <reason>` for a backwards or re-added file, `Tests-removed: <name>: <reason>` for a test)"
+                .to_string(),
+        );
+    }
+    if hack {
+        steps.push(
+            "for [workspace-hack] run `cargo hakari generate` in crates/ in that merge and refresh the lockfiles that list a changed crate (no merge message excuses it)"
+                .to_string(),
+        );
+    }
+    steps.push("(3) bring over the commits made after the merge: `git cherry-pick <merge>..<old tip>`".to_string());
+    steps.push("(4) push under a new name and land that name".to_string());
+    lines.push(format!(
+        "::error::{label}: {} finding(s): {}. Next step: {}.",
+        found.len(),
+        causes.join("; "),
+        steps.join("; ")
+    ));
+    lines.join("\n")
 }
 
 /// The merge check of `commits` and of every merge in `ranges` that `origin/main` lacks. Findings are exit 5 with the text of each red
@@ -137,7 +169,7 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
     for (label, verdict) in &verdicts {
         match verdict {
             Ok(found) if found.is_empty() => clean.push(label.clone()),
-            Ok(found) => red.push(format!("{}\n{}", findings_text(label, found), next_step(label))),
+            Ok(found) => red.push(red_text(label, found)),
             Err(why) => unread.push(not_measured(&format!("{label}: {why}"))),
         }
     }

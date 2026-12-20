@@ -680,7 +680,20 @@ fn a_range_with_a_whole_file_take_is_red_and_says_the_next_step_in_full() {
     assert_eq!(code, 5, "{out}");
     assert!(out.contains("[whole-file] docs/gates.toml"), "{out}");
     assert!(out.contains("Hunks-dropped: <path>: <reason>"), "{out}");
-    assert!(out.contains("A line in a commit after the merge does not count"), "{out}");
+    assert!(
+        out.contains("a later reason line or a later restoring commit does not count"),
+        "{out}"
+    );
+    assert!(
+        out.contains("git switch -c <new-name> <merge>^1") && out.contains("push under a new name and land that name"),
+        "{out}"
+    );
+    // the steps are on the `::error::` line, the only one a caller shows
+    let error_line = out.lines().find(|l| l.starts_with("::error::")).unwrap_or_default();
+    assert!(
+        error_line.contains("Next step:") && error_line.contains("Hunks-dropped: <path>: <reason>"),
+        "{out}"
+    );
     // the control (ER-33): the reason in the merge's own message answers it, and the single-merge form agrees
     let (r, base, merge2) = add_add_merge("Merge feature\n\nHunks-dropped: docs/gates.toml: main's register is the whole truth");
     let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
