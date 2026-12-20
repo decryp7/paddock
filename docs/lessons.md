@@ -5800,3 +5800,46 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
   Open, cause unknown: `flows.spec.ts:743` passed on the retry (as `page-layout.spec.ts:59` did in run 11064). A failed attempt now leaves its page and browser errors in the log.
   Next: a failing reproduction for the open one first.
+
+## A spec file left a dead requestAnimationFrame for the next file of the worker, and the dock lazy-import wait is open (2026-12-20, fix/debrief-unit-waits, ER-12, ER-21, ER-28, ER-33)
+
+- **What was found.** Debrief's spec files share one jsdom window per worker (`isolate: false`). `dialog-windows/dialog-fit-fonts.spec.ts` stubbed `requestAnimationFrame` under
+  `vi.useFakeTimers()` and ended with `vi.useRealTimers()` before `vi.unstubAllGlobals()`: the stub's saved original was the fake frame function, so it was written back
+  after the fake clock was gone and no later frame in the worker ran. `throttle.spec.ts:51` then waited 1 s for a frame (nightly run 11095, 1006 ms, event loop alive).
+  Reproduced both ways: the old fonts spec followed by the old throttle test fails with the same assertion after 1002 ms; with the order swapped it passes. The earlier
+  guess (a busy runner) and the jsdom-interval route (a first frame requested while only `setInterval` is faked) did not explain it; the second is a real route of the same
+  class and has a control test, but no Debrief spec takes it.
+- **Rule.** Every app and `paddock-ui` now call `installTestKit()` from `test-setup.ts` (before `installLeakDetector`). The kit puts back any replaced timer global after
+  every test and fails that very test, so the wrong order is named at once and no later file sees a dead frame function; it now also unstubs globals before it puts real
+  timers back. It also installs `installFrameCheck()`: after each file one real frame must still come, whatever the route, and the first file after which none does is
+  named (its hook unstubs first, so a file that never undoes its stub is judged like the next one). Debrief had not used the kit; its own hooks do the same jobs, and the
+  kit adds only what is missing (matchMedia, ResizeObserver, pointer capture), so adopting it needed no spec change. Controls: `frames.spec.ts` (a window with only
+  `setInterval` faked and a closed window, each on a window of its own; the stub order; the hook with an injected `afterAll`: order, limit, blame once, throw without
+  `afterAll`), and in each of Debrief, Dyno, Pitwall, Pitcrew, Spotter, `paddock-ui` and workbench-demo a throwaway spec that closes the shared window failed with the
+  check's message. The old fonts spec under the kit fails its own two tests with "left requestAnimationFrame replaced". Unstub globals before restoring real timers.
+- **Open fix item (cause not proven, ER-28).** `dock-features.spec.ts:630` waited 1 s for a lazy chunk (`import('./dock-commands')`) in run 11095. The dead frame function does
+  not explain it: that file finished before `dialog-fit-fonts.spec.ts` in the run. Warm, the import takes 11 to 160 ms; its cold time on the runner was not measured. The
+  spec now loads the chunk before the wait, so a slow import shows as a slow test: if the test is slow again, read its duration in the run and the time of the
+  `await import('./dock-commands')` line, not the wait that follows it.
+- **Other apps, full unit suites with the kit and the check (one run each).** Dyno 168 files, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1 and Debrief 474: all green, no file named, no spec changed. Not found in one run each; the throwaway specs above show the check was live in each run's setup. Re-run on the final commit with the final ui/dist (setup of Debrief and the four apps reduced to what the kit does not cover): Debrief 474 files, Dyno 168, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1, all green (logs in the agent's scratch folder).
+  `flows.spec.ts:743` passed on the retry: cause found, next entry. `page-layout.spec.ts:59` (run 11064) is still open. A failed attempt now leaves its page and browser errors in the log.
+
+## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
+
+- **What happened.** `flows.spec.ts:743` reloads Health and clicks "Hide signed apps". Twice the box stayed unchecked on WebKit.
+- **Cause, from both traces.** The click was aimed at y 257 while the score above was a three-line skeleton (box at y 243). The snapshot before the click has the
+  skeleton, the one after it, 47 and 60 ms later, has the score and its reasons, with the box at y 551. The browser sends no click when press and release land on
+  different elements. The trace does not say which of the two missed; both follow from the same move.
+- **Reproduced on purpose.** With the score's answer held until the mouse button is down, the old page fails every time in WebKit and Chromium (+308 and +309 px).
+  100 plain repeats on a Mac had all passed: waiting for two moments to meet is no reproduction.
+- **Fix, in the product.** A person loses the click the same way. The score is as tall as its reasons, so no reserved space is right for every machine: the filters are
+  disabled until this visit's reads of the score and of their own counts have answered or failed. A Playwright click waits for that by itself, so the flaky spec is unchanged.
+- **Class: a control that moves under the pointer while its view loads** (Debrief's ADR 0061; before it the timeline header, the toasts and the AI chip). The test for it is now one
+  kit helper, `pressAcrossLoad`, used by Debrief and Dyno. Open, all in Dyno: Network (44 px down, when the summary arrives) and Counters (27 px right, when the number
+  of sets arrives), found by a probe of 21 pages with the mock's data; and, below the same score on Health, the list's sortable headers, "Try again" and "Turn on
+  administrator readings". Those still move: `dy-reading-source` and `pd-table` have no input yet
+  to disable them while the page loads (the table's `loading` state swaps its rows for a skeleton and leaves the headers usable), and hiding the list
+  until the score is there would take away what can already be read.
+- **"It is loaded" is not "this visit has its answer".** The first fix asked the shared store whether there is a score. Coming from the Dashboard there is one, and Health
+  reads it again: the filters were usable at once and the new score could still push them. A page waits for the end of its own read, and the store ends a read only when the
+  newest one has answered: an older answer that arrives last is dropped (it used to win).
