@@ -14,6 +14,14 @@ pub(crate) fn fakes_in(adapters: &[(String, &'static str)]) -> Vec<String> {
         .collect()
 }
 
+/// Whether the `memory` port of a platform is the real reader, [`crate::inventory::OsMemory`] (the fake's is a test double, which
+/// `fakes_in` also reports; this names the one port whose fake would hide a missing wiring).
+pub(crate) fn memory_is_real(adapters: &[(String, &'static str)]) -> bool {
+    adapters
+        .iter()
+        .any(|(port, a)| port == "memory" && a.ends_with("::inventory::OsMemory"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,6 +56,16 @@ mod tests {
         let found = fakes_in(&mixed.adapters());
         assert!(found.iter().all(|f| !f.starts_with("startup=")));
         assert!(found.iter().any(|f| f.starts_with("locks=")), "{found:?}");
+    }
+
+    #[test]
+    fn a_fake_memory_reader_is_caught_and_the_real_one_is_not() {
+        let mut p = fake_platform();
+        assert!(!memory_is_real(&p.adapters()));
+        assert!(fakes_in(&p.adapters()).iter().any(|f| f.starts_with("memory=")));
+        p.memory = Box::new(crate::inventory::OsMemory);
+        assert!(memory_is_real(&p.adapters()));
+        assert!(fakes_in(&p.adapters()).iter().all(|f| !f.starts_with("memory=")));
     }
 
     #[test]

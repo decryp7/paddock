@@ -249,6 +249,22 @@ impl Fake {
                 signals: std::sync::Arc::new(FakeIdleSignals::default()),
             },
             wol: crate::wol::WolPorts::fake(),
+            memory: Box::new(FakeMemory),
+        }
+    }
+}
+
+/// Why the fake machine shows its memory total only.
+pub const FAKE_MEMORY_REASON: &str = "The fake machine has no memory slot table.";
+
+/// The fake's memory reader: the total only, with [`FAKE_MEMORY_REASON`]; starts no tool.
+pub struct FakeMemory;
+
+impl dyno_core::ports::MemoryLayoutSource for FakeMemory {
+    fn layout(&self, total: u64) -> dyno_core::inventory::MemoryLayout {
+        dyno_core::inventory::MemoryLayout::TotalOnly {
+            total,
+            reason: dyno_core::inventory::Unavailable::failed(FAKE_MEMORY_REASON),
         }
     }
 }
