@@ -2033,4 +2033,29 @@ a7\trefs/heads/main
         let lines: Vec<&str> = log.lines().map(str::trim).collect();
         assert_eq!(lines, ["merge check abc123 --no-generators", "merge check def456"], "{log}");
     }
+
+    /// Decision 618: a landing's folder is kept 14 days whatever their number, so 21 folders with the oldest one day old lose none.
+    #[test]
+    fn claim_and_prune_keeps_a_day_old_folder_beyond_the_newest_twenty() {
+        let root = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let mut made = Vec::new();
+        for i in 0..21u64 {
+            let d = root.path().join(format!("land-{i:02}"));
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("events.clef"), "x").unwrap();
+            // Oldest first: the first is a day old, the rest minutes.
+            let age = if i == 0 { 24 * 3600 } else { (21 - i) * 60 };
+            std::fs::File::open(&d)
+                .unwrap()
+                .set_modified(now - std::time::Duration::from_secs(age))
+                .unwrap();
+            made.push(d);
+        }
+        let mine = root.path().join("land-new");
+        std::fs::create_dir(&mine).unwrap();
+        claim_and_prune(&mine);
+        assert!(made.iter().all(|d| d.exists()), "no folder under 14 days old is removed: {made:?}");
+        assert!(mine.exists());
+    }
 }

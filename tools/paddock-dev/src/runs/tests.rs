@@ -392,8 +392,8 @@ fn a_rerun_is_drawn_with_no_wait_and_no_time_that_runs_backwards() {
         t.spans
             .iter()
             .filter(|s| s.is_measured() && s.lane == "queue")
-            .all(|s| s.duration() < 3600 * 1_000_000),
-        "no measured wait is the length of the first attempt"
+            .all(|s| s.duration() < 1_800 * 1_000_000),
+        "no measured wait is the false gap of 2200 s that the first attempt left"
     );
 }
 
@@ -489,4 +489,19 @@ fn an_older_event_file_is_found_by_its_wait_step_and_only_the_branch_of_that_run
         r#"{"@t":"2026-12-20T10:00:08.000000Z","Event":"run","Branch":"branch-c","Run":11300}"#
     );
     assert_eq!(landing_events::branch_of_run(&newer, 11300).as_deref(), Some("branch-c"));
+}
+
+#[test]
+fn the_run_event_is_the_source_and_the_wait_step_only_a_fallback_for_older_files() {
+    let wait = |b: &str| {
+        format!(r#"{{"@t":"2026-12-20T10:00:01.000000Z","Event":"start","Step":"wait","Branch":"{b}","What":"wait --ci-run 77"}}"#)
+    };
+    let run = |b: &str| format!(r#"{{"@t":"2026-12-20T10:00:00.000000Z","Event":"run","Branch":"{b}","Run":77}}"#);
+    // Both present and disagreeing: the `Run` event wins, whatever the order of the lines.
+    let both = format!("{}\n{}", wait("from-what"), run("from-run"));
+    assert_eq!(landing_events::branch_of_run(&both, 77).as_deref(), Some("from-run"));
+    // An older file has only the wait step.
+    assert_eq!(landing_events::branch_of_run(&wait("old"), 77).as_deref(), Some("old"));
+    // Neither names this run.
+    assert!(landing_events::branch_of_run(&run("x"), 78).is_none());
 }

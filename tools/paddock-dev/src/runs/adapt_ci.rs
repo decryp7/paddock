@@ -219,7 +219,14 @@ fn job_spans(t: &mut Timeline, g: &str, job: &JobTimes, run: &RunTimes, (first, 
             "the server sent no created time for the job",
         )
     };
-    t.push(queue.with_parent(job_id));
+    t.push(
+        queue
+            .with_arg(
+                "includes",
+                "waiting for needed jobs and waiting for a runner; the API does not tell them apart",
+            )
+            .with_parent(job_id),
+    );
     // Steps, and the stretches no step covers.
     let mut cursor = started;
     let mut steps = job.steps.iter().peekable();
