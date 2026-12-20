@@ -5,9 +5,8 @@
 //! The trigger, 2026-12-20: publish.yml ran `npm ci`, the Angular build and cargo's verify build in the job with the registry password and
 //! a git token that may push, and debrief.yml ran `npm ci` and an unpinned `npx --yes` in its release job. One bad package could have
 //! pushed to the repository or published one.
-//! Not read: a job without a `permissions` block and without such a secret (its token's rights are the server's default), and what a script of
-//! conformance/ does inside, an image a caller names (`${{ }}`), and that a downloaded artifact can replace a script: `UNPACKING` in
-//! `workflow_steps.rs` lists those places.
+//! Not read: a job without a `permissions` block (`job_permissions.rs` holds that there is none), and what a script of conformance/ does inside,
+//! an image a caller names (`${{ }}`), and that a downloaded artifact can replace a script: `UNPACKING` in `workflow_steps.rs` lists those places.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::workflow_steps::workflows;
 use std::collections::{BTreeMap, BTreeSet};
