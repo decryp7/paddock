@@ -903,6 +903,12 @@ impl Ports for Real {
         self.max
     }
 
+    fn now(&self) -> Duration {
+        use std::sync::OnceLock;
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed()
+    }
+
     fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(budget);

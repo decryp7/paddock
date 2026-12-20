@@ -367,6 +367,8 @@ pub trait Ports {
     fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String>;
     /// The whole time the landing may spend waiting on one run, all its waits together (its `--max`).
     fn wait_budget(&self) -> Duration;
+    /// A monotonic time, from any start: two readings tell how long something took (a fake moves it by the waits it makes).
+    fn now(&self) -> Duration;
     /// The red run a failed-only round must rerun before the next full run of `branch` (the failed-first guard's own reading, user
     /// decision 759), `None` when no round is due.
     fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String>;
@@ -1793,9 +1795,9 @@ fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Resul
     );
     let mut attempt = 1;
     // The waits of one run share one budget: the time left of `--max`, never a fresh one per wait.
-    let (started, total) = (std::time::Instant::now(), ports.wait_budget());
+    let (started, total) = (ports.now(), ports.wait_budget());
     loop {
-        let left = total.saturating_sub(started.elapsed());
+        let left = total.saturating_sub(ports.now().saturating_sub(started));
         let ended = traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
             p.wait(run, left)
                 .map(|()| ((), format!("run {run} ended")))
@@ -1803,7 +1805,7 @@ fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Resul
         });
         match ended {
             // Only the wait's own ending on a silent server is taken up again: the run is the same, the look is what failed.
-            Err(s) if crate::wait::ended_on_outage(&s.why) && attempt < MAX_OUTAGE_WAITS && started.elapsed() < total => {
+            Err(s) if crate::wait::ended_on_outage(&s.why) && attempt < MAX_OUTAGE_WAITS && ports.now().saturating_sub(started) < total => {
                 ev.note(&format!(
                     "the wait on run {run} gave up on a silent server (wait {attempt} of {MAX_OUTAGE_WAITS}): waiting on it again"
                 ));

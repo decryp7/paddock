@@ -66,6 +66,8 @@ struct Fake {
     /// The whole waiting time the landing may spend on a run ([`Ports::wait_budget`]) and how long each fake wait takes.
     wait_total: Duration,
     wait_takes: Duration,
+    /// The fake time in milliseconds: the waits move it, nothing else does.
+    clock: std::cell::Cell<u64>,
     /// The budget each wait was given, in order.
     budgets: Vec<Duration>,
     faults: VecDeque<Faults>,
@@ -127,6 +129,7 @@ impl Default for Fake {
             wait_errors: VecDeque::new(),
             wait_total: Duration::from_secs(3 * 3600),
             wait_takes: Duration::ZERO,
+            clock: std::cell::Cell::new(0),
             budgets: Vec::new(),
             faults: VecDeque::new(),
             dispatch: Ok(9),
@@ -270,12 +273,13 @@ impl Ports for Fake {
     fn wait_budget(&self) -> Duration {
         self.wait_total
     }
+    fn now(&self) -> Duration {
+        Duration::from_millis(self.clock.get())
+    }
     fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
         self.log(format!("wait {run}"));
         self.budgets.push(budget);
-        if !self.wait_takes.is_zero() {
-            std::thread::sleep(self.wait_takes);
-        }
+        self.clock.set(self.clock.get() + self.wait_takes.as_millis() as u64);
         if let Some(e) = self.wait_errors.pop_front() {
             return Err(e);
         }
@@ -564,21 +568,19 @@ fn the_waits_of_one_run_share_one_budget_and_the_last_one_gets_only_what_is_left
         ci: VecDeque::from(vec![CiState::Running { run: 5 }; 12]),
         wait_errors: VecDeque::from(vec![outage("30m"); 12]),
         wait_total: Duration::from_secs(2),
-        wait_takes: Duration::from_millis(300),
+        wait_takes: Duration::from_millis(600),
         ..Fake::default()
     };
     let _ = land(&mut f);
     assert!(f.budgets.len() >= 2, "{:?}", f.budgets);
-    assert!(
-        f.budgets[0] > Duration::from_millis(1900),
-        "the first wait gets the whole budget: {:?}",
+    assert_eq!(f.budgets[0], Duration::from_secs(2), "the first wait gets the whole budget");
+    assert_eq!(
+        f.budgets[1],
+        Duration::from_millis(1400),
+        "the second only what is left: {:?}",
         f.budgets
     );
-    assert!(
-        f.budgets.windows(2).all(|w| w[1] < w[0]),
-        "each wait gets less than the one before: {:?}",
-        f.budgets
-    );
+    assert_eq!(f.budgets[2], Duration::from_millis(800), "and the third: {:?}", f.budgets);
 }
 
 #[test]
