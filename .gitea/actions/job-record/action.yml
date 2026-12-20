@@ -61,7 +61,7 @@ runs:
       run: |
         root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
         args=()
-        # The tool finds the reports itself (`--discover`, ci_runs/results_find.rs): nextest's `junit*.xml` (a job that runs nextest more than once keeps each earlier run's report as junit-<label>.xml, `ci test-results keep`) in `<build folder>/nextest/ci` and every `target/nextest/ci`, vitest's JSON in every `.angular/vitest-results`, and no folder inside `node_modules`, `.git` or `target`. The two `find "$root" -maxdepth 6` listings it replaces walked all of `crates/target`: about 20 s of this step's 56 s in a Windows crate job (run 11200, docs/benchmarks.md "test results search"). The step's output gives the search's time and each file's bytes and milliseconds.
+        # The tool finds the reports itself (`--discover`, ci_runs/results_find.rs): it replaces three `find` listings; cost and cause in docs/benchmarks.md ("Test results search").
         if [ -n "${PADDOCK_BUILD_FOLDER:-}" ]; then args+=(--build-folder "$PADDOCK_BUILD_FOLDER"); fi
         "$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "$JOB_NAME" --attempt "${RUN_ATTEMPT:-1}" \
           --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT" \

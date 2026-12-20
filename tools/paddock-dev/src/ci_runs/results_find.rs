@@ -1,11 +1,7 @@
-//! Where a job's native test reports are: one bounded walk of the checkout instead of two `find -maxdepth 6` listings of it.
-//!
-//! The `job-record` step used to run `find "$root" -maxdepth 6` twice (nextest's `*/target/nextest/ci/junit*.xml`, vitest's
-//! `*/.angular/vitest-results/vitest-*.json`). In a crate job the build folder is `crates/target`, inside the checkout, so both listings
-//! walked every folder of it down to six levels (tens of thousands) before the tool started: on the Windows runner about 20 s of the 56 s
-//! the step took in run 11200 (docs/benchmarks.md, "test results search"). The reports lie in a few known folders, so this reads those and
-//! enters no `node_modules`, `.git`, `target` or `.angular` folder except the one named place inside it (ER-22: one place that knows
-//! where the reports are; it works the same on every system, which an msys `find` on Windows does not).
+//! Where a job's native test reports are: one bounded walk of the checkout, replacing the three `find` listings the `job-record` step ran
+//! (two of the checkout, one of the build folder). What they cost and why is in docs/benchmarks.md ("Test results search"). The reports lie in
+//! a few known folders, so this reads those and enters no `node_modules`, `.git`, `target` or `.angular` folder except the one named place
+//! inside it (ER-22: one place that knows where the reports are; it works the same on every system).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,8 +13,8 @@ const NEVER_ENTERED: [&str; 2] = ["node_modules", ".git"];
 /// How deep below the root a `target` folder may lie and an `.angular` folder (`.angular/vitest-results/<file>` below it). The old listings
 /// (`find -maxdepth 6`) reached a `target` at depth 3; a demo app's `apps/<demo>/src-tauri/target` lies at depth 4 and their reports were never
 /// found, so `target` is read one level deeper than before (the Linux legs of the demos run nextest there).
-const TARGET_DEPTH: usize = 4;
-const ANGULAR_DEPTH: usize = 4;
+pub const TARGET_DEPTH: usize = 4;
+pub const ANGULAR_DEPTH: usize = 4;
 
 /// The reports found and how many folders were read to find them (the bound a test counts; never a wall clock).
 #[derive(Debug, Default, PartialEq)]
@@ -121,21 +117,15 @@ fn failed(dir: &Path, e: &std::io::Error, tool: Option<super::results::Tool>, cx
 }
 
 /// The folders directly in `dir` (a link is not followed: `find` does not either), counting the listing. `tool` is the tool whose reports
-/// lie in `dir`, if it is a known place.
+/// lie in `dir`, if it is a known place. An entry that cannot be read is a problem too, never skipped in silence.
 fn subfolders(dir: &Path, tool: Option<super::results::Tool>, cx: &mut Cx) -> Vec<PathBuf> {
     cx.folders += 1;
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            failed(dir, &e, tool, cx);
-            return Vec::new();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for_each_entry(dir, tool, cx, |e, is_dir, _| {
+        if is_dir {
+            out.push(e.path());
         }
-    };
-    let mut out: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
-        .collect();
+    });
     out.sort();
     out
 }
@@ -143,6 +133,22 @@ fn subfolders(dir: &Path, tool: Option<super::results::Tool>, cx: &mut Cx) -> Ve
 /// The files of `dir` named `<prefix>*<suffix>`.
 fn list(dir: &Path, prefix: &str, suffix: &str, tool: Option<super::results::Tool>, into: &mut BTreeMap<PathBuf, PathBuf>, cx: &mut Cx) {
     cx.folders += 1;
+    let mut hits = Vec::new();
+    for_each_entry(dir, tool, cx, |e, is_dir, name| {
+        if !is_dir && name.starts_with(prefix) && name.ends_with(suffix) && e.file_type().is_ok_and(|t| t.is_file()) {
+            hits.push(e.path());
+        }
+    });
+    for path in hits {
+        // One file reached by two routes (the build folder inside the checkout) is read once: keyed by its real path.
+        into.entry(paddock_env::winpath::real(&path).unwrap_or_else(|_| path.clone()))
+            .or_insert(path);
+    }
+}
+
+/// `f(entry, is_dir, name)` for every entry of `dir`. A folder or an entry that exists and cannot be read goes to [`failed`] (an entry that
+/// vanished is quiet).
+fn for_each_entry(dir: &Path, tool: Option<super::results::Tool>, cx: &mut Cx, mut f: impl FnMut(&std::fs::DirEntry, bool, &str)) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
@@ -150,14 +156,16 @@ fn list(dir: &Path, prefix: &str, suffix: &str, tool: Option<super::results::Too
             return;
         }
     };
-    for e in entries.flatten() {
-        let name = e.file_name();
-        let Some(n) = name.to_str() else { continue };
-        if n.starts_with(prefix) && n.ends_with(suffix) && e.file_type().is_ok_and(|t| t.is_file()) {
-            // One file reached by two routes (the build folder inside the checkout) is read once: keyed by its real path.
-            let path = e.path();
-            into.entry(paddock_env::winpath::real(&path).unwrap_or_else(|_| path.clone()))
-                .or_insert(path);
+    for entry in entries {
+        match entry {
+            Ok(e) => match e.file_type() {
+                Ok(kind) => {
+                    let name = e.file_name();
+                    f(&e, kind.is_dir(), name.to_str().unwrap_or(""));
+                }
+                Err(err) => failed(&e.path(), &err, tool, cx),
+            },
+            Err(err) => failed(dir, &err, tool, cx),
         }
     }
 }
@@ -244,7 +252,10 @@ mod tests {
             "folders read grew with the build folders: {} against {}",
             a.folders, b.folders
         );
-        assert!(b.folders <= 40, "{}", b.folders);
+        // The listings, by hand: the build folder 4 (its `nextest/ci`, itself, and `nextest/ci` of `debug` and `nextest`); the checkout 1 (root)
+        // + apps 11 (apps 1, a 4, d 6) + crates 5 (crates 1, target: its `nextest/ci`, itself, `nextest/ci` of `debug` and `nextest`)
+        // + ui 4 (ui 1, ui/apps 1, a 1, its `.angular/vitest-results` 1) = 25. `node_modules` and a link are not listed.
+        assert_eq!(b.folders, 25);
         assert!(a.problems.is_empty() && b.problems.is_empty(), "{:?}", b.problems);
         let everything = walkdir_count(large.path());
         assert!(

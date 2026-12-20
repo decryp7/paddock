@@ -412,9 +412,15 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
             ));
             mine.extend(adapted.into_iter().filter(|l| !matches!(l, Line::End { .. })));
         }
-        // The folders that could not be listed: those of this tool's places, and ordinary ones (any tool's reports may lie below them).
+        // The folders that could not be listed: those of this tool's places always, and an ordinary folder (any tool's reports may lie below
+        // it) only for a tool that has a report in this job: its results are then not whole. A job that ran no such tool reads as "no tests",
+        // not as broken (the warning above names the folder either way).
         if tool != Tool::Playwright {
+            let had_report = read_any;
             for p in search_problems.iter().filter(|p| p.tool.is_none_or(|t| t == tool)) {
+                if p.tool.is_none() && !had_report {
+                    continue;
+                }
                 mine.push(Line::Problem { tool, why: p.why.clone() });
                 read_any = true;
             }
@@ -820,6 +826,65 @@ mod tests {
         let parsed = parse_lines(&std::fs::read_to_string(tmp.path().join("out").join(RESULTS_FILE)).unwrap()).unwrap();
         let (f, present) = findings_of(&parsed);
         assert!(present.contains(&Tool::Nextest) && f.broken.is_some(), "{f:?} {present:?}");
+    }
+
+    /// An ordinary folder of the checkout that cannot be listed is a `::warning::` with its path always, but a `problem` line only for a tool
+    /// that has a report in this job: a job with no test tool at all reads as "no tests", not as broken (the readers treat a tool with a
+    /// problem line as not measured). Control: the same folder next to a nextest report breaks nextest (and only nextest).
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_ordinary_folder_breaks_only_the_tools_that_ran() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("checkout");
+        let locked = root.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let restore = || std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if std::fs::read_dir(&locked).is_ok() {
+            restore();
+            paddock_testkit::not_measured!("this user can list a mode 000 folder (root)");
+        }
+        let args = |out: &str| WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join(out),
+            newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
+            discover: Some(root.clone()),
+            build_folder: None,
+            job_name: None,
+            attempt: None,
+            output: None,
+        };
+        // No test tool ran: the warning names the folder, and nothing is written, so nothing reads as broken.
+        let none = write_with(&args("none"), None).unwrap();
+        assert!(
+            none.text.contains("::warning::test-results:") && none.text.contains("locked"),
+            "{}",
+            none.text
+        );
+        assert!(
+            !tmp.path().join("none").join(RESULTS_FILE).exists(),
+            "a job with no report has no results file"
+        );
+        // A nextest report beside it: nextest is broken by the unknown folder, vitest (which did not run) has no lines at all.
+        let place = root.join("crates/target/nextest/ci");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("junit.xml"), include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        let some = write_with(&args("some"), None).unwrap();
+        restore();
+        assert!(
+            some.text.contains("::warning::test-results:") && some.text.contains("locked"),
+            "{}",
+            some.text
+        );
+        let parsed = parse_lines(&std::fs::read_to_string(tmp.path().join("some").join(RESULTS_FILE)).unwrap()).unwrap();
+        let (f, present) = findings_of(&parsed);
+        assert_eq!(present, vec![Tool::Nextest], "only the tool that ran has lines");
+        assert!(f.broken.is_some(), "{f:?}");
     }
 
     /// Every job that writes test results (uses the `job-record` action) also passes a step that makes the job's start marker (the
