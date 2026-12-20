@@ -707,6 +707,25 @@ mod tests {
         assert!(matches!(err, GraphError::Read { .. }) && err.to_string().contains("ui/package.json"));
     }
 
+    #[test]
+    fn the_planner_refuses_a_contract_that_holds_a_key_twice_with_its_path_and_both_lines() {
+        // Dyno's contract as it was on main until 2026-12-20, for an app and for a project of the root.
+        let old = include_str!("../../../conformance/test/fixtures/contract-key-twice.json");
+        for contract in ["apps/dyno/paddock.ci.json", "crates/paddock.ci.json"] {
+            let d = tempfile::tempdir().unwrap();
+            let at = d.path().join(contract);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, old).unwrap();
+            match read_graph(d.path(), &Tracked(vec![contract.into()])).err() {
+                Some(GraphError::Read { path, reason }) => assert!(
+                    path == contract && reason.starts_with("line 40: ") && reason.contains("already on line 22"),
+                    "{path}: {reason}"
+                ),
+                other => panic!("{contract}: {other:?}"),
+            }
+        }
+    }
+
     /// A repository whose HEAD commits `.gitea/workflows/ci.yml`.
     fn repo_with_workflow(d: &Path) {
         repo(d);

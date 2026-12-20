@@ -15,7 +15,6 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { parseContract } from '../src/util/fs.mjs';
 import { isMain } from '../src/util/is-main.mjs';
 import { parseYaml } from '../src/util/workflows.mjs';
 import { checkTag } from './check-tag.mjs';
@@ -72,9 +71,9 @@ export function checkVersion(app, tag, read) {
 
 /** The workflow that gates an app: `workflow` of its paddock.ci.json, else ci.yml (a leg of ci.yml; also the shared packages). */
 export function gateWorkflow(app, read) {
-  const path = `apps/${app}/paddock.ci.json`;
-  const text = app && read(path);
-  return (text && parseContract(path, text).workflow) || 'ci.yml';
+  // Lenient, not parseContract: `read` answers from another commit, the one to tag, and an older one holds a key twice.
+  const text = app && read(`apps/${app}/paddock.ci.json`);
+  return (text && JSON.parse(text).workflow) || 'ci.yml';
 }
 
 /** The workflow a tag starts: `publish.yml` for a `v*` tag, else `<app>-release.yml`, else the app's own workflow (Debrief's is debrief.yml). */

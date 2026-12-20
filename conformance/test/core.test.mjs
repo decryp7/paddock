@@ -143,15 +143,17 @@ test('cli: exit status, json, out file, job summary file, only, list, usage', as
 // The Rust readers are held to the same file and the same cases: tools/paddock-dev/tests/it/contracts.rs.
 test('a contract that holds a key twice is refused with the file, the key and the line, and so do its readers', () => {
   const old = readFileSync(join(import.meta.dirname, 'fixtures/contract-key-twice.json'), 'utf8');
-  const why = /apps\/dyno\/paddock\.ci\.json.*line 40.*"rustChecks".*line 22/;
-  assert.throws(() => parseContract('apps/dyno/paddock.ci.json', old), why);
-  assert.throws(() => gateWorkflow('dyno', () => old), why);
+  assert.throws(() => parseContract('apps/dyno/paddock.ci.json', old), /apps\/dyno\/paddock\.ci\.json.*line 40.*"rustChecks".*line 22/);
   assert.throws(() => contractText(old, []), /conformance\/paddock\.ci\.json.*line 40/);
-  for (const bad of ['{"a": 1, "a": 1}', '{"x": [{"b": {"a": 1, "a": 2}}]}', '{"a": {"b": [1]}, "c": 2, "a": 3}', '{"a": 1, "\\u0061": 2}', '{"a": "}\\" {", "a" : 2}']) {
-    assert.throws(() => parseContract('c.json', bad), /already on line 1/, bad);
+  // A tag request reads the commit to tag, and the commits of 2026-11-09 to 2026-12-20 hold this file: it answers.
+  assert.equal(gateWorkflow('dyno', () => old), 'ci.yml');
+
+  const { refused, accepted, invalid } = JSON.parse(readFileSync(join(import.meta.dirname, '../contract-key-cases.json'), 'utf8'));
+  for (const [name, list] of Object.entries({ refused, accepted, invalid })) assert.ok(list.length > 0, name);
+  for (const { text, key, line, first } of refused) {
+    const says = `line ${line}: the key ${key} is already on line ${first} of the same object`;
+    assert.throws(() => parseContract('c.json', text), (e) => e.message.startsWith('c.json is refused: ') && e.message.includes(says), text);
   }
-  for (const good of ['{"a": {"a": 1}, "b": {"a": 1}}', '[{"a": 1}, {"a": 2}]', '{"a": ["a", "a"], "b": "a"}', '{"a": "\\"a\\": 1, \\"a\\": 2"}', '{}']) {
-    assert.deepEqual(parseContract('c.json', good), JSON.parse(good), good);
-  }
-  assert.throws(() => parseContract('c.json', '{"a": 1'), SyntaxError);
+  for (const text of accepted) assert.deepEqual(parseContract('c.json', text), JSON.parse(text), text);
+  for (const text of invalid) assert.throws(() => parseContract('c.json', text), SyntaxError, text);
 });

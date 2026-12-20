@@ -5971,5 +5971,7 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   so the first list did not run for six weeks, and nothing said so.
 - **Fix:** one list, in the file's order. The readers of a contract of the checked-out tree refuse a key that one object holds twice, at any depth,
   with the file, the key and both lines: `ci_run::contract::parse` in Rust, `parseContract` in JavaScript, held to the same old file and the same
-  cases. The CI model is one of them, so the push and CI are red on it.
-- **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base), because older commits hold such a key.
+  cases (`conformance/contract-key-cases.json`). The CI model is one of them, so the push and CI are red on it.
+- **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
+  such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
+  a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.

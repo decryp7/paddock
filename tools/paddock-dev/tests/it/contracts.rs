@@ -82,30 +82,39 @@ fn the_readers_refuse_a_contract_that_holds_a_key_twice_with_the_file_the_key_an
     }
 }
 
+/// The table `parseContract` is held to as well (conformance/test/core.test.mjs).
+const KEY_CASES: &str = "conformance/contract-key-cases.json";
+
 #[test]
-fn a_key_is_twice_only_in_one_object_and_at_any_depth() {
+fn the_shared_case_table_gives_the_same_answers_as_the_javascript_reader() {
     use paddock_dev::ci_run::contract::parse_text;
-    for bad in [
-        r#"{"a": 1, "a": 1}"#,
-        r#"{"x": [{"b": {"a": 1, "a": 2}}]}"#,
-        r#"{"a": {"b": [1]}, "c": 2, "a": 3}"#,
-        // The same key in another spelling, and after text that only looks like JSON.
-        r#"{"a": 1, "\u0061": 2}"#,
-        r#"{"a": "}\" {", "a" : 2}"#,
-    ] {
-        let why = parse_text(bad).unwrap_err();
-        assert!(why.contains("already on line 1"), "{bad}: {why}");
+    let table = json(KEY_CASES);
+    let cases = |list: &str| {
+        let cases = table[list].as_array().unwrap_or_else(|| panic!("{KEY_CASES} has no {list}"));
+        assert!(!cases.is_empty(), "{list}");
+        cases.clone()
+    };
+    for case in cases("refused") {
+        let text = case["text"].as_str().unwrap();
+        let says = format!(
+            "line {}: the key {} is already on line {} of the same object",
+            case["line"],
+            case["key"].as_str().unwrap(),
+            case["first"]
+        );
+        let why = parse_text(text).unwrap_err();
+        assert!(why.starts_with(&says), "{text}: {why}");
     }
-    for good in [
-        r#"{"a": {"a": 1}, "b": {"a": 1}}"#,
-        r#"[{"a": 1}, {"a": 2}]"#,
-        r#"{"a": ["a", "a"], "b": "a"}"#,
-        r#"{"a": "\"a\": 1, \"a\": 2"}"#,
-        "{}",
-    ] {
-        assert_eq!(parse_text(good).unwrap(), serde_json::from_str::<Value>(good).unwrap(), "{good}");
+    for case in cases("accepted") {
+        let text = case.as_str().unwrap();
+        assert_eq!(parse_text(text).unwrap(), serde_json::from_str::<Value>(text).unwrap(), "{text}");
     }
-    assert!(parse_text(r#"{"a": 1"#).unwrap_err().contains("not valid JSON"));
+    for case in cases("invalid") {
+        assert!(
+            parse_text(case.as_str().unwrap()).unwrap_err().starts_with("not valid JSON"),
+            "{case}"
+        );
+    }
 }
 
 #[test]
