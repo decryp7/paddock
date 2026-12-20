@@ -84,14 +84,11 @@ fn activation_only(git: &Git, first: &str, result: &str, message: &str) -> bool 
         && (new.reason == old.reason || new.reason == format!("rule 54 throwaway: {}", old.reason))
 }
 
+/// The blob ids of the first parent and of the base, by path.
+type BlobSides = (HashMap<String, String>, HashMap<String, String>);
+
 /// Whether the first parent changed `file` since `base`, from the two blob listings (read once, on first use).
-fn touched_by_branch(
-    sides: &mut Option<(HashMap<String, String>, HashMap<String, String>)>,
-    git: &Git,
-    first: &str,
-    base: &str,
-    file: &str,
-) -> Result<bool, String> {
+fn touched_by_branch(sides: &mut Option<BlobSides>, git: &Git, first: &str, base: &str, file: &str) -> Result<bool, String> {
     let (first_ids, base_ids) = match sides {
         Some(s) => s,
         None => sides.insert((git.blob_ids(first)?, git.blob_ids(base)?)),
@@ -115,7 +112,7 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
     let diffs: HashMap<&str, &[Hunk]> = to_result.iter().map(|f| (f.old(), f.hunks.as_slice())).collect();
     let mut blobs: Option<(HashMap<String, String>, HashMap<String, String>)> = None;
     // The first parent's and the base's blobs, and whether the merged-in side is main: read only when a file looks like a revert.
-    let mut sides: Option<(HashMap<String, String>, HashMap<String, String>)> = None;
+    let mut sides: Option<BlobSides> = None;
     let mut is_main: Option<bool> = None;
     let mut flagged = Vec::new();
     // Files that look like reverts by their lines, with the blobs the stale-tree test needs: judged together afterwards.
