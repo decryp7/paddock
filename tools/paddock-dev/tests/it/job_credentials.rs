@@ -1,25 +1,30 @@
 //! Who sees a CI job's credentials (ER-54). A job is judged from its first step that runs code of npm packages, also when that step is inside a
-//! shared action or a script of [`SCRIPTS`]: an install (with `--ignore-scripts` too: its packages are imported later), `npx`, `yarn`, `pnpm`, `ng`,
-//! `npm run`, or `node` after a step that brings `node_modules`. A process a package starts lives until the job ends and can read the starting
+//! shared action or a script of [`SCRIPTS`]: an install (with `--ignore-scripts` too: its packages are imported later), `npx`, `yarn`, `pnpm`, `bun`,
+//! `ng`, `npm run`, `cargo tauri`, a program from `node_modules/.bin`, a `./dev` command that starts npm itself ([`dev_starts_npm`]), or `node`
+//! after a step that brings `node_modules`. A process a package starts lives until the job ends and can read the starting
 //! environment of every later step (`/proc/<pid>/environ`), so what counts is the position, not what a later step runs:
 //!
 //! - no secret is given to the whole job, to that first step or to any step after it;
-//! - from that step on, every `run:` step, those inside shared actions too, sets `ACTIONS_RUNTIME_TOKEN: ''` in its `env:`, but for the ones
-//!   [`NEEDS_CACHE_TOKEN`] names. `unset` and `env -u` clean only the child: the step's shell keeps the runner's value;
+//! - from that step on, every `run:` step, those inside shared actions too, sets `ACTIONS_RUNTIME_TOKEN: ''` in its `env:`, without an
+//!   exception. `unset` and `env -u` clean only the child: the step's shell keeps the runner's value;
 //! - the download credential of `./dev` goes only to the steps that make `./dev` and to steps that are one `./dev` command, and every step that
 //!   makes `./dev` before the first package step has it. The first one fetches the tool and records the answer for the job
 //!   (`PADDOCK_DEV_JOB_DOWNLOAD`, conformance/ci/dev-tool-cache.sh); a step that lost it would not fail, it would build the tool from source.
+//!   A job with legs that may not download gives it on the other legs only;
+//! - a shared action this check can't find or read is a finding: nobody would know what it runs.
 //!
 //! In every workflow, shared action, script of [`SCRIPTS`] and the launcher `dev`: no line writes one of these tokens to `GITHUB_ENV`, no job passes
 //! the download credential on under another name, and a compile cache server starts without them (`./dev` itself starts one through
 //! `ci_tool::ToolCall`, whose children get no secret). The compile cache's keys are conformance C141's.
 //!
-//! Not seen: foreign Rust code (build scripts) in a job without npm packages; a script outside [`SCRIPTS`]. Seen by nobody here, and open:
+//! Not seen: foreign Rust code (build scripts, macros), which does not count as package code in any job, so a build before the first npm step may
+//! have a credential beside it; a script outside [`SCRIPTS`], one that another script calls, and what a `.mjs` file starts. Open:
 //! - a `uses:` step of somebody else's action after the packages (upload an artifact, save a cache) has the runner's cache token, and a process left
 //!   behind can read it there. That token writes this run's artifacts and its branch's cache, no package;
 //! - the job's git token, which a checkout without `persist-credentials: false` leaves in `.git/config`: branch `ci/job-permissions`;
-//! - the host's kept folders with `./dev` and the toolchain, which a package of one job can change for the next: the tool's bytes are checked before
-//!   use (conformance/ci/dev-tool-cache.sh), by a program from the same host: branch `fix/kept-tool-not-writable`.
+//! - the host's kept folders with `./dev` and the toolchain, which a package of one job can change for the next. Nobody checks the kept tool's
+//!   bytes: it is started and says itself which hash it is for (`is_for_hash` in `dev`), and a forged one can say the same. Branch
+//!   `fix/kept-tool-not-writable`, before the first release (docs/adr/amendments/0085-2026-12-21-before-the-first-release.md).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +35,8 @@ use yaml_rust2::{Yaml, YamlLoader};
 const TOOL_ACTIONS: [&str; 3] = ["build-jobs", "job-isolation", "setup-rust"];
 const DOWNLOAD: &str = "BUILD_INPUTS_TOKEN";
 const CACHE_TOKEN: &str = "ACTIONS_RUNTIME_TOKEN";
+/// A job's `PADDOCK_DEV_DOWNLOAD` when every one of its legs may download, but on a tag.
+const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}";
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
@@ -62,9 +69,6 @@ const EXPECTED: [&str; 22] = [
 /// file does not have is red: the list only shrinks.
 const OPEN_LIST: &str = "tools/paddock-dev/tests/it/job_credentials_open.txt";
 
-/// The `run:` steps after the first package step that need the runner's cache token: file, job, step, why. None does today.
-const NEEDS_CACHE_TOKEN: [(&str, &str, &str, &str); 0] = [];
-
 /// The folders whose scripts the workflows run.
 const SCRIPTS: [&str; 4] = ["conformance/ci", "scripts", "scripts/demo", "apps/debrief/scripts/ci"];
 
@@ -73,6 +77,8 @@ const SCRIPTS: [&str; 4] = ["conformance/ci", "scripts", "scripts/demo", "apps/d
 pub struct Shared {
     actions: BTreeMap<String, Yaml>,
     scripts: BTreeMap<String, String>,
+    /// What `./dev ci run <project>` starts, by project: the commands of its contract.
+    contracts: BTreeMap<String, String>,
     /// The text of `./dev`, which starts a compile cache server of its own to build itself.
     launcher: String,
 }
@@ -93,10 +99,20 @@ fn root() -> PathBuf {
 impl Shared {
     pub fn of_the_tree() -> Shared {
         let mut out = Shared::default();
-        for dir in std::fs::read_dir(root().join(".gitea/actions")).unwrap().map(|e| e.unwrap().path()) {
-            if let Ok(text) = std::fs::read_to_string(dir.join("action.yml")) {
-                out.actions
-                    .insert(dir.file_name().unwrap().to_string_lossy().into_owned(), parse(&text));
+        let (tree, mut files) = (root(), Vec::new());
+        crate::workflow_steps::yaml_below(&tree, &tree.join(".gitea/actions"), &mut files);
+        for (name, text) in files {
+            let name = name.strip_prefix(".gitea/actions/").unwrap();
+            if let Some(action) = name.strip_suffix("/action.yml").or(name.strip_suffix("/action.yaml")) {
+                out.actions.insert(action.to_string(), parse(&text));
+            }
+        }
+        for dir in [tree.clone(), tree.join("apps")] {
+            for folder in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if let Ok(text) = std::fs::read_to_string(folder.join("paddock.ci.json")) {
+                    let project = folder.file_name().unwrap().to_string_lossy().into_owned();
+                    out.contracts.insert(project, commands(&serde_json::from_str(&text).unwrap()));
+                }
             }
         }
         for folder in SCRIPTS {
@@ -111,20 +127,18 @@ impl Shared {
         }
         out.launcher = std::fs::read_to_string(root().join("dev")).unwrap();
         assert!(
-            out.actions.len() > 10 && out.scripts.len() > 5,
-            "the shared actions and scripts moved"
+            out.actions.len() > 10 && out.scripts.len() > 5 && out.contracts.len() > 10,
+            "the shared actions, scripts and contracts moved"
         );
         out
     }
 
     /// Whether `run` runs code of npm packages, itself or in a shared script it names. `brought`: `node_modules` is there already.
     fn runs_packages(&self, run: &str, brought: bool) -> bool {
+        let starts = |code: &str| installs(code, brought) || dev_starts_npm(code, &self.contracts, brought);
         let code = code_of(run);
-        installs(&code, brought)
-            || self
-                .scripts
-                .iter()
-                .any(|(name, text)| code.contains(name.as_str()) && installs(&code_of(text), brought))
+        let mut named = self.scripts.iter().filter(|(name, _)| code.contains(name.as_str()));
+        starts(&code) || named.any(|(_, text)| starts(&code_of(text)))
     }
 
     /// The `run:` steps of `steps`, those of the shared actions in their place.
@@ -148,6 +162,20 @@ impl Shared {
             }],
         };
         steps.iter().enumerate().flat_map(inner).collect()
+    }
+
+    /// The steps that use a local action this check can't find or read. Gitea would run it, with whatever is in it.
+    fn unread(&self, steps: &[Yaml]) -> Vec<String> {
+        let unknown = |a: &str| self.actions.get(a).is_none_or(|a| a["runs"]["steps"].as_vec().is_none());
+        let found = steps.iter().filter(|s| local_action(s).is_some_and(unknown));
+        found
+            .map(|s| {
+                format!(
+                    "step {:?} uses an action this check can't find or read",
+                    s["uses"].as_str().unwrap_or("?")
+                )
+            })
+            .collect()
     }
 
     /// The steps from the first one that runs package code on.
@@ -178,10 +206,65 @@ fn list(node: &Yaml) -> &[Yaml] {
     node.as_vec().map(Vec::as_slice).unwrap_or_default()
 }
 
+/// The local action a step uses, by its path below `.gitea/actions`; one anywhere else keeps its whole path, which no known action has.
 fn local_action(step: &Yaml) -> Option<&str> {
+    let uses = step["uses"].as_str().filter(|u| u.starts_with('.'))?;
+    let path = uses.strip_prefix("./").unwrap_or(uses);
     // A release job has the kit in a checkout of its own.
-    let path = step["uses"].as_str()?.strip_prefix("./")?;
-    path.strip_prefix(".paddock/").unwrap_or(path).strip_prefix(".gitea/actions/")
+    let path = path.strip_prefix(".paddock/").unwrap_or(path);
+    Some(path.strip_prefix(".gitea/actions/").unwrap_or(uses))
+}
+
+/// Every command of a contract, one per line. A comment (`$comment`) is none.
+fn commands(contract: &serde_json::Value) -> String {
+    match contract {
+        serde_json::Value::String(s) => format!("{s}\n"),
+        serde_json::Value::Array(a) => a.iter().map(commands).collect(),
+        serde_json::Value::Object(o) => o.iter().filter(|(k, _)| !k.starts_with('$')).map(|(_, v)| commands(v)).collect(),
+        _ => String::new(),
+    }
+}
+
+/// The words of each command in a shell text, without quotes around them. A command about a program starts none and is left out:
+/// `command -v npm`, `echo "npm ci ..."`.
+fn words_of(code: &str) -> Vec<Vec<String>> {
+    // A message may hold a `;` or a bracket of its own; one with a substitution in it is kept, since that runs.
+    let message = Regex::new(r#"\b(echo|printf)(\s+)"((?:[^"\\`]|\\.)*)""#).unwrap();
+    let without = |m: &regex::Captures| if m[3].contains("$(") { m[0].to_string() } else { m[1].to_string() };
+    // node-caches' summary: `npm` is the name of the line here, not a program.
+    let code = message.replace_all(code, without).replace(r#"bash "$r" line npm "$NPM_KEY""#, "");
+    let about = |words: &Vec<String>| {
+        let first: Vec<&str> = words.iter().take(2).map(String::as_str).collect();
+        matches!(first[..], ["echo" | "printf" | "which" | "type", ..] | ["command", "-v" | "-V"])
+    };
+    let commands = code.split(['\n', ';', '&', '|', '(', ')', '`']);
+    commands
+        .map(|c| c.split_whitespace().map(|w| w.trim_matches(['"', '\'']).to_string()).collect())
+        .filter(|words| !about(words))
+        .collect()
+}
+
+/// The program a word names: its file name, without Windows' endings.
+fn program(word: &str) -> &str {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or_default();
+    [".cmd", ".exe", ".ps1"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name)
+}
+
+/// Whether a `./dev` command in `code` starts npm or programs of its packages: an install, what makes a worktree ready, the generators, the dry run
+/// and the pack of a publish, and a project's commands when its contract has any. A project that is not written out may be any of them.
+fn dev_starts_npm(code: &str, contracts: &BTreeMap<String, String>, brought: bool) -> bool {
+    let starts = |rest: &[&str]| match rest {
+        ["deps", "install" | "ui", ..] | ["gen", "check", ..] | ["worktree", "ready" | "add", ..] => true,
+        // `--versions` only reads the registry, and `--publish` takes packed files and runs no script of theirs.
+        ["packages", "publish", flags @ ..] => !flags.iter().any(|f| ["--versions", "--publish"].contains(f)),
+        ["ci", "run", project, ..] => contracts.get(*project).is_none_or(|c| installs(&code_of(c), brought)),
+        _ => false,
+    };
+    let of_dev = |words: &Vec<String>| {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        (1..words.len()).any(|n| program(words[n - 1]) == "dev" && starts(&words[n..]))
+    };
+    words_of(code).iter().any(of_dev)
 }
 
 /// `run` without its comment lines, each command on one line.
@@ -196,29 +279,17 @@ fn code_of(run: &str) -> String {
 fn installs(code: &str, brought: bool) -> bool {
     // What npm does without a package's code. Any other word, or an option's value before it, counts.
     const ONLY_READS: [&str; 7] = ["--version", "-v", "config", "view", "ping", "whoami", "help"];
-    // A message may hold a `;` or a bracket of its own; one with a substitution in it is kept, since that runs.
-    let message = Regex::new(r#"\b(echo|printf)(\s+)"((?:[^"\\`]|\\.)*)""#).unwrap();
-    let code = message.replace_all(
-        code,
-        |m: &regex::Captures| if m[3].contains("$(") { m[0].to_string() } else { m[1].to_string() },
-    );
-    // node-caches' summary: `npm` is the name of the line here, not a program.
-    let code = code.replace(r#"bash "$r" line npm "$NPM_KEY""#, "");
-    code.split(['\n', ';', '&', '|', '(', ')', '`']).any(|command| {
-        let words: Vec<&str> = command.split_whitespace().map(|w| w.trim_matches(['"', '\''])).collect();
-        let base = |w: &str| w.rsplit('/').next().unwrap_or_default().to_string();
-        // What a command is about, not what it starts: `command -v npm`, `echo "npm ci ..."`.
-        if matches!(words[..], ["echo" | "printf" | "which" | "type", ..] | ["command", "-v" | "-V", ..]) {
-            return false;
-        }
-        let deps = words
-            .windows(3)
-            .any(|w| base(w[0]) == "dev" && w[1] == "deps" && matches!(w[2], "install" | "ui"));
-        deps || words.iter().enumerate().any(|(n, w)| match base(w).as_str() {
-            "npx" | "yarn" | "pnpm" | "ng" => true,
-            "npm" => words.get(n + 1).is_some_and(|next| !ONLY_READS.contains(next)),
-            "node" => brought && words.get(n + 1).is_some_and(|next| !ONLY_READS.contains(next)),
-            _ => false,
+    words_of(code).iter().any(|words| {
+        words.iter().enumerate().any(|(n, w)| {
+            let next = words.get(n + 1);
+            let runs = || next.is_some_and(|next| !ONLY_READS.contains(&next.as_str()));
+            match program(w) {
+                "npx" | "yarn" | "pnpm" | "ng" | "bunx" => true,
+                "npm" | "bun" => runs(),
+                "node" => brought && runs(),
+                "cargo" => next.is_some_and(|next| next == "tauri"),
+                _ => w.replace('\\', "/").contains("node_modules/.bin/"),
+            }
         })
     })
 }
@@ -307,6 +378,24 @@ pub fn problems(doc: &Yaml, shared: &Shared) -> Found {
                 .into_iter()
                 .for_each(&mut say);
         }
+        shared.unread(steps).into_iter().for_each(&mut say);
+        // Legs that may not download get no credential for it: the job's setting is not the plain rule for a tag.
+        let setting = job["env"]["PADDOCK_DEV_DOWNLOAD"].as_str().unwrap_or_default();
+        let on_every_leg = |s: &&Yaml| {
+            let mut texts = Vec::new();
+            strings(&s["env"], &mut texts);
+            texts
+                .iter()
+                .any(|t| secrets(&Yaml::String(t.to_string())).contains(DOWNLOAD) && !t.contains("&& secrets"))
+        };
+        if !["", TAG_RULE].contains(&setting) {
+            for s in steps.iter().filter(on_every_leg) {
+                say(format!(
+                    "step {:?} gets the download credential on a leg that may not download",
+                    step_name(s)
+                ));
+            }
+        }
         let exposed = shared.exposed_steps(steps);
         let Some(first) = exposed.first().map(|l| l.at) else {
             continue;
@@ -393,6 +482,7 @@ fn shared_problems(shared: &Shared) -> Vec<String> {
     let mut out = Vec::new();
     for (name, action) in &shared.actions {
         let steps = list(&action["runs"]["steps"]);
+        out.extend(shared.unread(steps).into_iter().map(|p| format!("{name}: {p}")));
         out.extend(
             shared
                 .exposed_steps(steps)
@@ -434,11 +524,6 @@ fn no_workflow_shows_a_credential_to_the_packages_it_runs() {
         jobs.extend(found.jobs.iter().map(|j| format!("{file} {j}")));
         bad.extend(found.problems.iter().map(|p| format!("{file} {p}")));
     }
-    bad.retain(|b| {
-        !NEEDS_CACHE_TOKEN
-            .iter()
-            .any(|(f, j, step, _)| b.starts_with(&format!("{f} {j}: step {step:?} runs package code or comes after it")))
-    });
     let open = open_findings(&std::fs::read_to_string(root().join(OPEN_LIST)).unwrap());
     let gone: Vec<_> = open.iter().filter(|p| !bad.contains(p)).collect();
     bad.retain(|b| !open.contains(b));
@@ -505,6 +590,11 @@ fn the_open_findings_never_grow() {
 fn each_way_to_show_or_lose_a_credential_is_found() {
     let shared = Shared {
         actions: BTreeMap::from([
+            ("build-jobs".to_string(), parse("runs: { steps: [] }\n")),
+            ("job-isolation".to_string(), parse("runs: { steps: [] }\n")),
+            ("setup-rust".to_string(), parse("runs: { steps: [] }\n")),
+            ("group/nested".to_string(), parse("runs: { steps: [{ run: npm ci }] }\n")),
+            ("in-node".to_string(), parse("runs: { using: node20, main: a.js }\n")),
             (
                 "ui-install".to_string(),
                 parse("runs:\n  steps:\n    - run: npm ci\n      env: { ACTIONS_RUNTIME_TOKEN: '' }\n"),
@@ -524,6 +614,11 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
             "conformance/ci/bundle.sh".to_string(),
             "set -e\n(cd \"$root\" && npm ci)\n".to_string(),
         )]),
+        contracts: BTreeMap::from([
+            ("ui".to_string(), "npm run lint\n".to_string()),
+            ("crates".to_string(), "cargo fmt --all --check\n".to_string()),
+            ("tools".to_string(), "node --test tools/test/*.test.mjs\n".to_string()),
+        ]),
         launcher: String::new(),
     };
     let token = "env: { PADDOCK_DEV_TOKEN: \"${{ secrets.BUILD_INPUTS_TOKEN }}\" }";
@@ -566,7 +661,7 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
             &[
                 tool,
                 ("", "run: echo \"Next (or later; npm ci)\" && command -v npm && npm --version"),
-                (token, "run: ./dev ci run ui lint"),
+                (token, "run: ./dev ci run crates fmt"),
                 ("", "run: node scripts/plan.mjs"),
                 install,
             ],
@@ -619,7 +714,7 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
             "does not make ./dev",
         ),
         (
-            job("", &[tool, install, (token, "run: ./dev ci run ui lint")]),
+            job("", &[tool, install, (token, "run: ./dev ci run crates fmt")]),
             "after package code has run",
         ),
         (
@@ -665,6 +760,28 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
         (
             job("", &[(other, "uses: ./.paddock/.gitea/actions/ui-install")]),
             "runs package code and gets SIGNING_KEY",
+        ),
+        // An action nobody read: not there, not below `.gitea/actions`, a `/` at its end, or one that is no list of steps.
+        (job("", &[("", "uses: ./.gitea/actions/gone")]), "can't find or read"),
+        (job("", &[("", "uses: ./tools/setup-rust")]), "can't find or read"),
+        (job("", &[("", "uses: ./.gitea/actions/late/")]), "can't find or read"),
+        (job("", &[("", "uses: ../late")]), "can't find or read"),
+        (job("", &[("", "uses: ./.gitea/actions/in-node")]), "can't find or read"),
+        (
+            job("", &[("", "uses: ./.gitea/actions/group/nested")]),
+            "sees the runner's cache token",
+        ),
+        // A leg that may not download.
+        (
+            job(
+                "env: { PADDOCK_DEV_DOWNLOAD: \"${{ matrix.os != 'ubuntu-latest' && '0' || '' }}\" }",
+                &[tool],
+            ),
+            "on a leg that may not download",
+        ),
+        (
+            job("env: { PADDOCK_DEV_DOWNLOAD: \"0\" }", &[tool]),
+            "on a leg that may not download",
         ),
         // Its packages are imported later.
         (job("", &[("", "run: npm ci --ignore-scripts")]), "sees the runner's cache token"),
@@ -712,6 +829,51 @@ fn each_way_to_show_or_lose_a_credential_is_found() {
     }
 }
 
+/// What counts as package code, command by command.
+#[test]
+fn the_commands_that_start_package_code_are_known() {
+    let contracts = BTreeMap::from([
+        ("ui".to_string(), "npm run lint\n".to_string()),
+        ("crates".to_string(), "cargo test\n".to_string()),
+        ("tools".to_string(), "node --test a.mjs\n".to_string()),
+    ]);
+    let shared = Shared {
+        contracts,
+        ..Shared::default()
+    };
+    for (run, alone, brought) in [
+        ("npm.cmd ci", true, true),
+        ("C:\\node\\npm.cmd ci", true, true),
+        ("bun install", true, true),
+        ("bun --version", false, false),
+        ("bunx a-tool", true, true),
+        ("cargo tauri build", true, true),
+        ("cargo build --locked", false, false),
+        ("ui/node_modules/.bin/ng build", true, true),
+        ("\"$PWD/node_modules/.bin/eslint\" .", true, true),
+        ("./dev ci run ui lint", true, true),
+        ("./dev ci run crates tests", false, false),
+        ("./dev ci run tools tests", false, true),
+        ("./dev ci run \"$APP\" checks", true, true),
+        ("./dev packages publish --pack", true, true),
+        ("./dev packages publish", true, true),
+        ("./dev packages publish --root x --versions", false, false),
+        ("./dev gen check --all", true, true),
+        ("./dev worktree ready --needs node-modules", true, true),
+        ("./dev deps ui", true, true),
+        ("./dev plan origin/main", false, false),
+        ("./dev audit npm", false, false),
+        ("echo \"Next: run ./dev deps install\"", false, false),
+        ("node a.mjs", false, true),
+    ] {
+        let got = (shared.runs_packages(run, false), shared.runs_packages(run, true));
+        assert_eq!(got, (alone, brought), "{run}");
+    }
+    // A comment in a contract starts nothing.
+    let contract = serde_json::json!({ "$comment": "npm ci", "npm": "app", "checks": ["cargo test", "npm test"] });
+    assert_eq!(commands(&contract), "app\ncargo test\nnpm test\n");
+}
+
 /// The same on the real files: each change that takes a protection away is found.
 #[test]
 fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
@@ -744,13 +906,26 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
             "ci.yml",
             ui_step.to_string(),
             format!("{ui_step}{token}"),
-            "after package code has run",
+            "step \"Contrast and CVD checks\" runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
             "ci.yml",
             lint.to_string(),
             format!("{lint}          K: ${{{{ secrets['BUILD_INPUTS_TOKEN'] }}}}\n"),
-            "gets BUILD_INPUTS_TOKEN after package code has run",
+            "step \"Lint\" runs package code and gets BUILD_INPUTS_TOKEN",
+        ),
+        (
+            "app-release.yml",
+            "!startsWith(github.ref, 'refs/tags/') && inputs.rehearsal != true && matrix.os == 'ubuntu-latest' && secrets.BUILD_INPUTS_TOKEN || ''"
+                .to_string(),
+            "secrets.BUILD_INPUTS_TOKEN".to_string(),
+            "bundle: step \"./.gitea/actions/build-jobs\" gets the download credential on a leg that may not download",
+        ),
+        (
+            "ci.yml",
+            "uses: ./.gitea/actions/setup-rust\n".to_string(),
+            "uses: ./.gitea/actions/setup-rust2\n".to_string(),
+            "step \"./.gitea/actions/setup-rust2\" uses an action this check can't find or read",
         ),
     ] {
         let text = &flows[file];

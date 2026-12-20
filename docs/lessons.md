@@ -5884,8 +5884,9 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   (`PADDOCK_DEV_JOB_DOWNLOAD`), and later steps run the tool it fetched. A step that did not find it prints `dev: building paddock-dev <hash>`.
 - **Open:** the two lines of `job_credentials_open.txt` (the signing job); the git token a checkout leaves on disk (branch `ci/job-permissions`); actions
   of others after the packages, which keep the runner's cache token; the kept `./dev` tool, which any job of a host can replace (branch
-  `fix/kept-tool-not-writable`, after the signing job and before the first release); and the jobs that only build Rust and have the
-  download token for the whole job: build scripts are foreign code too.
+  `fix/kept-tool-not-writable`, after the signing job and before the first release:
+  [amendment to ADR 0085](adr/amendments/0085-2026-12-21-before-the-first-release.md)); and Rust build scripts, which are foreign code
+  too and which the check does not count.
 
 - **A helper that outlives its step keeps that step's credentials (2026-12-20).** CI's slot holder and the guard in front of the compile
   cache were started from steps that have the download token, the runner's token or the store's keys. Both inherited all of it and ran until
