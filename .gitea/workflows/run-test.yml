@@ -126,7 +126,10 @@ jobs:
             if [ "$OS" != linux ]; then echo "::error::a browser test runs on linux only (the CI image holds Playwright's browsers), not '$OS'. Next: pass os linux"; exit 1; fi
             case "$APP" in ''|[.-]*|*[!A-Za-z0-9._-]*) echo "::error::app '$APP' is not a folder name under apps/. Next: pass e.g. dyno"; exit 1;; esac
             case "$PROJECT" in ''|[.-]*|*[!A-Za-z0-9._-]*) echo "::error::project '$PROJECT' is not a Playwright project name. Next: pass e.g. webkit"; exit 1;; esac
-            case "${SPEC%:*}" in ''|/*|[.-]*|*/[./-]*|*[!A-Za-z0-9._/-]*) echo "::error::spec '$SPEC' is not a test file and its line. Next: pass e.g. e2e/flows.spec.ts:743"; exit 1;; *.ts|*.js|*.mjs) ;; *) echo "::error::spec '$SPEC' names no .ts, .js or .mjs file. Next: pass e.g. e2e/flows.spec.ts:743"; exit 1;; esac
+            case "${SPEC%:*}" in ''|/*|[.-]*|*/[./-]*|*[!A-Za-z0-9._/-]*) echo "::error::spec '$SPEC' is not a test file and its line. Next: pass e.g. e2e/flows.spec.ts:743"; exit 1;; esac
+            # The ending by itself: the planner reads a pattern of file endings here as scripts this step runs (tree.rs, the graph_ tests).
+            ending="${SPEC%:*}"; ending="${ending##*.}"
+            case "$ending" in ts|js|mjs) ;; *) echo "::error::spec '$SPEC' names no .ts, .js or .mjs file. Next: pass e.g. e2e/flows.spec.ts:743"; exit 1;; esac
             case "${SPEC##*:}" in ''|0*|*[!0-9]*) echo "::error::spec '$SPEC' names no line. Next: pass e.g. e2e/flows.spec.ts:743"; exit 1;; esac
             case "$STRESS" in ''|0*|*[!0-9]*|????*) echo "::error::stress must be a whole number from 1 to 200 for a browser test, got '$STRESS'"; exit 1;; esac
             if [ "$STRESS" -gt 200 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 200 for a browser test"; exit 1; fi
