@@ -27,6 +27,10 @@ on:
         required: false
         default: ""
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 env:
   # The fallback switch of conformance/ci/kit.sh (WP-1), as in ci.yml: the shared actions call kit.sh.
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}

@@ -53,6 +53,10 @@ on:
         required: false
         default: ""
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 env:
   # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
@@ -82,6 +86,9 @@ jobs:
   # `bundles: true`, never for a branch or pull request run.
   plan:
     name: plan
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -113,6 +120,7 @@ jobs:
       # The whole history: the plan's base can be any older commit.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 0
       # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
       - uses: ./.gitea/actions/dev-tool-cache
@@ -273,6 +281,8 @@ jobs:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: ./.gitea/actions/setup-rust
         with:
@@ -327,6 +337,8 @@ jobs:
       DEBRIEF_BROWSER_NO_SANDBOX: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # The job's own temp and socket folders (ER-14; on the host runners job-isolation's acquire makes the same): the tests
       # and the leak check never touch a folder other runs use. The socket folder goes with the job's last step.
@@ -443,6 +455,8 @@ jobs:
         working-directory: apps/debrief
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
@@ -550,6 +564,8 @@ jobs:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: ./.gitea/actions/setup-rust
         with:
@@ -734,6 +750,8 @@ jobs:
         working-directory: apps/debrief/app
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # Vitest uses its own default number of workers (user decision 652; run 8753 had 29 beside five other lanes and its slowest specs ran past
       # the 20 s test timeout: the old share is gone, see docs/lessons.md).
@@ -843,6 +861,8 @@ jobs:
         working-directory: apps/debrief/app
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # Playwright's workers are the config's own count (2 in Debrief's config); no share of the host is computed.
       - uses: ./.gitea/actions/build-jobs
@@ -918,6 +938,8 @@ jobs:
     # are required. Each run keeps Debrief's folders in a temp DEBRIEF_DATA_DIR (see app/e2e-tauri/wdio.conf.ts).
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # Host-mode Windows runners may not have Git's bash on PATH; actions and `shell: bash` need it. The npm cache lives in
       # a host folder that outlives the job (npm ci then installs from disk).
@@ -1197,6 +1219,8 @@ jobs:
         working-directory: apps/debrief
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # Host-mode Windows runners may not have Git's bash on PATH; actions and `shell: bash` need it.
       - name: Git bash on PATH (Windows)
@@ -1476,6 +1500,8 @@ jobs:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: ./.gitea/actions/keychain
         with:

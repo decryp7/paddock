@@ -48,6 +48,10 @@ on:
         type: boolean
         default: true
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 concurrency:
   group: dev-tool-${{ github.ref }}
   cancel-in-progress: false
@@ -62,6 +66,9 @@ jobs:
   gate:
     name: gate (no train in CI?)
     if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'schedule' }}
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3

@@ -28,6 +28,10 @@ on:
         type: boolean
         default: true
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -136,6 +140,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # The Linux leg runs in the garage image (only `stable`): use it as it is, instead of downloading the pinned version named by
       # rust-toolchain.toml on every run. First, because build-jobs and job-isolation build ./dev (RUSTUP_TOOLCHAIN outranks the file).
@@ -237,6 +243,8 @@ jobs:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: ./.gitea/actions/keychain
         with:

@@ -187,8 +187,9 @@ test('plan action: the tag pattern is the app\'s, and a tagged main commit is sk
   const dir = mkdtempSync(join(tmpdir(), 'plan-action-'));
   try {
     mkdirSync(join(dir, 'bin'));
-    writeFileSync(join(dir, 'bin', 'git'), '#!/bin/sh\necho "$@" >> "$GIT_LOG"\nprintf "%s\\n" "$TAGGED"\n');
+    writeFileSync(join(dir, 'bin', 'git'), '#!/bin/sh\necho "$@" >> "$GIT_LOG"\n[ -z "$GIT_FAILS" ] || { echo "fatal: $GIT_FAILS" >&2; exit 128; }\nprintf "%s\\n" "$TAGGED"\n');
     chmodSync(join(dir, 'bin', 'git'), 0o755);
+    let warned = false;
     const run = (env) => {
       const out = join(dir, 'out');
       writeFileSync(out, '');
@@ -200,8 +201,11 @@ test('plan action: the tag pattern is the app\'s, and a tagged main commit is sk
       const outputs = parseOutputs(readFileSync(out, 'utf8'));
       // Not a scheduled run: never ended early for a train (./dev ci schedule-skip is not asked).
       assert.equal(outputs['train-skip'], 'false', JSON.stringify(outputs));
+      warned = /::warning::plan: the tags of origin could not be listed \(fatal: no login\)/.test(r.stdout);
       return `run=${outputs.run}`;
     };
+    assert.equal(run({ GIT_FAILS: 'no login' }), 'run=true');
+    assert.ok(warned, 'a list that cannot be read is said, never taken for "no tag"');
     assert.equal(run({ TAGGED: 'abc123\trefs/tags/pitcrew-v1.0.3' }), 'run=false');
     assert.match(readFileSync(join(dir, 'git.log'), 'utf8'), /ls-remote --tags origin refs\/tags\/pitcrew-v\*/, 'only the app\'s tags are asked for');
     assert.equal(run({ TAGGED: 'def456\trefs/tags/pitcrew-v1.0.2' }), 'run=true');
