@@ -2357,16 +2357,47 @@ Remove folders that are merged or stale-pushed and not live. A dry run unless --
 Usage: dev disk clean [OPTIONS]
 
 Options:
-      --json                     Write exactly one JSON object to standard output (errors included)
-      --root <ROOTS>             A root to look in (repeatable; default PADDOCK_DISK_ROOTS, else the dev-targets folder: PADDOCK_DEV_TARGETS, else the parent of `git config paddock.worktreeRoot`)
-      --index <INDEX>            The SQLite usage index (default PADDOCK_DISK_INDEX, else .paddock-disk.sqlite in the dev-targets folder)
-      --warn-gib <WARN_GIB>      Warn below this many GiB free (default PADDOCK_DISK_WARN_GIB, else 200)
-      --refuse-gib <REFUSE_GIB>  Refuse below this many GiB free (default PADDOCK_DISK_REFUSE_GIB, else 50)
-      --live-hours <LIVE_HOURS>  A folder used in the last N hours is live (default PADDOCK_DISK_LIVE_HOURS, else 48)
-      --jobs <JOBS>              Threads for sizes and git questions (default PADDOCK_DISK_JOBS, else Auto: up to 4, an SSD's worth)
-      --apply                    Remove what is reclaimable. Without it nothing is removed
-      --dry-run                  Say what would be removed and remove nothing (the default)
-  -h, --help                     Print help
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --root <ROOTS>
+          A root to look in (repeatable; default PADDOCK_DISK_ROOTS, else the dev-targets folder: PADDOCK_DEV_TARGETS, else the parent of `git config paddock.worktreeRoot`)
+
+      --index <INDEX>
+          The SQLite usage index (default PADDOCK_DISK_INDEX, else .paddock-disk.sqlite in the dev-targets folder)
+
+      --warn-gib <WARN_GIB>
+          Warn below this many GiB free (default PADDOCK_DISK_WARN_GIB, else 200)
+
+      --refuse-gib <REFUSE_GIB>
+          Refuse below this many GiB free (default PADDOCK_DISK_REFUSE_GIB, else 50)
+
+      --live-hours <LIVE_HOURS>
+          A folder used in the last N hours is live (default PADDOCK_DISK_LIVE_HOURS, else 48)
+
+      --jobs <JOBS>
+          Threads for sizes and git questions (default PADDOCK_DISK_JOBS, else Auto: up to 4, an SSD's worth)
+
+      --apply
+          Remove what is reclaimable. Without it nothing is removed
+
+      --dry-run
+          Say what would be removed and remove nothing (the default)
+
+      --only <ONLY>
+          Do only this one thing and nothing else of a clean (no lock release, no gen-check cap, no other folder, no temp sweep)
+
+          Possible values:
+          - orphan-test-temp: The test temp folders of worktrees that are gone (decision of 2026-12-20); `--apply` takes a reviewed `--list`
+
+      --list <FILE>
+          With `--only`: the file of paths the user has seen (one per line, `#` starts a comment). `--apply` removes only these, each judged again; a dry run marks what is not on it
+
+      --write-list <FILE>
+          With `--only` in a dry run: write the paths that may go, one per line, to this file (the list to review and hand to `--list`)
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 === disk adopt
 Write owner records for the existing worktrees and the build folders named after them

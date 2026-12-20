@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 /// What `--only` selects.
 #[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Only {
-    /// The test temp folders of worktrees that are gone ([`crate::kept_folders::orphan_tmp`], decision of 2026-12-20).
+    /// The test temp folders of worktrees that are gone (decision of 2026-12-20); `--apply` takes a reviewed `--list`.
     #[value(name = "orphan-test-temp")]
     OrphanTestTemp,
 }

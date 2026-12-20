@@ -27,6 +27,11 @@ fn fx() -> Fx {
     Fx { _d: d, dt, wt, dir }
 }
 
+/// Removes a folder or file of the test through the one guarded delete.
+fn rm(path: &Path) {
+    crate::safe_remove::remove_under(path.parent().unwrap(), path, None).unwrap();
+}
+
 fn now() -> u64 {
     crate::worktree::note::now_secs()
 }
@@ -110,7 +115,7 @@ fn a_delete_that_stops_halfway_leaves_the_folder_with_its_record_and_judged_agai
 #[test]
 fn a_folder_that_is_already_gone_is_not_counted_as_removed() {
     let f = fx();
-    std::fs::remove_dir_all(&f.dir).unwrap();
+    rm(&f.dir);
     assert_eq!(remove(&f.dt, &f.dir, &mut Fresh::fixed(facts())), Ok(Removal::AlreadyGone));
 }
 
@@ -152,7 +157,7 @@ fn a_worktree_that_still_exists_on_disk_or_in_git_s_list_keeps_the_folder() {
     let f = fx();
     std::fs::create_dir_all(&f.wt).unwrap();
     kept(&f, &facts(), "still exists");
-    std::fs::remove_dir_all(&f.wt).unwrap();
+    rm(&f.wt);
     let mut listed = Listed::default();
     listed.keys.insert(key(&f.wt));
     kept(
@@ -204,13 +209,13 @@ fn a_repository_inside_that_is_not_a_fixture_is_named_and_kept_unless_every_comm
     repo_by(&real, "decryp7");
     let why = judge(&f.dt, &f.dir, &facts()).unwrap_err();
     assert!(why.contains(real.to_str().unwrap()) && why.contains("decryp7"), "{why}");
-    std::fs::remove_dir_all(&real).unwrap();
+    rm(&real);
     repo_by(&real, "t");
     assert!(
         judge(&f.dt, &f.dir, &facts()).is_ok(),
         "an unmarked repository of a test identity goes"
     );
-    std::fs::remove_dir_all(&real).unwrap();
+    rm(&real);
     // A repository with no commit at all has no work in it.
     std::fs::create_dir_all(&real).unwrap();
     git(&real, &["init", "-q"]);
@@ -308,7 +313,7 @@ fn a_process_inside_keeps_the_folder() {
 fn a_worktree_on_another_disk_than_dev_targets_may_be_an_unmounted_disk_and_is_kept() {
     let f = fx();
     // Its parent folders are missing but the nearest one that exists is on the dev-targets disk: gone, so it may go.
-    std::fs::remove_dir_all(f.dt.join("wt")).unwrap();
+    rm(&f.dt.join("wt"));
     let r = judge(&f.dt, &f.dir, &facts());
     assert!(r.is_ok(), "{r:?}");
     let rec = f.dir.join(record::FILE);
