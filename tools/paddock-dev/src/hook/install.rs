@@ -263,17 +263,14 @@ fn shim_state(root: &Path) -> &'static str {
     }
 }
 
-/// The merge driver of `docs/lessons.md` (`merge=lessons` in .gitattributes): its configuration key and value. The value is relative
-/// to the folder git runs the merge in, which is a worktree's top folder, where the tracked `./dev` wrapper is.
-pub const LESSONS_DRIVER: (&str, &str) = (crate::git::LESSONS_DRIVER_KEY, "./dev merge lessons-driver %O %A %B");
-
-/// The strict append driver of `CHANGELOG.md` (`merge=append`; user decision 258): its configuration key and value, relative as
-/// [`LESSONS_DRIVER`] is. `%P` is the path, which picks the file's rule. A linked worktree shares the clone's `--local` configuration,
+/// The strict append driver of `CHANGELOG.md`, `docs/lessons.md` and `docs/benchmarks.md` (`merge=append`; user decision 258): its
+/// configuration key and value. The value is relative to the folder git runs the merge in, which is a worktree's top folder, where the
+/// tracked `./dev` wrapper is. `%P` is the path, which picks the file's rule. A linked worktree shares the clone's `--local` configuration,
 /// so this one setting reaches every worktree and train worktree.
 pub const APPEND_DRIVER: (&str, &str) = (crate::git::APPEND_DRIVER_KEY, "./dev merge append-driver %O %A %B %P");
 
 /// The merge driver of the generated check lists (`merge=lists`; user decision 404): its configuration key and value, relative as
-/// [`LESSONS_DRIVER`] is.
+/// [`APPEND_DRIVER`] is.
 pub const LISTS_DRIVER: (&str, &str) = ("merge.lists.driver", "./dev merge lists-driver %O %A %B %P");
 
 /// rerere (user decision 513): a recorded hand resolution is applied again, but `autoupdate=false` leaves it unstaged, so it still has to
@@ -282,8 +279,8 @@ pub const LISTS_DRIVER: (&str, &str) = ("merge.lists.driver", "./dev merge lists
 pub const RERERE: [(&str, &str); 2] = [("rerere.enabled", "true"), ("rerere.autoupdate", "false")];
 
 /// Copies `exe` to the common git folder and writes the stamp beside it, and sets the one git configuration the repository needs,
-/// the merge driver of the lessons file ([`LESSONS_DRIVER`]; a union merge dropped a blank line four times, so a clone without the
-/// driver falls back to git's plain merge, which conflicts, never to a silent drop). Not written: a file of the checkout (the shim is
+/// the merge drivers ([`APPEND_DRIVER`] for the append-only files; a clone without a driver falls back to git's plain merge, which
+/// conflicts, never to a silent drop). Not written: a file of the checkout (the shim is
 /// tracked; a missing or different one is a warning) and `core.hooksPath` (it would switch off `.git/hooks/commit-msg`, the ER-5
 /// guard; setting it belongs to the tracked-hooks change of ADR 0038). It also writes git's `pre-push` hook ([`PRE_PUSH`]) into the
 /// hooks folder, keeping a different file there as `pre-push.old`; commit-msg and every other hook are left alone.
@@ -327,7 +324,7 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
     text.push('\n');
     place_bytes(text.as_bytes(), &stamp_path, false).map_err(|e| fail(&format!("{} could not be written", stamp_path.display()), e))?;
 
-    for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER, LISTS_DRIVER].into_iter().chain(RERERE) {
+    for (key, value) in [APPEND_DRIVER, LISTS_DRIVER].into_iter().chain(RERERE) {
         exec.run("git", &["config", "--local", key, value], root, None)
             .map_err(|e| e.with_hint("Run ./dev hooks install inside a git repository whose configuration is writable."))?;
     }
@@ -569,8 +566,8 @@ mod tests {
                 .is_err()
         );
         assert_eq!(git(&f, &["status", "--porcelain", "--untracked-files=all"]), tracked_before);
-        // The merge drivers (lessons and append) are the git settings written.
-        for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER, LISTS_DRIVER].into_iter().chain(RERERE) {
+        // The merge drivers (append and lists) are the git settings written.
+        for (key, value) in [APPEND_DRIVER, LISTS_DRIVER].into_iter().chain(RERERE) {
             assert_eq!(
                 f.exec
                     .run("git", &["config", "--local", "--get", key], &f.root, None)

@@ -589,13 +589,14 @@ fn a_hunk_moved_inside_the_file_is_not_dropped() {
     assert!(!out.contains("[dropped-hunk]"), "{out}");
 }
 
-/// A `merge=lessons` file merged in a worktree with the union driver set (what `./dev hooks install` does): the worktree repository, a bare
-/// clone of it with no checkout and no configuration (the trial's clone), and the merge commit made with `message`.
+/// A `merge=union` file (git's built-in union keeps both sides of a conflict, as the removed `lessons` driver did) merged in a worktree:
+/// the worktree repository, a bare clone of it with no checkout and no configuration (the trial's clone), and the merge commit made with
+/// `message`.
 #[cfg(unix)]
 fn driver_merge(base: &str, main: &str, feature: &str, message: &str) -> (Repo, PathBuf, String) {
     let file = "docs/benchmarks.md";
     let r = Repo::new();
-    r.write(".gitattributes", &format!("/{file} merge=lessons\n"));
+    r.write(".gitattributes", &format!("/{file} merge=union\n"));
     r.write(file, base);
     r.write("other.txt", &lines(10, "o"));
     r.commit("base");
@@ -606,11 +607,6 @@ fn driver_merge(base: &str, main: &str, feature: &str, message: &str) -> (Repo, 
     r.write(file, main);
     r.write("other.txt", &format!("{}main other\n", lines(10, "o")));
     r.commit("fix: main");
-    r.git(&[
-        "config",
-        "merge.lessons.driver",
-        &format!("{} merge lessons-driver %O %A %B", crate::dev_bin::PATH),
-    ]);
     let merged = r
         .cmd("git")
         .args(["-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", message, "feature"])
@@ -669,6 +665,23 @@ fn a_driver_merge_that_brings_back_a_section_main_reverted_is_flagged_in_the_wor
     );
     let (here, there) = both_places(&answered);
     assert_eq!((here.0, there.0), (0, 0), "worktree: {}\nbare clone: {}", here.1, there.1);
+}
+
+/// The shape of merge cc0675f344: the SECOND parent corrected two lines in place and the first added an entry right after them; the union
+/// kept the old lines beside the corrected ones, git called it clean, and the first parent had removed nothing, so only a detector that
+/// asks both parents sees the old lines come back.
+#[cfg(unix)]
+#[test]
+fn a_union_merge_that_brings_back_two_lines_the_second_parent_corrected_is_flagged() {
+    let base = "# B\n\n## X section\nwrong claim one\nwrong claim two\n\n## Z section\nlast line\n";
+    let main = "# B\n\n## X section\nwrong claim one\nwrong claim two\nmain entry\n\n## Z section\nlast line\n";
+    let feature = "# B\n\n## X section\nright claim one\nright claim two\n\n## Z section\nlast line\n";
+    let merged = driver_merge(base, main, feature, "Merge feature");
+    let (here, there) = both_places(&merged);
+    assert_eq!((here.0, there.0), (5, 5), "worktree: {}\nbare clone: {}", here.1, there.1);
+    for text in [&here.1, &there.1] {
+        assert!(text.contains("[readded] docs/benchmarks.md") && text.contains("parent 2"), "{text}");
+    }
 }
 
 /// A plain union append (both sides add lines, main removed none) and a truly clean merge pass in both places.

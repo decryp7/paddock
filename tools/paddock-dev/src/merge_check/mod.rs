@@ -317,9 +317,7 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
             auto: &auto,
         };
         out.extend(whole_file::check(&merge.parents, i, &listings, &merge.message, &generated));
-        if i == 0 {
-            out.extend(readded::check(&cx, base, &diffs[0])?);
-        }
+        out.extend(readded::check(&cx, i, base, &diffs[i])?);
         if i > 0 {
             out.extend(backwards::check(&cx, parent, base, &diffs[0])?);
         }

@@ -220,10 +220,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `--old-base-anyway "<reason>"` is the logged emergency override (`tools/paddock-dev/src/merge_check/stale_base.rs`).
 - **One reading of git's own merge, and one check of lines the target removed (user decisions 337 and 408).** The merge check judges against git's
   merge of the two parents, and every tool asks git for it through `git::merge_tree_args` (the trial's tree, `merge check --branch/--target`, `Git::auto_merge`):
-  the target's `.gitattributes` (`--attr-source`) and the tool's own drivers (`merge=lessons`, `merge=append`), so the trial's check in a clone with no
-  checkout gives the answer the integrator's worktree gives. A driver keeps both sides of a conflict, so git calls a merge clean that brings back a section
-  the target had removed (`docs/benchmarks.md`, train bm's `feat/tool-publish`): the detector `merge_check/readded.rs` reads only the lines and flags a
-  file whose result adds back at least two lines (and half) that the first parent removed since the merge base, kind `readded`, answered by `Reverted: <path>: <reason>`.
+  the target's `.gitattributes` (`--attr-source`) and the tool's own drivers (`merge=append`, `merge=lists`), so the trial's check in a clone with no
+  checkout gives the answer the integrator's worktree gives. A union merge keeps both sides of a conflict, so git calls a merge clean that brings back a section
+  or a line a parent had removed (`docs/benchmarks.md`, train bm's `feat/tool-publish`; the lessons log, merge cc0675f344; both files take `merge=append` since): the detector `merge_check/readded.rs` reads only the lines and flags a
+  file whose result adds back at least two lines (and half) that either parent removed since the merge base, kind `readded`, answered by `Reverted: <path>: <reason>`.
 - **A push to main is held by the pre-push hook (user, 2026-11-28).** `./dev check --pre-push --refs-from-stdin` (the hook) refuses a push to `refs/heads/main`
   unless it is a fast-forward and `./dev ci landing-held --sha <pushed sha>` says it may land (the complete green CI run on that exact commit, plus rule 54 when it is due,
   ER-49); an unreadable verdict refuses too (ER-33). **A push to main runs only the rows CI does not run for their reach** (user decision 550, review P1-3; `Shape::Main`, `pre_push/push_shape.rs`): `text-audits`, `goldens`, `tests tools/throttle` and `member-audits` when CI plans no paddock-dev (`gate_rows::runs_at_main_push`), when they are due, measured from main's old tip; a due row that is not measured refuses the push. Every other row ran on the branch and the train and is CI's on the landing commit. A push that carries main and another ref is refused (`main_guard`): main goes alone. Deletes and other refs are unaffected (`tools/paddock-dev/src/pre_push/main_guard.rs`).

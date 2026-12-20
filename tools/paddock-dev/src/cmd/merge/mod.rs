@@ -15,7 +15,6 @@ pub(crate) struct Args {
 mod append_driver;
 mod check;
 mod intake_reverts;
-mod lessons_driver;
 mod lists_driver;
 mod member;
 mod ready_check;

@@ -2,8 +2,8 @@
 //!
 //! The file is append-only results that conflicted on most trains. Git's built-in `merge=union` keeps both sides but, measured here by
 //! the control, glues the second heading to the first section's last line (the blank line both sides added is one shared line: the same
-//! drop that the lessons log lost four times, docs/lessons.md 2026-11-21). So the file takes the repository's existing driver
-//! (`merge=lessons`, `./dev merge lessons-driver`), which runs git's union merge and puts the blank line back. The attribute is read
+//! drop that the lessons log lost four times, docs/lessons.md 2026-11-21). So the file takes the repository's strict append driver
+//! (`merge=append`, `./dev merge append-driver`), which keeps two appended sections and the blank line between them, and leaves any other overlap a conflict. The attribute is read
 //! from the real `.gitattributes` through git itself (ER-42); the scratch repository is a copy of a template built once per machine
 //! (rule 102).
 // windows-twin: none: git runs the driver through `sh` with a Unix path of the binary (as lessons_merge.rs)
@@ -79,8 +79,8 @@ fn merged(attribute: &str, driver: bool) -> (bool, String) {
     copy_tree(&template_for(attribute), &root);
     if driver {
         // The driver is per clone configuration (`./dev hooks install` sets it); the binary is the one under test.
-        let command = format!("{} merge lessons-driver %O %A %B", crate::dev_bin::PATH);
-        ok(&root, &["config", "merge.lessons.driver", &command]);
+        let command = format!("{} merge append-driver %O %A %B %P", crate::dev_bin::PATH);
+        ok(&root, &["config", "merge.append.driver", &command]);
     }
     ok(&root, &["merge", "-q", "--no-edit", "a"]);
     let second = git(&root, &["merge", "-q", "--no-edit", "b"]);
@@ -96,12 +96,8 @@ fn glued(text: &str) -> bool {
 }
 
 #[test]
-fn the_real_gitattributes_gives_benchmarks_the_lessons_driver() {
-    assert_eq!(
-        real_driver(),
-        "lessons",
-        "{FILE} must be listed in .gitattributes with merge=lessons"
-    );
+fn the_real_gitattributes_gives_benchmarks_the_append_driver() {
+    assert_eq!(real_driver(), "append", "{FILE} must be listed in .gitattributes with merge=append");
 }
 
 #[test]
@@ -135,7 +131,7 @@ fn a_clone_without_the_driver_conflicts_loudly_never_drops_a_side() {
 }
 
 /// The trial's merge (`ci dispatch --trial`) runs in the tool's own clone, which has no checkout and no configuration: git reads no
-/// `.gitattributes` there unless told where (`--attr-source`) and knows no driver unless told (`-c merge.lessons.driver`). The control
+/// `.gitattributes` there unless told where (`--attr-source`) and knows no driver unless told (`-c merge.append.driver`). The control
 /// is the same `merge-tree` with no arguments of the tool's: it conflicts, so the fixture shows what the arguments change.
 fn trial_merge(with_tool_arguments: bool) -> (bool, String) {
     let scratch = tempfile::tempdir().unwrap();

@@ -5,9 +5,9 @@
 //! Two branches that each add an entry at the same place are one conflict hunk to git (both sides inserted at one point). The driver
 //! runs `git merge-file` and resolves a conflict hunk only when its base side is empty, which means both sides only added lines: ours
 //! then theirs are kept. Every other hunk stays a conflict with git's own markers: the same entry edited, a heading changed, an entry
-//! deleted beside an append. Nothing is dropped or reordered silently. The union driver of `docs/lessons.md` and `docs/benchmarks.md`
-//! ([`crate::lessons_driver`]) keeps both versions of an edited line without a conflict; that is why a file whose entries are edited in
-//! place (the changelog's entries are, while a release is prepared) takes this one. A path with no rule in [`RULES`] is refused, loud
+//! deleted beside an append. Nothing is dropped or reordered silently. Git's union merge keeps both versions of an edited line without a
+//! conflict, so a line main corrected came back beside an appended entry (merge cc0675f344, decision 408); `docs/lessons.md` and
+//! `docs/benchmarks.md` took this driver in place of the union-based `lessons` driver, which is gone. A path with no rule in [`RULES`] is refused, loud
 //! and fail-closed: a driver that does not know the file's entry shape must not merge it.
 
 use paddock_cli::{CliError, Report};
@@ -32,6 +32,16 @@ pub const RULES: &[Rule] = &[
     Rule {
         path: "docs/rules.md",
         entry_start: "## ",
+    },
+    // The lessons log and the benchmarks file only gain sections (a `## ` heading or a plain first line, so any non-blank start is one):
+    // an empty `entry_start` keeps the blank line between two sections added at one point, which git's union merge dropped.
+    Rule {
+        path: "docs/lessons.md",
+        entry_start: "",
+    },
+    Rule {
+        path: "docs/benchmarks.md",
+        entry_start: "",
     },
 ];
 
@@ -107,7 +117,8 @@ fn push_both(out: &mut String, ours: &str, theirs: &str, rule: &Rule) {
         out.push('\n');
     }
     let ends_blank = ours.lines().next_back().is_none_or(|l| l.trim().is_empty());
-    if !ends_blank && theirs.starts_with(rule.entry_start) {
+    let starts_blank = theirs.lines().next().is_some_and(|l| l.trim().is_empty());
+    if !ends_blank && !starts_blank && theirs.starts_with(rule.entry_start) {
         out.push('\n');
     }
     out.push_str(theirs);
@@ -219,7 +230,19 @@ mod tests {
 
     #[test]
     fn only_known_paths_have_a_rule() {
-        assert!(rule_for("CHANGELOG.md").is_some());
-        assert!(rule_for("docs/lessons.md").is_none());
+        for known in ["CHANGELOG.md", "docs/rules.md", "docs/lessons.md", "docs/benchmarks.md"] {
+            assert!(rule_for(known).is_some(), "{known}");
+        }
+        assert!(rule_for("docs/other.md").is_none());
+    }
+
+    /// The blank line union dropped: a section that starts with a plain line, or a `## ` heading, never glues to the text before it.
+    #[test]
+    fn a_lessons_section_never_glues_to_the_text_before_it() {
+        let rule = rule_for("docs/lessons.md").unwrap();
+        for second in ["## B\n- b\n", "Measuring (2026-11-24)\n- m\n"] {
+            let m = resolve(&diff3("## A\n- a\n", "", second), rule);
+            assert_eq!(m.text, format!("## A\n- a\n\n{second}"), "{second:?}");
+        }
     }
 }

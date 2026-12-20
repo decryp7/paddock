@@ -1,14 +1,14 @@
-//! The merge driver of docs/lessons.md (`./dev merge lessons-driver`, `merge=lessons`): a real three-way merge of two branches that each
-//! append a section. Git's union merge drops the blank line before the second `## ` heading (9ec43be3c, b9bf5fc4b, 75ce0d2c8, 5c241d93f);
-//! the control runs the same merge with the plain union attribute and shows the drop, so the fixture is known to reproduce it (ER-33).
-// windows-twin: none: the driver is run by git through `sh`, with a Unix path of the binary; the pure part is unit-tested on every OS (lessons_driver.rs)
+//! The merge driver of docs/lessons.md (`merge=append`, `./dev merge append-driver`): real three-way merges. Two branches that each append
+//! a section keep both, with the blank line before each heading (git's union glued the second heading on: 9ec43be3c, b9bf5fc4b, 75ce0d2c8,
+//! 5c241d93f). The shape of merge cc0675f344: main corrects a line and a branch adds an entry beside it; union kept the old line next to
+//! the corrected one with no conflict, and with fix/debrief-unit-waits it reached main. The append driver leaves that a conflict. The
+//! controls run the same merges with the union attribute and show both faults, so each fixture is known to reproduce them (ER-33).
+// windows-twin: none: the driver is run by git through `sh`, with a Unix path of the binary; the pure part is unit-tested on every OS (append_driver.rs)
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;
 use std::process::Output;
-
-const BASE: &str = "# Lessons\n\nIntro.\n\n## Old\n- x\n";
 
 #[allow(clippy::disallowed_methods, reason = "a test runs git in a throw-away repository")]
 fn git(cwd: &Path, args: &[&str]) -> Output {
@@ -34,37 +34,48 @@ fn ok(cwd: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// Two branches that each append a section to `docs/lessons.md`, merged one after the other into main; returns the second merge's
-/// status and the file.
-fn merged(attribute: &str, driver: bool) -> (bool, String) {
+const BASE: &str = "# Lessons\n\nIntro.\n\n## Old\n- wrong claim\n- keep\n";
+const FILE: &str = "docs/lessons.md";
+
+/// Branches `a` and `b` off main, each with its edit applied to the file, merged one after the other into main; returns the second
+/// merge's status and the file. `attribute` is the `merge=` value, `driver` whether the clone has `merge.append.driver` set.
+fn merged(attribute: &str, driver: bool, edits: [&dyn Fn(&str) -> String; 2]) -> (bool, String) {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();
     std::fs::create_dir_all(root.join("docs")).unwrap();
-    std::fs::write(root.join("docs/lessons.md"), BASE).unwrap();
-    std::fs::write(root.join(".gitattributes"), format!("/docs/lessons.md merge={attribute}\n")).unwrap();
+    std::fs::write(root.join(FILE), BASE).unwrap();
+    std::fs::write(root.join(".gitattributes"), format!("/{FILE} merge={attribute}\n")).unwrap();
     ok(root, &["init", "-q", "-b", "main"]);
     ok(root, &["add", "-A"]);
     ok(root, &["commit", "-q", "-m", "base"]);
     if driver {
-        let command = format!("{} merge lessons-driver %O %A %B", crate::dev_bin::PATH);
-        ok(root, &["config", "merge.lessons.driver", &command]);
+        let command = format!("{} merge append-driver %O %A %B %P", crate::dev_bin::PATH);
+        ok(root, &["config", "merge.append.driver", &command]);
     }
-    for (name, tag) in [("a", "A"), ("b", "B")] {
+    for (name, edit) in ["a", "b"].into_iter().zip(edits) {
         ok(root, &["checkout", "-q", "-b", name, "main"]);
-        std::fs::write(
-            root.join("docs/lessons.md"),
-            format!("{BASE}\n## New {tag}\n- {}\n", tag.to_lowercase()),
-        )
-        .unwrap();
+        std::fs::write(root.join(FILE), edit(BASE)).unwrap();
         ok(root, &["commit", "-q", "-am", name]);
     }
     ok(root, &["checkout", "-q", "main"]);
     ok(root, &["merge", "-q", "--no-edit", "a"]);
     let second = git(root, &["merge", "-q", "--no-edit", "b"]);
-    (
-        second.status.success(),
-        std::fs::read_to_string(root.join("docs/lessons.md")).unwrap(),
-    )
+    (second.status.success(), std::fs::read_to_string(root.join(FILE)).unwrap())
+}
+
+fn add_a(t: &str) -> String {
+    format!("{t}\n## New A\n- a\n")
+}
+fn add_b(t: &str) -> String {
+    format!("{t}\n## New B\n- b\n")
+}
+/// Main corrects a line.
+fn correct(t: &str) -> String {
+    t.replace("- wrong claim\n", "- right claim\n")
+}
+/// The branch adds an entry right beside it.
+fn add_beside(t: &str) -> String {
+    t.replace("- wrong claim\n", "- wrong claim\n- new entry\n")
 }
 
 fn glued(text: &str) -> bool {
@@ -77,43 +88,48 @@ fn glued(text: &str) -> bool {
 
 #[test]
 fn control_gits_plain_union_merge_glues_the_second_heading() {
-    let (clean, text) = merged("union", false);
+    let (clean, text) = merged("union", false, [&add_a, &add_b]);
     assert!(clean);
     assert!(text.contains("## New A") && text.contains("## New B"), "both sections are kept");
     assert!(glued(&text), "the union dropped the blank line:\n{text}");
 }
 
 #[test]
-fn the_lessons_driver_keeps_both_sections_and_the_blank_line_before_each_heading() {
-    let (clean, text) = merged("lessons", true);
+fn control_union_brings_back_a_line_main_corrected_with_no_conflict() {
+    let (clean, text) = merged("union", false, [&correct, &add_beside]);
+    assert!(clean, "union calls it clean:\n{text}");
+    assert!(
+        text.contains("- right claim") && text.contains("- wrong claim"),
+        "the old line is back:\n{text}"
+    );
+}
+
+#[test]
+fn the_append_driver_keeps_both_sections_and_the_blank_line_before_each_heading() {
+    let (clean, text) = merged("append", true, [&add_a, &add_b]);
     assert!(clean, "the merge conflicted:\n{text}");
     assert!(!glued(&text), "a heading is glued:\n{text}");
     assert_eq!(text, format!("{BASE}\n## New A\n- a\n\n## New B\n- b\n"));
 }
 
 #[test]
-fn a_clone_without_the_driver_gets_a_conflict_not_a_silent_drop() {
-    let (clean, text) = merged("lessons", false);
-    assert!(!clean, "a missing driver must not merge silently:\n{text}");
+fn a_section_that_starts_with_a_plain_line_stays_apart_from_the_next_one() {
+    let a = |t: &str| format!("{t}\nMeasuring (2026-11-24)\n- m\n");
+    let (clean, text) = merged("append", true, [&a, &add_b]);
+    assert!(clean, "{text}");
+    assert_eq!(text, format!("{BASE}\nMeasuring (2026-11-24)\n- m\n\n## New B\n- b\n"));
+}
+
+#[test]
+fn the_append_driver_does_not_bring_back_a_line_main_corrected() {
+    let (clean, text) = merged("append", true, [&correct, &add_beside]);
+    assert!(!clean, "a changed line beside an append is a conflict:\n{text}");
     assert!(text.contains("<<<<<<<"), "{text}");
 }
 
 #[test]
-fn the_driver_fails_loudly_when_git_cannot_merge() {
-    let d = tempfile::tempdir().unwrap();
-    std::fs::write(d.path().join("base"), "x\n").unwrap();
-    std::fs::write(d.path().join("theirs"), "x\n").unwrap();
-    let out = crate::dev_bin::command()
-        .args(["merge", "lessons-driver"])
-        .arg(d.path().join("base"))
-        .arg(d.path().join("missing"))
-        .arg(d.path().join("theirs"))
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("::error::lessons-driver"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+fn a_clone_without_the_driver_gets_a_conflict_not_a_silent_drop() {
+    let (clean, text) = merged("append", false, [&add_a, &add_b]);
+    assert!(!clean, "a missing driver must not merge silently:\n{text}");
+    assert!(text.contains("<<<<<<<"), "{text}");
 }

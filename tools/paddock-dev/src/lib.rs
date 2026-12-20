@@ -105,7 +105,6 @@ pub mod job_outcome;
 pub mod js_value;
 pub mod known_copies;
 pub mod land;
-pub mod lessons_driver;
 pub mod light;
 pub mod lists_driver;
 pub mod load;

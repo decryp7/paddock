@@ -20,12 +20,7 @@ pub struct Driver {
 }
 
 /// Every driver the tool passes: the one list. A name in `.gitattributes` that is neither here nor in [`BUILTIN`] stops the merge.
-pub const DRIVERS: [Driver; 3] = [
-    Driver {
-        name: "lessons",
-        key: crate::git::LESSONS_DRIVER_KEY,
-        args: "merge lessons-driver %O %A %B",
-    },
+pub const DRIVERS: [Driver; 2] = [
     Driver {
         name: "append",
         key: crate::git::APPEND_DRIVER_KEY,

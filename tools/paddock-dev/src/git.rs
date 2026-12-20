@@ -65,8 +65,6 @@ pub struct Out {
     pub stderr: String,
 }
 
-/// The git configuration key of the lessons merge driver (`merge=lessons`); `./dev hooks install` sets it in a worktree.
-pub const LESSONS_DRIVER_KEY: &str = "merge.lessons.driver";
 /// The git configuration key of the append merge driver (`merge=append`); `./dev hooks install` sets it in a worktree.
 pub const APPEND_DRIVER_KEY: &str = "merge.append.driver";
 /// The git configuration key of the lists merge driver (`merge=lists`); `./dev hooks install` sets it in a worktree.
@@ -78,10 +76,10 @@ pub const LISTS_DRIVER_KEY: &str = "merge.lists.driver";
 /// ([`Git::auto_merge`]).
 ///
 /// A clone with no checkout and no configuration reads no `.gitattributes` and knows no merge driver, so a file whose two sides each
-/// appended a section (`docs/benchmarks.md`, `docs/lessons.md`: `merge=lessons`; `CHANGELOG.md`: `merge=append`) would merge another
+/// appended a section (`docs/benchmarks.md`, `docs/lessons.md`, `CHANGELOG.md`: `merge=append`) would merge another
 /// way than it does in a worktree. `--attr-source` reads the attributes from `a`, the tree the branch is merged onto (the branch
-/// cannot choose its own drivers), and `-c merge.<name>.driver` names the tool's own driver (`exe merge lessons-driver`, and
-/// `exe merge append-driver` and `exe merge lists-driver`, the ones `./dev hooks install` sets in a worktree) for the names the attributes use. Without a known
+/// cannot choose its own drivers), and `-c merge.<name>.driver` names the tool's own driver (`exe merge append-driver` and
+/// `exe merge lists-driver`, the ones `./dev hooks install` sets in a worktree) for the names the attributes use. Without a known
 /// `exe` the driver is left out: the file conflicts, loud, never a silent drop.
 pub fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();

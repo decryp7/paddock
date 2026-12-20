@@ -151,11 +151,7 @@ fn the_built_in_drivers_and_every_table_driver_are_known() {
 /// `./dev hooks install` writes the same commands the table passes, relative to the checkout.
 #[test]
 fn hooks_install_writes_the_table_commands() {
-    for (key, value) in [
-        paddock_dev::hook::install::LESSONS_DRIVER,
-        paddock_dev::hook::install::APPEND_DRIVER,
-        paddock_dev::hook::install::LISTS_DRIVER,
-    ] {
+    for (key, value) in [paddock_dev::hook::install::APPEND_DRIVER, paddock_dev::hook::install::LISTS_DRIVER] {
         let d = DRIVERS
             .iter()
             .find(|d| d.key == key)
