@@ -139,6 +139,34 @@ pub fn template_in_with(
     })
 }
 
+/// The folder name of a template: its name and a hash of everything it is made of, the settings the kit itself writes into it
+/// (`config`, [`LF_CONFIG`]) included.
+fn dir_name(name: &str, recipe: &str, inputs: &[&str], config: &str) -> String {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    config.hash(&mut h);
+    recipe.hash(&mut h);
+    // Each input's length first, so ["ab", "c"] and ["a", "bc"] are two keys.
+    for input in inputs {
+        input.len().hash(&mut h);
+        input.hash(&mut h);
+    }
+    format!("{name}-{:016x}", h.finish())
+}
+
+/// Renames the built folder to the template's name. A file there is refused before the rename, on every system alike: Unix refuses it
+/// (`rename(2)`: ENOTDIR), but Windows replaces it (`std::fs::rename` is `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`, which fails only
+/// for an existing folder; run 11105), and the kit never made that file. A folder with something in it is refused by every system: that
+/// is how the builders that lose the race find out.
+fn put_in_place(built: &Path, ready: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(ready).is_ok_and(|there| !there.is_dir()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "something that is no folder is in its place",
+        ));
+    }
+    std::fs::rename(built, ready)
+}
+
 fn keyed(
     root: &Path,
     name: &str,
@@ -146,14 +174,7 @@ fn keyed(
     inputs: &[&str],
     build: impl FnOnce(&Path, &Path),
 ) -> PathBuf {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    recipe.hash(&mut h);
-    // Each input's length first, so ["ab", "c"] and ["a", "bc"] are two keys.
-    for input in inputs {
-        input.len().hash(&mut h);
-        input.hash(&mut h);
-    }
-    let dir_name = format!("{name}-{:016x}", h.finish());
+    let dir_name = dir_name(name, recipe, inputs, LF_CONFIG);
     let ready = root.join(&dir_name);
     if ready.join(READY).is_file() {
         // A template built before the mark existed gets it now (only a missing mark is written).
@@ -181,13 +202,13 @@ fn keyed(
     std::fs::write(scratch.path().join(READY), "").expect("cannot mark the template ready");
     evict(root, name, &dir_name);
     let built = scratch.keep();
-    if let Err(e) = std::fs::rename(&built, &ready) {
+    if let Err(e) = put_in_place(&built, &ready) {
         let _ = std::fs::remove_dir_all(&built);
         // Another test process won the race: use its template. No template there means nobody won, so say what the system refused.
         assert!(
             ready.join(READY).is_file(),
-            "the template {name} was built but could not be renamed to {}: {e}; run the test again, and if it stays, find the program \
-             that holds the folder open",
+            "the template {name} was built but could not be renamed to {}: {e}; run the test again, and if it stays, look at what \
+             is there, or which program holds the folder open",
             ready.display()
         );
     }
@@ -635,6 +656,16 @@ mod tests {
         );
     }
 
+    /// The settings the kit writes into every repository are part of the key: with other settings the old template is not reused.
+    #[test]
+    fn the_kits_own_settings_are_part_of_the_key() {
+        let root = crate::tempdir();
+        let t = template_in(root.path(), "kit", "r", |_, _| {});
+        let name = t.file_name().unwrap().to_str().unwrap();
+        assert_eq!(name, dir_name("kit", "r", &[], LF_CONFIG));
+        assert_ne!(name, dir_name("kit", "r", &[], "[core]\n\teol = crlf\n"));
+    }
+
     /// A template that could not be put in place is named with the system's reason, not handed out as a folder that is not there.
     #[test]
     fn a_template_that_cannot_be_put_in_place_says_why() {
@@ -642,15 +673,27 @@ mod tests {
         let failed = std::panic::catch_unwind(|| {
             template_in(root.path(), "blocked", "r", |b, ready| {
                 std::fs::write(b.join("a"), "1").unwrap();
-                // A file where the template belongs: the rename is refused on every system.
+                // A file where the template belongs: Windows would replace it (run 11105), so the kit refuses it itself.
                 std::fs::write(ready, "in the way").unwrap();
             })
         })
         .unwrap_err();
         let text = failed.downcast_ref::<String>().unwrap();
-        assert!(
-            text.contains("blocked was built but could not be renamed"),
-            "{text}"
+        for part in [
+            "blocked was built but could not be renamed",
+            "no folder is in its place",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(left.len(), 1, "the built folder is dropped: {left:?}");
+        assert_eq!(
+            std::fs::read_to_string(&left[0]).unwrap(),
+            "in the way",
+            "the kit leaves a file it did not make"
         );
     }
 

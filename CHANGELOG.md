@@ -8,6 +8,8 @@ Conventional Commits; one semver tag for the whole repo.
 - `git_fixture::copy_tree` leaves out the template's `.ready` marker, which `git add -A` in a test committed. An evicted template is renamed
   away before it is deleted, so a process that dies meanwhile leaves no half of it under its name. A template the system refuses to rename
   into place fails with that reason; before, the test got a folder that was not there.
+  A file where the template belongs is refused on every system; Windows replaced it. A change of the settings the kit writes into each
+  repository (`LF_CONFIG`) makes a new template.
 
 ### `@decryp7/paddock-e2e`: a failed test's page and browser errors are in the job log
 - A failed attempt, a first try that passes on its retry included, prints its page snapshot, console errors, page errors and failed
