@@ -1,0 +1,7 @@
+2026-12-20T18:32:05.2523200Z Job: bundle
+2026-12-20T18:40:14.1912074Z   TIMEOUT: 30000
+2026-12-20T18:42:06.1508090Z Success - Post actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+2026-12-20T18:42:06.1720823Z Success - Post ./.gitea/actions/bundle-app
+2026-12-20T18:42:06.3505551Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:42:06.3831362Z Cleaning up container for job bundle shell-demo (ubuntu-latest)
+2026-12-20T18:42:08.5883166Z Job succeeded

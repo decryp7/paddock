@@ -20,6 +20,10 @@
 //!   [`STATE_MISMATCH_WHAT`] as not measured, never a pass (ER-33), with one rerun of that job alone as the next step; the actors (rule 54,
 //!   the train's dispatch and landing) rerun it, and the readers judge the rerun's attempt.
 //!
+//! - **The checkout lost the server** ([`checkout_lost_server`], run 11269): its failed steps are `actions/checkout` and the local actions that always run after it, its log
+//!   shows git failing to fetch the missing blobs from the server (`could not fetch <sha> from promisor remote` after an `RPC failed` or
+//!   `early EOF`), and no step of ours ran. The same text printed by a step of ours (a test that quotes it) stays [`Fault::Real`].
+//!
 //! - **A follow-on of an infra fault** ([`follows`], user decision 305, run 9859): a job that fails only to report that another job of the
 //!   run failed. A release workflow's last job (`installers verdict`, the `release-verdict` action) ends its run with
 //!   `::error::installers: build FAILED (<app>); see the bundle jobs` when the installers job failed, and a caller job (`installers`)
@@ -67,6 +71,9 @@ pub const STATE_MISMATCH_WHAT: &str = "infra: Gitea state disagrees with the log
 /// What a runner that lost its access to the disk is called in a report (user decision 421, run 10366): the macOS job's own files under the
 /// runner's work root answered `Operation not permitted`.
 pub const DISK_ACCESS_WHAT: &str = "infra: runner lost disk access";
+
+/// What a job whose checkout lost the connection to the server is called in a report (run 11269, job 81786, 2026-12-20).
+pub const CHECKOUT_LOST_WHAT: &str = "infra: the checkout lost its connection to the server";
 
 /// What a job whose start check failed is called in a report (user decision 688): `./dev start-check` found the machine unhealthy before
 /// the job's own work began, and said so in one verdict line ([`crate::start_check::VERDICT`], the one producer).
@@ -124,7 +131,10 @@ impl Fault {
     /// Whether the rerun of a run with this one failed job applies to that job alone (Gitea's per-job rerun): the job's own state or runner
     /// was at fault (users decisions 388, 393 and 421), not something the whole run's failed jobs share.
     pub fn reruns_alone(&self) -> bool {
-        matches!(self, Fault::Infra(STATE_MISMATCH_WHAT | DISK_ACCESS_WHAT) | Fault::RunnerLost(_))
+        matches!(
+            self,
+            Fault::Infra(STATE_MISMATCH_WHAT | DISK_ACCESS_WHAT | CHECKOUT_LOST_WHAT) | Fault::RunnerLost(_)
+        )
     }
 
     /// The report line of an infra fault and the next step it names, `None` for [`Fault::Real`]: the one wording every reader (triage, the
@@ -192,6 +202,8 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
         Fault::Infra(STATE_MISMATCH_WHAT)
     } else if disk_access_lost(log) {
         Fault::Infra(DISK_ACCESS_WHAT)
+    } else if checkout_lost_server(job, log) {
+        Fault::Infra(CHECKOUT_LOST_WHAT)
     } else {
         Fault::Real
     }
@@ -238,6 +250,28 @@ pub fn work_root_without_access(log: Option<&str>) -> Option<String> {
                 (root.starts_with('/') && root.len() > 1).then(|| root.to_string())
             })
     })
+}
+
+/// The checkout step lost the connection to the server (run 11269): its failed steps are an `actions/checkout` step and the local actions that always run after it, its own
+/// part of the log has the lazy fetch of blobs from the promisor remote failing (`could not fetch <sha> from promisor remote`, after
+/// `RPC failed` or `early EOF`), and no step of ours ran: every step group of the log is the checkout's. A step of ours that prints the same
+/// text is a failure of ours (a test quoting it), never rerun.
+pub fn checkout_lost_server(job: &TimedJob, log: Option<&str>) -> bool {
+    let Some(log) = log else { return false };
+    let checkout = |name: &str| name.contains("actions/checkout@");
+    // The checkout, and the steps that always run after it and need its files (the job's local actions, which the missing checkout
+    // cannot supply: `sccache-stats`, `job-record`). Any other failed step is a step of ours.
+    let after = |name: &str| name.starts_with("Run ./.gitea/actions/");
+    if job.failed_steps.iter().filter(|n| checkout(n)).count() != 1 || !job.failed_steps.iter().all(|n| checkout(n) || after(n)) {
+        return false;
+    }
+    let lines: Vec<String> = log.lines().map(|l| plain(l).to_string()).collect();
+    let steps_of_ours = lines.iter().any(|l| {
+        l.split_once("::group::Run ")
+            .is_some_and(|(_, rest)| !rest.starts_with("actions/checkout@") && !rest.starts_with("Post "))
+    });
+    let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
+    !steps_of_ours && has("from promisor remote") && (has("RPC failed") || has("early EOF"))
 }
 
 /// A runner that lost its access to the disk (user decision 421, run 10366): [`work_root_without_access`] finds the job's work root in
@@ -317,7 +351,11 @@ type Shape = fn(&TimedJob, Option<&str>) -> bool;
 /// The shapes of a failed job that a rerun of that job settles: a job of these that passed in the deciding attempt is accepted, named once.
 /// One table, read by the verdict reader's earlier attempts through [`rerun_accepts`] (ER-22). A shape alone never accepts: the verdict
 /// reader reads the job's own record first, and a failing record stays red.
-const ACCEPTED_AFTER_RERUN: [(Shape, &str); 2] = [(state_mismatch, STATE_MISMATCH_WHAT), (start_check_failed, START_CHECK_WHAT)];
+const ACCEPTED_AFTER_RERUN: [(Shape, &str); 3] = [
+    (state_mismatch, STATE_MISMATCH_WHAT),
+    (start_check_failed, START_CHECK_WHAT),
+    (checkout_lost_server, CHECKOUT_LOST_WHAT),
+];
 
 /// What `job`'s failure is called when a passed rerun settles it ([`ACCEPTED_AFTER_RERUN`]), or `None`.
 pub fn rerun_accepts(job: &TimedJob, log: Option<&str>) -> Option<&'static str> {
@@ -666,5 +704,52 @@ mod tests {
         assert!(!upload_timeout(&[], Some(log)));
         assert!(!upload_timeout(&["Upload".to_string()], None));
         assert!(!upload_timeout(&["Upload".to_string()], Some("Failed to CreateArtifact\n")));
+    }
+
+    /// The log of run 11269's checkout, with the names made generic: the step starts, git's lazy fetch of blobs dies after two
+    /// minutes and nothing of ours ever ran.
+    fn checkout_lost(extra_group: &str) -> String {
+        format!(
+            "2026-12-20T18:22:30.3Z ::group::Run actions/checkout@11d5960a\n\
+             2026-12-20T18:22:30.7Z [command]/usr/bin/git checkout --progress --force -B fix/x refs/remotes/origin/fix/x\n\
+             2026-12-20T18:24:48.0Z error: RPC failed; curl 92 HTTP/2 stream 3 was not closed cleanly: INTERNAL_ERROR (err 2)\n\
+             2026-12-20T18:24:49.4Z fatal: early EOF\n\
+             2026-12-20T18:24:49.4Z fatal: could not fetch 243c1aee from promisor remote\n{extra_group}"
+        )
+    }
+
+    #[test]
+    fn a_checkout_that_lost_the_server_before_any_step_of_ours_is_infra_and_reruns_alone() {
+        let j = job(
+            &["Run actions/checkout@11d5960a", "Run ./dev ci run x"],
+            &["Run actions/checkout@11d5960a"],
+        );
+        let log = checkout_lost("");
+        assert!(checkout_lost_server(&j, Some(&log)));
+        assert_eq!(classify(&j, Some(&log)), Fault::Infra(CHECKOUT_LOST_WHAT));
+        assert!(Fault::Infra(CHECKOUT_LOST_WHAT).reruns_alone());
+    }
+
+    /// Positive control (ER-33): the same words from anything but the checkout, or with a step of ours that ran, are a real red.
+    #[test]
+    fn the_same_text_from_a_step_of_ours_or_after_one_ran_stays_a_real_red() {
+        let log = checkout_lost("");
+        // A test step that quotes the text.
+        let ours = job(&["Run actions/checkout@11d5960a", "Run ./dev test"], &["Run ./dev test"]);
+        assert_eq!(classify(&ours, Some(&log)), Fault::Real);
+        // The checkout failed, but a step of ours had run in the same log.
+        let j = job(&["Run actions/checkout@11d5960a"], &["Run actions/checkout@11d5960a"]);
+        let after = checkout_lost("2026-12-20T18:25:00.0Z ::group::Run ./dev ci run x\n");
+        assert_eq!(classify(&j, Some(&after)), Fault::Real);
+        // Two failed steps.
+        let two = job(
+            &["Run actions/checkout@11d5960a", "Run ./dev test"],
+            &["Run actions/checkout@11d5960a", "Run ./dev test"],
+        );
+        assert_eq!(classify(&two, Some(&log)), Fault::Real);
+        // A checkout that failed for another reason (authentication), and no log at all.
+        let auth = "2026-12-20T18:22:30.3Z ::group::Run actions/checkout@11d5960a\n2026-12-20T18:22:31.0Z fatal: Authentication failed\n";
+        assert_eq!(classify(&j, Some(auth)), Fault::Real);
+        assert_eq!(classify(&j, None), Fault::Real);
     }
 }

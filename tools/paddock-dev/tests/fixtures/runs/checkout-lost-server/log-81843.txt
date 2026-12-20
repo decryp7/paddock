@@ -1,0 +1,4 @@
+2026-12-20T18:38:15.7182544Z Job: bundle
+2026-12-20T18:46:02.7007555Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:46:02.7007555Z Cleaning up container for job bundle workbench-demo (windows-latest)
+2026-12-20T18:46:32.7020776Z Job succeeded

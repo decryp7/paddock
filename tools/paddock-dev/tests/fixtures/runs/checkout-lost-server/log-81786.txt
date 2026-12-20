@@ -1,0 +1,541 @@
+2026-12-20T18:22:29.8369715Z Gitea Action Runner (runner-1)(version:v6.2.1)
+2026-12-20T18:22:29.8370324Z ::group::Runner Information
+2026-12-20T18:22:29.8370363Z Runner labels: ubuntu-latest
+2026-12-20T18:22:29.8370374Z Task: 54894
+2026-12-20T18:22:29.8370384Z Job: ui
+2026-12-20T18:22:29.8370392Z Repository: ***/paddock
+2026-12-20T18:22:29.8370403Z Triggered by event: workflow_dispatch
+2026-12-20T18:22:29.8370414Z ::endgroup::
+2026-12-20T18:22:29.8370428Z ::group::Inputs
+2026-12-20T18:22:29.8370447Z base: 
+2026-12-20T18:22:29.8370452Z dispatch_id: 05b04a25cbe5efb1.full.landing
+2026-12-20T18:22:29.8370461Z landing_base: bbf99f6c14ba7364d62ce87bf54ea90dcf8993df
+2026-12-20T18:22:29.8370476Z os_full: false
+2026-12-20T18:22:29.8370483Z sccache_backend: 
+2026-12-20T18:22:29.8370490Z since_run: 
+2026-12-20T18:22:29.8370496Z webkit: false
+2026-12-20T18:22:29.8370503Z ::endgroup::
+2026-12-20T18:22:29.8370514Z ::group::Operating System
+2026-12-20T18:22:29.8370533Z Alpine Linux v3.24
+2026-12-20T18:22:29.8370540Z linux/amd64
+2026-12-20T18:22:29.8370545Z ::endgroup::
+2026-12-20T18:22:29.8379780Z workflow prepared
+2026-12-20T18:22:29.8498203Z ::group::Starting job container
+2026-12-20T18:22:29.8498402Z image: dev.decryptology.net/***/paddock-ci:v3
+2026-12-20T18:22:29.8498450Z name: GITEA-ACTIONS-TASK-54894-WORKFLOW-ci-JOB-ui-ui-tokens-contrast-cca225e733706198291c4d2add419762c7ca792999bd1ff3dd7cc7c50407df27
+2026-12-20T18:22:29.8498538Z network: GITEA-ACTIONS-TASK-54894-WORKFLOW-ci-JOB-ui-ui-tokens-contrast-cca225e733706198291c4d2add419762c7ca792999bd1ff3dd7cc7c50407df27-ui-network
+2026-12-20T18:22:29.8512237Z Cleaning up network for job ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons), and network name is: GITEA-ACTIONS-TASK-54894-WORKFLOW-ci-JOB-ui-ui-tokens-contrast-cca225e733706198291c4d2add419762c7ca792999bd1ff3dd7cc7c50407df27-ui-network
+2026-12-20T18:22:29.8526895Z docker pull image=dev.decryptology.net/***/paddock-ci:v3 platform= username= forcePull=false
+2026-12-20T18:22:29.9393013Z the docker daemon cannot reach the runner's temporary or working directory, jobs get the daemon socket directly
+2026-12-20T18:22:29.9868588Z docker create image=dev.decryptology.net/***/paddock-ci:v3 platform= entrypoint=["sleep" "21600"] cmd=[] network="GITEA-ACTIONS-TASK-54894-WORKFLOW-ci-JOB-ui-ui-tokens-contrast-cca225e733706198291c4d2add419762c7ca792999bd1ff3dd7cc7c50407df27-ui-network"
+2026-12-20T18:22:30.0314276Z docker run image=dev.decryptology.net/***/paddock-ci:v3 platform= entrypoint=["sleep" "21600"] cmd=[] network="GITEA-ACTIONS-TASK-54894-WORKFLOW-ci-JOB-ui-ui-tokens-contrast-cca225e733706198291c4d2add419762c7ca792999bd1ff3dd7cc7c50407df27-ui-network"
+2026-12-20T18:22:30.2767754Z ::endgroup::
+2026-12-20T18:22:30.2770121Z Prepare all required actions
+2026-12-20T18:22:30.3480388Z Download action repository 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-20T18:22:30.3480860Z Complete job name: ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+2026-12-20T18:22:30.3554777Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:22:30.3554940Z with:
+2026-12-20T18:22:30.3554983Z   allow-unsafe-pr-checkout: false
+2026-12-20T18:22:30.3555008Z   clean: true
+2026-12-20T18:22:30.3555034Z   fetch-depth: 0
+2026-12-20T18:22:30.3555061Z   fetch-tags: false
+2026-12-20T18:22:30.3555079Z   filter: blob:none
+2026-12-20T18:22:30.3555094Z   lfs: false
+2026-12-20T18:22:30.3555109Z   persist-credentials: false
+2026-12-20T18:22:30.3555128Z   repository: ***/paddock
+2026-12-20T18:22:30.3555165Z   set-safe-directory: true
+2026-12-20T18:22:30.3555183Z   show-progress: true
+2026-12-20T18:22:30.3555203Z   sparse-checkout-cone-mode: true
+2026-12-20T18:22:30.3555223Z   ssh-strict: true
+2026-12-20T18:22:30.3555238Z   ssh-user: git
+2026-12-20T18:22:30.3555253Z   submodules: false
+2026-12-20T18:22:30.3555287Z   token: ***
+2026-12-20T18:22:30.3555318Z ::endgroup::
+2026-12-20T18:22:30.5546631Z Syncing repository: ***/paddock
+2026-12-20T18:22:30.5556369Z ::group::Getting Git version info
+2026-12-20T18:22:30.5556599Z Working directory is '/workspace/***/paddock'
+2026-12-20T18:22:30.5648418Z [command]/usr/bin/git version
+2026-12-20T18:22:30.5764137Z git version 2.55.0
+2026-12-20T18:22:30.5781318Z ::endgroup::
+2026-12-20T18:22:30.5814348Z Temporarily overriding HOME='/tmp/08f7456a-eeac-4329-84f2-81da2e26678c' before making global git config changes
+2026-12-20T18:22:30.5815587Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-20T18:22:30.5823921Z [command]/usr/bin/git config --global --add safe.directory /workspace/***/paddock
+2026-12-20T18:22:30.5867740Z Deleting the contents of '/workspace/***/paddock'
+2026-12-20T18:22:30.5871084Z ::group::Initializing the repository
+2026-12-20T18:22:30.5875698Z [command]/usr/bin/git init /workspace/***/paddock
+2026-12-20T18:22:30.5956429Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-20T18:22:30.5956533Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-20T18:22:30.5956557Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-20T18:22:30.5956586Z hint: call:
+2026-12-20T18:22:30.5956601Z hint:
+2026-12-20T18:22:30.5956614Z hint: 	git config --global init.defaultBranch <name>
+2026-12-20T18:22:30.5956631Z hint:
+2026-12-20T18:22:30.5956643Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-20T18:22:30.5956663Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-20T18:22:30.5956683Z hint:
+2026-12-20T18:22:30.5956695Z hint: 	git branch -m <name>
+2026-12-20T18:22:30.5956708Z hint:
+2026-12-20T18:22:30.5956741Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-20T18:22:30.5957079Z Initialized empty Git repository in /workspace/***/paddock/.git/
+2026-12-20T18:22:30.5964510Z [command]/usr/bin/git remote add origin https://dev.decryptology.net/***/paddock
+2026-12-20T18:22:30.6000250Z ::endgroup::
+2026-12-20T18:22:30.6003652Z ::group::Disabling automatic garbage collection
+2026-12-20T18:22:30.6005014Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-20T18:22:30.6031964Z ::endgroup::
+2026-12-20T18:22:30.6032066Z ::group::Setting up auth
+2026-12-20T18:22:30.6039878Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-20T18:22:30.6067060Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-20T18:22:30.6484917Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/dev\.decryptology\.net\/\.extraheader
+2026-12-20T18:22:30.6513245Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/dev\.decryptology\.net\/\.extraheader' && git config --local --unset-all 'http.https://dev.decryptology.net/.extraheader' || :"
+2026-12-20T18:22:30.6790001Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-20T18:22:30.6827449Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-20T18:22:30.7022750Z [command]/usr/bin/git config --local http.https://dev.decryptology.net/.extraheader AUTHORIZATION: basic ***
+2026-12-20T18:22:30.7874194Z ::endgroup::
+2026-12-20T18:22:30.7874374Z ::group::Fetching the repository
+2026-12-20T18:22:30.7914323Z [command]/usr/bin/git -c protocol.version=2 fetch --prune --no-recurse-submodules --filter=blob:none origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-12-20T18:22:34.6348180Z From https://dev.decryptology.net/***/paddock
+2026-12-20T18:22:34.6348596Z  * [new branch]          chore/agents-md-slim    -> origin/chore/agents-md-slim
+2026-12-20T18:22:34.6348659Z  * [new branch]          chore/app-agents-rules-by-link -> origin/chore/app-agents-rules-by-link
+2026-12-20T18:22:34.6348704Z  * [new branch]          chore/c172-c179-findings -> origin/chore/c172-c179-findings
+2026-12-20T18:22:34.6348736Z  * [new branch]          chore/c174-blocking     -> origin/chore/c174-blocking
+2026-12-20T18:22:34.6348764Z  * [new branch]          chore/c174-ci-runs      -> origin/chore/c174-ci-runs
+2026-12-20T18:22:34.6348782Z  * [new branch]          chore/c174-queue-pre-push -> origin/chore/c174-queue-pre-push
+2026-12-20T18:22:34.6348807Z  * [new branch]          chore/c174-tests-it     -> origin/chore/c174-tests-it
+2026-12-20T18:22:34.6348823Z  * [new branch]          chore/c179-paddock-dev-reads -> origin/chore/c179-paddock-dev-reads
+2026-12-20T18:22:34.6348868Z  * [new branch]          chore/checkout-gap-not-measured -> origin/chore/checkout-gap-not-measured
+2026-12-20T18:22:34.6348889Z  * [new branch]          chore/delete-icon-studies -> origin/chore/delete-icon-studies
+2026-12-20T18:22:34.6348904Z  * [new branch]          chore/engine-scope-skip -> origin/chore/engine-scope-skip
+2026-12-20T18:22:34.6348919Z  * [new branch]          chore/generate-append-only-lists -> origin/chore/generate-append-only-lists
+2026-12-20T18:22:34.6348944Z  * [new branch]          chore/port-conformance-5 -> origin/chore/port-conformance-5
+2026-12-20T18:22:34.6348960Z  * [new branch]          chore/port-conformance-6 -> origin/chore/port-conformance-6
+2026-12-20T18:22:34.6348971Z  * [new branch]          chore/port-conformance-7 -> origin/chore/port-conformance-7
+2026-12-20T18:22:34.6348982Z  * [new branch]          chore/remove-scrutineer-icons -> origin/chore/remove-scrutineer-icons
+2026-12-20T18:22:34.6348998Z  * [new branch]          chore/retire-unused-workflows -> origin/chore/retire-unused-workflows
+2026-12-20T18:22:34.6349016Z  * [new branch]          ci/artifact-upload-resilience -> origin/ci/artifact-upload-resilience
+2026-12-20T18:22:34.6349033Z  * [new branch]          ci/flaky-is-red         -> origin/ci/flaky-is-red
+2026-12-20T18:22:34.6349050Z  * [new branch]          ci/image-v3             -> origin/ci/image-v3
+2026-12-20T18:22:34.6349070Z  * [new branch]          ci/optimise-runs        -> origin/ci/optimise-runs
+2026-12-20T18:22:34.6349084Z  * [new branch]          ci/per-crate-coverage   -> origin/ci/per-crate-coverage
+2026-12-20T18:22:34.6352589Z  * [new branch]          ci/probe-nesting        -> origin/ci/probe-nesting
+2026-12-20T18:22:34.6352756Z  * [new branch]          ci/publish-tools        -> origin/ci/publish-tools
+2026-12-20T18:22:34.6352886Z  * [new branch]          ci/release-branch-audit -> origin/ci/release-branch-audit
+2026-12-20T18:22:34.6352958Z  * [new branch]          ci/staged-fast-then-long -> origin/ci/staged-fast-then-long
+2026-12-20T18:22:34.6352998Z  * [new branch]          ci/targeted-workflow    -> origin/ci/targeted-workflow
+2026-12-20T18:22:34.6353028Z  * [new branch]          ci/yaml-parse-workflows -> origin/ci/yaml-parse-workflows
+2026-12-20T18:22:34.6353064Z  * [new branch]          conformance/busy-wait-read -> origin/conformance/busy-wait-read
+2026-12-20T18:22:34.6353091Z  * [new branch]          debrief/import-search   -> origin/debrief/import-search
+2026-12-20T18:22:34.6353145Z  * [new branch]          debrief/search-perf     -> origin/debrief/search-perf
+2026-12-20T18:22:34.6353174Z  * [new branch]          debrief/stream-text     -> origin/debrief/stream-text
+2026-12-20T18:22:34.6353212Z  * [new branch]          design/dyno-tray-metrics -> origin/design/dyno-tray-metrics
+2026-12-20T18:22:34.6353264Z  * [new branch]          design/icons-small      -> origin/design/icons-small
+2026-12-20T18:22:34.6353343Z  * [new branch]          diag/testkit-git-cost   -> origin/diag/testkit-git-cost
+2026-12-20T18:22:34.6353485Z  * [new branch]          docs/adr-0081-0082      -> origin/docs/adr-0081-0082
+2026-12-20T18:22:34.6353582Z  * [new branch]          docs/adr-0083-0084      -> origin/docs/adr-0083-0084
+2026-12-20T18:22:34.6353629Z  * [new branch]          docs/adr-0085-release-cache-isolation -> origin/docs/adr-0085-release-cache-isolation
+2026-12-20T18:22:34.6353699Z  * [new branch]          docs/adr-adopt-tree     -> origin/docs/adr-adopt-tree
+2026-12-20T18:22:34.6353745Z  * [new branch]          docs/adr-deps-about     -> origin/docs/adr-deps-about
+2026-12-20T18:22:34.6353818Z  * [new branch]          docs/adr-dialog-size-to-content -> origin/docs/adr-dialog-size-to-content
+2026-12-20T18:22:34.6353859Z  * [new branch]          docs/adr-external-config-adapters -> origin/docs/adr-external-config-adapters
+2026-12-20T18:22:34.6354966Z  * [new branch]          docs/adr-family-logging -> origin/docs/adr-family-logging
+2026-12-20T18:22:34.6355009Z  * [new branch]          docs/adr-foundation-2   -> origin/docs/adr-foundation-2
+2026-12-20T18:22:34.6355061Z  * [new branch]          docs/adr-foundation-2026-12-18 -> origin/docs/adr-foundation-2026-12-18
+2026-12-20T18:22:34.6355094Z  * [new branch]          docs/adr-keychain-family -> origin/docs/adr-keychain-family
+2026-12-20T18:22:34.6355129Z  * [new branch]          docs/adr-os-lifecycle-and-edges -> origin/docs/adr-os-lifecycle-and-edges
+2026-12-20T18:22:34.6355171Z  * [new branch]          docs/adr-owned-records  -> origin/docs/adr-owned-records
+2026-12-20T18:22:34.6355230Z  * [new branch]          docs/adr-paddock-dev-test-cache -> origin/docs/adr-paddock-dev-test-cache
+2026-12-20T18:22:34.6355266Z  * [new branch]          docs/adr-patience-not-wall-clocks -> origin/docs/adr-patience-not-wall-clocks
+2026-12-20T18:22:34.6355297Z  * [new branch]          docs/adr-redesigns-2026-11-10 -> origin/docs/adr-redesigns-2026-11-10
+2026-12-20T18:22:34.6355332Z  * [new branch]          docs/adr-safe-by-default-under-tests -> origin/docs/adr-safe-by-default-under-tests
+2026-12-20T18:22:34.6355365Z  * [new branch]          docs/adr-scrutineer     -> origin/docs/adr-scrutineer
+2026-12-20T18:22:34.6355391Z  * [new branch]          docs/adr-test-scratch-root -> origin/docs/adr-test-scratch-root
+2026-12-20T18:22:34.6355424Z  * [new branch]          docs/adr-windows-gate-ratchets -> origin/docs/adr-windows-gate-ratchets
+2026-12-20T18:22:34.6355454Z  * [new branch]          docs/adr-wiring-outcomes-ui -> origin/docs/adr-wiring-outcomes-ui
+2026-12-20T18:22:34.6355479Z  * [new branch]          docs/agents-md-trim     -> origin/docs/agents-md-trim
+2026-12-20T18:22:34.6355511Z  * [new branch]          docs/apps-readiness-plan -> origin/docs/apps-readiness-plan
+2026-12-20T18:22:34.6355544Z  * [new branch]          docs/cheapest-tests-research -> origin/docs/cheapest-tests-research
+2026-12-20T18:22:34.6355580Z  * [new branch]          docs/ci-retry-policy    -> origin/docs/ci-retry-policy
+2026-12-20T18:22:34.6355610Z  * [new branch]          docs/ci-run-audit       -> origin/docs/ci-run-audit
+2026-12-20T18:22:34.6355644Z  * [new branch]          docs/ci-speed-research  -> origin/docs/ci-speed-research
+2026-12-20T18:22:34.6355684Z  * [new branch]          docs/code-signing-plan  -> origin/docs/code-signing-plan
+2026-12-20T18:22:34.6355712Z  * [new branch]          docs/debrief-1-2-api    -> origin/docs/debrief-1-2-api
+2026-12-20T18:22:34.6355753Z  * [new branch]          docs/debrief-1-2-release-scope -> origin/docs/debrief-1-2-release-scope
+2026-12-20T18:22:34.6355785Z  * [new branch]          docs/debrief-analysis-usefulness -> origin/docs/debrief-analysis-usefulness
+2026-12-20T18:22:34.6355819Z  * [new branch]          docs/debrief-binary-wire -> origin/docs/debrief-binary-wire
+2026-12-20T18:22:34.6355846Z  * [new branch]          docs/debrief-bounded-and-timezone -> origin/docs/debrief-bounded-and-timezone
+2026-12-20T18:22:34.6355879Z  * [new branch]          docs/debrief-bundle-shapes -> origin/docs/debrief-bundle-shapes
+2026-12-20T18:22:34.6355912Z  * [new branch]          docs/debrief-drawing    -> origin/docs/debrief-drawing
+2026-12-20T18:22:34.6355940Z  * [new branch]          docs/debrief-folder-import-dialog -> origin/docs/debrief-folder-import-dialog
+2026-12-20T18:22:34.6355982Z  * [new branch]          docs/debrief-folder-repro -> origin/docs/debrief-folder-repro
+2026-12-20T18:22:34.6356008Z  * [new branch]          docs/debrief-parser-streaming -> origin/docs/debrief-parser-streaming
+2026-12-20T18:22:34.6356031Z  * [new branch]          docs/debrief-peer-tools -> origin/docs/debrief-peer-tools
+2026-12-20T18:22:34.6356056Z  * [new branch]          docs/debrief-storage-medium -> origin/docs/debrief-storage-medium
+2026-12-20T18:22:34.6356079Z  * [new branch]          docs/debrief-store-worker-logging -> origin/docs/debrief-store-worker-logging
+2026-12-20T18:22:34.6356114Z  * [new branch]          docs/debrief-streaming-trait -> origin/docs/debrief-streaming-trait
+2026-12-20T18:22:34.6356139Z  * [new branch]          docs/dyno-adr-0027-per-machine -> origin/docs/dyno-adr-0027-per-machine
+2026-12-20T18:22:34.6356171Z  * [new branch]          docs/dyno-benchmark     -> origin/docs/dyno-benchmark
+2026-12-20T18:22:34.6356201Z  * [new branch]          docs/dyno-feature-research -> origin/docs/dyno-feature-research
+2026-12-20T18:22:34.6356224Z  * [new branch]          docs/dyno-helper-wiring-plan -> origin/docs/dyno-helper-wiring-plan
+2026-12-20T18:22:34.6356248Z  * [new branch]          docs/dyno-power         -> origin/docs/dyno-power
+2026-12-20T18:22:34.6356275Z  * [new branch]          docs/dyno-wp8-jobs-restart -> origin/docs/dyno-wp8-jobs-restart
+2026-12-20T18:22:34.6356299Z  * [new branch]          docs/embeddings-for-logs -> origin/docs/embeddings-for-logs
+2026-12-20T18:22:34.6356323Z  * [new branch]          docs/fseventsd-research -> origin/docs/fseventsd-research
+2026-12-20T18:22:34.6356348Z  * [new branch]          docs/keychain-unsigned-updates -> origin/docs/keychain-unsigned-updates
+2026-12-20T18:22:34.6356372Z  * [new branch]          docs/material-audit-addendum -> origin/docs/material-audit-addendum
+2026-12-20T18:22:34.6356396Z  * [new branch]          docs/monorepo-tools-research -> origin/docs/monorepo-tools-research
+2026-12-20T18:22:34.6356428Z  * [new branch]          docs/os-only-failures-research -> origin/docs/os-only-failures-research
+2026-12-20T18:22:34.6356454Z  * [new branch]          docs/pacenotes-fast-ingest -> origin/docs/pacenotes-fast-ingest
+2026-12-20T18:22:34.6356493Z  * [new branch]          docs/pre-review-checklist -> origin/docs/pre-review-checklist
+2026-12-20T18:22:34.6356522Z  * [new branch]          docs/rca-rules          -> origin/docs/rca-rules
+2026-12-20T18:22:34.6356543Z  * [new branch]          docs/redesign-adrs-1-3-5 -> origin/docs/redesign-adrs-1-3-5
+2026-12-20T18:22:34.6356561Z  * [new branch]          docs/redesign-adrs-2-4-6 -> origin/docs/redesign-adrs-2-4-6
+2026-12-20T18:22:34.6356577Z  * [new branch]          docs/redesign-adrs-7-9  -> origin/docs/redesign-adrs-7-9
+2026-12-20T18:22:34.6356595Z  * [new branch]          docs/research-ci-errors -> origin/docs/research-ci-errors
+2026-12-20T18:22:34.6356621Z  * [new branch]          docs/research-fast-root-cause -> origin/docs/research-fast-root-cause
+2026-12-20T18:22:34.6356640Z  * [new branch]          docs/review-fix-items-2026-11-20 -> origin/docs/review-fix-items-2026-11-20
+2026-12-20T18:22:34.6356661Z  * [new branch]          docs/rule-48-merge-check -> origin/docs/rule-48-merge-check
+2026-12-20T18:22:34.6356674Z  * [new branch]          docs/rule-recurring-proactive -> origin/docs/rule-recurring-proactive
+2026-12-20T18:22:34.6356688Z  * [new branch]          docs/rule-wiki          -> origin/docs/rule-wiki
+2026-12-20T18:22:34.6356703Z  * [new branch]          docs/rules-from-memory-2026-11-23 -> origin/docs/rules-from-memory-2026-11-23
+2026-12-20T18:22:34.6356718Z  * [new branch]          docs/rust-tooling-plan  -> origin/docs/rust-tooling-plan
+2026-12-20T18:22:34.6356731Z  * [new branch]          docs/shell-to-rust-plan -> origin/docs/shell-to-rust-plan
+2026-12-20T18:22:34.6356746Z  * [new branch]          docs/transparent-throttle-note -> origin/docs/transparent-throttle-note
+2026-12-20T18:22:34.6356761Z  * [new branch]          dyno/adr-helper-install -> origin/dyno/adr-helper-install
+2026-12-20T18:22:34.6356777Z  * [new branch]          exp/testcommand-first-cost -> origin/exp/testcommand-first-cost
+2026-12-20T18:22:34.6356798Z  * [new branch]          feat/async-command-store -> origin/feat/async-command-store
+2026-12-20T18:22:34.6356815Z  * [new branch]          feat/c173-widen-rule379 -> origin/feat/c173-widen-rule379
+2026-12-20T18:22:34.6356829Z  * [new branch]          feat/check-result-reuse -> origin/feat/check-result-reuse
+2026-12-20T18:22:34.6356844Z  * [new branch]          feat/check-ui-scans     -> origin/feat/check-ui-scans
+2026-12-20T18:22:34.6356871Z  * [new branch]          feat/ci-host-sampler    -> origin/feat/ci-host-sampler
+2026-12-20T18:22:34.6356890Z  * [new branch]          feat/ci-proptest-seed-policy -> origin/feat/ci-proptest-seed-policy
+2026-12-20T18:22:34.6356907Z  * [new branch]          feat/ci-release-path-rust -> origin/feat/ci-release-path-rust
+2026-12-20T18:22:34.6356921Z  * [new branch]          feat/clock-c193-blocking -> origin/feat/clock-c193-blocking
+2026-12-20T18:22:34.6356938Z  * [new branch]          feat/clock-migrate-app-crates -> origin/feat/clock-migrate-app-crates
+2026-12-20T18:22:34.6356952Z  * [new branch]          feat/clock-migrate-dev-b -> origin/feat/clock-migrate-dev-b
+2026-12-20T18:22:34.6356964Z  * [new branch]          feat/clock-migrate-ipc-mcp-net -> origin/feat/clock-migrate-ipc-mcp-net
+2026-12-20T18:22:34.6356978Z  * [new branch]          feat/clock-migrate-proc-throttle -> origin/feat/clock-migrate-proc-throttle
+2026-12-20T18:22:34.6356991Z  * [new branch]          feat/clock-migrate-small-crates-dev-a -> origin/feat/clock-migrate-small-crates-dev-a
+2026-12-20T18:22:34.6357036Z  * [new branch]          feat/clock-migrate-testkit-dialogs-slots-files -> origin/feat/clock-migrate-testkit-dialogs-slots-files
+2026-12-20T18:22:34.6357067Z  * [new branch]          feat/conformance-guards-2026-11-23 -> origin/feat/conformance-guards-2026-11-23
+2026-12-20T18:22:34.6357092Z  * [new branch]          feat/conformance-wp16-b2 -> origin/feat/conformance-wp16-b2
+2026-12-20T18:22:34.6357110Z  * [new branch]          feat/debrief-duckdb-2   -> origin/feat/debrief-duckdb-2
+2026-12-20T18:22:34.6357127Z  * [new branch]          feat/debrief-duckdb2-storage-format -> origin/feat/debrief-duckdb2-storage-format
+2026-12-20T18:22:34.6357142Z  * [new branch]          feat/debrief-store-worker-logging -> origin/feat/debrief-store-worker-logging
+2026-12-20T18:22:34.6357157Z  * [new branch]          feat/dev-launch-rust    -> origin/feat/dev-launch-rust
+2026-12-20T18:22:34.6357172Z  * [new branch]          feat/dev-vm-broker      -> origin/feat/dev-vm-broker
+2026-12-20T18:22:34.6357185Z  * [new branch]          feat/devkit-binary      -> origin/feat/devkit-binary
+2026-12-20T18:22:34.6357212Z  * [new branch]          feat/devkit-release     -> origin/feat/devkit-release
+2026-12-20T18:22:34.6357231Z  * [new branch]          feat/dialog-size-to-content-edges -> origin/feat/dialog-size-to-content-edges
+2026-12-20T18:22:34.6357250Z  * [new branch]          feat/dock-translucent-redock -> origin/feat/dock-translucent-redock
+2026-12-20T18:22:34.6357391Z  * [new branch]          feat/dyno-benchmark     -> origin/feat/dyno-benchmark
+2026-12-20T18:22:34.6357478Z  * [new branch]          feat/dyno-cached-views  -> origin/feat/dyno-cached-views
+2026-12-20T18:22:34.6357525Z  * [new branch]          feat/dyno-helper-ipc-1b -> origin/feat/dyno-helper-ipc-1b
+2026-12-20T18:22:34.6357584Z  * [new branch]          feat/dyno-helper-service -> origin/feat/dyno-helper-service
+2026-12-20T18:22:34.6357656Z  * [new branch]          feat/dyno-helper-settings -> origin/feat/dyno-helper-settings
+2026-12-20T18:22:34.6357750Z  * [new branch]          feat/dyno-network-features -> origin/feat/dyno-network-features
+2026-12-20T18:22:34.6357823Z  * [new branch]          feat/dyno-process-ref   -> origin/feat/dyno-process-ref
+2026-12-20T18:22:34.6357875Z  * [new branch]          feat/dyno-tray-per-metric -> origin/feat/dyno-tray-per-metric
+2026-12-20T18:22:34.6357966Z  * [new branch]          feat/dyno-tray-per-metric-2 -> origin/feat/dyno-tray-per-metric-2
+2026-12-20T18:22:34.6358043Z  * [new branch]          feat/dyno-wp14-wp15     -> origin/feat/dyno-wp14-wp15
+2026-12-20T18:22:34.6358083Z  * [new branch]          feat/dyno-wp6-setup-verify -> origin/feat/dyno-wp6-setup-verify
+2026-12-20T18:22:34.6358121Z  * [new branch]          feat/e2e-hit-test       -> origin/feat/e2e-hit-test
+2026-12-20T18:22:34.6358156Z  * [new branch]          feat/gates-review-gate-four -> origin/feat/gates-review-gate-four
+2026-12-20T18:22:34.6358191Z  * [new branch]          feat/health             -> origin/feat/health
+2026-12-20T18:22:34.6358219Z  * [new branch]          feat/infra-only-smoke   -> origin/feat/infra-only-smoke
+2026-12-20T18:22:34.6358246Z  * [new branch]          feat/infra-server-family -> origin/feat/infra-server-family
+2026-12-20T18:22:34.6358274Z  * [new branch]          feat/lessons-check-and-job-cleanup -> origin/feat/lessons-check-and-job-cleanup
+2026-12-20T18:22:34.6358310Z  * [new branch]          feat/member-gate-other-os-default -> origin/feat/member-gate-other-os-default
+2026-12-20T18:22:34.6358338Z  * [new branch]          feat/paddock-dev-whole-target -> origin/feat/paddock-dev-whole-target
+2026-12-20T18:22:34.6358368Z  * [new branch]          feat/paddock-tool-runtime -> origin/feat/paddock-tool-runtime
+2026-12-20T18:22:34.6358398Z  * [new branch]          feat/path-guards-and-devtool-xwin -> origin/feat/path-guards-and-devtool-xwin
+2026-12-20T18:22:34.6358432Z  * [new branch]          feat/playwright-list-row -> origin/feat/playwright-list-row
+2026-12-20T18:22:34.6358463Z  * [new branch]          feat/port-dev-app-scripts -> origin/feat/port-dev-app-scripts
+2026-12-20T18:22:34.6358490Z  * [new branch]          feat/pre-push-bundle-budget -> origin/feat/pre-push-bundle-budget
+2026-12-20T18:22:34.6358524Z  * [new branch]          feat/pre-push-ts-rows   -> origin/feat/pre-push-ts-rows
+2026-12-20T18:22:34.6358551Z  * [new branch]          feat/report-only-no-growth -> origin/feat/report-only-no-growth
+2026-12-20T18:22:34.6358575Z  * [new branch]          feat/run-test-browser   -> origin/feat/run-test-browser
+2026-12-20T18:22:34.6358623Z  * [new branch]          feat/runs-timeline      -> origin/feat/runs-timeline
+2026-12-20T18:22:34.6358650Z  * [new branch]          feat/rustfmt-after-edit-hook -> origin/feat/rustfmt-after-edit-hook
+2026-12-20T18:22:34.6358680Z  * [new branch]          feat/schedule-reuse     -> origin/feat/schedule-reuse
+2026-12-20T18:22:34.6358715Z  * [new branch]          feat/sync-i18n-debrief  -> origin/feat/sync-i18n-debrief
+2026-12-20T18:22:34.6358773Z  * [new branch]          feat/test-results-plan  -> origin/feat/test-results-plan
+2026-12-20T18:22:34.6358804Z  * [new branch]          feat/time-gates-worktree-ready -> origin/feat/time-gates-worktree-ready
+2026-12-20T18:22:34.6358835Z  * [new branch]          feat/tool-publish       -> origin/feat/tool-publish
+2026-12-20T18:22:34.6358863Z  * [new branch]          feat/tools-release      -> origin/feat/tools-release
+2026-12-20T18:22:34.6358891Z  * [new branch]          feat/train-clash-warning -> origin/feat/train-clash-warning
+2026-12-20T18:22:34.6358924Z  * [new branch]          feat/train-release-command -> origin/feat/train-release-command
+2026-12-20T18:22:34.6358968Z  * [new branch]          feat/trial-push-profile -> origin/feat/trial-push-profile
+2026-12-20T18:22:34.6358999Z  * [new branch]          feat/watchdog-enforce-ready -> origin/feat/watchdog-enforce-ready
+2026-12-20T18:22:34.6359030Z  * [new branch]          feat/widgets-grid       -> origin/feat/widgets-grid
+2026-12-20T18:22:34.6359064Z  * [new branch]          feat/worktree-base-open-train -> origin/feat/worktree-base-open-train
+2026-12-20T18:22:34.6359102Z  * [new branch]          fix/build-inputs-copies-date -> origin/fix/build-inputs-copies-date
+2026-12-20T18:22:34.6359138Z  * [new branch]          fix/c57-git-failure-not-measured -> origin/fix/c57-git-failure-not-measured
+2026-12-20T18:22:34.6359181Z  * [new branch]          fix/checks-git-failure-not-measured -> origin/fix/checks-git-failure-not-measured
+2026-12-20T18:22:34.6359218Z  * [new branch]          fix/chromium-cancelled-load -> origin/fix/chromium-cancelled-load
+2026-12-20T18:22:34.6359254Z  * [new branch]          fix/chromium-one-download-test -> origin/fix/chromium-one-download-test
+2026-12-20T18:22:34.6359284Z  * [new branch]          fix/ci-app-legs-token   -> origin/fix/ci-app-legs-token
+2026-12-20T18:22:34.6359324Z  * [new branch]          fix/ci-contract-duplicate-keys -> origin/fix/ci-contract-duplicate-keys
+2026-12-20T18:22:34.6359362Z  * [new branch]          fix/ci-nextest-not-measured -> origin/fix/ci-nextest-not-measured
+2026-12-20T18:22:34.6359394Z  * [new branch]          fix/conformance-temp-dirs -> origin/fix/conformance-temp-dirs
+2026-12-20T18:22:34.6359423Z  * [new branch]          fix/crates-nextest-tiers -> origin/fix/crates-nextest-tiers
+2026-12-20T18:22:34.6359458Z  * [new branch]          fix/debrief-agent-run-lock -> origin/fix/debrief-agent-run-lock
+2026-12-20T18:22:34.6359488Z  * [new branch]          fix/debrief-ai-coverage-facet-search -> origin/fix/debrief-ai-coverage-facet-search
+2026-12-20T18:22:34.6359520Z  * [new branch]          fix/debrief-ai-tests-load -> origin/fix/debrief-ai-tests-load
+2026-12-20T18:22:34.6359556Z  * [new branch]          fix/debrief-cap-stop-and-offset -> origin/fix/debrief-cap-stop-and-offset
+2026-12-20T18:22:34.6359588Z  * [new branch]          fix/debrief-explorer-resize -> origin/fix/debrief-explorer-resize
+2026-12-20T18:22:34.6359620Z  * [new branch]          fix/debrief-import-range-flake -> origin/fix/debrief-import-range-flake
+2026-12-20T18:22:34.6359655Z  * [new branch]          fix/debrief-job-keys-import-export -> origin/fix/debrief-job-keys-import-export
+2026-12-20T18:22:34.6359686Z  * [new branch]          fix/debrief-live-tail-follow-race -> origin/fix/debrief-live-tail-follow-race
+2026-12-20T18:22:34.6359717Z  * [new branch]          fix/debrief-live-tail-mute -> origin/fix/debrief-live-tail-mute
+2026-12-20T18:22:34.6359741Z  * [new branch]          fix/debrief-main-only-sweep -> origin/fix/debrief-main-only-sweep
+2026-12-20T18:22:34.6359772Z  * [new branch]          fix/debrief-unit-waits  -> origin/fix/debrief-unit-waits
+2026-12-20T18:22:34.6359797Z  * [new branch]          fix/detached-start-env  -> origin/fix/detached-start-env
+2026-12-20T18:22:34.6359826Z  * [new branch]          fix/dev-tool-publish-token -> origin/fix/dev-tool-publish-token
+2026-12-20T18:22:34.6359852Z  * [new branch]          fix/dev-wrapper-other-tree -> origin/fix/dev-wrapper-other-tree
+2026-12-20T18:22:34.6359878Z  * [new branch]          fix/dialog-sizing       -> origin/fix/dialog-sizing
+2026-12-20T18:22:34.6359913Z  * [new branch]          fix/dispatch-fewer-reads -> origin/fix/dispatch-fewer-reads
+2026-12-20T18:22:34.6359937Z  * [new branch]          fix/download-follow-ups -> origin/fix/download-follow-ups
+2026-12-20T18:22:34.6359971Z  * [new branch]          fix/download-honest-exit -> origin/fix/download-honest-exit
+2026-12-20T18:22:34.6359997Z  * [new branch]          fix/dyno-counters-pinned-race -> origin/fix/dyno-counters-pinned-race
+2026-12-20T18:22:34.6360024Z  * [new branch]          fix/dyno-flakes-label-clock -> origin/fix/dyno-flakes-label-clock
+2026-12-20T18:22:34.6360053Z  * [new branch]          fix/dyno-hang-test-no-wall-time -> origin/fix/dyno-hang-test-no-wall-time
+2026-12-20T18:22:34.6360077Z  * [new branch]          fix/dyno-inventory-tests -> origin/fix/dyno-inventory-tests
+2026-12-20T18:22:34.6360101Z  * [new branch]          fix/dyno-screenshots-nightly -> origin/fix/dyno-screenshots-nightly
+2026-12-20T18:22:34.6360128Z  * [new branch]          fix/dyno-tray-notch     -> origin/fix/dyno-tray-notch
+2026-12-20T18:22:34.6360155Z  * [new branch]          fix/dyno-webkit-flakes  -> origin/fix/dyno-webkit-flakes
+2026-12-20T18:22:34.6360193Z  * [new branch]          fix/e2e-failure-context-in-log -> origin/fix/e2e-failure-context-in-log
+2026-12-20T18:22:34.6360217Z  * [new branch]          fix/e2e-guard-names-ready -> origin/fix/e2e-guard-names-ready
+2026-12-20T18:22:34.6360242Z  * [new branch]          fix/first-release-notes-mawk -> origin/fix/first-release-notes-mawk
+2026-12-20T18:22:34.6360269Z  * [new branch]          fix/flakes-mcp-ui       -> origin/fix/flakes-mcp-ui
+2026-12-20T18:22:34.6360299Z  * [new branch]          fix/format-bytes-decimal -> origin/fix/format-bytes-decimal
+2026-12-20T18:22:34.6360338Z  * [new branch]          fix/health-linux-disk   -> origin/fix/health-linux-disk
+2026-12-20T18:22:34.6360370Z  * [new branch]          fix/hook-clear-blocks   -> origin/fix/hook-clear-blocks
+2026-12-20T18:22:34.6360402Z  * [new branch]          fix/hook-launcher       -> origin/fix/hook-launcher
+2026-12-20T18:22:34.6360432Z  * [new branch]          fix/ipc-close-reason    -> origin/fix/ipc-close-reason
+2026-12-20T18:22:34.6360463Z  * [new branch]          fix/ipc-endings-guard-flake -> origin/fix/ipc-endings-guard-flake
+2026-12-20T18:22:34.6360499Z  * [new branch]          fix/ipc-listener-anchor -> origin/fix/ipc-listener-anchor
+2026-12-20T18:22:34.6360523Z  * [new branch]          fix/land-follow-ups     -> origin/fix/land-follow-ups
+2026-12-20T18:22:34.6360548Z  * [new branch]          fix/land-prerequisites-first -> origin/fix/land-prerequisites-first
+2026-12-20T18:22:34.6360573Z  * [new branch]          fix/lessons-merge-driver -> origin/fix/lessons-merge-driver
+2026-12-20T18:22:34.6360594Z  * [new branch]          fix/main-8555-flakes    -> origin/fix/main-8555-flakes
+2026-12-20T18:22:34.6360615Z  * [new branch]          fix/member-gate-self-dispatch -> origin/fix/member-gate-self-dispatch
+2026-12-20T18:22:34.6360637Z  * [new branch]          fix/merge-check-main-side-2 -> origin/fix/merge-check-main-side-2
+2026-12-20T18:22:34.6360663Z  * [new branch]          fix/orphan-test-temp    -> origin/fix/orphan-test-temp
+2026-12-20T18:22:34.6360689Z  * [new branch]          fix/pitcrew-pipe-exhaustion -> origin/fix/pitcrew-pipe-exhaustion
+2026-12-20T18:22:34.6360714Z  * [new branch]          fix/pitcrew-pipe-owner  -> origin/fix/pitcrew-pipe-owner
+2026-12-20T18:22:34.6360739Z  * [new branch]          fix/pitcrew-service-caller-check -> origin/fix/pitcrew-service-caller-check
+2026-12-20T18:22:34.6360766Z  * [new branch]          fix/plan-actions-readme-not-global -> origin/fix/plan-actions-readme-not-global
+2026-12-20T18:22:34.6360790Z  * [new branch]          fix/plan-reaches-tree-audits -> origin/fix/plan-reaches-tree-audits
+2026-12-20T18:22:34.6360815Z  * [new branch]          fix/pre-push-pushed-line -> origin/fix/pre-push-pushed-line
+2026-12-20T18:22:34.6360847Z  * [new branch]          fix/proc-identity-kills -> origin/fix/proc-identity-kills
+2026-12-20T18:22:34.6360873Z  * [new branch]          fix/proc-unlock-before-close -> origin/fix/proc-unlock-before-close
+2026-12-20T18:22:34.6360896Z  * [new branch]          fix/publish-credentials -> origin/fix/publish-credentials
+2026-12-20T18:22:34.6360923Z  * [new branch]          fix/push-checks-every-merge -> origin/fix/push-checks-every-merge
+2026-12-20T18:22:34.6360959Z  * [new branch]          fix/push-names-unresolved-imports -> origin/fix/push-names-unresolved-imports
+2026-12-20T18:22:34.6360989Z  * [new branch]          fix/ratchet-deferred-faults -> origin/fix/ratchet-deferred-faults
+2026-12-20T18:22:34.6361027Z  * [new branch]          fix/recurring-guard-handled -> origin/fix/recurring-guard-handled
+2026-12-20T18:22:34.6361053Z  * [new branch]          fix/review-dates-fail-early -> origin/fix/review-dates-fail-early
+2026-12-20T18:22:34.6361091Z  * [new branch]          fix/runner-capacity-one-source -> origin/fix/runner-capacity-one-source
+2026-12-20T18:22:34.6361120Z  * [new branch]          fix/sccache-stuck-probe -> origin/fix/sccache-stuck-probe
+2026-12-20T18:22:34.6361149Z  * [new branch]          fix/sccache-stuck-probe-2 -> origin/fix/sccache-stuck-probe-2
+2026-12-20T18:22:34.6361173Z  * [new branch]          fix/service-smoke       -> origin/fix/service-smoke
+2026-12-20T18:22:34.6361194Z  * [new branch]          fix/socket-live-owner   -> origin/fix/socket-live-owner
+2026-12-20T18:22:34.6361220Z  * [new branch]          fix/spotter-render-load-timeout-names-wait -> origin/fix/spotter-render-load-timeout-names-wait
+2026-12-20T18:22:34.6361249Z  * [new branch]          fix/spotter-safe-kills  -> origin/fix/spotter-safe-kills
+2026-12-20T18:22:34.6361277Z  * [new branch]          fix/stale-c173-growth   -> origin/fix/stale-c173-growth
+2026-12-20T18:22:34.6361304Z  * [new branch]          fix/sync-member-runs-generator-setup -> origin/fix/sync-member-runs-generator-setup
+2026-12-20T18:22:34.6361335Z  * [new branch]          fix/test-browser-internal-disk -> origin/fix/test-browser-internal-disk
+2026-12-20T18:22:34.6361363Z  * [new branch]          fix/test-child-process-hint -> origin/fix/test-child-process-hint
+2026-12-20T18:22:34.6361390Z  * [new branch]          fix/test-clone-leftovers -> origin/fix/test-clone-leftovers
+2026-12-20T18:22:34.6361414Z  * [new branch]          fix/throttle-queue-order -> origin/fix/throttle-queue-order
+2026-12-20T18:22:34.6361440Z  * [new branch]          fix/wait-reads-from-start -> origin/fix/wait-reads-from-start
+2026-12-20T18:22:34.6361463Z  * [new branch]          fix/wait-survives-slow-server -> origin/fix/wait-survives-slow-server
+2026-12-20T18:22:34.6361488Z  * [new branch]          fix/waiver-sweep-apps-r2 -> origin/fix/waiver-sweep-apps-r2
+2026-12-20T18:22:34.6361515Z  * [new branch]          fix/windows-golden-planner-spawns -> origin/fix/windows-golden-planner-spawns
+2026-12-20T18:22:34.6361545Z  * [new branch]          fix/windows-job-temp    -> origin/fix/windows-job-temp
+2026-12-20T18:22:34.6361575Z  * [new branch]          fix/windows-leg-time    -> origin/fix/windows-leg-time
+2026-12-20T18:22:34.6361602Z  * [new branch]          fix/windows-nightly-follow-ups -> origin/fix/windows-nightly-follow-ups
+2026-12-20T18:22:34.6361633Z  * [new branch]          fix/windows-nightly-tests -> origin/fix/windows-nightly-tests
+2026-12-20T18:22:34.6361661Z  * [new branch]          fix/windows-presence-ended-handle -> origin/fix/windows-presence-ended-handle
+2026-12-20T18:22:34.6361691Z  * [new branch]          fix/worktree-tool-fixes -> origin/fix/worktree-tool-fixes
+2026-12-20T18:22:34.6361715Z  * [new branch]          integrate/debrief-1-2   -> origin/integrate/debrief-1-2
+2026-12-20T18:22:34.6361745Z  * [new branch]          main                    -> origin/main
+2026-12-20T18:22:34.6361777Z  * [new branch]          pacenotes/rq1-requirements -> origin/pacenotes/rq1-requirements
+2026-12-20T18:22:34.6361804Z  * [new branch]          pacenotes/stage1-land   -> origin/pacenotes/stage1-land
+2026-12-20T18:22:34.6361842Z  * [new branch]          perf/bundle-legs-prebuilt-tool -> origin/perf/bundle-legs-prebuilt-tool
+2026-12-20T18:22:34.6361869Z  * [new branch]          perf/bundle-npm-subset  -> origin/perf/bundle-npm-subset
+2026-12-20T18:22:34.6361904Z  * [new branch]          perf/ci-setup-speed     -> origin/perf/ci-setup-speed
+2026-12-20T18:22:34.6361939Z  * [new branch]          perf/conformance-parallel -> origin/perf/conformance-parallel
+2026-12-20T18:22:34.6361976Z  * [new branch]          perf/debrief-echarts-lazy -> origin/perf/debrief-echarts-lazy
+2026-12-20T18:22:34.6362007Z  * [new branch]          perf/debrief-grid-query -> origin/perf/debrief-grid-query
+2026-12-20T18:22:34.6362038Z  * [new branch]          perf/dyno-cpu           -> origin/perf/dyno-cpu
+2026-12-20T18:22:34.6362071Z  * [new branch]          perf/dyno-cpu-2         -> origin/perf/dyno-cpu-2
+2026-12-20T18:22:34.6362099Z  * [new branch]          perf/land-fixed-worktrees -> origin/perf/land-fixed-worktrees
+2026-12-20T18:22:34.6362138Z  * [new branch]          perf/land-leaves-conformance-tests -> origin/perf/land-leaves-conformance-tests
+2026-12-20T18:22:34.6362176Z  * [new branch]          perf/land-overlap       -> origin/perf/land-overlap
+2026-12-20T18:22:34.6362207Z  * [new branch]          perf/land-push-reuse    -> origin/perf/land-push-reuse
+2026-12-20T18:22:34.6362236Z  * [new branch]          perf/nightly-tier       -> origin/perf/nightly-tier
+2026-12-20T18:22:34.6362261Z  * [new branch]          perf/plan-process-starts -> origin/perf/plan-process-starts
+2026-12-20T18:22:34.6362294Z  * [new branch]          perf/remove-dispatch-guard -> origin/perf/remove-dispatch-guard
+2026-12-20T18:22:34.6362322Z  * [new branch]          perf/rule54-in-landing-run -> origin/perf/rule54-in-landing-run
+2026-12-20T18:22:34.6362350Z  * [new branch]          perf/rule54-in-landing-run-2 -> origin/perf/rule54-in-landing-run-2
+2026-12-20T18:22:34.6362379Z  * [new branch]          perf/run-new-tests      -> origin/perf/run-new-tests
+2026-12-20T18:22:34.6362411Z  * [new branch]          perf/sccache-0.22.0     -> origin/perf/sccache-0.22.0
+2026-12-20T18:22:34.6362439Z  * [new branch]          perf/test-results-write -> origin/perf/test-results-write
+2026-12-20T18:22:34.6362471Z  * [new branch]          perf/test-results-write-2 -> origin/perf/test-results-write-2
+2026-12-20T18:22:34.6362500Z  * [new branch]          pitcrew/1.1-i1          -> origin/pitcrew/1.1-i1
+2026-12-20T18:22:34.6362530Z  * [new branch]          pitcrew/1.1-p6-ui-2     -> origin/pitcrew/1.1-p6-ui-2
+2026-12-20T18:22:34.6362588Z  * [new branch]          refactor/check-tests-typed-filters -> origin/refactor/check-tests-typed-filters
+2026-12-20T18:22:34.6362682Z  * [new branch]          refactor/live-check-base-notes -> origin/refactor/live-check-base-notes
+2026-12-20T18:22:34.6362744Z  * [new branch]          refactor/start-time-typed-wall -> origin/refactor/start-time-typed-wall
+2026-12-20T18:22:34.6362802Z  * [new branch]          release/shared-publish-fixes -> origin/release/shared-publish-fixes
+2026-12-20T18:22:34.6362932Z  * [new branch]          release/spotter-1.0     -> origin/release/spotter-1.0
+2026-12-20T18:22:34.6363022Z  * [new branch]          release/spotter-1.0.0-bump -> origin/release/spotter-1.0.0-bump
+2026-12-20T18:22:34.6363082Z  * [new branch]          release/spotter-1.0.0-prep -> origin/release/spotter-1.0.0-prep
+2026-12-20T18:22:34.6363170Z  * [new branch]          renovate/apps/debrief/examples/plugins/annotator-example-rust-patch -> origin/renovate/apps/debrief/examples/plugins/annotator-example-rust-patch
+2026-12-20T18:22:34.6363270Z  * [new branch]          renovate/apps/debrief/examples/plugins/collector-example-rust-patch -> origin/renovate/apps/debrief/examples/plugins/collector-example-rust-patch
+2026-12-20T18:22:34.6363341Z  * [new branch]          renovate/apps/debrief/examples/plugins/importer-example-rust-patch -> origin/renovate/apps/debrief/examples/plugins/importer-example-rust-patch
+2026-12-20T18:22:34.6363447Z  * [new branch]          renovate/apps/debrief/examples/plugins/tool-example-rust-patch -> origin/renovate/apps/debrief/examples/plugins/tool-example-rust-patch
+2026-12-20T18:22:34.6363538Z  * [new branch]          renovate/apps/debrief/examples/plugins/transform-example-rust-patch -> origin/renovate/apps/debrief/examples/plugins/transform-example-rust-patch
+2026-12-20T18:22:34.6363589Z  * [new branch]          renovate/apps/dyno/vendor/tray-icon-crate-serde_json-vulnerability -> origin/renovate/apps/dyno/vendor/tray-icon-crate-serde_json-vulnerability
+2026-12-20T18:22:34.6363653Z  * [new branch]          renovate/tools/throttle-rust-patch -> origin/renovate/tools/throttle-rust-patch
+2026-12-20T18:22:34.6363689Z  * [new branch]          sighter/core-backend    -> origin/sighter/core-backend
+2026-12-20T18:22:34.6363733Z  * [new branch]          sighter/sw3c-vnc-2      -> origin/sighter/sw3c-vnc-2
+2026-12-20T18:22:34.6363751Z  * [new branch]          sighter/sw9-weights     -> origin/sighter/sw9-weights
+2026-12-20T18:22:34.6363769Z  * [new branch]          spotter/1.0-prep        -> origin/spotter/1.0-prep
+2026-12-20T18:22:34.6363788Z  * [new branch]          spotter/1.0-release     -> origin/spotter/1.0-release
+2026-12-20T18:22:34.6363812Z  * [new branch]          steward/land-1          -> origin/steward/land-1
+2026-12-20T18:22:34.6363836Z  * [new branch]          steward/land-bc         -> origin/steward/land-bc
+2026-12-20T18:22:34.6363917Z  * [new branch]          steward/pacenotes-stage1 -> origin/steward/pacenotes-stage1
+2026-12-20T18:22:34.6364001Z  * [new branch]          steward/s13-batch       -> origin/steward/s13-batch
+2026-12-20T18:22:34.6364121Z  * [new branch]          steward/s29-spotter-1.0 -> origin/steward/s29-spotter-1.0
+2026-12-20T18:22:34.6364224Z  * [new branch]          steward/spotter-1.0-prep -> origin/steward/spotter-1.0-prep
+2026-12-20T18:22:34.6364315Z  * [new branch]          stress/pitcrew-own-look-red -> origin/stress/pitcrew-own-look-red
+2026-12-20T18:22:34.6364384Z  * [new branch]          stress/pitcrew-supervision-restart-flake -> origin/stress/pitcrew-supervision-restart-flake
+2026-12-20T18:22:34.6364480Z  * [new branch]          test/dyno-tray-icons    -> origin/test/dyno-tray-icons
+2026-12-20T18:22:34.6364582Z  * [new branch]          test/dyno-wire-roundtrip -> origin/test/dyno-wire-roundtrip
+2026-12-20T18:22:34.6364627Z  * [new branch]          test/socket-root-tests  -> origin/test/socket-root-tests
+2026-12-20T18:22:34.6364659Z  * [new branch]          test/throttle-lane-constants -> origin/test/throttle-lane-constants
+2026-12-20T18:22:34.6364708Z  * [new branch]          throwaway/dyno-webkit-repeat -> origin/throwaway/dyno-webkit-repeat
+2026-12-20T18:22:34.6364745Z  * [new branch]          throwaway/dyno-webkit-repeat-2 -> origin/throwaway/dyno-webkit-repeat-2
+2026-12-20T18:22:34.6364776Z  * [new branch]          throwaway/nightly-mac-conformance -> origin/throwaway/nightly-mac-conformance
+2026-12-20T18:22:34.6364811Z  * [new branch]          throwaway/receive-proof-2 -> origin/throwaway/receive-proof-2
+2026-12-20T18:22:34.6364836Z  * [new branch]          throwaway/receive-proof-3 -> origin/throwaway/receive-proof-3
+2026-12-20T18:22:34.6364858Z  * [new branch]          throwaway/rule54-chore-c174-tests-it-cedbd7c48-shell-demo_workbench-demo -> origin/throwaway/rule54-chore-c174-tests-it-cedbd7c48-shell-demo_workbench-demo
+2026-12-20T18:22:34.6364891Z  * [new branch]          throwaway/rule54-feat-health-899486aac-shell-demo_workbench-demo -> origin/throwaway/rule54-feat-health-899486aac-shell-demo_workbench-demo
+2026-12-20T18:22:34.6364927Z  * [new branch]          throwaway/rule54-feat-run-test-browser-3f595d07d-shell-demo_workbench-demo -> origin/throwaway/rule54-feat-run-test-browser-3f595d07d-shell-demo_workbench-demo
+2026-12-20T18:22:34.6364985Z  * [new branch]          throwaway/rule54-fix-conformance-temp-dirs-334b59133-shell-demo_workbench-demo -> origin/throwaway/rule54-fix-conformance-temp-dirs-334b59133-shell-demo_workbench-demo
+2026-12-20T18:22:34.6365015Z  * [new branch]          throwaway/rule54-fix-debrief-unit-waits-d371dd86f-shell-demo_workbench-demo -> origin/throwaway/rule54-fix-debrief-unit-waits-d371dd86f-shell-demo_workbench-demo
+2026-12-20T18:22:34.6365056Z  * [new branch]          throwaway/rule54-fix-detached-start-env-879afcf37-shell-demo_workbench-demo -> origin/throwaway/rule54-fix-detached-start-env-879afcf37-shell-demo_workbench-demo
+2026-12-20T18:22:34.6365086Z  * [new branch]          throwaway/rule54-fix-download-honest-exit-dc9114747-shell-demo_workbench-demo -> origin/throwaway/rule54-fix-download-honest-exit-dc9114747-shell-demo_workbench-demo
+2026-12-20T18:22:34.6365117Z  * [new branch]          throwaway/rule54-fix-dyno-webkit-flakes-f4e776ac5-shell-demo_workbench-demo -> origin/throwaway/rule54-fix-dyno-webkit-flakes-f4e776ac5-shell-demo_workbench-demo
+2026-12-20T18:22:34.6365142Z  * [new branch]          throwaway/rule54-fix-e2e-failure-context-in-log-9a718340c-shell-demo_workbench-demo -> origin/throwaway/rule54-fix-e2e-failure-context-in-log-9a718340c-shell-demo_workbench-demo
+2026-12-20T18:22:34.6365168Z  * [new branch]          throwaway/rule54-fix-ipc-close-reason-9e9454ece-shell-demo_workbench-demo -> origin/throwaway/rule54-fix-ipc-close-reason-9e9454ece-shell-demo_workbench-demo
+2026-12-20T18:22:34.6365197Z  * [new branch]          throwaway/rule54-fix-sccache-stuck-probe-2-3849f165e-shell-demo_workbench-demo -> origin/throwaway/rule54-fix-sccache-stuck-probe-2-3849f165e-shell-demo_workbench-demo
+2026-12-20T18:22:34.6365220Z  * [new branch]          throwaway/rule54-perf-ci-setup-speed-6a4db540e-shell-demo_workbench-demo -> origin/throwaway/rule54-perf-ci-setup-speed-6a4db540e-shell-demo_workbench-demo
+2026-12-20T18:22:34.6365240Z  * [new branch]          tools/dev-fetch-r3      -> origin/tools/dev-fetch-r3
+2026-12-20T18:22:34.6365257Z  * [new branch]          tools/dev-host-prune    -> origin/tools/dev-host-prune
+2026-12-20T18:22:34.6365272Z  * [new branch]          tools/dev-notices       -> origin/tools/dev-notices
+2026-12-20T18:22:34.6365295Z  * [new branch]          tools/vm-smoke-unified  -> origin/tools/vm-smoke-unified
+2026-12-20T18:22:34.6365310Z  * [new branch]          trial/chore/agents-md-slim -> origin/trial/chore/agents-md-slim
+2026-12-20T18:22:34.6365324Z  * [new branch]          trial/chore/app-agents-rules-by-link -> origin/trial/chore/app-agents-rules-by-link
+2026-12-20T18:22:34.6365348Z  * [new branch]          trial/chore/c172-c179-findings -> origin/trial/chore/c172-c179-findings
+2026-12-20T18:22:34.6365370Z  * [new branch]          trial/chore/c174-blocking -> origin/trial/chore/c174-blocking
+2026-12-20T18:22:34.6365392Z  * [new branch]          trial/chore/c174-ci-runs -> origin/trial/chore/c174-ci-runs
+2026-12-20T18:22:34.6365409Z  * [new branch]          trial/chore/c174-queue-pre-push -> origin/trial/chore/c174-queue-pre-push
+2026-12-20T18:22:34.6365449Z  * [new branch]          trial/chore/c174-tests-it -> origin/trial/chore/c174-tests-it
+2026-12-20T18:22:34.6365471Z  * [new branch]          trial/chore/c179-paddock-dev-reads -> origin/trial/chore/c179-paddock-dev-reads
+2026-12-20T18:22:34.6365491Z  * [new branch]          trial/chore/checkout-gap-not-measured -> origin/trial/chore/checkout-gap-not-measured
+2026-12-20T18:22:34.6365508Z  * [new branch]          trial/chore/delete-icon-studies -> origin/trial/chore/delete-icon-studies
+2026-12-20T18:22:34.6365683Z  * [new branch]          trial/chore/engine-scope-skip -> origin/trial/chore/engine-scope-skip
+2026-12-20T18:22:34.6365741Z  * [new branch]          trial/chore/port-conformance-5 -> origin/trial/chore/port-conformance-5
+2026-12-20T18:22:34.6365766Z  * [new branch]          trial/chore/port-conformance-6 -> origin/trial/chore/port-conformance-6
+2026-12-20T18:22:34.6365790Z  * [new branch]          trial/chore/port-conformance-7 -> origin/trial/chore/port-conformance-7
+2026-12-20T18:22:34.6365809Z  * [new branch]          trial/feat/c173-widen-rule379 -> origin/trial/feat/c173-widen-rule379
+2026-12-20T18:22:34.6365826Z  * [new branch]          trial/feat/check-ui-scans -> origin/trial/feat/check-ui-scans
+2026-12-20T18:22:34.6365840Z  * [new branch]          trial/feat/clock-c193-blocking -> origin/trial/feat/clock-c193-blocking
+2026-12-20T18:22:34.6365859Z  * [new branch]          trial/feat/clock-migrate-app-crates -> origin/trial/feat/clock-migrate-app-crates
+2026-12-20T18:22:34.6365874Z  * [new branch]          trial/feat/clock-migrate-dev-b -> origin/trial/feat/clock-migrate-dev-b
+2026-12-20T18:22:34.6365887Z  * [new branch]          trial/feat/clock-migrate-ipc-mcp-net -> origin/trial/feat/clock-migrate-ipc-mcp-net
+2026-12-20T18:22:34.6365903Z  * [new branch]          trial/feat/clock-migrate-proc-throttle -> origin/trial/feat/clock-migrate-proc-throttle
+2026-12-20T18:22:34.6365919Z  * [new branch]          trial/feat/clock-migrate-small-crates-dev-a -> origin/trial/feat/clock-migrate-small-crates-dev-a
+2026-12-20T18:22:34.6365942Z  * [new branch]          trial/feat/clock-migrate-testkit-dialogs-slots-files -> origin/trial/feat/clock-migrate-testkit-dialogs-slots-files
+2026-12-20T18:22:34.6365962Z  * [new branch]          trial/feat/devkit-binary -> origin/trial/feat/devkit-binary
+2026-12-20T18:22:34.6365979Z  * [new branch]          trial/feat/health       -> origin/trial/feat/health
+2026-12-20T18:22:34.6365993Z  * [new branch]          trial/feat/infra-server-family -> origin/trial/feat/infra-server-family
+2026-12-20T18:22:34.6366006Z  * [new branch]          trial/fix/c57-git-failure-not-measured -> origin/trial/fix/c57-git-failure-not-measured
+2026-12-20T18:22:34.6366023Z  * [new branch]          trial/fix/checks-git-failure-not-measured -> origin/trial/fix/checks-git-failure-not-measured
+2026-12-20T18:22:34.6366037Z  * [new branch]          trial/fix/ci-nextest-not-measured -> origin/trial/fix/ci-nextest-not-measured
+2026-12-20T18:22:34.6366053Z  * [new branch]          trial/fix/detached-start-env -> origin/trial/fix/detached-start-env
+2026-12-20T18:22:34.6366069Z  * [new branch]          trial/fix/dyno-hang-test-no-wall-time -> origin/trial/fix/dyno-hang-test-no-wall-time
+2026-12-20T18:22:34.6366085Z  * [new branch]          trial/fix/runner-capacity-one-source -> origin/trial/fix/runner-capacity-one-source
+2026-12-20T18:22:34.6366102Z  * [new branch]          trial/perf/ci-setup-speed -> origin/trial/perf/ci-setup-speed
+2026-12-20T18:22:34.6366132Z  * [new branch]          trial/perf/conformance-parallel -> origin/trial/perf/conformance-parallel
+2026-12-20T18:22:34.6366159Z  * [new branch]          trial/perf/land-overlap -> origin/trial/perf/land-overlap
+2026-12-20T18:22:34.6366180Z  * [new branch]          trial/perf/nightly-tier -> origin/trial/perf/nightly-tier
+2026-12-20T18:22:34.6366195Z  * [new branch]          wip/echarts-lazy        -> origin/wip/echarts-lazy
+2026-12-20T18:22:34.6366227Z  * [new tag]             debrief-v1.0.0          -> debrief-v1.0.0
+2026-12-20T18:22:34.6366252Z  * [new tag]             debrief-v1.0.1          -> debrief-v1.0.1
+2026-12-20T18:22:34.6366274Z  * [new tag]             debrief-v1.1.1          -> debrief-v1.1.1
+2026-12-20T18:22:34.6366297Z  * [new tag]             dyno-latest             -> dyno-latest
+2026-12-20T18:22:34.6366325Z  * [new tag]             dyno-v1.0.0             -> dyno-v1.0.0
+2026-12-20T18:22:34.6366351Z  * [new tag]             dyno-v1.1.0             -> dyno-v1.1.0
+2026-12-20T18:22:34.6366377Z  * [new tag]             pitcrew-v1.0.0          -> pitcrew-v1.0.0
+2026-12-20T18:22:34.6366400Z  * [new tag]             pitcrew-v1.0.1          -> pitcrew-v1.0.1
+2026-12-20T18:22:34.6366427Z  * [new tag]             pitwall-v1.0.0          -> pitwall-v1.0.0
+2026-12-20T18:22:34.6366451Z  * [new tag]             pitwall-v1.0.1          -> pitwall-v1.0.1
+2026-12-20T18:22:34.6366466Z  * [new tag]             pitwall-v1.0.2          -> pitwall-v1.0.2
+2026-12-20T18:22:34.6366478Z  * [new tag]             pitwall-v1.0.3          -> pitwall-v1.0.3
+2026-12-20T18:22:34.6366491Z  * [new tag]             pre-monorepo            -> pre-monorepo
+2026-12-20T18:22:34.6366504Z  * [new tag]             v0.1.0                  -> v0.1.0
+2026-12-20T18:22:34.6366586Z  * [new tag]             v0.2.0                  -> v0.2.0
+2026-12-20T18:22:34.6366598Z  * [new tag]             v0.3.0                  -> v0.3.0
+2026-12-20T18:22:34.6401334Z [command]/usr/bin/git branch --list --remote origin/fix/ci-contract-duplicate-keys
+2026-12-20T18:22:34.6529040Z   origin/fix/ci-contract-duplicate-keys
+2026-12-20T18:22:34.6538456Z [command]/usr/bin/git rev-parse refs/remotes/origin/fix/ci-contract-duplicate-keys
+2026-12-20T18:22:34.6558152Z 3f868d8ab4c1d1fc945606b8f7d85af9e44cf0cc
+2026-12-20T18:22:34.6560748Z ::endgroup::
+2026-12-20T18:22:34.6560896Z ::group::Determining the checkout info
+2026-12-20T18:22:34.6562735Z ::endgroup::
+2026-12-20T18:22:34.6566494Z [command]/usr/bin/git sparse-checkout disable
+2026-12-20T18:22:34.6604329Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-20T18:22:34.6717131Z ::group::Checking out the ref
+2026-12-20T18:22:34.6717384Z [command]/usr/bin/git checkout --progress --force -B fix/ci-contract-duplicate-keys refs/remotes/origin/fix/ci-contract-duplicate-keys
+2026-12-20T18:24:48.0528346Z error: RPC failed; curl 92 HTTP/2 stream 3 was not closed cleanly: INTERNAL_ERROR (err 2)
+2026-12-20T18:24:48.0528673Z error: 62982 bytes of body are still expected
+2026-12-20T18:24:49.4324523Z fetch-pack: unexpected disconnect while reading sideband packet
+2026-12-20T18:24:49.4325253Z fatal: early EOF
+2026-12-20T18:24:49.4325303Z fatal: fetch-pack: invalid index-pack output
+2026-12-20T18:24:49.4325334Z fatal: could not fetch 243c1aeed5f8c38b7289e0535865758c412bc2d2 from promisor remote
+2026-12-20T18:24:53.2829421Z ::group::Removing auth
+2026-12-20T18:24:56.6522383Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-20T18:25:00.7000824Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-20T18:25:25.9601973Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/dev\.decryptology\.net\/\.extraheader
+2026-12-20T18:25:25.9663305Z http.https://dev.decryptology.net/.extraheader
+2026-12-20T18:25:25.9724505Z [command]/usr/bin/git config --local --unset-all http.https://dev.decryptology.net/.extraheader
+2026-12-20T18:25:25.9802928Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/dev\.decryptology\.net\/\.extraheader' && git config --local --unset-all 'http.https://dev.decryptology.net/.extraheader' || :"
+2026-12-20T18:25:26.0526675Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-20T18:25:26.0587122Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-20T18:25:26.0884508Z ::endgroup::
+2026-12-20T18:25:26.0940243Z ::error::The process '/usr/bin/git' failed with exit code 128
+2026-12-20T18:25:26.3651834Z ##[error]Process completed with exit code 1.
+2026-12-20T18:25:26.5370510Z ##[error]can't find 'action.yml', 'action.yaml' or 'Dockerfile' for action "./.gitea/actions/sccache-stats": file does not exist
+2026-12-20T18:25:26.6723705Z ##[error]can't find 'action.yml', 'action.yaml' or 'Dockerfile' for action "./.gitea/actions/job-record": file does not exist
+2026-12-20T18:25:26.6727355Z Run Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:25:26.6787442Z Post job cleanup.
+2026-12-20T18:25:26.6792334Z docker exec cmd=[/var/run/act/node/node-v24.24.0-linux-x64/bin/node --preserve-symlinks-main /var/run/act/actions/c52ddca216f708af505c97dacd97c7cf49bee17ff4cbe6d5feb2be4495e15c40/dist/index.js] user= workdir=
+2026-12-20T18:25:36.6100210Z [command]/usr/bin/git version
+2026-12-20T18:25:36.6162340Z git version 2.55.0
+2026-12-20T18:25:36.6224665Z Temporarily overriding HOME='/tmp/c19a4072-e33c-490e-b45b-f359d96352fa' before making global git config changes
+2026-12-20T18:25:36.6229794Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-20T18:25:36.6230350Z [command]/usr/bin/git config --global --add safe.directory /workspace/***/paddock
+2026-12-20T18:25:36.6289059Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-20T18:25:36.6333025Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-20T18:25:36.6706154Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/dev\.decryptology\.net\/\.extraheader
+2026-12-20T18:25:36.6735073Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/dev\.decryptology\.net\/\.extraheader' && git config --local --unset-all 'http.https://dev.decryptology.net/.extraheader' || :"
+2026-12-20T18:25:36.6946342Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-20T18:25:36.6983859Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-20T18:25:36.8059301Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:25:36.8099432Z Cleaning up container for job ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+2026-12-20T18:25:38.2173612Z Cleaning up network for job ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons), and network name is: GITEA-ACTIONS-TASK-54894-WORKFLOW-ci-JOB-ui-ui-tokens-contrast-cca225e733706198291c4d2add419762c7ca792999bd1ff3dd7cc7c50407df27-ui-network
+2026-12-20T18:25:38.4879412Z Job failed
+2026-12-20T18:25:38.5271775Z job 'ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)' failed
