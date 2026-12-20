@@ -1,0 +1,134 @@
+# Throwaway: proves conformance/ci/receive-artifacts.mjs against the real artifact service. Never merged.
+# No secret is named and nothing is published: the files are random bytes and stay on the server for one day. It runs on a push of this ref only.
+#
+# Green means: every file arrived byte for byte, and the step that asks for a missing artifact went red with the right reason.
+
+name: receive-proof
+
+on:
+  push:
+    branches: [throwaway/receive-proof-2]
+
+permissions:
+  contents: read
+
+jobs:
+  # The matrix, the outputs and the upload step are dev-tool.yml's, so this also shows that both legs' outputs arrive.
+  build:
+    name: upload (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      linux: ${{ matrix.os == 'ubuntu-latest' && steps.build.outputs.sha256 || '' }}
+      windows: ${{ matrix.os == 'windows-latest' && steps.build.outputs.sha256 || '' }}
+      macos: ${{ matrix.os == 'ubuntu-latest' && steps.build.outputs.macos || '' }}
+    steps:
+      - name: Git bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - name: Make the files
+        id: build
+        env:
+          NAME: ${{ matrix.os == 'ubuntu-latest' && 'paddock-dev-x86_64-unknown-linux-gnu' || 'paddock-dev-x86_64-pc-windows-msvc.exe' }}
+        run: |
+          mkdir -p dev-tool-out mac-out
+          # About the size of the real tool: the upload action sends a large file in several parts.
+          head -c 40000000 /dev/urandom > "dev-tool-out/$NAME"
+          echo "sha256=$(sha256sum < "dev-tool-out/$NAME" | cut -c1-64)" >> "$GITHUB_OUTPUT"
+          echo "a small file in place of the Mac's" > mac-out/paddock-dev-aarch64-apple-darwin
+          echo "macos=$(sha256sum < mac-out/paddock-dev-aarch64-apple-darwin | cut -c1-64)" >> "$GITHUB_OUTPUT"
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: dev-tool-${{ matrix.os == 'ubuntu-latest' && 'linux' || 'windows' }}
+          path: dev-tool-out/*
+          if-no-files-found: error
+          retention-days: 1
+
+      # The Mac's runner is not used: its name with a small file from Linux.
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: dev-tool-macos
+          path: mac-out/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # The runner's default image, as dev-tool.yml's publish job.
+  receive:
+    name: receive
+    needs: [build]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Receive all three files
+        env:
+          TOOL_LINUX: ${{ needs.build.outputs.linux }}
+          TOOL_WINDOWS: ${{ needs.build.outputs.windows }}
+          TOOL_MACOS: ${{ needs.build.outputs.macos }}
+        run: |
+          node --version
+          node conformance/ci/receive-artifacts.mjs --max-bytes 500000000 \
+            --artifact dev-tool-linux --when "$TOOL_LINUX" \
+            --entry paddock-dev-x86_64-unknown-linux-gnu=assets/dev-tool-linux/paddock-dev-x86_64-unknown-linux-gnu \
+            --artifact dev-tool-windows --when "$TOOL_WINDOWS" \
+            --entry paddock-dev-x86_64-pc-windows-msvc.exe=assets/dev-tool-windows/paddock-dev-x86_64-pc-windows-msvc.exe \
+            --artifact dev-tool-macos --when "$TOOL_MACOS" \
+            --entry paddock-dev-aarch64-apple-darwin=assets/dev-tool-macos/paddock-dev-aarch64-apple-darwin
+
+      - name: Compare each file with its job's output
+        if: ${{ !cancelled() }}
+        env:
+          TOOL_LINUX: ${{ needs.build.outputs.linux }}
+          TOOL_WINDOWS: ${{ needs.build.outputs.windows }}
+          TOOL_MACOS: ${{ needs.build.outputs.macos }}
+        run: |
+          bad=0
+          same() {
+            if [ -n "$2" ] && [ -f "$3" ] && [ "$(sha256sum < "$3" | cut -c1-64)" = "$2" ]; then echo "$1: the same bytes"
+            else echo "::error::$1: the job output is '${2:-empty}' and the file is missing or differs"; bad=1; fi
+          }
+          same linux "$TOOL_LINUX" assets/dev-tool-linux/paddock-dev-x86_64-unknown-linux-gnu
+          same windows "$TOOL_WINDOWS" assets/dev-tool-windows/paddock-dev-x86_64-pc-windows-msvc.exe
+          same macos "$TOOL_MACOS" assets/dev-tool-macos/paddock-dev-aarch64-apple-darwin
+          exit "$bad"
+
+      # This step must go red; the next one reads why.
+      - name: Ask for an artifact that does not exist (must be red)
+        id: missing
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          node conformance/ci/receive-artifacts.mjs --max-bytes 1000000 \
+            --artifact dev-tool-missing --entry nothing=second/nothing \
+            --artifact dev-tool-macos --entry paddock-dev-aarch64-apple-darwin=second/mac 2>&1 | tee missing.log
+
+      - name: It was red for the right reason, and the other file still arrived
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.missing.outcome }}
+        run: |
+          echo "outcome of the step before: $OUTCOME"
+          [ "$OUTCOME" = failure ] || { echo "::error::asking for a missing artifact was not red"; exit 1; }
+          grep -F 'dev-tool-missing was not taken' missing.log | grep -F 'no such artifact in this run' || { echo "::error::red, but for another reason"; exit 1; }
+          [ ! -e second/nothing ] && [ -s second/mac ] || { echo "::error::the file beside the missing one did not arrive"; exit 1; }
