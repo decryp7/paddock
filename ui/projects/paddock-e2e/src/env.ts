@@ -81,9 +81,11 @@ export function failureContextReporter(): [string] {
  * {@link failureContextReporter} everywhere, and in CI Playwright's JSON reporter for the results file (user decision 398): in a CI job
  * (`RUNNER_TEMP` set by the runner, on every OS and every job) one `playwright-<pid>.json` in `<runner temp>/test-results`, the one folder
  * `./dev ci test-results write --runner-reports` reads (`ci_build_jobs::test_results_folder`; a test ties the two names) and turns into
- * `results.jsonl` for the `job-record` action to upload. The `list` reporter stays for the log.
+ * `results.jsonl` for the `job-record` action to upload. The `list` reporter stays for the log. A repeat run (`./dev ci run-test --app`,
+ * which sets `PW_REPEATS`) also gets repeat-reporter.ts, which prints each repeat's result and the count.
  */
 export function resultsReporters(env: NodeJS.ProcessEnv = process.env): ([string] | [string, { outputFile: string }])[] {
   const dir = env['RUNNER_TEMP'];
-  return [failureContextReporter(), ...(dir ? [['json', { outputFile: join(dir, 'test-results', `playwright-${process.pid}.json`) }] as [string, { outputFile: string }]] : [])];
+  const repeat: [string][] = env['PW_REPEATS'] ? [[kitFile('repeat-reporter')]] : [];
+  return [failureContextReporter(), ...repeat, ...(dir ? [['json', { outputFile: join(dir, 'test-results', `playwright-${process.pid}.json`) }] as [string, { outputFile: string }]] : [])];
 }

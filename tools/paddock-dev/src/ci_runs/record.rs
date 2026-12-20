@@ -111,7 +111,7 @@ fn identity(key: &str, value: &str, runners: &mut BTreeMap<String, usize>) -> Op
 /// API answers are: the server and owner names ([`rename`]), runner and disk names, and the user folder of a home path.
 pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
     let keep = regex::Regex::new(
-        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+\[\d+/\d+\]|.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
+        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+\[\d+/\d+\]|repeat error: |.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
     );
     let Ok(keep) = keep else { return String::new() };
     // (pattern, replacement), in order. Runner work folders name the runner and the disk: `/Volumes/<disk>/gitea-runners/<runner>`;
