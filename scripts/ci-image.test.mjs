@@ -111,6 +111,20 @@ describe('the workflow and ci.yml', () => {
     for (const r of refs) assert.equal(r, image);
   });
 
+  test('the demos\' Linux installer legs and release legs run in the same image as the tests, with no toolchain of their own', () => {
+    const wanted = `paddock-ci:v${version}`;
+    for (const app of ['shell-demo', 'workbench-demo']) {
+      const legs = JSON.parse(read(`apps/${app}/paddock.ci.json`)).bundle.legs;
+      assert.equal(legs.find((l) => l.os === 'ubuntu-latest').image, wanted, `${app}'s contract names the CI image of VERSION`);
+      const release = read(`.gitea/workflows/${app}-release.yml`);
+      assert.ok(release.includes(`'dev.decryptology.net/decryp7/${wanted}' || ''`), `${app}-release.yml's Linux leg runs in ${wanted}`);
+    }
+    const action = read('.gitea/actions/bundle-app/action.yml');
+    assert.ok(!/RUSTUP_TOOLCHAIN/.test(action.replace(/^\s*#.*$/gm, '').replace(/^description:.*$/m, '')), 'bundle-app picks no toolchain: the image default is the pin');
+    // Positive control: the check sees the step it forbids.
+    assert.ok(/RUSTUP_TOOLCHAIN/.test('run: echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"'));
+  });
+
   test('ci.yml no longer installs Node, browsers or system packages per job', () => {
     assert.ok(!ci.includes('actions/setup-node'), 'setup-node is back');
     // Linux jobs get the browsers from the image. A host-runner job (no container) may install one, only into a kept host

@@ -17,12 +17,9 @@ runs:
   using: composite
   steps:
     # On Windows the caller's job puts Git bash on PATH before this action (a `cmd` step: bash there is WSL until it does).
-    # The Linux leg runs in the garage image (only `stable`): use it as it is, instead of downloading the pinned version named by
-    # rust-toolchain.toml on every run. First, because build-jobs and job-isolation build ./dev (RUSTUP_TOOLCHAIN outranks the file).
-    - if: runner.os == 'Linux'
-      shell: bash
-      run: echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
-
+    # The Linux leg runs in the CI image (ci-image/VERSION), whose default Rust is the one rust-toolchain.toml pins and the tests use: no toolchain
+    # step here. A step that named another one (`stable` of the old garage image was 1.99.1 beside the pinned 1.100.0) would give the installers
+    # and ./dev another compiler than the tests (scripts/ci-image.test.mjs).
     - name: Build folder of the job (macOS)
       if: runner.os == 'macOS'
       shell: bash

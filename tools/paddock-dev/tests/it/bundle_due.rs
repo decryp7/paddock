@@ -208,8 +208,12 @@ fn the_nightlys_plan_of_ci_yml_holds_the_demos_bundle_legs() {
         );
         let linux = legs.iter().find(|l| l["app"] == app && l["os"] == "ubuntu-latest").unwrap();
         assert!(
-            linux["image"].as_str().unwrap().starts_with("garage:") && !linux["image"].as_str().unwrap().contains('/'),
-            "{app}: the Linux leg runs in the garage image the contract names, by name and tag alone: {linux}"
+            linux["image"].as_str().unwrap()
+                == format!(
+                    "paddock-ci:v{}",
+                    std::fs::read_to_string(root.join("ci-image/VERSION")).unwrap().trim()
+                ),
+            "{app}: the Linux leg runs in the CI image of ci-image/VERSION, by name and tag alone: {linux}"
         );
         assert_eq!(
             linux["registry"].as_str().unwrap(),
