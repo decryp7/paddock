@@ -8,7 +8,7 @@ import { activity } from './app/core/activity';
 import { cancelFocusRetries } from './app/shell/regions';
 import { resumeSystemMockClock, stopSystemMockClock } from './app/core/mock/mock-clock';
 import { unsettledStartupLoads } from './app/extensions/startup-loads';
-import { installLeakDetector, registerInFlight, registerSingleton } from '@decryp7/paddock-ui/testing';
+import { installFrameCheck, installLeakDetector, registerInFlight, registerSingleton } from '@decryp7/paddock-ui/testing';
 import { settleBootedStartup } from './testing/startup';
 import { testEnded, testStarted } from './testing/test-lifetime';
 
@@ -46,6 +46,8 @@ afterEach((ctx) => {
   cancelFocusRetries();
 });
 installLeakDetector({ mode: 'fail' });
+// Spec files share one window: after each file one real animation frame must still come, or the file is named (ui testing/src/frames.ts).
+installFrameCheck();
 
 // The page is shared the same way: elements a spec left in the body (a dock with an active tab, an overlay) were read by
 // the next spec (the error logger records the active view's title). TestBed has removed its fixtures by now; every test

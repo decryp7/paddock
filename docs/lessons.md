@@ -5800,3 +5800,19 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `app dyno (ubuntu-latest, e2e-webkit)` (nightly run 11079): command failed (exit 1): PW_PORT=4362 npx playwright test --project=webkit --workers=1 (in apps/dyno/app) Next step: run `PW_PORT=4362 npx playwright test --pro.
   Open, cause unknown: `flows.spec.ts:743` passed on the retry (as `page-layout.spec.ts:59` did in run 11064). A failed attempt now leaves its page and browser errors in the log.
   Next: a failing reproduction for the open one first.
+
+## A spec file left a dead requestAnimationFrame for the next file of the worker, and the dock lazy-import wait is open (2026-12-20, fix/debrief-unit-waits, ER-12, ER-21, ER-28, ER-33)
+
+- **What was found.** Debrief's spec files share one jsdom window per worker (`isolate: false`). `dialog-windows/dialog-fit-fonts.spec.ts` stubbed `requestAnimationFrame` under
+  `vi.useFakeTimers()` and ended with `vi.useRealTimers()` before `vi.unstubAllGlobals()`: the stub's saved original was the fake frame function, so it was written back
+  after the fake clock was gone and no later frame in the worker ran. `throttle.spec.ts:51` then waited 1 s for a frame (nightly run 11095, 1006 ms, event loop alive).
+  Reproduced both ways: the old fonts spec followed by the old throttle test fails with the same assertion after 1002 ms; with the order swapped it passes. The earlier
+  guess (a busy runner) and the jsdom-interval route (a first frame requested while only `setInterval` is faked) did not explain it; the second is a real route of the same
+  class and has a control test, but no Debrief spec takes it.
+- **Rule.** After each spec file one real frame must come: `installFrameCheck()` (`@decryp7/paddock-ui/testing`, called from Debrief's `test-setup.ts`) names the first file after
+  which none does, whatever the route. Controls: `frames.spec.ts` (a window with `setInterval` faked and a closed window, on windows of their own) and, in Debrief, two throwaway
+  specs (the `setInterval` route, `window.close()`) that failed with the check's message. Unstub globals before restoring real timers.
+- **Open fix item (cause not proven, ER-28).** `dock-features.spec.ts:630` waited 1 s for a lazy chunk (`import('./dock-commands')`) in run 11095. Warm, the import takes 11 to
+  160 ms; its cold time on the runner was not measured. The spec now loads the chunk before the wait. Next: if it fails again, log the import's duration in that run.
+- **Other apps.** `installFrameCheck()` is not called in Dyno, Pitwall, Pitcrew, Spotter, `paddock-ui` and workbench-demo: each needs the one line in its `test-setup.ts` and a
+  full run to list the files it names; none was run.
