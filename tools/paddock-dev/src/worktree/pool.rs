@@ -4,7 +4,6 @@
 
 use super::git::Repo;
 use super::ops::{self, Agent, Caller};
-use crate::git::Git;
 use crate::kept_folders::lanes;
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
@@ -88,9 +87,9 @@ pub fn take(
 
 /// Removes the untracked files that are not ignored, nested repositories included (`-ffd`: two starts of the same flag remove a folder with
 /// its own `.git`); ignored files stay. One start. The caller owns the checkout and holds its lock.
-pub fn clean_untracked(git: &Git) -> Result<(), String> {
+pub fn clean_untracked(git: &dyn Fn(&[&str]) -> Result<String, String>) -> Result<(), String> {
     // conformance: scoped-cleanup — only a checkout a pool user holds under its lock and has judged its own (lane reset, land slot switch).
-    git.text(&["clean", "-ffdq"]).map(|_| ()).map_err(|e| format!("git clean: {e}"))
+    git(&["clean", "-ffdq"]).map(|_| ()).map_err(|e| format!("git clean: {e}"))
 }
 
 /// Why [`remove`] left a worktree: the sentence for a report, in the words of the caller's "keep <path> (<why>)".

@@ -96,6 +96,7 @@ fn claim_with(f: &Fixture, branch: &str, target: &str, known: &dyn Fn(&Path) -> 
     let env = Env {
         known_to_cache: known,
         process_folders: &none,
+        line_endings: &machine_line_endings,
         dev_targets: None,
     };
     claim(&f.repo(), &f.root, branch, target, "run-1", &env).unwrap()
@@ -525,6 +526,7 @@ fn a_slot_with_a_process_inside_is_skipped() {
     let env = Env {
         known_to_cache: &|_| true,
         process_folders: &inside,
+        line_endings: &machine_line_endings,
         dev_targets: None,
     };
     let why = match claim(&f.repo(), &f.root, "next", &f.b, "r", &env).unwrap() {
@@ -567,6 +569,7 @@ fn a_slot_that_cannot_be_made_leaves_its_record_and_is_noted_and_the_next_is_tri
     let env = Env {
         known_to_cache: &|_| true,
         process_folders: &none,
+        line_endings: &machine_line_endings,
         dev_targets: None,
     };
     let why = match claim(&f.repo(), &bad_root, "one", &f.b, "r", &env).unwrap() {
@@ -593,6 +596,7 @@ fn where_no_process_list_exists_the_claim_goes_on_with_a_notice_and_a_failed_lis
     let env = Env {
         known_to_cache: &|_| true,
         process_folders: &unsupported,
+        line_endings: &machine_line_endings,
         dev_targets: None,
     };
     match claim(&f.repo(), &f.root, "next", &f.b, "r", &env).unwrap() {
@@ -673,4 +677,85 @@ fn a_file_saved_while_ci_ran_is_foreign_to_the_next_claim_and_what_was_recorded_
         "the file of the wait is named, the landing's own is not: {why:?}"
     );
     assert!(path.join("saved-during-the-wait.txt").exists(), "and it is not deleted");
+}
+
+fn claim_with_line_endings(f: &Fixture, line_endings: &dyn Fn(&Path) -> Vec<String>) -> Claimed {
+    let none = || Ok(Vec::new());
+    let env = Env {
+        known_to_cache: &|_| true,
+        process_folders: &none,
+        line_endings,
+        dev_targets: None,
+    };
+    claim(&f.repo(), &f.root, "next", &f.b, "run-1", &env).unwrap()
+}
+
+/// A checkout the machine's git wrote with CRLF files (`core.autocrlf=true`, Windows run 11260), made on any system: the files hold CRLF
+/// and the index holds LF. With the machine's line-ending settings the slot is clean and used; without them (the control) every such file
+/// reads as changed and the slot is skipped, naming the files.
+#[test]
+fn a_checkout_written_with_crlf_by_the_machines_git_is_clean_with_its_line_ending_settings_and_changed_without() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    // made as the machine's git makes it with `core.autocrlf=true`: the files are written with CRLF
+    let path = f.root.join(land_slot_name(1));
+    git_in(
+        &f.main,
+        &[
+            "-c",
+            "core.autocrlf=true",
+            "worktree",
+            "add",
+            "--detach",
+            "-q",
+            path.to_str().unwrap(),
+            &f.a,
+        ],
+    );
+    assert!(
+        std::fs::read(path.join("a.txt")).unwrap().windows(2).any(|w| w == b"\r\n"),
+        "the checkout holds CRLF files"
+    );
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    let crlf = |_: &Path| vec!["core.autocrlf=true".to_string()];
+    let none = |_: &Path| Vec::<String>::new();
+    let why = busy_of(claim_with_line_endings(&f, &none));
+    assert!(
+        why[0].contains("tracked files in it are changed") && why[0].contains("a.txt"),
+        "the control: {why:?}"
+    );
+    assert_eq!(
+        slot_of(claim_with_line_endings(&f, &crlf)).path(),
+        path,
+        "with the machine's settings the slot is clean"
+    );
+}
+
+/// Only the line-ending settings of the machine's git reach a slot's git. A global `core.excludesFile` that hides `notes.local` must not make
+/// a somebody's file land's own (the switch would delete it), and nothing else of the configuration is read.
+#[test]
+fn only_the_line_ending_settings_of_the_machines_configuration_are_taken_over_and_a_hidden_file_still_makes_the_slot_foreign() {
+    let f = fixture();
+    git_in(&f.main, &["config", SETTING, "1"]);
+    let path = f.make(1, &f.a);
+    f.write_record(1, State::Ended, "earlier", &f.a, &[]);
+    let dir = tempfile::tempdir().unwrap();
+    let global_ignore = dir.path().join("ignore");
+    std::fs::write(&global_ignore, "notes.local\n").unwrap();
+    let config = dir.path().join("gitconfig");
+    std::fs::write(
+        &config,
+        format!(
+            "[core]\n\tautocrlf = true\n\teol = lf\n\texcludesFile = {}\n[user]\n\tname = somebody\n[url \"https://x.invalid/\"]\n\tinsteadOf = y:\n",
+            global_ignore.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let taken = line_endings_from_file(&config);
+    assert_eq!(taken, ["core.autocrlf=true", "core.eol=lf"], "nothing but the line-ending keys");
+    std::fs::write(path.join("notes.local"), "somebody's file").unwrap();
+    let from_config = |_: &Path| line_endings_from_file(&config);
+    let why = busy_of(claim_with_line_endings(&f, &from_config));
+    assert!(why[0].contains("notes.local"), "the file the global ignore hides is named: {why:?}");
+    assert!(path.join("notes.local").exists(), "and it is not deleted");
 }

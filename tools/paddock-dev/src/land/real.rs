@@ -516,6 +516,7 @@ impl Ports for Real {
         let claim_env = slot::Env {
             known_to_cache: &known,
             process_folders: &processes,
+            line_endings: &slot::machine_line_endings,
             dev_targets: root.parent().map(Path::to_path_buf),
         };
         match slot::claim(&repo, &root, branch, head, &run, &claim_env)? {
@@ -1378,9 +1379,6 @@ mod tests {
         r
     }
 
-    /// ER-33: the merge of main into a branch, against a real local repository: a merge commit with both parents and the subject
-    /// integrators wrote by hand, made through the one merge entry; a conflict is undone, named by its files, and leaves the checkout
-    /// as it was.
     /// The end of a landing through the real `clean`: the slot is kept, the lines of what the cut of its build folders removed come back in
     /// the report (they were lost when the slot was only dropped), and a file saved while CI ran stays and is named by the next claim.
     #[cfg(unix)]
@@ -1450,6 +1448,9 @@ mod tests {
         assert_eq!(git_in(&first, &["rev-parse", "HEAD"]), y, "switched to the new commit");
     }
 
+    /// ER-33: the merge of main into a branch, against a real local repository: a merge commit with both parents and the subject
+    /// integrators wrote by hand, made through the one merge entry; a conflict is undone, named by its files, and leaves the checkout
+    /// as it was.
     #[test]
     fn main_is_merged_into_the_branch_as_one_merge_commit_and_a_conflict_is_undone() {
         let d = repo();

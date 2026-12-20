@@ -185,11 +185,73 @@ pub fn judge(record: Option<&Record>, tree: &Tree) -> Result<(), String> {
     Ok(())
 }
 
-/// The git of a slot's checkout: the person's own configuration, not the scrubbed one of the tool's readers. A slot is a checkout made and
-/// read by git as the machine is set up (`core.autocrlf=true` on Windows writes CRLF files); a reader that ignores that configuration
-/// sees every such file as changed (run 11260: 11 slot tests, "tracked files in it are changed"), so it would refuse a slot that is clean.
-fn slot_git(path: &Path) -> crate::git::Git<'static> {
-    git_at(path).with_own_environment()
+/// The line-ending settings of the machine's git: the only part of its configuration a slot's reads and switch take over. A slot is a
+/// checkout written by the machine's git (`core.autocrlf=true` writes CRLF files), and the tool's scrubbed reader, which reads no global
+/// configuration, saw every such file as changed (Windows run 11260: 11 slot tests, "tracked files in it are changed"). Everything else
+/// stays scrubbed: a global `core.excludesFile` must not hide an untracked file of somebody's from the foreign check nor let the switch
+/// delete it, and no secret of the environment reaches git's filters. Read once per claim, with the machine's own environment.
+pub fn machine_line_endings(dir: &Path) -> Vec<String> {
+    line_endings_from(crate::git_env::git().arg("-C").arg(dir).arg("config"))
+}
+
+/// [`machine_line_endings`] from one configuration file (a test's), not the machine's.
+pub fn line_endings_from_file(file: &Path) -> Vec<String> {
+    let mut cmd = crate::git_env::git();
+    cmd.args(["config", "--file"]).arg(file);
+    line_endings_from(&mut cmd)
+}
+
+fn line_endings_from(cmd: &mut std::process::Command) -> Vec<String> {
+    const KEYS: [&str; 3] = ["core.autocrlf", "core.eol", "core.safecrlf"];
+    // probe-quiet: exit status 1 is "no such key" (an answer); any other ending is warned below.
+    let out = cmd.args(["--get-regexp", "^core\\.(autocrlf|eol|safecrlf)$"]).output();
+    let out = match out {
+        // Exit status 1 is "no such key": the answer is empty. Anything else is a git that could not read its configuration.
+        Ok(o) if matches!(o.status.code(), Some(0 | 1)) => o,
+        Ok(o) => {
+            eprintln!(
+                "::warning::land: git config ended with {}: the slot is read without the machine's line-ending settings",
+                o.status
+            );
+            return Vec::new();
+        }
+        Err(e) => {
+            eprintln!("::warning::land: git config could not start ({e}): the slot is read without the machine's line-ending settings");
+            return Vec::new();
+        }
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(k, _)| KEYS.contains(k))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect()
+}
+
+/// The git of one slot's checkout: the tool's scrubbed reader plus the machine's line-ending settings ([`machine_line_endings`]).
+struct SlotGit {
+    git: crate::git::Git<'static>,
+    cfg: Vec<String>,
+}
+
+impl SlotGit {
+    fn new(path: &Path, cfg: Vec<String>) -> SlotGit {
+        SlotGit { git: git_at(path), cfg }
+    }
+
+    fn of(path: &Path) -> SlotGit {
+        SlotGit::new(path, machine_line_endings(path))
+    }
+
+    fn text(&self, args: &[&str]) -> Result<String, crate::git::GitError> {
+        let mut all: Vec<&str> = Vec::new();
+        for c in &self.cfg {
+            all.push("-c");
+            all.push(c);
+        }
+        all.extend(args);
+        self.git.text(&all)
+    }
 }
 
 fn short(sha: &str) -> &str {
@@ -231,8 +293,8 @@ fn unfinished_in(git_dir: &Path) -> Option<&'static str> {
 }
 
 /// The untracked files of a checkout that are not ignored (one start, NUL separated so a name with a space or a quote is exact).
-fn untracked_in(path: &Path) -> Result<Vec<String>, String> {
-    let text = slot_git(path)
+fn untracked_in(git: &SlotGit) -> Result<Vec<String>, String> {
+    let text = git
         .text(&["ls-files", "-z", "--others", "--exclude-standard"])
         .map_err(|e| format!("git ls-files: {e}"))?;
     Ok(text.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect())
@@ -240,7 +302,10 @@ fn untracked_in(path: &Path) -> Result<Vec<String>, String> {
 
 /// Reads a checkout the way [`judge`] needs.
 pub fn read_tree(path: &Path) -> Result<Tree, String> {
-    let git = slot_git(path);
+    read_tree_with(&SlotGit::of(path))
+}
+
+fn read_tree_with(git: &SlotGit) -> Result<Tree, String> {
     let text = |args: &[&str]| git.text(args).map_err(|e| format!("git {}: {e}", args.join(" ")));
     let head = text(&["rev-parse", "HEAD"])?.trim().to_string();
     let dirty = text(&["status", "--porcelain", "--untracked-files=no"])?;
@@ -253,7 +318,7 @@ pub fn read_tree(path: &Path) -> Result<Tree, String> {
             .map(|l| l.trim().to_string())
             .collect(),
         unfinished: unfinished_in(Path::new(git_dir.trim())),
-        untracked: untracked_in(path)?,
+        untracked: untracked_in(git)?,
     })
 }
 
@@ -263,6 +328,8 @@ pub struct Env<'a> {
     pub known_to_cache: &'a dyn Fn(&Path) -> bool,
     /// The working folders of the running processes (`worktree::procs::process_folders`).
     pub process_folders: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
+    /// The machine's line-ending settings for a checkout ([`machine_line_endings`]; a test hands its own).
+    pub line_endings: &'a dyn Fn(&Path) -> Vec<String>,
     /// Where the kept build folders live (the parent of the worktree root), when known.
     pub dev_targets: Option<PathBuf>,
 }
@@ -275,6 +342,8 @@ pub struct Slot {
     rec: Record,
     k: usize,
     dev_targets: Option<PathBuf>,
+    /// The machine's line-ending settings, read at the claim.
+    cfg: Vec<String>,
     /// The size limit of each build folder ([`BUILD_CAP_BYTES`]; a test sets a small one).
     cap: u64,
     /// The slot was given up unused: dropping it writes no end and cuts nothing, the record stays what the last user left.
@@ -340,6 +409,7 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
             }
             Taken::Ready { lock, path, made } => (lock, path, made),
         };
+        let cfg = (env.line_endings)(&path);
         let mut slot = Slot {
             _lock: lock,
             path: path.clone(),
@@ -348,6 +418,7 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
             k,
             dev_targets: env.dev_targets.clone(),
             cap: BUILD_CAP_BYTES,
+            cfg: cfg.clone(),
             skipped: false,
         };
         if made {
@@ -371,7 +442,7 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
                 }
                 Err(e) => Some(format!("the process list cannot be read ({e})")),
             };
-            let tree = match read_tree(&path) {
+            let tree = match read_tree_with(&SlotGit::new(&path, cfg.clone())) {
                 Ok(t) => t,
                 Err(e) => {
                     why.push(format!("{name} could not be read ({e})"));
@@ -419,6 +490,10 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
 }
 
 impl Slot {
+    fn git(&self) -> SlotGit {
+        SlotGit::new(&self.path, self.cfg.clone())
+    }
+
     /// The checkout.
     pub fn path(&self) -> &Path {
         &self.path
@@ -439,12 +514,12 @@ impl Slot {
     /// first (so a file the new commit tracks cannot block the checkout), the record (before the checkout), the checkout, then the ignored
     /// files except what the new tree keeps warm.
     fn switch(&mut self, target: &str) -> Result<(), String> {
-        let git = slot_git(&self.path);
+        let git = self.git();
         let run = |args: &[&str]| {
             git.text(args)
                 .map_err(|e| format!("git {} in {}: {e}", args.join(" "), self.path.display()))
         };
-        pool::clean_untracked(&git)?;
+        pool::clean_untracked(&|a| git.text(a).map_err(|e| e.to_string()))?;
         write_record(&self.record, &self.rec)?;
         run(&["checkout", "--quiet", "--detach", target])?;
         let listed = run(&["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])?;
@@ -475,7 +550,7 @@ impl Slot {
     /// Switches the slot this world holds to the commit of its next landing (a second round, or the next branch of a queue): the same switch as
     /// a claim, for a slot that is already held. The untracked files it has now are its own.
     pub fn reuse(&mut self, branch: &str, target: &str, run: &str) -> Result<(), String> {
-        let tree = read_tree(&self.path)?;
+        let tree = read_tree_with(&self.git())?;
         // The slot is still land's own, judged as a claim judges it: no tracked file changed, nothing unfinished, a HEAD land knows and no
         // untracked file but those recorded before the wait (a later `git add --all` would commit somebody's edit).
         judge(Some(&self.rec), &tree).map_err(|w| format!("the slot is not land's own any more: {w}"))?;
@@ -497,7 +572,7 @@ impl Slot {
     /// Records the untracked files the landing has made so far (generator output of the push check), before it waits for CI: a file that
     /// appears later is foreign to the next use or to a second round.
     pub fn record_untracked(&mut self) {
-        self.rec.untracked = untracked_in(&self.path).ok();
+        self.rec.untracked = untracked_in(&self.git()).ok();
         let _ = write_record(&self.record, &self.rec);
     }
 
@@ -516,7 +591,7 @@ impl Slot {
         // A list recorded before the CI wait stays: a file saved while CI ran is not the landing's, so the next claim finds it foreign. Only a
         // landing that never recorded one (it ended before its push check) takes the files as they are now.
         if self.rec.untracked.is_none() {
-            self.rec.untracked = untracked_in(&self.path).ok();
+            self.rec.untracked = untracked_in(&self.git()).ok();
         }
         if let Err(e) = write_record(&self.record, &self.rec) {
             return vec![format!("::warning::land: the end of slot {} could not be recorded: {e}", self.k)];
@@ -527,7 +602,7 @@ impl Slot {
     /// Records the commit land itself just made in the slot (the merge of main, the numbering, the growth release; only land's own commits
     /// are named, never one found there), so the next use knows it.
     pub fn note_head(&mut self) {
-        let Ok(sha) = slot_git(&self.path).text(&["rev-parse", "HEAD"]) else {
+        let Ok(sha) = self.git().text(&["rev-parse", "HEAD"]) else {
             return;
         };
         let sha = sha.trim().to_string();

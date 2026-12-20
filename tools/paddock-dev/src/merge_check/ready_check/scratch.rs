@@ -113,7 +113,7 @@ impl Lane {
         };
         git.text(&["reset", "--hard", base_sha]).map_err(|e| fail("reset", e))?;
         // conformance: scoped-cleanup — the checkout is this command's own lane worktree (made and held by it under its lock), never a shared one; `-ff` also removes a nested repository a row left
-        pool::clean_untracked(git).map_err(|e| format!("the lane {lane} could not be reset (clean: {e}). Next step: look at it, then `./dev worktree release {lane}` and `./dev worktree drop {lane}`; the next run makes the lane again."))?;
+        pool::clean_untracked(&|a| git.text(a).map_err(|e| e.to_string())).map_err(|e| format!("the lane {lane} could not be reset (clean: {e}). Next step: look at it, then `./dev worktree release {lane}` and `./dev worktree drop {lane}`; the next run makes the lane again."))?;
         Ok(())
     }
 }
