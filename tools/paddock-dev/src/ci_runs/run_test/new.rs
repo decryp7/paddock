@@ -1,4 +1,3 @@
-// ci-runs-reader: `ci run-test --new`, the tests a branch adds, run on Linux and Windows before the landing
 //! `ci run-test --new`: the Rust tests this branch adds, run once on Linux and on Windows from the pushed branch head, before the
 //! landing, because twice a new test was green on the Mac and red only in the landing run (a Windows path, root in the Linux
 //! container). Each run is the ordinary `ci run-test` of one workspace and one OS; the two systems run one after the other in this
