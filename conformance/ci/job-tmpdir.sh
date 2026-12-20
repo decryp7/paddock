@@ -72,9 +72,23 @@ internal_job_temp() {
 }
 
 cmd_setup() {
-  local t mixed native base
+  local t mixed native base err
   t="$(job_temp)"
-  [ -d "$t" ] || { echo "::error::job-tmpdir: the per-job temp folder $t of the runner does not exist" >&2; exit 1; }
+  if [ ! -d "$t" ]; then
+    # macOS: a lost Removable Volumes grant makes the folder look missing; say that first (the same text job-isolation's acquire has
+    # in volume_lost, which used to be the first to look: this script now runs before it, in build-jobs).
+    if [ "${RUNNER_OS:-}" = macOS ]; then
+      err=$(ls -d -- "$t" 2>&1 >/dev/null) || case "$err" in
+        *"No such file"*) ;;
+        *)
+          echo "::error::job-isolation: Removable Volumes access lost for the runner: cannot look at $t (${err##*: }); re-grant it in System Settings > Privacy & Security (Removable Volumes and Full Disk Access for the runner), then rerun" >&2
+          exit 1
+          ;;
+      esac
+    fi
+    echo "::error::job-tmpdir: the per-job temp folder $t of the runner does not exist" >&2
+    exit 1
+  fi
   if [ "${RUNNER_OS:-}" = Windows ]; then
     mixed="$t"
     native="$t"

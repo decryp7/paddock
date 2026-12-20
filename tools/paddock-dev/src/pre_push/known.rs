@@ -172,12 +172,56 @@ pub fn has_record(root: &Path, state: &Path, sha: &str) -> bool {
     read_one(root, state, sha, Scope::Full).is_some()
 }
 
-/// The rows a pass record of at least `need` passed on this exact commit, measured from `base` or older: the record's id and its
-/// passed rows. A push to main does not run them again (ER-8); `None` when there is no such record, and the push runs its rows.
-pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) -> Option<(String, Vec<String>)> {
-    let (id, _, from, gates) = read_one(root, state, sha, need)?;
+/// What a landing record lets a push to main skip: the record's id, the rows it lists as passed, the generator ids its `goldens` row
+/// checked.
+#[derive(Debug, Clone)]
+pub struct Reusable {
+    /// The record's id.
+    pub id: String,
+    /// The rows it lists.
+    pub rows: Vec<String>,
+    /// The generator ids its `goldens` row checked; `None` for a record that names none.
+    pub generators: Option<Vec<String>>,
+}
+
+impl Reusable {
+    /// The rows this push may skip, given the generators it finds due (`facts.goldens`): `goldens` stands only for the generators the
+    /// record's run checked, so a push that finds another due, cannot tell, or reads a record that names none runs it (ER-33).
+    pub fn rows_for(&self, due: &Result<Vec<String>, String>) -> Vec<String> {
+        let goldens_hold = match (due, &self.generators) {
+            (Ok(due), Some(ran)) => due.iter().all(|g| ran.contains(g)),
+            _ => false,
+        };
+        self.rows
+            .iter()
+            .filter(|r| r.as_str() != "goldens" || goldens_hold)
+            .cloned()
+            .collect()
+    }
+}
+
+/// The rows a pass record of at least `need` passed on this exact commit, measured from `base` or older (see [`Reusable`]). A push to
+/// main does not run them again (ER-8); `None` when there is no such record, and the push runs its rows.
+pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) -> Option<Reusable> {
+    let (id, _, from, rows) = read_one(root, state, sha, need)?;
     covers(root, state, &from, base, MAX_CHAIN, need).ok()?;
-    Some((id, gates))
+    Some(Reusable {
+        id,
+        rows,
+        generators: record_generators(state, sha),
+    })
+}
+
+/// The generator ids the record of `sha` says its `goldens` row checked (`goldens_ids`); `None` when it names none.
+fn record_generators(state: &Path, sha: &str) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(record_path(state, sha)).ok()?).ok()?;
+    Some(
+        v["goldens_ids"]
+            .as_array()?
+            .iter()
+            .filter_map(|g| g.as_str().map(String::from))
+            .collect(),
+    )
 }
 
 /// One record of at least `need`, adopted: its id, outcome, base commit and passed rows.
@@ -254,15 +298,35 @@ pub fn write_record_scoped(
     pass: &Outcome,
     scope: Scope,
 ) -> Result<(), String> {
+    write_record_with(root, state, sha, base, gates, now, pass, scope, Value::Null)
+}
+
+/// [`write_record_scoped`] with `extra`, an object whose keys join the record: `goldens_ids` (the generator ids the `goldens` row
+/// stands for).
+#[allow(clippy::too_many_arguments)]
+pub fn write_record_with(
+    root: &Path,
+    state: &Path,
+    sha: &str,
+    base: &str,
+    gates: &[String],
+    now: u64,
+    pass: &Outcome,
+    scope: Scope,
+    extra: Value,
+) -> Result<(), String> {
     let Outcome::Clean(passed) = pass else {
         return Err("the run did not end in a pass, so there is nothing to record".into());
     };
     let tree = tree_of(root, sha).ok_or_else(|| format!("the tree of {sha} cannot be read"))?;
     let base_commit = commit_of(root, base).ok_or_else(|| format!("the base {base} is not a commit here"))?;
-    let rec = json!({
+    let mut rec = json!({
         "id": format!("{}@{now}", &sha[..sha.len().min(12)]), "sha": sha, "tree": tree, "base": base, "base_commit": base_commit, "gates": gates, "gate_rows": row_set(), "scope": scope.word(),
         "tool_version": env!("CARGO_PKG_VERSION"), "time": now, "evidence": passed.evidence().to_json(),
     });
+    if let (Some(into), Some(from)) = (rec.as_object_mut(), extra.as_object()) {
+        into.extend(from.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
     let path = record_path(state, sha);
     std::fs::create_dir_all(path.parent().unwrap_or(state)).map_err(|e| format!("{}: {e}", path.display()))?;
     std::fs::write(&path, rec.to_string()).map_err(|e| format!("{}: {e}", path.display()))

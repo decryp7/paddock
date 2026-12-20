@@ -17,6 +17,16 @@ Conventional Commits; one semver tag for the whole repo.
 - A tag is refused when its release restores the shared cache in a job that can publish, or uses an action whose program the check cannot read.
 - A local run of the packaged phase has a cargo home of its own, which goes with it; it left unpacked crates in the user's.
 
+### `paddock-dev`: a stuck compile-cache server no longer hangs a build (decision 815 of 2026-12-20)
+- Preparation sends one tiny real compile through the local sccache server with a 20 s limit, in the server's own environment; with no
+  answer the build runs without the cache, one warning names `./dev sccache restart`, and the shim bypasses the cache for 10 minutes
+  (once-a-window line on stderr; the file is named by the port; a file dated in the future counts as none; the next tool start does not
+  wait again). `PADDOCK_SCCACHE=off` now bypasses the cache in the shim too, and a restart or a fresh start clears the bypass. A test compile that
+  waits behind a queue is not a stuck server: when it gets no answer, two statistics answers are compared and finished work (hits, misses,
+  writes) that moved gives a `probe-busy` event and an uncached build for that one build only. This tool never stops or restarts a
+  server in this change (the restart of a proven-stuck server follows in its own change); probe failures, busy answers and bypasses are
+  events in `sccache-run/events.jsonl`. A shell that loaded `sccache env` keeps its cache for gates.
+
 ### `paddock-dev`, CI image: sccache 0.22.0 (decision 826 of 2026-12-20)
 - The pinned sccache is 0.22.0 on every OS (setup-rust, `./dev ci setup-rust`, the local tool, the CI image's Dockerfile and README). The
   server of 0.20.1 loses one job slot for good each time a client is killed while its compiler holds an extra one (14 of 14 free became 5

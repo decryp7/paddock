@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inlineElements } from '../ci/check-index.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'ci', 'check-index.mjs');
 
@@ -20,7 +20,7 @@ test('external scripts and stylesheets pass', () => {
 });
 
 test('the CLI fails on an inline element, passes a clean file, and still runs when reached through a link', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'check-index-'));
+  const dir = makeTempDir('check-index-');
   try {
     const bad = join(dir, 'bad.html');
     const good = join(dir, 'good.html');

@@ -245,6 +245,26 @@ impl Events {
         );
     }
 
+    /// A used-up growth approval removed from the landing tree (decision 811): an Information event of its own, with the check and the
+    /// digest of the record, so the history says which approval went with which landing.
+    pub fn growth_removed(&mut self, branch: &str, check: &str, digest: &str) {
+        let msg = format!("growth approval of {check} ({digest}) removed: main already carries it");
+        let mut g = self.lock();
+        (g.console)(&format!("land[{}] {msg}", self.id));
+        g.write(
+            &self.id,
+            self.file.as_ref(),
+            None,
+            &msg,
+            &[
+                ("Event", json!("growth-approval-removed")),
+                ("Branch", json!(branch)),
+                ("Check", json!(check)),
+                ("Digest", json!(digest)),
+            ],
+        );
+    }
+
     /// A decision or a fact between steps: an Information event and a console line.
     pub fn note(&mut self, msg: &str) {
         let mut g = self.lock();

@@ -444,7 +444,7 @@ compiler_now() {
   (cd "$tool" && "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' | grep -E '^(commit-hash|release):') || true
 }
 
-# only_build_folder <file>: the config sets nothing but the build folder (`target-dir` in `[build]`, or a top-level
+# only_build_folder <file>: the config sets nothing but the build folder or the compile wrapper (`target-dir` or `rustc-wrapper` in `[build]`, or a top-level
 # `build.target-dir`, and the path remap of that folder that CI's build-folder action writes next to it: the one line
 # `rustflags = ['--remap-path-prefix=<folder>=/paddock-target']` under `[target.'cfg(all())']`), besides blank lines and comments.
 # The build folder never changes the binary (CARGO_TARGET_DIR is not hashed either; the remap only renames the folder in the paths
@@ -458,7 +458,7 @@ only_build_folder() {
     { line = $0; gsub(/\r/, "", line); sub(/^[ \t]+/, "", line) }
     line == "" || line ~ /^#/ { next }
     line ~ /^\[/ { sec = line; gsub(/[ \t]/, "", sec); if (sec != "[build]" && sec != remap_sec) bad = 1; next }
-    (sec == "[build]" && line ~ /^target-dir[ \t]*=/) || (sec == "" && line ~ /^build\.target-dir[ \t]*=/) { next }
+    (sec == "[build]" && line ~ /^(target-dir|rustc-wrapper)[ \t]*=/) || (sec == "" && line ~ /^build\.(target-dir|rustc-wrapper)[ \t]*=/) { next }
     sec == remap_sec && line ~ remap_re { next }
     { bad = 1 }
     END { exit bad ? 1 : 0 }' "$1"

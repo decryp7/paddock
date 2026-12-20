@@ -1,10 +1,10 @@
 // Ported from the apps' publish tests; run: node --test test/
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { filesUnder, isPrerelease, parseArgs, publish } from '../release/publish.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const args = ['--api', 'https://h/api/v1/', '--repo', 'o/r', '--tag', 'v1.2.0', '--notes', 'n.md', '--dir', 'a'];
 
@@ -22,7 +22,7 @@ test('arguments are parsed and checked', () => {
 });
 
 function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'publish-'));
+  const dir = makeTempDir('publish-');
   mkdirSync(join(dir, 'a', 'nsis'), { recursive: true });
   writeFileSync(join(dir, 'a', 'latest.json'), '{}');
   writeFileSync(join(dir, 'a', 'nsis', 'App_1.2.0_x64-setup.exe'), 'exe');
