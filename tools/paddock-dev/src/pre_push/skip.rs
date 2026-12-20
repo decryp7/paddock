@@ -92,6 +92,8 @@ pub enum NotHere {
     LandingCi,
     /// The landing check's own pass record (`--set land`, the record id) says this row passed on this exact commit.
     LandingRecord(String),
+    /// The same, but the row was only covered by the record of this base commit (record id, base commit): it ran there, not on this commit.
+    LandingCovered(String, String),
     /// A developer's push leaves the slow rows (the host tests) to CI on the landing commit (user decision 550); no detached run is started.
     DeveloperPush,
     /// A push to main leaves out the rows CI runs on the landing commit.
@@ -167,6 +169,7 @@ impl SkipReason {
                 NotHere::ScratchPush => "a push to a scratch ref (sync/*, trial/sync/*) leaves the slow rows to the train's member gate, which runs them on the merged tree, and to the full green run landing needs (user decision 171, 2026-11-29; ER-49)".into(),
                 NotHere::LandingCi => format!("{LANDING_CI_PREFIX}: the host tests run once, in the landing CI run on this exact commit (ER-8: a check runs once per input; `./dev land`'s push check runs the fast rows only); not passed here, run them by hand with `./dev check --pre-push --set slow`"),
                 NotHere::CiRunsIt => "a push to main runs only the rows CI does not run for their reach (`text-audits`, `goldens`, `member-audits` when paddock-dev is not planned, `tests tools/throttle`); this row ran on the branch and the train, and CI runs it on the landing commit (user decision 550)".into(),
+                NotHere::LandingCovered(id, base) => format!("`./dev land`'s push check covered this row on this exact commit through the pass record of its base {} (pass record {id}, scope land): it passed there, the files changed since touch nothing it reads, and the record's generators include every one due here (ER-8)", base.get(..12).unwrap_or(base)),
                 NotHere::LandingRecord(id) => format!("`./dev land`'s push check passed this row on this exact commit (pass record {id}, scope land, measured from main's old tip or older): a check runs once per input (ER-8)"),
                 NotHere::DeveloperPush => "a developer's push runs only the fast rows; CI runs the host tests (`tests <ws>`) on the landing commit and landing reads only that run (user decision 550; ER-33): run them now with `./dev check --pre-push --set slow`".into(),
                 NotHere::SlowHeld(sha) => format!("a finished green slow-row run is recorded for the member's head {}: the host tests of its own change already passed (decision 323); `overlap-tests` still runs on the combined tree", sha.get(..9).unwrap_or(sha)),

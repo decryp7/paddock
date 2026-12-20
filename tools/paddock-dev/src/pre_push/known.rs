@@ -172,25 +172,114 @@ pub fn has_record(root: &Path, state: &Path, sha: &str) -> bool {
     read_one(root, state, sha, Scope::Full).is_some()
 }
 
-/// The rows a pass record of at least `need` passed on this exact commit, measured from `base` or older: the record's id and its
-/// passed rows. A push to main does not run them again (ER-8); `None` when there is no such record, and the push runs its rows.
-pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) -> Option<(String, Vec<String>)> {
-    let (id, _, from, gates) = read_one(root, state, sha, need)?;
-    covers(root, state, &from, base, MAX_CHAIN, need).ok()?;
-    Some((id, gates))
+/// What a landing record lets a push to main skip: the record's id, the rows it lists as passed, the generator ids its `goldens` row
+/// checked, and the rows it only covered through a base's record (row to base commit).
+#[derive(Debug, Clone)]
+pub struct Reusable {
+    /// The record's id.
+    pub id: String,
+    /// The rows it lists.
+    pub rows: Vec<String>,
+    /// The generator ids its `goldens` row checked; `None` for a record that names none.
+    pub generators: Option<Vec<String>>,
+    /// The rows listed only because a base's record held them: row to that base commit.
+    pub covered: std::collections::BTreeMap<String, String>,
 }
 
-/// The rows of `skipped` (ids a run left out because nothing they read changed since `base`) that `base`'s own record held as passed or
-/// covered: they hold on this commit too, so its record lists them and a push to main does not run them again (ER-8). A base with no
-/// readable record, or that is no commit, covers nothing: the row runs there (ER-33).
-pub fn covered_rows(root: &Path, state: &Path, base: &str, skipped: &[String], need: Scope) -> Vec<String> {
+impl Reusable {
+    /// The rows this push may skip, given the generators it finds due (`facts.goldens`): `goldens` stands only for the generators the
+    /// record's run checked, so a push that finds another due, cannot tell, or reads a record that names none runs it (ER-33).
+    pub fn rows_for(&self, due: &Result<Vec<String>, String>) -> Vec<String> {
+        let goldens_hold = match (due, &self.generators) {
+            (Ok(due), Some(ran)) => due.iter().all(|g| ran.contains(g)),
+            _ => false,
+        };
+        self.rows
+            .iter()
+            .filter(|r| r.as_str() != "goldens" || goldens_hold)
+            .cloned()
+            .collect()
+    }
+}
+
+/// The rows a pass record of at least `need` passed on this exact commit, measured from `base` or older (see [`Reusable`]). A push to
+/// main does not run them again (ER-8); `None` when there is no such record, and the push runs its rows.
+pub fn reusable_rows(root: &Path, state: &Path, sha: &str, base: &str, need: Scope) -> Option<Reusable> {
+    let (id, _, from, rows) = read_one(root, state, sha, need)?;
+    covers(root, state, &from, base, MAX_CHAIN, need).ok()?;
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(record_path(state, sha)).ok()?).ok()?;
+    let covered = v["covered"]
+        .as_object()
+        .map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), c.as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    Some(Reusable {
+        id,
+        rows,
+        generators: record_generators(state, sha),
+        covered,
+    })
+}
+
+/// The rows a record may list as covered by its base's record, not run: `goldens` only. A row's "untouched" answer comes from lists made
+/// to choose work (a generator's declared paths), not to key a result, so each row that wants this shortcut needs its own proof.
+pub const COVERABLE: [&str; 1] = ["goldens"];
+
+/// Changes that make an "untouched" answer unusable: the generator registry and the toolchain decide what the row checks, and the tool
+/// that reads the lists is itself in `tools/paddock-dev/`. A change to any of them since the base means the row runs.
+fn changes_what_untouched_means(files: &[String]) -> bool {
+    files
+        .iter()
+        .any(|f| f == "docs/generators.toml" || f == "rust-toolchain.toml" || f.starts_with("tools/paddock-dev/"))
+}
+
+/// One row a base's record covers on this commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Covered {
+    /// The row.
+    pub row: String,
+    /// The base commit whose record held it.
+    pub base_commit: String,
+    /// The generator ids that record's run checked (what the covered row stands for).
+    pub generators: Vec<String>,
+}
+
+/// The rows of `skipped` (ids a run left out because nothing the row's lists name changed since `base`) that `base`'s own record held
+/// as passed or covered, and that [`COVERABLE`] allows. `files` are the files changed since `base`. A base with no readable record, no
+/// generator ids in it, or a change to [`changes_what_untouched_means`] covers nothing: the row runs (ER-33).
+pub fn covered_rows(root: &Path, state: &Path, base: &str, skipped: &[String], need: Scope, files: &[String]) -> Vec<Covered> {
+    if changes_what_untouched_means(files) {
+        return Vec::new();
+    }
     let Some(base_sha) = commit_of(root, base) else {
         return Vec::new();
     };
     let Some((_, _, _, held)) = read_one(root, state, &base_sha, need) else {
         return Vec::new();
     };
-    skipped.iter().filter(|id| held.contains(id)).cloned().collect()
+    let Some(generators) = record_generators(state, &base_sha) else {
+        return Vec::new();
+    };
+    skipped
+        .iter()
+        .filter(|id| COVERABLE.contains(&id.as_str()) && held.contains(id))
+        .map(|row| Covered {
+            row: row.clone(),
+            base_commit: base_sha.clone(),
+            generators: generators.clone(),
+        })
+        .collect()
+}
+
+/// The generator ids the record of `sha` says its `goldens` row checked (`goldens_ids`); `None` when it names none.
+fn record_generators(state: &Path, sha: &str) -> Option<Vec<String>> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(record_path(state, sha)).ok()?).ok()?;
+    Some(
+        v["goldens_ids"]
+            .as_array()?
+            .iter()
+            .filter_map(|g| g.as_str().map(String::from))
+            .collect(),
+    )
 }
 
 /// One record of at least `need`, adopted: its id, outcome, base commit and passed rows.
@@ -267,15 +356,35 @@ pub fn write_record_scoped(
     pass: &Outcome,
     scope: Scope,
 ) -> Result<(), String> {
+    write_record_with(root, state, sha, base, gates, now, pass, scope, Value::Null)
+}
+
+/// [`write_record_scoped`] with `extra`, an object whose keys join the record: `goldens_ids` (the generator ids the `goldens` row
+/// stands for) and `covered` (row to the base commit whose record held it).
+#[allow(clippy::too_many_arguments)]
+pub fn write_record_with(
+    root: &Path,
+    state: &Path,
+    sha: &str,
+    base: &str,
+    gates: &[String],
+    now: u64,
+    pass: &Outcome,
+    scope: Scope,
+    extra: Value,
+) -> Result<(), String> {
     let Outcome::Clean(passed) = pass else {
         return Err("the run did not end in a pass, so there is nothing to record".into());
     };
     let tree = tree_of(root, sha).ok_or_else(|| format!("the tree of {sha} cannot be read"))?;
     let base_commit = commit_of(root, base).ok_or_else(|| format!("the base {base} is not a commit here"))?;
-    let rec = json!({
+    let mut rec = json!({
         "id": format!("{}@{now}", &sha[..sha.len().min(12)]), "sha": sha, "tree": tree, "base": base, "base_commit": base_commit, "gates": gates, "gate_rows": row_set(), "scope": scope.word(),
         "tool_version": env!("CARGO_PKG_VERSION"), "time": now, "evidence": passed.evidence().to_json(),
     });
+    if let (Some(into), Some(from)) = (rec.as_object_mut(), extra.as_object()) {
+        into.extend(from.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
     let path = record_path(state, sha);
     std::fs::create_dir_all(path.parent().unwrap_or(state)).map_err(|e| format!("{}: {e}", path.display()))?;
     std::fs::write(&path, rec.to_string()).map_err(|e| format!("{}: {e}", path.display()))

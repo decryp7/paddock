@@ -235,16 +235,25 @@ pub fn skip_for_landing(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
 
 /// `planned` for a push to main with the rows a `--set land` pass record (`record`) lists as passed on this exact commit turned into
 /// skips that name it; every other row as it was (ER-8: a check runs once per input; ER-33: a row the record did not pass is not skipped).
-pub fn skip_for_landing_record(planned: Vec<Planned>, passed: &[String], record: &str) -> (Vec<Planned>, usize) {
+pub fn skip_for_landing_record(
+    planned: Vec<Planned>,
+    passed: &[String],
+    record: &str,
+    covered: &std::collections::BTreeMap<String, String>,
+) -> (Vec<Planned>, usize) {
     let mut n = 0;
     let out = planned
         .into_iter()
         .map(|p| match p {
             Planned::Run(g) if passed.contains(&g.id) => {
                 n += 1;
+                let via = covered.get(&g.id).cloned();
                 Planned::Skip {
                     id: g.id,
-                    reason: SkipReason::NotHere(NotHere::LandingRecord(record.to_string())),
+                    reason: SkipReason::NotHere(match via {
+                        Some(base) => NotHere::LandingCovered(record.to_string(), base),
+                        None => NotHere::LandingRecord(record.to_string()),
+                    }),
                 }
             }
             other => other,
@@ -527,7 +536,7 @@ mod tests {
         let gate = |id: &str| Planned::Run(make(id.into(), "", "true", &[], 0, String::new()));
         let plan = vec![gate("goldens"), gate("member-audits"), gate("tests tools/throttle")];
         let passed = ["goldens".to_string(), "member-audits".to_string()];
-        let (out, n) = skip_for_landing_record(plan, &passed, "abc@1");
+        let (out, n) = skip_for_landing_record(plan, &passed, "abc@1", &Default::default());
         assert_eq!(n, 2);
         assert!(
             matches!(&out[0], Planned::Skip { id, reason: SkipReason::NotHere(NotHere::LandingRecord(r)) } if id == "goldens" && r == "abc@1")

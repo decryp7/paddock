@@ -683,12 +683,15 @@ fn command_in(
             // The landing check passed these rows on this exact commit (its record, scope land, measured from main's old tip or older): the
             // push needs main's guard (done above) and the rows no record holds, never the same rows twice (ER-8).
             if let [only] = pushed.as_slice()
-                && let Some((id, passed)) = known::reusable_rows(&root, &state, only, &base, known::Scope::Land)
+                && let Some(reuse) = known::reusable_rows(&root, &state, only, &base, known::Scope::Land)
             {
-                let (rest, n) = push_shape::skip_for_landing_record(std::mem::take(&mut planned), &passed, &id);
+                // `goldens` stands only for the generators the record's run checked; the others, and a record that names none, run.
+                let passed = reuse.rows_for(&facts.goldens);
+                let (rest, n) = push_shape::skip_for_landing_record(std::mem::take(&mut planned), &passed, &reuse.id, &reuse.covered);
                 planned = rest;
                 notes.push(format!(
-                    "push to main: {n} row(s) reused from the landing check's pass record {id} (same commit, scope land)"
+                    "push to main: {n} row(s) reused from the landing check's pass record {} (same commit, scope land; due generators {:?} against the record's {:?}; covered through a base: {:?})",
+                    reuse.id, facts.goldens, reuse.generators, reuse.covered
                 ));
             }
             notes.push(
@@ -900,39 +903,20 @@ fn command_in(
             .filter(|(_, v)| v.kind() == Kind::Passed)
             .map(|(id, _)| id.clone())
             .collect();
-        // A row left out because nothing it reads changed since the base holds on this commit when the base's own record held it: the
-        // record lists it, so a push to main does not run it again (ER-8; landing 39: `goldens` ran 208 s twice for one commit).
-        let untouched: Vec<String> = planned
-            .iter()
-            .filter_map(|p| match p {
-                gates::Planned::Skip {
-                    id,
-                    reason: skip::SkipReason::Untouched(_),
-                } => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
-        let scope = known::scope_of(args).unwrap_or(known::Scope::Full);
-        let covered = known::covered_rows(&root, &state, &base, &untouched, scope);
-        eprintln!(
-            "pre-push: record rows: measured from base {base}; skipped as untouched since it: {}; its record held {} of them (listed as passed here, a push to main does not run them again); the others run at a push to main",
-            if untouched.is_empty() {
-                "none".to_string()
-            } else {
-                untouched.join(", ")
-            },
-            if covered.is_empty() {
-                "none".to_string()
-            } else {
-                covered.join(", ")
-            },
+        let record_extra = record_extras(
+            &planned,
+            &mut passed,
+            &facts.goldens,
+            &root,
+            &state,
+            &base,
+            known::scope_of(args),
+            &change.files,
         );
-        let fresh: Vec<String> = covered.into_iter().filter(|id| !passed.contains(id)).collect();
-        passed.extend(fresh);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        if let Err(e) = known::write_record_scoped(
+        if let Err(e) = known::write_record_with(
             &root,
             &state,
             &sha,
@@ -941,11 +925,66 @@ fn command_in(
             now,
             &run_outcome,
             known::scope_of(args).unwrap_or(known::Scope::Full),
+            record_extra,
         ) {
             eprintln!("::warning::pre-push: the pass record of {sha} was not written: {e}. A later push of it is checked again.");
         }
     }
     Ok(report)
+}
+
+/// What a pass record holds beyond its passed rows (decision: nothing runs twice for one input, ER-8): the generator ids its `goldens`
+/// row stands for (`goldens_ids`: what ran, or what the base's record held when the row was covered) and the rows listed only because a
+/// base's record held them (`covered`, row to base commit), which are added to `passed`. `goldens` is the one row that may be covered
+/// ([`known::COVERABLE`]), never after a change to the generator registry, the toolchain or the tool (known::covered_rows); the line it
+/// logs names the base, the rows skipped as untouched since it and what its record covered.
+#[allow(clippy::too_many_arguments)]
+fn record_extras(
+    planned: &[gates::Planned],
+    passed: &mut Vec<String>,
+    goldens: &Result<Vec<String>, String>,
+    root: &Path,
+    state: &Path,
+    base: &str,
+    scope: Option<known::Scope>,
+    files: &[String],
+) -> Value {
+    let untouched: Vec<String> = planned
+        .iter()
+        .filter_map(|p| match p {
+            gates::Planned::Skip {
+                id,
+                reason: skip::SkipReason::Untouched(_),
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let covered = known::covered_rows(root, state, base, &untouched, scope.unwrap_or(known::Scope::Full), files);
+    let list = |v: Vec<&str>| if v.is_empty() { "none".to_string() } else { v.join(", ") };
+    eprintln!(
+        "pre-push: record rows: measured from base {base}; skipped as untouched since it: {}; covered by its record: {} (only {:?} may be covered, and never when docs/generators.toml, rust-toolchain.toml or tools/paddock-dev/ changed); the other rows run at a push to main",
+        list(untouched.iter().map(String::as_str).collect()),
+        list(covered.iter().map(|c| c.row.as_str()).collect()),
+        known::COVERABLE,
+    );
+    let mut extra = serde_json::Map::new();
+    if passed.iter().any(|g| g == "goldens") {
+        if let Ok(ids) = goldens {
+            extra.insert("goldens_ids".into(), json!(ids));
+        }
+    } else if let Some(c) = covered.iter().find(|c| c.row == "goldens") {
+        extra.insert("goldens_ids".into(), json!(c.generators));
+    }
+    if !covered.is_empty() {
+        let by_row: std::collections::BTreeMap<_, _> = covered.iter().map(|c| (c.row.clone(), c.base_commit.clone())).collect();
+        extra.insert("covered".into(), json!(by_row));
+    }
+    for c in &covered {
+        if !passed.contains(&c.row) {
+            passed.push(c.row.clone());
+        }
+    }
+    Value::Object(extra)
 }
 
 /// The report of a push whose shape runs no gate: a delete, the push of a gate ref of a slow run under way, or a reservation. Each says
