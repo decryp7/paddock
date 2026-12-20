@@ -169,7 +169,7 @@ const SHA = 'a'.repeat(40);
 const files = (o) => (p) => o[p] ?? null;
 const green = async () => ({ status: 0, stdout: JSON.stringify({ verdict: 'green', run: 7 }) });
 const gitOn = (tagExists) => (args) => (args[0] === 'branch' ? '  origin/main\n' : args[0] === 'ls-remote' ? (tagExists ? `${SHA}\trefs/tags/dyno-v1.2.0\n` : '') : 'a commit message');
-const base = { tag: 'dyno-v1.2.0', sha: SHA, read: files({ 'apps/dyno/app/src-tauri/tauri.conf.json': JSON.stringify({ version: '1.2.0' }) }), verdict: green };
+const base = { tag: 'dyno-v1.2.0', sha: SHA, read: files({ 'apps/dyno/app/src-tauri/tauri.conf.json': JSON.stringify({ version: '1.2.0' }), '.gitea/workflows/dyno-release.yml': 'jobs:\n  release:\n    steps:\n      - run: true\n' }), verdict: green };
 
 test('tag checks in dry-run mode: the same checks; only "tag does not exist" is a named exception, and a red verdict is still red', async () => {
   const dry = await runChecks({ ...base, git: gitOn(true), dryRun: true });
@@ -178,7 +178,7 @@ test('tag checks in dry-run mode: the same checks; only "tag does not exist" is 
   // positive controls: a real request for an existing tag is refused, and the dry run still goes red on every other check
   assert.equal((await runChecks({ ...base, git: gitOn(true) })).filter((r) => !r.ok)[0].name, 'tag does not exist');
   const red = await runChecks({ ...base, git: gitOn(true), dryRun: true, verdict: async () => ({ status: 5, stdout: JSON.stringify({ verdict: 'red', detail: 'run 9 is red' }) }) });
-  assert.deepEqual(red.filter((r) => !r.ok).map((r) => r.name), ['CI is green on exactly this commit']);
+  assert.deepEqual(red.filter((r) => !r.ok).map((r) => r.name), ['CI is green on exactly this commit', 'full rule 54 of dyno on exactly this commit']);
   const wrongVersion = await runChecks({ ...base, tag: 'dyno-v9.9.9', git: gitOn(false), dryRun: true });
   assert.ok(wrongVersion.some((r) => r.name === 'version matches the tag' && !r.ok));
   assert.match(summary('dyno-v1.2.0', SHA, dry, true), /Tag rehearsal \(dry run, no tag is made\)/);

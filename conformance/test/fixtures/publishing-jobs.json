@@ -1,0 +1,141 @@
+{
+  "$comment": "What counts as a job that can publish: the cases of both implementations, `publishing` in conformance/ci/request-tag.mjs and can_publish in tools/paddock-dev/tests/it/write_jobs.rs. `actions` are steps of such a job: whether the action unpacks files the job did not make.",
+  "cases": [
+    {
+      "why": "no secret",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    runs-on: x\n"
+    },
+    {
+      "why": "a write permission",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    permissions:\n      contents: write\n"
+    },
+    {
+      "why": "a read permission of its own outranks the workflow's",
+      "publishes": false,
+      "workflow": "permissions:\n  contents: write\njobs:\n  a:\n    permissions:\n      contents: read\n"
+    },
+    {
+      "why": "the workflow's write permission",
+      "publishes": true,
+      "workflow": "permissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
+    },
+    {
+      "why": "a named secret",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets.RELEASE_TOKEN }}\n"
+    },
+    {
+      "why": "a secret nobody has listed",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets.SOMETHING_NEW }}\n"
+    },
+    {
+      "why": "a listed secret that can publish nothing",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets.BUILD_INPUTS_TOKEN }}\n"
+    },
+    {
+      "why": "a listed and an unlisted one",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets.DOCKER_USERNAME || secrets.DOCKER_PASSWORD }}\n"
+    },
+    {
+      "why": "the workflow's env",
+      "publishes": true,
+      "workflow": "env:\n  T: ${{ secrets.RELEASE_TOKEN }}\njobs:\n  a:\n    runs-on: x\n"
+    },
+    {
+      "why": "the bracket form",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets['RELEASE_TOKEN'] }}\n"
+    },
+    {
+      "why": "a computed name",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ secrets[matrix.key] }}\n"
+    },
+    {
+      "why": "all of them",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ toJSON(secrets) }}\n"
+    },
+    {
+      "why": "all of them handed on",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    uses: ./.gitea/workflows/b.yml\n    secrets: inherit\n"
+    },
+    {
+      "why": "the word in another name",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ inputs.secrets_note }}\n"
+    },
+    {
+      "why": "the word in prose",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    steps:\n      - run: echo no secrets here\n"
+    },
+    {
+      "why": "another spelling of the word",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ Secrets.RELEASE_TOKEN }}\n"
+    },
+    {
+      "why": "another spelling in the bracket form",
+      "publishes": true,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ SECRETS['RELEASE_TOKEN'] }}\n"
+    },
+    {
+      "why": "another spelling of a harmless one",
+      "publishes": false,
+      "workflow": "jobs:\n  a:\n    env:\n      T: ${{ Secrets.BUILD_INPUTS_TOKEN }}\n"
+    }
+  ],
+  "actions": [
+    {
+      "uses": "actions/checkout@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "actions/setup-node@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "ChristopherHX/gitea-upload-artifact@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "taiki-e/install-action@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "docker/login-action@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "docker/setup-buildx-action@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "docker/build-push-action@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": false
+    },
+    {
+      "uses": "ChristopherHX/gitea-download-artifact@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": true
+    },
+    {
+      "uses": "actions/download-artifact@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": true
+    },
+    {
+      "uses": "actions/cache@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": true
+    },
+    {
+      "uses": "actions/cache/restore@0123456789abcdef0123456789abcdef01234567",
+      "unpacks": true
+    }
+  ]
+}
