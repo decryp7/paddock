@@ -174,6 +174,15 @@ all matching `target.<cfg>` entries are joined. Developers' worktrees write no `
 Agents' builds use one local sccache 0.22.0 (the CI pin and checksums, `tools/paddock-dev/src/ci_setup_rust.rs`), set by Paddock's
 tools and never by your shell profile (user decision 2026-11-16; docs/research/sccache-basedirs-2026-11-16.md):
 
+- **The switch from 0.20.1 to 0.22.0 (decision 826 of 2026-12-20).** The running server keeps its release until `./dev sccache restart`,
+  which asks and stops it with the program it runs (a 0.22.0 client cannot read a 0.20.1 server's `--show-adv-stats`: exit 2) and then
+  starts the pinned one. Where the statistics cannot be read the restart says so and stops nothing (never "busy"). A tool that finds a
+  server of another release warns once, naming both. **Right after the switch, merge main into the active worktrees**: a tool that
+  still pins 0.20.1 stays usable beside a 0.22.0 server. Measured on a private port (own folder per binary, file name `sccache`): the
+  0.20.1 client reads the 0.22.0 server's `--show-adv-stats` (exit 0) and its compiles hit the entries of the 0.22.0 server (2 hits of
+  4 requests in the run, the other two were a missing output folder of the measurement itself); so cargo in such a worktree still compiles through the cache by the
+  shared `.cargo/config.toml` shim, which runs the 0.20.1 client. What an old tool's own `sccache env` does beside a 0.22.0 server was
+  not measured (built tools cannot be changed), and an old tool's `restart` is refused by setup format 3.
 - `eval "$(./dev sccache env)"` installs the pinned release into `<PADDOCK_DEV_HOME or ~/.paddock-dev>/tools/sccache/0.22.0/` (never
   `~/.cargo`), starts the one server on the default port 4226, and prints `export RUSTC_WRAPPER=...` lines for that shell. Run it
   once per machine to install; the push gates and `./dev gen check` then use the installed copy by themselves and never download.

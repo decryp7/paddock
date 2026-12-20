@@ -571,6 +571,19 @@ struct Server<'a> {
 }
 
 impl Server<'_> {
+    /// The same settings, asking through `bin`: a running server is asked and stopped with the program it runs, because a client of
+    /// another release cannot read its statistics (0.22.0 against a 0.20.1 server: "Mismatch of client/server versions?", exit 2).
+    fn via<'b>(&'b self, bin: &'b Path) -> Server<'b> {
+        Server {
+            bin,
+            run: self.run,
+            backend: self.backend,
+            creds: self.creds,
+            log_level: self.log_level.clone(),
+            basedirs: self.basedirs.clone(),
+        }
+    }
+
     fn call(&self, arg: &str) -> ToolCall {
         let run = self.run.to_string_lossy();
         let c = ToolCall::new(self.bin.to_string_lossy())
@@ -658,6 +671,8 @@ pub(crate) fn start_stamp(backend: &Backend, basedirs: &[(String, String)]) -> S
 ///
 /// 3 (sccache 0.22.0, decision 826 of 2026-12-20): an older tool that has the check above (format 2) refuses to restart, and so to put
 /// the previous release back over, a server this tool started; a tool without the check (format 1) is only warned about by this one.
+/// A revert of the pinned version keeps format 3: otherwise `restart` of the reverted tool would refuse to replace the newer server's
+/// setup no longer, and an older tool could put the old release back unnoticed. The pair (release, format) is held by a test.
 const STAMP_FORMAT: u32 = 3;
 
 /// The file beside the stamp that holds the format of the tool that started the server.
@@ -1297,7 +1312,22 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             let _ = std::fs::write(stamp_file(&run), &stamp);
             let _ = std::fs::write(format_file(&run), format!("{STAMP_FORMAT}\n"));
         }
-        let stats = server.call("--show-adv-stats").run(env, &mut std::io::sink());
+        // A server that was already running is asked with the program it runs: a client of another release cannot read its statistics.
+        let running_bin = if started_here {
+            None
+        } else {
+            server_port(env)
+                .parse::<u16>()
+                .ok()
+                .zip(tool_cache::home(env).ok())
+                .and_then(|(port_n, home)| (look.program_of)(port_n).and_then(|c| program_path(&c, &home.join("tools").join("sccache"))))
+                .filter(|p| p != &bin)
+        };
+        let stats = match &running_bin {
+            Some(p) => server.via(p).call("--show-adv-stats"),
+            None => server.call("--show-adv-stats"),
+        }
+        .run(env, &mut std::io::sink());
         let (start, stats) = match (start, stats) {
             (Ok(s), Ok(t)) if s.success && t.success => (s, t),
             (Ok(s), _) if !s.success => {
@@ -1432,19 +1462,31 @@ fn mismatch_notice(env: &HashMap<String, String>, why: &str) -> String {
 
 /// Whether nothing compiles through the server right now: the listener has no child process and its request counter did not move over
 /// `window`. A counter that cannot be read is not idle (a server is never stopped on a guess, ER-33).
-fn idle_now(server: &Server<'_>, env: &HashMap<String, String>, look: &Look<'_>, port: u16) -> bool {
+fn idle_now(server: &Server<'_>, env: &HashMap<String, String>, look: &Look<'_>, port: u16) -> Idle {
     if (look.has_children)(port) {
-        return false;
+        return Idle::Busy;
     }
     let first = server.call("--show-adv-stats").run(env, &mut std::io::sink());
     std::thread::sleep(look.idle_window);
     let second = server.call("--show-adv-stats").run(env, &mut std::io::sink());
     match (first, second) {
-        (Ok(a), Ok(b)) if a.success && b.success => {
-            matches!((compile_requests(&a.stdout), compile_requests(&b.stdout)), (Some(x), Some(y)) if x == y)
-        }
-        _ => false,
+        (Ok(a), Ok(b)) if a.success && b.success => match (compile_requests(&a.stdout), compile_requests(&b.stdout)) {
+            (Some(x), Some(y)) if x == y => Idle::Idle,
+            (Some(_), Some(_)) => Idle::Busy,
+            _ => Idle::Unreadable(tail(&b.stdout, 2)),
+        },
+        (Ok(a), Ok(b)) => Idle::Unreadable(tail(if a.success { &b.stderr } else { &a.stderr }, 3)),
+        (Err(e), _) | (_, Err(e)) => Idle::Unreadable(e.to_string()),
     }
+}
+
+/// What [`idle_now`] found. `Unreadable` is its own answer, never "busy": a server whose statistics cannot be read is not known to be
+/// compiling, and it is not stopped on a guess either (ER-33).
+#[derive(Debug, PartialEq)]
+enum Idle {
+    Idle,
+    Busy,
+    Unreadable(String),
 }
 
 /// `./dev sccache restart`: THE ONE place that stops our sccache server (user decision 723: the machine's server has one owner; gates, checks
@@ -1504,8 +1546,25 @@ fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, u
             log_level: "warn".into(),
             basedirs: Vec::new(),
         };
+        // Asked and stopped with the program the listener runs (its own release), never with this tool's pin.
+        let running = (look.program_of)(port_n)
+            .and_then(|c| program_path(&c, &tools))
+            .ok_or_else(|| format!("the server on port {port} is not ours any more; it is not touched"))?;
+        let server = server.via(&running);
         let started = std::time::Instant::now();
-        while !idle_now(&server, env, look, port_n) {
+        loop {
+            match idle_now(&server, env, look, port_n) {
+                Idle::Idle => break,
+                Idle::Unreadable(why) => {
+                    return Err(format!(
+                        "the statistics of the server on port {port} cannot be read with its own program {} ({}); it is left running, nothing was measured about builds. Next: stop it yourself (`{} --stop-server`) and run `./dev sccache restart` again",
+                        running.display(),
+                        why.trim(),
+                        running.display()
+                    ));
+                }
+                Idle::Busy => {}
+            }
             if started.elapsed() >= max {
                 return Err(format!(
                     "the server on port {port} was still busy after {} s (a compile runs through it); it is left running. Run `./dev sccache restart` again when the builds are done",
@@ -1533,6 +1592,15 @@ fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, u
     }
 }
 
+/// The binary a listener runs when it is one of this tool's home (`<tools>/<version>/sccache`), whatever release it is.
+fn program_path(command: &str, tools_sccache: &Path) -> Option<PathBuf> {
+    if !is_our_program(command, tools_sccache) {
+        return None;
+    }
+    let version = program_version(command, tools_sccache)?;
+    Some(tools_sccache.join(version).join("sccache"))
+}
+
 /// The release folder name of the `sccache` binary a listener runs (`<tools>/<version>/sccache`), when it is one of this tool's home.
 fn program_version(command: &str, tools_sccache: &Path) -> Option<String> {
     if !is_our_program(command, tools_sccache) {
@@ -1543,12 +1611,25 @@ fn program_version(command: &str, tools_sccache: &Path) -> Option<String> {
     rest.split_once('/').map(|(version, _)| version.to_string())
 }
 
-/// The one warning when the server in use runs another release than this tool pins (an older worktree's tool started it, or put it back).
+/// Whether release `a` is older than `b` (dotted numbers; a part that is not a number counts as 0).
+fn release_older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    parts(a) < parts(b)
+}
+
+/// The one warning when the server in use runs another release than this tool pins. Older: an older worktree's tool started or put it
+/// back. Newer: this worktree is behind main.
 fn version_notice(env: &HashMap<String, String>, running: &str) -> String {
-    format!(
-        "::warning::local-sccache: the sccache server on port {} runs release {running}, but this tool pins {SCCACHE_VERSION} (an older worktree's tool started or restarted it). It is used as it is (reads and writes still work, and entries are shared across releases), but only {SCCACHE_VERSION} keeps its job slots when a client is killed. Next: run `./dev sccache restart` from a checkout of main (it waits until nothing compiles).",
-        server_port(env)
-    )
+    let port = server_port(env);
+    if release_older(running, SCCACHE_VERSION) {
+        format!(
+            "::warning::local-sccache: the sccache server on port {port} runs release {running}, but this tool pins {SCCACHE_VERSION} (an older worktree's tool started or restarted it). It is used as it is (reads and writes still work, and entries are shared across releases), but only {SCCACHE_VERSION} keeps its job slots when a client is killed. Next: run `./dev sccache restart` from a checkout of main (it waits until nothing compiles)."
+        )
+    } else {
+        format!(
+            "::warning::local-sccache: the sccache server on port {port} runs release {running}, newer than the {SCCACHE_VERSION} this tool pins: this worktree is behind main. It is used as it is. Next: merge origin/main into this worktree."
+        )
+    }
 }
 
 fn port_n_is_ours(look: &Look<'_>, port: u16, tools: &Path) -> bool {
@@ -3490,6 +3571,132 @@ mod tests {
         }
     }
 
+    /// A server of an older release (`<tools>/0.19.0/sccache`) is listening, and this tool's pinned client cannot read its statistics
+    /// (exit 2, "Mismatch of client/server versions?": what 0.22.0 does against 0.20.1). The older program answers for itself;
+    /// `older_reads` false makes it fail too.
+    #[cfg(unix)]
+    fn older_server_the_pin_cannot_ask(older_reads: bool) -> (Running, paddock_testkit::Installed, String) {
+        use paddock_testkit::{Actions, Case, StandIn};
+        let r = running_on_another_folder(false);
+        let pinned_dir = r.bin.dir().to_path_buf();
+        let old_dir = pinned_dir.parent().unwrap().join("0.19.0");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        let stopped = old_dir.join("stopped");
+        let plain = r.env["SCCACHE_DIR"].clone();
+        let stats = |folder: &str| {
+            Actions::new().stdout_with(&format!(
+                "Compile requests                      5\nEffective cache mode            ReadWrite\nCache location                  Local disk: \"{folder}\""
+            ))
+        };
+        let mut older = StandIn::new(&old_dir, "sccache")
+            .records_args()
+            .stdout("sccache 0.19.0")
+            .when_args(&["--stop-server"], Actions::new().writes(&stopped, ""));
+        older = if older_reads {
+            older.when(
+                &Case::new().args_start_with(&["--show-adv-stats"]).file_missing(&stopped),
+                stats("/other"),
+            )
+        } else {
+            older.when(
+                &Case::new().args_start_with(&["--show-adv-stats"]),
+                Actions::new().stderr("broken").exit(2),
+            )
+        };
+        let older = older.install().unwrap();
+        let pinned = StandIn::new(&pinned_dir, "sccache")
+            .records_args()
+            .stdout("sccache 0.22.0")
+            .when_args(&["--start-server"], Actions::new())
+            .when_args(&["--stop-server"], Actions::new())
+            .when(
+                &Case::new().args_start_with(&["--show-adv-stats"]).file_missing(&stopped),
+                Actions::new().stderr("Mismatch of client/server versions?").exit(2),
+            )
+            .when(
+                &Case::new().args_start_with(&["--show-adv-stats"]).file_exists(&stopped),
+                stats(&plain),
+            )
+            .install()
+            .unwrap();
+        write_shim(pinned.program()).unwrap();
+        let program = older.program().display().to_string();
+        let r = Running { bin: pinned, ..r };
+        (r, older, program)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_restart_asks_and_stops_a_server_of_another_release_with_its_own_program() {
+        let (r, older, program) = older_server_the_pin_cannot_ask(true);
+        let who = look_as(program);
+        let kids = |_: u16| false;
+        let say = |_: &str| {};
+        let look = Look {
+            program_of: &who,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::ZERO,
+        };
+        let done = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO);
+        assert!(done.is_ok(), "{done:?}");
+        assert!(
+            calls(&older).iter().any(|c| c == "--stop-server"),
+            "the running program stops itself: {:?}",
+            calls(&older)
+        );
+        assert!(
+            !calls(&r.bin).iter().any(|c| c == "--stop-server"),
+            "the pin never stops it: {:?}",
+            calls(&r.bin)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_of_another_release_keeps_the_cache_on_and_gets_the_version_warning() {
+        let (r, _older, program) = older_server_the_pin_cannot_ask(true);
+        let who = look_as(program);
+        let said = std::cell::RefCell::new(Vec::new());
+        let say = |l: &str| said.borrow_mut().push(l.to_string());
+        let kids = |_: u16| false;
+        let out = prepare_look(
+            &r.env,
+            Install::Never,
+            None,
+            &Look {
+                program_of: &who,
+                has_children: &kids,
+                say: &say,
+                idle_window: Duration::ZERO,
+            },
+        );
+        assert!(matches!(out, Outcome::Ready(_)), "the cache stays on: {out:?}");
+        assert!(
+            said.borrow().iter().any(|l| l.contains("runs release 0.19.0")),
+            "{:?}",
+            said.borrow()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_statistics_are_their_own_answer_and_never_busy() {
+        let (r, older, program) = older_server_the_pin_cannot_ask(false);
+        let who = look_as(program);
+        let kids = |_: u16| false;
+        let say = |_: &str| {};
+        let look = Look {
+            program_of: &who,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::ZERO,
+        };
+        let err = restart_with(&r.env, Duration::from_millis(300), &look, Duration::ZERO).unwrap_err();
+        assert!(err.contains("cannot be read") && !err.contains("busy"), "{err}");
+        assert!(!calls(&older).iter().any(|c| c == "--stop-server"), "not stopped on a guess");
+    }
+
     /// What `ps` shows for the listener: the real form of our server is its binary with no arguments.
     #[cfg(unix)]
     fn look_as(program: String) -> impl Fn(u16) -> Option<String> {
@@ -3550,46 +3757,19 @@ mod tests {
         }
     }
 
-    /// A server of ours that runs another release than the pin gets one warning naming both and the next step; one that runs the pin none.
-    #[cfg(unix)]
+    /// The pair (release, setup format) changes together: a release pin of 0.22.0 or later carries format 3 or later.
     #[test]
-    fn a_server_that_runs_another_release_than_the_pin_is_warned_about_with_both_releases() {
-        let r = running_on_another_folder(false);
-        let pinned = r.bin.program().display().to_string();
-        let tools = Path::new(&pinned).parent().unwrap().parent().unwrap().to_path_buf();
-        let older = tools.join("0.19.0").join("sccache").display().to_string();
-        let said_with = |program: &str| {
-            let said = std::cell::RefCell::new(Vec::new());
-            let say = |l: &str| said.borrow_mut().push(l.to_string());
-            let who = look_as(program.to_string());
-            let kids = |_: u16| false;
-            let out = prepare_look(
-                &r.env,
-                Install::Never,
-                None,
-                &Look {
-                    program_of: &who,
-                    has_children: &kids,
-                    say: &say,
-                    idle_window: Duration::ZERO,
-                },
-            );
-            assert!(matches!(out, Outcome::Ready(_)), "builds go on: {out:?}");
-            said.into_inner()
-        };
-        let lines = said_with(&older);
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("0.19.0") && l.contains(SCCACHE_VERSION) && l.contains("./dev sccache restart")),
-            "{lines:?}"
+    fn the_release_pin_and_the_setup_format_are_one_pair() {
+        assert_eq!(
+            (SCCACHE_VERSION, STAMP_FORMAT),
+            ("0.22.0", 3),
+            "change both together (and say why in STAMP_FORMAT's comment)"
         );
-        assert_eq!(calls(&r.bin), Vec::<String>::new(), "never stopped");
-        let control = said_with(&pinned);
-        assert!(
-            !control.iter().any(|l| l.contains("runs release")),
-            "positive control, the pinned release: {control:?}"
-        );
+        assert!(release_older("0.20.1", "0.22.0") && !release_older("0.22.0", "0.22.0") && !release_older("0.23.0", "0.22.0"));
+        let env = env(&[]);
+        assert!(version_notice(&env, "0.20.1").contains("older worktree"));
+        let newer = version_notice(&env, "0.23.0");
+        assert!(newer.contains("behind main") && !newer.contains("older worktree"), "{newer}");
     }
 
     /// The setup format is 3 from sccache 0.22.0 on: an older tool with the format check then refuses to put the previous release back.

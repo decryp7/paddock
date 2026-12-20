@@ -4921,7 +4921,7 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   | `env!("OUT_DIR")` used as a value (a path in the output) | checkout 2 gets the path of checkout 1 |
   | a path a build script passes with `cargo:rustc-env=NAME=<path>` | checkout 2 gets the path of checkout 1 |
 
-  None of our library code is affected, and none of the 1,366 crates of our lockfiles that the review scanned; test programs are not
+  None of our library code is affected, and none of the 1,366 of the 1,516 crates of our lockfiles that the review scanned (alsa-sys is settled: the library only uses `include!`); test programs are not
   cached. A check that refuses `env!("OUT_DIR")` outside `include*!` in our library code, and path values in `cargo:rustc-env`, and the
   scan as something to repeat when a lockfile changes, are proposed as their own branch (not built here).
 - **Old and new share entries, both ways, on the disk folder and on the S3 prefix.** A 0.22.0 server on the disk folder of a 0.20.1 run:
