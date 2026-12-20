@@ -190,6 +190,20 @@ test('a product tag also needs a full green run of its release workflow on that 
   assert.match(bad[0].detail, /no full run of dyno-release\.yml/);
 });
 
+test('a release whose job unpacks other jobs\' artifacts beside its token is refused, read from the commit being tagged', async () => {
+  const c = 'tools/throttle/Cargo.toml';
+  const ask = (text, o = {}) =>
+    runChecks(world({ tag: 'throttle-v0.2.0', read: files({ [c]: '[package]\nname = "throttle"\nversion = "0.2.0"\n', '.gitea/workflows/throttle-release.yml': text }), ...o }));
+  const real = readFileSync(join(PADDOCK, '.gitea/workflows/throttle-release.yml'), 'utf8');
+  // Today's file unpacks; once it is repaired (fix/release-downloads) the added line stands for the old one.
+  const old = `${real}\n      - uses: ChristopherHX/gitea-download-artifact@${'a'.repeat(40)} # v4\n`;
+  const bad = (await ask(old)).filter((x) => !x.ok);
+  assert.deepEqual(bad.map((x) => x.name), ['the release unpacks no artifact']);
+  assert.match(bad[0].detail, /throttle-release\.yml unpacks .*tag a commit that has the repair/);
+  const repaired = old.split('\n').filter((l) => !/uses: .*download-artifact@/.test(l)).join('\n');
+  assert.ok((await ask(`${repaired}\n# gitea-download-artifact@ in a comment\n`)).every((x) => x.ok));
+});
+
 test('P1-3: a commit only on a feature branch is refused; main and release/* are accepted', async () => {
   const on = (b) => world({ git: (a) => (a[0] === 'branch' ? b : a[0] === 'log' ? 'feat: x' : '') });
   for (const b of ['  origin/feature/x\n', '  origin/fix/y\n  origin/mainline\n', '  origin/release\n']) {

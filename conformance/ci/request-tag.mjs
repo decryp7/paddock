@@ -136,7 +136,16 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
   // in a train, nothing else has built the app's installers on the commit, so its own release workflow must have a full green run on it.
   // An app whose gate workflow is its release workflow (Debrief's debrief.yml) is checked above already.
   const release = parsed.app && `${parsed.app}-release.yml`;
-  if (release && read(`.gitea/workflows/${release}`) != null && release !== gateWorkflow(parsed.app, read)) {
+  const text = release && read(`.gitea/workflows/${release}`);
+  // Read at the tagged commit, so a commit from before the repair stays refused. Not seen: what a shared workflow it calls does (app-release.yml).
+  if (text != null && text !== '') {
+    await step('the release unpacks no artifact', () => {
+      if (/^\s*(?:- )?uses:.*download-artifact@/m.test(text)) {
+        throw new Error(`${release} unpacks artifacts of other jobs in a job with RELEASE_TOKEN, so a file in one could replace the script that gets the token; tag a commit that has the repair (conformance/ci/receive-artifacts.mjs)`);
+      }
+    });
+  }
+  if (release && text != null && release !== gateWorkflow(parsed.app, read)) {
     await step(`full rule 54 of ${parsed.app} on exactly this commit`, async () => `${release} full run ${checkVerdict(await verdict(release, sha, parsed.app))}`);
   }
   return results;
