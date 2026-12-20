@@ -1900,23 +1900,28 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let arrived = std::sync::Arc::new(AtomicUsize::new(0));
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
         let held_too_long = std::sync::Arc::new(AtomicUsize::new(0));
         let server = std::thread::spawn({
-            let (arrived, held_too_long) = (arrived.clone(), held_too_long.clone());
+            let (arrived, held_too_long, gate) = (arrived.clone(), held_too_long.clone(), gate.clone());
             move || {
                 let mut handlers = Vec::new();
                 for _ in 0..3 {
                     let (mut c, _) = listener.accept().unwrap();
-                    let (arrived, held_too_long) = (arrived.clone(), held_too_long.clone());
+                    let (arrived, held_too_long, gate) = (arrived.clone(), held_too_long.clone(), gate.clone());
                     handlers.push(std::thread::spawn(move || {
                         let mut buf = [0u8; 2048];
                         let n = c.read(&mut buf).unwrap();
                         let req = String::from_utf8_lossy(&buf[..n]).to_string();
                         arrived.fetch_add(1, Ordering::SeqCst);
-                        // Held until all three have arrived; a reader that asks one after the other makes this give up (counted).
-                        let start = std::time::Instant::now();
-                        while arrived.load(Ordering::SeqCst) < 3 && start.elapsed() < Duration::from_secs(10) {
-                            std::thread::sleep(Duration::from_millis(5));
+                        // Held until all three have arrived (a condition variable, never a sleep); a reader that asks one after the
+                        // other makes this give up after 10 s (counted).
+                        {
+                            let (count, cv) = &*gate;
+                            let mut n = count.lock().unwrap();
+                            *n += 1;
+                            cv.notify_all();
+                            let _ = cv.wait_timeout_while(n, Duration::from_secs(10), |n| *n < 3).unwrap();
                         }
                         if arrived.load(Ordering::SeqCst) < 3 {
                             held_too_long.fetch_add(1, Ordering::SeqCst);
