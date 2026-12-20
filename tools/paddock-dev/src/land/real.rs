@@ -1754,6 +1754,7 @@ a7\trefs/heads/main
             let main = git_in(dir, &["rev-parse", "HEAD"]);
             git_in(dir, &["checkout", "-q", "-B", "work", &side]);
             let file = if own_side { "docs/g/own.txt" } else { "other.txt" };
+            std::fs::create_dir_all(dir.join("docs/g")).unwrap();
             std::fs::write(dir.join(file), "b").unwrap();
             git_in(dir, &["add", file]);
             git_in(dir, &["commit", "-q", "-m", "fix: branch"]);
