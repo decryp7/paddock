@@ -102,10 +102,7 @@ fn problems(text: &str) -> Vec<String> {
                 ));
             }
         }
-        for s in steps
-            .iter()
-            .filter(|s| s["uses"].as_str() == Some("./.gitea/actions/setup-rust"))
-        {
+        for s in steps.iter().filter(|s| s["uses"].as_str() == Some("./.gitea/actions/setup-rust")) {
             let browser = s["if"].as_str() != Some("inputs.app == ''");
             let mut with = Vec::new();
             strings(&s["with"], &mut with);
@@ -237,8 +234,16 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         ),
         (
             real.replacen(
-                "      - uses: ./.gitea/actions/setup-rust\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
-                "      - uses: ./.gitea/actions/setup-rust\n",
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app == ''\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app == ''\n",
+                1,
+            ),
+            "setup-rust makes ./dev without its download credential",
+        ),
+        (
+            real.replacen(
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app != ''\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app != ''\n",
                 1,
             ),
             "setup-rust makes ./dev without its download credential",
