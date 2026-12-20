@@ -825,8 +825,8 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
     // The test temp folder: its own rule, the same one `disk clean` uses (decision of 2026-12-20).
     // A plan runs before the worktree is gone, so it judges nothing here.
     if !plan {
-        let facts = crate::kept_folders::orphan_tmp::Facts::live(std::slice::from_ref(&repo.common_dir));
-        let tt = crate::kept_folders::evict_test_tmp(&targets, Path::new(k), &facts, true, crate::kept_folders::orphan_tmp::ACTIVE);
+        let mut facts = crate::kept_folders::orphan_tmp::Fresh::live(vec![repo.common_dir.clone()]);
+        let tt = crate::kept_folders::evict_test_tmp(&targets, Path::new(k), &mut facts, true, crate::kept_folders::orphan_tmp::ACTIVE);
         // The general eviction kept that folder with `safe_remove`'s reason; the rule's own reason replaces it.
         ev.kept
             .retain(|(p, _)| !tt.kept.iter().any(|(q, _)| q == p) && !tt.removed.iter().any(|e| &e.path == p));

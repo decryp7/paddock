@@ -434,54 +434,99 @@ fn test_tmp_with_clone(fx: &Fixture, w: &Path) -> PathBuf {
     dir
 }
 
-/// Decision of 2026-12-20: a test temp folder of a worktree that is gone is judged by one rule. While the rule is off a drop leaves
-/// the folder and says why; `disk clean` lists it in a dry run and removes it only with `--apply --orphan-test-temp`.
+/// Sets the modification time of everything under `dir` (and `dir`) five days back, so that nothing counts as recently used.
+fn age(dir: &Path) {
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(5 * 24 * 3600);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            } else {
+                std::fs::File::options()
+                    .write(true)
+                    .open(e.path())
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+        }
+        std::fs::File::open(&d).unwrap().set_modified(old).unwrap();
+    }
+}
+
+/// Decision of 2026-12-20: a test temp folder of a worktree that is gone is judged by one rule, a command of its own. While the rule
+/// is off a drop leaves the folder and says why; a plain `disk clean` does not touch it; `--only orphan-test-temp` lists it in a dry
+/// run (and writes the list), and `--apply` removes only the paths of a list it is given, each judged again.
 #[test]
-fn a_dropped_worktrees_test_clone_folder_is_listed_by_a_dry_run_and_removed_only_when_asked() {
+fn a_dropped_worktrees_test_clone_folder_is_listed_by_a_dry_run_and_removed_only_from_a_reviewed_list() {
     let fx = Fixture::new();
     let w = fx.add("w1");
     let dir = test_tmp_with_clone(&fx, &w);
     let other = fx.add("w2");
     let alive = test_tmp_with_clone(&fx, &other);
+    age(&dir);
+    age(&alive);
     assert_eq!(fx.dev(&["worktree", "claim", p(&w), "--agent", "a"]).code, 0);
     fx.commit_in(&w, "x.txt");
     fx.git(&w, &["push", "-q", "origin", "HEAD:refs/heads/w1"]);
     let r = fx.dev(&["worktree", "drop", p(&w), "--agent", "a"]);
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
     assert!(!w.exists());
-    assert!(dir.exists(), "the rule is off: a drop only reports: {}", r.json);
+    assert!(dir.exists(), "the rule is off for a drop: it only reports: {}", r.json);
     assert!(r.json.to_string().contains("not active"), "{}", r.json);
 
     let index = fx.root.join("index.sqlite");
+    let list = fx.root.join("reviewed.txt");
     let clean = |extra: &[&str]| {
         let mut args = vec!["disk", "clean"];
         args.extend_from_slice(extra);
         args.extend(["--root", p(&fx.root), "--index", p(&index), "--live-hours", "0", "--jobs", "2"]);
         super::run_of(fx.cmd(&fx.primary, &args).output().unwrap())
     };
-    let dry = clean(&["--dry-run"]);
+    let only = ["--only", "orphan-test-temp"];
+
+    // A plain clean, applied, leaves the folder alone as before.
+    assert_eq!(clean(&["--apply"]).code, 0);
+    assert!(dir.exists(), "a plain clean does not use the rule");
+
+    // The dry run lists and writes the list; it removes nothing.
+    let dry = clean(&[only[0], only[1], "--dry-run", "--write-list", p(&list)]);
     assert_eq!(dry.code, 0, "{} {}", dry.json, dry.err);
-    let list = &dry.json["orphan_test_temp"];
-    assert_eq!(list["removed"].as_array().unwrap().len(), 1, "{list}");
-    assert_eq!(list["removed"][0]["path"], p(&dir), "{list}");
-    assert!(list["removed"][0]["worktree"].as_str().unwrap().ends_with("w1"), "{list}");
-    assert!(list["bytes"].as_u64().unwrap() > 0);
-    let live = list["kept"]
+    assert_eq!(dry.json["removed"].as_array().unwrap().len(), 1, "{}", dry.json);
+    assert_eq!(dry.json["removed"][0]["path"], p(&dir), "{}", dry.json);
+    assert!(dry.json["removed"][0]["worktree"].as_str().unwrap().ends_with("w1"), "{}", dry.json);
+    let live = dry.json["kept"]
         .as_array()
         .unwrap()
         .iter()
         .find(|k| k["path"] == p(&alive))
         .expect("the live one is listed as kept");
-    assert!(live["reason"].as_str().unwrap().contains("still exists"), "{list}");
+    assert!(live["reason"].as_str().unwrap().contains("still exists"), "{}", dry.json);
+    assert!(std::fs::read_to_string(&list).unwrap().lines().any(|l| l == p(&dir)));
     assert!(dir.exists() && alive.exists(), "a dry run removes nothing");
 
-    let plain = clean(&["--apply"]);
-    assert_eq!(plain.code, 0, "{} {}", plain.json, plain.err);
-    assert!(dir.exists(), "--apply alone does not turn the rule on");
+    // Neither `--list` without `--apply`, nor `--apply` without a list, removes anything.
+    assert_eq!(clean(&[only[0], only[1], "--list", p(&list)]).code, 0);
+    assert!(dir.exists(), "--list without --apply is a dry run");
+    let no_list = clean(&[only[0], only[1], "--apply"]);
+    assert_ne!(no_list.code, 0, "{}", no_list.json);
+    assert!(dir.exists(), "--apply without a list is refused");
 
-    let go = clean(&["--apply", "--orphan-test-temp"]);
+    // A list that does not name the folder removes nothing, and a path that is not a test temp folder is kept with its reason.
+    let other_list = fx.root.join("other.txt");
+    std::fs::write(&other_list, format!("{}\n{}\n", p(&alive), p(&fx.root.join("wt"))).as_str()).unwrap();
+    let wrong = clean(&[only[0], only[1], "--apply", "--list", p(&other_list)]);
+    assert_eq!(wrong.code, 0, "{} {}", wrong.json, wrong.err);
+    assert!(dir.exists() && alive.exists() && fx.root.join("wt").exists(), "{}", wrong.json);
+    assert_eq!(wrong.json["removed"].as_array().unwrap().len(), 0, "{}", wrong.json);
+
+    // The reviewed list removes its folder, and only that one; a path that is already gone is not counted as removed.
+    std::fs::write(&list, format!("{}\n{}\n", p(&dir), p(&fx.root.join("tt/00000000")))).unwrap();
+    let go = clean(&[only[0], only[1], "--apply", "--list", p(&list)]);
     assert_eq!(go.code, 0, "{} {}", go.json, go.err);
     assert!(!dir.exists(), "{}", go.json);
-    assert!(alive.exists(), "the folder of a worktree that exists stays");
-    assert!(other.exists());
+    assert_eq!(go.json["removed"].as_array().unwrap().len(), 1, "{}", go.json);
+    assert_eq!(go.json["not_there"].as_array().unwrap().len(), 1, "{}", go.json);
+    assert!(alive.exists() && other.exists(), "the folder of a worktree that exists stays");
 }

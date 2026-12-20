@@ -696,7 +696,9 @@ mod tests {
             apply: true,
             dry_run: false,
             scheduled: true,
-            orphan_test_temp: false,
+            only: None,
+            list: None,
+            write_list: None,
             gen_check_cap: None,
         };
         let mut lines = Vec::new();

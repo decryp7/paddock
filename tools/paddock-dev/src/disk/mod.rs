@@ -12,6 +12,7 @@
 pub mod adopt;
 pub mod check;
 pub mod clean;
+mod clean_orphan;
 pub mod config;
 pub mod index;
 pub mod measure;

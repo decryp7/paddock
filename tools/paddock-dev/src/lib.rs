@@ -133,6 +133,7 @@ pub mod port_retire;
 pub mod pr;
 pub mod pre_push;
 pub mod prerequisites;
+pub mod presence;
 pub mod priority;
 pub mod probe;
 pub mod process_env;
