@@ -393,6 +393,111 @@ fn a_branch_commit_built_on_a_stale_tree_is_flagged_before_and_after_merging() {
     assert!(out.contains("[backwards] src/a.txt"), "{out}");
 }
 
+/// A merge of main into a branch (the branch is the FIRST parent, main the second; main is `origin/main`): `records` are seven lines one
+/// commit added to `a.txt`, which the branch holds and main then removed again (what `land` does with a used growth record, decision 811).
+/// `branch_edit` changes the first line of `a.txt` on the branch too; `result` is `a.txt` of the merge when it is not git's own.
+fn main_removes_what_the_branch_holds(branch_edit: bool, result: Option<&str>) -> Repo {
+    let r = Repo::new();
+    let base = lines(30, "a");
+    let records: String = (1..=7).map(|i| format!("growth record line {i} of one commit\n")).collect();
+    r.write("a.txt", &base);
+    r.write("other.txt", &lines(10, "o"));
+    r.commit("initial");
+    r.write("a.txt", &format!("{base}{records}"));
+    let with_records = r.commit("chore: allow the growth");
+    r.git(&["checkout", "-q", "-b", "feature", &with_records]);
+    if branch_edit {
+        r.write(
+            "a.txt",
+            &format!(
+                "a line 1 edited by the branch\n{}{records}",
+                lines(30, "a").split_once('\n').unwrap().1
+            ),
+        );
+    } else {
+        r.write("b.txt", "the branch's own work\n");
+    }
+    r.commit("feat: branch work");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("a.txt", &base);
+    r.commit("chore: the landing removes the used records");
+    let main_tip = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["update-ref", "refs/remotes/origin/main", main_tip.trim()]);
+    r.git(&["checkout", "-q", "feature"]);
+    match result {
+        None => r.git(&["merge", "-q", "--no-ff", "-m", "Merge origin/main into feature", "origin/main"]),
+        Some(text) => {
+            r.git(&["merge", "-q", "-s", "ours", "--no-commit", "origin/main"]);
+            r.write("a.txt", text);
+            r.git(&["add", "--all"]);
+            r.git(&["commit", "-q", "-m", "Merge origin/main into feature"])
+        }
+    };
+    r
+}
+
+/// The false alarm of 2026-12-20: main removed lines the branch held, the branch never touched the file, and git took main's version
+/// (a plain `git merge origin/main`, no trailer). Red on the code before the change: the file went back to an earlier blob, which the
+/// stale-tree rule reads as a revert.
+#[test]
+fn a_removal_main_made_itself_in_a_file_the_branch_left_alone_is_no_stale_tree() {
+    let (code, out) = main_removes_what_the_branch_holds(false, None).check(&["HEAD"]);
+    assert!(!out.contains("[backwards]"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
+/// The same merge stays judged as strictly as before wherever it is more than main's own removal (each is red before the change too).
+#[test]
+fn main_side_removals_stay_flagged_when_the_branch_changed_the_file_or_the_result_drops_more() {
+    // the branch changed the same file: git merges both, and the removal is no longer simply main's
+    let (_, out) = main_removes_what_the_branch_holds(true, None).check(&["HEAD"]);
+    assert!(out.contains("[backwards] a.txt"), "the branch changed the file too: {out}");
+    // a result that drops three more lines than main removed (a bad resolution)
+    let dropped = lines(30, "a")
+        .split_once('\n')
+        .unwrap()
+        .1
+        .splitn(3, '\n')
+        .last()
+        .unwrap()
+        .to_string();
+    let (_, out) = main_removes_what_the_branch_holds(false, Some(&dropped)).check(&["HEAD"]);
+    assert!(
+        out.contains("[backwards] a.txt"),
+        "the result drops lines main did not remove: {out}"
+    );
+}
+
+/// Main never touched the file and the merge drops the branch's own lines: rule (a) and the main-side exemption leave it red.
+#[test]
+fn a_merge_of_main_that_drops_the_branchs_own_lines_is_flagged_though_main_never_touched_the_file() {
+    let r = Repo::new();
+    r.write("g.txt", &lines(20, "g"));
+    r.write("other.txt", &lines(10, "o"));
+    r.commit("initial");
+    r.git(&["checkout", "-q", "-b", "feature"]);
+    r.write(
+        "g.txt",
+        &format!(
+            "{}the branch adds one\nthe branch adds two\nthe branch adds three\n",
+            lines(20, "g")
+        ),
+    );
+    r.commit("feat: branch lines");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("other.txt", &format!("{}main other\n", lines(10, "o")));
+    r.commit("fix: main other");
+    let main_tip = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["update-ref", "refs/remotes/origin/main", main_tip.trim()]);
+    r.git(&["checkout", "-q", "feature"]);
+    r.git(&["merge", "-q", "-s", "ours", "--no-commit", "origin/main"]);
+    r.write("g.txt", &lines(20, "g"));
+    r.git(&["add", "--all"]);
+    r.git(&["commit", "-q", "-m", "Merge origin/main into feature"]);
+    let (_, out) = r.check(&["HEAD"]);
+    assert!(out.contains("[backwards] g.txt"), "{out}");
+}
+
 #[test]
 fn a_backwards_finding_can_be_waived_with_a_reason() {
     for key in ["Reverted", "Hunks-dropped"] {

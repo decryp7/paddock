@@ -84,6 +84,17 @@ fn activation_only(git: &Git, first: &str, result: &str, message: &str) -> bool 
         && (new.reason == old.reason || new.reason == format!("rule 54 throwaway: {}", old.reason))
 }
 
+/// Whether the diff from `base` to `second` removes every line of `gone` (as often as `gone` counts it) from `file`: main removed them
+/// itself since the merge base.
+fn removed_by(git: &Git, base: &str, second: &str, file: &str, gone: &HashMap<&str, usize>) -> Result<bool, String> {
+    let mut args = vec!["diff"];
+    args.extend(DIFF_FLAGS);
+    args.extend([base, second, "--", file]);
+    let diff = parse(&git.text(&args)?)?;
+    let removed = counts(diff.iter().flat_map(|f| f.hunks.iter()).flat_map(|h| h.removed.iter()));
+    Ok(gone.iter().all(|(l, n)| removed.get(l).copied().unwrap_or(0) >= *n))
+}
+
 /// Files where the result goes backwards against the first parent; `second` is the merged branch tip, `base` their merge base.
 /// `to_result` is the diff from the first parent to the result.
 pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Result<Vec<Finding>, String> {
@@ -91,6 +102,8 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
     let touched: HashSet<String> = git.changed_paths(base, second)?.into_iter().collect();
     let diffs: HashMap<&str, &[Hunk]> = to_result.iter().map(|f| (f.old(), f.hunks.as_slice())).collect();
     let mut blobs: Option<(HashMap<String, String>, HashMap<String, String>)> = None;
+    // The first parent's and the base's blobs, read only when a file looks like a revert and the merged-in side is main.
+    let mut sides: Option<(HashMap<String, String>, HashMap<String, String>)> = None;
     let mut flagged = Vec::new();
     // Files that look like reverts by their lines, with the blobs the stale-tree test needs: judged together afterwards.
     let mut pending: Vec<(String, HashMap<&str, usize>, Vec<String>)> = Vec::new();
@@ -125,6 +138,18 @@ pub fn check(cx: &Ctx, second: &str, base: &str, to_result: &[FileDiff]) -> Resu
         // A revert needs at least MIN_LINES removed lines; most files stop here without another git call.
         if gone.values().sum::<usize>() < MIN_LINES {
             continue;
+        }
+        // Main's own removal: the merged-in side is main, main removed these lines since the base, and the branch has not changed the
+        // file since the base. Git takes main's version then, as it should; a branch that also changed the file, or a result that
+        // drops more than main removed, stays judged as before.
+        if cx.main_side {
+            let (first_ids, base_ids) = match &sides {
+                Some(s) => s,
+                None => sides.insert((git.blob_ids(first)?, git.blob_ids(base)?)),
+            };
+            if first_ids.get(&file) == base_ids.get(&file) && removed_by(git, base, second, &file, &gone)? {
+                continue;
+            }
         }
         // The stale-tree test: the branch's or the result's version of the file is one the first parent's history had before.
         let (second_ids, result_ids) = match &blobs {
