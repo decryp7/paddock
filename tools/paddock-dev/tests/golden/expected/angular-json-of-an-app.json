@@ -12,6 +12,7 @@
  "apps": [
   "y"
  ],
+ "installers": [],
  "kinds": {
   "y": [
    "rust",

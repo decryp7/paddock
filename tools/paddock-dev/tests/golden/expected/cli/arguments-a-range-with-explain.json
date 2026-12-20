@@ -16,6 +16,7 @@
    "y",
    "z"
   ],
+  "installers": [],
   "kinds": {
    "x": [
     "rust",
