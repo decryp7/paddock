@@ -7,7 +7,7 @@
 # Environment: PADDOCK_DEV_TARGET_DIR (build folder, default tools/paddock-dev/target, which is ignored by git),
 # PADDOCK_DEV_HOME (cache, default ~/.paddock-dev),
 # PADDOCK_DEV_FRESH=1 (build from source in a fresh folder without a compiler wrapper, as release jobs do).
-# Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
+# Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off, `local` off but the shared cache is read; any other value counts as 0; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
 # package base, default https://dev.decryptology.net/api/packages/paddock-build-inputs/generic), PADDOCK_DEV_TOKEN (read token, else the job's
 # GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_TIMEOUT (seconds per file, default 60),
 # PADDOCK_DEV_CI_PACKAGES (the CI tier, ADR 0126: the same kind of package under another owner, written only by
@@ -293,8 +293,17 @@ is_for_hash() { [ -x "$1" ] && "$1" self hash 2>/dev/null | grep -q "^embedded $
 home="${PADDOCK_DEV_HOME:-${HOME:-/nonexistent}/.paddock-dev}"
 # A run that never downloads (PADDOCK_DEV_DOWNLOAD=0: release and tag jobs) keeps its tools in its own folder, bin-source, which the
 # download path never writes: what it runs was built from source by a run that also did not download.
+# strict_run: a tag ref or a rehearsal is always a release run, whatever PADDOCK_DEV_DOWNLOAD says (the same rule as conformance/ci/kit.sh
+# release_reason); otherwise only '', 1 and local are not strict, and 0 and every unknown value are.
+strict_run() {
+  case "${GITHUB_REF:-}" in refs/tags/*) return 0 ;; esac
+  [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
+  case "${PADDOCK_DEV_DOWNLOAD:-}" in '' | 1 | local) return 1 ;; *) return 0 ;; esac
+}
 binroot=bin
-[ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ] && binroot=bin-source
+# `PADDOCK_DEV_DOWNLOAD`: unset or 1 may download (unset: only in CI), `local` reads the shared cache and never downloads (a landing's
+# bundle job: no store, no token), and 0 and every other value are strict: bin-source, no download (ADR 0022, amendment "local").
+if strict_run; then binroot=bin-source; fi
 exe=
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=.exe ;; esac
 
@@ -577,9 +586,7 @@ selfbuild_cache() {
   [ "${GITHUB_ACTIONS:-}" = true ] || return 0
   [ "${PADDOCK_DEV_SELFBUILD_CACHE:-}" = off ] && return 0
   [ -z "${RUSTC_WRAPPER:-}" ] || return 0
-  case "${GITHUB_REF:-}" in refs/tags/*) return 0 ;; esac
-  [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
-  [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ] && return 0
+  ! strict_run || return 0
   command -v sccache >/dev/null 2>&1 || return 0
   _m=${PADDOCK_SCCACHE_MOUNT:-/sccache}
   { [ -d "$_m" ] && [ -w "$_m" ]; } || return 0
@@ -698,11 +705,12 @@ built_check() {
 # was built for, then publishes it into the cache with an atomic rename. Returns 1 (after a ::notice:: or ::warning::) on any miss
 # or doubt, and the caller builds: a binary that was not checked is never run.
 download_enabled() {
+  ! strict_run || return 1 # a tag ref and a rehearsal never download, whatever the variable says
   case "${PADDOCK_DEV_DOWNLOAD:-}" in
     1) return 0 ;;
-    0) return 1 ;;
+    '') [ "${GITHUB_ACTIONS:-}" = true ] ;;
+    *) return 1 ;; # local, 0 and every unknown value: no store is asked and no token is sent
   esac
-  [ "${GITHUB_ACTIONS:-}" = true ]
 }
 # download_prebuilt <package base> <tier name> [more]: one tier. `more` says another tier is tried next (the notices say so).
 download_prebuilt() {
