@@ -121,3 +121,90 @@ fn only_ci_ymls_non_main_runs_are_given_the_ci_tier() {
         }
     }
 }
+
+/// The problems of a dev-tool.yml text. Its write token replaces the `./dev` every CI job runs, so the job that holds it runs no code but
+/// git, curl and the upload script: it builds nothing, installs nothing, uses no action of the repository, and no other job has the token.
+fn token_job_problems(text: &str) -> Vec<String> {
+    use yaml_rust2::YamlLoader;
+    const TOKEN: &str = "DEV_TOOL_PUBLISH_TOKEN";
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let dump = |y: &yaml_rust2::Yaml| {
+        let mut s = String::new();
+        yaml_rust2::YamlEmitter::new(&mut s).dump(y).unwrap();
+        s
+    };
+    let mut out = Vec::new();
+    if !doc["env"].is_badvalue() && dump(&doc["env"]).contains(TOKEN) {
+        out.push("the token is in the workflow's env".to_string());
+    }
+    let mut holders = 0;
+    for (id, job) in doc["jobs"].as_hash().unwrap() {
+        let id = id.as_str().unwrap();
+        let steps = job["steps"].as_vec().cloned().unwrap_or_default();
+        for s in &steps {
+            if s["uses"].as_str().is_some_and(|u| u.starts_with("actions/checkout@"))
+                && s["with"]["persist-credentials"].as_bool() != Some(false)
+            {
+                out.push(format!("{id}: the checkout leaves the job's git token on disk"));
+            }
+        }
+        if !dump(job).contains(TOKEN) {
+            continue;
+        }
+        holders += 1;
+        if !job["env"].is_badvalue() && dump(&job["env"]).contains(TOKEN) {
+            out.push(format!("{id}: the token is in the job's env"));
+        }
+        if job["runs-on"].as_str() != Some("ubuntu-latest") {
+            out.push(format!("{id}: the token's job does not run in a fresh container"));
+        }
+        for s in &steps {
+            let (uses, run) = (s["uses"].as_str().unwrap_or(""), s["run"].as_str().unwrap_or(""));
+            let known = uses.starts_with("actions/checkout@")
+                || uses.starts_with("ChristopherHX/gitea-download-artifact@")
+                || run.trim() == "bash conformance/ci/dev-tool-publish.sh --upload assets";
+            if !known {
+                out.push(format!("{id}: a step the token's job does not need: {uses}{run}"));
+            }
+        }
+    }
+    if holders != 1 {
+        out.push(format!("{holders} jobs hold the token, not one"));
+    }
+    out
+}
+
+#[test]
+fn the_write_token_is_in_one_job_that_runs_no_foreign_code() {
+    let real = std::fs::read_to_string(repo_root().join(".gitea/workflows/dev-tool.yml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(token_job_problems(&real), Vec::<String>::new());
+    // Controls on the real text: each one goes back on one part of it.
+    let change = |from: &str, to: &str| {
+        assert!(real.contains(from), "the control's text is gone: {from}");
+        token_job_problems(&real.replacen(from, to, 1))
+    };
+    let upload = "bash conformance/ci/dev-tool-publish.sh --upload assets";
+    for (from, to, said) in [
+        (
+            upload,
+            "cargo build && bash conformance/ci/dev-tool-publish.sh --upload assets",
+            "does not need",
+        ),
+        (
+            "DEV_TOOL_HASH:",
+            "PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}\n          DEV_TOOL_HASH:",
+            "jobs hold the token",
+        ),
+        ("persist-credentials: false", "persist-credentials: true", "git token on disk"),
+        (
+            "\njobs:\n",
+            "\nenv2: {}\njobs:\n  extra:\n    env:\n      T: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}\n    steps: []\n",
+            "in the job's env",
+        ),
+    ] {
+        let found = change(from, to);
+        assert!(found.iter().any(|f| f.contains(said)), "{from} -> {to}: {found:?}");
+    }
+}
