@@ -382,6 +382,10 @@ file = "tools/paddock-dev/src/cargo_target.rs"
 why = "passes a folder it is given to cargo as `--config build.target-dir`; it picks none"
 
 [[derivation]]
+file = "tools/paddock-dev/src/cmd/runs/open.rs"
+why = "`./dev runs open` reads the kept landing folders under the state folder's `land` (the folders of `land::real`) to find the landing that waited on a run; it writes only the trace file it is given and removes nothing"
+
+[[derivation]]
 file = "tools/paddock-dev/src/load.rs"
 why = "reads the free space of the dev-targets folder's disk; it creates nothing"
 

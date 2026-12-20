@@ -94,14 +94,22 @@ pub fn timeline(run: &RunTimes, jobs: &[JobTimes], landing: Landing<'_>, now: Mi
 
     for (i, job) in jobs.iter().enumerate() {
         let dup = jobs.iter().enumerate().any(|(k, o)| k != i && o.name == job.name);
-        let g = if dup { format!("{} #{}", job.name, job.id) } else { job.name.clone() };
+        let g = if dup {
+            format!("{} #{}", job.name, job.id)
+        } else {
+            job.name.clone()
+        };
         job_spans(&mut t, &g, job, run, (first, last), now);
     }
 
     match landing {
         Landing::Found { spans, last: last_event } => {
             for s in spans {
-                let name = if s.branch.is_empty() { s.step.clone() } else { format!("{} ({})", s.step, s.branch) };
+                let name = if s.branch.is_empty() {
+                    s.step.clone()
+                } else {
+                    format!("{} ({})", s.step, s.branch)
+                };
                 let span = match s.end {
                     Some(e) => Span::measured("landing", "phases", &name, s.start, e),
                     None => Span::not_measured(
@@ -137,19 +145,43 @@ fn job_spans(t: &mut Timeline, g: &str, job: &JobTimes, run: &RunTimes, (first, 
             "skipped" => Span::measured(g, "job", "skipped", at, at).with_outcome("skipped"),
             _ if job.conclusion.is_empty() && matches!(job.status.as_str(), "queued" | "waiting" | "") => {
                 // Still queued: it waits up to the reading time.
-                phase(g, "queue", "still waiting", job.created, Some(now), (at, now.max(at)), "the job has no created time").with_outcome(&status)
+                phase(
+                    g,
+                    "queue",
+                    "still waiting",
+                    job.created,
+                    Some(now),
+                    (at, now.max(at)),
+                    "the job has no created time",
+                )
+                .with_outcome(&status)
             }
-            _ if job.completed.is_some() => {
-                phase(g, "queue", "queued until it ended", job.created, job.completed, (at, job.completed.unwrap_or(at)), "the job has no created time")
-                    .with_outcome(&status)
-            }
-            _ => Span::not_measured(g, "queue", "queued", at, at, "the job never started and the server says nothing more")
-                .with_outcome(&status),
+            _ if job.completed.is_some() => phase(
+                g,
+                "queue",
+                "queued until it ended",
+                job.created,
+                job.completed,
+                (at, job.completed.unwrap_or(at)),
+                "the job has no created time",
+            )
+            .with_outcome(&status),
+            _ => Span::not_measured(
+                g,
+                "queue",
+                "queued",
+                at,
+                at,
+                "the job never started and the server says nothing more",
+            )
+            .with_outcome(&status),
         };
         t.push(span);
         return;
     };
-    let ended = job.completed.or(matches!(job.status.as_str(), "in_progress" | "running").then_some(now));
+    let ended = job
+        .completed
+        .or(matches!(job.status.as_str(), "in_progress" | "running").then_some(now));
     let carried = job.created.is_some_and(|c| started < c);
     let mut job_span = phase(
         g,
@@ -168,7 +200,14 @@ fn job_spans(t: &mut Timeline, g: &str, job: &JobTimes, run: &RunTimes, (first, 
     let job_id = t.push(job_span);
     // The wait before it started.
     let queue = if carried {
-        Span::not_measured(g, "queue", "queued", started, started, "carried over from an earlier attempt: the job was not run again, so its created time is this attempt's")
+        Span::not_measured(
+            g,
+            "queue",
+            "queued",
+            started,
+            started,
+            "carried over from an earlier attempt: the job was not run again, so its created time is this attempt's",
+        )
     } else {
         phase(
             g,
@@ -191,10 +230,27 @@ fn job_spans(t: &mut Timeline, g: &str, job: &JobTimes, run: &RunTimes, (first, 
             && a - cursor >= GAP_MIN
         {
             t.push(
-                Span::not_measured(g, "steps", "no step covers this time", cursor, a, "between two steps (the runner's own work)").with_parent(job_id),
+                Span::not_measured(
+                    g,
+                    "steps",
+                    "no step covers this time",
+                    cursor,
+                    a,
+                    "between two steps (the runner's own work)",
+                )
+                .with_parent(job_id),
             );
         }
-        let mut span = phase(g, "steps", &s.name, s.started, s.completed, bounds, "the step has no start or end time").with_outcome(&s.conclusion);
+        let mut span = phase(
+            g,
+            "steps",
+            &s.name,
+            s.started,
+            s.completed,
+            bounds,
+            "the step has no start or end time",
+        )
+        .with_outcome(&s.conclusion);
         if s.conclusion == "skipped" && s.started.is_none() {
             // A skipped step has no times by design: a point, measured.
             span = Span::measured(g, "steps", &s.name, cursor, cursor).with_outcome("skipped");
@@ -206,7 +262,17 @@ fn job_spans(t: &mut Timeline, g: &str, job: &JobTimes, run: &RunTimes, (first, 
         && e - cursor >= GAP_MIN
         && !job.steps.is_empty()
     {
-        t.push(Span::not_measured(g, "steps", "no step covers this time", cursor, e, "after the last step (the runner's own work)").with_parent(job_id));
+        t.push(
+            Span::not_measured(
+                g,
+                "steps",
+                "no step covers this time",
+                cursor,
+                e,
+                "after the last step (the runner's own work)",
+            )
+            .with_parent(job_id),
+        );
     }
 }
 
@@ -214,13 +280,24 @@ fn job_spans(t: &mut Timeline, g: &str, job: &JobTimes, run: &RunTimes, (first, 
 fn phase(group: &str, lane: &str, name: &str, from: Option<Micros>, to: Option<Micros>, bounds: (Micros, Micros), why: &str) -> Span {
     match (from, to) {
         (Some(a), Some(b)) if b >= a => Span::measured(group, lane, name, a, b),
-        (Some(_), Some(_)) => Span::not_measured(group, lane, name, bounds.0, bounds.0, "the times run backwards (the server's times do not fit one attempt)"),
+        (Some(_), Some(_)) => Span::not_measured(
+            group,
+            lane,
+            name,
+            bounds.0,
+            bounds.0,
+            "the times run backwards (the server's times do not fit one attempt)",
+        ),
         _ => Span::not_measured(group, lane, name, bounds.0, bounds.1.max(bounds.0), why),
     }
 }
 
 fn outcome(status: &str, conclusion: &str) -> String {
-    if conclusion.is_empty() { status.to_string() } else { conclusion.to_string() }
+    if conclusion.is_empty() {
+        status.to_string()
+    } else {
+        conclusion.to_string()
+    }
 }
 
 /// Reads run `run` through the one Gitea reader ([`Client`]) and the landing that waited on it from `land_dir`; returns the timeline,
@@ -235,14 +312,17 @@ pub fn collect(
     let jobs = client
         .job_times(run)?
         .ok_or_else(|| format!("the server has no job list for run {run}"))?;
-    let parsed = land_dir.and_then(|d| super::landing_events::find(d, run)).map(|(_, text)| super::landing_events::for_run(&text, run));
+    let parsed = land_dir
+        .and_then(|d| super::landing_events::find(d, run))
+        .map(|(_, text)| super::landing_events::for_run(&text, run));
     let landing = match &parsed {
         Some((spans, last)) => Landing::Found { spans, last: *last },
-        None if land_dir.is_none() => Landing::NotFound(
-            "no landing folder here: run this inside the repository that landed the run, to see its landing".into(),
-        ),
+        None if land_dir.is_none() => {
+            Landing::NotFound("no landing folder here: run this inside the repository that landed the run, to see its landing".into())
+        }
         None => Landing::NotFound(
-            "no kept landing event file names this run: it may have been dispatched by hand, or by a landing older than the kept folders".into(),
+            "no kept landing event file names this run: it may have been dispatched by hand, or by a landing older than the kept folders"
+                .into(),
         ),
     };
     Ok(timeline(&times, &jobs, landing, now))

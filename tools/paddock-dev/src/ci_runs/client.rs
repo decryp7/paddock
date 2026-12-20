@@ -526,7 +526,9 @@ impl<'a> Client<'a> {
     /// The jobs of one earlier attempt of a run (`None`: the last attempt, which `/jobs` lists). `Ok(None)` is a 404 on the
     /// first page: the server has no such list, which is not the same as a run with no jobs.
     pub fn attempt_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<TimedJob>>, String> {
-        Ok(self.raw_jobs(run, attempt)?.map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
+        Ok(self
+            .raw_jobs(run, attempt)?
+            .map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
     }
 
     /// The raw job list of a run's attempt (`None`: the last attempt, which `/jobs` lists): up to four pages of 50, the one place that

@@ -68,14 +68,17 @@ fn micros(t: &str) -> Option<Micros> {
 /// The branch of the landing step that waited on run `run`, from the file's text: a `Run` event (`Events::run`) names it, and older
 /// files carry it in the wait step (`"What":"wait --ci-run <run>"`). `None` when the file says nothing about this run.
 pub fn branch_of_run(text: &str, run: u64) -> Option<String> {
-    text.lines().take(MAX_LINES).filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| {
-        let branch = v["Branch"].as_str().unwrap_or("").to_string();
-        match v["Event"].as_str() {
-            Some("run") if v["Run"].as_u64() == Some(run) => Some(branch),
-            Some("start") if v["Step"] == "wait" && waits_on(v["What"].as_str().unwrap_or(""), run) => Some(branch),
-            _ => None,
-        }
-    })
+    text.lines()
+        .take(MAX_LINES)
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find_map(|v| {
+            let branch = v["Branch"].as_str().unwrap_or("").to_string();
+            match v["Event"].as_str() {
+                Some("run") if v["Run"].as_u64() == Some(run) => Some(branch),
+                Some("start") if v["Step"] == "wait" && waits_on(v["What"].as_str().unwrap_or(""), run) => Some(branch),
+                _ => None,
+            }
+        })
 }
 
 /// Whether a wait step's `What` (`wait --ci-run 11206`) names exactly run `run`.
@@ -94,7 +97,10 @@ pub fn names_run(text: &str, run: u64) -> bool {
 pub fn for_run(text: &str, run: u64) -> (Vec<LandingSpan>, Option<Micros>) {
     let (spans, last) = parse(text);
     match branch_of_run(text, run) {
-        Some(branch) => (spans.into_iter().filter(|s| s.branch == branch || s.branch.is_empty()).collect(), last),
+        Some(branch) => (
+            spans.into_iter().filter(|s| s.branch == branch || s.branch.is_empty()).collect(),
+            last,
+        ),
         None => (Vec::new(), last),
     }
 }
