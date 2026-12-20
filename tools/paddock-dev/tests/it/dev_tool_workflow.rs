@@ -121,3 +121,158 @@ fn only_ci_ymls_non_main_runs_are_given_the_ci_tier() {
         }
     }
 }
+
+/// The file of each system, as the publish job asks for it and as the upload script names it.
+const RECEIVED: [(&str, &str); 3] = [
+    ("linux", "paddock-dev-x86_64-unknown-linux-gnu"),
+    ("windows", "paddock-dev-x86_64-pc-windows-msvc.exe"),
+    ("macos", "paddock-dev-aarch64-apple-darwin"),
+];
+
+/// The problems of a dev-tool.yml text. Its write token replaces the `./dev` every CI job runs, so the job that holds it runs no code but
+/// git, curl and the upload script: it builds nothing, installs nothing, uses no action of the repository, and no other job has the token.
+fn token_job_problems(text: &str) -> Vec<String> {
+    use yaml_rust2::YamlLoader;
+    const TOKEN: &str = "DEV_TOOL_PUBLISH_TOKEN";
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let dump = |y: &yaml_rust2::Yaml| {
+        let mut s = String::new();
+        yaml_rust2::YamlEmitter::new(&mut s).dump(y).unwrap();
+        s
+    };
+    let mut out = Vec::new();
+    if !doc["env"].is_badvalue() && dump(&doc["env"]).contains(TOKEN) {
+        out.push("the token is in the workflow's env".to_string());
+    }
+    let mut holders = 0;
+    for (id, job) in doc["jobs"].as_hash().unwrap() {
+        let id = id.as_str().unwrap();
+        let steps = job["steps"].as_vec().cloned().unwrap_or_default();
+        for s in &steps {
+            if s["uses"].as_str().is_some_and(|u| u.starts_with("actions/checkout@"))
+                && s["with"]["persist-credentials"].as_bool() != Some(false)
+            {
+                out.push(format!("{id}: the checkout leaves the job's git token on disk"));
+            }
+        }
+        if !dump(job).contains(TOKEN) {
+            continue;
+        }
+        holders += 1;
+        if !job["env"].is_badvalue() && dump(&job["env"]).contains(TOKEN) {
+            out.push(format!("{id}: the token is in the job's env"));
+        }
+        let mut received = false;
+        if job["runs-on"].as_str() != Some("ubuntu-latest") {
+            out.push(format!("{id}: the token's job does not run in a fresh container"));
+        }
+        for s in &steps {
+            let (uses, run) = (s["uses"].as_str().unwrap_or(""), s["run"].as_str().unwrap_or("").trim());
+            // One command over several lines: every line but the last ends with a backslash, and no line starts a second command.
+            let lines: Vec<&str> = run.lines().collect();
+            let one_command = lines.iter().rev().skip(1).all(|l| l.ends_with('\\')) && !run.contains([';', '&', '|', '`', '(', '<', '>']);
+            let receives = run.starts_with("node conformance/ci/receive-artifacts.mjs ") && one_command;
+            let uploads = run == "bash conformance/ci/dev-tool-publish.sh --upload assets";
+            if !(uses.starts_with("actions/checkout@") || receives || uploads) {
+                out.push(format!("{id}: a step the token's job does not need: {uses}{run}"));
+            }
+            if !uploads && dump(s).contains(TOKEN) {
+                out.push(format!("{id}: the token is in a step that does not upload: {uses}{run}"));
+            }
+            if uploads && s["env"]["ACTIONS_RUNTIME_TOKEN"].as_str() != Some("") {
+                out.push(format!("{id}: the upload step also has the runner's artifact token"));
+            }
+            if receives {
+                received = RECEIVED.iter().all(|(os, name)| {
+                    run.contains(&format!("--artifact dev-tool-{os} "))
+                        && run.contains(&format!("--entry {name}=assets/dev-tool-{os}/{name}"))
+                }) && run.matches("--entry ").count() == RECEIVED.len();
+            }
+        }
+        if !received {
+            out.push(format!("{id}: the job does not receive exactly one named file of each system"));
+        }
+    }
+    if holders != 1 {
+        out.push(format!("{holders} jobs hold the token, not one"));
+    }
+    out
+}
+
+#[test]
+fn the_write_token_is_in_one_job_that_runs_no_foreign_code() {
+    let real = std::fs::read_to_string(repo_root().join(".gitea/workflows/dev-tool.yml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(token_job_problems(&real), Vec::<String>::new());
+    let script = std::fs::read_to_string(repo_root().join("conformance/ci/dev-tool-publish.sh")).unwrap();
+    let table: Vec<String> = RECEIVED.iter().map(|(os, name)| format!("{os}:{name}")).collect();
+    assert!(
+        script.contains(&format!("for target in {}; do", table.join(" "))),
+        "the upload script names other files than dev-tool.yml receives"
+    );
+    // Controls on the real text: each one goes back on one part of it.
+    let change = |from: &str, to: &str| {
+        assert!(real.contains(from), "the control's text is gone: {from}");
+        token_job_problems(&real.replacen(from, to, 1))
+    };
+    let upload = "bash conformance/ci/dev-tool-publish.sh --upload assets";
+    // The token in the checkout step of the job that holds it (the build jobs have the same step, so the control starts at `publish`).
+    let at = real.find("\n  publish:\n").expect("the job is called publish");
+    let checkout = "persist-credentials: false\n";
+    let in_checkout = format!(
+        "{}{}",
+        &real[..at],
+        real[at..].replacen(
+            checkout,
+            &format!("{checkout}          token: ${{{{ secrets.DEV_TOOL_PUBLISH_TOKEN }}}}\n"),
+            1
+        )
+    );
+    let found = token_job_problems(&in_checkout);
+    assert!(
+        found.iter().any(|f| f.contains("in a step that does not upload: actions/checkout")),
+        "{found:?}"
+    );
+    for (from, to, said) in [
+        (
+            upload,
+            "cargo build && bash conformance/ci/dev-tool-publish.sh --upload assets",
+            "does not need",
+        ),
+        (
+            "DEV_TOOL_HASH:",
+            "PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}\n          DEV_TOOL_HASH:",
+            "jobs hold the token",
+        ),
+        (
+            "          ACTIONS_RUNTIME_TOKEN: ''\n          PUBLISH_TOKEN:",
+            "          PUBLISH_TOKEN:",
+            "also has the runner's artifact token",
+        ),
+        (
+            "        env:\n          TOOL_LINUX: ${{ needs.build.outputs.linux }}\n",
+            "        env:\n          T: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}\n          TOOL_LINUX: ${{ needs.build.outputs.linux }}\n",
+            "in a step that does not upload",
+        ),
+        (
+            "--artifact dev-tool-macos --when",
+            "--artifact dev-tool-mac --when",
+            "exactly one named file",
+        ),
+        (
+            "node conformance/ci/receive-artifacts.mjs --max-bytes 500000000 \\\n",
+            "curl -O http://x/y\n          node conformance/ci/receive-artifacts.mjs --max-bytes 500000000 \\\n",
+            "does not need",
+        ),
+        ("persist-credentials: false", "persist-credentials: true", "git token on disk"),
+        (
+            "\njobs:\n",
+            "\nenv2: {}\njobs:\n  extra:\n    env:\n      T: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}\n    steps: []\n",
+            "in the job's env",
+        ),
+    ] {
+        let found = change(from, to);
+        assert!(found.iter().any(|f| f.contains(said)), "{from} -> {to}: {found:?}");
+    }
+}

@@ -5812,6 +5812,18 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **Still open:** on a tag the updater's signing key is in the step that runs `npm ci` (`tauri-bundle`, `debrief.yml`), and `tauri build` hands it to
   every build script; `app-release.yml`'s release job compiles git-cliff when the image lacks it.
 
+## The token that writes `./dev` was in the step that compiled it (2026-12-20, fix/dev-tool-publish-token, ER-54)
+
+- **What was wrong.** `dev-tool.yml` ran `cargo build` with `DEV_TOOL_PUBLISH_TOKEN` in the step's environment, so every dependency's build
+  script could read it. The token writes the binary every CI job runs. Found while taking tokens away from install steps; no sign it was used.
+- **The rule (ER-54, decision 820 of 2026-12-20):** a secret goes only to a step that runs no foreign code and leaves no process behind.
+  `unset` in the script does not help: the shell that had the secret keeps it in its starting environment, which a child can read.
+- **Now.** The build jobs have no write token; one job that compiles and installs nothing checks the files and uploads them. What a build
+  job hands over is data there: compared, never started. The script's `--plan` and `--build` modes refuse to run with the write token.
+- **The first repair had a hole of the same class.** The download action unpacks before anything is compared. An archive entry
+  `x/../../conformance/ci/dev-tool-publish.sh` replaced the script that then ran with the token (found in review, reproduced with the pinned
+  version). Files from another job now come through `conformance/ci/receive-artifacts.mjs`: the caller names artifact, entry and path.
+
 ## Dyno's Health page pushed its filters down 308 px under a click (2026-12-20, fix/dyno-webkit-flakes, nightlies 10038 and 11079, ER-21)
 
 - **What happened.** `flows.spec.ts:743` reloads Health and clicks "Hide signed apps". Twice the box stayed unchecked on WebKit.

@@ -3,8 +3,11 @@
 # to main that changes the tool's inputs (tools/paddock-dev/inputs.txt, checked by a test), nightly (a new stable compiler changes
 # the hash without a commit) and by hand. A run on another ref skips every job. A runner that already finds its file under the hash ends at once.
 #
-# Needs the Gitea secret DEV_TOOL_PUBLISH_TOKEN (a token with write:package; the only workflow that gets it). Without it the
-# upload stops with an ::error:: naming what to create. Reads use BUILD_INPUTS_TOKEN; the package owner is the private org
+# Needs the Gitea secret DEV_TOOL_PUBLISH_TOKEN (a token with write:package; the only workflow that gets it, and in it only the
+# `publish` job). Without it the upload stops with an ::error:: naming what to create. That token can replace the tool every CI job
+# runs, so the jobs that compile (cargo runs the build scripts of every dependency) never hold it: they hand their file over as an
+# artifact and its SHA-256 as a job output, and `publish`, which builds and installs nothing, compares the two and uploads
+# (tests/it/dev_tool_workflow.rs holds that). Reads use BUILD_INPUTS_TOKEN; the package owner is the private org
 # paddock-build-inputs (ADR 0022 amendment 2026-11-09, accepted). It publishes only from main: a binary from a branch must
 # not be readable by other branches' jobs under a hash they could compute (ADR 0022, "written only by main"). The consumer side is the `dev` wrapper.
 
@@ -34,6 +37,7 @@ on:
       - crates/paddock-workspace-hack/**
       - .cargo/config.toml
       - conformance/ci/dev-tool-publish.sh
+      - conformance/ci/receive-artifacts.mjs
       - .gitea/workflows/dev-tool.yml
   schedule:
     - cron: '3 22 * * *' # 06:03 UTC+8, Windows leg (30 minutes after the nightly's 05:30 start, as before; user decision 360)
@@ -68,6 +72,8 @@ jobs:
       run: ${{ steps.decide.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
       - uses: ./.gitea/actions/dev-tool-cache
         env:
@@ -83,8 +89,8 @@ jobs:
           SKIP: ${{ steps.train.outputs.skip }}
         run: if [ "$SKIP" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
-  publish:
-    name: publish (${{ matrix.os }})
+  build:
+    name: build (${{ matrix.os }})
     needs: [gate]
     if: ${{ github.ref == 'refs/heads/main' && !cancelled() && needs.gate.result != 'failure' && needs.gate.result != 'cancelled' && needs.gate.outputs.run != 'false' }}
     strategy:
@@ -96,12 +102,17 @@ jobs:
     defaults:
       run:
         shell: bash
+    # `<hash> <name> <sha256>` of the file this run built, one output per leg; empty when nothing was built.
+    outputs:
+      linux: ${{ matrix.os == 'ubuntu-latest' && steps.build.outputs.sha256 != '' && format('{0} {1} {2}', steps.plan.outputs.hash, steps.plan.outputs.name, steps.build.outputs.sha256) || '' }}
+      windows: ${{ matrix.os == 'windows-latest' && steps.build.outputs.sha256 != '' && format('{0} {1} {2}', steps.plan.outputs.hash, steps.plan.outputs.name, steps.build.outputs.sha256) || '' }}
     env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): a tag run builds the tool from source (the token is beside it).
+      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): a tag run builds the tool from source.
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Git bash on PATH (Windows)
         if: runner.os == 'Windows'
@@ -110,30 +121,56 @@ jobs:
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
+      # Before anything is compiled in this job: the hash and the file's name come from git and the compiler alone.
+      - name: Name this runner's file and ask whether it is stored
+        id: plan
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: bash conformance/ci/dev-tool-publish.sh --plan
+
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation): its kept folders (the compile cache) and temp folder are this job's alone.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
-      - name: Build and publish the tool for this runner
+      - name: Build the tool for this runner (no token)
+        id: build
+        if: steps.plan.outputs.needed == 'true'
         env:
-          PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}
-        run: bash conformance/ci/dev-tool-publish.sh
+          DEV_TOOL_HASH: ${{ steps.plan.outputs.hash }}
+          DEV_TOOL_NAME: ${{ steps.plan.outputs.name }}
+          # The runner's own cache and artifact token, which no build script needs.
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: bash conformance/ci/dev-tool-publish.sh --build dev-tool-out
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: steps.plan.outputs.needed == 'true'
+        with:
+          name: dev-tool-${{ matrix.os == 'ubuntu-latest' && 'linux' || 'windows' }}
+          path: dev-tool-out/*
+          if-no-files-found: error
 
       - uses: ./.gitea/actions/job-isolation
         if: always()
         with:
           mode: release
 
-  publish-macos:
-    name: publish (macos-latest)
+  build-macos:
+    name: build (macos-latest)
     # A manual run can leave this leg out while the macOS runner is busy (macos: false).
     needs: [gate]
     if: ${{ github.ref == 'refs/heads/main' && github.event.inputs.macos != 'false' && !cancelled() && needs.gate.result != 'failure' && needs.gate.result != 'cancelled' && needs.gate.outputs.run != 'false' }}
@@ -141,31 +178,106 @@ jobs:
     defaults:
       run:
         shell: bash
+    outputs:
+      macos: ${{ steps.build.outputs.sha256 != '' && format('{0} {1} {2}', steps.plan.outputs.hash, steps.plan.outputs.name, steps.build.outputs.sha256) || '' }}
     env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): a tag run builds the tool from source (the token is beside it).
+      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): a tag run builds the tool from source.
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Before anything is compiled in this job: the hash and the file's name come from git and the compiler alone.
+      - name: Name this runner's file and ask whether it is stored
+        id: plan
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: bash conformance/ci/dev-tool-publish.sh --plan
 
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation): its kept folders (the compile cache) and temp folder are this job's alone.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
-      - name: Build and publish the tool for this runner
+      - name: Build the tool for this runner (no token)
+        id: build
+        if: steps.plan.outputs.needed == 'true'
         env:
-          PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}
-        run: bash conformance/ci/dev-tool-publish.sh
+          DEV_TOOL_HASH: ${{ steps.plan.outputs.hash }}
+          DEV_TOOL_NAME: ${{ steps.plan.outputs.name }}
+          # The runner's own cache and artifact token, which no build script needs.
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: bash conformance/ci/dev-tool-publish.sh --build dev-tool-out
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: steps.plan.outputs.needed == 'true'
+        with:
+          name: dev-tool-macos
+          path: dev-tool-out/*
+          if-no-files-found: error
 
       - uses: ./.gitea/actions/job-isolation
         if: always()
         with:
           mode: release
+
+  # The one job with the write token, in a fresh container of the runner's default image (git, node, curl and sha256sum are all it needs). It
+  # checks out the script, receives the files by name, compares each with its build job's output and uploads it. It builds nothing, installs
+  # nothing, starts nothing it received and uses no action of this repository. One failed build leg does not keep the others' files back; it
+  # waits for the Mac leg, so a busy Mac delays the other two files (accepted: until then CI jobs build the tool themselves).
+  # The image has no digest: naming ours here would be a third mention of the server in this file, and C186's list of exceptions only
+  # shrinks. Follow-up: one shared place for the image's name, then the digest fits.
+  publish:
+    name: publish
+    needs: [build, build-macos]
+    if: ${{ github.ref == 'refs/heads/main' && !cancelled() && (needs.build.outputs.linux != '' || needs.build.outputs.windows != '' || needs.build-macos.outputs.macos != '') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # The artifacts come from jobs that ran foreign code. No action that unpacks them: an archive could replace the script below.
+      - name: Receive the built files (no write token)
+        env:
+          TOOL_LINUX: ${{ needs.build.outputs.linux }}
+          TOOL_WINDOWS: ${{ needs.build.outputs.windows }}
+          TOOL_MACOS: ${{ needs.build-macos.outputs.macos }}
+        run: |
+          node conformance/ci/receive-artifacts.mjs --max-bytes 500000000 \
+            --artifact dev-tool-linux --when "$TOOL_LINUX" \
+            --entry paddock-dev-x86_64-unknown-linux-gnu=assets/dev-tool-linux/paddock-dev-x86_64-unknown-linux-gnu \
+            --artifact dev-tool-windows --when "$TOOL_WINDOWS" \
+            --entry paddock-dev-x86_64-pc-windows-msvc.exe=assets/dev-tool-windows/paddock-dev-x86_64-pc-windows-msvc.exe \
+            --artifact dev-tool-macos --when "$TOOL_MACOS" \
+            --entry paddock-dev-aarch64-apple-darwin=assets/dev-tool-macos/paddock-dev-aarch64-apple-darwin
+
+      # Also after a file that did not arrive: the others are uploaded, and the job stays red.
+      - name: Check the built files and upload them
+        if: ${{ !cancelled() }}
+        env:
+          # No artifact is read or written here.
+          ACTIONS_RUNTIME_TOKEN: ''
+          PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}
+          TOOL_LINUX: ${{ needs.build.outputs.linux }}
+          TOOL_WINDOWS: ${{ needs.build.outputs.windows }}
+          TOOL_MACOS: ${{ needs.build-macos.outputs.macos }}
+        run: bash conformance/ci/dev-tool-publish.sh --upload assets
