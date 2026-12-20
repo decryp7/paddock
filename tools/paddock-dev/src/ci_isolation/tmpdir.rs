@@ -411,10 +411,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let locked = d.path().join("locked");
-        std::fs::create_dir(&locked).unwrap();
+        let temp_dir = locked.join("runner-temp");
+        std::fs::create_dir_all(&temp_dir).unwrap();
         let env_file = d.path().join("env");
         std::fs::write(&env_file, "").unwrap();
-        let temp = locked.join("runner-temp").display().to_string();
+        let temp = temp_dir.display().to_string();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let lost = go(
             &ctx(&[
@@ -424,7 +425,8 @@ mod tests {
             ]),
             &["tmpdir", "setup"],
         );
-        let can_look = std::fs::metadata(&temp).is_ok(); // root looks anyway
+        // The folder exists: only a user that is refused the look (not root) can measure what this test is about.
+        let can_look = std::fs::metadata(&temp).is_ok();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         if can_look {
             paddock_testkit::not_measured!("this user can look into a mode 000 folder (root)");
@@ -436,6 +438,14 @@ mod tests {
             lost.2
         );
         assert!(lost.2.contains(&temp) && !lost.2.contains("does not exist"), "{}", lost.2);
+    }
+
+    /// The other half, which does not depend on the user: a folder that is simply missing keeps its own message, also on macOS.
+    #[test]
+    fn a_temp_folder_that_is_missing_on_macos_keeps_its_own_message() {
+        let d = tempfile::tempdir().unwrap();
+        let env_file = d.path().join("env");
+        std::fs::write(&env_file, "").unwrap();
         let missing = d.path().join("no-such-folder").display().to_string();
         let gone = go(
             &ctx(&[
@@ -445,6 +455,7 @@ mod tests {
             ]),
             &["tmpdir", "setup"],
         );
+        assert_eq!(gone.0, 1, "{}", gone.2);
         assert!(
             gone.2.contains("does not exist") && !gone.2.contains("Removable Volumes"),
             "{}",
