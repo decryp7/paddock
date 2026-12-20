@@ -532,6 +532,9 @@ pub struct RunReport {
     pub asked: u32,
     /// The commit the run tested (`ci run-test --new` compares it with the one it checked).
     pub head: String,
+    /// The tests the results file of the run (nextest's JUnit in [`ARTIFACT`], never the log text) shows ran, as `<binary id> <test>`;
+    /// the reason when the file could not be read.
+    pub ran: Result<Vec<String>, String>,
     /// The verdict.
     pub verdict: Verdict,
 }
@@ -575,6 +578,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             artifact: None,
             asked,
             head: info.head_sha.clone(),
+            ran: Err("the run has not finished".to_string()),
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
     }
@@ -596,6 +600,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             artifact,
             asked,
             head: info.head_sha.clone(),
+            ran: Err("the run has no job that ran".to_string()),
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
     };
@@ -623,8 +628,35 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         artifact,
         asked,
         head: info.head_sha.clone(),
+        ran: read_ran(client, run),
         verdict,
     })
+}
+
+/// The tests that ran, by name, from the results file of run `run`: every test case of the JUnit in [`ARTIFACT`] that was not skipped.
+/// Names are `<binary id> <test>`, the one name the log and the results share (`results_adapt`).
+pub fn read_ran(client: &mut Client, run: u64) -> Result<Vec<String>, String> {
+    use super::results::{Line, MAX_FILE_BYTES, Outcome as Result_, Tool};
+    let list = client
+        .run_artifacts(run, ARTIFACT)?
+        .ok_or_else(|| format!("the server has no artifact list for run {run}"))?;
+    let a = list
+        .iter()
+        .find(|a| a.name == ARTIFACT && !a.expired)
+        .ok_or_else(|| format!("run {run} has no artifact {ARTIFACT}"))?;
+    let zip = client
+        .artifact_zip(a.id, MAX_FILE_BYTES)?
+        .ok_or_else(|| format!("the download of artifact {ARTIFACT} is gone (expired)"))?;
+    let xml = super::artifact::unzip_one(&zip, "junit.xml", MAX_FILE_BYTES).map_err(|e| format!("artifact {ARTIFACT}: {e}"))?;
+    let mut names = Vec::new();
+    for line in super::results_adapt::adapt(Tool::Nextest, &String::from_utf8_lossy(&xml)) {
+        match line {
+            Line::Test { id, outcome, .. } if outcome != Result_::Skipped => names.push(id),
+            Line::Problem { why, .. } => return Err(format!("junit.xml of run {run}: {why}")),
+            _ => {}
+        }
+    }
+    Ok(names)
 }
 
 impl RunReport {
@@ -705,6 +737,7 @@ impl RunReport {
             "asked": self.asked,
             "head": self.head,
             "tests": tests,
+            "ran": match &self.ran { Ok(n) => json!(n), Err(e) => json!({"unreadable": e}) },
             "iterations": self.stress.summary.map(|s| json!({"done": s.done, "total": s.total, "passed": s.passed, "failed": s.failed})),
             "artifact": self.artifact.map(|a| if a { ARTIFACT } else { "" }),
             "verdict": match &self.verdict {

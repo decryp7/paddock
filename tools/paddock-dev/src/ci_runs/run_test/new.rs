@@ -9,9 +9,11 @@
 //! holds a path the same file at the base lacks and no other changed file lost the bare name (a move). Limits: `#[path]` modules, tests a
 //! macro generates and a `mod` declared in a file of another folder are not seen; such a test shows as "did not run".
 //!
-//! This is a preview: the full CI run stays the gate. Every named test goes to both systems and the report says where each ran. Red anywhere
-//! exits 5; a named test that ran on no system, or a run that could not be read, exits 6; otherwise 0, with a line for each test that is
-//! missing on one system (compiled out or ignored there is for the reader to check; nothing is explained away). Left out, and printed: every
+//! This is a preview: the full CI run stays the gate. A test goes to the systems its `cfg` attributes do not rule out (`windows`, `unix`,
+//! `target_os`, `not`, `all`, `any`, `test`; any other predicate is undecided and rules nothing out, so the doubt shows as a missing
+//! test), and the report says where each ran, read from the run's results file (JUnit), never the log text. Red anywhere exits 5; a test
+//! that ran on no system, one expected on a system that is not in its results file, or a run that could not be read exits 6 with the
+//! name; a test ruled out on a system is listed as "not for" it, never as missing; otherwise 0. Left out, and printed: every
 //! other test of a changed file (a changed body, a move) and every script test. No test changed at all exits 0; changed test files with
 //! nothing new exit 6.
 
@@ -38,6 +40,59 @@ pub struct NewTest {
     pub binary: String,
     /// The test's path inside the binary, name included.
     pub path: String,
+    /// The systems it is for: those its `cfg` attributes (its own and its modules') do not rule out. A `cfg` this reader cannot decide
+    /// (a feature, a `debug_assertions`) rules out nothing, so the doubt shows as a test that "did not run" where it is expected.
+    pub on: Vec<&'static str>,
+}
+
+/// A test path and the systems it is for.
+type Placed = (String, Vec<&'static str>);
+
+/// The value of a `cfg` predicate on `os`: `None` when it cannot be decided here.
+fn cfg_value(m: &syn::Meta, os: &str) -> Option<bool> {
+    match m {
+        syn::Meta::Path(p) => match p.get_ident()?.to_string().as_str() {
+            "windows" => Some(os == "windows"),
+            "unix" => Some(os != "windows"),
+            "test" => Some(true),
+            _ => None,
+        },
+        syn::Meta::NameValue(nv) if nv.path.is_ident("target_os") => match &nv.value {
+            syn::Expr::Lit(l) => match &l.lit {
+                syn::Lit::Str(v) => Some(v.value() == os),
+                _ => None,
+            },
+            _ => None,
+        },
+        syn::Meta::NameValue(_) => None,
+        syn::Meta::List(l) => {
+            let inner = l
+                .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+                .ok()?;
+            let vals: Vec<Option<bool>> = inner.iter().map(|m| cfg_value(m, os)).collect();
+            match l.path.get_ident()?.to_string().as_str() {
+                "not" if vals.len() == 1 => vals[0].map(|b| !b),
+                "all" if vals.contains(&Some(false)) => Some(false),
+                "all" if vals.iter().all(|v| *v == Some(true)) => Some(true),
+                "any" if vals.contains(&Some(true)) => Some(true),
+                "any" if vals.iter().all(|v| *v == Some(false)) => Some(false),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// The systems of `on` that the `cfg` attributes in `attrs` do not rule out.
+fn narrow(attrs: &[syn::Attribute], on: &[&'static str]) -> Vec<&'static str> {
+    on.iter()
+        .copied()
+        .filter(|os| {
+            attrs
+                .iter()
+                .filter(|a| a.path().is_ident("cfg"))
+                .all(|a| a.parse_args::<syn::Meta>().ok().and_then(|m| cfg_value(&m, os)) != Some(false))
+        })
+        .collect()
 }
 
 /// What the diff holds.
@@ -49,7 +104,7 @@ pub struct Found {
     pub left_out: Vec<String>,
 }
 
-fn walk(items: &[syn::Item], prefix: &[String], out: &mut Vec<String>) {
+fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], out: &mut Vec<Placed>) {
     let is_test = |a: &[syn::Attribute]| {
         a.iter().any(|a| {
             a.path()
@@ -61,18 +116,24 @@ fn walk(items: &[syn::Item], prefix: &[String], out: &mut Vec<String>) {
     for item in items {
         match item {
             syn::Item::Fn(f) if is_test(&f.attrs) => {
-                out.push(
+                out.push((
                     prefix
                         .iter()
                         .cloned()
                         .chain([f.sig.ident.to_string()])
                         .collect::<Vec<_>>()
                         .join("::"),
-                );
+                    narrow(&f.attrs, on),
+                ));
             }
             syn::Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
-                    walk(inner, &prefix.iter().cloned().chain([m.ident.to_string()]).collect::<Vec<_>>(), out);
+                    walk(
+                        inner,
+                        &prefix.iter().cloned().chain([m.ident.to_string()]).collect::<Vec<_>>(),
+                        &narrow(&m.attrs, on),
+                        out,
+                    );
                 }
             }
             _ => {}
@@ -81,11 +142,12 @@ fn walk(items: &[syn::Item], prefix: &[String], out: &mut Vec<String>) {
 }
 
 /// The test paths of a Rust file whose module path from the file is `module` (`a::b`, or empty).
-fn rust_tests(text: &str, module: &str) -> Result<Vec<String>, String> {
+fn rust_tests(text: &str, module: &str) -> Result<Vec<Placed>, String> {
     let file = syn::parse_file(text).map_err(|e| format!("does not parse as Rust: {e}"))?;
     let prefix: Vec<String> = module.split("::").filter(|p| !p.is_empty()).map(str::to_string).collect();
     let mut out = Vec::new();
-    walk(&file.items, &prefix, &mut out);
+    let all: Vec<&'static str> = SYSTEMS.iter().map(|o| o.input()).collect();
+    walk(&file.items, &prefix, &all, &mut out);
     Ok(out)
 }
 
@@ -163,7 +225,7 @@ struct Changed {
     path: String,
     place: (String, String),
     before: Vec<String>,
-    after: Vec<String>,
+    after: Vec<Placed>,
 }
 
 /// The tests the branch adds between `base` and `head`, and what it leaves out.
@@ -173,11 +235,11 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
         if p.ends_with(".rs") {
             let place = locate(git, head, &p)?.or(locate(git, base, &p)?);
             let module = place.as_ref().map_or(String::new(), |l| l.2.clone());
-            let tests = |rev: &str| -> Result<Vec<String>, String> {
+            let tests = |rev: &str| -> Result<Vec<Placed>, String> {
                 git.text_at(rev, &p)?
                     .map_or(Ok(Vec::new()), |t| rust_tests(&t, &module).map_err(|e| format!("{p}: {e}")))
             };
-            let (before, after) = (tests(base)?, tests(head)?);
+            let (before, after) = (tests(base)?.into_iter().map(|t| t.0).collect::<Vec<_>>(), tests(head)?);
             match place {
                 _ if before.is_empty() && after.is_empty() => {}
                 Some((ws, binary, _)) => files.push(Changed {
@@ -205,13 +267,13 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
             f.before
                 .iter()
                 .map(|n| bare(n))
-                .filter(|n| !f.after.iter().any(|a| bare(a) == *n))
+                .filter(|n| !f.after.iter().any(|a| bare(&a.0) == *n))
                 .collect()
         })
         .collect();
     for (i, f) in files.iter().enumerate() {
         let mut left = 0;
-        for path in &f.after {
+        for (path, on) in &f.after {
             if f.before.contains(path) {
                 left += 1;
             } else if lost.iter().enumerate().any(|(j, l)| j != i && l.contains(bare(path))) {
@@ -221,6 +283,7 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
                     ws: f.place.0.clone(),
                     binary: f.place.1.clone(),
                     path: path.clone(),
+                    on: on.clone(),
                 });
             }
         }
@@ -262,13 +325,15 @@ pub enum Outcome {
     NotMeasured(String),
     /// The run finished and the filter selected no test: nothing ran on this system (the tests may be compiled out or ignored there).
     NothingRan(u64),
+    /// No new test is for this system (its `cfg` rules it out): no run was made.
+    NotForSystem,
     /// A run finished.
     Ran {
         /// The run id.
         run: u64,
         /// `green`, `red` or `not measured`.
         verdict: String,
-        /// The (binary, test) pairs its log shows.
+        /// The (binary, test) pairs the results file (JUnit) shows ran.
         ran: Vec<(String, String)>,
         /// Whether the run tested the commit that was checked.
         same_head: bool,
@@ -284,8 +349,10 @@ pub struct Cell {
     pub os: &'static str,
     /// The workspace folder.
     pub ws: String,
-    /// The tests named (`binary`, `path`).
+    /// The tests expected on this system (`binary`, `path`): those whose `cfg` does not rule it out.
     pub named: Vec<(String, String)>,
+    /// The new tests whose `cfg` rules this system out: listed as not for it, never as missing.
+    pub not_for: Vec<(String, String)>,
     /// The outcome.
     pub outcome: Outcome,
 }
@@ -304,6 +371,7 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
                 "{} {}: nothing ran (run {run}): the filter selected no test there (compiled out or ignored? check)",
                 c.os, c.ws
             )),
+            Outcome::NotForSystem => lines.push(format!("{} {}: no new test is for this system", c.os, c.ws)),
             Outcome::Ran {
                 run,
                 verdict,
@@ -321,17 +389,36 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
                 bad |= verdict != "green" || !same_head;
             }
         }
+        if !c.not_for.is_empty() {
+            let names: Vec<String> = c.not_for.iter().map(|t| format!("{} {}", t.0, t.1)).collect();
+            lines.push(format!("not for {}: {} (its cfg rules this system out)", c.os, names.join(", ")));
+        }
     }
     let ran_on = |c: &Cell, t: &(String, String)| matches!(&c.outcome, Outcome::Ran { ran, .. } if ran.contains(t));
     // Where each named test (by workspace, binary and path) ran, in the order of the cells.
-    let mut tests: Vec<(&str, &(String, String), Vec<&str>)> = Vec::new();
+    // Each also carries the systems it is expected on.
+    let mut tests: Vec<(&str, &(String, String), Vec<&str>, Vec<&str>)> = Vec::new();
     for c in cells {
         for t in &c.named {
-            if !tests.iter().any(|(w, n, _)| *w == c.ws && *n == t) {
+            if !tests.iter().any(|(w, n, _, _)| *w == c.ws && *n == t) {
                 let on = cells.iter().filter(|o| o.ws == c.ws && ran_on(o, t)).map(|o| o.os).collect();
-                tests.push((c.ws.as_str(), t, on));
+                let exp = cells.iter().filter(|o| o.ws == c.ws && o.named.contains(t)).map(|o| o.os).collect();
+                tests.push((c.ws.as_str(), t, on, exp));
             }
         }
+    }
+    // A test every system rules out is for none: not measured, by name.
+    let unplaced: Vec<String> = cells
+        .iter()
+        .flat_map(|c| c.not_for.iter().map(move |t| (c, t)))
+        .filter(|(c, t)| !tests.iter().any(|x| x.0 == c.ws && x.1 == *t))
+        .map(|(c, t)| format!("{}: {} {}", c.ws, t.0, t.1))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !unplaced.is_empty() {
+        bad = true;
+        lines.push(format!("for no system (every system is ruled out by its cfg): {}", unplaced.join(", ")));
     }
     let shown = |t: &(String, String)| format!("{} {}", t.0, t.1);
     let nowhere: Vec<String> = tests
@@ -347,14 +434,17 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
         .iter()
         .filter(|c| matches!(c.outcome, Outcome::Ran { .. } | Outcome::NothingRan(_)))
     {
+        // Expected here by its cfg and not in the results file: not measured, with its name (a test the reader cannot see compiled out
+        // is expected, so the doubt is visible). One that ran nowhere has its own line above.
         let missing: Vec<String> = tests
             .iter()
-            .filter(|t| t.0 == c.ws && !t.2.is_empty() && !t.2.contains(&c.os))
+            .filter(|t| t.0 == c.ws && !t.2.is_empty() && t.3.contains(&c.os) && !t.2.contains(&c.os))
             .map(|t| shown(t.1))
             .collect();
         if !missing.is_empty() {
+            bad = true;
             lines.push(format!(
-                "did not run on {}: {} (compiled out or ignored there? check)",
+                "not measured on {}: {} (expected there by its cfg, not in the results file: compiled out or ignored?)",
                 c.os,
                 missing.join(", ")
             ));
@@ -364,11 +454,15 @@ pub fn judge(cells: &[Cell]) -> (Vec<String>, Exit) {
     let both = tests.iter().filter(|t| t.2.len() == oses.len()).count();
     let mut sum = format!("{} new tests: {both} ran on both systems", tests.len());
     for os in &oses {
-        let only = tests.iter().filter(|t| t.2 == [*os]).count();
+        let only = tests.iter().filter(|t| t.2 == [*os] && t.3 == [*os]).count();
         if only > 0 {
             let other: Vec<&str> = oses.iter().filter(|o| *o != os).copied().collect();
-            sum.push_str(&format!(", {only} on {os} only (not checked on {})", other.join(" and ")));
+            sum.push_str(&format!(", {only} on {os} only (not for {})", other.join(" and ")));
         }
+    }
+    let short = tests.iter().filter(|t| !t.2.is_empty() && t.3.iter().any(|o| !t.2.contains(o))).count();
+    if short > 0 {
+        sum.push_str(&format!(", {short} not run on every system they are for"));
     }
     if !nowhere.is_empty() {
         sum.push_str(&format!(", {} on no system", nowhere.len()));
@@ -442,40 +536,48 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
     let all: Vec<&NewTest> = found.new.iter().collect();
     let mut cells = Vec::new();
     for ws in all.iter().map(|t| t.ws.as_str()).collect::<BTreeSet<_>>() {
-        let named: Vec<(String, String)> = all
+        // Only the systems a test is for get a run; the two run at the same time, inside the one deadline (run-test.yml's group holds
+        // the OS).
+        let per_os: Vec<Vec<&NewTest>> = SYSTEMS
             .iter()
-            .filter(|t| t.ws == ws)
-            .map(|t| (t.binary.clone(), t.path.clone()))
+            .map(|os| all.iter().copied().filter(|t| t.ws == ws && t.on.contains(&os.input())).collect())
             .collect();
-        // The two systems run at the same time, inside the one deadline (run-test.yml's group holds the OS).
-        let outcomes: Vec<Outcome> = match (filter_for(&all, ws), max.checked_sub(started.elapsed()).filter(|d| !d.is_zero())) {
-            (Err(e), _) => SYSTEMS.iter().map(|_| Outcome::NotMeasured(e.clone())).collect(),
-            (_, None) => SYSTEMS
+        let head = &head;
+        let outcomes: Vec<Outcome> = std::thread::scope(|sc| {
+            let handles: Vec<_> = SYSTEMS
                 .iter()
-                .map(|_| Outcome::NotMeasured("--max passed before this run could start".to_string()))
-                .collect(),
-            (Ok(f), Some(time_left)) => {
-                let (f, head) = (&f, &head);
-                std::thread::scope(|sc| {
-                    let handles: Vec<_> = SYSTEMS
-                        .iter()
-                        .map(|&os| sc.spawn(move || run_one(a, os, ws, f, time_left, head)))
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| {
-                            h.join()
-                                .unwrap_or_else(|_| Outcome::NotMeasured("the run's thread panicked".to_string()))
+                .zip(&per_os)
+                .map(|(&os, here)| {
+                    (!here.is_empty()).then(|| {
+                        let left = max.checked_sub(started.elapsed()).filter(|d| !d.is_zero());
+                        sc.spawn(move || match (filter_for(here, ws), left) {
+                            (Err(e), _) => Outcome::NotMeasured(e),
+                            (_, None) => Outcome::NotMeasured("--max passed before this run could start".to_string()),
+                            (Ok(f), Some(time_left)) => run_one(a, os, ws, &f, time_left, head),
                         })
-                        .collect()
+                    })
                 })
-            }
-        };
-        for (os, outcome) in SYSTEMS.iter().zip(outcomes) {
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| match h {
+                    None => Outcome::NotForSystem,
+                    Some(h) => h
+                        .join()
+                        .unwrap_or_else(|_| Outcome::NotMeasured("the run's thread panicked".to_string())),
+                })
+                .collect()
+        });
+        for ((os, outcome), here) in SYSTEMS.iter().zip(outcomes).zip(&per_os) {
             cells.push(Cell {
                 os: os.input(),
                 ws: ws.to_string(),
-                named: named.clone(),
+                named: here.iter().map(|t| (t.binary.clone(), t.path.clone())).collect(),
+                not_for: all
+                    .iter()
+                    .filter(|t| t.ws == ws && !t.on.contains(&os.input()))
+                    .map(|t| (t.binary.clone(), t.path.clone()))
+                    .collect(),
                 outcome,
             });
         }
@@ -513,6 +615,22 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
     };
     let tests = r.data["tests"].as_array().cloned().unwrap_or_default();
     let name = |t: &serde_json::Value, k: &str| t[k].as_str().unwrap_or_default().to_string();
+    let red = r.data["verdict"].as_str() == Some("red");
+    // What ran is read from the results file (JUnit), never from the log text. A red run whose file is unreadable keeps the log's names:
+    // it is red either way.
+    let ran: Vec<(String, String)> = match r.data["ran"].as_array() {
+        Some(names) => names
+            .iter()
+            .filter_map(|n| n.as_str())
+            .filter_map(|n| n.split_once(' '))
+            .map(|(b, t)| (b.to_string(), t.to_string()))
+            .collect(),
+        None if red => tests.iter().map(|t| (name(t, "binary"), name(t, "test"))).collect(),
+        None => {
+            let why = r.data["ran"]["unreadable"].as_str().unwrap_or("it is not there");
+            return Outcome::NotMeasured(format!("the results file of run {} could not be read: {why}", r.data["run"]));
+        }
+    };
     let failures = tests
         .iter()
         .flat_map(|t| {
@@ -526,7 +644,7 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
             })
         })
         .collect();
-    if tests.is_empty() && failures.is_empty() && r.data["verdict"].as_str() != Some("red") {
+    if ran.is_empty() && failures.is_empty() && !red {
         return Outcome::NothingRan(r.data["run"].as_u64().unwrap_or(0));
     }
     Outcome::Ran {
@@ -534,7 +652,7 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
         verdict: r.data["verdict"]
             .as_str()
             .map_or_else(|| "not measured".to_string(), str::to_string),
-        ran: tests.iter().map(|t| (name(t, "binary"), name(t, "test"))).collect(),
+        ran,
         same_head: r.data["head"].as_str() == Some(head),
         failures,
     }
@@ -640,11 +758,61 @@ mod tests {
     }
 
     #[test]
+    fn a_cfg_rules_out_only_the_systems_it_names_and_an_undecided_one_rules_out_nothing() {
+        let src = r#"
+            #[test] fn plain() {}
+            #[cfg(windows)] #[test] fn win() {}
+            #[cfg(unix)] #[test] fn nix() {}
+            #[cfg(target_os = "linux")] #[test] fn lin() {}
+            #[cfg(not(windows))] #[test] fn not_win() {}
+            #[cfg(all(windows, feature = "x"))] #[test] fn win_feat() {}
+            #[cfg(all(unix, feature = "x"))] #[test] fn unix_feat() {}
+            #[cfg(any(windows, feature = "x"))] #[test] fn any_feat() {}
+            #[cfg(feature = "x")] #[test] fn feat() {}
+            #[cfg(test)] mod m { #[test] fn in_m() {} #[cfg(windows)] mod w { #[test] fn deep() {} } }
+        "#;
+        let on = |n: &str| rust_tests(src, "").unwrap().into_iter().find(|t| t.0 == n).unwrap().1;
+        let both = vec!["linux", "windows"];
+        assert_eq!(on("plain"), both);
+        assert_eq!(on("win"), ["windows"]);
+        assert_eq!(on("nix"), ["linux"]);
+        assert_eq!(on("lin"), ["linux"]);
+        assert_eq!(on("not_win"), ["linux"]);
+        // `all` is ruled out by one false operand; an undecided one beside a true operand keeps the system.
+        assert_eq!(on("win_feat"), ["windows"]);
+        assert_eq!(on("unix_feat"), ["linux"]);
+        assert_eq!(on("any_feat"), both);
+        assert_eq!(on("feat"), both);
+        assert_eq!(on("m::in_m"), both);
+        assert_eq!(on("m::w::deep"), ["windows"]);
+    }
+
+    /// The case of the coordinator's brief: a `cfg(windows)` test that the Windows results file lacks is not measured, by name, and the
+    /// same test on Linux is "not for" it, never missing.
+    #[test]
+    fn a_windows_test_missing_from_the_windows_results_is_not_measured_and_absent_on_linux_is_not_for_it() {
+        let linux = |got: &[&str]| cell_for("linux", &["t::x"], &["t::win"], ran("green", got, true, &[]));
+        // control: the results file holds it on windows.
+        let ok = judge(&[linux(&["t::x"]), cell_for("windows", &["t::x", "t::win"], &[], ran("green", &["t::x", "t::win"], true, &[]))]);
+        assert_eq!(ok.1, Exit::Ok);
+        assert!(ok.0.iter().any(|l| l.starts_with("not for linux: ws a t::win")), "{:?}", ok.0);
+        // planted: the windows results lack it.
+        let planted = judge(&[linux(&["t::x"]), cell_for("windows", &["t::x", "t::win"], &[], ran("green", &["t::x"], true, &[]))]);
+        assert_eq!(planted.1, Exit::NotMeasured);
+        assert!(
+            planted.0.iter().any(|l| l.starts_with("ran on no system: ") && l.contains("a t::win")),
+            "{:?}",
+            planted.0
+        );
+    }
+
+    #[test]
     fn a_filter_names_the_binary_and_the_exact_path() {
         let t = |b: &str, p: &str| NewTest {
             ws: "ws".into(),
             binary: b.into(),
             path: p.into(),
+            on: vec!["linux", "windows"],
         };
         let (u, s) = (t("a", "tests::x"), t("b", "tests::y"));
         assert_eq!(
@@ -660,6 +828,19 @@ mod tests {
             os,
             ws: "ws".into(),
             named: vec![("a".into(), "t::x".into()), ("a".into(), "t::y".into())],
+            not_for: Vec::new(),
+            outcome,
+        }
+    }
+
+    /// A cell where only `named` is expected and `not_for` is ruled out by its cfg.
+    fn cell_for(os: &'static str, named: &[&str], not_for: &[&str], outcome: Outcome) -> Cell {
+        let pairs = |n: &[&str]| n.iter().map(|t| ("a".to_string(), t.to_string())).collect();
+        Cell {
+            os,
+            ws: "ws".into(),
+            named: pairs(named),
+            not_for: pairs(not_for),
             outcome,
         }
     }
@@ -685,21 +866,16 @@ mod tests {
             judge(&[cell("linux", both[0].clone()), cell("windows", both[1].clone())]).1,
             Exit::Ok
         );
-        // `t::y` ran on linux only: exit 0, a line of its own, and the sum is the last line.
+        // `t::y` is expected on both and ran on linux only: not measured, by name, and the sum is the last line.
         let one = judge(&[
             cell("linux", ran("green", &["t::x", "t::y"], true, &[])),
             cell("windows", ran("green", &["t::x"], true, &[])),
         ]);
-        assert_eq!(one.1, Exit::Ok);
-        assert!(
-            one.0
-                .contains(&"did not run on windows: a t::y (compiled out or ignored there? check)".to_string()),
-            "{:?}",
-            one.0
-        );
+        assert_eq!(one.1, Exit::NotMeasured);
+        assert!(one.0.iter().any(|l| l.starts_with("not measured on windows: a t::y (")), "{:?}", one.0);
         assert_eq!(
             one.0.last().map(String::as_str),
-            Some("2 new tests: 1 ran on both systems, 1 on linux only (not checked on windows)")
+            Some("2 new tests: 1 ran on both systems, 1 not run on every system they are for")
         );
         // `t::y` ran nowhere: not measured.
         let none = judge(&[
@@ -708,16 +884,21 @@ mod tests {
         ]);
         assert_eq!(none.1, Exit::NotMeasured);
         assert!(none.0.contains(&"ran on no system: ws: a t::y".to_string()), "{:?}", none.0);
-        // a system where the filter selected no test is an outcome of its own: the other system's run decides.
+        // tests that are for linux only: windows has no run at all, is listed as "not for", and the result is ok.
         let unix_only = judge(&[
-            cell("linux", ran("green", &["t::x", "t::y"], true, &[])),
-            cell("windows", Outcome::NothingRan(9)),
+            cell_for("linux", &["t::x", "t::y"], &[], ran("green", &["t::x", "t::y"], true, &[])),
+            cell_for("windows", &[], &["t::x", "t::y"], Outcome::NotForSystem),
         ]);
         assert_eq!(unix_only.1, Exit::Ok);
-        assert!(
-            unix_only.0.iter().any(|l| l.starts_with("windows ws: nothing ran (run 9)")),
-            "{:?}",
-            unix_only.0
+        assert!(unix_only.0.iter().any(|l| l.starts_with("not for windows: ws a t::x, ws a t::y")), "{:?}", unix_only.0);
+        assert_eq!(
+            unix_only.0.last().map(String::as_str),
+            Some("2 new tests: 0 ran on both systems, 2 on linux only (not for windows)")
+        );
+        // expected on windows, and a run there that selected no test: not measured.
+        assert_eq!(
+            judge(&[cell("linux", ran("green", &["t::x", "t::y"], true, &[])), cell("windows", Outcome::NothingRan(9))]).1,
+            Exit::NotMeasured
         );
         // nothing ran on any system: still not measured.
         assert_eq!(
