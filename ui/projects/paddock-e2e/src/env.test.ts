@@ -49,3 +49,8 @@ test('the failure context reporter is always on; the JSON results reporter write
   assert.equal(results![0], 'json');
   assert.match(results![1]!.outputFile, /^\/job\/tmp\/test-results\/playwright-\d+\.json$/, 'the folder and name the job-record action collects');
 });
+
+test('a repeat run (`./dev ci run-test --app`) gets the reporter that counts its repeats; any other run does not', () => {
+  assert.match(resultsReporters({ PW_REPEATS: '100' })[1]![0], /repeat-reporter\.ts$/);
+  assert.equal(resultsReporters({ PW_REPEATS: '' }).length, 1);
+});
