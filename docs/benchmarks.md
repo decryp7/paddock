@@ -101,6 +101,26 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
+
+- **Commit:** see the branch tip; base f4e776ac54
+- **Machine:** Mac mini, shared; the 1-minute load was 57 to 74 throughout, so there was no quiet moment (the numbers are an indication, benchmarks.md rule 2)
+- **Build:** debug build of `tools/paddock-dev` (what `./dev` runs)
+- **Command:** `./dev check unresolved --range origin/main..HEAD` (the row's command: the planner's model read at the merge base and at the tip; no compile, no test)
+- **Runs:** 1 run at load about 57, then 5 runs one after the other at load 65 to 74
+- **Numbers:**
+
+  | Measure | Before | After | Source |
+  |---|---|---|---|
+  | cost of the row on a push | no row: 0 s | 4.1 s (load about 57); 5.8 to 8.4 s over 5 runs (load 65 to 74) | measured, `time` |
+  | a push with a computed `import()` in a spec (cc0675f344^2..cc0675f344) | green in `./dev check --pre-push`; four `tree::graph_` tests red on the landing | red in the row: file, line 16, the import, the next step | measured |
+  | the `tree::graph_` tests the push check does not run | 185.3 s plus about 10 minutes of compiling | not run | measured earlier, see the lessons entry of run 11113 |
+
+- **Notes:** the row reads the same model `./dev plan --explain` uses (`repo_model::build_world`, twice: base and tip), so its cost is the
+  planner's own model build, not a new reader. A pair of quiet-machine runs (before and after, interleaved) is still due (ER-20); record it
+  here. The row is not static-first: it takes no `throttle` slot but runs for seconds, so it may be moved to `static_first` once a quiet run
+  shows it under about 5 s.
+
 ### 2026-12-17, static rows decide before any heavy row of a push starts (perf/no-heavy-after-static-red, speed lever 4)
 
 - **Commit:** see the branch tip; base 02b19d11d5
@@ -4889,3 +4909,21 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   test; run 11082 (3ae6ad60b8) took 22.2 s and 25.3 s: copy 5.9 s, `read_graph` 2.6 s, the first plan 7.6 s, each later one 1.4 to 2.1 s.
   In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
 - **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
+
+## 2026-12-20: The planner's fixture repository built once per machine (`golden::fixture_repo`, chore/c174-tests-it)
+
+- **Machine:** Apple M4 Pro, macOS 27.3; debug test binaries of a8def12b9d (before) and of this branch (after)
+- **Command:** each test alone with `--exact`, with a wrapper named `git` first in `PATH` that writes one line per start. The starts the program
+  under test makes itself (`dev plan`) are not in the counts: its environment is cleared.
+- **Counts:** one fixture was 42 starts, 35 of them for the 11 `step-*` commits that only the tests of `cases.json` read.
+
+  | Test | git starts before | After, template there | After, first test of the build |
+  |---|---|---|---|
+  | `recorded_command_line_cases_…` (9 fixtures) | 431 | 53 | 95 |
+  | `ci_plan_declares_a_scope_…` (9) | 387 | 9 | 51 |
+  | `a_member_run_narrows_nextest_…` (6) | 276 | 24 | 66 |
+  | `the_plan_job_log_and_outputs_…` (7) | 336 | 42 | 84 |
+- **Windows** (debug, one iteration, the four side by side, no nightly load; in the order of the table): run 11084 (a8def12b9d, before) 52.8, 43.6,
+  32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
+- **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
+  775 and 583 s in nightly 11079.

@@ -237,6 +237,8 @@ pub const ROWS: &[RowKind] = &[
         static_first: true,
         ..fixed("moved-paths")
     },
+    // ER-21 (landing run 11113): a new unresolved reference of the planner's model, read at the merge base and the tip; no compile.
+    fixed("unresolved-imports"),
     fixed("pitwall-deny"),
     RowKind {
         reads: Reads::Tree,

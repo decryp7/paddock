@@ -4,6 +4,32 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-testkit`: a copied git fixture holds the repository's files only
+- `git_fixture::copy_tree` leaves out the template's `.ready` marker, which `git add -A` in a test committed. An evicted template is renamed
+  away before it is deleted, so a process that dies meanwhile leaves no half of it under its name. A template the system refuses to rename
+  into place fails with that reason; before, the test got a folder that was not there.
+  A file where the template belongs is refused on every system; Windows replaced it. A change of the settings the kit writes into each
+  repository (`LF_CONFIG`) makes a new template.
+
+### `paddock-proc`: a detached child sees only the variables its caller names
+- `spawn_detached` and `spawn_detached_clearing_handles` take a `DetachedEnv`: `Only(names)` clears the environment and gives back those names,
+  the restricting variables and the marks by which a test or a scope ends what it started; `Session(reason)` gives everything but
+  the variables that name themselves a credential (`paddock_env::secret_names`), for a program of the user's own session. There is no default (breaking, before v1). Clippy forbids `process_group` and `creation_flags` outside it in the shared crates and the tools.
+  Before this, CI's slot holder and the guard in front of the compile cache kept the download token, the runner's token and the
+  store's keys in their environment until the job ended.
+
+### `paddock-ipc`: a connection this side closes is logged and reported as closed by this side
+- `Peer::close` and every other close this side decides record their reason before the outgoing queue shuts. Before, the reader could see the
+  end first and record "the other side closed" (`code=closed` in the end line, and the error every pending call got); a send in that moment
+  got "the connection is gone" and now gets the reason.
+
+### `@decryp7/paddock-ui/testing`: `installTestKit()` also checks that animation frames still come after each spec file
+- `installTestKit()` now installs `installFrameCheck()` (also exported, with `windowHasFrames`, `noFramesMessage`, `FrameSource`, `FrameCheckEnvironment`): after each spec
+  file it asks for one real `requestAnimationFrame` and fails the first file after which none comes (a timer global stubbed under fake timers and unstubbed after
+  `vi.useRealTimers()`, a frame requested while only `setInterval` is faked, `window.close()` on the shared window). The kit unstubs globals before it puts real timers
+  back. Debrief, Dyno, Pitwall, Pitcrew and Spotter now call `installTestKit()` (their other setup is unchanged). It found `dialog-fit-fonts.spec.ts`, which left a
+  dead frame function for `throttle.spec.ts` (nightly 11095).
+
 ### `./dev ci run-test`: one browser test N times
 - `--app <app> --spec <file:line> --project <browser> --repeat <1..200>` (Linux) repeats one Playwright test of an app on a pushed branch with the
   app's own end-to-end commands, no retry and one worker, and reports passed, failed and not run. A failed repeat is red; fewer repeats

@@ -21,6 +21,7 @@ mod registrations;
 mod rule54;
 mod tests_rows;
 mod text_audits;
+mod unresolved_imports;
 mod whole_tree;
 
 use active_apps::active_apps_row;
@@ -44,6 +45,7 @@ pub use tests_rows::test_cache_command;
 pub use tests_rows::with_filter;
 use tests_rows::{member_tests, overlap_tests, tests_gate};
 use text_audits::text_audits;
+use unresolved_imports::unresolved_imports;
 pub use whole_tree::{COST_CLASS_WORKSPACES, WHOLE_TREE_INPUTS};
 
 use super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason, Untouched};
@@ -490,6 +492,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out.push(conformance_tests(plan, facts));
     out.extend(commit_lint(change));
     out.extend(port_claims(change, facts));
+    out.extend(unresolved_imports(change, facts));
     out.push(member_audits(change, facts));
     out.push(job_model(facts));
     out.push(goldens(facts));
