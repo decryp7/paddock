@@ -295,7 +295,8 @@ mod tests {
     /// A root or build folder that is not there finds nothing and is no problem: a leg that ran no such tests leaves no folder.
     #[test]
     fn a_missing_root_finds_nothing_and_is_no_problem() {
-        let f = find_reports(Path::new("/no/such/root/for/paddock"), Some(Path::new("/no/such/build/folder")));
+        let d = tempfile::tempdir().unwrap();
+        let f = find_reports(&d.path().join("no-such-root"), Some(&d.path().join("no-such-build-folder")));
         assert!(f.nextest.is_empty() && f.vitest.is_empty() && f.problems.is_empty(), "{f:?}");
     }
 
