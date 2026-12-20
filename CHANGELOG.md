@@ -4,6 +4,18 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-dev`, CI image: sccache 0.22.0 (decision 826 of 2026-12-20)
+- The pinned sccache is 0.22.0 on every OS (setup-rust, `./dev ci setup-rust`, the local tool, the CI image's Dockerfile and README). The
+  server of 0.20.1 loses one job slot for good each time a client is killed while its compiler holds an extra one (14 of 14 free became 5
+  in the test); 0.22.0 keeps 14 (#3047, in 0.21.0). It also asks the store about half as often per cache-missing compile (#3122) and hit
+  more across checkouts in a two-checkout build (95.2% against 86.7%). The 7-day wait of ER-26 is waived for this one version.
+  A running server of 0.20.1 stays until `./dev sccache restart` (the tool never replaces it by itself); entries written by either
+  version are read by the other. The CI image keeps 0.20.1 until it is rebuilt (`ci-image/VERSION` is not bumped here): jobs download the
+  pinned 0.22.0 into the tool cache meanwhile.
+  The setup format is now 3: an older tool with the format check refuses to restart a server this tool started, and a tool that finds a
+  server of another release than its pin says so once, naming both releases and `./dev sccache restart`. Known limit: the crate-level
+  `env!("OUT_DIR")` used as a value gives checkout 2 the path of checkout 1 (docs/benchmarks.md); none of our code does that.
+
 ### `paddock-testkit`: a copied git fixture holds the repository's files only
 - `git_fixture::copy_tree` leaves out the template's `.ready` marker, which `git add -A` in a test committed. An evicted template is renamed
   away before it is deleted, so a process that dies meanwhile leaves no half of it under its name. A template the system refuses to rename

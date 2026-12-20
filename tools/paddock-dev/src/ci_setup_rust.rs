@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 
 /// The pinned sccache release, the same on every OS (one version, one cache format). The CI image pins the same
 /// (`ci-image/Dockerfile`, checked by scripts/ci-image.test.mjs).
-pub const SCCACHE_VERSION: &str = "0.20.1";
+pub const SCCACHE_VERSION: &str = "0.22.0";
 const RELEASES: &str = "https://github.com/mozilla/sccache/releases/download";
 /// The size of one Linux lane's compile cache. Fixed: no count of lanes divides a budget, because no count exists (a lane is the first
 /// free one by lock, else a new one). The mount holds as many lanes as jobs ever ran at once, so it holds at most that many times
@@ -166,22 +166,22 @@ pub fn pin_for(os: &str, arch: &str) -> Option<Pin> {
         ("Linux", "x86_64") => pin(
             "x86_64-unknown-linux-musl",
             "tar.gz",
-            "c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9",
+            "4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c",
         ),
         ("Linux", "aarch64" | "arm64") => pin(
             "aarch64-unknown-linux-musl",
             "tar.gz",
-            "505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230",
+            "cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0",
         ),
         ("macOS", "arm64" | "aarch64") => pin(
             "aarch64-apple-darwin",
             "tar.gz",
-            "d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec",
+            "6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab",
         ),
         ("Windows", "x86_64") => pin(
             "x86_64-pc-windows-msvc",
             "zip",
-            "ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa",
+            "4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d",
         ),
         _ => None,
     }
@@ -1752,7 +1752,7 @@ mod tests {
             let name = format!("sccache-v{SCCACHE_VERSION}-test-target");
             let stage = root.join("stage").join(&name);
             std::fs::create_dir_all(&stage).unwrap();
-            std::fs::write(stage.join(exe), "sccache 0.20.1 stand-in bytes\n").unwrap();
+            std::fs::write(stage.join(exe), "sccache 0.22.0 stand-in bytes\n").unwrap();
             let rel = root.join("rel").join(format!("v{SCCACHE_VERSION}"));
             std::fs::create_dir_all(&rel).unwrap();
             let archive = rel.join(format!("{name}.tar.gz"));
@@ -1791,7 +1791,7 @@ mod tests {
             let bin = dest.join(exe);
             assert_eq!(step.download(pin, &dest, &bin), Ok(true), "{os}: {}", String::from_utf8_lossy(&out));
             assert_eq!(std::fs::metadata(&bin).unwrap().permissions().mode() & 0o777, 0o755, "{os}");
-            assert_eq!(std::fs::read_to_string(&bin).unwrap(), "sccache 0.20.1 stand-in bytes\n");
+            assert_eq!(std::fs::read_to_string(&bin).unwrap(), "sccache 0.22.0 stand-in bytes\n");
             let left: Vec<_> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name()).collect();
             assert_eq!(left.len(), 1, "{os}: no part file is left: {left:?}");
             assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0, "{os}: the download folder is removed");
