@@ -94,7 +94,7 @@ pub fn add_to_landing_plan(plan: &mut Value, changed: &[String], landing: bool) 
             json!(["the whole-tree test class (graph_, tree_) reads every file and the landing run gates main"]),
         );
     }
-    plan["packages"]["tools/paddock-dev"] = json!([]);
+    crate::plan::reach_workspace_in_full(plan, "tools/paddock-dev");
     Some("whole-tree tests: added to this landing run (paddock-dev not reached by the diff)".to_string())
 }
 
