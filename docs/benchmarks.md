@@ -4903,6 +4903,7 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   | `ci_plan_declares_a_scope_…` (9) | 387 | 9 | 51 |
   | `a_member_run_narrows_nextest_…` (6) | 276 | 24 | 66 |
   | `the_plan_job_log_and_outputs_…` (7) | 336 | 42 | 84 |
-- **Windows before** (run 11084, a8def12b9d, the four side by side, quiet): 52.8, 43.6, 32.1 and 40.4 s.
+- **Windows** (debug, one iteration, the four side by side, no nightly load; in the order of the table): run 11084 (a8def12b9d, before) 52.8, 43.6,
+  32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
