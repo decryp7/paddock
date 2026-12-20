@@ -1863,7 +1863,17 @@ const EARLY_STEPS = new Map([
   ['workbench-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
   ['shell-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
   ['workbench-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
+  ['ci.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
+  ['ci.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
 ]);
+// The installer jobs run their steps through the composite `bundle-app` action (rule 54, decision 784 e): its steps are the job's, in its
+// order, so the check reads them in place of the one `uses:` line (a composite that is itself a setter, like job-isolation, is never opened).
+const EXPANDED_ACTIONS = new Set(['bundle-app']);
+const expandedSteps = (steps) =>
+  steps.flatMap((s) => {
+    const m = /^\.\/\.gitea\/actions\/([\w-]+)$/.exec(s.uses ?? '');
+    return m && EXPANDED_ACTIONS.has(m[1]) ? parseYamlPackage(read(join(ACTIONS, m[1], 'action.yml'))).runs.steps : [s];
+  });
 /** The labels of the steps of a host job that come before its own temp folder and are not on the short list. */
 const stepsBeforeOwnTemp = (steps, where, allowed = EARLY_STEPS) => {
   const at = steps.findIndex(setsOwnTemp);
@@ -1902,7 +1912,7 @@ test('only a checkout, a cmd step and the named early steps come before a host j
   for (const file of readdirSync(WORKFLOWS).filter((f) => f.endsWith('.yml'))) {
     const jobs = parseYamlPackage(read(join(WORKFLOWS, file))).jobs ?? {};
     for (const { where, kind, job } of jobsWithHost().filter((j) => j.file === file && j.kind === 'host')) {
-      const steps = jobs[job.id]?.steps ?? [];
+      const steps = expandedSteps(jobs[job.id]?.steps ?? []);
       for (const label of stepsBeforeOwnTemp(steps, where)) found.push(`${where}: ${label}`);
       for (const s of steps) if (EARLY_STEPS.has(`${where}:${stepLabel(s)}`)) used.add(`${where}:${stepLabel(s)}`);
     }
@@ -2461,12 +2471,16 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
     tagJobs += 1;
   }
   assert.equal(tagJobs, 6, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: the three that take a host slot, conformance, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) set it on their ./dev steps only (WP-3 review)');
-  // The landing run's installer job (rule 54, decision 784 e) is the one job of ci.yml that builds and runs no ./dev and holds no read
-  // credential, and this is why: its steps run `tauri build` of the commit's own code (build scripts, proc macros), so no secret may be in its
-  // environment (ER-54). PADDOCK_DEV_DOWNLOAD=0 makes the kit take its shell route (kit.sh release_reason), so no tool is needed at all.
+  // The landing run's installer job (rule 54, decision 784 e) is the one job of ci.yml that downloads no tool and holds no read credential, and
+  // this is why: its steps run `tauri build` of the commit's own code (build scripts, proc macros), so no secret may be in its environment
+  // (ER-54). PADDOCK_DEV_DOWNLOAD=0 makes the kit take its shell route (kit.sh release_reason). That route is NOT "no ./dev": on a host
+  // (macOS, Windows) `job-isolation acquire` runs the host's tool for its slot (run 11185: a Windows leg waited 2 m 45 s for its build), so
+  // the job's text must not claim it (the claim was false once and nothing caught it).
   const landingBundle = jobsOf('ci.yml').find((j) => j.id === 'bundle');
   assert.ok(landingBundle, 'ci.yml has the landing run\'s bundle job');
-  assert.match(landingBundle.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, 'ci.yml:bundle builds and runs no ./dev (the kit takes its shell route)');
+  assert.match(landingBundle.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, 'ci.yml:bundle downloads no tool (the kit takes its shell route)');
+  assert.doesNotMatch(landingBundle.text, /no \.\/dev is built or started|builds and runs no \.\/dev|pays no tool build/, 'ci.yml:bundle: a host leg runs the built tool for its slot, so the text must not say no ./dev runs');
+  assert.match(readFileSync(join(PADDOCK, 'conformance', 'ci', 'job-isolation.sh'), 'utf8'), /dev_tool ci slot acquire/, 'positive control: the shell route of job-isolation acquire does run the tool, which is what the text above says');
   assert.doesNotMatch(landingBundle.text, /PADDOCK_DEV_TOKEN|secrets\./, 'ci.yml:bundle holds no secret');
   const root = join(PADDOCK, '.gitea');
   const texts = [...workflowTexts()].map(([f, t]) => [f, t]);

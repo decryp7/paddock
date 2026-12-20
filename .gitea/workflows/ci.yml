@@ -1654,7 +1654,7 @@ jobs:
   # (an app's release path reached, or the plan is everything) and writes one leg per app and runner into `bundle_legs`; the nightly's whole-tree
   # plan builds every wanted app. Nothing is published and nothing is uploaded: a red leg is a red landing run, a skipped, cancelled or missing
   # leg of a due app is not held (`landing-held` reads the scope line's `bundles` record). The steps are the `bundle-app` action's, the ones an app's
-  # own release workflow runs for a tag. No secret reaches it, and no ./dev is built or started in it: PADDOCK_DEV_DOWNLOAD=0 makes the kit take its shell steps (conformance/ci/kit.sh release_reason), as the release workflows' macOS and Windows legs do (ER-54).
+  # own release workflow runs for a tag. No secret reaches it (ER-54): PADDOCK_DEV_DOWNLOAD=0 makes the kit take its shell steps (conformance/ci/kit.sh release_reason), so no tool is downloaded and no read credential is needed. The macOS and Windows legs still start the host's tool for their slot (`job-isolation acquire` runs `./dev ci slot acquire`, in either route): it is built from the commit's own source once per host and tool version, under one lock, by the first job that needs it (dev-tool-prebuild on Windows), and a leg that arrives earlier waits for that build (run 11185: 2 m 45 s). The Linux leg takes no slot and starts none.
   bundle:
     name: bundle ${{ matrix.app }} (${{ matrix.os }})
     needs: [plan]
@@ -1667,8 +1667,9 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.bundle_legs) }}
     env:
-      # Zero makes the kit's build-jobs and job-isolation steps take the shell route (kit.sh release_reason): the job builds and runs no ./dev,
-      # so it needs no read credential and pays no tool build on any runner; bundle.sh and the sidecar test start none either.
+      # Zero makes the kit's build-jobs and job-isolation steps take the shell route (kit.sh release_reason): the tool is never downloaded, so
+      # the job needs no read credential. The host legs' slot step still runs the host's own built tool (see the job's comment above);
+      # bundle.sh and the sidecar test start none.
       PADDOCK_DEV_DOWNLOAD: "0"
       CARGO_TERM_COLOR: always
     defaults:
