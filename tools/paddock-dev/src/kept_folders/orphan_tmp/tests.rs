@@ -727,3 +727,27 @@ fn a_marked_fixture_with_a_commit_by_a_real_person_keeps_the_folder() {
     let why = judge_at(&f.dt, &f.dir, &facts()).unwrap_err();
     assert!(why.contains("marked as a test fixture but has commits by decryp7"), "{why}");
 }
+
+#[test]
+fn safe_remove_s_own_check_refuses_a_path_that_is_not_in_its_exact_form() {
+    let f = fx();
+    let slash = format!("{}/", f.dir.display());
+    let why = crate::safe_remove::check_with(Path::new(&slash), std::slice::from_ref(&f.dt), Ok(Vec::new())).unwrap_err();
+    assert!(why.contains("exact form"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_after_it_was_checked_is_refused_at_the_delete() {
+    let f = fx();
+    let checked = CheckedPath::below(&container(&f.dt), &f.dir).unwrap();
+    let aside = f.dt.join("aside");
+    std::fs::rename(&f.dir, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &f.dir).unwrap();
+    let r = remove(&f.dt, &checked, &mut Fresh::fixed(facts()));
+    assert!(r.is_err(), "{r:?}");
+    assert!(
+        aside.join(record::FILE).exists() && aside.join("full-checkout-abc").exists(),
+        "something behind the link was removed"
+    );
+}
