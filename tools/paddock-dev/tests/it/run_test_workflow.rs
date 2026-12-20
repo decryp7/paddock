@@ -254,8 +254,8 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         ),
         (
             real.replacen(
-                "      - env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n        uses: ./.gitea/actions/setup-rust",
-                "      - uses: ./.gitea/actions/setup-rust",
+                "      - uses: ./.gitea/actions/setup-rust\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                "      - uses: ./.gitea/actions/setup-rust\n",
                 1,
             ),
             "2 of the 3 steps",

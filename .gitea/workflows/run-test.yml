@@ -145,15 +145,17 @@ jobs:
 
       # The three steps that make this job's ./dev (download it, or build it) get the download credential, and no other step: `npm ci` runs the
       # install scripts of packages and the tests are the branch's own code (ER-54; tests/it/run_test_workflow.rs).
+      # The later steps still find the tool: the first of the three records PADDOCK_DEV_JOB_DOWNLOAD=yes for the job (dev-tool-cache.sh). A step
+      # that does not find it prints `dev: building paddock-dev <hash>`.
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
-      - env:
+      - uses: ./.gitea/actions/build-jobs
+        env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
-      - env:
+      - uses: ./.gitea/actions/job-isolation
+        env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/job-isolation
 
       - uses: ./.gitea/actions/kept-clone
         if: runner.os != 'Linux'
@@ -167,9 +169,9 @@ jobs:
           workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
           name: run-test
 
-      - env:
+      - uses: ./.gitea/actions/setup-rust
+        env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
