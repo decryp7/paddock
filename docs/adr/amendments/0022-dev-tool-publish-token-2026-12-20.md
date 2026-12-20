@@ -17,6 +17,7 @@ its own environment, and the token can write the `./dev` binary that every CI jo
   nothing it received. One bad file or failed upload does not keep the others back; the job is red.
 - It receives files with `conformance/ci/receive-artifacts.mjs`, not with a download action: the pinned action lets an archive's entry or an
   artifact's name replace any file of the job, the upload script included. The script takes named entries to paths the workflow writes.
+  The job's own artifact token goes to the runner's results server and to Gitea only; one 307 from the first to the second is followed.
 - The modes are `dev-tool-publish.sh --plan`, `--build` and `--upload`; the first two refuse to run when the write token is set.
 
 ## What the comparison proves, and what it does not

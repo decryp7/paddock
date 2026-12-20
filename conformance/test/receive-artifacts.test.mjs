@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -47,55 +47,102 @@ function zip(entries, { between = '', before = '', tail = '', comment = '' } = {
 }
 
 const SERVICE = '/twirp/github.actions.results.api.v1.ArtifactService';
-/** A stand-in for Gitea's artifact service on this machine; `answers` maps an artifact's name to its archive. */
-async function service(answers, { signed } = {}) {
+const PUBLIC = 'https://gitea.invalid';
+const listen = async (handler) => {
+  const server = createServer(handler);
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const close = () => {
+    server.close();
+    server.closeAllConnections();
+  };
+  servers.push(close);
+  return { url: `http://127.0.0.1:${server.address().port}`, close };
+};
+// Also after a failed assertion: an open server would keep this process alive.
+const servers = [];
+after(() => servers.forEach((close) => close()));
+/**
+ * Stand-ins for Gitea's artifact service and for the runner in front of it, after their sources (read on 2026-12-20: gitea
+ * routers/api/actions/artifactsv4.go; gitea/runner v5.4.1 and v6.2.1 act/artifactcache/results.go, internal/app/run/runner.go).
+ * A runner with its cache server on points ACTIONS_RESULTS_URL at itself, answers 401 to everything without the job's token, and
+ *   'forward'  (Gitea over https): passes a request on; the signed address names Gitea;
+ *   'redirect' (Gitea over http): answers 307 to Gitea, for the address and for the download.
+ *   'direct'   a runner without its cache server: ACTIONS_RESULTS_URL is Gitea.
+ * `answers` maps an artifact's name to its archive; `signed` changes the signed address, `runner` and `gitea` may answer a request themselves.
+ */
+async function service(answers, { mode = 'redirect', signed, runner: onRunner, gitea: onGitea } = {}) {
   const asked = [];
-  const server = createServer((q, r) => {
+  const bearer = `Bearer ${token}`;
+  const gitea = await listen((q, r) => {
     let body = '';
     q.on('data', (b) => (body += b));
     q.on('end', () => {
-      asked.push({ url: q.url, token: q.headers.authorization, body });
+      asked.push({ at: 'gitea', url: q.url, token: q.headers.authorization, body });
+      if (onGitea?.(q, r, asked)) return undefined;
       if (q.url.endsWith('/GetSignedArtifactURL')) {
+        if (q.headers.authorization !== bearer) return r.writeHead(401).end();
         const { name } = JSON.parse(body);
         if (!(name in answers)) return r.writeHead(404).end();
-        const own = `http://127.0.0.1:${server.address().port}${SERVICE}/DownloadArtifact?artifactName=${encodeURIComponent(name)}`;
+        const own = `${PUBLIC}${SERVICE}/DownloadArtifact?sig=secret-part&artifactName=${encodeURIComponent(name)}`;
         return r.end(JSON.stringify({ signedUrl: signed ? signed(own) : own }));
       }
       const u = new URL(q.url, 'http://x');
-      const name = u.searchParams.get('artifactName');
-      if (u.pathname !== `${SERVICE}/DownloadArtifact`) return r.writeHead(404).end();
-      if (name === 'moved') return r.writeHead(302, { Location: q.url.replace('moved', 'tool') }).end();
-      return r.end(answers[name]);
+      if (u.pathname !== `${SERVICE}/DownloadArtifact` || u.searchParams.get('sig') !== 'secret-part') return r.writeHead(401).end();
+      return r.end(answers[u.searchParams.get('artifactName')]);
     });
   });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  return { asked, url: `http://127.0.0.1:${server.address().port}/`, close: () => new Promise((done) => server.close(done)) };
+  const runner = await listen((q, r) => {
+    asked.push({ at: 'runner', url: q.url, token: q.headers.authorization });
+    if (onRunner?.(q, r, gitea.url)) return undefined;
+    if (q.headers.authorization !== bearer) return r.writeHead(401).end();
+    if (mode === 'redirect') return r.writeHead(307, { Location: gitea.url + q.url }).end();
+    const on = request(gitea.url + q.url, { method: q.method, headers: q.headers }, (a) => {
+      r.writeHead(a.statusCode, a.headers);
+      a.pipe(r);
+    });
+    return q.pipe(on);
+  });
+  const url = mode === 'direct' ? gitea.url : runner.url;
+  return { asked, url, gitea: gitea.url, close: () => [gitea, runner].forEach((s) => s.close()) };
 }
 
 const token = `e30.${Buffer.from('{"scp":"Actions.Results:17:23"}').toString('base64url')}.dummy`;
 /** Runs the script in `cwd` against `answers`. */
 async function receive(cwd, answers, args, options) {
   const s = await service(answers, options);
-  const child = spawn(process.execPath, [script, ...args], { cwd, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ACTIONS_RESULTS_URL: s.url, ACTIONS_RUNTIME_TOKEN: token } });
+  const child = spawn(process.execPath, [script, ...args], { cwd, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ACTIONS_RESULTS_URL: s.url, GITHUB_SERVER_URL: s.gitea, ACTIONS_RUNTIME_TOKEN: token, ...options?.env } });
   let out = '';
   child.stdout.on('data', (b) => (out += b));
   child.stderr.on('data', (b) => (out += b));
   const code = await new Promise((done) => child.on('close', done));
-  await s.close();
+  s.close();
   assert.ok(!out.includes(token) && !out.includes('dummy'), `the token is in the output: ${out}`);
+  assert.ok(!out.includes('secret-part'), `a signed address is a credential, and it is in the output: ${out}`);
   return { code, out, asked: s.asked };
 }
 const one = ['--max-bytes', '1000', '--artifact', 'tool', '--entry', 'tool.bin=assets/tool/tool.bin'];
 const files = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory()).map((e) => e.name).sort();
 
-test('the named entry of the named artifact arrives at the path the caller wrote', async () => {
-  const cwd = folder();
-  const r = await receive(cwd, { tool: zip([{ name: 'tool.bin', data: 'the tool' }]) }, one);
-  assert.equal(r.code, 0, r.out);
-  assert.equal(readFileSync(join(cwd, 'assets/tool/tool.bin'), 'utf8'), 'the tool');
-  assert.deepEqual(JSON.parse(r.asked[0].body), { workflow_run_backend_id: '17', workflow_job_run_backend_id: '23', name: 'tool' });
-  assert.equal(r.asked[0].token, `Bearer ${token}`);
-  assert.equal(r.asked[1].token, undefined, 'the signed address gets no token');
+const address = `${SERVICE}/GetSignedArtifactURL`;
+const path = (a) => a.url.split('?')[0];
+/** What each server was asked, and whether the job's token came along. */
+const route = (asked) => asked.map((a) => `${a.at} ${path(a) === address ? 'address' : 'download'} ${a.token === `Bearer ${token}` ? 'token' : 'no token'}`);
+
+test('the named entry arrives through every kind of runner, and the token goes only where it is needed', async () => {
+  for (const [mode, want] of [
+    ['direct', ['gitea address token', 'gitea download token']],
+    ['forward', ['runner address token', 'gitea address token', 'runner download token', 'gitea download token']],
+    // The download's hop to Gitea goes without the token: the signature is enough there.
+    ['redirect', ['runner address token', 'gitea address token', 'runner download token', 'gitea download no token']],
+  ]) {
+    const cwd = folder();
+    const r = await receive(cwd, { tool: zip([{ name: 'tool.bin', data: 'the tool' }]) }, one, { mode });
+    assert.equal(r.code, 0, `${mode}: ${r.out}`);
+    assert.equal(readFileSync(join(cwd, 'assets/tool/tool.bin'), 'utf8'), 'the tool');
+    assert.deepEqual(route(r.asked), want, mode);
+    const { body } = r.asked.find((a) => a.at === 'gitea' && path(a) === address);
+    assert.deepEqual(JSON.parse(body), { workflow_run_backend_id: '17', workflow_job_run_backend_id: '23', name: 'tool' });
+  }
 });
 
 test('an entry that climbs out of the folder replaces nothing', async () => {
@@ -107,7 +154,7 @@ test('an entry that climbs out of the folder replaces nothing', async () => {
     for (const entries of [[{ name }], [{ name: 'tool.bin' }, { name }]]) {
       const r = await receive(cwd, { tool: zip(entries) }, one);
       assert.equal(r.code, 1, r.out);
-      assert.match(r.out, /::error::receive-artifacts: tool was not taken/);
+      assert.match(r.out, /::error::receive-artifacts: tool was not taken: it holds/);
     }
   }
   assert.equal(readFileSync(ours, 'utf8'), 'echo ours');
@@ -116,7 +163,7 @@ test('an entry that climbs out of the folder replaces nothing', async () => {
 
 test('an artifact whose name is a path is never asked for', async () => {
   const cwd = folder();
-  const r = await receive(cwd, { '../conformance/ci': zip([{ name: 'dev-tool-publish.sh' }]), tool: zip([{ name: 'tool.bin' }]) }, one);
+  const r = await receive(cwd, { '../conformance/ci': zip([{ name: 'dev-tool-publish.sh' }]), tool: zip([{ name: 'tool.bin' }]) }, one, { mode: 'direct' });
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(files(cwd), ['tool.bin']);
   assert.equal(r.asked.length, 2, 'one address and one download');
@@ -133,27 +180,83 @@ test('a bad artifact and a missing one do not hold back a good one, and the step
   assert.match(r.out, /left-out: left out/);
 });
 
-test("the address is asked on the service's own server, whatever host it names", async () => {
-  // Gitea may write its public address (https, another port) into an answer that a runner got at an internal one.
-  const cwd = folder();
-  const r = await receive(cwd, { tool: zip([{ name: 'tool.bin' }]) }, one, { signed: (own) => own.replace(/^http:\/\/[^/]+/, 'https://elsewhere.invalid') });
-  assert.equal(r.code, 0, r.out);
-  assert.equal(r.asked.length, 2);
-});
-
-test('an address of another kind, a redirect and an unreadable answer are refused', async () => {
+test('an address of another kind and an unreadable answer are refused', async () => {
   for (const [signed, want] of [
     [() => 'http://storage.invalid/bucket/tool?sig=secret-part', /address is not one of the artifact service/],
-    [(own) => own.replace('artifactName=tool', 'artifactName=moved'), /HTTP 302/],
     [() => 'secret-part', /unreadable answer/],
   ]) {
     const cwd = folder();
     const r = await receive(cwd, { tool: zip([{ name: 'tool.bin' }]) }, one, { signed });
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, want);
-    assert.ok(!r.out.includes('secret-part'), 'a signed address is a credential: it is not printed');
     assert.deepEqual(files(cwd), []);
   }
+});
+
+test('one redirect to Gitea is followed, and no other', async () => {
+  const answers = { tool: zip([{ name: 'tool.bin' }]) };
+  const other = await listen((q, r) => {
+    reached.push(q.url);
+    r.end(answers.tool);
+  });
+  const reached = [];
+  const to = (status, where) => (q, r, gitea) => r.writeHead(status, { Location: where(gitea, q.url) }).end();
+  for (const [options, want] of [
+    [{ runner: to(307, (_, u) => other.url + u) }, /sends this job to another server than GITHUB_SERVER_URL/],
+    [{ runner: to(307, (g, u) => `${g}/elsewhere${u}`) }, /to another path/],
+    [{ runner: to(302, (g, u) => g + u) }, /HTTP 302/],
+    [{ runner: to(307, () => 'http://[') }, /to an unreadable address/],
+    [{ gitea: (q, r) => r.writeHead(307, { Location: q.url }).end() }, /HTTP 307/],
+    [{ env: { GITHUB_SERVER_URL: '' } }, /sends this job to another server than GITHUB_SERVER_URL/],
+    [{ env: { GITHUB_SERVER_URL: other.url } }, /sends this job to another server than GITHUB_SERVER_URL/],
+  ]) {
+    const cwd = folder();
+    const r = await receive(cwd, answers, one, options);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, want);
+    assert.deepEqual(files(cwd), []);
+  }
+  other.close();
+  assert.deepEqual(reached, [], 'no other server is asked anything');
+});
+
+test('no answer and a server error are tried three times, a refusal once', async () => {
+  const answers = { tool: zip([{ name: 'tool.bin' }]) };
+  const fail = (times, act) => {
+    let n = 0;
+    return (q, r) => path(q) !== address && n++ < times && (act(r), true);
+  };
+  const status = (code) => (r) => r.writeHead(code).end();
+  const cut = (r) => r.writeHead(200, { 'Content-Length': 99 }).write('PK', () => r.destroy());
+  for (const [gitea, code, downloads, want] of [
+    [fail(2, status(503)), 0, 3, /HTTP 503/],
+    [fail(2, (r) => r.destroy()), 0, 3, /no answer/],
+    [fail(2, cut), 0, 3, /no answer/],
+    [fail(9, status(500)), 1, 3, /HTTP 500.*rerun the failed job/],
+    [fail(9, status(401)), 1, 1, /HTTP 401/],
+    [fail(9, status(404)), 1, 1, /HTTP 404/],
+  ]) {
+    const r = await receive(folder(), answers, one, { mode: 'direct', gitea });
+    assert.equal(r.code, code, r.out);
+    assert.match(r.out, want);
+    assert.equal(r.asked.filter((a) => path(a) !== address).length, downloads, r.out);
+  }
+});
+
+test('a download over the limit is cut off and not tried again', async () => {
+  const cwd = folder();
+  const r = await receive(cwd, { tool: Buffer.alloc(5000) }, one);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /larger than 1000 bytes/);
+  assert.equal(r.asked.length, 4, r.out);
+  assert.deepEqual(files(cwd), []);
+});
+
+test('the log says which server answered what, and nothing secret', async () => {
+  const r = await receive(folder(), { tool: zip([{ name: 'tool.bin' }]) }, one);
+  assert.match(r.out, /tool: asking for its address: the runner's results server: HTTP 307\n.*tool: asking for its address: Gitea: HTTP 200\n/);
+  assert.match(r.out, /tool: its download: the runner's results server: HTTP 307\n.*tool: its download: Gitea: HTTP 200\n/);
+  assert.ok(!r.out.includes('127.0.0.1') && !r.out.includes('gitea.invalid'), r.out);
 });
 
 test('a file that is there, and a folder on the way that is a link, are refused', async (t) => {
