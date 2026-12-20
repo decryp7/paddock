@@ -1,5 +1,5 @@
 # Throwaway: builds every shared crate from its package on our Linux runner, with the checkout and the command of ci.yml's crates job. Never
-# merged. It names no secret, so ./dev is built from source and the compile cache has no S3 store; it publishes nothing. It runs on a push of this
+# merged. It names no secret, so ./dev is built from source and nothing is cached (no setup-rust): the time is an upper bound. It publishes nothing. It runs on a push of this
 # ref only. The facts about the runner are printed by this file at commit f31abd107c.
 
 name: receive-proof
@@ -42,17 +42,14 @@ jobs:
             !/apps/*/docs/images/
             !/apps/*/docs/design/
       - run: echo "checkout took $(( $(date +%s) - JOB_START )) s"
-      - uses: ./.gitea/actions/setup-rust
 
       - name: Build every crate from its package
         shell: bash
         run: |
           echo "image dev.decryptology.net/decryp7/paddock-ci:v3, commit $(git rev-parse HEAD)"
+          rustc --version; sed -n 's/^channel/pinned &/p' rust-toolchain.toml
           echo "everything before this step took $(( $(date +%s) - JOB_START )) s"
           started=$SECONDS
           ./dev ci run crates packaged
           took=$((SECONDS - started))
           echo "packaged phase: $took s ($((took / 60)) min $((took % 60)) s)"
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
