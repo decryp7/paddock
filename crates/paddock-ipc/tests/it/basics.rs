@@ -252,7 +252,7 @@ fn a_fixed_endpoint_replaces_a_stale_socket_but_nothing_else() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = paddock_testkit::net::socket_dir("/s.sock".len());
         let path = dir.path().join("s.sock").to_string_lossy().into_owned();
         let l = Listener::bind_fixed(&path, &access).unwrap();
         assert_eq!(

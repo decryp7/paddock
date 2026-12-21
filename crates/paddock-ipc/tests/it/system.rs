@@ -134,7 +134,7 @@ fn a_socket_in_a_folder_the_service_does_not_own_is_not_trusted() {
     // SAFETY: a plain getter.
     #[allow(unsafe_code)]
     let me = unsafe { libc::geteuid() };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = paddock_testkit::net::socket_dir("/helper.sock".len());
     let name = dir
         .path()
         .join("helper.sock")

@@ -19,6 +19,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+/// A temporary folder short enough to hold a Unix socket (a path of about 100 bytes at most: `sun_path`). The runner's temporary
+/// folder can be long (a job's own folder under a volume), so the folder is made under `/tmp` when the system's would not leave
+/// room for a socket name of `room` bytes (the same fallback the product's own listener uses). On Windows it is the normal one.
+pub fn socket_dir(room: usize) -> tempfile::TempDir {
+    socket_dir_under(std::env::temp_dir(), room)
+}
+
+/// [`socket_dir`] with the system's temporary folder given (a test passes a long one).
+fn socket_dir_under(base: std::path::PathBuf, room: usize) -> tempfile::TempDir {
+    const MAX_SOCKET_PATH: usize = 100;
+    // The folder's own name: a prefix and six random characters, then a separator.
+    const FOLDER_NAME: usize = "pd".len() + 6 + 2;
+    let base = if cfg!(unix) && base.as_os_str().len() + FOLDER_NAME + room > MAX_SOCKET_PATH {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        base
+    };
+    tempfile::Builder::new()
+        .prefix("pd")
+        .tempdir_in(base)
+        .expect("a temporary folder")
+}
+
 /// How a [`HeldPort`] ends each connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -126,5 +149,28 @@ impl Drop for HeldPort {
         {
             let _ = acceptor.join();
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod socket_dir_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_system_temporary_folder_gives_a_folder_that_still_holds_a_socket() {
+        let long = std::path::PathBuf::from("/tmp").join("a".repeat(90));
+        let dir = socket_dir_under(long, "/s.sock".len());
+        assert!(
+            dir.path().join("s.sock").as_os_str().len() <= 100,
+            "{:?}",
+            dir.path()
+        );
+    }
+
+    #[test]
+    fn a_short_system_temporary_folder_is_used_as_it_is() {
+        let base = std::path::PathBuf::from("/tmp");
+        let dir = socket_dir_under(base.clone(), "/s.sock".len());
+        assert_eq!(dir.path().parent(), Some(base.as_path()));
     }
 }

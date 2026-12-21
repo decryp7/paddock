@@ -490,7 +490,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         #[allow(unsafe_code)]
         let me = unsafe { libc::geteuid() };
-        let dir = tempfile::tempdir().unwrap();
+        let dir = paddock_testkit::net::socket_dir("/s.sock".len());
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let name = dir.path().join("s.sock").to_string_lossy().into_owned();
         let mut listener =

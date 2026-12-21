@@ -24,7 +24,7 @@ fn echo() -> Arc<dyn Handler> {
 #[cfg(unix)]
 #[test]
 fn a_host_on_a_fixed_endpoint_serves_clients_that_know_its_token() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = paddock_testkit::net::socket_dir("/svc.sock".len());
     let name = dir.path().join("svc.sock").to_string_lossy().into_owned();
     let token = Token::random().unwrap();
     let mut h = Host::listen_at(
@@ -396,7 +396,7 @@ fn a_client_sees_a_host_that_breaks_off_or_answers_too_much() {
 #[cfg(unix)]
 #[test]
 fn a_service_serves_its_link_on_a_fixed_endpoint() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = paddock_testkit::net::socket_dir("/service.json".len());
     let path = dir.path().join("service.json");
     let socket = dir.path().join("svc.sock").to_string_lossy().into_owned();
     let mut config = ServerConfig::new(&path, "1");
