@@ -47,8 +47,6 @@ pub enum Outcome {
     Hit,
     /// The folder was over the cap and was cleared whole; this job downloads.
     Cleared,
-    /// A folder that is not ours is at the link's place; nothing was changed and this job downloads into it.
-    NotLinked(String),
 }
 
 impl Outcome {
@@ -58,7 +56,6 @@ impl Outcome {
             Outcome::Miss => "miss",
             Outcome::Hit => "hit",
             Outcome::Cleared => "cleared",
-            Outcome::NotLinked(_) => "not-linked",
         }
     }
 }
@@ -72,20 +69,20 @@ pub struct Report {
     pub crates: u64,
     /// Bytes of the whole kept folder at the start of the job (before a clear).
     pub bytes: u64,
+    /// `.crate` files the job had already downloaded into its own container folder (a `./dev` built from source before this step) and
+    /// that were moved into the kept folder, so that the next job has them too.
+    pub adopted: u64,
 }
 
 impl Report {
     /// The one fixed log line, in the shape of `cache-report:` (`key=value` words), for the job log and for a later reader.
     pub fn line(&self, lane: &str, dir: &str) -> String {
-        let why = match &self.outcome {
-            Outcome::NotLinked(why) => format!(" why={why:?}"),
-            _ => String::new(),
-        };
         format!(
-            "cargo-downloads: lane={lane} outcome={} crates={} mb={} cap_mb={} dir={dir}{why}",
+            "cargo-downloads: lane={lane} outcome={} crates={} mb={} adopted={} cap_mb={} dir={dir}",
             self.outcome.word(),
             self.crates,
             self.bytes / 1_000_000,
+            self.adopted,
             CAP_BYTES / 1_000_000,
         )
     }
@@ -96,19 +93,21 @@ impl Report {
             Outcome::Miss => "miss: nothing kept yet, this job downloads and fills it".to_string(),
             Outcome::Hit => "hit: Cargo reads the kept crates and downloads only what is new".to_string(),
             Outcome::Cleared => format!("cleared: it was over {} MB", CAP_BYTES / 1_000_000),
-            Outcome::NotLinked(why) => format!("NOT linked ({why}): this job downloads into the container"),
         };
         format!(
-            "- cargo downloads (lane {lane}): {what}; {} crates, {} MB at the start",
+            "- cargo downloads (lane {lane}): {what}; {} crates, {} MB at the start; {} crates this job had already downloaded were added",
             self.crates,
-            self.bytes / 1_000_000
+            self.bytes / 1_000_000,
+            self.adopted
         )
     }
 }
 
 /// Keeps Cargo's downloads of `cargo_home` in `kept` (a folder of the lane on `mount`): measures it, clears it when it is over `cap`,
 /// makes `kept/registry/{index,cache}` and links `cargo_home/registry/{index,cache}` to them. A real folder where a link belongs is
-/// left alone (never deleted: it is not ours), and says so in the outcome. `home` is the user's home, which a clear refuses to reach.
+/// what the job's own Cargo already downloaded (`./dev` built from source runs before this step): what the kept folder lacks is
+/// copied into it and the real folder is removed through [`crate::safe_remove`], so nothing downloaded is lost and the next job has
+/// it. `home` is the user's home, which a removal refuses to reach.
 pub fn keep(mount: &Path, kept: &Path, cargo_home: &Path, cap: u64, home: Option<&Path>) -> Result<Report, String> {
     let registry = kept.join("registry");
     let (crates, bytes) = measure(&registry);
@@ -122,29 +121,67 @@ pub fn keep(mount: &Path, kept: &Path, cargo_home: &Path, cap: u64, home: Option
     }
     let jobs_registry = cargo_home.join("registry");
     std::fs::create_dir_all(&jobs_registry).map_err(|e| format!("cannot make {}: {e}", jobs_registry.display()))?;
+    let mut adopted = 0;
     for name in KEPT {
-        if let Some(why) = link(&jobs_registry.join(name), &registry.join(name))? {
-            outcome = Outcome::NotLinked(why);
-        }
+        adopted += link(&jobs_registry.join(name), &registry.join(name), cargo_home, home)?;
     }
-    Ok(Report { outcome, crates, bytes })
+    Ok(Report {
+        outcome,
+        crates,
+        bytes,
+        adopted,
+    })
 }
 
-/// Makes `link` a symbolic link to `target`. `Ok(Some(why))` when a real folder or file is at `link` (left alone).
-fn link(link: &Path, target: &Path) -> Result<Option<String>, String> {
+/// Makes `link` a symbolic link to `target`; returns the `.crate` files adopted from a real folder that was at `link`.
+fn link(link: &Path, target: &Path, cargo_home: &Path, home: Option<&Path>) -> Result<u64, String> {
+    let mut adopted = 0;
     match std::fs::symlink_metadata(link) {
         Ok(m) if m.file_type().is_symlink() => {
             if std::fs::read_link(link).is_ok_and(|t| t == target) {
-                return Ok(None);
+                return Ok(0);
             }
             std::fs::remove_file(link).map_err(|e| format!("cannot replace the link {}: {e}", link.display()))?;
         }
-        Ok(_) => return Ok(Some(format!("{} is a real folder or file, not a link", link.display()))),
+        Ok(m) if m.is_dir() => {
+            let mut budget = ENTRY_BUDGET;
+            adopted =
+                adopt(link, target, &mut budget).map_err(|e| format!("cannot move {} into {}: {e}", link.display(), target.display()))?;
+            crate::safe_remove::remove_in_mount(cargo_home, link, home)
+                .map_err(|e| format!("cannot remove {} after copying it ({e})", link.display()))?;
+        }
+        Ok(_) => return Err(format!("{} is a file, not a folder or a link", link.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot read {}: {e}", link.display())),
     }
     symlink(target, link).map_err(|e| format!("cannot link {} to {}: {e}", link.display(), target.display()))?;
-    Ok(None)
+    Ok(adopted)
+}
+
+/// Copies what `to` lacks from the folder `from` (files only, links skipped, bounded), each file under a temporary name and then
+/// renamed, so a half-copied file is never read as a crate. Returns the `.crate` files copied.
+fn adopt(from: &Path, to: &Path, budget: &mut u32) -> std::io::Result<u64> {
+    std::fs::create_dir_all(to)?;
+    let mut crates = 0;
+    for e in std::fs::read_dir(from)?.flatten() {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        let kind = e.file_type()?;
+        if kind.is_dir() {
+            crates += adopt(&src, &dst, budget)?;
+        } else if kind.is_file() && !dst.exists() {
+            let part = dst.with_extension("adopting");
+            std::fs::copy(&src, &part)?;
+            std::fs::rename(&part, &dst)?;
+            if dst.extension().is_some_and(|x| x == "crate") {
+                crates += 1;
+            }
+        }
+    }
+    Ok(crates)
 }
 
 #[cfg(unix)]
@@ -251,7 +288,7 @@ mod tests {
         let line = r.line("s1", "/m/cargo-s1");
         assert_eq!(
             line,
-            "cargo-downloads: lane=s1 outcome=hit crates=2 mb=0 cap_mb=3221 dir=/m/cargo-s1"
+            "cargo-downloads: lane=s1 outcome=hit crates=2 mb=0 adopted=0 cap_mb=3221 dir=/m/cargo-s1"
         );
     }
 
@@ -268,19 +305,45 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_real_folder_where_a_link_belongs_is_left_alone_and_said() {
+    fn what_the_job_already_downloaded_is_added_to_the_lane_and_the_folder_becomes_a_link() {
         let (_d, mount, kept, cargo_home) = setup();
+        // `./dev` built from source before this step: the job's own Cargo wrote real folders, and the lane already has one of the crates.
         put(&cargo_home.join("registry/cache/index.crates.io-x/mine-1.0.0.crate"), 5);
+        put(&cargo_home.join("registry/cache/index.crates.io-x/both-1.0.0.crate"), 7);
+        put(&cargo_home.join("registry/index/index.crates.io-x/.cache/m/i/mine"), 3);
+        put(&kept.join("registry/cache/index.crates.io-x/both-1.0.0.crate"), 11);
         let r = keep(&mount, &kept, &cargo_home, CAP_BYTES, None).unwrap();
+        assert_eq!((r.outcome.clone(), r.crates, r.adopted), (Outcome::Hit, 1, 1), "{r:?}");
+        assert!(cargo_home.join("registry/cache").is_symlink() && cargo_home.join("registry/index").is_symlink());
+        assert!(kept.join("registry/cache/index.crates.io-x/mine-1.0.0.crate").is_file(), "adopted");
         assert!(
-            matches!(r.outcome, Outcome::NotLinked(ref why) if why.contains("registry/cache")),
-            "{r:?}"
+            kept.join("registry/index/index.crates.io-x/.cache/m/i/mine").is_file(),
+            "the index too"
+        );
+        assert_eq!(
+            std::fs::metadata(kept.join("registry/cache/index.crates.io-x/both-1.0.0.crate"))
+                .unwrap()
+                .len(),
+            11,
+            "kept wins"
         );
         assert!(
-            cargo_home.join("registry/cache/index.crates.io-x/mine-1.0.0.crate").is_file(),
-            "nothing of it is deleted"
+            std::fs::read_dir(kept.join("registry/cache/index.crates.io-x"))
+                .unwrap()
+                .flatten()
+                .all(|e| e.path().extension().is_some_and(|x| x == "crate")),
+            "no temporary file is left"
         );
-        assert!(cargo_home.join("registry/index").is_symlink(), "the other folder is still linked");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_where_a_folder_belongs_is_an_error_and_nothing_is_deleted() {
+        let (_d, mount, kept, cargo_home) = setup();
+        put(&cargo_home.join("registry/cache"), 5);
+        let e = keep(&mount, &kept, &cargo_home, CAP_BYTES, None).unwrap_err();
+        assert!(e.contains("is a file"), "{e}");
+        assert!(cargo_home.join("registry/cache").is_file());
     }
 
     #[test]
