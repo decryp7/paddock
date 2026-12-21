@@ -2846,7 +2846,7 @@ test('the breaker: the probe comes first, and every actions/cache step of dev-to
   assert.equal(dtc[0].id, 'probe', 'the probe is the first step, before any cache call');
   assert.match(dtc[0].run, /dev-tool-cache\.sh" probe/);
   const cacheSteps = [...dtc, ...stepsOf(loadAction('node-caches'))].filter((st) => /^actions\/cache(?:\/(?:save|restore))?@/.test(st.uses ?? ''));
-  assert.equal(cacheSteps.length, 5, 'restore, save and confirm of the tool, npm and Angular: the finder sees them all');
+  assert.equal(cacheSteps.length, 7, 'restore, save and confirm of the tool, npm and Angular, and the restore-only variants of npm and Angular: the finder sees them all');
   for (const st of cacheSteps) assert.match(st.if ?? '', down, `${st.id}: skipped when the cache service is down`);
   // Positive control: a cache step without the guard is seen.
   assert.doesNotMatch("runner.os == 'Linux'", down);
