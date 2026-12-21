@@ -58,11 +58,3 @@ decision follows that; the cost is about 1.5 agent-days, inside common practice,
   step survives into the next step; the hit rates and times of the three caches on the runners' `cache.s3` (RustFS; buckets, expiry and the Windows zstd limit are in docs/dev-setup.md, "CI's Actions cache"); the per-lane 10 GB cap against
   d-gtr9's disk. Each needs one CI run there; until then the lane falls back to a job-private folder when the holder cannot be started.
 - Angular's and npm's saves happen in `actions/cache`'s post step; a failed save is a warning in that step's log, not in the summary.
-
-## Amendment 2026-12-21 (proposed): Cargo's downloads are a lane's second kept folder
-
-A Linux job downloaded the same 300 to 540 crates in every fresh container (CI runs 11293 and 11297). Cargo's `registry/index` and
-`registry/cache` are now kept in `<mount>/cargo-<lane>` (`ci_cargo_downloads::lane_cargo_dir`), the lane's own folder beside
-`sccache-<lane>` and never below it (sccache's LRU would evict it). It is per lane, not one folder for all lanes: Cargo's package-cache lock
-would make a shared folder safe, but decision 1 above says no writable folder is shared between concurrent lanes, and a lane's folder needs
-no lock. The register entry is `cargo-downloads` in docs/kept-folders.toml. Measured: docs/benchmarks.md, "Kept Cargo downloads on a Linux lane".

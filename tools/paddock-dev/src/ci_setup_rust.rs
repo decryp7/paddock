@@ -1175,12 +1175,25 @@ impl Step<'_> {
         };
         let dir = crate::ci_cargo_downloads::lane_cargo_dir(mount, lane);
         let home = self.path_var("HOME").map(PathBuf::from);
+        // The hashes every lockfile of the checkout names: a kept crate is used only when it matches one (ER-51).
+        let workspace = self
+            .path_var("GITHUB_WORKSPACE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        let (expected, lockfiles) = crate::ci_cargo_downloads::lock_checksums(&workspace);
+        self.say(format!(
+            "cargo-downloads: {} crate hashes from {lockfiles} Cargo.lock file(s) below {}",
+            expected.len(),
+            workspace.display()
+        ));
         match crate::ci_cargo_downloads::keep(
             Path::new(mount),
             Path::new(&dir),
             Path::new(&cargo_home),
             crate::ci_cargo_downloads::CAP_BYTES,
             home.as_deref(),
+            &expected,
         ) {
             Ok(report) => {
                 self.say(report.line(lane, &dir));
