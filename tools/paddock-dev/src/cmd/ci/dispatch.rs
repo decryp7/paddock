@@ -159,6 +159,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                     token: &token,
                 },
                 &probe_req,
+                &read,
                 &mut dispatch::system_clock(),
                 &mut log,
                 None,

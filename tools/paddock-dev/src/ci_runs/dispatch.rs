@@ -10,10 +10,13 @@
 //! `uses: ./.gitea/workflows/<file>` calls; other text of the file (steps, `runner.os` tests) does not count. The token is read
 //! from `GITEA_TOKEN`, travels in a header only and is printed nowhere.
 //!
-//! **Trials yield to trains** (2026-11-27, the "trains first" rule): a dispatch that is not a train's (a trial, a member, a manual run)
-//! first waits while a `train/*` run of the same workflow is queued or running ([`TrainFirstProbe`]), bounded by `--max`, whatever
-//! runner classes the workflow uses: trial 9247 took all six Linux slots of d-gtr9 while train run 9248 queued. A train never waits
-//! for a trial.
+//! **Trials yield to trains** (2026-11-27, the "trains first" rule): a dispatch that is not a landing's (a trial, a member, a manual run,
+//! a `run-test` stress run) first waits while a run that goes first (a landing, a rule 54 throwaway) is queued or running ([`TrainFirstProbe`]),
+//! bounded by `--max`: one of the same workflow (trial 9247 took all six Linux slots of d-gtr9 while train run 9248 queued), or of ANY workflow
+//! that uses a single-machine runner class (macOS, Windows) this workflow uses too (two Windows stress runs held the one Windows runner for
+//! 35 minutes while a landing's jobs queued, 2026-12-22). The classes are the ones [`classes_of`] reads, the same reader that
+//! [`log_in_flight`] uses (one reader, ER-22). A landing never waits for a trial or a stress run. The wait is logged with the run it waits
+//! behind and for how long.
 
 use super::client::{Client, RunInfo};
 use crate::health::{Health, Ready, wait_held};
@@ -167,6 +170,21 @@ pub(super) fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, S
 struct TrainFirstProbe<'a, 'b> {
     client: &'a mut Client<'b>,
     workflow: String,
+    /// The single-machine classes `workflow` uses ([`classes_of`]); a run that goes first on one of them holds this dispatch too.
+    wanted: BTreeSet<RunnerClass>,
+    read: ReadWorkflow<'a>,
+    /// The run the dispatch waited behind first and for the last time (for the wait's log line).
+    behind: Option<String>,
+}
+
+impl TrainFirstProbe<'_, '_> {
+    /// Whether `r`, a run that goes first, holds this dispatch: the same workflow, or a workflow that shares a single-machine class.
+    /// A workflow file that is not in this checkout cannot be classified: it holds nothing (as in [`in_flight`]).
+    fn holds(&self, r: &RunInfo) -> bool {
+        goes_first(r)
+            && (r.workflow() == self.workflow
+                || classes_of(r.workflow(), self.read).is_ok_and(|theirs| theirs.intersection(&self.wanted).next().is_some()))
+    }
 }
 
 impl Probe for TrainFirstProbe<'_, '_> {
@@ -178,16 +196,23 @@ impl Probe for TrainFirstProbe<'_, '_> {
     }
     fn poll(&mut self) -> Result<Poll, String> {
         let runs = unfinished_runs(self.client)?;
-        Ok(match runs.iter().find(|r| goes_first(r) && r.workflow() == self.workflow) {
-            None => Poll::Done(format!("no landing or rule-54 run of {} is queued or running", self.workflow)),
-            Some(r) => Poll::Pending(format!(
-                "{} run {} ({}, {}) on {} goes first",
-                super::role::of_run(r).name(),
-                r.id,
-                r.workflow(),
-                r.status,
-                r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
+        Ok(match runs.iter().find(|r| self.holds(r)) {
+            None => Poll::Done(format!(
+                "no landing or rule-54 run that holds {} is queued or running",
+                self.workflow
             )),
+            Some(r) => {
+                let line = format!(
+                    "{} run {} ({}, {}) on {} goes first",
+                    super::role::of_run(r).name(),
+                    r.id,
+                    r.workflow(),
+                    r.status,
+                    r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
+                );
+                self.behind.get_or_insert_with(|| line.clone());
+                Poll::Pending(line)
+            }
         })
     }
     fn next_step(&self) -> String {
@@ -330,7 +355,7 @@ pub fn run(
         return Ok(Dispatched::RunnerOffline { runners });
     }
     if !super::role::of_dispatch(&req.git_ref, req.landing).goes_first() {
-        match yield_to_trains(http, target, req, clock, log, health)? {
+        match yield_to_trains(http, target, req, read, clock, log, health)? {
             Ok(yielded) => waited = yielded,
             Err(ended) => return Ok(ended),
         }
@@ -401,19 +426,31 @@ pub fn yield_to_trains(
     http: &mut dyn Http,
     target: &Target<'_>,
     req: &Request,
+    read: ReadWorkflow<'_>,
     clock: &mut dyn Clock,
     log: &mut dyn Write,
     mut health: Option<&mut Health<'_>>,
 ) -> Result<Result<Duration, Dispatched>, String> {
     let before = clock.elapsed();
     let mut client = Client::new(http, target.server, target.repo, target.token);
+    // A workflow file that cannot be classified waits for runs of its own workflow only, as before.
+    let wanted = classes_of(&req.workflow, read).unwrap_or_default();
     let mut probe = TrainFirstProbe {
         client: &mut client,
         workflow: req.workflow.clone(),
+        wanted,
+        read,
+        behind: None,
     };
     match wait_held(&mut probe, health.as_deref_mut(), clock, req.max, req.interval, log) {
         // The wait's own time (the clock also counts a health hold before it); a class wait later reports the clock's total.
-        Outcome::Done { .. } => Ok(Ok(clock.elapsed() - before)),
+        Outcome::Done { .. } => {
+            let waited = clock.elapsed() - before;
+            if let Some(who) = &probe.behind {
+                let _ = writeln!(log, "dispatch: {} waited {} behind {who}", req.workflow, fmt_duration(waited));
+            }
+            Ok(Ok(waited))
+        }
         Outcome::TimedOut { .. } if health.as_deref().is_some_and(|h| !h.down_now().is_empty()) => {
             Ok(Err(service_down(&req.workflow, health.as_deref(), req.max, log)))
         }
@@ -1213,7 +1250,7 @@ mod tests {
         };
         let ask = |http: &mut Script| {
             let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-            let r = yield_to_trains(http, &target, &req, &mut clock, &mut log, None);
+            let r = yield_to_trains(http, &target, &req, &files, &mut clock, &mut log, None);
             (r, String::from_utf8(log).unwrap())
         };
         let mut held = Script::new(vec![train_run(9248, "linux.yml", "queued")]);
@@ -1240,6 +1277,54 @@ mod tests {
         // ... and a train run of ANOTHER workflow does not hold a trial.
         let mut http = Script::new(vec![train_run(9249, "mac.yml", "queued")]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
+        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+    }
+
+    /// A run on `git_ref` of workflow `wf`, as the run list shows it.
+    fn run_of(id: u64, wf: &str, git_ref: &str, status: &str) -> Value {
+        json!({"total_count": 1, "workflow_runs": [{
+            "id": id, "path": format!("{wf}@{git_ref}"), "status": status, "event": "workflow_dispatch"
+        }]})
+    }
+
+    /// 2026-12-22: two Windows stress runs held the one Windows runner for 35 minutes while a landing's jobs queued. A stress run (any
+    /// workflow that uses the same single-machine class) now waits behind a landing that is queued or running; shape 1 of the fixture.
+    #[test]
+    fn a_stress_run_waits_for_a_landing_that_uses_the_same_single_machine_runner() {
+        // The landing's workflow (planned.yml: macOS and Windows legs) is queued on a train ref; the stress workflow (matrix.yml) has a
+        // Windows leg: it is not sent, and the log names the run it waits behind.
+        let mut http = Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
+        let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
+        assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
+        assert!(log.contains("landing run 11400") && log.contains("planned.yml"), "{log}");
+        assert!(http.posts.is_empty(), "nothing is dispatched while the landing holds the runner");
+        // Positive control: once the landing is gone the same stress run goes, and says how long it waited and behind which run.
+        let mut http = Script::new(vec![
+            run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "in_progress"),
+            runs(&[]),
+        ]);
+        let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
+        assert!(
+            matches!(r.unwrap(), Dispatched::Yes { waited } if waited >= Duration::from_secs(15)),
+            "{log}"
+        );
+        assert!(
+            log.contains("matrix.yml waited") && log.contains("behind") && log.contains("run 11400"),
+            "{log}"
+        );
+        assert_eq!(http.posts.len(), 1);
+    }
+
+    /// Shape 2: only stress is running, so the landing goes at once and asks nothing; a Linux-only run ignores a landing on other runners.
+    #[test]
+    fn a_landing_never_waits_for_stress_and_a_run_on_other_runners_ignores_a_landing() {
+        let mut http = Script::new(vec![run_of(11401, "matrix.yml", "refs/heads/run-test/x", "in_progress")]);
+        let (r, log) = go_ref(&mut http, "planned.yml", "train/2026-12-22-b");
+        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert!(log.contains("not waiting") && log.contains("11401"), "it only logs the stress run in flight: {log}");
+        // A Linux-only workflow shares no single-machine class with the landing: it goes at once.
+        let mut http = Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
+        let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/run-test/x");
         assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
     }
 
