@@ -138,22 +138,27 @@ fn lands_merge_spec<'a>(branch: &str, main: &'a str) -> crate::merge_check::tool
     }
 }
 
+/// Whether a commit message carries a marker that makes CI skip the commit (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`,
+/// `[actions skip]`, in any letter case: the list of `conformance/ci/request-tag.mjs`).
+fn has_ci_skip_marker(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"]
+        .iter()
+        .any(|m| lower.contains(m))
+}
+
 /// Whether `message` is exactly the one `land`'s own merge of main writes for `branch`: the message `merge_main` builds from the same
-/// spec (`main_parent` is main's full commit), byte for byte, followed by nothing but `Reverted: <path>: <reason>` answer lines. Any other
-/// text, trailer (in any letter case), skip marker or `Co-Authored-By` makes it a different message.
-pub fn is_lands_merge_message(message: &str, branch: &str, main_parent: &str) -> bool {
-    if main_parent.len() < 9 {
+/// spec (`main_parent` is main's full commit) with `answers` as the lines the merge check regenerated for that merge (`answer_lines`, the
+/// one owner of them: `Reverted:` and the `Hunks-dropped:` lines carried from the member's own commits), byte for byte. Any other text,
+/// trailer (in any letter case), `Co-Authored-By` or CI skip marker, in the message or in an answer, makes it a different message.
+pub fn is_lands_merge_message(message: &str, branch: &str, main_parent: &str, answers: &[String]) -> bool {
+    if main_parent.len() < 9 || has_ci_skip_marker(message) || answers.iter().any(|l| has_ci_skip_marker(l)) {
         return false;
     }
     let spec = lands_merge_spec(branch, main_parent);
-    let expected = spec.message(&spec.lines());
-    let (message, expected) = (message.trim_end(), expected.trim_end());
-    let Some(rest) = message.strip_prefix(expected) else { return false };
-    rest.lines().skip(usize::from(rest.starts_with('\n'))).all(|l| {
-        l.strip_prefix("Reverted: ")
-            .and_then(|r| r.split_once(": "))
-            .is_some_and(|(path, why)| !path.trim().is_empty() && !why.trim().is_empty())
-    }) && (rest.is_empty() || rest.starts_with('\n'))
+    let mut lines = spec.lines();
+    lines.extend(answers.iter().cloned());
+    message.trim_end() == spec.message(&lines).trim_end()
 }
 
 /// What a passing slim push check says for its step's end event: the rows it left to the landing CI run (the `skip` lines of its table
@@ -563,7 +568,29 @@ impl Ports for Real {
             return Ok(false);
         }
         let message = self.git_ok("head-message", &root, &["log", "-1", "--format=%B", head])?;
-        if !is_lands_merge_message(&message, branch, other) {
+        // The answers the merge check gives this merge: asked through the one entry (`tool_merge::merge`) of a commit with the same parents
+        // and tree and the message before any answer, as `merge_main` asked them (an answered finding is no finding).
+        let spec = lands_merge_spec(branch, other);
+        let tree = self.git_ok("head-tree", &root, &["rev-parse", "--verify", &format!("{head}^{{tree}}")])?;
+        let mut maker = crate::merge_check::tool_merge::TreeMaker {
+            git: |args: &[&str]| {
+                let ran = self.git("answer-probe", &root, args, GIT_MAX)?;
+                Ok(crate::merge_check::tool_merge::Ran {
+                    ok: ran.code == Some(0),
+                    out: ran.text(),
+                    err: String::new(),
+                })
+            },
+            tree,
+            first: p1.to_string(),
+            second: p2.to_string(),
+        };
+        let answers =
+            match crate::merge_check::tool_merge::merge(&mut maker, &root, &spec, &crate::merge_check::answer_lines, &mut |_, _| ())? {
+                crate::merge_check::tool_merge::Merged::Made { answered, .. } => answered,
+                _ => return Ok(false),
+            };
+        if !is_lands_merge_message(&message, branch, other, &answers) {
             return Ok(false);
         }
         let ran = self.git("merge-tree", &root, &["merge-tree", "--write-tree", cleared_parent, other], GIT_MAX)?;
@@ -1526,7 +1553,7 @@ mod tests {
                 "--no-ff",
                 "-m",
                 &format!(
-                    "Merge origin/main ({}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\nReverted: a.txt: why",
+                    "Merge origin/main ({}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}",
                     &main[..9]
                 ),
                 "main",
@@ -1556,6 +1583,20 @@ mod tests {
             !p.merges_cleared(&worded, cleared, &main, "fix/x").unwrap(),
             "another subject, same content"
         );
+        // The very same merge with an answer line the check does not regenerate for it (a `Reverted:` that explains nothing, and one
+        // carrying a skip marker): refused, though the merge's content is the clean one.
+        for (n, extra) in ["Reverted: a.txt: why", "Reverted: a.txt: [ci skip]", "Hunks-dropped: a.txt: why"]
+            .into_iter()
+            .enumerate()
+        {
+            git_in(dir, &["checkout", "-q", "-B", &format!("answered{n}"), &x]);
+            git_in(
+                dir,
+                &["merge", "-q", "--no-ff", "-m", &format!("{}{extra}\n", message("fix/x")), "main"],
+            );
+            let answered = git_in(dir, &["rev-parse", "HEAD"]);
+            assert!(!p.merges_cleared(&answered, cleared, &main, "fix/x").unwrap(), "{extra}");
+        }
         // The same merge with an edit folded in: its tree is not the clean merge of its parents.
         git_in(dir, &["checkout", "-q", "-B", "edited", &x]);
         git_in(dir, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
@@ -1615,54 +1656,90 @@ mod tests {
         assert_eq!(merge_parents("x a b", "h"), None);
     }
 
-    /// Only the message `land`'s own merge writes counts for a cleared head: its subject names main's commit and the branch, no `[skip ci]`,
-    /// and no trailer but the merge's own.
+    /// Only the message `land`'s own merge writes counts for a cleared head: its subject names main's commit and the branch, its trailers are
+    /// the spec's, and what follows is exactly the answers the merge check regenerates for that merge (`Reverted:` and the `Hunks-dropped:`
+    /// lines carried from the member's own commits), never a CI skip marker, never another line.
     #[test]
     fn only_lands_own_merge_message_is_accepted() {
         let main = "0123456789abcdef0123456789abcdef01234567";
         let spec_msg = format!("Merge origin/main (012345678) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n");
-        assert!(is_lands_merge_message(&spec_msg, "fix/x", main));
-        assert!(is_lands_merge_message(
-            &format!("{spec_msg}Reverted: a.txt: why\nReverted: b/c.rs: another why\n"),
-            "fix/x",
-            main
-        ));
-        let bad_cases = [
-            "Merge main\n".to_string(),
-            "Merge origin/main (012345678) into fix/x\n".to_string(),
-            format!("Merge origin/main (012345678) into fix/y\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
-            format!("Merge origin/main (999999999) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
-            spec_msg.replace("fix/x\n", "fix/x [skip ci]\n"),
-            format!("{spec_msg}body [skip ci]\n"),
-            format!("{spec_msg}[ci skip]\n"),
-            format!("{spec_msg}[no ci]\n"),
-            format!("{spec_msg}[skip actions]\n"),
-            format!("{spec_msg}Co-Authored-By: someone <a@b.c>\n"),
-            format!("{spec_msg}Paddock-Reland: r1\n"),
-            format!("{spec_msg}paddock-reland: r1\n"),
-            format!("{spec_msg}paddock-member: fix/z\n"),
-            format!("{spec_msg}Paddock-Trial-Activate: dyno\n"),
-            format!("{spec_msg}Reverted: \n"),
-            format!("{spec_msg}Reverted: a.txt\n"),
-            format!("{spec_msg}Reverted:  : why\n"),
-            format!("{spec_msg}Reverted: a.txt:   \nReverted: b.txt: why\n"),
-            format!("{spec_msg}reverted: a.txt: why\n"),
-            format!("{spec_msg}\nfree text\n"),
-            spec_msg.replace("Member: main\n", "Member: fix/z\n"),
-            spec_msg.replace(main, "ffffffffffff"),
-            spec_msg.replace("Paddock-Member:", "paddock-member:"),
-            format!("{}Reverted: a.txt: why\n", spec_msg.trim_end()),
+        let none: Vec<String> = Vec::new();
+        assert!(is_lands_merge_message(&spec_msg, "fix/x", main, &none));
+        // The answers the check regenerated, written in its order: `Reverted:` and a carried `Hunks-dropped:` line.
+        let answers = vec![
+            "Reverted: a.txt: why".to_string(),
+            "Hunks-dropped: b/c.rs: the branch removed it on purpose".to_string(),
         ];
+        let answered = format!("{spec_msg}{}\n", answers.join("\n"));
+        assert!(
+            is_lands_merge_message(&answered, "fix/x", main, &answers),
+            "carried Hunks-dropped lines are the merge's own"
+        );
+        let bad_cases = [
+            ("Merge main\n".to_string(), none.clone()),
+            ("Merge origin/main (012345678) into fix/x\n".to_string(), none.clone()),
+            (
+                format!("Merge origin/main (012345678) into fix/y\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
+                none.clone(),
+            ),
+            (
+                format!("Merge origin/main (999999999) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
+                none.clone(),
+            ),
+            (spec_msg.replace("fix/x\n", "fix/x [skip ci]\n"), none.clone()),
+            (format!("{spec_msg}body [skip ci]\n"), none.clone()),
+            (format!("{spec_msg}[ci skip]\n"), none.clone()),
+            (format!("{spec_msg}[NO CI]\n"), none.clone()),
+            (format!("{spec_msg}[skip actions]\n"), none.clone()),
+            (format!("{spec_msg}[actions skip]\n"), none.clone()),
+            (format!("{spec_msg}Co-Authored-By: someone <a@b.c>\n"), none.clone()),
+            (format!("{spec_msg}Paddock-Reland: r1\n"), none.clone()),
+            (format!("{spec_msg}paddock-reland: r1\n"), none.clone()),
+            (format!("{spec_msg}paddock-member: fix/z\n"), none.clone()),
+            (format!("{spec_msg}Paddock-Trial-Activate: dyno\n"), none.clone()),
+            (format!("{spec_msg}\nfree text\n"), none.clone()),
+            (spec_msg.replace("Member: main\n", "Member: fix/z\n"), none.clone()),
+            (spec_msg.replace(main, "ffffffffffff"), none.clone()),
+            (spec_msg.replace("Paddock-Member:", "paddock-member:"), none.clone()),
+            // A line the check does not regenerate, whatever its shape, is not the merge's own.
+            (format!("{spec_msg}Reverted: a.txt: why\n"), none.clone()),
+            (format!("{spec_msg}Hunks-dropped: a.txt: why\n"), none.clone()),
+            // Answers the message lacks, in another order, or changed.
+            (spec_msg.clone(), answers.clone()),
+            (format!("{spec_msg}{}\n{}\n", answers[1], answers[0]), answers.clone()),
+            (
+                format!("{spec_msg}Reverted: a.txt: other why\nHunks-dropped: b/c.rs: x\n"),
+                answers.clone(),
+            ),
+            (format!("{answered}Reverted: z.txt: more\n"), answers.clone()),
+            (format!("{}{}\n", spec_msg.trim_end(), answers[0]), vec![answers[0].clone()]),
+        ];
+        for (bad, regenerated) in &bad_cases {
+            assert!(
+                !is_lands_merge_message(bad, "fix/x", main, regenerated),
+                "{bad:?} against {regenerated:?}"
+            );
+        }
+        // The same answer carrying a skip marker is refused even when the check regenerated exactly that line.
+        let marked = vec!["Reverted: a.txt: [ci skip]".to_string()];
+        assert!(
+            !is_lands_merge_message(&format!("{spec_msg}{}\n", marked[0]), "fix/x", main, &marked),
+            "a skip marker in an answer"
+        );
+        let marked_hunks = vec!["Hunks-dropped: a.txt: [skip ci] reason".to_string()];
+        assert!(!is_lands_merge_message(
+            &format!("{spec_msg}{}\n", marked_hunks[0]),
+            "fix/x",
+            main,
+            &marked_hunks
+        ));
         // A main commit of fewer than nine characters names nothing (the subject carries nine); nine is the shortest that does.
         let short8 = &main[..8];
         let short_msg = format!("Merge origin/main ({short8}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {short8}\n");
-        assert!(!is_lands_merge_message(&short_msg, "fix/x", short8), "eight characters");
+        assert!(!is_lands_merge_message(&short_msg, "fix/x", short8, &none), "eight characters");
         let nine = &main[..9];
         let nine_msg = format!("Merge origin/main ({nine}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {nine}\n");
-        assert!(is_lands_merge_message(&nine_msg, "fix/x", nine), "nine characters");
-        for bad in &bad_cases {
-            assert!(!is_lands_merge_message(bad, "fix/x", main), "{bad:?}");
-        }
+        assert!(is_lands_merge_message(&nine_msg, "fix/x", nine, &none), "nine characters");
     }
 
     /// P1-3: the second `prepare` of one landing (round 2, after main moved) reuses the slot this world holds; with one slot a second claim
