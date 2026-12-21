@@ -32,9 +32,6 @@ no_test_cache = ["crate:tools/paddock-dev"]
 [switch]
 green_runs = [11340, 11379]
 
-# The OS build of each runner class (ADR 0116 D5, amended 2026-12-21: the build is compared, not only reported). A record counts only when the
-# build it was made on is the build of the runner that reads it: a runner reading its own class compares with what it observes (`uname -sr`);
-# a plan job reading another class compares with the entry here, and a class with no entry is never reused (undecided, ER-33). The record
-# step prints `this <class> runner's OS build is ...` for the value to declare. Declare an entry only from that line of a CI run's log.
-# [runner_builds]
-# "macOS-ARM64" = "..."
+# Only the Linux class is reused (tools/paddock-dev/src/test_cache/key.rs `REUSED_CLASSES`): macOS and Windows are hosts whose OS build,
+# compiler and SDK nobody pins, so their records are never read. Host reuse would need the `sw_vers` build plus the clang version on macOS, and
+# the UBR plus the MSVC and SDK versions on Windows, each in the key (amendment 0116-switch-counts-landing-runs-2026-12-21).
