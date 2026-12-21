@@ -161,12 +161,12 @@ pub fn working_tree(root: &Path) -> impl Fn(&str) -> Result<Option<String>, Stri
     }
 }
 
-/// The projects with a declared smoke set.
 /// The projects whose contract declares `graph.whole`.
 pub fn whole_declared(decls: &BTreeMap<String, ProjectDecl>) -> BTreeSet<String> {
     decls.iter().filter(|(_, d)| d.whole).map(|(id, _)| id.clone()).collect()
 }
 
+/// The projects with a declared smoke set.
 pub fn smoke_declared(decls: &BTreeMap<String, ProjectDecl>) -> BTreeSet<String> {
     decls.iter().filter(|(_, d)| d.smoke.is_some()).map(|(id, _)| id.clone()).collect()
 }
