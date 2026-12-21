@@ -15,6 +15,7 @@ fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -
         spec: None,
         project: None,
         stress: Some(stress),
+        load: 1,
         git_ref: git_ref.into(),
         max: max.into(),
         repo: "example/paddock".into(),
@@ -42,6 +43,7 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("workspace", "tools/paddock-dev"),
             ("filter", "test(=a::b)"),
             ("stress", "3"),
+            ("load", "1"),
             ("app", ""),
             ("spec", ""),
             ("project", "")
@@ -471,6 +473,7 @@ fn a_browser_request_is_checked_and_sent_as_the_declared_inputs() {
             "workspace=",
             "filter=",
             "stress=100",
+            "load=0",
             "app=dyno",
             "spec=e2e/flows.spec.ts:743",
             "project=webkit"
@@ -856,4 +859,74 @@ fn every_status_line_of_every_recorded_log_is_read_by_a_reader() {
         unread.len(),
         unread.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
     );
+}
+
+// ---- the load beside the stress run (decision 851) ----
+
+#[test]
+fn the_stress_load_lines_of_a_job_log_are_read_with_their_runner_timestamps() {
+    let log = "2026-12-22T01:00:00.0000000Z stress-load: plan: 20 iteration(s)\n\
+               2026-12-22T01:00:09.0000000Z stress-load: cpu busy: mean 91.0% p90 99.0% over 12 samples (every 2 s); load alive in 12 of them\n\
+               2026-12-22T01:00:09.0000001Z stress-load: load passes: started 2, completed 1, failing tests 1\n\
+               2026-12-22T01:00:09.0000002Z stress-load: load failure: paddock-ipc::it x::y (load copy 1, pass 1)\n\
+               2026-12-22T01:00:09.0000003Z stress-load: load running: yes\n";
+    let l = read_load(log);
+    assert_eq!(l.running, Some(true));
+    assert!(l.cpu.as_deref().is_some_and(|c| c.starts_with("cpu busy: mean 91.0%")));
+    assert!(l.passes.as_deref().is_some_and(|c| c.contains("completed 1")));
+    assert_eq!(l.failures, ["paddock-ipc::it x::y (load copy 1, pass 1)"]);
+    assert_eq!(read_load("nothing here\n"), LoadRead::default());
+    assert_eq!(read_load("stress-load: load running: no\n").running, Some(false));
+    assert_eq!(read_load("stress-load: load running: none asked\n").running, Some(false));
+}
+
+/// A green run that asked for load and does not show it running is not measured; red stays red; no load asked stays green.
+#[test]
+fn a_green_stress_run_without_its_load_is_not_measured_and_the_other_verdicts_are_kept() {
+    let base = |v: Verdict, running: Option<bool>| RunReport {
+        run: 1,
+        job: None,
+        job_url: None,
+        job_error: None,
+        stress: StressLog::default(),
+        artifact: None,
+        asked: 20,
+        head: String::new(),
+        counts: Counts::Results,
+        differences: Vec::new(),
+        ran: Ok(Vec::new()),
+        load: LoadRead {
+            running,
+            ..LoadRead::default()
+        },
+        verdict: v,
+    };
+    let mut r = base(Verdict::Green, None);
+    r.require_load(1);
+    assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "no load line, no green");
+    let mut r = base(Verdict::Green, Some(false));
+    r.require_load(2);
+    assert!(matches!(r.verdict, Verdict::NotMeasured(_)));
+    let mut r = base(Verdict::Green, Some(true));
+    r.require_load(1);
+    assert_eq!(r.verdict, Verdict::Green);
+    let mut r = base(Verdict::Green, None);
+    r.require_load(0);
+    assert_eq!(r.verdict, Verdict::Green, "no load asked");
+    let mut r = base(Verdict::Red, None);
+    r.require_load(1);
+    assert_eq!(r.verdict, Verdict::Red, "a red is a red with or without the load");
+}
+
+#[test]
+fn load_is_checked_and_sent_with_the_other_inputs() {
+    assert_eq!(check_load(0), Ok(0));
+    assert_eq!(check_load(2), Ok(2));
+    assert!(check_load(3).unwrap_err().contains("0 to 2"));
+    let r = parse(&ok_args()).unwrap();
+    assert_eq!(r.load, 1, "the default is one copy");
+    assert!(r.inputs().iter().any(|(k, v)| k == "load" && v == "1"));
+    let r = parse(&RunTestArgs { load: 0, ..ok_args() }).unwrap();
+    assert!(r.inputs().iter().any(|(k, v)| k == "load" && v == "0"));
+    assert!(parse(&RunTestArgs { load: 3, ..ok_args() }).is_err());
 }

@@ -80,6 +80,7 @@ fn problems(text: &str) -> Vec<String> {
             ("workspace", "WORKSPACE"),
             ("filter", "FILTER"),
             ("stress", "STRESS"),
+            ("load", "LOAD"),
             ("app", "APP"),
             ("spec", "SPEC"),
             ("project", "PROJECT"),
@@ -114,7 +115,7 @@ fn problems(text: &str) -> Vec<String> {
             .iter()
             .filter_map(|s| s["run"].as_str())
             .flat_map(str::lines)
-            .filter(|l| l.contains("cargo nextest run"))
+            .filter(|l| !l.trim_start().starts_with('#') && l.contains("ci stress-load"))
             .collect();
         match nextest.as_slice() {
             [line] => {
@@ -122,12 +123,13 @@ fn problems(text: &str) -> Vec<String> {
                 if step.is_none_or(|s| s["env"]["ACTIONS_RUNTIME_TOKEN"].as_str() != Some("")) {
                     p.push("the tests see the runner's cache token: set ACTIONS_RUNTIME_TOKEN: '' in the step's env".into());
                 }
+                // The nextest flags themselves (--profile ci, --retries 0, --no-tests=fail, --stress-count) are the command's, checked by its
+                // own tests (`stress_load::tests`); here the line must hand it every input.
                 for want in [
-                    "--profile ci",
-                    "--retries 0",
-                    "--stress-count \"$STRESS\"",
-                    "-E \"$FILTER\"",
-                    "--no-tests=fail",
+                    "--workspace \"$WORKSPACE\"",
+                    "--filter \"$FILTER\"",
+                    "--stress \"$STRESS\"",
+                    "--load \"${LOAD:-1}\"",
                 ] {
                     if !line.contains(want) {
                         p.push(format!("the nextest line lacks {want}"));
@@ -186,9 +188,9 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
             real.replacen("FILTER: ${{ inputs.filter }}", "FILTER: test(=x)", 1),
             "job env FILTER",
         ),
-        (real.replacen("--locked --retries 0 ", "--locked ", 1), "--retries 0"),
+        (real.replacen("--load \"${LOAD:-1}\"", "--load 0", 1), "--load"),
         (
-            real.replacen("-E \"$FILTER\"", "-E \"${{ inputs.filter }}\"", 1),
+            real.replacen("--filter \"$FILTER\"", "--filter \"${{ inputs.filter }}\"", 1),
             "splices an expression",
         ),
         (real.replacen("SPEC: ${{ inputs.spec }}", "SPEC: x", 1), "job env SPEC"),
@@ -371,27 +373,31 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
             continue;
         };
         let run_test = file.ends_with(WORKFLOW);
-        for p in leg_problems(&script, ws, run_test) {
-            out.push(format!("{file} {step:?}: {p}"));
-        }
         if run_test {
-            let line = script.lines().find(|l| l.contains("cargo nextest run")).unwrap_or_default();
-            // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too.
-            if !line.contains("--workspace") {
+            // run-test's leg is `./dev ci stress-load` (decision 851): it builds and runs the selection itself, with the workspace
+            // contract's flags and config read in-process (`stress_load::flags`, its own tests) and the job's credentials dropped from
+            // every cargo it starts. The workflow must name the workspace; the rest is the command's.
+            let line = script
+                .lines()
+                .find(|l| !l.trim_start().starts_with('#') && l.contains("ci stress-load"))
+                .unwrap_or_default();
+            if !line.contains("--workspace \"$WORKSPACE\"") {
                 out.push(format!(
-                    "{file}: its nextest run does not cover the whole workspace (--workspace), as CI's selections do"
+                    "{file}: its stress-load call does not take --workspace \"$WORKSPACE\": {line}"
                 ));
             }
-            // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with. The runner's
-            // cache token, which is in every step, is emptied in the step's env ([`problems`]).
-            for name in paddock_dev::ci_run::JOB_ENV_DROPPED
-                .into_iter()
-                .filter(|n| *n != "ACTIONS_RUNTIME_TOKEN")
+            if script
+                .lines()
+                .any(|l| !l.trim_start().starts_with('#') && l.contains("cargo nextest"))
             {
-                if !line.contains(&format!("env -u {name} ")) && !line.contains(&format!(" -u {name} ")) {
-                    out.push(format!("{file}: its tests see {name}; run nextest through `env -u {name}`"));
-                }
+                out.push(format!(
+                    "{file}: it starts cargo nextest itself; the stress-load command runs every nextest of the leg"
+                ));
             }
+            continue;
+        }
+        for p in leg_problems(&script, ws, run_test) {
+            out.push(format!("{file} {step:?}: {p}"));
         }
     }
     out
@@ -409,13 +415,13 @@ fn run_test_and_every_ci_test_leg_take_the_build_flags_from_the_workspace_contra
 #[test]
 fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
     // Positive controls (ER-33): each break of the real files is seen.
-    let cases: [(&str, &str, &str, &str); 5] = [
-        // The defect of run 10955: run-test builds without the contract's flags.
+    let cases: [(&str, &str, &str, &str); 3] = [
+        // run-test starts its own cargo again, outside the command that reads the contract (the defect of run 10955).
         (
             ".gitea/workflows/run-test.yml",
-            " ${nextest_args[@]+\"${nextest_args[@]}\"}",
-            "",
-            "reach no cargo command",
+            "ci stress-load --workspace \"$WORKSPACE\"",
+            "ci stress-load --workspace crates",
+            "does not take --workspace",
         ),
         // A CI leg that names a feature flag itself again.
         (
@@ -430,15 +436,6 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
             "--workspace tools/paddock-dev",
             "--workspace crates",
             "another workspace",
-        ),
-        // run-test without the config file an app's leg gets from the plan.
-        (".gitea/workflows/run-test.yml", " --with-config", "", "lacks --with-config"),
-        // run-test's tests see the download credential.
-        (
-            ".gitea/workflows/run-test.yml",
-            "-u PADDOCK_DEV_TOKEN ",
-            "",
-            "its tests see PADDOCK_DEV_TOKEN",
         ),
     ];
     for (file, from, to, want) in cases {
@@ -511,7 +508,10 @@ fn the_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_remove
         "{collect}"
     );
     let tests = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
-    let (rm, run) = (tests.find("rm -f target/nextest/ci/junit.xml"), tests.find("cargo nextest run"));
+    let (rm, run) = (
+        tests.find("rm -f target/nextest/ci/junit.xml"),
+        tests.find("ci stress-load --workspace"),
+    );
     assert!(rm.is_some() && run.is_some() && rm < run, "{tests}");
 }
 

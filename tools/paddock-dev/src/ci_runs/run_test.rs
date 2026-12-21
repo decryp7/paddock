@@ -38,17 +38,43 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The workflow file in `.gitea/workflows`.
 pub const WORKFLOW: &str = "run-test.yml";
 
 /// The inputs the command sends, besides the `dispatch_id` the dispatch adds: the workflow declares exactly these (a tree test holds
 /// the two equal, `tests/it/run_test_workflow.rs`).
-pub const INPUTS: [&str; 7] = ["os", "workspace", "filter", "stress", "app", "spec", "project"];
+pub const INPUTS: [&str; 8] = ["os", "workspace", "filter", "stress", "load", "app", "spec", "project"];
 
 /// The artifact the workflow uploads: the nextest log and the JUnit report of the run; for a browser test its log and the failed repeats' traces.
 pub const ARTIFACT: &str = "run-test-results";
+
+/// How long a run under load is waited on before the landings are asked again (a poll interval, not a limit).
+pub const YIELD_LOOK: Duration = Duration::from_secs(30);
+
+/// Ends run `run` because a landing holds its runner: its own cancel URL only, and a `not measured` report that says why (decision 851).
+fn yielded(
+    http: &mut dyn crate::http::Http,
+    a: &RunTestArgs,
+    token: &str,
+    run: u64,
+    who: &str,
+    end: &dyn Fn(&str),
+) -> Result<paddock_cli::Report, paddock_cli::CliError> {
+    let cancelled = match super::cancel::cancel_run(http, &a.server, &a.repo, token, run) {
+        Ok(c) => format!("{c:?}"),
+        Err(e) => format!("its cancel failed ({e}); cancel it by hand: ./dev ci cancel {run}"),
+    };
+    eprintln!("::notice::run-test: run {run} yields to {who}; cancelled: {cancelled}");
+    end("not measured");
+    let why = format!("yielded to a landing: {who}; run {run} was cancelled so the landing keeps its runner");
+    Ok(paddock_cli::Report::new(
+        json!({"run": run, "verdict": {"not_measured": why}, "yielded_to": who}),
+        format!("run {run}: not measured: {why}\nverdict: not measured: {why}"),
+    )
+    .with_exit(Verdict::NotMeasured(why).exit()))
+}
 
 /// How often the run is looked at while it runs: a poll interval, not a time limit (the one limit is --max).
 pub const POLL: Duration = Duration::from_secs(15);
@@ -57,6 +83,9 @@ pub const POLL: Duration = Duration::from_secs(15);
 pub const MAX_STRESS: u32 = 1000;
 /// How often `--new` repeats each new or changed test on each system when `--stress` is not given (decision 848).
 pub const NEW_STRESS_DEFAULT: u32 = 20;
+
+/// The copies of the rest of the suite that run beside a stress selection unless `--load` says otherwise (decision 851).
+pub const DEFAULT_LOAD: u8 = 1;
 
 /// The longest filterset accepted: a bound on input that goes into a workflow input.
 pub const MAX_FILTER: usize = 2000;
@@ -118,6 +147,10 @@ pub struct RunTestArgs {
     /// With `--new`: the revision the branch is compared with (default `origin/main`).
     #[arg(long, requires = "new", value_name = "REV")]
     pub base: Option<String>,
+    /// How many copies of the rest of the workspace's suite run beside the stress selection, 0 to 2 (default 1, decision 851): a test that
+    /// fails only on a busy runner runs on one. 0 runs the selection alone, as before. Rust tests only.
+    #[arg(long, value_name = "COPIES", default_value_t = DEFAULT_LOAD)]
+    pub load: u8,
     /// The pushed branch to run on (never `main` or `train/*`).
     #[arg(long = "ref", value_name = "BRANCH")]
     pub git_ref: String,
@@ -148,6 +181,8 @@ pub struct Request {
     pub browser: Option<browser::BrowserTest>,
     /// The iterations.
     pub stress: u32,
+    /// The copies of the rest of the suite that run beside it (0 for none; always 0 for a browser test).
+    pub load: u8,
     /// The branch, without `refs/heads/`.
     pub git_ref: String,
     /// The longest the command takes.
@@ -163,6 +198,7 @@ impl Request {
             self.workspace.clone(),
             self.filter.clone(),
             self.stress.to_string(),
+            self.load.to_string(),
             b.app,
             b.spec,
             b.project,
@@ -231,6 +267,17 @@ pub fn check_stress(stress: u32, most: u32) -> Result<u32, String> {
     Ok(stress)
 }
 
+/// `--load` is 0 to [`super::stress_load::MAX_COPIES`].
+pub fn check_load(load: u8) -> Result<u8, String> {
+    if load > super::stress_load::MAX_COPIES {
+        return Err(format!(
+            "--load {load} is out of range: use 0 to {}",
+            super::stress_load::MAX_COPIES
+        ));
+    }
+    Ok(load)
+}
+
 /// How often `run-test --new` repeats each test: `--stress` when given, else [`NEW_STRESS_DEFAULT`]; checked the same way as `parse`.
 pub fn new_stress(a: &RunTestArgs) -> Result<u32, String> {
     check_stress(a.stress.unwrap_or(NEW_STRESS_DEFAULT), MAX_STRESS)
@@ -268,6 +315,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
         } else {
             filter(&given(&a.filter))?
         },
+        load: if browser.is_some() { 0 } else { check_load(a.load)? },
         browser,
         stress,
         git_ref: branch(&a.git_ref)?,
@@ -567,8 +615,45 @@ pub struct RunReport {
     /// The tests the results file of the run (nextest's JUnit in [`ARTIFACT`], never the log text) shows ran, as `<binary id> <test>`;
     /// the reason when the file could not be read.
     pub ran: Result<Vec<String>, String>,
+    /// What the `stress-load:` lines of the job log say about the load that ran beside the stress selection.
+    pub load: LoadRead,
     /// The verdict.
     pub verdict: Verdict,
+}
+
+/// The lines of `ci stress-load` in a job log ([`super::stress_load::PREFIX`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadRead {
+    /// `load running: yes|no|none asked`: `Some(true)` only for `yes`; `None` when the log has no such line.
+    pub running: Option<bool>,
+    /// The CPU line (`cpu busy: mean .. p90 .. over .. samples ..`), as written.
+    pub cpu: Option<String>,
+    /// The passes line (`load passes: started .., completed .., failing tests ..`), as written.
+    pub passes: Option<String>,
+    /// Each test that failed in the load: `<binary> <test> (load copy k, pass n)`. Evidence of a flake (ER-12).
+    pub failures: Vec<String>,
+}
+
+/// Reads the `stress-load:` lines of a job log.
+pub fn read_load(log: &str) -> LoadRead {
+    let mut out = LoadRead::default();
+    for raw in log.lines() {
+        // A runner's log lines start with a timestamp: the marker is looked for inside the line.
+        let Some((_, rest)) = raw.split_once(super::stress_load::PREFIX) else {
+            continue;
+        };
+        let rest = rest.trim();
+        if let Some(v) = rest.strip_prefix("load running:") {
+            out.running = Some(v.trim() == "yes");
+        } else if rest.starts_with("cpu busy:") {
+            out.cpu = Some(rest.to_string());
+        } else if rest.starts_with("load passes:") {
+            out.passes = Some(rest.to_string());
+        } else if let Some(f) = rest.strip_prefix("load failure:") {
+            out.failures.push(f.trim().to_string());
+        }
+    }
+    out
 }
 
 /// Where a run's per-test counts come from. The results file (nextest's JUnit) holds one case per test and iteration, written by nextest
@@ -692,6 +777,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has not finished".to_string()),
             differences: Vec::new(),
             ran: Err("the run has not finished".to_string()),
+            load: LoadRead::default(),
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
     }
@@ -716,6 +802,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has no job that ran".to_string()),
             differences: Vec::new(),
             ran: Err("the run has no job that ran".to_string()),
+            load: LoadRead::default(),
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
     };
@@ -761,8 +848,21 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         counts,
         differences,
         ran,
+        load: log.as_deref().map(read_load).unwrap_or_default(),
         verdict,
     })
+}
+
+impl RunReport {
+    /// A green stress run that was asked to run beside `copies` copies of the suite and does not show the load running is not measured:
+    /// the pass it would give is the one the load exists to question (ER-33, decision 851).
+    pub fn require_load(&mut self, copies: u8) {
+        if copies > 0 && self.verdict == Verdict::Green && self.load.running != Some(true) {
+            self.verdict = Verdict::NotMeasured(format!(
+                "the run was to repeat the test beside {copies} copy/copies of the suite and its log does not say the load ran (`stress-load: load running: yes`)"
+            ));
+        }
+    }
 }
 
 /// `<binary id>@stress-<n> <test>` as a `--stress-count` run may write the class of a test: the name without the stress suffix, which is
@@ -858,6 +958,15 @@ impl RunReport {
             )),
             None => t.push_str(&format!("iterations: no summary in the log (asked {})\n", self.asked)),
         }
+        if let Some(c) = &self.load.cpu {
+            t.push_str(&format!("load: {c}\n"));
+        }
+        if let Some(p) = &self.load.passes {
+            t.push_str(&format!("load: {p}\n"));
+        }
+        for f in &self.load.failures {
+            t.push_str(&format!("load: a test failed in the load (a flake, not the selection): {f}\n"));
+        }
         if let Some(e) = &self.job_error {
             t.push_str(&format!("job failed: {e}\n"));
         }
@@ -904,6 +1013,7 @@ impl RunReport {
             "ran": match &self.ran { Ok(n) => json!(n), Err(e) => json!({"unreadable": e}) },
             "iterations": self.stress.summary.map(|s| json!({"done": s.done, "total": s.total, "passed": s.passed, "failed": s.failed})),
             "artifact": self.artifact.map(|a| if a { ARTIFACT } else { "" }),
+            "load": json!({"running": self.load.running, "cpu": self.load.cpu, "passes": self.load.passes, "failures": self.load.failures}),
             "verdict": match &self.verdict {
                 Verdict::Green => json!("green"),
                 Verdict::Red => json!("red"),
@@ -1026,33 +1136,57 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     // The handle first, so a caller that is stopped during the wait still has it (ER-51).
     println!("run {run}");
     let within = left("the run was started")?;
-    let mut probe = crate::wait::CiRunProbe::new(&mut http, &a.server, &a.repo, run, token.clone());
-    match crate::wait::wait_for(
-        &mut probe,
-        &mut super::dispatch::system_clock(),
-        within,
-        POLL,
-        &mut std::io::stderr(),
-    ) {
-        crate::wait::Outcome::Done { .. } | crate::wait::Outcome::Failed { .. } => {}
-        crate::wait::Outcome::TimedOut { last, .. } => {
-            end("not measured");
-            return Err(
-                CliError::failure(format!("run {run} did not finish within --max: {last}.")).with_hint(format!(
-                    "Wait on it with `./dev wait --ci-run {run} --max <duration>`, then read it on the server."
-                )),
-            );
-        }
-        crate::wait::Outcome::Broken { error, .. } => {
-            end("not measured");
-            return Err(CliError::failure(format!("run {run} could not be watched: {error}."))
-                .with_hint(format!("Wait on it with `./dev wait --ci-run {run} --max <duration>`.")));
+    // A run beside the suite fills the runner, so it yields to a landing: the wait is made in `YIELD_LOOK` pieces, and between them the
+    // landing holders are asked again; one that appears ends this run (its own cancel URL) as `not measured`, never green (decision 851).
+    let read_workflow = {
+        let root = root.clone();
+        move |name: &str| std::fs::read_to_string(root.join(".gitea/workflows").join(name)).ok()
+    };
+    let local = super::dispatch::LocalLanding::of_repo(root.clone());
+    let target = super::dispatch::Target {
+        server: &a.server,
+        repo: &a.repo,
+        token: &token,
+    };
+    let mut clock = super::dispatch::system_clock();
+    let until = Instant::now() + within;
+    loop {
+        let piece = if req.load > 0 {
+            YIELD_LOOK.min(until.saturating_duration_since(Instant::now()))
+        } else {
+            within
+        };
+        let mut probe = crate::wait::CiRunProbe::new(&mut http, &a.server, &a.repo, run, token.clone());
+        match crate::wait::wait_for(&mut probe, &mut clock, piece, POLL, &mut std::io::stderr()) {
+            crate::wait::Outcome::Done { .. } | crate::wait::Outcome::Failed { .. } => break,
+            crate::wait::Outcome::TimedOut { last, .. } => {
+                if until <= Instant::now() || req.load == 0 {
+                    end("not measured");
+                    return Err(
+                        CliError::failure(format!("run {run} did not finish within --max: {last}.")).with_hint(format!(
+                            "Wait on it with `./dev wait --ci-run {run} --max <duration>`, then read it on the server."
+                        )),
+                    );
+                }
+                match super::dispatch::landing_holds(&mut http, &target, WORKFLOW, req.os.input(), &read_workflow, &local) {
+                    Ok(None) => {}
+                    Ok(Some(who)) => return yielded(&mut http, a, &token, run, &who, &end),
+                    // A look that failed is not a landing; the next piece asks again.
+                    Err(e) => eprintln!("::warning::run-test: the landings could not be read ({e}); asking again"),
+                }
+            }
+            crate::wait::Outcome::Broken { error, .. } => {
+                end("not measured");
+                return Err(CliError::failure(format!("run {run} could not be watched: {error}."))
+                    .with_hint(format!("Wait on it with `./dev wait --ci-run {run} --max <duration>`.")));
+            }
         }
     }
-    let report = read(&mut Client::new(&mut http, &a.server, &a.repo, &token), run, req.stress).map_err(|e| {
+    let mut report = read(&mut Client::new(&mut http, &a.server, &a.repo, &token), run, req.stress).map_err(|e| {
         end("not measured");
         CliError::failure(format!("run {run} could not be read: {e}.")).with_hint("Check the network, then read the run on the server.")
     })?;
+    report.require_load(req.load);
     end(match report.verdict {
         Verdict::Green => "green",
         Verdict::Red => "red",
@@ -1063,7 +1197,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     }
     let mut data = report.data();
     data["request"] = json!({
-        "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress, "ref": req.git_ref,
+        "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress, "load": req.load, "ref": req.git_ref,
         "browser": req.browser.as_ref().map(|b| json!({"app": b.app, "spec": b.spec, "project": b.project})),
     });
     Ok(Report::new(data, report.text()).with_exit(report.verdict.exit()))

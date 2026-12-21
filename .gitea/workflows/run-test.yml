@@ -2,7 +2,7 @@
 # --stress <N> --ref <branch> --max <duration>` dispatches this workflow through the runner-busy guard of `ci dispatch` and reads its
 # log (tools/paddock-dev/src/ci_runs/run_test.rs). Dispatch only: it is no gate, no landing reads it, and the tool refuses main and
 # train/* (a run on them is what a landing reads). The job builds only the named workspace's test binaries and runs
-# `cargo nextest run --workspace <flags> --profile ci --retries 0 --stress-count N -E <filter>`, its flags (features, nextest config)
+# `./dev ci stress-load` (`cargo nextest run --workspace <flags> --profile ci --retries 0 --stress-count N -E <filter>` beside `--load` copies of the rest of the suite, decision 851), its flags (features, nextest config)
 # printed by `./dev ci nextest-args` from the workspace's contract, as for CI's leg of the workspace (ER-62). The workspace's `ci` profile
 # is the hang guard (its slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's
 # `run_test::INPUTS` (tests/it/run_test_workflow.rs holds the two equal); every input reaches a shell only through `env:`, checked first.
@@ -33,6 +33,10 @@ on:
         description: "How many times nextest runs the selection (--stress-count), 1 to 1000; a browser test 1 to 200."
         required: true
         default: "3"
+      load:
+        description: "How many copies of the rest of the workspace's suite run beside the stress selection, 0 to 2 (decision 851); 0 runs it alone. Ignored for a browser test."
+        required: false
+        default: "1"
       app:
         description: "A browser test instead: the app (its folder under apps/) with the Playwright config. Linux only."
         required: false
@@ -87,6 +91,7 @@ jobs:
       WORKSPACE: ${{ inputs.workspace }}
       FILTER: ${{ inputs.filter }}
       STRESS: ${{ inputs.stress }}
+      LOAD: ${{ inputs.load }}
       APP: ${{ inputs.app }}
       SPEC: ${{ inputs.spec }}
       PROJECT: ${{ inputs.project }}
@@ -208,17 +213,17 @@ jobs:
         run: |
           [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
           mkdir -p "$RUNNER_TEMP/run-test-results"
-          # The workspace's build flags and nextest configuration from its contract (`nextestArgs`, `nextestConfig`), the ones CI's leg of
-          # the workspace builds with (ER-62: run 10955 built crates without --all-features); a selection over the whole workspace, as CI's.
-          args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$WORKSPACE" --with-config) || exit 1
-          read -ra nextest_args <<< "$args"
-          echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
+          # `./dev ci stress-load` builds once, runs LOAD copies of the rest of the suite beside the stress selection (decision 851: a test that
+          # fails only on a busy runner runs on one), then `cargo nextest run --workspace <the workspace's build flags and nextest config from its
+          # contract> --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count N -E <filter>`
+          # (ER-62: run 10955 built crates without --all-features). Its output is nextest's own plus `stress-load:` lines; the logs of the load
+          # go to the results folder. The passing tests' output is uploaded, so the tests do not see the job's credentials
+          # (`ci_run::JOB_ENV_DROPPED`; the command drops them for every cargo it starts).
+          echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), beside ${LOAD:-1} copy of the suite"
           # A report of an earlier run on this host must never be taken for this run's: remove it first.
           rm -f target/nextest/ci/junit.xml
           set -o pipefail
-          # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
-          # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci stress-load --workspace "$WORKSPACE" --filter "$FILTER" --stress "$STRESS" --load "${LOAD:-1}" --output "$RUNNER_TEMP/run-test-results" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # A browser test: the caches and the install of ci.yml's app legs, then the app's own end-to-end commands with the one test repeated.
       - uses: ./.gitea/actions/node-caches

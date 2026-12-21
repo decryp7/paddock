@@ -2297,6 +2297,7 @@ dependencies = [
  "sha2",
  "signal-hook",
  "syn 2.0.119",
+ "sysinfo",
  "tempfile",
  "toml 1.2.0+spec-1.1.0",
  "tree-sitter",

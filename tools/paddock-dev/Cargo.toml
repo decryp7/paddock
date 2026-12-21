@@ -54,6 +54,8 @@ paddock-ci-config = { path = "../../crates/paddock-ci-config" }
 paddock-cli = { path = "../../crates/paddock-cli" }
 paddock-env = { path = "../../crates/paddock-env" }
 paddock-proc = { path = "../../crates/paddock-proc" }
+# ci_runs/stress_load: the host's CPU busy share every 2 s while a stress run shares the runner with the suite (the version paddock-proc already uses).
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 paddock-secrets = { path = "../../crates/paddock-secrets" }
 paddock-git = { path = "../../crates/paddock-git" }
 # ci_s3_guard: the stall guard (a localhost proxy that cuts a request the store does not answer); no TLS stack without the `http` feature.

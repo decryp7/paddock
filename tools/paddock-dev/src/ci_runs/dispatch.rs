@@ -576,6 +576,34 @@ pub fn yield_to_trains(
     }
 }
 
+/// The landing or rule-54 run (or the landing on this machine) that holds a runner `workflow` uses on `os`, as words; `None` when no one
+/// does. What a stress run beside the whole suite yields to once it is on the runner (decision 851): the same holders a dispatch waits for
+/// before it sends ([`TrainFirstProbe`]), asked again while the run runs. `Err`: the run list could not be read.
+pub fn landing_holds(
+    http: &mut dyn Http,
+    target: &Target<'_>,
+    workflow: &str,
+    os: &str,
+    read: ReadWorkflow<'_>,
+    local: &LocalLanding,
+) -> Result<Option<String>, String> {
+    let wanted = classes_for(workflow, read, Some(os))?;
+    let mut client = Client::new(http, target.server, target.repo, target.token);
+    let mut probe = TrainFirstProbe {
+        client: &mut client,
+        workflow: workflow.to_string(),
+        wanted,
+        read,
+        local,
+        behind: None,
+        behind_last: None,
+    };
+    Ok(match probe.poll()? {
+        Poll::Pending(line) => Some(line),
+        _ => None,
+    })
+}
+
 /// The classes of one dispatch with the reader that found them (the guard classifies the other runs' workflows with the same reader).
 pub struct Classified<'a> {
     /// [`request_classes`] of the dispatch.
@@ -1639,6 +1667,35 @@ mod tests {
         let mut http = Script::new(vec![run_of(11501, "mac.yml", "refs/heads/train/2026-12-22-c", "queued")]);
         let (r, log) = go_ref(&mut http, "matrix.yml", "refs/heads/run-test/x");
         assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+    }
+
+    /// A stress run under load asks the landings again while it runs (decision 851): a landing on the runner its `os` uses holds it, one
+    /// on other runners and an empty list do not (the controls), and the local landing lock holds it too.
+    #[test]
+    fn a_stress_run_under_load_sees_a_landing_on_its_runner_only() {
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        let ask =
+            |http: &mut Script, os: &str, local: &LocalLanding| landing_holds(http, &target, "osinput.yml", os, &files, local).unwrap();
+        let landing = || Script::new(vec![run_of(11700, "planned.yml", "refs/heads/train/2026-12-22-f", "in_progress")]);
+        let held = ask(&mut landing(), "windows", &LocalLanding::none());
+        assert!(held.is_some_and(|w| w.contains("run 11700") && w.contains("goes first")));
+        assert_eq!(
+            ask(&mut landing(), "linux", &LocalLanding::none()),
+            None,
+            "a Linux run shares no runner with it"
+        );
+        assert_eq!(
+            ask(&mut Script::new(vec![runs(&[])]), "windows", &LocalLanding::none()),
+            None,
+            "no landing, no hold"
+        );
+        let local = LocalLanding::new(|| Landing::Running("fix/a".into()));
+        let held = ask(&mut Script::new(vec![runs(&[])]), "windows", &local);
+        assert!(held.is_some_and(|w| w.contains("fix/a")), "the landing on this machine holds it");
     }
 
     /// The wait names the first and the last run it was behind.

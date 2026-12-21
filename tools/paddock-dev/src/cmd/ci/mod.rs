@@ -53,6 +53,7 @@ mod scope_record;
 mod setup_rust;
 mod setup_windows_tests;
 mod slot;
+mod stress_load;
 mod test_cache;
 mod test_cost;
 mod test_results;

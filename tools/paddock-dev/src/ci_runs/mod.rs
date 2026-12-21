@@ -47,6 +47,7 @@ pub mod reuse;
 pub mod role;
 pub mod rule54;
 pub mod run_test;
+pub mod stress_load;
 pub mod schedule_skip;
 pub mod slow_record;
 pub mod step_log;
