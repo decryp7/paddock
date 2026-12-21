@@ -5990,6 +5990,17 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   it for the rerun and for the landing (one job's rerun, not a second full run). A shared action would live in the repository it fetches, so it
   does not exist before the checkout, and the measured gain of the other options is small (docs/benchmarks.md, "Checkout split of run 11271").
 
+## A wait ended on five failed looks while the server was only slow (2026-12-21, fix/wait-survives-slow-server, ER-12, ER-21, ER-27)
+- **What happened.** Landing 53's `wait --ci-run 11228` ended "not measured" after five looks that each timed out after 20 s (about 2m55s of failed looks, 17m57s into
+  the wait); Gitea's healthz and version answered at once while every read of the repository took up to 28 s (00:01 to 00:10), and the reads worked again about two minutes later.
+  The landing needed a hand for a run that was fine. Second time a count of failed looks, not their duration, ended a wait (2026-11-28 was the 401 version).
+- **Fix.** For a CI run the wait gives up on failed looks by time (`wait::CI_OUTAGE_BOUND`, 30 minutes: at least double the longest outage measured, about 5 minutes, always cut by
+  `--max`), with pauses that double from the interval to 60 s; 403 and 404 end at once, a 401 before any good look keeps five looks. The health gate (`health::Held`, the one reader of the server's health) logs "server slow" once per outage when the version
+  address answers while the read fails, and, when the version address does not answer, the gate's own "Gitea is down" hold line; a hold is no answer, so the outage clock runs through it; the answer after an outage logs how long the
+  server was gone. Every probe states its `wait::Policy` (no default), so a wrapper cannot drop it: the first version of this fix passed its own tests and never ran,
+  because the real command wraps the probe in the gate and the wrapper forwarded only four of the policy methods. A 401 before any good look keeps five looks; 403 and 404 end at once. `land` waits on the same run again by itself (three waits in all, `MAX_OUTAGE_WAITS`, sharing the one `--max` budget) and its
+  not-measured stop names `./dev land <branch>` and `./dev wait --ci-run <run>`. Other probes keep the count of five.
+
 - **A merge check that only the landing ran (2026-12-20, ER-21, third instance).** Three branches had a green pre-push and a red merge check at
   the landing (docs/gates.toml, an old base, c2e97c99bd): no row of the push check read the branch's merges, so a merge that took one side of a
   file whole was found last. The push now has the `merge-check` row: `./dev merge check --no-generators --range <base>..<tip>`, the merges of the
