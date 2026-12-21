@@ -418,14 +418,40 @@ mod tests {
     /// scrub of itself (both are idempotent). "A reader change records its real run" means the tool's own recording.
     #[test]
     fn every_replay_log_is_what_the_recorder_writes() {
+        // The replay shapes (`tests/fixtures/runs/<shape>/`) and the recorded timings (`tests/ci-runs/**`).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let mut folders = Vec::new();
+        for shape in std::fs::read_dir(root.join("fixtures/runs")).unwrap() {
+            folders.push(shape.unwrap().path());
+        }
+        // The invented timing logs of `tests/ci-runs` are not the recorder's output (hand-made): only their hosts are held to the rule.
+        let invented = [root.join("ci-runs"), root.join("ci-runs/timings")];
         let mut off = Vec::new();
-        for shape in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs")).unwrap() {
-            for f in std::fs::read_dir(shape.unwrap().path()).unwrap() {
+        let mut read = 0usize;
+        for folder in invented {
+            for f in std::fs::read_dir(&folder).unwrap() {
+                let path = f.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if name.ends_with(".txt") {
+                    read += 1;
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    if placeholder_url_hosts(&text) != text {
+                        off.push(format!(
+                            "{} (names a real host)",
+                            path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display()
+                        ));
+                    }
+                }
+            }
+        }
+        for folder in folders {
+            for f in std::fs::read_dir(&folder).unwrap() {
                 let path = f.unwrap().path();
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
                 if !(name.starts_with("log-") && name.ends_with(".txt")) {
                     continue;
                 }
+                read += 1;
                 let text = std::fs::read_to_string(&path).unwrap();
                 let again = trim_log(&text, "", "");
                 if again != text {
@@ -443,6 +469,11 @@ mod tests {
                 }
             }
         }
+        // A reader that finds nothing proves nothing (ER-33): a moved folder or a changed name must not leave the class test empty.
+        assert!(
+            read >= 900,
+            "only {read} replay logs were read (about 940 are recorded): did a folder move or a name change?"
+        );
         assert!(
             off.is_empty(),
             "logs that are not the recorder's own output (re-record them with `./dev ci record-fixture`): {off:?}"
