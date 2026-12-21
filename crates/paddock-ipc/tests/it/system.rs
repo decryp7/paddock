@@ -6,6 +6,7 @@ use paddock_ipc::identity::PeerSource;
 use paddock_ipc::{AccountId, Untrusted};
 use paddock_testkit::HANG_GUARD;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::time::Duration;
 
 #[test]
