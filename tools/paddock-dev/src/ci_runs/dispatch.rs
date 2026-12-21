@@ -170,6 +170,9 @@ struct TrainFirstProbe<'a, 'b> {
 }
 
 impl Probe for TrainFirstProbe<'_, '_> {
+    fn policy(&self) -> crate::wait::Policy {
+        crate::wait::Policy::count()
+    }
     fn describe(&self) -> String {
         format!("the landing run of {} to finish", self.workflow)
     }
@@ -189,6 +192,9 @@ impl Probe for TrainFirstProbe<'_, '_> {
     }
     fn next_step(&self) -> String {
         "wait for that run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; a landing always goes first".into()
+    }
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -688,14 +694,17 @@ impl Probe for RunFinder<'_, '_> {
             many => Poll::Failed(format!("runs {many:?} all show dispatch id {}: the token is not unique", self.id)),
         })
     }
-    fn error_window(&self) -> Option<Duration> {
-        Some(FIND_ERROR_WINDOW)
+    fn policy(&self) -> crate::wait::Policy {
+        crate::wait::Policy::count_within(FIND_ERROR_WINDOW)
     }
     fn next_step(&self) -> String {
         format!(
             "find the run in Gitea's Actions list by its title `[dispatch {}]`; do not dispatch again (the dispatch was sent)",
             self.id
         )
+    }
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
     }
 }
 
