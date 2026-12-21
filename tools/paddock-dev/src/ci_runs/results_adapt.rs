@@ -1304,8 +1304,10 @@ mod tests {
         let r = collect_with(&args, Some(&temp)).unwrap();
         assert!(r.text.contains("::notice::") && !r.text.contains("::warning::"), "{}", r.text);
         // A place of the search that cannot be listed (a file where the folder should be): the answer is not whole, nothing is collected.
-        std::fs::remove_dir_all(ws.join("target/nextest/ci")).unwrap();
-        std::fs::write(ws.join("target/nextest/ci"), "not a folder").unwrap();
+        let odd = tmp.path().join("odd");
+        std::fs::create_dir_all(odd.join("target/nextest")).unwrap();
+        std::fs::write(odd.join("target/nextest/ci"), "not a folder").unwrap();
+        args.discover = odd;
         let r = collect_with(&args, Some(&temp)).unwrap();
         assert!(
             !to.exists() && r.text.contains("cannot be listed") && r.text.contains("no report is collected"),
