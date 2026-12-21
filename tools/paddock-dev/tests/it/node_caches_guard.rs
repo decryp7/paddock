@@ -285,3 +285,86 @@ fn on_a_tag_the_kit_step_reads_no_kept_cache_whatever_the_os_and_a_branch_does()
             .is_symlink()
     );
 }
+
+/// What names a kept folder of a host slot that branch runs fill (rule 78: a tag reads none of them).
+const KEPT_SLOT_FOLDERS: [&str; 3] = ["isolation path npm", "isolation path angular", "windows-node-modules.sh link"];
+
+/// The steps of every job of a workflow with a tag trigger (or a reusable one, which a tag's workflow calls) that name a kept slot folder
+/// and have no `if` that turns them off on a tag: `(job, step name)`, and how many steps named one at all (the read count).
+fn kept_folder_steps_a_tag_can_run(text: &str) -> (Vec<(String, String)>, usize, bool) {
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let on = &doc["on"];
+    let reaches_a_tag = !on["push"]["tags"].is_badvalue() || !on["workflow_call"].is_badvalue();
+    let (mut open, mut seen) = (Vec::new(), 0);
+    if let Some(jobs) = doc["jobs"].as_hash() {
+        for (id, job) in jobs {
+            for step in job["steps"].as_vec().cloned().unwrap_or_default() {
+                let run = step["run"].as_str().unwrap_or("");
+                if !KEPT_SLOT_FOLDERS.iter().any(|k| run.contains(k)) {
+                    continue;
+                }
+                seen += 1;
+                let guarded = step["if"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("!startsWith(github.ref, 'refs/tags/')"));
+                if reaches_a_tag && !guarded {
+                    open.push((
+                        id.as_str().unwrap_or("?").to_string(),
+                        step["name"].as_str().unwrap_or("?").to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    (open, seen, reaches_a_tag)
+}
+
+#[test]
+fn no_step_of_a_workflow_a_tag_can_run_names_a_kept_slot_folder_unguarded() {
+    let mut bad = Vec::new();
+    let (mut files, mut steps_seen, mut tag_files) = (0, 0, 0);
+    let mut found = Vec::new();
+    collect(&root().join(".gitea/workflows"), &mut found);
+    for f in found {
+        let text = std::fs::read_to_string(&f).unwrap();
+        let (open, seen, tags) = kept_folder_steps_a_tag_can_run(&text);
+        files += 1;
+        steps_seen += seen;
+        tag_files += usize::from(tags);
+        for (job, step) in open {
+            bad.push(format!("{}: job {job}, step `{step}`", f.file_name().unwrap().to_string_lossy()));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a tag reads a kept slot folder a branch run fills (rule 78); add `!startsWith(github.ref, 'refs/tags/')`: {bad:#?}"
+    );
+    // Read-count control: a renamed folder or a moved workflow must not turn the scan into a pass over nothing.
+    assert!(
+        files >= 20 && tag_files >= 8,
+        "the scan read {files} workflows, {tag_files} reachable by a tag: it is broken"
+    );
+    assert!(
+        steps_seen >= 4,
+        "the scan saw only {steps_seen} steps naming a kept slot folder: it is broken"
+    );
+}
+
+#[test]
+fn the_kept_slot_folder_check_goes_red_on_an_unguarded_step_and_not_on_a_guarded_one() {
+    let wf = |cond: &str| {
+        format!(
+            "on:\n  push:\n    tags: [\"x-v*\"]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - name: npm cache\n        {cond}\n        run: dir=\"$(bash conformance/ci/kit.sh isolation path npm)\"\n"
+        )
+    };
+    let (open, seen, tags) = kept_folder_steps_a_tag_can_run(&wf("if: runner.os == 'Windows'"));
+    assert!(
+        tags && seen == 1 && open == [("a".to_string(), "npm cache".to_string())],
+        "{open:?}"
+    );
+    let (open, _, _) = kept_folder_steps_a_tag_can_run(&wf("if: ${{ runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/') }}"));
+    assert!(open.is_empty(), "{open:?}");
+    // A workflow no tag reaches is not this check's business.
+    let off_tag = "on:\n  push:\n    branches: [main]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - name: n\n        run: bash conformance/ci/kit.sh isolation path npm\n";
+    assert!(kept_folder_steps_a_tag_can_run(off_tag).0.is_empty());
+}

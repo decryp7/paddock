@@ -506,6 +506,89 @@ fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_wr
     );
 }
 
+/// A tag run (rule 78, ADR 0085 section 4): kit.sh picks the shell on a tag (`release_reason`), so both sides are held to the same
+/// fresh npm folder and no kept Angular link, on every OS, starting from what a branch run left (a link to a kept folder, or a folder).
+fn tag_run(os: &'static str) -> Step {
+    node_caches(
+        os,
+        "ui",
+        vec![("GITHUB_REF", "refs/tags/debrief-v1.0.0".into()), ("GITHUB_RUN_ID", "77".into())],
+    )
+}
+
+fn with_kept_angular_link(fx: &Fx) {
+    std::fs::create_dir_all(fx.p("kept-angular")).unwrap();
+    std::fs::write(fx.p("kept-angular/entry"), "kept").unwrap();
+    std::fs::create_dir_all(fx.p("ws/ui/.angular")).unwrap();
+    std::os::unix::fs::symlink(fx.p("kept-angular"), fx.p("ws/ui/.angular/cache")).unwrap();
+}
+
+#[test]
+fn a_tag_run_of_node_caches_reads_no_kept_cache_on_either_side_and_either_os() {
+    for os in ["macOS", "Linux"] {
+        for (what, setup) in [
+            ("a kept link", &with_kept_angular_link as &(dyn Fn(&Fx) + Sync)),
+            ("a kept folder", &with_stale_angular as &(dyn Fn(&Fx) + Sync)),
+        ] {
+            let seen = same(setup, &tag_run(os));
+            assert_eq!(seen.code, 0, "{os} {what}: {seen:?}");
+            assert!(
+                seen.github_env.contains("npm_config_cache=<ROOT>/tmp/npm-cache-tag-77"),
+                "{os} {what}: {seen:?}"
+            );
+            assert!(!seen.github_env.contains(".paddock-ci"), "{os} {what}: no slot folder: {seen:?}");
+            assert!(
+                !seen.tree.iter().any(|l| l.contains("ws/ui/.angular/cache")),
+                "{os} {what}: the kept Angular cache is gone from the workspace: {:?}",
+                seen.tree
+            );
+            assert!(
+                !seen.tree.iter().any(|l| l.starts_with("l ")),
+                "{os} {what}: nothing is linked on a tag: {:?}",
+                seen.tree
+            );
+        }
+    }
+}
+
+/// P3: on Windows a junction is a directory to git bash (`-L` is false), so the tag script asks the file system first and removes only
+/// the link (`rmdir`), never `rm -rf` through it into the kept cache. The Windows tools are stand-ins here: `cygpath` and a `cmd` that
+/// answers `fsutil reparsepoint query` with success and records its calls; the "junction" is a folder holding what the kept cache holds.
+#[test]
+fn the_tag_script_removes_a_junction_as_a_link_and_never_walks_into_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = fixture();
+    fx.write("ws/ui/.angular/cache/kept-entry", "kept");
+    fx.write("bin/cygpath", "#!/bin/sh\nfor a; do last=\"$a\"; done\necho \"$last\"\n");
+    fx.write(
+        "bin/cmd",
+        &format!("#!/bin/sh\necho \"$*\" >> {}\nexit 0\n", fx.p("calls").display()),
+    );
+    for n in ["bin/cygpath", "bin/cmd"] {
+        std::fs::set_permissions(fx.p(n), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut cmd = TestCommand::new("sh");
+    cmd.args(["-c", "exec 2>&1; exec bash -e -o pipefail \"$0\" ui"])
+        .arg(repo().join("conformance/ci/tag-node-caches.sh"))
+        .current_dir(fx.p("ws"))
+        .path_first(&fx.p("bin"))
+        .env("RUNNER_TEMP", fx.p("tmp"))
+        .env("GITHUB_ENV", fx.p("github-env"))
+        .env("GITHUB_RUN_ID", "9");
+    let out = cmd.output().unwrap();
+    let calls = std::fs::read_to_string(fx.p("calls")).unwrap_or_default();
+    assert!(
+        calls.contains("fsutil reparsepoint query"),
+        "{calls}\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(calls.contains("rmdir"), "the junction is removed as a link: {calls}");
+    assert!(
+        fx.p("ws/ui/.angular/cache/kept-entry").is_file(),
+        "nothing was removed through the junction"
+    );
+}
+
 // ---- host-tools ----
 
 const PIN: &str = "0.9.149";

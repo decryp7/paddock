@@ -17,7 +17,12 @@ if command -v cygpath >/dev/null; then echo "npm_config_cache=$(cygpath -w "$cac
 echo "tag-node-caches: npm $cache (new, this run only)"
 [ -n "$angular" ] || exit 0
 link="$angular/.angular/cache"
-if [ -L "$link" ]; then
+# A Windows junction is a directory to git bash (`-L` is false for it), and `rm -rf` through it would delete the kept cache it points to:
+# ask the file system whether the path is a reparse point first, and remove only the link itself.
+is_reparse_point() {
+  command -v cygpath >/dev/null && cmd //c fsutil reparsepoint query "$(cygpath -w "$1")" >/dev/null 2>&1
+}
+if [ -L "$link" ] || is_reparse_point "$link"; then
   if command -v cygpath >/dev/null; then cmd //c rmdir "$(cygpath -w "$link")" >/dev/null 2>&1 || rm -f "$link"; else rm -f "$link"; fi
   echo "tag-node-caches: removed the link $link (the kept Angular cache is not read)"
 elif [ -e "$link" ]; then

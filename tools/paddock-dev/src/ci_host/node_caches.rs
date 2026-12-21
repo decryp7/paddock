@@ -168,9 +168,7 @@ fn tag_run(step: &mut Step<'_>, args: &Args) -> i32 {
     if let Err(e) = step.append_to("GITHUB_ENV", &format!("npm_config_cache={shown}")) {
         return step.fail(e, "run this step in a runner job.");
     }
-    step.say(format!(
-        "node-caches: tag run: npm {text} (new, this run only); no kept cache is read or written (rule 78)"
-    ));
+    step.say(format!("tag-node-caches: npm {text} (new, this run only)"));
     if args.angular_dir.is_empty() {
         return 0;
     }
@@ -186,17 +184,21 @@ fn tag_run(step: &mut Step<'_>, args: &Args) -> i32 {
     };
     let angular = ws.join(&args.angular_dir).join(".angular");
     let link = angular.join("cache");
-    if std::fs::symlink_metadata(&link).is_ok() {
+    if let Ok(meta) = std::fs::symlink_metadata(&link) {
+        let was_link = meta.file_type().is_symlink();
+        // As the shell twin names it: relative to the workspace.
+        let shown_link = format!("{}/.angular/cache", args.angular_dir);
         if let Err(e) = safe_remove::remove_under(&angular, &link, home_dir.as_deref()) {
             return step.fail(
                 format!("cannot remove {}: {e}.", link.display()),
                 "remove it by hand on this runner; a tag must not read a kept Angular cache.",
             );
         }
-        step.say(format!(
-            "node-caches: tag run: removed {} (the build writes a new Angular cache)",
-            link.display()
-        ));
+        step.say(if was_link {
+            format!("tag-node-caches: removed the link {shown_link} (the kept Angular cache is not read)")
+        } else {
+            format!("tag-node-caches: removed {shown_link} (the build writes a new Angular cache)")
+        });
     }
     0
 }
