@@ -1,0 +1,3 @@
+  echo "::notice::no JUnit report at '$junit' (the profile writes none, or the tests did not run)"
+::notice::no JUnit report at 'C:/Users/USER/.paddock-ci/target-run-test-s1/nextest/ci/junit.xml' (the profile writes none, or the tests did not run)
+C:\Users\USER\.paddock-ci\src\paddock-checkout-Windows-s1/tools/paddock-dev/target/nextest/ci/junit.xml

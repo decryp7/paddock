@@ -209,7 +209,7 @@ fn a_reset_connection_is_a_connect_error_and_a_silent_server_ends_at_the_time_li
     let (slow, _) = egress_with(
         Policy::default()
             .reach(Reach::Loopback)
-            // clock: expires — the server answers /slow only after the limit
+            // clock: expires — `/slow` never answers; the request's own limit is the whole subject
             .timeout(Duration::from_millis(300)),
         Arc::new(SystemLookup),
     );
@@ -225,8 +225,7 @@ fn https_to_a_server_that_does_not_speak_tls_fails_without_a_panic() {
     let (egress, _) = egress_with(
         Policy::default()
             .reach(Reach::Loopback)
-            // clock: expires — a server that does not speak TLS may never answer the hello
-            .timeout(Duration::from_secs(3)),
+            .timeout(paddock_testkit::HANG_GUARD),
         Arc::new(SystemLookup),
     );
     let e = egress
@@ -236,10 +235,7 @@ fn https_to_a_server_that_does_not_speak_tls_fails_without_a_panic() {
         )
         .unwrap_err();
     assert!(
-        matches!(
-            e,
-            NetError::Tls(_) | NetError::Connect(_) | NetError::Timeout(_)
-        ),
+        matches!(e, NetError::Tls(_) | NetError::Connect(_)),
         "{e:?}"
     );
 }

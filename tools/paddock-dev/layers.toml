@@ -151,6 +151,7 @@ modules = [
     "pr",
     "probe",
     "queue",
+    "runs",
     "setup",
     "test_cache",
 ]

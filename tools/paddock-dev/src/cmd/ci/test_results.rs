@@ -16,5 +16,6 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     Flow::Report(match a.command {
         ci_runs::results_adapt::TestResultsCommand::Write(w) => ci_runs::results_adapt::write(&w),
         ci_runs::results_adapt::TestResultsCommand::Keep(k) => ci_runs::results_adapt::keep(&k),
+        ci_runs::results_adapt::TestResultsCommand::Collect(c) => ci_runs::results_adapt::collect(&c),
     })
 }
