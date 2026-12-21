@@ -19,6 +19,11 @@
 //! `--max <duration>` is required: the wait always ends, with an `::error::` line that names the cause and the next step.
 //! Phase lines go to standard error as they happen; the result goes to standard output (or JSON with `--json`).
 //!
+//! A line wait reads the file when the command starts, before it may queue for the worktree's lock, and looks in every pause of that
+//! queue too (a signal that comes while it queues ends it). Known gap: a file replaced while queueing that has already grown longer
+//! than the start position again is read from that position (a comparison of its first 64 bytes would find it; not built). Also: an
+//! old last line without a line end joins the first new line written after it (it is read whole from its start) and can match.
+//!
 //! # Structure
 //!
 //! A [`Probe`] answers one question per poll; [`wait_for`] owns the clock, the interval, the limit and the log. Both the probe's
@@ -407,7 +412,7 @@ pub struct LineProbe<'a> {
     what: String,
     offset: u64,
     /// A partial last line, kept until its newline arrives.
-    carry: String,
+    carry: Vec<u8>,
     lines_seen: u64,
 }
 
@@ -428,10 +433,135 @@ impl<'a> LineProbe<'a> {
             pattern,
             what,
             offset,
-            carry: String::new(),
+            carry: Vec::new(),
             lines_seen: 0,
         })
     }
+}
+
+impl<'a> LineProbe<'a> {
+    /// A probe that reads from `offset` on (what [`read_start`] found when the command started).
+    pub fn at(files: &'a dyn Files, path: PathBuf, pattern: Regex, what: String, offset: u64) -> LineProbe<'a> {
+        LineProbe {
+            files,
+            path,
+            pattern,
+            what,
+            offset,
+            carry: Vec::new(),
+            lines_seen: 0,
+        }
+    }
+}
+
+/// Feeds `chunk` after `carry` and calls `f` with every complete line (without its line end), in order, until `f` returns `true`; the
+/// unfinished rest stays in `carry`. One pass over the bytes: a long chunk costs its length, never its line count times its length.
+/// Returns whether `f` stopped it.
+fn each_line(carry: &mut Vec<u8>, chunk: &[u8], mut f: impl FnMut(&str) -> bool) -> bool {
+    carry.extend_from_slice(chunk);
+    let mut start = 0;
+    let mut stopped = false;
+    while let Some(i) = carry[start..].iter().position(|b| *b == b'\n') {
+        let line = String::from_utf8_lossy(&carry[start..start + i]);
+        start += i + 1;
+        if f(line.trim_end_matches('\r')) {
+            stopped = true;
+            break;
+        }
+    }
+    carry.drain(..start);
+    stopped
+}
+
+/// The most of a file's end looked at for a matching line that was there before the wait started.
+const PAST_SCAN_MAX: u64 = 4 * 1024 * 1024;
+
+/// Where a line wait starts reading, fixed when the command starts (one read of the file: its length, its end and what is already in it).
+struct Start {
+    /// The first byte to read: the start of the last unfinished line (the file's length when it ends with a line end), so a line that was
+    /// half written then is read whole and a half line is never matched.
+    offset: u64,
+    /// The last line already in the file that matches (cut short), when `include_past` is off: named to the user, never counted.
+    past: Option<String>,
+}
+
+/// [`Start`] of the wait on `path` for `pattern`. `include_past` starts at 0 and names nothing. Reads the last [`PAST_SCAN_MAX`] bytes in
+/// slices, keeping only the unfinished line between them.
+fn read_start(files: &dyn Files, path: &Path, pattern: &Regex, include_past: bool) -> Result<Start, String> {
+    if include_past {
+        return Ok(Start { offset: 0, past: None });
+    }
+    let fail = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
+    let len = files.len(path).map_err(fail)?.unwrap_or(0);
+    let mut pos = len.saturating_sub(PAST_SCAN_MAX);
+    // Began inside the file: the first line is a piece of one, dropped up to its line end.
+    let mut skipping = pos > 0;
+    let mut base = pos;
+    let mut carry = Vec::new();
+    let mut past = None;
+    while pos < len {
+        let bytes = files.read_from(path, pos, READ_CHUNK.min(len - pos)).map_err(fail)?;
+        if bytes.is_empty() {
+            break;
+        }
+        pos += bytes.len() as u64;
+        let mut chunk: &[u8] = &bytes;
+        if skipping {
+            match chunk.iter().position(|b| *b == b'\n') {
+                Some(i) => {
+                    chunk = &chunk[i + 1..];
+                    base = pos - chunk.len() as u64;
+                    skipping = false;
+                }
+                None => {
+                    base = pos;
+                    continue;
+                }
+            }
+        }
+        let before = carry.len();
+        each_line(&mut carry, chunk, |line| {
+            if pattern.is_match(line) {
+                past = Some(truncate(line, 80));
+            }
+            false
+        });
+        base += (before + chunk.len() - carry.len()) as u64;
+    }
+    Ok(Start { offset: base, past })
+}
+
+/// The probe of a `--file` or `--plock` wait, made when the command starts: the file, the pattern and the start position come from this
+/// one look, and the probe is the one the wait uses (looking in every pause of the queue for the worktree's lock, and after it). A line
+/// already there is named once and does not count. `None` for another kind of wait.
+fn line_probe<'a>(
+    args: &WaitArgs,
+    files: &'a dyn Files,
+    plock_path: Option<&Path>,
+    log: &mut dyn Write,
+) -> Result<Option<LineProbe<'a>>, CliError> {
+    let (path, pattern, what) = if let (Some(name), Some(path)) = (&args.plock, plock_path) {
+        (
+            path.to_path_buf(),
+            plock_done_pattern(name).map_err(usage)?,
+            format!("plock job `{name}` to be done"),
+        )
+    } else if let Some(path) = &args.file {
+        let text = args.line.as_deref().unwrap_or_default();
+        let pattern = Regex::new(text).map_err(|e| usage(format!("--line is not a valid regular expression: {e}")))?;
+        (path.clone(), pattern, format!("a line matching /{text}/"))
+    } else {
+        return Ok(None);
+    };
+    let start = read_start(files, &path, &pattern, args.include_past).map_err(CliError::failure)?;
+    if let Some(line) = &start.past {
+        let _ = writeln!(
+            log,
+            "wait: a line matching /{pattern}/ is already in {} (\"{line}\"); it does not count as the signal, only lines written from now on do. Next: add --include-past if an old line should count",
+            path.display()
+        );
+    }
+    Ok(Some(LineProbe::at(files, path, pattern, what, start.offset)))
 }
 
 impl Probe for LineProbe<'_> {
@@ -461,14 +591,17 @@ impl Probe for LineProbe<'_> {
                 break;
             }
             self.offset += bytes.len() as u64;
-            self.carry.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(nl) = self.carry.find('\n') {
-                let line: String = self.carry.drain(..=nl).collect();
-                let line = line.trim_end_matches(['\n', '\r']);
-                self.lines_seen += 1;
-                if self.pattern.is_match(line) {
-                    return Ok(Poll::Done(format!("line matched: {}", truncate(line, 200))));
+            let (pattern, lines_seen) = (&self.pattern, &mut self.lines_seen);
+            let mut found = None;
+            each_line(&mut self.carry, &bytes, |line| {
+                *lines_seen += 1;
+                if pattern.is_match(line) {
+                    found = Some(truncate(line, 200));
                 }
+                found.is_some()
+            });
+            if let Some(line) = found {
+                return Ok(Poll::Done(format!("line matched: {line}")));
             }
         }
         Ok(Poll::Pending(format!("{} new lines read, none matches yet", self.lines_seen)))
@@ -550,10 +683,12 @@ impl Probe for RunEndProbe<'_> {
 }
 
 fn truncate(s: &str, max: usize) -> String {
+    // A control character (an escape sequence in a log line) never reaches the terminal.
+    let clean = |c: char| if c.is_control() { ' ' } else { c };
     if s.chars().count() <= max {
-        s.to_string()
+        s.chars().map(clean).collect()
     } else {
-        format!("{}...", s.chars().take(max).collect::<String>())
+        format!("{}...", s.chars().take(max).map(clean).collect::<String>())
     }
 }
 
@@ -1269,16 +1404,20 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     .max(MIN_INTERVAL);
 
     // One waiter per target (ER-32): a second one exits at once with the first one's pid.
-    let target = if let Some(n) = &args.plock {
-        format!(
-            "plock:{n}@{}",
-            absolute(&args.plock_log.clone().unwrap_or_else(|| plock_log_path((env.throttle_dir)())))
-        )
+    // The plock log is resolved once: the target, the start position and the probe all use this one path.
+    let plock_path = args
+        .plock
+        .as_ref()
+        .map(|_| args.plock_log.clone().unwrap_or_else(|| plock_log_path((env.throttle_dir)())));
+    // `--include-past` is part of the key: a wait that counts old lines is another wait than one that does not.
+    let past = if args.include_past { " include-past" } else { "" };
+    let target = if let (Some(n), Some(path)) = (&args.plock, &plock_path) {
+        format!("plock:{n}@{}{past}", absolute(path))
     } else if let Some(p) = args.pid {
         format!("pid:{p}")
     } else if let Some(f) = &args.file {
         // The canonical absolute path and the regex: another worktree's file, or another line of the same file, is another wait.
-        format!("file:{} line:{}", absolute(f), args.line.as_deref().unwrap_or_default())
+        format!("file:{} line:{}{past}", absolute(f), args.line.as_deref().unwrap_or_default())
     } else if let Some(l) = &args.run {
         format!("run:{}", absolute(l))
     } else if let Some(r) = args.ci_run {
@@ -1288,11 +1427,41 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     } else {
         String::new()
     };
+    // What the wait looks at is fixed once, when the command starts, before it may queue for the lock below: the file, its start position
+    // and the probe for a line wait, the process for a pid wait. A line written, or a pid reused, while it queued must not change it.
+    let mut early: Option<Box<dyn Probe + '_>> = line_probe(args, env.files, plock_path.as_deref(), log)?.map(|p| Box::new(p) as _);
+    if let Some(pid) = args.pid {
+        match (env.process)(pid) {
+            Some(id) => early = Some(Box::new(PidProbe::new(id, env.alive))),
+            // Running (or not known) but without a readable start time: said after the queue, only if this wait looks itself (a wait that
+            // joins another one shares its result and needs no identity).
+            None if (env.look)(pid) != Presence::Gone => {}
+            None => {
+                // Already gone: said and done before any queueing.
+                let _ = writeln!(log, "wait: pid {pid} is not running; nothing to wait for");
+                return Ok(Report::new(
+                    json!({"kind": "pid", "result": "done", "detail": "not running at the start"}),
+                    format!("pid {pid} is not running."),
+                ));
+            }
+        }
+    }
+    if let Some(path) = &args.run {
+        early = Some(Box::new(RunEndProbe::new(env.files, path.clone())));
+    }
+    // The signal that comes while this wait queues ends it as done (looked at in every pause of the queue, bounded by --max).
+    let mut seen_while_queued: Option<String> = None;
     // One waiter per worktree (ER-32): held for the whole wait, released on every way out (`_worktree` drops, the kernel frees it on a signal).
     // A second wait never ends the running one and is never refused (user decision 738): for the same target it joins it and shares its
     // result; for another target it waits for the lock first. Either is bounded by this wait's own --max.
-    let _worktree = match env.worktree.as_ref().map(|l| {
+    let slot = env.worktree.as_ref().map(|l| {
         let mut pause = |d: Duration| {
+            if let Some(probe) = early.as_mut()
+                && let Ok(Poll::Done(detail)) = probe.poll()
+            {
+                seen_while_queued = Some(detail);
+                return false;
+            }
             let now = clock.elapsed();
             if now >= max {
                 return false;
@@ -1321,7 +1490,26 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             };
             let _ = writeln!(log, "{line}");
         })
-    }) {
+    });
+    if let Some(found) = seen_while_queued {
+        let elapsed = clock.elapsed();
+        let detail = format!("{found} (seen while queued for this worktree's running wait)");
+        let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
+        return finish(
+            if args.plock.is_some() {
+                "plock"
+            } else if args.pid.is_some() {
+                "pid"
+            } else if args.run.is_some() {
+                "run"
+            } else {
+                "file"
+            },
+            (Outcome::Done { detail, elapsed }, String::new()),
+            log,
+        );
+    }
+    let _worktree = match slot {
         Some(Err(crate::wait_lock::WaitingError::GaveUp { holder, path })) => {
             let who = holder.map_or_else(
                 || "another wait in this worktree".to_string(),
@@ -1384,55 +1572,42 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     };
     let mut health = env.health;
     let kind;
-    let outcome = if let Some(name) = &args.plock {
+    let outcome = if args.plock.is_some() {
         kind = "plock";
-        let path = args.plock_log.clone().unwrap_or_else(|| plock_log_path((env.throttle_dir)()));
-        let pattern = plock_done_pattern(name).map_err(usage)?;
-        let mut probe = LineProbe::new(
-            env.files,
-            path,
-            pattern,
-            format!("plock job `{name}` to be done"),
-            args.include_past,
-        )
-        .map_err(CliError::failure)?;
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
-    } else if let Some(pid) = args.pid {
-        kind = "pid";
-        let Some(id) = (env.process)(pid) else {
-            if (env.look)(pid) != Presence::Gone {
-                // Running (or not known) but without a readable start time: it cannot be told from a recycled pid later.
-                let why = format!(
-                    "pid {pid} cannot be identified because its start time cannot be read; wait on something else (a log line with --file, a plock job, a CI run)"
-                );
-                let _ = writeln!(log, "::error::wait: {why}");
-                return Err(CliError::failure(format!("{why}.")));
-            }
-            let _ = writeln!(log, "wait: pid {pid} is not running; nothing to wait for");
-            return Ok(Report::new(
-                json!({"kind": kind, "result": "done", "detail": "not running at the start"}),
-                format!("pid {pid} is not running."),
+        let Some(mut probe) = early.take() else {
+            return Err(CliError::failure(
+                "the plock probe was not made at the start (a bug of this command).",
             ));
         };
-        let mut probe = PidProbe::new(id, env.alive);
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
-    } else if let Some(path) = &args.file {
+        run_probe(&mut *probe, &mut health, clock, max, interval, log)
+    } else if args.pid.is_some() {
+        kind = "pid";
+        let Some(mut probe) = early.take() else {
+            // Running (or not known) but without a readable start time: it cannot be told from a recycled pid later.
+            let pid = args.pid.unwrap_or_default();
+            let why = format!(
+                "pid {pid} cannot be identified because its start time cannot be read; wait on something else (a log line with --file, a plock job, a CI run)"
+            );
+            let _ = writeln!(log, "::error::wait: {why}");
+            return Err(CliError::failure(format!("{why}.")));
+        };
+        run_probe(&mut *probe, &mut health, clock, max, interval, log)
+    } else if args.file.is_some() {
         kind = "file";
-        let text = args.line.as_deref().unwrap_or_default();
-        let pattern = Regex::new(text).map_err(|e| usage(format!("--line is not a valid regular expression: {e}")))?;
-        let mut probe = LineProbe::new(
-            env.files,
-            path.clone(),
-            pattern,
-            format!("a line matching /{text}/"),
-            args.include_past,
-        )
-        .map_err(CliError::failure)?;
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
-    } else if let Some(log_path) = &args.run {
+        let Some(mut probe) = early.take() else {
+            return Err(CliError::failure(
+                "the file probe was not made at the start (a bug of this command).",
+            ));
+        };
+        run_probe(&mut *probe, &mut health, clock, max, interval, log)
+    } else if args.run.is_some() {
         kind = "run";
-        let mut probe = RunEndProbe::new(env.files, log_path.clone());
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
+        let Some(mut probe) = early.take() else {
+            return Err(CliError::failure(
+                "the run probe was not made at the start (a bug of this command).",
+            ));
+        };
+        run_probe(&mut *probe, &mut health, clock, max, interval, log)
     } else if let Some(run) = args.ci_run {
         kind = "ci-run";
         let token = (env.var)("GITEA_TOKEN")
@@ -2563,12 +2738,12 @@ mod tests {
     #[test]
     fn a_timeout_prints_one_error_annotation_with_the_next_step_and_exits_nonzero() {
         let files = FakeFiles::default();
-        files.put("/l", "");
+        files.put("l", "");
         let mut http = FakeHttp {
             answers: vec![],
             urls: vec![],
         };
-        let a = args(&["--file", "/l", "--line", "never", "--max", "10s", "--interval", "1s"]);
+        let a = args(&["--file", "l", "--line", "never", "--max", "10s", "--interval", "1s"]);
         let (r, log) = run(&a, &files, &mut http, &[]);
         let e = r.unwrap_err();
         assert!(e.message.starts_with("::error::wait: gave up after 10s (--max)"), "{}", e.message);
@@ -2665,11 +2840,11 @@ mod tests {
             presence: &running,
         };
         // The key names the absolute spelling of the file (`C:\l` on Windows, where `/l` has no drive).
-        let key = format!("file:{} line:ready", absolute(Path::new("/l")));
+        let key = format!("file:{} line:ready include-past", absolute(Path::new("l")));
         let held = acquire(&first, &key).unwrap();
         let files = FakeFiles::default();
-        files.put("/l", "ready\n");
-        let a = args(&["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"]);
+        files.put("l", "ready\n");
+        let a = args(&["--file", "l", "--line", "ready", "--include-past", "--max", "5s"]);
         let go_with = |locks: Option<Locks<'_>>| {
             let var = |_: &str| None;
             let process = |_: u32| None;
@@ -2732,10 +2907,10 @@ mod tests {
             me: ProcessId::new(4242, StartTime::from_micros(7)),
             presence: &running,
         };
-        let _held = acquire(&first, &format!("file:{} line:ready", absolute(Path::new("/l")))).unwrap();
+        let _held = acquire(&first, &format!("file:{} line:ready include-past", absolute(Path::new("l")))).unwrap();
         let files = FakeFiles::default();
-        files.put("/l", "ready\ngo\n");
-        files.put("/m", "ready\n");
+        files.put("l", "ready\ngo\n");
+        files.put("m", "ready\n");
         let try_wait = |argv: &[&str]| {
             let a = args(argv);
             let var = |_: &str| None;
@@ -2762,15 +2937,15 @@ mod tests {
             };
             run_with(&a, env, &mut FakeClock::default(), &mut Vec::new())
         };
-        let same = try_wait(&["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"]);
+        let same = try_wait(&["--file", "l", "--line", "ready", "--include-past", "--max", "5s"]);
         assert!(same.unwrap_err().message.contains("already waits"));
-        let other_line = try_wait(&["--file", "/l", "--line", "go", "--include-past", "--max", "5s"]);
+        let other_line = try_wait(&["--file", "l", "--line", "go", "--include-past", "--max", "5s"]);
         assert_eq!(
             other_line.unwrap().data["result"],
             "done",
             "another line of the same file is another wait"
         );
-        let other_file = try_wait(&["--file", "/m", "--line", "ready", "--include-past", "--max", "5s"]);
+        let other_file = try_wait(&["--file", "m", "--line", "ready", "--include-past", "--max", "5s"]);
         assert_eq!(
             other_file.unwrap().data["result"],
             "done",
@@ -2813,24 +2988,53 @@ mod tests {
         owner: &str,
         clock: &mut dyn Clock,
     ) -> (Result<Report, CliError>, String) {
+        run_world(
+            argv,
+            files,
+            dir,
+            root,
+            pid,
+            owner,
+            clock,
+            &|| None,
+            Presence::Running,
+            &|_| None,
+            Box::new(|_| Presence::Running),
+        )
+    }
+
+    /// [`run_clocked`] with the lock folder throttle resolves (`throttle_dir`) and the look at a pid (`look`) given.
+    #[allow(clippy::too_many_arguments)]
+    fn run_world(
+        argv: &[&str],
+        files: &dyn Files,
+        dir: &Path,
+        root: &str,
+        pid: u32,
+        owner: &str,
+        clock: &mut dyn Clock,
+        throttle_dir: &dyn Fn() -> Option<PathBuf>,
+        look: Presence,
+        process: &dyn Fn(u32) -> Option<ProcessId>,
+        alive: Box<dyn Fn(ProcessId) -> Presence>,
+    ) -> (Result<Report, CliError>, String) {
         use crate::wait_lock::WorktreeLocks;
         use paddock_proc::StartTime;
         let a = args(argv);
         let running = |_: ProcessId| Presence::Running;
         let var = |_: &str| None;
-        let process = |_: u32| None;
         let mut http = FakeHttp {
             answers: vec![],
             urls: vec![],
         };
         let env = Env {
             var: &var,
-            throttle_dir: &|| None,
+            throttle_dir,
             files,
             http: &mut http,
-            alive: Box::new(|_| Presence::Running),
-            process: &process,
-            look: &|_| Presence::Running,
+            alive,
+            process,
+            look: &|_| look,
             locks: None,
             worktree: Some(WorktreeLocks {
                 dir: dir.into(),
@@ -2875,8 +3079,8 @@ mod tests {
         let two = dir.path().join("two").display().to_string();
         let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
         let files = FakeFiles::default();
-        files.put("/l", "ready\n");
-        let argv = ["--file", "/l", "--line", "ready", "--include-past", "--max", "1h"];
+        files.put("l", "ready\n");
+        let argv = ["--file", "l", "--line", "ready", "--include-past", "--max", "1h"];
         let (other, _) = run_in_worktree(&argv, &files, dir.path(), &two, 5);
         assert_eq!(other.unwrap().data["result"], "done", "a wait in another worktree is unaffected");
         let mut looks = 0;
@@ -2898,6 +3102,351 @@ mod tests {
             line.contains("pid 4242") && line.contains("pid:99") && line.contains("3m20s left"),
             "{line}"
         );
+    }
+
+    /// A wait that queues for the worktree's lock starts reading the file when it STARTS, not when it gets the lock: a line written while
+    /// it queued is the signal (2026-12-20: three waits on finished commands ran to their --max). An older matching line is named at once
+    /// and never counts.
+    #[test]
+    fn a_line_written_while_a_wait_queues_for_the_worktree_lock_is_seen_and_an_older_one_is_named_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
+        let files = FakeFiles::default();
+        files.put("l", "ready: an earlier run\n");
+        let argv = ["--file", "l", "--line", "^ready", "--max", "1h"];
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            // While queued behind the holder: the line this wait is for is written, then the holder ends.
+            if looks == 2 {
+                files.append("l", "ready: this run\n");
+            }
+            if looks == 3 {
+                first.borrow_mut().take();
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut clock);
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert_eq!(done.data["result"], "done", "{log}");
+        assert!(
+            done.data["detail"].as_str().unwrap().contains("ready: this run"),
+            "the line written while it queued ended it, not the older one: {log}"
+        );
+        let said = log
+            .lines()
+            .find(|l| l.contains("already in"))
+            .unwrap_or_else(|| panic!("the old line is named: {log}"));
+        assert!(
+            said.contains("ready: an earlier run") && said.contains("--include-past") && said.contains("does not count"),
+            "{said}"
+        );
+        assert_eq!(log.matches("already in").count(), 1, "said once: {log}");
+    }
+
+    /// The same for a pid: its identity is read when the command starts, before the queue (a pid that another process reuses meanwhile is
+    /// not the one waited for).
+    #[test]
+    fn a_pid_wait_reads_the_identity_before_it_queues_for_the_worktree_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
+        let files = FakeFiles::default();
+        let asked = std::cell::Cell::new(0);
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2 {
+                first.borrow_mut().take();
+            }
+            // How often the pid was identified so far: only the start of the command may have asked.
+            assert_eq!(asked.get(), 1, "the identity is read once, before the queue");
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        use paddock_proc::StartTime;
+        let a = args(&["--pid", "99", "--max", "1h"]);
+        let running = |_: ProcessId| Presence::Running;
+        let var = |_: &str| None;
+        let process = |_: u32| {
+            asked.set(asked.get() + 1);
+            Some(ProcessId::new(99, StartTime::from_micros(3)))
+        };
+        let gone = std::cell::Cell::new(false);
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let env = Env {
+            var: &var,
+            throttle_dir: &|| None,
+            files: &files,
+            http: &mut http,
+            alive: Box::new(move |_| if gone.replace(true) { Presence::Gone } else { Presence::Running }),
+            process: &process,
+            look: &|_| Presence::Running,
+            locks: None,
+            worktree: Some(crate::wait_lock::WorktreeLocks {
+                dir: dir.path().into(),
+                root: PathBuf::from(&one),
+                me: ProcessId::new(5, StartTime::from_micros(9)),
+                now_unix: 1_100,
+                owner: "agent-second".into(),
+                presence: &running,
+            }),
+            health: None,
+        };
+        let mut log = Vec::new();
+        let r = run_with(&a, env, &mut clock, &mut log);
+        assert!(r.is_ok(), "{r:?}\n{}", String::from_utf8_lossy(&log));
+        assert_eq!(asked.get(), 1, "the identity was read once");
+    }
+
+    /// The plock log is asked for once: when the second ask would fail, the start position is still the one of the first (P1 of the
+    /// review: a start of 0 let an old "done" line end the wait). Also with `--plock-log`.
+    #[test]
+    fn a_plock_wait_asks_for_the_log_once_and_an_old_done_line_never_ends_it() {
+        for named in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let one = dir.path().join("one").display().to_string();
+            let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
+            let files = FakeFiles::default();
+            let log_path = if named {
+                "pl".to_string()
+            } else {
+                "throttle/pitcrew-lock-activity.log".to_string()
+            };
+            files.put(&log_path, "2026-12-20 10:00:00 job done\n");
+            let asks = std::cell::Cell::new(0);
+            let throttle = || {
+                asks.set(asks.get() + 1);
+                (asks.get() == 1).then(|| PathBuf::from("throttle"))
+            };
+            let mut looks = 0;
+            let mut on_sleep = || {
+                looks += 1;
+                if looks == 2 {
+                    first.borrow_mut().take();
+                }
+            };
+            let mut clock = HookClock {
+                inner: FakeClock::default(),
+                on_sleep: &mut on_sleep,
+            };
+            let mut argv = vec!["--plock", "job", "--max", "30s"];
+            if named {
+                argv.extend(["--plock-log", "pl"]);
+            }
+            let (r, log) = run_world(
+                &argv,
+                &files,
+                dir.path(),
+                &one,
+                5,
+                "agent-second",
+                &mut clock,
+                &throttle,
+                Presence::Running,
+                &|_| None,
+                Box::new(|_| Presence::Running),
+            );
+            assert!(
+                r.unwrap_err().message.contains("gave up"),
+                "named={named}: an old line must not end it: {log}"
+            );
+            assert!(log.contains("already in"), "{log}");
+            assert!(asks.get() <= 1, "asked {} times", asks.get());
+        }
+    }
+
+    /// The signal comes while the wait queues and the holder never ends: the wait ends as done at the next look of the queue.
+    #[test]
+    fn a_signal_that_comes_while_the_wait_queues_ends_it_even_when_the_holder_never_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let _first = holder(dir.path(), &one, "agent-first");
+        let files = FakeFiles::default();
+        files.put("l", "ready: old\n");
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2 {
+                files.append("l", "ready: new\n");
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let argv = ["--file", "l", "--line", "^ready", "--max", "30s"];
+        let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut clock);
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert!(done.data["detail"].as_str().unwrap().contains("ready: new"), "{log}");
+        assert!(log.contains("seen while queued"), "{log}");
+    }
+
+    /// `--include-past` is part of the join key (the hint of the old-line message must work), and an old line then ends the queueing wait.
+    #[test]
+    fn include_past_is_another_wait_than_the_same_line_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let running = |_: ProcessId| Presence::Running;
+        let _first = crate::wait_lock::acquire_worktree(
+            &crate::wait_lock::WorktreeLocks {
+                dir: dir.path().into(),
+                root: PathBuf::from(&one),
+                me: ProcessId::new(4242, paddock_proc::StartTime::from_micros(7)),
+                now_unix: 1_000,
+                owner: "agent-first".into(),
+                presence: &running,
+            },
+            &format!("file:{} line:^ready", absolute(Path::new("l"))),
+            300,
+        )
+        .unwrap();
+        let files = FakeFiles::default();
+        files.put("l", "ready: old\n");
+        let argv = ["--file", "l", "--line", "^ready", "--include-past", "--max", "30s"];
+        let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut FakeClock::default());
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert!(done.data["detail"].as_str().unwrap().contains("ready: old"), "{log}");
+        assert!(!log.contains("joining"), "{log}");
+    }
+
+    /// A pid that is already gone is said before the queueing.
+    #[test]
+    fn a_pid_that_is_already_gone_ends_the_wait_before_it_could_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
+        let mut on_sleep = || {
+            first.borrow_mut().take();
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let files = FakeFiles::default();
+        let (r, log) = run_world(
+            &["--pid", "77", "--max", "1h"],
+            &files,
+            dir.path(),
+            &one,
+            5,
+            "agent-second",
+            &mut clock,
+            &|| None,
+            Presence::Gone,
+            &|_| None,
+            Box::new(|_| Presence::Running),
+        );
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert_eq!(done.data["detail"], "not running at the start", "{log}");
+        assert!(log.contains("pid 77 is not running"), "{log}");
+        assert!(!log.contains("waiting for this worktree"), "it ends before it could queue: {log}");
+    }
+
+    /// A process that ends while the wait queues ends it as done (the same cause as a line: the look comes only after the lock).
+    #[test]
+    fn a_process_that_ends_while_the_wait_queues_ends_it() {
+        use paddock_proc::StartTime;
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let _first = holder(dir.path(), &one, "agent-first");
+        let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ended.clone();
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2 {
+                ended.set(true);
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let files = FakeFiles::default();
+        let (r, log) = run_world(
+            &["--pid", "77", "--max", "30s"],
+            &files,
+            dir.path(),
+            &one,
+            5,
+            "agent-second",
+            &mut clock,
+            &|| None,
+            Presence::Running,
+            &|_| Some(ProcessId::new(77, StartTime::from_micros(3))),
+            Box::new(move |_| if flag.get() { Presence::Gone } else { Presence::Running }),
+        );
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert!(done.text.contains("seen while queued"), "{log}");
+    }
+
+    /// A run that writes its end record while the wait queues ends it as done.
+    #[test]
+    fn a_run_that_writes_its_end_record_while_the_wait_queues_ends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let _first = holder(dir.path(), &one, "agent-first");
+        let log_path = paddock_testkit::path::abs(["runs", "agent", "20261215T000000.000Z-cargo-test.log"]);
+        let text = log_path.to_string_lossy().into_owned();
+        let files = FakeFiles::default();
+        files.put(&text, &format!("{}\n", paddock_throttle::capture::LOG_HEADER));
+        let end = paddock_throttle::capture::RunEnd {
+            exit: 0,
+            seconds: 1.0,
+            hung: false,
+            class: None,
+            quiet_max_secs: None,
+        };
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2 {
+                files.append(&text, &format!("{}\n", end.record(&log_path)));
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let (r, log) = run_clocked(
+            &["--run", &text, "--max", "30s"],
+            &files,
+            dir.path(),
+            &one,
+            5,
+            "agent-second",
+            &mut clock,
+        );
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert!(done.text.contains("seen while queued"), "{log}");
+    }
+
+    /// The start is the start of the last unfinished line: a half line is read whole, never matched in pieces; control characters of a
+    /// line never reach the terminal.
+    #[test]
+    fn a_half_written_line_is_read_whole_and_control_characters_are_replaced() {
+        let files = FakeFiles::default();
+        files.put("l", "old\nxrc");
+        let re = Regex::new("^rc=").unwrap();
+        let start = read_start(&files, Path::new("l"), &re, false).unwrap();
+        assert_eq!(start.offset, 4, "after the last line end, before the half line");
+        let mut probe = LineProbe::at(&files, "l".into(), re, "x".into(), start.offset);
+        files.append("l", "=1\n");
+        assert!(
+            matches!(probe.poll().unwrap(), Poll::Pending(_)),
+            "xrc=1 is one line and does not match ^rc="
+        );
+        assert_eq!(truncate("a\u{1b}[31mb\n", 80), "a [31mb ");
     }
 
     /// User decision 738: a second wait for the running wait's target joins it and ends with its result, done or failed, without a look
@@ -2960,8 +3509,8 @@ mod tests {
         let one = dir.path().join("one").display().to_string();
         let first = holder(dir.path(), &one, "agent-a");
         let files = FakeFiles::default();
-        files.put("/l", "nothing\n");
-        let argv = ["--file", "/l", "--line", "ready", "--max", "10s"];
+        files.put("l", "nothing\n");
+        let argv = ["--file", "l", "--line", "ready", "--max", "10s"];
         let (r, log) = run_owned(&argv, &files, dir.path(), &one, 5, "agent-a");
         let e = r.unwrap_err();
         assert!(e.message.starts_with("::error::wait: gave up after 10s (--max)"), "{}", e.message);
@@ -2978,10 +3527,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let one = dir.path().join("one").display().to_string();
         let files = FakeFiles::default();
-        files.put("/l", "nothing\n");
+        files.put("l", "nothing\n");
         let argv = [
             "--file",
-            "/l",
+            "l",
             "--line",
             "ready",
             "--include-past",
@@ -2992,7 +3541,7 @@ mod tests {
         ];
         let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
         assert!(r.is_err(), "the wait ends at --max");
-        files.put("/l", "ready\n");
+        files.put("l", "ready\n");
         let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 6);
         assert_eq!(r.unwrap().data["result"], "done", "the next wait in the worktree is not refused");
     }
