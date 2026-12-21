@@ -18,9 +18,17 @@ echo "tag-node-caches: npm $cache (new, this run only)"
 [ -n "$angular" ] || exit 0
 link="$angular/.angular/cache"
 # A Windows junction is a directory to git bash (`-L` is false for it), and `rm -rf` through it would delete the kept cache it points to:
-# ask the file system whether the path is a reparse point first, and remove only the link itself.
+# ask the file system whether the path is a reparse point first, and remove only the link itself. It fails closed: `fsutil` that answers
+# "not a reparse point" means a real folder; any other `fsutil` failure (it cannot run, an access error, another language's message) stops
+# the step, never an `rm -rf` on a path that might be a junction.
 is_reparse_point() {
-  command -v cygpath >/dev/null && cmd //c fsutil reparsepoint query "$(cygpath -w "$1")" >/dev/null 2>&1
+  command -v cygpath >/dev/null || return 1
+  local answer
+  if answer="$(cmd //c fsutil reparsepoint query "$(cygpath -w "$1")" 2>&1)"; then return 0; fi
+  case "$answer" in
+    *"not a reparse point"*) return 1 ;;
+    *) echo "::error::cannot tell whether $1 is a link or a junction (fsutil said: ${answer:-nothing}). Next step: remove $1 by hand on this runner; a tag must not read a kept Angular cache." >&2; exit 1 ;;
+  esac
 }
 if [ -L "$link" ] || is_reparse_point "$link"; then
   if command -v cygpath >/dev/null; then cmd //c rmdir "$(cygpath -w "$link")" >/dev/null 2>&1 || rm -f "$link"; else rm -f "$link"; fi

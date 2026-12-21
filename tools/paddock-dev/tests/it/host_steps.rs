@@ -556,13 +556,56 @@ fn a_tag_run_of_node_caches_reads_no_kept_cache_on_either_side_and_either_os() {
 /// answers `fsutil reparsepoint query` with success and records its calls; the "junction" is a folder holding what the kept cache holds.
 #[test]
 fn the_tag_script_removes_a_junction_as_a_link_and_never_walks_into_it() {
-    use std::os::unix::fs::PermissionsExt;
     let fx = fixture();
     fx.write("ws/ui/.angular/cache/kept-entry", "kept");
+    let out = tag_script(&fx, "exit 0\n");
+    let calls = std::fs::read_to_string(fx.p("calls")).unwrap_or_default();
+    assert!(
+        calls.contains("fsutil reparsepoint query"),
+        "{calls}\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(calls.contains("rmdir"), "the junction is removed as a link: {calls}");
+    assert!(
+        fx.p("ws/ui/.angular/cache/kept-entry").is_file(),
+        "nothing was removed through the junction"
+    );
+}
+
+/// The fsutil answers a real folder gets: "not a reparse point" is a real folder (removed), any other failure refuses and removes nothing.
+#[test]
+fn the_tag_script_fails_closed_when_fsutil_cannot_say_and_removes_a_real_folder_when_it_says_it_is_one() {
+    let fx = fixture();
+    fx.write("ws/ui/.angular/cache/entry", "x");
+    let out = tag_script(&fx, "echo 'Access is denied.'; exit 1\n");
+    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("cannot tell whether"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        fx.p("ws/ui/.angular/cache/entry").is_file(),
+        "nothing is removed on an fsutil error"
+    );
+    let fx = fixture();
+    fx.write("ws/ui/.angular/cache/entry", "x");
+    let out = tag_script(&fx, "echo 'The file or directory is not a reparse point.'; exit 1\n");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(!fx.p("ws/ui/.angular/cache").exists(), "a real folder is removed");
+}
+
+/// Runs the tag script from `fx`'s workspace with stand-in `cygpath` and a `cmd` that records its call and answers `fsutil` with `answer`
+/// (a shell snippet; `rmdir` and the rest succeed).
+fn tag_script(fx: &Fx, answer: &str) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
     fx.write("bin/cygpath", "#!/bin/sh\nfor a; do last=\"$a\"; done\necho \"$last\"\n");
     fx.write(
         "bin/cmd",
-        &format!("#!/bin/sh\necho \"$*\" >> {}\nexit 0\n", fx.p("calls").display()),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in *fsutil*) {answer};; esac\nexit 0\n",
+            fx.p("calls").display()
+        ),
     );
     for n in ["bin/cygpath", "bin/cmd"] {
         std::fs::set_permissions(fx.p(n), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -575,18 +618,7 @@ fn the_tag_script_removes_a_junction_as_a_link_and_never_walks_into_it() {
         .env("RUNNER_TEMP", fx.p("tmp"))
         .env("GITHUB_ENV", fx.p("github-env"))
         .env("GITHUB_RUN_ID", "9");
-    let out = cmd.output().unwrap();
-    let calls = std::fs::read_to_string(fx.p("calls")).unwrap_or_default();
-    assert!(
-        calls.contains("fsutil reparsepoint query"),
-        "{calls}\n{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    assert!(calls.contains("rmdir"), "the junction is removed as a link: {calls}");
-    assert!(
-        fx.p("ws/ui/.angular/cache/kept-entry").is_file(),
-        "nothing was removed through the junction"
-    );
+    cmd.output().unwrap()
 }
 
 // ---- host-tools ----

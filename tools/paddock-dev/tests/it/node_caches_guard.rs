@@ -286,10 +286,11 @@ fn on_a_tag_the_kit_step_reads_no_kept_cache_whatever_the_os_and_a_branch_does()
     );
 }
 
-/// What names a kept folder of a host slot that branch runs fill (rule 78: a tag reads none of them).
-const KEPT_SLOT_FOLDERS: [&str; 3] = ["isolation path npm", "isolation path angular", "windows-node-modules.sh link"];
+/// What names a kept node cache of a host slot that branch runs fill (npm's download cache, the Angular build cache and the Windows
+/// `node_modules` copy; rule 78: a tag reads none of them). Not every kept folder: `target` and `browser` are other kinds (a follow-up).
+const KEPT_NODE_CACHE_FOLDERS: [&str; 3] = ["isolation path npm", "isolation path angular", "windows-node-modules.sh link"];
 
-/// The steps of every job of a workflow with a tag trigger (or a reusable one, which a tag's workflow calls) that name a kept slot folder
+/// The steps of every job of a workflow with a tag trigger (or a reusable one, which a tag's workflow calls) that name a kept node cache folder
 /// and have no `if` that turns them off on a tag: `(job, step name)`, and how many steps named one at all (the read count).
 fn kept_folder_steps_a_tag_can_run(text: &str) -> (Vec<(String, String)>, usize, bool) {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
@@ -300,7 +301,7 @@ fn kept_folder_steps_a_tag_can_run(text: &str) -> (Vec<(String, String)>, usize,
         for (id, job) in jobs {
             for step in job["steps"].as_vec().cloned().unwrap_or_default() {
                 let run = step["run"].as_str().unwrap_or("");
-                if !KEPT_SLOT_FOLDERS.iter().any(|k| run.contains(k)) {
+                if !KEPT_NODE_CACHE_FOLDERS.iter().any(|k| run.contains(k)) {
                     continue;
                 }
                 seen += 1;
@@ -320,7 +321,7 @@ fn kept_folder_steps_a_tag_can_run(text: &str) -> (Vec<(String, String)>, usize,
 }
 
 #[test]
-fn no_step_of_a_workflow_a_tag_can_run_names_a_kept_slot_folder_unguarded() {
+fn no_step_of_a_workflow_a_tag_can_run_names_a_kept_node_cache_folder_unguarded() {
     let mut bad = Vec::new();
     let (mut files, mut steps_seen, mut tag_files) = (0, 0, 0);
     let mut found = Vec::new();
@@ -346,12 +347,12 @@ fn no_step_of_a_workflow_a_tag_can_run_names_a_kept_slot_folder_unguarded() {
     );
     assert!(
         steps_seen >= 4,
-        "the scan saw only {steps_seen} steps naming a kept slot folder: it is broken"
+        "the scan saw only {steps_seen} steps naming a kept node cache folder: it is broken"
     );
 }
 
 #[test]
-fn the_kept_slot_folder_check_goes_red_on_an_unguarded_step_and_not_on_a_guarded_one() {
+fn the_kept_node_cache_folder_check_goes_red_on_an_unguarded_step_and_not_on_a_guarded_one() {
     let wf = |cond: &str| {
         format!(
             "on:\n  push:\n    tags: [\"x-v*\"]\njobs:\n  a:\n    runs-on: x\n    steps:\n      - name: npm cache\n        {cond}\n        run: dir=\"$(bash conformance/ci/kit.sh isolation path npm)\"\n"
