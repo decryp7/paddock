@@ -1010,7 +1010,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
-        .chain([RUN_TEST_SHAPE, RUN_TEST_BROWSER_SHAPE].map(str::to_string))
+        .chain([RUN_TEST_SHAPE, RUN_TEST_BROWSER_SHAPE, RUN_TEST_NEW_SHAPE, RUN_TEST_COUNTS_SHAPE].map(str::to_string))
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
         .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
@@ -1235,6 +1235,130 @@ fn the_run_test_reader_reads_a_recorded_windows_stress_run_as_green_with_its_cou
     assert!(matches!(r.verdict, super::run_test::Verdict::NotMeasured(_)), "{:?}", r.verdict);
 }
 
+/// `ci run-test --new` reads which tests ran from the JUnit of the results artifact. Run 10824 is the real shape of a host runner that
+/// copied no report (the artifact holds only `nextest.log`): that is "no junit.xml", never an empty list that passes.
+#[test]
+fn the_ran_reader_says_so_when_a_recorded_windows_run_has_no_junit_and_reads_the_names_when_it_has_one() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 10824, 3).unwrap();
+    let why = r.ran.clone().unwrap_err();
+    assert!(why.contains("holds no junit.xml"), "{why}");
+    // With no results file the counts come from the log, and the report says so.
+    assert!(
+        matches!(&r.counts, super::run_test::Counts::Log(w) if w.contains("holds no junit.xml")),
+        "{:?}",
+        r.counts
+    );
+    assert!(r.text().contains("counts: the job log (no results file: "), "{}", r.text());
+    // Control: the same run with a report in the artifact. Names are `<binary id> <test>`, a stress suffix on the class is dropped, a
+    // skipped test is not one that ran.
+    let junit = r#"<testsuites tests="3"><testsuite name="paddock-dev">
+        <testcase name="plan::tests::a" classname="paddock-dev"/>
+        <testcase name="tree::graph_b" classname="paddock-dev::it@stress-1"/>
+        <testcase name="x::ignored" classname="paddock-dev"><skipped/></testcase></testsuite></testsuites>"#;
+    f.zip(
+        "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/108982/zip",
+        super::testutil::zip_of("junit.xml", junit.as_bytes(), true),
+    );
+    let ran = super::run_test::read_ran(&mut client(&mut f), 10824).unwrap();
+    assert_eq!(ran, ["paddock-dev plan::tests::a", "paddock-dev::it tree::graph_b"]);
+}
+
+/// The first live `ci run-test --new` (run 11241, the Windows leg; run 11240 was the Linux leg): the Windows artifact holds the nextest
+/// report, and the names read from it are the 11 tests the command asked for, in nextest's `<binary id> <test>` form without a stress suffix.
+const RUN_TEST_NEW_SHAPE: &str = "run-test-new-windows-green";
+
+#[test]
+fn the_ran_reader_reads_the_names_of_a_recorded_windows_new_run_from_its_junit() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_NEW_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 11241, 1).unwrap();
+    assert_eq!(r.verdict, super::run_test::Verdict::Green, "{}", r.text());
+    let ran = r.ran.clone().unwrap_or_else(|e| panic!("the results file was not read: {e}"));
+    assert_eq!(ran.len(), 11, "{ran:?}");
+    assert!(
+        ran.iter().all(|n| n.starts_with("paddock-dev") && !n.contains("@stress")),
+        "{ran:?}"
+    );
+    // The log's own count agrees with the results file: the same 11 tests.
+    assert_eq!(r.stress.tests.len(), 11);
+    for (binary, test) in r.stress.tests.keys() {
+        assert!(
+            ran.iter()
+                .any(|n| n.ends_with(&format!(" {test}")) && n.starts_with(binary.as_str())),
+            "{binary} {test} is not in {ran:?}"
+        );
+    }
+}
+
+/// Run 11224 (`--stress 20` of 10 tests on the Linux runner). The reader of an earlier build said "11 passed, 9 not run of 20" for tests
+/// that passed 20 times: nextest pads its counters (`[ 1/20]`) and the pattern lost every iteration below 10 (the same cause as 4 of 13 in
+/// runs 11234 and 11249). The recording holds the whole log (the recorder keeps padded counters) and the results file with all 200 cases:
+/// the counts agree, from the results file, with no difference to report (ER-33).
+const RUN_TEST_COUNTS_SHAPE: &str = "run-test-counts-11224";
+
+#[test]
+fn the_counts_of_a_recorded_stress_run_come_from_its_results_file_and_say_where_the_log_differs() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_COUNTS_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 11224, 20).unwrap();
+    assert_eq!(r.verdict, super::run_test::Verdict::Green, "{}", r.text());
+    assert_eq!(r.stress.tests.len(), 10, "{}", r.text());
+    for ((bin, test), runs) in &r.stress.tests {
+        assert_eq!(
+            (runs.passed, runs.failed(), runs.not_run(20)),
+            (20, 0, 0),
+            "{bin} {test}\n{}",
+            r.text()
+        );
+    }
+    assert!(
+        !r.text().contains("not run of 20\n") || r.text().matches(", 0 not run of 20\n").count() == 10,
+        "{}",
+        r.text()
+    );
+    assert_eq!(r.counts, super::run_test::Counts::Results);
+    assert!(
+        r.differences.is_empty(),
+        "the log and the results file agree on every test: {:?}",
+        r.differences
+    );
+    assert!(r.text().contains("counts: the results file"), "{}", r.text());
+}
+
+/// A results file with one case fewer than asked is a gap, never green (ER-33): run 11224's file with one case of one test taken out reads
+/// "not measured", and the per-test count shows 19 of 20.
+#[test]
+fn a_results_file_with_one_case_fewer_than_asked_is_not_measured_not_green() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_COUNTS_SHAPE), "example/paddock");
+    let names: Vec<(String, String)> = super::run_test::read(&mut client(&mut f), 11224, 20)
+        .unwrap()
+        .stress
+        .tests
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(names.len(), 10);
+    let mut cases = String::new();
+    for (i, (bin, test)) in names.iter().enumerate() {
+        let n = if i == 0 { 19 } else { 20 };
+        for _ in 0..n {
+            cases.push_str(&format!("<testcase name=\"{test}\" classname=\"{bin}\"/>"));
+        }
+    }
+    let junit = format!("<testsuites><testsuite name=\"paddock-dev\">{cases}</testsuite></testsuites>");
+    f.zip(
+        "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/112540/zip",
+        super::testutil::zip_of("junit.xml", junit.as_bytes(), true),
+    );
+    let r = super::run_test::read(&mut client(&mut f), 11224, 20).unwrap();
+    assert!(
+        matches!(&r.verdict, super::run_test::Verdict::NotMeasured(w) if w.contains("19 of 20 results")),
+        "{:?}\n{}",
+        r.verdict,
+        r.text()
+    );
+    assert_eq!(r.stress.tests[&names[0]].passed, 19);
+}
+
 /// The first live browser run of `ci run-test`: `--os linux --app dyno --spec e2e/flows.spec.ts:743 --project webkit --repeat 100`, run
 /// 11104, green. The repeat reporter prints nextest's stress lines, so the same reader counts the repeats.
 const RUN_TEST_BROWSER_SHAPE: &str = "run-test-browser-green";
@@ -1256,6 +1380,33 @@ fn the_run_test_reader_reads_a_recorded_browser_repeat_as_green_with_its_counts(
     // Asked for more repeats than ran: never a pass (ER-33).
     let r = read(101);
     assert!(matches!(r.verdict, super::run_test::Verdict::NotMeasured(_)), "{:?}", r.verdict);
+}
+
+/// A log with no results file (the browser run 11104) that shows one repeat fewer than asked is a gap, never green, and says it came from
+/// the job log (ER-33): the recorded log with one `PASS` line taken out, 100 asked.
+#[test]
+fn a_log_alone_with_one_result_fewer_than_asked_is_not_measured_and_names_the_log() {
+    let dir = dir_of(RUN_TEST_BROWSER_SHAPE);
+    let text = std::fs::read_to_string(dir.join("log-80141.txt")).unwrap();
+    let mut dropped = false;
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            let hit = !dropped && crate::ci_runs::run_test::is_stress_status_line(&crate::log_text::plain(l));
+            dropped |= hit;
+            !hit
+        })
+        .collect();
+    assert!(dropped, "the control: the recorded log has a status line to take out");
+    let mut f = Fake::from_dir(&dir, "example/paddock");
+    f.log(80141, &kept.join("\n"));
+    let r = super::run_test::read(&mut client(&mut f), 11104, 100).unwrap();
+    assert!(
+        matches!(&r.verdict, super::run_test::Verdict::NotMeasured(w) if w.contains("99 of 100 results") && w.contains("the job log")),
+        "{:?}\n{}",
+        r.verdict,
+        r.text()
+    );
 }
 
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on

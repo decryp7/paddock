@@ -65,6 +65,7 @@ runs:
         saved: pending
     - shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         BUNDLES: ${{ inputs.bundles }}
         APP_DIR: ${{ inputs.app-dir }}
         ROOT: ${{ inputs.root }}

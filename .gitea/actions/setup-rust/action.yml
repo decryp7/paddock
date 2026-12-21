@@ -364,7 +364,8 @@ runs:
             echo "sccache: the server did not start; stopping it and starting it once more."
             sccache --stop-server >/dev/null 2>&1 || true
           fi
-          if sccache --start-server; then
+          # The server lives until the job ends: it keeps the store's keys, which it uses, and no other token of this step.
+          if env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server; then
             if sccache --show-stats >/dev/null 2>&1; then UP=1; break; fi
             CAUSE=no-answer-after-start
           else
