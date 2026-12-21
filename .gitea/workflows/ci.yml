@@ -288,7 +288,10 @@ jobs:
         if: ${{ steps.plan.outputs.any_bundle == 'true' && !startsWith(github.ref, 'refs/tags/') && inputs.release != true }}
         continue-on-error: true
         run: |
-          hash=$(./dev --wrapper-hash) || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash failed; the legs build their own."; exit 0; }
+          # `./dev --wrapper-hash` prints the hash, then `clean` or `dirty`, on stdout (and its explanation on stderr): take the first line only
+          out=$(./dev --wrapper-hash 2>/dev/null) || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash failed; the legs build their own."; exit 0; }
+          hash=${out%%$'\n'*}
+          [[ $hash =~ ^[0-9a-f]{40}$ ]] || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash printed no hash; the legs build their own."; exit 0; }
           host=$(rustc -vV | sed -n 's/^host: //p') || { echo "::warning::dev-tool hand-over: rustc did not report its host; the legs build their own."; exit 0; }
           src="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$hash/paddock-dev-$host"
           got=""
@@ -1791,7 +1794,9 @@ jobs:
           mkdir -p "$dest" || skip "$dest cannot be made"
           mv "$recv/paddock-dev" "$dest/paddock-dev-$host" || skip "the file could not be moved to $dest"
           echo "dev-tool hand-over: $WANT_HASH for $host in place"
-          mine=$(./dev --wrapper-hash) || mine=
+          [[ $WANT_HASH =~ ^[0-9a-f]{40}$ ]] || skip "the plan job's hash is not a hash"
+          out=$(./dev --wrapper-hash 2>/dev/null) || out=
+          mine=${out%%$'\n'*}
           [ "$mine" = "$WANT_HASH" ] || echo "::warning::dev-tool hand-over: this leg's ./dev --wrapper-hash is ${mine:-unreadable} but the plan job's is $WANT_HASH; the wrapper will ignore the file."
 
       - uses: ./.gitea/actions/bundle-app

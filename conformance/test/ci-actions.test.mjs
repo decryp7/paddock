@@ -2745,7 +2745,7 @@ export function toolOrder(steps, token, load, depth = 0) {
     const m = typeof s.uses === 'string' ? ACTION_REF.exec(s.uses) : null;
     if (m && depth < 4) { out.push(...toolOrder(stepsOf(load(m[1])), reach, load, depth + 1)); continue; }
     // `./dev --wrapper-hash` prints the hash of the wrapper's inputs and stops: it neither builds nor starts the tool (the header of `dev`)
-    if (typeof s.run === 'string' && DEV_CALL.test(s.run.replace(/\.\/dev --wrapper-hash/g, ''))) out.push({ kind: 'dev', token: Boolean(reach), step: s.name || s.run.split('\n')[0].slice(0, 60) });
+    if (typeof s.run === 'string' && DEV_CALL.test(s.run.replace(/\.\/dev --wrapper-hash(?![\w-])/g, ''))) out.push({ kind: 'dev', token: Boolean(reach), step: s.name || s.run.split('\n')[0].slice(0, 60) });
   }
   return out;
 }
@@ -3090,6 +3090,9 @@ test('the plan job hands its ./dev over and the Linux leg accepts it only with t
   assert.match(String(upload.if), /steps\.devtool\.outputs\.hash != ''/, 'the upload runs only when the plan step handed a tool over (it is skipped on a tag run)');
   for (const [what, st] of [['plan step', keep], ['plan upload', upload], ['leg step', take]]) assert.equal(st['continue-on-error'], true, `${what}: never fails the job`);
   assert.equal(stepsOf(wf.jobs.bundle).findIndex((s) => s.name === "This run's ./dev (Linux)") < stepsOf(wf.jobs.bundle).findIndex((s) => String(s.uses ?? '').endsWith('/actions/bundle-app')), true, 'it comes before bundle-app');
+  // The shape of `./dev --wrapper-hash` on stdout: the hash, then `clean` or `dirty` (the stand-in prints exactly this; the contract test
+  // below runs the real `dev` and pins it, so a stand-in can never drift from the interface it stands for)
+  const H = '0123456789abcdef0123456789abcdef01234567';
   const root = makeTempDir('hand-over-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const sh = (name, text) => {
@@ -3100,36 +3103,36 @@ test('the plan job hands its ./dev over and the Linux leg accepts it only with t
   mkdirSync(join(root, 'repo'));
   sh('rustc', 'echo "host: x86_64-unknown-linux-gnu"');
   sh('sha256sum', 'shasum -a 256 "$@"'); // the runner image has sha256sum
-  sh('dev', '[ "$1" = --wrapper-hash ] && echo abc123');
+  sh('dev', `[ "$1" = --wrapper-hash ] && { echo 'dev: hash ${H} inputs: stand-in' >&2; echo ${H}; echo clean; }`);
   // the stand-in tool leaves a marker when it is started: a file must never be run before its digest is checked
   const started = join(root, 'tool-started');
   const tool = (hash) => `#!/bin/sh\n: >> ${JSON.stringify(started)}\n[ "$1 $2" = "self hash" ] && echo "embedded ${hash}"\n`;
   const place = (home, hash, body) => {
-    mkdirSync(join(home, 'bin', 'abc123'), { recursive: true });
-    writeFileSync(join(home, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu'), body ?? tool(hash));
-    chmodSync(join(home, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu'), 0o755);
+    mkdirSync(join(home, 'bin', H), { recursive: true });
+    writeFileSync(join(home, 'bin', H, 'paddock-dev-x86_64-unknown-linux-gnu'), body ?? tool(hash));
+    chmodSync(join(home, 'bin', H, 'paddock-dev-x86_64-unknown-linux-gnu'), 0o755);
   };
   const env = (home, extra = {}) => ({ PATH: `${join(root, 'bin')}:/usr/bin:/bin`, HOME: root, PADDOCK_DEV_HOME: home, RUNNER_TEMP: root, GITHUB_OUTPUT: join(root, 'out'), ...extra });
   const run = (step, e) => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], { cwd: join(root, 'repo'), encoding: 'utf8', env: e });
   // plan side: the tool of the hash is found, copied, and its hash and SHA-256 are the step's outputs
   const planHome = join(root, 'plan-home');
-  place(planHome, 'abc123');
+  place(planHome, H);
   writeFileSync(join(root, 'out'), '');
   // the plan step calls ./dev: the stand-in `dev` is first on PATH, the repo has `./dev` too
-  sh('dev', '[ "$1" = --wrapper-hash ] && echo abc123');
-  writeFileSync(join(root, 'repo', 'dev'), '#!/bin/sh\n[ "$1" = --wrapper-hash ] && echo abc123\n');
+  sh('dev', `[ "$1" = --wrapper-hash ] && { echo 'dev: hash ${H} inputs: stand-in' >&2; echo ${H}; echo clean; }`);
+  writeFileSync(join(root, 'repo', 'dev'), `#!/bin/sh\n[ "$1" = --wrapper-hash ] && { echo 'dev: hash ${H} inputs: stand-in' >&2; echo ${H}; echo clean; }\n`);
   chmodSync(join(root, 'repo', 'dev'), 0o755);
   const planned = run(keep, env(planHome));
   assert.equal(planned.status, 0, planned.stdout + planned.stderr);
   const out = readFileSync(join(root, 'out'), 'utf8');
   const sha = /^sha256=([0-9a-f]{64})$/m.exec(out)?.[1];
-  assert.match(out, /^hash=abc123$/m);
+  assert.match(out, new RegExp(`^hash=${H}$`, 'm'));
   assert.ok(sha, out);
   // no tool for the hash: a warning, exit 0, no outputs
   writeFileSync(join(root, 'out'), '');
   const none = run(keep, env(join(root, 'empty-home')));
   assert.equal(none.status, 0);
-  assert.match(none.stdout, /::warning::dev-tool hand-over: no tool for hash abc123/);
+  assert.match(none.stdout, new RegExp(`::warning::dev-tool hand-over: no tool for hash ${H}`));
   assert.equal(readFileSync(join(root, 'out'), 'utf8'), '');
   // leg side: only the download is replaced. The stand-in `node` runs the REAL parseArgs and writeNew of conformance/ci/receive-artifacts.mjs
   // on the argv the step builds (the same paths the real run refuses: an absolute entry leaves the working folder), and writes the
@@ -3141,23 +3144,23 @@ test('the plan job hands its ./dev over and the Linux leg accepts it only with t
       `const { artifacts } = parseArgs(process.argv.slice(3));\n` +
       `for (const a of artifacts) for (const path of a.entries.values()) writeNew(path, readFileSync(process.env.RECEIVED));\n`,
   );
-  const legEnv = (home, body, wantSha, wantHash = 'abc123') => {
+  const legEnv = (home, body, wantSha, wantHash = H) => {
     const received = join(root, 'received');
     writeFileSync(received, body);
     sh('node', `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(root, 'receive-stand-in.mjs'))} "$@"`);
     return env(home, { WANT_HASH: wantHash, WANT_SHA256: wantSha, RECEIVED: received, GITHUB_WORKSPACE: join(root, 'repo') });
   };
-  const legPlace = (home) => join(home, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu');
+  const legPlace = (home) => join(home, 'bin', H, 'paddock-dev-x86_64-unknown-linux-gnu');
   const goodHome = join(root, 'leg-good');
   // the SHA of the stand-in body is whatever the plan step computed from the same body
-  const same = readFileSync(join(planHome, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu'));
+  const same = readFileSync(join(planHome, 'bin', H, 'paddock-dev-x86_64-unknown-linux-gnu'));
   rmSync(started, { force: true });
   const good = run(take, legEnv(goodHome, same, sha));
   assert.ok(existsSync(started), 'a file that passed both checks was started');
   assert.doesNotMatch(good.stdout, /wrapper-hash is/, 'no warning when the leg\'s own wrapper hash is the plan job\'s');
   assert.equal(good.status, 0, good.stdout + good.stderr);
   assert.ok(existsSync(legPlace(goodHome)), 'the file is placed');
-  assert.match(good.stdout, /dev-tool hand-over: abc123 for x86_64-unknown-linux-gnu in place/);
+  assert.match(good.stdout, new RegExp(`dev-tool hand-over: ${H} for x86_64-unknown-linux-gnu in place`));
   rmSync(started, { force: true });
   const badSha = run(take, legEnv(join(root, 'leg-sha'), same, '0'.repeat(64)));
   assert.ok(!existsSync(started), 'a file whose SHA-256 is not the plan job\'s is never run');
@@ -3168,7 +3171,7 @@ test('the plan job hands its ./dev over and the Linux leg accepts it only with t
   const otherSha = spawnSync('shasum', ['-a', '256'], { input: otherBody, encoding: 'utf8' }).stdout.split(' ')[0];
   const badHash = run(take, legEnv(join(root, 'leg-hash'), otherBody, otherSha));
   assert.equal(badHash.status, 0);
-  assert.match(badHash.stdout, /::warning::dev-tool hand-over: it is not built for hash abc123/);
+  assert.match(badHash.stdout, new RegExp(`::warning::dev-tool hand-over: it is not built for hash ${H}`));
   assert.ok(!existsSync(legPlace(join(root, 'leg-hash'))), 'nothing placed for another hash');
 });
 
@@ -3182,4 +3185,13 @@ test('bundle-app gives a tag run a fresh npm cache, after the job temp folder is
   assert.ok(isolation >= 0 && isolation < at, 'after job-isolation, which sets the job temp folder (so it needs no entry on the early-steps list)');
   const build = steps.findIndex((s) => typeof s.run === 'string' && /scripts\/demo\/bundle\.sh/.test(s.run));
   assert.ok(build > at, 'before bundle.sh runs npm ci');
+});
+
+// The interface the hand-over steps and their stand-in `dev` depend on, pinned against the real `dev` (the stand-in once printed one bare line
+// and hid that the real output has two): stdout is the hash, then `clean` or `dirty`; the explanation goes to stderr.
+test('the real ./dev --wrapper-hash prints the hash and then clean or dirty on stdout, the shape the hand-over steps read', () => {
+  const r = spawnSync('./dev', ['--wrapper-hash'], { cwd: join(import.meta.dirname, '..', '..'), encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^[0-9a-f]{40}\n(clean|dirty)\n$/, JSON.stringify(r.stdout));
+  assert.match(r.stderr, /^dev: hash [0-9a-f]{40} inputs:/m, 'the explanation is on stderr, not stdout');
 });
