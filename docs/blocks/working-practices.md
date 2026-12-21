@@ -1,6 +1,7 @@
 ## Working practices
 
 - Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
+- A fix branch starts by reading the FLAKY note a landing left, `<git common dir>/paddock-pre-push/fix-notes/fix-items.md` (run, test, job and log of each fix item; `./dev land` prints its path): fix each with a failing reproduction first, copy the bullets into docs/lessons.md in that branch and remove the file.
 - Research official sources before choosing libraries or relying on another program's behaviour, and record what you
   found and when in the ADR or doc comment. Prefer well-maintained, permissively licensed dependencies.
 - Navigate code with Serena's symbol tools (find symbol, references, overview) when they are available instead of

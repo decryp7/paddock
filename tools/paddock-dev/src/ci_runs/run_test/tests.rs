@@ -6,10 +6,15 @@ use serde_json::json;
 
 fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -> RunTestArgs {
     RunTestArgs {
-        os,
-        workspace: ws.into(),
-        filter: filter.into(),
-        stress,
+        os: Some(os),
+        new: false,
+        base: None,
+        workspace: Some(ws.into()),
+        filter: Some(filter.into()),
+        app: None,
+        spec: None,
+        project: None,
+        stress: Some(stress),
         git_ref: git_ref.into(),
         max: max.into(),
         repo: "example/paddock".into(),
@@ -36,7 +41,10 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("os", "windows"),
             ("workspace", "tools/paddock-dev"),
             ("filter", "test(=a::b)"),
-            ("stress", "3")
+            ("stress", "3"),
+            ("app", ""),
+            ("spec", ""),
+            ("project", "")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
@@ -128,7 +136,7 @@ fn the_command_line_names_the_flags_the_brief_gives() {
         "2h",
     ])
     .unwrap();
-    assert_eq!(c.a.os, Os::Windows);
+    assert_eq!(c.a.os, Some(Os::Windows));
     assert_eq!(
         c.a.repo,
         crate::ci_server::REPO,
@@ -261,7 +269,8 @@ fn a_red_stress_log_counts_each_iteration_once_and_keeps_each_failures_first_err
         s.tests[&id("tests::ok_one")],
         TestRuns {
             passed: 3,
-            failures: vec![]
+            failures: vec![],
+            unlisted_failures: 0
         }
     );
     let flips = &s.tests[&id("tests::flips")];
@@ -292,7 +301,8 @@ fn a_green_stress_log_is_green_only_when_every_asked_iteration_ran() {
         s.tests[&id("tests::flips")],
         TestRuns {
             passed: 2,
-            failures: vec![]
+            failures: vec![],
+            unlisted_failures: 0
         }
     );
     assert_eq!(judge(&s, 2, false, None), Verdict::Green);
@@ -362,10 +372,10 @@ fn a_finished_run_is_reported_with_counts_errors_the_log_and_the_artifact() {
     let text = r.text();
     for want in [
         "run 7: job \"run-test (windows-latest)\", log https://gitea.invalid/example/paddock/actions/runs/1/jobs/0",
-        "stressdemo tests::flips: 1 passed, 2 failed of 3",
+        "stressdemo tests::flips: 1 passed, 2 failed, 0 not run of 3",
         "  FAIL in iteration 2/3: panicked at src/lib.rs:5:106: odd hash 1120775708194554735",
         "  TIMEOUT in iteration 3/3: first error not in the log",
-        "stressdemo tests::ok_one: 3 passed, 0 failed of 3",
+        "stressdemo tests::ok_one: 3 passed, 0 failed, 0 not run of 3",
         "iterations: 3/3 ran, 1 passed, 2 failed",
         "results: artifact run-test-results of run 7",
         "verdict: red",
@@ -406,5 +416,397 @@ fn a_run_with_no_job_a_cancelled_job_or_an_unfinished_run_is_not_measured() {
         matches!(&r.verdict, Verdict::NotMeasured(w) if w.contains("has not finished")),
         "{:?}",
         r.verdict
+    );
+}
+
+/// A passing test prints an `::error::` line of its own control (the run prints passing output too): the job's first error is the
+/// failure the stress log holds, and where nothing failed the passing test's line is no error at all (the shape of run 9969).
+#[test]
+fn a_passing_tests_own_error_line_is_never_the_jobs_first_error() {
+    const CONTROL: &str = "\
+2026-12-18T08:00:00.0000000Z         PASS [   0.010s] [3/3] (2/2) stressdemo tests::prints_a_control
+2026-12-18T08:00:00.0000000Z   stderr ───
+2026-12-18T08:00:00.0000000Z     ::error::a negative control: this line is expected
+2026-12-18T08:00:00.0000000Z
+";
+    let exit = "2026-12-18T08:00:01.0000000Z ##[error]Process completed with exit code 100.\n";
+    let error_of = |log: &str| {
+        let mut f = served(log, "failure", true);
+        read(&mut client(&mut f), 7, 3).unwrap().job_error.unwrap()
+    };
+    let red = error_of(&format!("{RED}{CONTROL}{exit}"));
+    assert_eq!(
+        red,
+        "stressdemo tests::flips FAIL in iteration 2/3: panicked at src/lib.rs:5:106: odd hash 1120775708194554735"
+    );
+    let said = "2026-12-18T08:00:01.0000000Z error: the run was ended\n";
+    let cut = error_of(&format!("{CONTROL}{said}{exit}"));
+    assert_eq!(cut, "error: the run was ended (step \"Tests\" exited with code 100)");
+    // Positive control (ER-33): an annotation the step itself printed is the error, after a passing test's output too.
+    let own = "2026-12-18T08:00:01.0000000Z ::error::the folder is gone\n";
+    assert_eq!(error_of(&format!("{CONTROL}{own}{exit}")), "the folder is gone");
+}
+
+// ---- a browser test ----
+
+fn browser_args(app: &str, spec: &str, project: &str, stress: u32) -> RunTestArgs {
+    RunTestArgs {
+        workspace: None,
+        filter: None,
+        app: Some(app.into()),
+        spec: Some(spec.into()),
+        project: Some(project.into()),
+        ..args(Os::Linux, "", "", stress, "fix/x", "2h")
+    }
+}
+
+#[test]
+fn a_browser_request_is_checked_and_sent_as_the_declared_inputs() {
+    let r = parse(&browser_args("dyno", "e2e/flows.spec.ts:743", "webkit", 100)).unwrap();
+    let sent: Vec<String> = r.inputs().into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    assert_eq!(
+        sent,
+        [
+            "os=linux",
+            "workspace=",
+            "filter=",
+            "stress=100",
+            "app=dyno",
+            "spec=e2e/flows.spec.ts:743",
+            "project=webkit"
+        ]
+    );
+    let cases = [
+        (browser_args("../dyno", "e2e/a.spec.ts:1", "webkit", 1), "--app"),
+        (browser_args("", "e2e/a.spec.ts:1", "webkit", 1), "--app"),
+        (browser_args("dyno", "e2e/a.spec.ts", "webkit", 1), "--spec"),
+        (browser_args("dyno", "e2e/a.spec.ts:0", "webkit", 1), "--spec"),
+        (browser_args("dyno", "/e2e/a.spec.ts:1", "webkit", 1), "--spec"),
+        (browser_args("dyno", "e2e/../a.spec.ts:1", "webkit", 1), "--spec"),
+        (browser_args("dyno", "--config=x.ts:1", "webkit", 1), "--spec"),
+        (browser_args("dyno", "e2e/$(id).spec.ts:1", "webkit", 1), "--spec"),
+        (browser_args("dyno", "e2e/.*:1", "webkit", 1), "--spec"),
+        (browser_args("dyno", "e2e/a.spec.ts:1", "web kit", 1), "--project"),
+        (browser_args("dyno", "e2e/a.spec.ts:1", "-x", 1), "--project"),
+        (browser_args("dyno", "e2e/a.spec.ts:1", "*", 1), "--project"),
+        (browser_args("dyno", "e2e/a.spec.ts:1", "webkit", 0), "1 to 200"),
+        (browser_args("dyno", "e2e/a.spec.ts:1", "webkit", 201), "1 to 200"),
+        (
+            RunTestArgs {
+                os: Some(Os::Windows),
+                ..browser_args("dyno", "e2e/a.spec.ts:1", "webkit", 1)
+            },
+            "--os linux",
+        ),
+    ];
+    for (a, want) in cases {
+        let e = parse(&a).unwrap_err();
+        assert!(e.contains(want), "{a:?}: {e}");
+    }
+}
+
+#[test]
+fn the_command_line_takes_a_cargo_test_or_a_browser_test_and_never_half_of_one_or_both() {
+    use clap::Parser;
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        a: RunTestArgs,
+    }
+    let ok = |words: &str| {
+        let common = ["x", "--os", "linux", "--ref", "b", "--max", "1h", "--repeat", "3"];
+        Cli::try_parse_from(common.into_iter().chain(words.split_whitespace())).map(|c| c.a.stress.unwrap())
+    };
+    assert_eq!(ok("--app dyno --spec e2e/a.spec.ts:1 --project webkit").unwrap(), 3);
+    assert_eq!(ok("--workspace crates --filter f").unwrap(), 3);
+    for wrong in [
+        "",
+        "--workspace crates",
+        "--filter f",
+        "--app dyno --spec e2e/a.spec.ts:1",
+        "--app dyno --project webkit",
+        "--spec e2e/a.spec.ts:1 --project webkit",
+        "--app dyno --spec e2e/a.spec.ts:1 --project webkit --workspace crates --filter f",
+    ] {
+        assert!(ok(wrong).is_err(), "{wrong:?} was taken");
+    }
+}
+
+#[test]
+fn the_tree_must_have_the_apps_playwright_config_the_repeat_reporter_and_the_specs_line() {
+    let req = parse(&browser_args("dyno", "e2e/flows.spec.ts:3", "webkit", 1)).unwrap();
+    let wf = (".gitea/workflows/run-test.yml", "on: workflow_dispatch");
+    let config = ("apps/dyno/app/playwright.config.ts", "export default {}");
+    let kit = (browser::REPORTER, "export default class {}");
+    let spec = ("apps/dyno/app/e2e/flows.spec.ts", "a\nb\ntest('x')\n");
+    assert_eq!(check_tree(&tree(&[wf, config, kit, spec]), &req), Ok(()));
+    let cases: [(&[(&str, &str)], &str); 5] = [
+        (&[config, kit, spec], "run-test.yml is not on fix/x"),
+        (&[wf, kit, spec], "apps/dyno/app/playwright.config.ts is not on fix/x"),
+        (&[wf, config, spec], "repeat-reporter.ts is not on fix/x"),
+        (&[wf, config, kit], "apps/dyno/app/e2e/flows.spec.ts is not on fix/x"),
+        (
+            &[wf, config, kit, ("apps/dyno/app/e2e/flows.spec.ts", "a\nb\n")],
+            "has 2 lines, not 3",
+        ),
+    ];
+    for (files, want) in cases {
+        let e = check_tree(&tree(files), &req).unwrap_err();
+        assert!(e.contains(want), "{want}: {e}");
+    }
+}
+
+/// A browser repeat run as the kit's repeat reporter prints it (ui/projects/paddock-e2e/src/repeat-reporter.test.ts holds the same lines),
+/// between the list reporter's and the failure context's.
+const BROWSER_RED: &str = "\
+2026-12-20T08:00:00.0000000Z   \u{2713}  1 [webkit] \u{203a} e2e/flows.spec.ts:743:7 \u{203a} startup filter \u{203a} hides (2.3s)
+2026-12-20T08:00:00.0000000Z         PASS [   2.341s] [1/3] (1/1) webkit flows.spec.ts > startup filter > hides (line 743)
+2026-12-20T08:00:00.0000000Z [failure context] [webkit] flows.spec.ts:743 startup filter > hides (attempt 1, failed)
+2026-12-20T08:00:00.0000000Z   |         PASS [   2.341s] [2/3] (1/1) webkit planted by the page
+2026-12-20T08:00:00.0000000Z         FAIL [   7.012s] [2/3] (1/1) webkit flows.spec.ts > startup filter > hides (line 743)
+2026-12-20T08:00:00.0000000Z     repeat error: Error: expect(locator).toBeVisible() failed Locator: x
+2026-12-20T08:00:00.0000000Z         PASS [   2.341s] [3/3] (1/1) webkit flows.spec.ts > startup filter > hides (line 743)
+2026-12-20T08:00:00.0000000Z      Summary [  15.000s] 3/3 stress run iterations: 2 passed, 1 failed
+";
+
+#[test]
+fn one_failed_repeat_of_a_browser_test_is_red_with_its_error() {
+    let mut f = served(BROWSER_RED, "failure", true);
+    let r = read(&mut client(&mut f), 7, 3).unwrap();
+    assert_eq!(r.verdict, Verdict::Red);
+    let text = r.text();
+    for want in [
+        "webkit flows.spec.ts > startup filter > hides (line 743): 2 passed, 1 failed, 0 not run of 3",
+        "  FAIL in iteration 2/3: Error: expect(locator).toBeVisible() failed Locator: x",
+        "iterations: 3/3 ran, 2 passed, 1 failed",
+    ] {
+        assert!(text.contains(want), "{want:?} missing from:\n{text}");
+    }
+    assert_eq!(r.stress.tests.len(), 1, "a line of page text is no result");
+    let trimmed = crate::ci_runs::record::trim_log(BROWSER_RED, "gitea.invalid", "example");
+    assert_eq!(read_stress(&trimmed), read_stress(BROWSER_RED), "trimmed:\n{trimmed}");
+}
+
+#[test]
+fn a_browser_run_with_fewer_repeats_than_asked_or_no_test_is_never_a_pass() {
+    let passes = |done: u32, asked: u32| {
+        let mut log: String = (1..=done)
+            .map(|i| format!("        PASS [   2.341s] [{i}/{asked}] (1/1) webkit flows.spec.ts > hides (line 743)\n"))
+            .collect();
+        log.push_str(&format!(
+            "     Summary [   9.000s] {done}/{asked} stress run iterations: {done} passed\n"
+        ));
+        log
+    };
+    let judged = |log: &str, conclusion: &str| {
+        let mut f = served(log, conclusion, true);
+        let r = read(&mut client(&mut f), 7, 3).unwrap();
+        (r.text(), r.verdict)
+    };
+    // The positive control: the whole count is green.
+    assert_eq!(judged(&passes(3, 3), "success").1, Verdict::Green);
+    let (text, short) = judged(&passes(2, 3), "success");
+    assert!(
+        matches!(&short, Verdict::NotMeasured(w) if w.contains("2 of 3 iterations")),
+        "{short:?}"
+    );
+    assert!(text.contains("2 passed, 0 failed, 1 not run of 3"), "{text}");
+    // The run was given fewer than asked, and says it was complete.
+    assert!(matches!(judged(&passes(2, 2), "success").1, Verdict::NotMeasured(_)));
+    assert!(matches!(judged(&passes(0, 3), "success").1, Verdict::NotMeasured(w) if w.contains("selected no test")));
+    assert!(matches!(judged("Error: No tests found\n", "failure").1, Verdict::NotMeasured(_)));
+}
+
+#[test]
+fn a_counter_padded_to_the_width_of_the_total_loses_no_test() {
+    // Run 11189 (job 81191): 16 tests ran and passed, the report listed the 7 numbered 10 to 16.
+    let mut log = String::new();
+    for i in 1..=16 {
+        log.push_str(&format!("        PASS [   0.006s] [1/1] ({i:>2}/16) paddock-dev m::t{i}\n"));
+    }
+    log.push_str("        PASS [   0.006s] [ 2/10] ( 1/ 1) paddock-dev m::padded_iteration\n");
+    assert_eq!(read_stress(&log).tests.len(), 17);
+}
+
+// ---- the results file wins over the log (`reconcile`) ----
+
+fn file(rows: &[(&str, crate::ci_runs::results::Outcome)]) -> Vec<(String, crate::ci_runs::results::Outcome)> {
+    rows.iter().map(|(n, o)| (n.to_string(), *o)).collect()
+}
+
+fn log_of(lines: &[&str]) -> StressLog {
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    read_stress(&text)
+}
+
+const PASS_A: &str = "        PASS [   0.1s] [ 1/2] ( 1/1) bin t::a";
+const PASS_A2: &str = "        PASS [   0.1s] [ 2/2] ( 1/1) bin t::a";
+
+#[test]
+fn a_failure_only_the_results_file_has_is_counted_and_has_no_error_text() {
+    use crate::ci_runs::results::Outcome::{Failed, Passed};
+    let mut s = log_of(&[PASS_A, PASS_A2]);
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed), ("bin t::a", Failed)]));
+    let t = &s.tests[&bid("t::a")];
+    let t = (t.passed, t.failed(), t.failures.len(), t.unlisted_failures);
+    assert_eq!(t, (1, 1, 0, 1));
+    assert_eq!(found.differences.len(), 1, "{:?}", found.differences);
+    assert!(found.missing_from_file.is_empty());
+}
+
+#[test]
+fn a_failure_only_the_log_has_stays_a_failure_and_the_difference_is_named() {
+    use crate::ci_runs::results::Outcome::Passed;
+    let mut s = log_of(&["        FAIL [   0.1s] [ 1/2] ( 1/1) bin t::a", PASS_A2]);
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed), ("bin t::a", Passed)]));
+    let t = &s.tests[&bid("t::a")];
+    assert_eq!((t.passed, t.failures.len()), (2, 1), "the log's failure is never dropped");
+    assert_eq!(found.differences.len(), 1, "{:?}", found.differences);
+    assert_eq!(judge(&s, 2, true, None), Verdict::Red);
+}
+
+#[test]
+fn a_test_the_log_shows_and_the_file_lacks_is_named_and_a_green_read_is_not_measured() {
+    use crate::ci_runs::results::Outcome::Passed;
+    let mut s = log_of(&[PASS_A, "        PASS [   0.1s] [ 1/2] ( 1/1) bin t::only_in_log"]);
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed)]));
+    assert_eq!(found.missing_from_file, vec![bid("t::only_in_log")]);
+    assert_eq!(s.tests[&bid("t::only_in_log")].passed, 1, "the log's count stays");
+    let why = counts_gap(&s, 1, &found.missing_from_file, "the results file").expect("a gap");
+    assert!(why.contains("t::only_in_log"), "{why}");
+}
+
+#[test]
+fn fewer_results_than_asked_in_the_file_is_a_gap_never_green() {
+    use crate::ci_runs::results::Outcome::Passed;
+    let mut s = StressLog::default();
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed), ("bin t::a", Passed)]));
+    assert_eq!(s.tests[&bid("t::a")].passed, 2);
+    assert_eq!(counts_gap(&s, 2, &found.missing_from_file, "the results file"), None);
+    let why = counts_gap(&s, 3, &found.missing_from_file, "the results file").expect("a gap");
+    assert!(why.contains("2 of 3 results") && why.contains("the results file"), "{why}");
+}
+
+#[test]
+fn the_same_test_name_in_two_binaries_is_counted_apart() {
+    use crate::ci_runs::results::Outcome::{Failed, Passed};
+    let mut s = StressLog::default();
+    reconcile(
+        &mut s,
+        &file(&[
+            ("one t::a", Passed),
+            ("one t::a", Passed),
+            ("two t::a", Failed),
+            ("two t::a", Passed),
+        ]),
+    );
+    let one = &s.tests[&("one".to_string(), "t::a".to_string())];
+    let two = &s.tests[&("two".to_string(), "t::a".to_string())];
+    assert_eq!((one.passed, one.failed()), (2, 0));
+    assert_eq!((two.passed, two.failed()), (1, 1));
+}
+
+fn bid(t: &str) -> TestId {
+    ("bin".to_string(), t.to_string())
+}
+
+/// The final-looking status lines of a log and those among them no reader takes. Any capitalised label before the time in brackets looks
+/// like a status line; only the words nextest prints for a test still running are not final ones, so a word nobody knows is red, never skipped.
+fn unread_status_lines(text: &str) -> (usize, Vec<String>) {
+    let looks = regex::Regex::new(r"^\s*(?:TRY \d+ )?([A-Z][A-Z0-9+\- ]*?)(?: \d+/\d+)?\s+\[\s*[0-9.>]+s\]").unwrap();
+    let (mut seen, mut unread) = (0, Vec::new());
+    for raw in text.lines() {
+        let line = plain(raw);
+        // The runner's timestamp, when the log has one.
+        let line = line
+            .split_once("Z ")
+            .filter(|(t, _)| t.len() < 40 && t.contains('T'))
+            .map_or(line.as_str(), |(_, r)| r);
+        let Some(label) = looks.captures(line).map(|c| c[1].to_string()) else {
+            continue;
+        };
+        if crate::nextest_log::NON_FINAL_WORDS.iter().any(|w| label.starts_with(w)) {
+            continue;
+        }
+        seen += 1;
+        if !STATUS.is_match(line) && !crate::nextest_log::is_status_line(line) {
+            unread.push(line.trim().to_string());
+        }
+    }
+    (seen, unread)
+}
+
+/// The control of the class test: a word no reader knows is found, the words of a test still running are not, and every final word of
+/// nextest 0.9.154 is read by the plain reader (`LEAK`, `FAIL + LEAK`, `FL+LK`, `LKFAIL`, `XFAIL`, `TMPASS`, `TIMEOUT-PASS` too).
+#[test]
+fn an_unknown_status_word_is_found_by_the_class_test_and_every_known_word_is_read() {
+    let log = "  NEWWORD [   0.100s] bin t::a\n  SLOW [> 60.000s] bin t::b\n  TRMNTG [  1.000s] bin t::c\n    PASS [   0.1s] bin t::d\n";
+    let (seen, unread) = unread_status_lines(log);
+    assert_eq!((seen, unread.len()), (2, 1), "{unread:?}");
+    assert!(unread[0].starts_with("NEWWORD"), "{unread:?}");
+    for w in [
+        "PASS",
+        "LEAK",
+        "TMPASS",
+        "TIMEOUT-PASS",
+        "FAIL",
+        "FAIL + LEAK",
+        "FL+LK",
+        "LKFAIL",
+        "LEAK-FAIL",
+        "XFAIL",
+        "TMT",
+        "TIMEOUT",
+        "ABORT",
+        "SIGSEGV",
+    ] {
+        let line = format!("        {w} [   0.063s] (463/3814) bin t::x");
+        assert!(crate::nextest_log::is_status_line(&line), "{line}");
+        let (_, unread) = unread_status_lines(&line);
+        assert!(unread.is_empty(), "{line}");
+    }
+    let stress = "        LEAK [   0.063s] [ 1/20] ( 1/13) bin t::x";
+    assert!(STATUS.is_match(stress));
+}
+
+/// The class behind runs 11234, 11249 and 11224 and the `(───)` lines of a retry: a status line lost to a pattern that was too narrow.
+/// Every line of every recorded log in the repository that looks like a nextest status line (a status word, then the time in brackets) is
+/// read by one of the two readers: the plain run's (`nextest_log`) or the stress run's (`STATUS`).
+#[test]
+fn every_status_line_of_every_recorded_log_is_read_by_a_reader() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["tests/ci-runs", "tests/fixtures/runs"] {
+        let mut stack = vec![root.join(dir)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "log" || x == "txt") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    assert!(files.len() > 10, "the recorded logs are found ({} files)", files.len());
+    let mut seen = 0;
+    let mut unread = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let (n, lines) = unread_status_lines(&text);
+        seen += n;
+        unread.extend(
+            lines
+                .into_iter()
+                .map(|l| format!("{}: {l}", f.file_name().unwrap().to_string_lossy())),
+        );
+    }
+    assert!(seen > 100, "the control: the logs hold status lines ({seen})");
+    assert!(
+        unread.is_empty(),
+        "{} status line(s) no reader takes, for example:\n{}",
+        unread.len(),
+        unread.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
     );
 }

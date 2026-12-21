@@ -94,7 +94,12 @@ release_reason() {
   case "${GITHUB_REF:-}" in refs/tags/*) echo "a tag run"; return 0 ;; esac
   # The tag rehearsal takes the tag's path (is-tag-run.mjs; a rehearsal on a real tag never gets here: the build step refuses it first).
   if [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ]; then echo "a tag rehearsal"; return 0; fi
-  if [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ]; then echo "PADDOCK_DEV_DOWNLOAD=0 (a release run)"; return 0; fi
+  # `local` is not a release (ADR 0022 amendment "local"); 0 and every value this script does not know are: the strict side.
+  case "${PADDOCK_DEV_DOWNLOAD:-}" in
+    '' | 1 | local) ;;
+    0) echo "PADDOCK_DEV_DOWNLOAD=0 (a release run)"; return 0 ;;
+    *) echo "PADDOCK_DEV_DOWNLOAD=${PADDOCK_DEV_DOWNLOAD} (an unknown value counts as 0: a release run)"; return 0 ;;
+  esac
   return 1
 }
 

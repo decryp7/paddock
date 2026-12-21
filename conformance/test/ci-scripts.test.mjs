@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +10,7 @@ import { checkPin, defaultGrant, defaultSign, executableIn, grantCommand, instal
 import { decide, tagFor } from '../ci/plan.mjs';
 import { isTagRun } from '../src/util/is-tag-run.mjs';
 import { firstLaunch, releaseNotes } from '../ci/release-notes.mjs';
-import { makeApp, PADDOCK, pe } from './helpers.mjs';
+import { makeApp, makeTempDir, PADDOCK, pe } from './helpers.mjs';
 
 const CI = join(dirname(fileURLToPath(import.meta.url)), '..', 'ci');
 const node = (script, args, env = {}, cwd) => spawnSync(process.execPath, [join(CI, script), ...args], { encoding: 'utf8', cwd, env: { PATH: process.env.PATH, ...env } });
@@ -170,7 +169,7 @@ test('install-test-browser: a failed signature is an error naming the next step;
 });
 
 test('install-test-browser on a developer Mac signs nothing: the real hook ends before any keychain', { skip: process.platform !== 'darwin' && 'macOS' }, () => {
-  const home = mkdtempSync(join(tmpdir(), 'paddock-dev-mac-'));
+  const home = makeTempDir('paddock-dev-mac-');
   try {
     const exe = executableIn(home, 'mac-arm64');
     const [cmd, args] = signCommand(exe, 'darwin');
@@ -183,7 +182,7 @@ test('install-test-browser on a developer Mac signs nothing: the real hook ends 
 });
 
 test('install-test-browser: a fresh and a reused install both sign the browser', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'paddock-cft-sign-'));
+  const dir = makeTempDir('paddock-cft-sign-');
   try {
     const bytes = Buffer.from('zip');
     const pin = { version: '1.0.0', base: 'https://example.test', sums: { 'mac-arm64': createHash('sha256').update(bytes).digest('hex') } };
@@ -359,7 +358,7 @@ for (const [label, stub] of [['exits 1', 'process.exit(1);'], ['throws', "throw 
   for (const [where, env] of [['a tag', { ...TAG, TAURI_SIGNING_PRIVATE_KEY: 'SECRETKEY', TAURI_UPDATER_PUBKEY: PUB }], ['a non-tag run', { GITHUB_ACTIONS: 'true', GITHUB_REF: 'refs/heads/main', TAURI_UPDATER_PUBKEY: PUB }]]) {
     test(`tauri-bundle: an is-tag-run.mjs that ${label} fails the step on ${where} before anything runs`, () => {
       const root = signedRepo();
-      const ci = join(mkdtempSync(join(tmpdir(), 'paddock-bundle-ci-')), 'conformance');
+      const ci = join(makeTempDir('paddock-bundle-ci-'), 'conformance');
       for (const d of ['ci', 'release', 'src/util']) cpSync(join(CI, '..', d), join(ci, d), { recursive: true });
       writeFileSync(join(ci, 'src/util/is-tag-run.mjs'), `${stub}\n`);
       const r = spawnSync('bash', [join(ci, 'ci', 'tauri-bundle.sh'), 'deb'], {
@@ -544,4 +543,125 @@ test('tauri-bundle: a real macOS signing identity turns the hardened runtime bac
 
 test('the shared sources the scripts read exist in this checkout', () => {
   assert.ok(existsSync(join(PADDOCK, 'docs/blocks/first-launch.md')));
+});
+
+// ---- scripts/demo/bundle.sh: the npm install ---------------------------------------------------------------------------
+// A demo's installers need the UI workspace and the app's own (the Tauri CLI), not the whole repository's packages (about half of the
+// install, a long stretch on a busy Windows host: run 11242, 480 s against 56 s). The install is still `npm ci` from the lockfile.
+/**
+ * npm 11.19.1's `--loglevel http` lines as recorded from a real `npm ci --workspace ui --workspace apps/shell-demo`: the packument line
+ * (a fetch of no .tgz), then for EVERY package a `cache` line (a downloaded one too, its real name below) and, for a downloaded one, the
+ * `fetch GET 200 ... .tgz` line after it. `@humanwhocodes/retry` is a real package whose name contains "retry".
+ */
+const REAL_NPM_LINES = {
+  packument: 'npm http fetch GET 200 https://registry.npmjs.org/npm 284ms',
+  cache: (name, file, version) => `npm http cache ${name}@https://registry.npmjs.org/${name}/-/${file}-${version}.tgz 0ms (cache hit)`,
+  fetch: (name, file, version) => `npm http fetch GET 200 https://registry.npmjs.org/${name}/-/${file}-${version}.tgz 3402ms (cache miss)`,
+  failedAttempt: 'npm http fetch GET https://registry.npmjs.org/zod/-/zod-4.6.6.tgz attempt 1 failed with ECONNRESET',
+};
+/** The lines of an install of `total` packages of which `fetched` are downloaded (the first ones; the first is @humanwhocodes/retry). */
+function npmInstallLines({ total, fetched, failedAttempts = 0 }) {
+  const lines = [REAL_NPM_LINES.packument];
+  const named = (i) => (i === 0 ? ['@humanwhocodes/retry', 'retry', '0.4.3'] : [`pkg-${i}`, `pkg-${i}`, '1.0.0']);
+  for (let i = 0; i < total; i += 1) lines.push(REAL_NPM_LINES.cache(...named(i)));
+  for (let i = 0; i < fetched; i += 1) lines.push(REAL_NPM_LINES.fetch(...named(i)));
+  for (let i = 0; i < failedAttempts; i += 1) lines.push(REAL_NPM_LINES.failedAttempt);
+  lines.push('added 457 packages in 12s');
+  return lines;
+}
+function bundleScriptRepo(t, { npmExit = 0, withModules = false, npmLines = npmInstallLines({ total: 3, fetched: 1 }) } = {}) {
+  const root = makeTempDir('bundle-npm-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(join(repo, 'scripts', 'demo'), { recursive: true });
+  writeFileSync(join(repo, 'scripts', 'demo', 'bundle.sh'), readFileSync(join(PADDOCK, 'scripts', 'demo', 'bundle.sh')));
+  mkdirSync(join(repo, 'apps', 'shell-demo'), { recursive: true });
+  if (withModules) mkdirSync(join(repo, 'node_modules'));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const calls = join(root, 'calls.log');
+  const output = join(root, 'npm-output.txt');
+  writeFileSync(output, `${npmLines.join('\n')}\n`);
+  const stand = (name, text) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  stand('node', 'case "$*" in *" version") echo 1.0.0 ;; esac');
+  stand('npm', [`echo "npm $*" >> '${calls}'`, `cat '${output}' >&2`, `exit ${npmExit}`].join('\n'));
+  stand(
+    'npx',
+    [
+      `echo "npx $*" >> '${calls}'`,
+      'mkdir -p src-tauri/target/release/bundle/deb',
+      ': > src-tauri/target/release/bundle/deb/Demo_1.0.0_amd64.deb',
+    ].join('\n'),
+  );
+  return { repo, calls, bin };
+}
+const runBundleScript = ({ repo, bin }, { ci = true } = {}) =>
+  spawnSync('bash', [join(repo, 'scripts', 'demo', 'bundle.sh'), 'shell-demo', 'deb'], {
+    encoding: 'utf8',
+    cwd: repo,
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: repo, TMPDIR: dirname(repo), ...(ci ? { GITHUB_ACTIONS: 'true' } : {}) },
+  });
+const summaryOf = (stdout) => /bundle\.sh: npm ci for (.+?) ended with exit (\d+) in \d+ s \((no download|downloads ended at \d+ s)\): (\d+) from the cache, (\d+) fetched, (\d+) retries/.exec(stdout);
+
+test('bundle.sh in CI installs only the UI workspace and the app; elsewhere the whole workspace', (t) => {
+  const r = bundleScriptRepo(t);
+  assert.equal(runBundleScript(r).status, 0);
+  assert.equal(readFileSync(r.calls, 'utf8').split('\n')[0], 'npm ci --workspace ui --workspace apps/shell-demo --no-audit --no-fund --prefer-offline --loglevel http');
+  const local = bundleScriptRepo(t);
+  const out = runBundleScript(local, { ci: false });
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  assert.equal(readFileSync(local.calls, 'utf8').split('\n')[0], 'npm ci --no-audit --no-fund --prefer-offline --loglevel http', 'no subset: it would leave a node_modules that docs/prerequisites.toml reads as ready');
+  assert.equal(summaryOf(out.stdout)[1], 'the whole workspace');
+});
+
+test('bundle.sh puts the stamped http lines in one group and ends with one summary line', (t) => {
+  const r = bundleScriptRepo(t);
+  const out = runBundleScript(r);
+  const lines = out.stdout.split('\n');
+  const open = lines.indexOf('::group::npm ci (ui and apps/shell-demo)');
+  const close = lines.indexOf('::endgroup::');
+  assert.ok(open >= 0 && close > open, 'the install log is one group');
+  const inside = lines.slice(open + 1, close);
+  assert.ok(inside.length > 0 && inside.every((l) => /^\[ *\d+s\] /.test(l)), `every line carries its seconds: ${inside.join(' | ')}`);
+  assert.ok(inside.some((l) => l.includes('(cache hit)')), 'the http lines are inside it');
+  assert.ok(!lines.slice(close).some((l) => l.includes('(cache hit)')), 'and not outside');
+  const m = summaryOf(out.stdout);
+  assert.deepEqual([m[1], m[2], m[3] !== 'no download', m[4], m[5], m[6]], ['ui and apps/shell-demo', '0', true, '2', '1', '0']);
+});
+
+// The counts. npm prints a `cache` line for every package, a downloaded one included (the review's recording: 455 packages), so the
+// cached ones are the cache lines minus the downloads; "retry" is also a package name, and only ` attempt N failed ` is a retry.
+for (const [what, input, expected] of [
+  ['every package downloaded', { total: 455, fetched: 455 }, ['0', '455', '0']],
+  ['every package from the cache', { total: 455, fetched: 0 }, ['455', '0', '0']],
+  ['one package downloaded', { total: 455, fetched: 1 }, ['454', '1', '0']],
+  ['two failed attempts', { total: 5, fetched: 5, failedAttempts: 2 }, ['0', '5', '2']],
+]) {
+  test(`bundle.sh counts ${what}: ${expected.join(' cached/fetched/retries ')}`.replace(/ cached\/fetched\/retries /g, '/'), (t) => {
+    const out = runBundleScript(bundleScriptRepo(t, { npmLines: npmInstallLines(input) }));
+    assert.equal(out.status, 0, out.stdout + out.stderr);
+    const m = summaryOf(out.stdout);
+    assert.deepEqual([m[4], m[5], m[6]], expected, out.stdout.split('\n').slice(-3).join('\n'));
+  });
+}
+
+test('bundle.sh names when the downloads ended, and says so when there were none', (t) => {
+  const some = summaryOf(runBundleScript(bundleScriptRepo(t, { npmLines: npmInstallLines({ total: 3, fetched: 2 }) })).stdout);
+  assert.match(some[3], /^downloads ended at \d+ s$/);
+  const none = summaryOf(runBundleScript(bundleScriptRepo(t, { npmLines: npmInstallLines({ total: 3, fetched: 0 }) })).stdout);
+  assert.equal(none[3], 'no download');
+});
+
+test('bundle.sh stops with npm\'s exit code after the summary line when the install fails, and installs nothing when node_modules is there', (t) => {
+  const failing = bundleScriptRepo(t, { npmExit: 7 });
+  const out = runBundleScript(failing);
+  assert.equal(out.status, 7, out.stdout + out.stderr);
+  assert.equal(summaryOf(out.stdout)[2], '7');
+  assert.ok(!readFileSync(failing.calls, 'utf8').includes('npx '), 'no build after a failed install');
+  const there = bundleScriptRepo(t, { withModules: true });
+  assert.equal(runBundleScript(there).status, 0);
+  assert.ok(!readFileSync(there.calls, 'utf8').includes('npm '), 'an existing node_modules is not installed again');
 });

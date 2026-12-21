@@ -597,6 +597,11 @@ pub fn wall_asserts_in(root: &Path, dirs: &[&str]) -> Vec<WallAssert> {
     out
 }
 
+/// The only paths no audit reads, declared once: prose of the design record. Every audit that scans the tree
+/// (`safe_remove_lint`, `cargo_target_lint`, the live checks, the plan against the real graph, the registers) reads code, config,
+/// registers or workflows, so a change outside this list can reach one. A path is added here only with the audit's test showing it.
+pub const AUDIT_BLIND: &[&str] = &["docs/adr/", "docs/research/", "docs/plans/", "docs/planned/", "docs/wiki/"];
+
 #[cfg(test)]
 mod tests {
     use super::*;

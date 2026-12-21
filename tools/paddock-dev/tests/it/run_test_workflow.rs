@@ -27,10 +27,33 @@ fn strings(y: &Yaml, out: &mut Vec<String>) {
     }
 }
 
+/// The job only reads the code, and its credentials reach no foreign code (the check every workflow passes: `job_credentials.rs`).
+fn credential_problems(doc: &Yaml) -> Vec<String> {
+    let mut p = Vec::new();
+    let allowed: Vec<(Option<&str>, Option<&str>)> = doc["permissions"]
+        .as_hash()
+        .map(|h| h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+        .unwrap_or_default();
+    if allowed != [(Some("contents"), Some("read"))] {
+        p.push(format!(
+            "the job token's permissions are {allowed:?}; the job only reads the code (contents: read)"
+        ));
+    }
+    let found = crate::job_credentials::problems(doc, &crate::job_credentials::Shared::of_the_tree());
+    if found.jobs.len() != 1 {
+        p.push(format!(
+            "the credential check judged the jobs {:?}, not the one of this workflow",
+            found.jobs
+        ));
+    }
+    p.extend(found.problems);
+    p
+}
+
 /// What is wrong with the wiring of `text`; empty when it is right.
 fn problems(text: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
-    let mut p = Vec::new();
+    let mut p = credential_problems(doc);
     let declared: Vec<String> = doc["on"]["workflow_dispatch"]["inputs"]
         .as_hash()
         .map(|h| h.keys().filter_map(|k| k.as_str().map(str::to_string)).collect())
@@ -53,7 +76,14 @@ fn problems(text: &str) -> Vec<String> {
         let mut all = Vec::new();
         strings(&job, &mut all);
         let env = &job["env"];
-        for (input, var) in [("workspace", "WORKSPACE"), ("filter", "FILTER"), ("stress", "STRESS")] {
+        for (input, var) in [
+            ("workspace", "WORKSPACE"),
+            ("filter", "FILTER"),
+            ("stress", "STRESS"),
+            ("app", "APP"),
+            ("spec", "SPEC"),
+            ("project", "PROJECT"),
+        ] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
                 p.push(format!("job env {var} is not the input {input}"));
             }
@@ -72,6 +102,14 @@ fn problems(text: &str) -> Vec<String> {
                 ));
             }
         }
+        for s in steps.iter().filter(|s| s["uses"].as_str() == Some("./.gitea/actions/setup-rust")) {
+            let browser = s["if"].as_str() != Some("inputs.app == ''");
+            let mut with = Vec::new();
+            strings(&s["with"], &mut with);
+            if browser && (s["with"]["sccache-backend"].as_str() != Some("local") || with.iter().any(|w| w.contains("s3"))) {
+                p.push("a browser run sets up the shared compile cache: use sccache-backend: local and pass no key of the store".into());
+            }
+        }
         let nextest: Vec<&str> = steps
             .iter()
             .filter_map(|s| s["run"].as_str())
@@ -80,6 +118,10 @@ fn problems(text: &str) -> Vec<String> {
             .collect();
         match nextest.as_slice() {
             [line] => {
+                let step = steps.iter().find(|s| s["run"].as_str().is_some_and(|r| r.contains(line)));
+                if step.is_none_or(|s| s["env"]["ACTIONS_RUNTIME_TOKEN"].as_str() != Some("")) {
+                    p.push("the tests see the runner's cache token: set ACTIONS_RUNTIME_TOKEN: '' in the step's env".into());
+                }
                 for want in [
                     "--profile ci",
                     "--retries 0",
@@ -93,6 +135,30 @@ fn problems(text: &str) -> Vec<String> {
                 }
             }
             other => p.push(format!("{} nextest lines; one runs the stress", other.len())),
+        }
+        let browser: Vec<(&str, &str)> = steps
+            .iter()
+            .filter_map(|s| Some((s["if"].as_str().unwrap_or_default(), s["run"].as_str()?)))
+            .flat_map(|(cond, run)| run.lines().map(move |l| (cond, l)))
+            .filter(|(_, l)| l.contains("ci browser-repeat"))
+            .collect();
+        match browser.as_slice() {
+            [(cond, line)] => {
+                for want in [
+                    "--app \"$APP\"",
+                    "--spec \"$SPEC\"",
+                    "--project \"$PROJECT\"",
+                    "--repeats \"$STRESS\"",
+                ] {
+                    if !line.contains(want) {
+                        p.push(format!("the browser-repeat line lacks {want}"));
+                    }
+                }
+                if !cond.contains("success()") || !cond.contains("inputs.app != ''") {
+                    p.push(format!("the browser step's condition {cond:?} is not a checked browser request"));
+                }
+            }
+            other => p.push(format!("{} browser-repeat lines; one repeats the browser test", other.len())),
         }
         let uploads: Vec<&Yaml> = steps
             .iter()
@@ -125,9 +191,67 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
             real.replacen("-E \"$FILTER\"", "-E \"${{ inputs.filter }}\"", 1),
             "splices an expression",
         ),
+        (real.replacen("SPEC: ${{ inputs.spec }}", "SPEC: x", 1), "job env SPEC"),
+        (
+            real.replacen("--repeats \"$STRESS\"", "--repeats 1", 1),
+            "the browser-repeat line lacks",
+        ),
         (
             real.replacen(&format!("name: {ARTIFACT}"), "name: results", 1),
             "uploads the artifact",
+        ),
+        (real.replacen("\npermissions:\n  contents: read\n", "\n", 1), "permissions are"),
+        (
+            real.replacen("\npermissions:\n  contents: read\n", "\npermissions:\n  contents: write\n", 1),
+            "permissions are",
+        ),
+        (
+            real.replacen(
+                "      CARGO_TERM_COLOR: never\n",
+                "      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n      CARGO_TERM_COLOR: never\n",
+                1,
+            ),
+            "every step sees BUILD_INPUTS_TOKEN",
+        ),
+        (
+            real.replacen(
+                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci",
+                "          ACTIONS_RUNTIME_TOKEN: ''\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n        run: npm ci",
+                1,
+            ),
+            "runs package code and gets BUILD_INPUTS_TOKEN",
+        ),
+        (
+            real.replacen(
+                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci",
+                "          X: ''\n        run: npm ci",
+                1,
+            ),
+            "\"Install\" runs package code or comes after it and sees the runner's cache token",
+        ),
+        (
+            real.replacen("          ACTIONS_RUNTIME_TOKEN: ''\n        run: |", "          X: ''\n        run: |", 1),
+            "the tests see the runner's cache token",
+        ),
+        (
+            real.replacen("          sccache-backend: local\n", "          sccache-backend: s3\n", 1),
+            "a browser run sets up the shared compile cache",
+        ),
+        (
+            real.replacen(
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app == ''\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app == ''\n",
+                1,
+            ),
+            "setup-rust makes ./dev without its download credential",
+        ),
+        (
+            real.replacen(
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app != ''\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
+                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app != ''\n",
+                1,
+            ),
+            "setup-rust makes ./dev without its download credential",
         ),
     ];
     for (text, want) in cases {
@@ -258,6 +382,16 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
                     "{file}: its nextest run does not cover the whole workspace (--workspace), as CI's selections do"
                 ));
             }
+            // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with. The runner's
+            // cache token, which is in every step, is emptied in the step's env ([`problems`]).
+            for name in paddock_dev::ci_run::JOB_ENV_DROPPED
+                .into_iter()
+                .filter(|n| *n != "ACTIONS_RUNTIME_TOKEN")
+            {
+                if !line.contains(&format!("env -u {name} ")) && !line.contains(&format!(" -u {name} ")) {
+                    out.push(format!("{file}: its tests see {name}; run nextest through `env -u {name}`"));
+                }
+            }
         }
     }
     out
@@ -275,7 +409,7 @@ fn run_test_and_every_ci_test_leg_take_the_build_flags_from_the_workspace_contra
 #[test]
 fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
     // Positive controls (ER-33): each break of the real files is seen.
-    let cases: [(&str, &str, &str, &str); 4] = [
+    let cases: [(&str, &str, &str, &str); 5] = [
         // The defect of run 10955: run-test builds without the contract's flags.
         (
             ".gitea/workflows/run-test.yml",
@@ -299,6 +433,13 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
         ),
         // run-test without the config file an app's leg gets from the plan.
         (".gitea/workflows/run-test.yml", " --with-config", "", "lacks --with-config"),
+        // run-test's tests see the download credential.
+        (
+            ".gitea/workflows/run-test.yml",
+            "-u PADDOCK_DEV_TOKEN ",
+            "",
+            "its tests see PADDOCK_DEV_TOKEN",
+        ),
     ];
     for (file, from, to, want) in cases {
         let real = read_real(file);
@@ -351,4 +492,179 @@ fn a_reader_of_the_workflow_text_sees_the_contract_s_flags_in_place() {
         leg.lines()
             .any(|l| l.contains("cargo nextest run") && l.contains(NEXTEST_ARGS_SPLICE))
     );
+}
+
+/// nextest writes its store under `<workspace>/target/nextest` whatever `build.target-dir` says (docs/lessons.md): the step that collects the
+/// results reads that path, never the build folder's (four green Windows runs logged "no JUnit report"), and the test step removes an
+/// earlier report first.
+#[test]
+fn the_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_removes_the_old_report() {
+    let collect = step_script(&workflow(), Some("run-test"), "Collect the results").unwrap();
+    assert!(collect.contains("$WORKSPACE/target/nextest/ci/junit.xml"), "{collect}");
+    assert!(!collect.contains("PADDOCK_BUILD_FOLDER"), "{collect}");
+    let tests = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
+    let (rm, run) = (tests.find("rm -f target/nextest/ci/junit.xml"), tests.find("cargo nextest run"));
+    assert!(rm.is_some() && run.is_some() && rm < run, "{tests}");
+}
+
+/// The workflow's own check of its inputs (a run can be started by hand), run as the job runs it, against the tool's: both take and refuse
+/// the same browser requests.
+#[cfg(unix)]
+#[test]
+fn the_workflows_input_check_takes_and_refuses_the_browser_requests_the_tool_does() {
+    use paddock_dev::ci_runs::run_test::browser;
+    let script = step_script(&workflow(), Some("run-test"), "Check the inputs").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    // per-item: each request is one start of the script under test
+    let taken = |os: &str, ws: &str, app: &str, spec: &str, project: &str, count: &str| {
+        let mut cmd = paddock_testkit::TestCommand::new("bash");
+        cmd.args(["-eo", "pipefail", "-c", &script]).current_dir(dir.path()).envs([
+            ("OS", os),
+            ("WORKSPACE", ws),
+            ("FILTER", ""),
+            ("APP", app),
+            ("SPEC", spec),
+            ("PROJECT", project),
+            ("STRESS", count),
+        ]);
+        let out = cmd.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.success(),
+            !said.contains("::error::"),
+            "a refusal says why: {said} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.status.success()
+    };
+    let good = ("dyno", "e2e/flows.spec.ts:743", "webkit");
+    assert!(taken("linux", "", good.0, good.1, good.2, "100"));
+    let requests = [
+        good,
+        ("shell-demo", "a.mjs:1", "gallery-webkit"),
+        ("", good.1, good.2),
+        ("../dyno", good.1, good.2),
+        ("-dyno", good.1, good.2),
+        ("dy/no", good.1, good.2),
+        ("dyno;id", good.1, good.2),
+        (good.0, "", good.2),
+        (good.0, "e2e/flows.spec.ts", good.2),
+        (good.0, "e2e/flows.spec.ts:", good.2),
+        (good.0, "e2e/flows.spec.ts:0", good.2),
+        (good.0, "e2e/flows.spec.ts:07", good.2),
+        (good.0, "e2e/flows.spec.ts:7x", good.2),
+        (good.0, "e2e/flows.spec.ts:7:8", good.2),
+        (good.0, "e2e/flows.md:7", good.2),
+        (good.0, "/e2e/flows.spec.ts:7", good.2),
+        (good.0, "e2e/../flows.spec.ts:7", good.2),
+        (good.0, "e2e//flows.spec.ts:7", good.2),
+        (good.0, "e2e/.x/flows.spec.ts:7", good.2),
+        (good.0, "e2e/-x.spec.ts:7", good.2),
+        (good.0, "--config=x.ts:7", good.2),
+        (good.0, "e2e/$(id).spec.ts:7", good.2),
+        (good.0, "e2e/a b.spec.ts:7", good.2),
+        (good.0, "e2e/a\nb.spec.ts:7", good.2),
+        (good.0, good.1, ""),
+        (good.0, good.1, "web kit"),
+        (good.0, good.1, "-x"),
+        (good.0, good.1, "*"),
+    ];
+    for (app, spec, project) in requests {
+        assert_eq!(
+            taken("linux", "", app, spec, project, "3"),
+            browser::parse(app, spec, project).is_ok(),
+            "{app:?} {spec:?} {project:?}"
+        );
+    }
+    let most = browser::MAX_REPEATS;
+    for (count, ok) in [
+        (most.to_string(), true),
+        ((most + 1).to_string(), false),
+        ("0".into(), false),
+        ("-1".into(), false),
+        ("3x".into(), false),
+        ("99999999999999999999".into(), false),
+    ] {
+        assert_eq!(taken("linux", "", good.0, good.1, good.2, &count), ok, "{count}");
+    }
+    assert!(!taken("macos", "", good.0, good.1, good.2, "3"), "no Playwright browser there");
+    assert!(!taken("linux", "crates", good.0, good.1, good.2, "3"), "both kinds at once");
+}
+
+/// Two systems of one branch run side by side (`ci run-test --new` dispatches Linux and Windows for one ref): the concurrency group names the
+/// system input, so the Linux run does not wait behind the Windows run (runs 11261 behind 11260), and a queued run is never cancelled for
+/// another. The command finds its run by the `dispatch_id` token it sent, not by the ref, so one run per ref is not assumed (ER-51).
+#[test]
+fn the_concurrency_group_names_the_system_and_never_cancels_a_run() {
+    let docs = YamlLoader::load_from_str(&workflow()).unwrap();
+    let c = &docs[0]["concurrency"];
+    let group = c["group"].as_str().expect("a concurrency group");
+    assert!(group.contains("github.ref"), "{group}");
+    assert!(group.contains("inputs.os"), "the system is in the group: {group}");
+    assert_eq!(c["cancel-in-progress"].as_bool(), Some(false));
+}
+
+/// The preparation steps that decide what a test sees (not checks: Format, Clippy, "Lockfile is current" and `old-versions` stay out), each one
+/// action used by ci.yml's `paddock-dev` job and by this workflow with the same inputs, so a short run prepares what the full run does
+/// (ER-22). Run 11270 was red on `generators::a_tool_lockfile_entry_marks_the_manifest_of_every_shared_crate_the_tool_depends_on`
+/// ("no matching package named `utf_types`") because only ci.yml fetched `tools/throttle`'s dependencies before its tests.
+const PREPARATION: [&str; 1] = ["./.gitea/actions/fetch-tool-deps"];
+
+#[test]
+fn run_test_prepares_what_the_full_run_prepares_before_its_tests() {
+    let get = |file: &str| -> Yaml {
+        let text = crate::workflow_steps::workflows()
+            .into_iter()
+            .find(|(n, _)| n == file)
+            .unwrap_or_else(|| panic!("{file} is not in .gitea/workflows"))
+            .1;
+        YamlLoader::load_from_str(&text).unwrap().remove(0)
+    };
+    let used = |doc: &Yaml, job: &str, action: &str| -> Vec<Yaml> {
+        doc["jobs"][job]["steps"]
+            .as_vec()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["uses"].as_str() == Some(action))
+            .cloned()
+            .collect()
+    };
+    let (ci, rt) = (get("ci.yml"), get(WORKFLOW));
+    // The condition of the step in this workflow names a workspace folder that exists and has a Cargo.toml (a step whose condition names a
+    // folder that is gone would never run, and nothing would say so).
+    let guard = used(&rt, "run-test", "./.gitea/actions/fetch-tool-deps")[0]["if"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let folder = guard
+        .split("inputs.workspace == '")
+        .nth(1)
+        .and_then(|r| r.split('\'').next())
+        .unwrap_or_else(|| panic!("the condition names a workspace: {guard}"));
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    assert!(
+        root.join(folder).join("Cargo.toml").is_file(),
+        "{folder} is a Cargo workspace folder"
+    );
+    // The tests this step serves are the tool's own, and the whole condition is the one the step is meant to have: it runs only while the
+    // job is healthy, never for an app's run, and for that one workspace (a changed folder or a dropped clause would be red here).
+    assert_eq!(folder, "tools/paddock-dev", "the step prepares the tool's own workspace");
+    assert_eq!(
+        guard, "${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' && inputs.workspace == 'tools/paddock-dev' }}",
+        "the whole condition of the step"
+    );
+    for action in PREPARATION {
+        let (full, short) = (used(&ci, "paddock-dev", action), used(&rt, "run-test", action));
+        assert_eq!(full.len(), 1, "ci.yml's paddock-dev job uses {action} once");
+        assert_eq!(short.len(), 1, "{WORKFLOW} uses {action} once, as ci.yml's paddock-dev job does");
+        assert_eq!(full[0]["with"], short[0]["with"], "{action} gets the same inputs in both");
+        // The step runs before the tests in both workflows.
+        for (doc, job, tests) in [(&ci, "paddock-dev", "Tests"), (&rt, "run-test", "Tests (stress)")] {
+            let steps = doc["jobs"][job]["steps"].as_vec().unwrap();
+            let at = |pred: &dyn Fn(&Yaml) -> bool| steps.iter().position(pred).unwrap();
+            let prepare = at(&|s| s["uses"].as_str() == Some(action));
+            let test = at(&|s| s["name"].as_str() == Some(tests));
+            assert!(prepare < test, "{action} comes before `{tests}` in {job}");
+        }
+    }
 }

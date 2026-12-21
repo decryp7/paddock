@@ -152,37 +152,53 @@ pub(crate) fn git(dir: &Path, args: &[&str]) {
 
 /// The fixture repository: the overlay over the fixture is commit `fixture-base`, the fixture alone (overlay-only files removed) is `fixture-head`.
 pub(crate) fn fixture_repo() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = paddock_env::winpath::real(dir.path()).unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
-    copy_tree(&golden_dir().join("fixture"), &root);
-    copy_tree(&golden_dir().join("base-overlay"), &root);
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "base"]);
-    git(&root, &["tag", "fixture-base"]);
-    copy_tree(&golden_dir().join("fixture"), &root);
-    let mut overlay = Vec::new();
-    files_below(&golden_dir().join("base-overlay"), &golden_dir().join("base-overlay"), &mut overlay);
-    for rel in overlay.into_iter().filter(|r| !golden_dir().join("fixture").join(r).exists()) {
-        std::fs::remove_file(root.join(rel)).unwrap(); // overlay-only files carry no renamed names
+    // Built once per machine and recipe (rule 102, ER-20): the recipe is this file and every file the repository is made of.
+    let mut recipe = String::from(include_str!("golden.rs"));
+    let mut files = Vec::new();
+    for sub in ["fixture", "base-overlay", "steps"] {
+        files_below(&golden_dir().join(sub), &golden_dir(), &mut files);
     }
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "head"]);
-    git(&root, &["tag", "fixture-head"]);
-    // The steps: one commit each on a side branch, so `main` and HEAD stay at `fixture-head` for the command line cases.
-    git(&root, &["checkout", "-q", "-b", "steps"]);
-    let mut steps: Vec<PathBuf> = std::fs::read_dir(golden_dir().join("steps"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    steps.sort();
-    for step in steps {
-        copy_tree(&step, &root);
+    files.sort();
+    for f in &files {
+        recipe.push_str(&format!("\n{}\n", f.display()));
+        recipe.push_str(&String::from_utf8_lossy(&std::fs::read(golden_dir().join(f)).unwrap()));
+    }
+    let t = paddock_testkit::git_fixture::template("golden-fixture-repo", &recipe, |b, _| {
+        let root = paddock_env::winpath::real(b).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(&root);
+        copy_tree(&golden_dir().join("fixture"), &root);
+        copy_tree(&golden_dir().join("base-overlay"), &root);
         git(&root, &["add", "-A"]);
-        git(&root, &["commit", "-q", "-m", "step"]);
-        git(&root, &["tag", &format!("step-{}", step.file_name().unwrap().to_string_lossy())]);
-    }
-    git(&root, &["checkout", "-q", "main"]);
+        git(&root, &["commit", "-q", "-m", "base"]);
+        git(&root, &["tag", "fixture-base"]);
+        copy_tree(&golden_dir().join("fixture"), &root);
+        let mut overlay = Vec::new();
+        files_below(&golden_dir().join("base-overlay"), &golden_dir().join("base-overlay"), &mut overlay);
+        for rel in overlay.into_iter().filter(|r| !golden_dir().join("fixture").join(r).exists()) {
+            std::fs::remove_file(root.join(rel)).unwrap(); // overlay-only files carry no renamed names
+        }
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "head"]);
+        git(&root, &["tag", "fixture-head"]);
+        // The steps: one commit each on a side branch, so `main` and HEAD stay at `fixture-head` for the command line cases.
+        git(&root, &["checkout", "-q", "-b", "steps"]);
+        let mut steps: Vec<PathBuf> = std::fs::read_dir(golden_dir().join("steps"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        steps.sort();
+        for step in steps {
+            copy_tree(&step, &root);
+            git(&root, &["add", "-A"]);
+            git(&root, &["commit", "-q", "-m", "step"]);
+            git(&root, &["tag", &format!("step-{}", step.file_name().unwrap().to_string_lossy())]);
+        }
+        git(&root, &["checkout", "-q", "main"]);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    paddock_testkit::git_fixture::copy_tree(&t, dir.path());
+    let root = paddock_env::winpath::real(dir.path()).unwrap();
     (dir, root)
 }
 
@@ -244,6 +260,7 @@ fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
         let expected: Value =
             serde_json::from_str(&std::fs::read_to_string(golden_dir().join("expected").join(format!("{name}.json"))).unwrap()).unwrap();
         let touched = Touched::new(&root, &req.files);
+        // per-item: each recorded case is its own request (a base range, a dirty tree, an error), the golden answers are per case
         let got = planned(&root, &history, &req);
         drop(touched);
         if bless() {
@@ -820,11 +837,16 @@ fn copy_checked_out_files(src: &Path, dst: &Path, checkout: &[&str]) {
     let objects = paddock_env::winpath::real(&src.join(common.trim()).join("objects")).unwrap();
     std::fs::create_dir_all(dst).unwrap();
     git(dst, &["init", "-q"]);
-    // `input` stores LF whatever the host's checkout wrote, and checkouts in the copy write what is stored: LF.
-    git(dst, &["config", "core.autocrlf", "input"]);
-    git(dst, &["config", "core.eol", "lf"]);
-    // No automatic packing: the copy's own objects stay as written (and the mechanism test counts loose and packed alike).
-    git(dst, &["config", "gc.auto", "0"]);
+    // One write instead of three `git config` starts (ER-20). `input` stores LF whatever the host's checkout wrote, and checkouts in
+    // the copy write what is stored: LF. No automatic packing: the copy's own objects stay as written (and the mechanism test counts
+    // loose and packed alike).
+    {
+        use std::io::Write;
+        let mut config = std::fs::OpenOptions::new().append(true).open(dst.join(".git/config")).unwrap();
+        config
+            .write_all(b"[core]\n\tautocrlf = input\n\teol = lf\n[gc]\n\tauto = 0\n")
+            .unwrap();
+    }
     // `canonicalize` on Windows returns a verbatim path: `\\?\C:\...` for a drive, `\\?\UNC\server\share\...` for a share. Git
     // reads `C:/...` and `//server/share/...`.
     let objects = paddock_testkit::path::text(&objects);
@@ -1153,6 +1175,77 @@ fn app_legs(outputs: &str) -> BTreeSet<String> {
             if e2e.is_empty() { id } else { format!("{id}:{e2e}") }
         })
         .collect()
+}
+
+/// The line `name=` of a plan's `GITHUB_OUTPUT`.
+fn output_line<'a>(out: &'a str, name: &str) -> Option<&'a str> {
+    out.lines().find_map(|l| l.strip_prefix(&format!("{name}=")[..]))
+}
+
+/// The whole-tree test class (rule 132, `plan_whole_tree`) is the landing run's alone. A change to one app's
+/// file reaches no paddock-dev file: as a landing (a landing base, no member base) the plan switches paddock-dev on with three Linux legs,
+/// the class filter and no lint steps; as a trial (a member base) and as a dispatch with no base at all (everything, whole legs) it adds
+/// no class leg. Positive control: this is red when the plan is given `landing = false`.
+#[test]
+fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
+    let (_keep, root) = fixture_with_origin();
+    let base = String::from_utf8(
+        Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    std::fs::write(root.join("apps/x/app/src/main.ts"), "export const changed = 1;\n").unwrap();
+    git(&root, &["commit", "-qam", "touch x"]);
+    let env = |extra: &[(&'static str, String)]| {
+        let mut e: Vec<(&str, String)> = vec![
+            ("GITHUB_EVENT_NAME", "workflow_dispatch".into()),
+            ("GITHUB_REF", "refs/heads/topic".into()),
+        ];
+        e.extend(extra.iter().cloned());
+        let refs: Vec<(&str, &str)> = e.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        plan_ci_in(&root, &refs).0
+    };
+    let class = paddock_dev::plan_whole_tree::class_filter();
+    let landing = env(&[("PLAN_LANDING_BASE", base.clone())]);
+    assert_eq!(
+        output_line(&landing, "paddock_dev"),
+        Some("true"),
+        "the landing run switches paddock-dev on: {landing}"
+    );
+    let legs: Vec<Value> = serde_json::from_str(output_line(&landing, "paddock_dev_legs").unwrap()).unwrap();
+    let names: Vec<String> = legs
+        .iter()
+        .map(|l| format!("paddock-dev ({}{})", l["os"].as_str().unwrap(), l["part_label"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "paddock-dev (ubuntu-latest, 1/3)",
+            "paddock-dev (ubuntu-latest, 2/3)",
+            "paddock-dev (ubuntu-latest, 3/3)"
+        ]
+    );
+    for l in &legs {
+        assert_eq!(l["test_filter"].as_str(), Some(class.as_str()), "{l}");
+        assert_eq!(l["part_extra"], "false", "no lint steps on a class-only leg: {l}");
+    }
+    // A trial (a member base) adds nothing: paddock-dev is not reached.
+    let trial = env(&[("PLAN_BASE", base.clone())]);
+    assert_eq!(output_line(&trial, "paddock_dev"), Some("false"), "{trial}");
+    // No base at all plans everything: whole legs, never the class-only ones.
+    let everything = env(&[]);
+    let legs: Vec<Value> = serde_json::from_str(output_line(&everything, "paddock_dev_legs").unwrap()).unwrap();
+    assert!(
+        legs.iter().all(|l| l.get("whole_tree_class").is_none() && l["test_filter"] == ""),
+        "{everything}"
+    );
 }
 
 /// A train's landing run switches on the inactive apps the train reaches (user decision 382, 2026-12-11; rule 54 (a3)): the counting

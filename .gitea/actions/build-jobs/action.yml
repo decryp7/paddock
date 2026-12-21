@@ -1,5 +1,5 @@
 name: build-jobs
-description: "The host's load at the start of the job, logged (`./dev ci build-jobs`, through conformance/ci/kit.sh). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit (user decisions 605 to 607, 652); a variable the caller set reaches every step as it is. The name stays for the workflows that call it. An early step of a job (after Git bash on Windows, before job-isolation, which builds paddock-dev); setup-rust runs it too."
+description: "On a host runner first the job's own temp folder (the job-tmpdir action: Git bash's /tmp on Windows is the runner user's shared folder, run 11070). Then the host's load at the start of the job, logged (`./dev ci build-jobs`, through conformance/ci/kit.sh). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit (user decisions 605 to 607, 652); a variable the caller set reaches every step as it is. The name stays for the workflows that call it. An early step of a job (after Git bash on Windows, before job-isolation, which builds paddock-dev); setup-rust runs it too."
 inputs:
   split:
     description: "Accepted and ignored: no share is computed (cargo mutants --jobs N takes its own number from the workflow)."
@@ -7,6 +7,12 @@ inputs:
 runs:
   using: composite
   steps:
+    # The job's own temp folder before any bash of this job (job-tmpdir, the one implementation; job-isolation's acquire runs it again
+    # later and reuses what it set). On a Windows host Git bash's /tmp is the runner user's shared temp folder, which vanished in the middle of
+    # a script (run 11070, dev-tool-prebuild: "could not find /tmp", then `mktemp` failed). A Linux container keeps its own.
+    - name: The job's own temp folder
+      if: runner.os != 'Linux'
+      uses: ./.gitea/actions/job-tmpdir
     # `./dev ci build-jobs` below is a ./dev call: the tool cache comes first (ADR 0115). With no compiler yet it leaves the work to a later use.
     - name: ./dev tool cache
       uses: ./.gitea/actions/dev-tool-cache

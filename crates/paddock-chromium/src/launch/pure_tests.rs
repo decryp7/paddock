@@ -419,3 +419,30 @@ fn the_recorded_start_time_reaches_the_look_at_the_owner() {
     assert_eq!(removed, 1, "the look never saw the recorded start time");
     assert!(!base.path().join(&name).exists());
 }
+
+// ---- the answer to a close ----
+
+/// What `close_answered` records for each way the `Browser.close` call can end: no clock, no browser.
+#[test]
+fn the_answer_to_a_close_is_recorded_as_answered_unanswered_or_not_sent() {
+    let ok: Result<()> = Ok(());
+    let late: Result<()> = Err(Error::Timeout("Browser.close"));
+    let gone: Result<()> = Err(Error::Closed);
+    assert_eq!(close_answered_of(&ok, Tabs::Kept), Some(true));
+    assert_eq!(
+        close_answered_of(&late, Tabs::Kept),
+        Some(false),
+        "the grace ran out before the answer"
+    );
+    assert_eq!(
+        close_answered_of(&gone, Tabs::Kept),
+        Some(false),
+        "a browser that was gone when the close went out never took it"
+    );
+    assert_eq!(
+        close_answered_of(&gone, Tabs::Closed),
+        None,
+        "it quit on its own with its last tab"
+    );
+    assert_eq!(close_answered_of(&late, Tabs::Open(1)), Some(false));
+}

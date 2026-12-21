@@ -14,6 +14,9 @@
   "apps": [
    "x"
   ],
+  "installers": [
+   "x"
+  ],
   "kinds": {
    "x": [
     "rust"

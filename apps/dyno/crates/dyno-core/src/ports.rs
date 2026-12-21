@@ -46,6 +46,17 @@ pub trait NetworkSockets: Send + Sync {
     fn sockets(&self) -> Result<Vec<crate::network::SocketRow>, PlatformError>;
 }
 
+/// This computer's memory slots, read without the helper: the real reader runs `powershell.exe` or `system_profiler`, so a test agent
+/// is wired with the fake's fixed one (ER-14).
+pub trait MemoryLayoutSource: Send + Sync {
+    /// The concrete adapter behind this port (for the wiring test and the agent's start log). Nobody overrides it.
+    fn adapter(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+    /// The layout for an installed total in bytes, as the OS counts it. Never fails: what cannot be read is a total-only layout with the reason.
+    fn layout(&self, total: u64) -> crate::inventory::MemoryLayout;
+}
+
 /// The network interfaces and the Wi-Fi network joined, for the timeline's network change events (WP-35).
 pub trait NetworkLinks: Send + Sync {
     /// The concrete adapter behind this port (for the wiring test and the agent's start log). Nobody overrides it.

@@ -3,19 +3,19 @@
 // The signature fixture is real Tauri output: `tauri signer generate` and `tauri signer sign` of @tauri-apps/cli 2.12.3 (the
 // private key was thrown away after signing).
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { effectiveBuild, hookOf, main as beforeBuild, mergePatch } from '../ci/before-build.mjs';
 import { checkSelfTest } from '../release/check-per-machine-installer.mjs';
 import { checkDir, main, parsePublicKey, verifySignature } from '../release/updater-key-check.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const SIG = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'updater-sig');
 const PUB = readFileSync(join(SIG, 'key.pub'), 'utf8').trim();
 const FILE = 'Demo_1.2.3_x64-setup.exe';
-const scratch = () => mkdtempSync(join(tmpdir(), 'paddock-updater-key-'));
+const scratch = () => makeTempDir('paddock-updater-key-');
 const quiet = () => {
   const lines = [];
   return Object.assign((l) => lines.push(l), { lines });

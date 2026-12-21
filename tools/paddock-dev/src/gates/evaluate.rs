@@ -216,7 +216,7 @@ fn step_entry_problem(id: &str, src: &Sources, model: &ci::CiModel) -> Option<(S
         .get(project)
         .or_else(|| src.contracts.get(project))
         .ok_or_else(|| format!("no contract for `{project}`"))
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).map_err(|e| e.to_string()))
+        .and_then(|t| crate::ci_run::contract::parse_text(t))
         .and_then(|c| crate::ci_run::contract::phase_lines(&c, project, phase))
         .map(|l| {
             super::shell::commands(&l.join("\n"), Some(String::new()))

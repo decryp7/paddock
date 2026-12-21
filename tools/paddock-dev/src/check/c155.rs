@@ -245,6 +245,7 @@ impl C155 {
         }
         let old: std::cell::RefCell<BTreeSet<String>> = Default::default();
         let entries_of = |text: &str| -> Option<Vec<String>> {
+            // An older commit's contract: parsed leniently (`contract::parse_text` says why).
             let v: serde_json::Value = serde_json::from_str(text).ok()?;
             let parsed = Exceptions::parse(&v, w.contract).ok()?;
             let keys = parsed.map(|e| removal_keys(&e)).unwrap_or_default();
@@ -268,6 +269,11 @@ impl C155 {
                 // What the branch adds: the entries the merge base lacks (one comparison, the caller's: ER-46).
                 let added_set: BTreeSet<String> = current_set.iter().filter(|k| !old.contains(*k)).cloned().collect();
                 let stage = ctx.stage();
+                // An approval the merge base's register already carries is spent for the tree that inherits it, never stale (decision 811).
+                let inherited: BTreeSet<String> = growth_approval::register_at_merge_base(ctx, APPROVALS)
+                    .and_then(|t| parse_os_removals(&t).ok())
+                    .map(|r| r.keys().into_iter().collect())
+                    .unwrap_or_default();
                 let mut missing = 0;
                 for kv in paddock_approvals::judge_os_removals(register, w.contract, &current_set, &added_set) {
                     let Some(severity) = paddock_approvals::severity(stage, &kv.verdict, true) else {
@@ -290,6 +296,9 @@ impl C155 {
                                 .unwaivable(),
                             );
                         }
+                        // Quiet only while the contract still has the entry: an approval of an entry the branch removed must go.
+                        Verdict::Stale { .. }
+                            if current_set.contains(&kv.key) && inherited.contains(&format!("{} {}", w.contract, kv.key)) => {}
                         Verdict::Stale { why } => {
                             out.push(growth_approval::at_severity(stale_approval(w.contract, &kv.key, why), severity))
                         }
@@ -474,7 +483,7 @@ impl Check for C155 {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for (root, contract) in os_placement::workspaces(&files) {
             let Some(text) = ctx.read(&contract) else { continue };
-            let value: serde_json::Value = match serde_json::from_str(&text) {
+            let value: serde_json::Value = match crate::ci_run::contract::parse_text(&text) {
                 Ok(v) => v,
                 Err(e) => {
                     findings.push(Finding::error(
@@ -482,7 +491,7 @@ impl Check for C155 {
                         RULE,
                         &contract,
                         1,
-                        format!("[bad-contract] not valid JSON: {e}"),
+                        format!("[bad-contract] {e}"),
                         "Fix the file.",
                     ));
                     continue;

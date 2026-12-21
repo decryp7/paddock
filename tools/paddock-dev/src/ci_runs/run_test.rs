@@ -20,8 +20,13 @@
 //! there. Green only when every planned iteration ran and passed; any failed iteration is red; anything else (no stress summary, fewer
 //! iterations, the job failing outside the tests, no job at all) is not measured, never a pass (ER-33). Exit 0, 5 red, 6 not measured.
 //!
+//! With `--app`, `--spec` and `--project` it repeats one browser test of an app instead ([`browser`]): the same workflow, dispatch, reader and
+//! verdict; the kit's repeat reporter prints each repeat in nextest's form.
+//!
 //! Never on `main` or a train: those runs are what a landing reads, and this one tests a branch's question, not a landing.
 
+pub mod browser;
+pub mod new;
 #[cfg(test)]
 mod tests;
 
@@ -40,9 +45,9 @@ pub const WORKFLOW: &str = "run-test.yml";
 
 /// The inputs the command sends, besides the `dispatch_id` the dispatch adds: the workflow declares exactly these (a tree test holds
 /// the two equal, `tests/it/run_test_workflow.rs`).
-pub const INPUTS: [&str; 4] = ["os", "workspace", "filter", "stress"];
+pub const INPUTS: [&str; 7] = ["os", "workspace", "filter", "stress", "app", "spec", "project"];
 
-/// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
+/// The artifact the workflow uploads: the nextest log and the JUnit report of the run; for a browser test its log and the failed repeats' traces.
 pub const ARTIFACT: &str = "run-test-results";
 
 /// How often the run is looked at while it runs: a poll interval, not a time limit (the one limit is --max).
@@ -80,18 +85,36 @@ impl Os {
 #[derive(Debug, Clone, clap::Args)]
 pub struct RunTestArgs {
     /// The OS whose CI runner runs the test.
-    #[arg(long, value_enum)]
-    pub os: Os,
+    #[arg(long, value_enum, required_unless_present = "new")]
+    pub os: Option<Os>,
     /// The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a
     /// `Cargo.toml` with `[workspace]` and a `.config/nextest.toml` with a `ci` profile at the ref).
-    #[arg(long)]
-    pub workspace: String,
+    #[arg(long, required_unless_present_any = ["app", "new"], requires = "filter")]
+    pub workspace: Option<String>,
     /// The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`.
-    #[arg(long)]
-    pub filter: String,
-    /// How many times nextest runs the selection (`--stress-count`), 1 to 1000.
-    #[arg(long)]
-    pub stress: u32,
+    #[arg(long, requires = "workspace")]
+    pub filter: Option<String>,
+    /// A browser test instead: the app (its folder under `apps/`) whose `playwright.config.ts` has it. Linux only (the CI image holds
+    /// Playwright's browsers).
+    #[arg(long, requires_all = ["spec", "project"], conflicts_with_all = ["workspace", "filter"])]
+    pub app: Option<String>,
+    /// The browser test: its spec file relative to the folder of the app's Playwright config, and its line, for example
+    /// `e2e/flows.spec.ts:743`.
+    #[arg(long, value_name = "FILE:LINE", requires = "app")]
+    pub spec: Option<String>,
+    /// The Playwright project (the browser) it runs in, for example `webkit`.
+    #[arg(long, requires = "app")]
+    pub project: Option<String>,
+    /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`).
+    #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
+    pub stress: Option<u32>,
+    /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run once on Linux and on Windows from the
+    /// pushed branch head, one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
+    #[arg(long, conflicts_with_all = ["app", "workspace", "filter", "os", "stress"])]
+    pub new: bool,
+    /// With `--new`: the revision the branch is compared with (default `origin/main`).
+    #[arg(long, requires = "new", value_name = "REV")]
+    pub base: Option<String>,
     /// The pushed branch to run on (never `main` or `train/*`).
     #[arg(long = "ref", value_name = "BRANCH")]
     pub git_ref: String,
@@ -114,10 +137,12 @@ pub struct RunTestArgs {
 pub struct Request {
     /// The OS.
     pub os: Os,
-    /// The workspace folder, without a trailing `/`.
+    /// The workspace folder, without a trailing `/`; empty for a browser test.
     pub workspace: String,
-    /// The filterset.
+    /// The filterset; empty for a browser test.
     pub filter: String,
+    /// The browser test, when the request is for one.
+    pub browser: Option<browser::BrowserTest>,
     /// The iterations.
     pub stress: u32,
     /// The branch, without `refs/heads/`.
@@ -129,13 +154,25 @@ pub struct Request {
 impl Request {
     /// The workflow inputs, in [`INPUTS`]' order.
     pub fn inputs(&self) -> Vec<(String, String)> {
+        let b = self.browser.clone().unwrap_or_default();
         let values = [
             self.os.input().to_string(),
             self.workspace.clone(),
             self.filter.clone(),
             self.stress.to_string(),
+            b.app,
+            b.spec,
+            b.project,
         ];
         INPUTS.iter().map(|k| k.to_string()).zip(values).collect()
+    }
+
+    /// What runs, for the log lines.
+    fn what(&self) -> String {
+        match &self.browser {
+            Some(b) => format!("{} {} in {}", b.app, b.spec, b.project),
+            None => format!("{} {}", self.workspace, self.filter),
+        }
     }
 }
 
@@ -185,18 +222,40 @@ pub fn filter(f: &str) -> Result<String, String> {
 
 /// Checks the command line (nothing is read or sent).
 pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
-    if a.stress == 0 || a.stress > MAX_STRESS {
-        return Err(format!("--stress {} is out of range: use 1 to {MAX_STRESS}", a.stress));
+    let given = |v: &Option<String>| v.clone().unwrap_or_default();
+    let browser = match &a.app {
+        Some(app) => Some(browser::parse(app, &given(&a.spec), &given(&a.project))?),
+        None => None,
+    };
+    let most = if browser.is_some() { browser::MAX_REPEATS } else { MAX_STRESS };
+    let (os, stress) = (a.os.ok_or("--os is required")?, a.stress.ok_or("--stress is required")?);
+    if stress == 0 || stress > most {
+        return Err(format!("--stress {stress} is out of range: use 1 to {most}"));
+    }
+    if browser.is_some() && os != Os::Linux {
+        return Err(format!(
+            "--os {} has no Playwright browsers: a browser test runs with --os linux (the CI image holds them)",
+            os.input()
+        ));
     }
     let max = crate::wait::parse_duration(&a.max)?;
     if max.is_zero() || max > crate::wait::MAX_LIMIT {
         return Err(format!("--max {} is out of range: use 1s to 24h", crate::wait::fmt_duration(max)));
     }
     Ok(Request {
-        os: a.os,
-        workspace: workspace(&a.workspace)?,
-        filter: filter(&a.filter)?,
-        stress: a.stress,
+        os,
+        workspace: if browser.is_some() {
+            String::new()
+        } else {
+            workspace(&given(&a.workspace))?
+        },
+        filter: if browser.is_some() {
+            String::new()
+        } else {
+            filter(&given(&a.filter))?
+        },
+        browser,
+        stress,
         git_ref: branch(&a.git_ref)?,
         max,
     })
@@ -206,7 +265,8 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
 pub type ReadAtRef<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
 
 /// Whether the ref's tree can run the request: it has the workflow, the workspace is a Cargo workspace, and the workspace's nextest
-/// configuration has the `ci` profile (the hang guard the workflow runs under). `Err` names what is missing and the next step.
+/// configuration has the `ci` profile (the hang guard the workflow runs under); for a browser test, the app's Playwright config, the kit's
+/// repeat reporter and the spec's line. `Err` names what is missing and the next step.
 pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<(), String> {
     let wf = format!(".gitea/workflows/{WORKFLOW}");
     if read(&wf)?.is_none() {
@@ -214,6 +274,9 @@ pub fn check_tree(read: ReadAtRef<'_>, req: &Request) -> Result<(), String> {
             "{wf} is not on {}: merge origin/main into the branch (the workflow landed there) and push it",
             req.git_ref
         ));
+    }
+    if let Some(b) = &req.browser {
+        return browser::check_tree(read, b, &req.git_ref);
     }
     let manifest = format!("{}/Cargo.toml", req.workspace);
     let text = read(&manifest)?.ok_or_else(|| format!("{manifest} is not on {}: --workspace names no Cargo workspace", req.git_ref))?;
@@ -258,6 +321,22 @@ pub struct TestRuns {
     pub passed: u32,
     /// Its failed iterations, in the log's order.
     pub failures: Vec<Failure>,
+    /// Failed iterations the results file counts that the log does not list (no iteration, no error text to show).
+    pub unlisted_failures: u32,
+}
+
+impl TestRuns {
+    /// The iterations that failed.
+    pub fn failed(&self) -> u32 {
+        u32::try_from(self.failures.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(self.unlisted_failures)
+    }
+
+    /// The iterations of `asked` that gave no result of this test.
+    pub fn not_run(&self, asked: u32) -> u32 {
+        asked.saturating_sub(self.passed.saturating_add(self.failed()))
+    }
 }
 
 /// nextest's own count of the iterations (`Summary [..] 3/3 stress run iterations: 3 passed`).
@@ -288,12 +367,23 @@ fn re(p: &str) -> Regex {
     Regex::new(p).expect("a valid pattern")
 }
 
-/// A test's end in a stress run: status, `[iteration/total]`, `(n/m)`, binary id, test name.
+/// A test's end in a stress run: status, `[iteration/total]`, `(n/m)`, binary id, test name. nextest pads both counters to the width of
+/// the total (`( 1/16)`, `[ 1/10]`): run 11189 listed 7 of 16 tests because this pattern took `(\d+/\d+)` only, losing every test numbered below 10.
 static STATUS: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^\s*(PASS|LEAK|FAIL|LEAK-FAIL|TIMEOUT|TMT|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]*\]\s+\[(\d+)/\d+\]\s+\(\d+/\d+\)\s+(\S+)\s+(\S.*?)\s*$")
+    use crate::nextest_log::{ITERATION, POSITION};
+    re(&format!(
+        r"^\s*({})\s+\[[^\]]*\]\s+{ITERATION}\s+{POSITION}\s+(\S+)\s+(\S.*?)\s*$",
+        *crate::nextest_log::STATUS_WORDS
+    ))
 });
+/// Whether `line` is a test's end line of a stress run, the one question of the test over the recorded logs.
+pub fn is_stress_status_line(line: &str) -> bool {
+    STATUS.is_match(line)
+}
 /// nextest's last line of a stress run.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Summary \[[^\]]*\]\s+(\d+)/(\d+) stress run iterations?: (.*)$"));
+/// The error of a failed repeat of a browser test (the kit's repeat-reporter.ts), whole on its line.
+static REPEAT_ERROR: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*repeat error: (.+?)\s*$"));
 /// Where a panic is reported; its message is the next line that is not empty.
 static PANIC: LazyLock<Regex> = LazyLock::new(|| re(r"panicked at (.+?):?\s*$"));
 /// A line that ends one test's output (the next status line, an iteration's summary, the run's summary).
@@ -330,7 +420,7 @@ pub fn read_stress(log: &str) -> StressLog {
                 continue;
             }
             let t = out.tests.entry(id.clone()).or_default();
-            if status == "PASS" || status == "LEAK" {
+            if crate::nextest_log::passed(&status) {
                 t.passed += 1;
             } else {
                 t.failures.push(Failure {
@@ -369,9 +459,46 @@ pub fn read_stress(log: &str) -> StressLog {
             }
             open = None;
             panic_at = None;
+        } else if let Some(c) = REPEAT_ERROR.captures(&line) {
+            if let Some(f) = out.tests.get_mut(id).and_then(|t| t.failures.get_mut(*i)) {
+                f.error = Some(c[1].to_string());
+            }
+            open = None;
         } else if let Some(c) = PANIC.captures(text) {
             panic_at = Some(c[1].to_string());
         }
+    }
+    out
+}
+
+/// The first failure of a stress run (the earliest iteration), with its error when the log holds one.
+fn first_failure(stress: &StressLog) -> Option<String> {
+    let all = stress.tests.iter().flat_map(|(id, t)| t.failures.iter().map(move |f| (id, f)));
+    let ((bin, test), f) = all.min_by_key(|(_, f)| (f.iteration, f.error.is_none()))?;
+    let error = f.error.as_ref().map(|e| format!(": {e}")).unwrap_or_default();
+    Some(format!(
+        "{bin} {test} {} in iteration {}/{}{error}",
+        f.status,
+        f.iteration,
+        stress.summary.map_or(f.iteration, |s| s.total)
+    ))
+}
+
+/// `log` without what passing tests printed: nextest indents a test's output by four spaces below its status line.
+fn without_passing_output(log: &str) -> String {
+    let mut passed = false;
+    let mut out = String::new();
+    for raw in log.lines() {
+        let line = plain(raw);
+        if let Some(c) = STATUS.captures(&line) {
+            passed = crate::nextest_log::passed(&c[1]);
+        } else if BOUNDARY.is_match(&line) {
+            passed = false;
+        } else if passed && line.starts_with("    ") {
+            continue;
+        }
+        out.push_str(raw);
+        out.push('\n');
     }
     out
 }
@@ -417,19 +544,107 @@ pub struct RunReport {
     pub artifact: Option<bool>,
     /// The iterations asked.
     pub asked: u32,
+    /// The commit the run tested (`ci run-test --new` compares it with the one it checked).
+    pub head: String,
+    /// Where the per-test counts of `stress` come from.
+    pub counts: Counts,
+    /// Each test whose count in the job log differs from the results file's (the file wins), in words.
+    pub differences: Vec<String>,
+    /// The tests the results file of the run (nextest's JUnit in [`ARTIFACT`], never the log text) shows ran, as `<binary id> <test>`;
+    /// the reason when the file could not be read.
+    pub ran: Result<Vec<String>, String>,
     /// The verdict.
     pub verdict: Verdict,
 }
 
+/// Where a run's per-test counts come from. The results file (nextest's JUnit) holds one case per test and iteration, written by nextest
+/// itself; a log is text the runner streamed and a reader parsed (runs 11234 and 11249 read 4 of 13 tests from a log that held all 13), so
+/// the log is the fallback only, and the report names which one it used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Counts {
+    /// The results file of the artifact.
+    Results,
+    /// The job log, because the results file could not be read: why.
+    Log(String),
+}
+
+/// What [`reconcile`] found besides the counts it took from the results file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    /// Per test, where the job log's count differed from the file's (the file wins), in words.
+    pub differences: Vec<String>,
+    /// The tests the log shows and the file lacks: their count stays the log's, and the file cannot vouch for them.
+    pub missing_from_file: Vec<TestId>,
+}
+
+/// Puts the counts of the results file into `stress` and says where the job log differed. A test the log shows and the file lacks keeps
+/// the log's count and is named in `missing_from_file`.
+pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Outcome)]) -> Reconciled {
+    use super::results::Outcome as O;
+    let mut file: BTreeMap<TestId, (u32, u32)> = BTreeMap::new();
+    for (id, outcome) in results {
+        let Some((bin, test)) = id.split_once(' ') else { continue };
+        let c = file.entry((bin.to_string(), test.to_string())).or_default();
+        match outcome {
+            O::Passed | O::Flaky => c.0 += 1,
+            O::Failed => c.1 += 1,
+            O::Skipped => {}
+        }
+    }
+    let mut out = Reconciled::default();
+    let notes = &mut out.differences;
+    for ((bin, test), (passed, failed)) in &file {
+        let t = stress.tests.entry((bin.clone(), test.clone())).or_default();
+        if t.passed != *passed || t.failed() != *failed {
+            notes.push(format!(
+                "{bin} {test}: the log shows {} passed, {} failed; the results file shows {passed} passed, {failed} failed",
+                t.passed,
+                t.failed()
+            ));
+        }
+        t.passed = *passed;
+        t.unlisted_failures = failed.saturating_sub(u32::try_from(t.failures.len()).unwrap_or(u32::MAX));
+    }
+    for ((bin, test), t) in &stress.tests {
+        if !file.contains_key(&(bin.clone(), test.clone())) {
+            notes.push(format!(
+                "{bin} {test}: in the log ({} passed, {} failed) and not in the results file; the log's count stays",
+                t.passed,
+                t.failed()
+            ));
+            out.missing_from_file.push((bin.clone(), test.clone()));
+        }
+    }
+    out
+}
+
+/// Why a green read cannot stand when the counts come from the results file (ER-33): a test with fewer results than asked iterations, or
+/// one the log shows and the file lacks, was not measured as asked.
+pub fn counts_gap(stress: &StressLog, asked: u32, missing_from_file: &[TestId], source: &str) -> Option<String> {
+    if let Some((bin, test)) = missing_from_file.first() {
+        return Some(format!(
+            "{bin} {test} is in the log and not in the results file ({} such tests)",
+            missing_from_file.len()
+        ));
+    }
+    let short: Vec<String> = stress
+        .tests
+        .iter()
+        .filter(|(_, t)| t.not_run(asked) > 0)
+        .map(|((bin, test), t)| format!("{bin} {test}: {} of {asked} results", t.passed + t.failed()))
+        .collect();
+    (!short.is_empty()).then(|| format!("fewer results than asked in {source}: {}", short.join("; ")))
+}
+
 /// The verdict of a stress log, for `asked` iterations, from a job that ended `job_failed` (or not).
 pub fn judge(stress: &StressLog, asked: u32, job_failed: bool, job_error: Option<&str>) -> Verdict {
-    if stress.tests.values().any(|t| !t.failures.is_empty()) || stress.summary.is_some_and(|s| s.failed > 0) {
+    if stress.tests.values().any(|t| t.failed() > 0) || stress.summary.is_some_and(|s| s.failed > 0) {
         return Verdict::Red;
     }
     let why = match stress.summary {
         None => "the log has no stress run summary (the run did not reach or finish the tests)".to_string(),
         Some(_) if stress.tests.is_empty() => "the filter selected no test".to_string(),
-        Some(s) if s.total != asked || s.done != asked => format!("{} of {asked} iterations ran (nextest planned {})", s.done, s.total),
+        Some(s) if s.total != asked || s.done != asked => format!("{} of {asked} iterations ran (the run planned {})", s.done, s.total),
         Some(_) if job_failed => format!(
             "every iteration passed but the job failed outside the tests: {}",
             job_error.unwrap_or("first error not found")
@@ -459,6 +674,10 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             stress: StressLog::default(),
             artifact: None,
             asked,
+            head: info.head_sha.clone(),
+            counts: Counts::Log("the run has not finished".to_string()),
+            differences: Vec::new(),
+            ran: Err("the run has not finished".to_string()),
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
     }
@@ -479,17 +698,42 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             stress: StressLog::default(),
             artifact,
             asked,
+            head: info.head_sha.clone(),
+            counts: Counts::Log("the run has no job that ran".to_string()),
+            differences: Vec::new(),
+            ran: Err("the run has no job that ran".to_string()),
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
     };
     let log = client.log(job.id)?;
     let job_failed = job.outcome == JobOutcome::Failed;
-    let job_error = job_failed.then(|| super::step_log::first_error(log.as_deref(), job.failed_spans.first()));
-    let stress = log.as_deref().map(read_stress).unwrap_or_default();
+    let mut stress = log.as_deref().map(read_stress).unwrap_or_default();
+    // The counts come from the results file when it is there, the log only as the fallback that names itself.
+    let results = read_results(client, run);
+    let (counts, differences, gap) = match &results {
+        Ok(r) => {
+            let found = reconcile(&mut stress, r);
+            let gap = counts_gap(&stress, asked, &found.missing_from_file, "the results file");
+            (Counts::Results, found.differences, gap)
+        }
+        // The log alone (a browser run has no results file): a test with fewer results than asked is not measured either.
+        Err(why) => (Counts::Log(why.clone()), Vec::new(), counts_gap(&stress, asked, &[], "the job log")),
+    };
+    let ran = results.map(|r| ran_names(&r));
+    // A test's failure is the error; a step that failed for another reason is read without what passing tests printed.
+    let job_error = job_failed.then(|| {
+        first_failure(&stress).unwrap_or_else(|| {
+            let log = log.as_deref().map(without_passing_output);
+            super::step_log::first_error(log.as_deref(), job.failed_spans.first())
+        })
+    });
     let verdict = match (&log, &job.outcome) {
         (None, _) => Verdict::NotMeasured(format!("the log of job {} could not be read", job.id)),
         (_, JobOutcome::Cancelled) => Verdict::NotMeasured(format!("job {:?} was cancelled", job.name)),
-        _ => judge(&stress, asked, job_failed, job_error.as_deref()),
+        _ => match (judge(&stress, asked, job_failed, job_error.as_deref()), gap) {
+            (Verdict::Green, Some(why)) => Verdict::NotMeasured(why),
+            (v, _) => v,
+        },
     };
     Ok(RunReport {
         run,
@@ -499,8 +743,61 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         stress,
         artifact,
         asked,
+        head: info.head_sha.clone(),
+        counts,
+        differences,
+        ran,
         verdict,
     })
+}
+
+/// `<binary id>@stress-<n> <test>` as a `--stress-count` run may write the class of a test: the name without the stress suffix, which is
+/// the name the filter and `--new` use. (The one real run of the tool shows whether nextest writes the suffix; a name without it is kept.)
+fn without_stress_suffix(id: &str) -> String {
+    match id.split_once(' ') {
+        Some((class, test)) => format!("{} {test}", class.split_once("@stress-").map_or(class, |(c, _)| c)),
+        None => id.to_string(),
+    }
+}
+
+/// The results of run `run`, by name: every test case of the JUnit in [`ARTIFACT`] with how it ended. Names are `<binary id> <test>`, the one
+/// name the log and the results share (`results_adapt`), without a stress suffix; a stress run lists a test once per iteration.
+pub fn read_results(client: &mut Client, run: u64) -> Result<Vec<(String, super::results::Outcome)>, String> {
+    use super::results::{Line, MAX_FILE_BYTES, Tool};
+    let list = client
+        .run_artifacts(run, ARTIFACT)?
+        .ok_or_else(|| format!("the server has no artifact list for run {run}"))?;
+    let a = list
+        .iter()
+        .find(|a| a.name == ARTIFACT && !a.expired)
+        .ok_or_else(|| format!("run {run} has no artifact {ARTIFACT}"))?;
+    let zip = client
+        .artifact_zip(a.id, MAX_FILE_BYTES)?
+        .ok_or_else(|| format!("the download of artifact {ARTIFACT} is gone (expired)"))?;
+    let xml = super::artifact::unzip_one(&zip, "junit.xml", MAX_FILE_BYTES).map_err(|e| format!("artifact {ARTIFACT}: {e}"))?;
+    let mut out = Vec::new();
+    for line in super::results_adapt::adapt(Tool::Nextest, &String::from_utf8_lossy(&xml)) {
+        match line {
+            Line::Test { id, outcome, .. } => out.push((without_stress_suffix(&id), outcome)),
+            Line::Problem { why, .. } => return Err(format!("junit.xml of run {run}: {why}")),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The names of the tests that ran: every case that was not skipped.
+fn ran_names(results: &[(String, super::results::Outcome)]) -> Vec<String> {
+    results
+        .iter()
+        .filter(|(_, o)| *o != super::results::Outcome::Skipped)
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// The tests that ran, by name, from the results file of run `run` (see [`read_results`]).
+pub fn read_ran(client: &mut Client, run: u64) -> Result<Vec<String>, String> {
+    read_results(client, run).map(|r| ran_names(&r))
 }
 
 impl RunReport {
@@ -517,9 +814,10 @@ impl RunReport {
         );
         for ((bin, test), r) in &self.stress.tests {
             t.push_str(&format!(
-                "{bin} {test}: {} passed, {} failed of {}\n",
+                "{bin} {test}: {} passed, {} failed, {} not run of {}\n",
                 r.passed,
-                r.failures.len(),
+                r.failed(),
+                r.not_run(self.asked),
                 self.asked
             ));
             for f in &r.failures {
@@ -531,6 +829,13 @@ impl RunReport {
                     f.error.as_deref().unwrap_or("first error not in the log; read the job log")
                 ));
             }
+        }
+        t.push_str(&match &self.counts {
+            Counts::Results => format!("counts: the results file of artifact {ARTIFACT} (junit.xml)\n"),
+            Counts::Log(why) => format!("counts: the job log (no results file: {why})\n"),
+        });
+        for d in &self.differences {
+            t.push_str(&format!("counts differ: {d}\n"));
         }
         match self.stress.summary {
             Some(s) => t.push_str(&format!(
@@ -566,7 +871,8 @@ impl RunReport {
                     "binary": bin,
                     "test": test,
                     "passed": r.passed,
-                    "failed": r.failures.len(),
+                    "failed": r.failed(),
+                    "not_run": r.not_run(self.asked),
                     "failures": r.failures.iter().map(|f| json!({"iteration": f.iteration, "status": f.status, "error": f.error})).collect::<Vec<_>>(),
                 })
             })
@@ -577,7 +883,11 @@ impl RunReport {
             "job_url": self.job_url,
             "job_error": self.job_error,
             "asked": self.asked,
+            "head": self.head,
             "tests": tests,
+            "counts": match &self.counts { Counts::Results => json!("results"), Counts::Log(why) => json!({"log": why}) },
+            "count_differences": self.differences,
+            "ran": match &self.ran { Ok(n) => json!(n), Err(e) => json!({"unreadable": e}) },
             "iterations": self.stress.summary.map(|s| json!({"done": s.done, "total": s.total, "passed": s.passed, "failed": s.failed})),
             "artifact": self.artifact.map(|a| if a { ARTIFACT } else { "" }),
             "verdict": match &self.verdict {
@@ -599,6 +909,9 @@ fn utc_now() -> String {
 /// `ci run-test`: checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` and reports.
 pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     use paddock_cli::{CliError, Report};
+    if a.new {
+        return new::command(a);
+    }
     let hint = "Run `./dev ci run-test --help`.";
     let started = std::time::Instant::now();
     let req = parse(a).map_err(|e| CliError::usage(e).with_hint(hint))?;
@@ -618,14 +931,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         })?;
     check_tree(&|p| git.text_at(&at, p), &req).map_err(|e| CliError::usage(e).with_hint(hint))?;
     // ER-27: one start and one end line, sharing the request as their key.
-    let key = format!(
-        "{} {} {} on {} x{}",
-        req.os.input(),
-        req.workspace,
-        req.filter,
-        req.git_ref,
-        req.stress
-    );
+    let key = format!("{} {} on {} x{}", req.os.input(), req.what(), req.git_ref, req.stress);
     eprintln!("run-test: start {key} (max {}, {})", crate::wait::fmt_duration(req.max), utc_now());
     let end = |outcome: &str| {
         eprintln!(
@@ -744,6 +1050,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     let mut data = report.data();
     data["request"] = json!({
         "os": req.os.input(), "workspace": req.workspace, "filter": req.filter, "stress": req.stress, "ref": req.git_ref,
+        "browser": req.browser.as_ref().map(|b| json!({"app": b.app, "spec": b.spec, "project": b.project})),
     });
     Ok(Report::new(data, report.text()).with_exit(report.verdict.exit()))
 }

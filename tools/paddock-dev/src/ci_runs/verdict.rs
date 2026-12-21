@@ -534,8 +534,7 @@ pub fn trial_run(client: &mut Client, workflow: &str, branch: &str, member_sha: 
 /// The workflow that carries an app's whole CI when it is not a leg of ci.yml: `workflow` of `apps/<app>/paddock.ci.json` read from `root`
 /// (Debrief's `debrief.yml`; ADR 0014's last amendment). `None` for an app that is a leg of ci.yml, or whose contract cannot be read.
 pub fn own_workflow(root: &std::path::Path, app: &str) -> Option<String> {
-    let text = std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json"))).ok()?;
-    let contract: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let contract = crate::ci_run::contract::load(root, app).ok()?;
     contract["workflow"]
         .as_str()
         .filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/'))
@@ -687,6 +686,18 @@ pub fn apps_tested_by(client: &mut Client, workflow: &str, run_id: u64) -> Resul
     let (d, _) =
         declared_of_run(client, run_id, workflow).map_err(|why| format!("run {run_id}: its declared scope cannot be read ({why})"))?;
     Ok(apps_of(&d))
+}
+
+/// The bundles record of run `run_id`'s declared scope and the jobs it expects (rule 54, user decision 784 (e)): what `landing-held`
+/// asks about the installers the counting run owes. `Err` when the scope cannot be read or the line holds no record (a run planned
+/// before the record existed, or a reused run that planned nothing): nothing is assumed (ER-33).
+pub fn bundles_of(client: &mut Client, workflow: &str, run_id: u64) -> Result<(run_scope::Bundles, run_scope::ExpectedMap), String> {
+    let (d, _) =
+        declared_of_run(client, run_id, workflow).map_err(|why| format!("run {run_id}: its declared scope cannot be read ({why})"))?;
+    let record = d
+        .bundles
+        .ok_or_else(|| format!("run {run_id}: its scope line holds no bundles record, so it settles no installer"))?;
+    Ok((record, d.expected))
 }
 
 /// The apps with a leg (`app <app> (<os>)`) in a declared scope.

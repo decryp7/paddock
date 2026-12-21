@@ -33,6 +33,10 @@ pub struct Options {
     pub skip_build: bool,
     /// Dry run without asking the registries.
     pub offline: bool,
+    /// Dry run that also leaves each npm package as one file for the job that publishes ([`NpmPackage::packed`]).
+    pub pack: bool,
+    /// Only the check of the crates' versions ([`unbumped`]): tag.yml, before it makes a `v*` tag. Builds and lists nothing.
+    pub versions: bool,
 }
 
 /// Parses the command line; an unknown flag fails fast, and `--publish` refuses the dry-run switches.
@@ -40,11 +44,11 @@ pub fn parse_args(argv: &[String]) -> Result<Options, String> {
     let unknown: Vec<&str> = argv
         .iter()
         .map(String::as_str)
-        .filter(|a| !["--publish", "--skip-build", "--offline"].contains(a))
+        .filter(|a| !["--publish", "--skip-build", "--offline", "--pack", "--versions"].contains(a))
         .collect();
     if !unknown.is_empty() {
         return Err(format!(
-            "unknown option {} (use --publish, --skip-build or --offline)",
+            "unknown option {} (use --publish, --skip-build, --offline, --pack or --versions)",
             unknown.join(" ")
         ));
     }
@@ -53,9 +57,14 @@ pub fn parse_args(argv: &[String]) -> Result<Options, String> {
         publish: has("--publish"),
         skip_build: has("--skip-build"),
         offline: has("--offline"),
+        pack: has("--pack"),
+        versions: has("--versions"),
     };
-    if o.publish && (o.offline || o.skip_build) {
-        return Err("--publish always builds and asks the registries; --skip-build and --offline are for the dry run".into());
+    if o.versions && argv.len() > 1 {
+        return Err("--versions is a check of its own: it takes no other option".into());
+    }
+    if o.publish && (o.offline || o.skip_build || o.pack) {
+        return Err("--publish never builds and always asks the registries; --skip-build, --offline and --pack are for the dry run".into());
     }
     Ok(o)
 }
@@ -204,6 +213,16 @@ pub struct NpmPackage {
     pub dist: String,
 }
 
+impl NpmPackage {
+    /// The package as one file: `ui/dist/packed/<folder>.tgz`. The gates job makes it, the job with the credentials receives it under a
+    /// name we choose and checks what is in it (ER-54).
+    pub fn packed(&self) -> std::path::PathBuf {
+        let dist = std::path::Path::new(&self.dist);
+        let folder = dist.file_name().unwrap_or_default().to_string_lossy();
+        dist.with_file_name("packed").join(format!("{folder}.tgz"))
+    }
+}
+
 /// The npm packages release in lockstep: each carries `@decryp7/paddock-ui`'s version.
 pub fn lockstep_problems(packages: &[NpmPackage]) -> Vec<String> {
     let Some(lead) = packages.iter().find(|p| p.name == LEAD_PACKAGE) else {
@@ -235,6 +254,26 @@ pub fn shell_version_problems(crates: &[CrateInfo], packages: &[NpmPackage]) -> 
         }
         _ => Vec::new(),
     }
+}
+
+/// Why the package.json of a packed file may not be published as `p`, or `None`. The file comes from a job that ran foreign code. Beside another
+/// name or version it may not carry npm settings of its own: npm applies every setting in `publishConfig` to the upload, a proxy and
+/// `strict-ssl` included, and so a package could send the registry login to another server (shown on 2026-12-20 with npm 11.19 and a dummy
+/// login). `source` is the package.json of the repository.
+pub fn packed_problem(packed: &serde_json::Value, source: &serde_json::Value, p: &NpmPackage) -> Option<String> {
+    let text = |k: &str| packed[k].as_str().unwrap_or("none").to_string();
+    let (name, version) = (text("name"), text("version"));
+    let what = if name != p.name || version != p.version {
+        format!("holds {name} {version}, not {} {}", p.name, p.version)
+    } else if packed["publishConfig"] != source["publishConfig"] || packed.get("__proto__").is_some() {
+        "has other npm settings (publishConfig) than the repository's package.json".to_string()
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{} {what}: it is not published. Next step: read the log of the gates job",
+        p.packed().display()
+    ))
 }
 
 /// Publishing runs only in CI on the tag of this version (rule 9). `env_ci` is `CI`, `env_actions` is `GITEA_ACTIONS`, `git_ref` is `GITHUB_REF`.
@@ -270,6 +309,9 @@ pub struct Row {
 /// was asked and could not be reached.
 pub type Published = BTreeMap<String, BTreeSet<String>>;
 
+/// Why a version the registry has is skipped.
+pub const ALREADY_PUBLISHED: &str = "already published";
+
 /// What a run does with each crate and npm package.
 pub fn plan_rows(crates: &[CrateInfo], packages: &[NpmPackage], published: Option<&Published>) -> Vec<Row> {
     let decide = |name: &str, version: &str, scaffold: bool, publishable: bool| -> (&'static str, String) {
@@ -286,7 +328,7 @@ pub fn plan_rows(crates: &[CrateInfo], packages: &[NpmPackage], published: Optio
             return ("publish", "registry not reachable".into());
         };
         if have.contains(version) {
-            return ("skip", "already published".into());
+            return ("skip", ALREADY_PUBLISHED.into());
         }
         let reason = if have.is_empty() {
             "new".to_string()
@@ -319,6 +361,72 @@ pub fn plan_rows(crates: &[CrateInfo], packages: &[NpmPackage], published: Optio
         }
     }));
     rows
+}
+
+/// One commit's crates: folder name to version and the id of the folder's tree in git (equal ids: equal files).
+pub type CrateTrees = BTreeMap<String, (String, String)>;
+
+/// [`CrateTrees`] from `git ls-tree <commit> crates/` and `git grep '^version = ' <commit> -- 'crates/*/Cargo.toml'` (a manifest's first
+/// such line is its package's).
+pub fn crate_trees(ls_tree: &str, versions: &str) -> CrateTrees {
+    let folder = |path: &str| path.strip_prefix("crates/").map(str::to_string);
+    let trees: BTreeMap<String, String> = ls_tree
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(meta, path)| Some((folder(path)?, meta.split(' ').nth(2)?.to_string())))
+        .collect();
+    let mut out = CrateTrees::new();
+    for l in versions.lines() {
+        // `<commit>:crates/<folder>/Cargo.toml:version = "0.1.0"`
+        let mut parts = l.splitn(3, ':').skip(1);
+        let (Some(path), Some(line)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Some(name) = folder(path).and_then(|p| p.strip_suffix("/Cargo.toml").map(str::to_string)) else {
+            continue;
+        };
+        if let (Some(version), Some(tree)) = (line.split('"').nth(1), trees.get(&name)) {
+            out.entry(name).or_insert_with(|| (version.to_string(), tree.clone()));
+        }
+    }
+    out
+}
+
+/// The crates a run would skip as "already published" although their files are not the published ones: `(row, tag)`. A version is published
+/// once, so it is compared with the first tag (`tags` is oldest first) that carried the number.
+///
+/// Not seen: a change in crates/Cargo.toml alone (a workspace dependency's version or features), which also changes what a crate's package holds.
+pub fn unbumped<'a>(rows: &'a [Row], head: &CrateTrees, tags: &[(String, CrateTrees)]) -> Vec<(&'a Row, String)> {
+    rows.iter()
+        .filter(|r| r.kind == "crate" && r.reason == ALREADY_PUBLISHED)
+        .filter_map(|r| {
+            let (tag, then) = tags
+                .iter()
+                .find_map(|(t, c)| c.get(&r.name).filter(|(v, _)| *v == r.version).map(|(_, tree)| (t, tree)))?;
+            let now = head.get(&r.name).map(|(_, tree)| tree);
+            (now != Some(then)).then(|| (r, tag.clone()))
+        })
+        .collect()
+}
+
+/// What to say about [`unbumped`]'s answer (`None`: no tag to compare with), or `None` when all is well. The run that packs for a tag
+/// (`--pack`) stops on it; elsewhere it is a warning, since the numbers are raised when a release is prepared (README.md, "Versioning and releases").
+pub fn unbumped_text(found: Option<&[(Row, String)]>) -> Option<String> {
+    let Some(list) = found else {
+        return Some("not measured: this checkout has no v* tag, so a changed crate under a published version is not found. Next step: check out with fetch-depth: 0".into());
+    };
+    if list.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = list
+        .iter()
+        .map(|(r, tag)| format!("{} {} (published with {tag})", r.name, r.version))
+        .collect();
+    Some(format!(
+        "{} crates have other files than the published ones under the same version, so a tag would leave the change out:\n  {}\nNext step: raise the `version` of each before the tag",
+        list.len(),
+        names.join("\n  ")
+    ))
 }
 
 /// A plain text table.

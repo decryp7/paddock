@@ -103,6 +103,8 @@ pub struct Platform {
     pub power: PowerPorts,
     /// Wake-on-LAN: the sockets, neighbour tables, echo and this PC's wake settings (ADR 0032).
     pub wol: wol::WolPorts,
+    /// This computer's memory slots (the real reader starts a tool; the fake's is fixed).
+    pub memory: Box<dyn dyno_core::ports::MemoryLayoutSource>,
 }
 
 /// What a port shows when its trait has no `adapter()` (the family's `paddock_power` and `paddock_secrets` traits, which stay as they
@@ -130,6 +132,7 @@ impl Platform {
             hardware,
             power,
             wol,
+            memory,
         } = self;
         let NetworkPorts { sockets, dns, traffic } = network;
         let HardwareReaders { signals, wear, battery } = hardware;
@@ -181,6 +184,7 @@ impl Platform {
             ("wol.secrets".into(), UNNAMED_ADAPTER),
             ("wol.clock".into(), clock.adapter()),
             ("wol.wake_timer".into(), wake_timer.as_ref().map_or("(none)", |t| t.adapter())),
+            ("memory".into(), memory.adapter()),
         ]);
         list
     }

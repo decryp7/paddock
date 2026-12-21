@@ -20,7 +20,7 @@ tauri = ["dep:tauri", "dep:log", "dep:serde_json"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 tauri = { workspace = true, optional = true }
-log = { version = "0.4", features = ["kv"], optional = true }
+log = { version = "0.4", features = ["kv", "std"], optional = true }
 serde_json = { version = "1", optional = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 

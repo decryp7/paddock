@@ -19,6 +19,7 @@ mod pre_push;
 mod registrations;
 mod run;
 mod test_features;
+mod unresolved;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_check.rs"));
 
