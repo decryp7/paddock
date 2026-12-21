@@ -3,18 +3,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { testLimitClass } from './helpers.mjs';
+import { makeTempDir, testLimitClass } from './helpers.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, '..', 'release', 'macos-verify-bundle.sh');
 const hasCc = process.platform === 'darwin' && spawnSync('cc', ['--version']).status === 0;
 const skip = hasCc ? false : 'needs macOS with codesign and a C compiler';
 
-const work = hasCc ? mkdtempSync(join(tmpdir(), 'verify-bundle-')) : '';
+const work = hasCc ? makeTempDir('verify-bundle-') : '';
 test.after(() => work && rmSync(work, { recursive: true, force: true }));
 
 /** Compiles a program that exits with `code` and returns its path. */

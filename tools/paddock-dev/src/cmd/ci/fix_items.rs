@@ -27,6 +27,10 @@ pub(crate) struct Args {
     /// run of the same commit, such as the push to main, never stands in its way; user decision 758).
     #[arg(long)]
     run: Option<u64>,
+    /// File the items as a note in the one file outside every worktree ([`fix_items::note_path`]) instead of docs/lessons.md, so the
+    /// checkout stays clean: what a landing does. The next fix branch copies the bullets into the lessons file and removes the file.
+    #[arg(long, conflicts_with = "nightly")]
+    note: bool,
     /// The checkout whose docs/lessons.md is written (default: the current folder).
     #[arg(long)]
     root: Option<std::path::PathBuf>,
@@ -72,18 +76,46 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             }
         }
     };
-    record_landing(&root, workflow, sha, v)
+    record_landing(&root, workflow, sha, v, a.note)
 }
 
 /// What `ci fix-items` records for the landing verdict `v` of `sha`, in the checkout at `root`: the fix items of a green one with fix
 /// items, and nothing else (the register has no review dates any more, user decision 526; ER-45).
-fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict::Verdict) -> Result<Report, CliError> {
+fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict::Verdict, note: bool) -> Result<Report, CliError> {
     match v {
         verdict::Verdict::GreenWithFixItems { run, items } => {
-            let done = fix_items::record(root, workflow, run, sha, &items).map_err(|e| {
+            let file = fix_items::note_path(root);
+            let done = if note {
+                fix_items::record_note(&file, workflow, run, sha, &items)
+            } else {
+                fix_items::record(root, workflow, run, sha, &items)
+            }
+            .map_err(|e| {
                 CliError::failure(format!("the fix items of run {run} could not be recorded: {e}"))
                     .with_hint("Run it in a checkout of the repository (--root).")
             })?;
+            if note {
+                let tests: Vec<String> = items
+                    .iter()
+                    .map(|i| format!("  {} (job {}, {})", i.test, i.job_id, i.job))
+                    .collect();
+                let text = format!(
+                    "{} fix item(s) of run {run} {} {}:\n{}\nNext: the next fix branch copies these bullets into {} and removes the file; the landing worktree was not touched.",
+                    items.len(),
+                    if done == fix_items::Recorded::Added {
+                        "noted in"
+                    } else {
+                        "are noted in"
+                    },
+                    file.display(),
+                    tests.join("\n"),
+                    crate::registers::LESSONS
+                );
+                return Ok(Report::new(
+                    serde_json::json!({"run": run, "items": items.len(), "recorded": done == fix_items::Recorded::Added, "note": file.display().to_string()}),
+                    text,
+                ));
+            }
             let text = match done {
                 fix_items::Recorded::Added => format!("{} fix item(s) of run {run} added to {}", items.len(), crate::registers::LESSONS),
                 fix_items::Recorded::Already => {
@@ -179,7 +211,7 @@ mod tests {
         ] {
             let dir = checkout();
             let shown = format!("{v:?}");
-            record_landing(dir.path(), "ci.yml", sha, v).unwrap();
+            record_landing(dir.path(), "ci.yml", sha, v, false).unwrap();
             assert_eq!(lessons(&dir), "# Lessons\n", "{shown} wrote to the lessons file");
         }
         // Positive control: a green landing with fix items records them, and only them.
@@ -198,9 +230,86 @@ mod tests {
                 run: 10272,
                 items: vec![item],
             },
+            false,
         )
         .unwrap();
         let text = lessons(&dir);
         assert!(text.contains("real_browser::a_test"), "the fix item is recorded: {text}");
+    }
+
+    /// A landing's fix items go to the note outside every worktree: the lessons file and the checkout stay untouched (a real git
+    /// repository, whose `git status` is the witness), the report says where the note is and what to do with it, and a second call adds
+    /// nothing.
+    #[test]
+    fn a_landing_notes_its_fix_items_outside_the_worktree_and_leaves_it_clean() {
+        let sha = "b3c254a2d0000000000000000000000000000000";
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git().args(args).current_dir(dir.path()).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join(crate::registers::LESSONS), "# Lessons\n").unwrap();
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "chore: base",
+        ]);
+        let items = || {
+            vec![green::FixItem {
+                job: "crate (windows-latest)".into(),
+                job_id: 44761,
+                test: "paddock-chromium::it real_browser::a_test".into(),
+                url: "https://gitea.invalid/example/paddock/actions/runs/10272/jobs/44761".into(),
+            }]
+        };
+        let v = || verdict::Verdict::GreenWithFixItems {
+            run: 10272,
+            items: items(),
+        };
+        let report = record_landing(dir.path(), "ci.yml", sha, v(), true).unwrap();
+        assert_eq!(git(&["status", "--porcelain"]), "", "the worktree is clean");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(crate::registers::LESSONS)).unwrap(),
+            "# Lessons\n"
+        );
+        let note = fix_items::note_path(dir.path());
+        assert!(
+            !note.starts_with(dir.path().join("docs")) && !note.components().any(|c| c.as_os_str() == "docs"),
+            "{note:?}"
+        );
+        let text = std::fs::read_to_string(&note).unwrap();
+        for want in [
+            "run 10272",
+            "paddock-chromium::it real_browser::a_test",
+            "job 44761",
+            "crate (windows-latest)",
+        ] {
+            assert!(text.contains(want), "the note lacks {want}: {text}");
+        }
+        // The report's own text and data, never its Debug form: Debug doubles every backslash, so a Windows path would never match.
+        let where_ = note.display().to_string();
+        assert!(
+            report.text.contains(&where_) && report.text.contains("copies these bullets"),
+            "{}",
+            report.text
+        );
+        assert_eq!(report.data["note"].as_str(), Some(where_.as_str()), "{}", report.data);
+        // Once: the same run again writes nothing more.
+        record_landing(dir.path(), "ci.yml", sha, v(), true).unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), text);
+        // A green with no fix items and a red one write no note.
+        let other = tempfile::tempdir().unwrap();
+        record_landing(other.path(), "ci.yml", sha, verdict::Verdict::Green { run: 1 }, true).unwrap();
+        assert!(!fix_items::note_path(other.path()).exists());
     }
 }

@@ -3,9 +3,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -14,12 +13,13 @@ import {
   cacheKey, check, defaultCache, EMBEDDED, install, kindsFor, LINUXDEPLOY, main, manifestPath, patchAppImageMagic, PINNED_FOR_CLI, PINS, retryable, TAURI_SHA1, toolsDir, unzip,
 } from '../ci/tauri-tools.mjs';
 import { makeApp } from './helpers.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const CI = join(dirname(fileURLToPath(import.meta.url)), '..', 'ci');
 const PADDOCK = join(CI, '..', '..');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const sha1 = (b) => createHash('sha1').update(b).digest('hex');
-const scratch = () => mkdtempSync(join(tmpdir(), 'paddock-tauri-tools-'));
+const scratch = () => makeTempDir('paddock-tauri-tools-');
 const LINUX = { host: { platform: 'linux', arch: 'x64' } };
 const WINDOWS = { host: { platform: 'win32', arch: 'x64' } };
 

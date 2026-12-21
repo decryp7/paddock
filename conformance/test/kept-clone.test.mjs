@@ -3,12 +3,11 @@
 // profile file's contract: nothing a lean job reads is excluded.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { parseSteps } from '../src/util/workflows.mjs';
-import { PADDOCK, testLimitClass } from './helpers.mjs';
+import { makeTempDir, PADDOCK, testLimitClass } from './helpers.mjs';
 
 const read = (p) => readFileSync(p, 'utf8');
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'kept-clone.sh');
@@ -38,7 +37,7 @@ after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true })
 
 /** An origin with a commit that has a big folder to leave out, a work repo to commit with, and a fixture profile file. */
 function fixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'paddock-kept-')));
+  const root = realpathSync(makeTempDir('paddock-kept-'));
   roots.push(root);
   mkdirSync(join(root, 'home'));
   const work = join(root, 'work-repo');

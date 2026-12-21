@@ -237,11 +237,13 @@ fn parse_matrix(n: &Node) -> Matrix {
                 {
                     m.axes.push(("shard".to_string(), vec!["1".to_string()]));
                 }
-                // The crate and paddock-dev legs of ci.yml: every OS unless a rerun of the earlier run's failures narrows them (the
-                // planner writes the whole set otherwise: plan_ci::OS_LEGS), so the model runs them on all three.
+                // The crate, paddock-dev and installer (`bundle`) legs of ci.yml: every OS unless a rerun of the earlier run's failures narrows
+                // them (the planner writes the whole set otherwise: plan_ci::OS_LEGS; an app declares the runners it bundles on, never more
+                // than these three), so the model runs them on all three.
                 Some(t)
                     if t.contains("fromJSON(needs.plan.outputs.crate_legs)")
-                        || t.contains("fromJSON(needs.plan.outputs.paddock_dev_legs)") =>
+                        || t.contains("fromJSON(needs.plan.outputs.paddock_dev_legs)")
+                        || t.contains("fromJSON(needs.plan.outputs.bundle_legs)") =>
                 {
                     m.axes.push(("os".to_string(), crate::plan_ci::os_legs()));
                 }
@@ -1260,11 +1262,7 @@ fn base_scope_clone<'a>(s: &Scope<'a>) -> Scope<'a> {
 /// ledger, docs/plans/merge-queue.md; the contract test `no_workflow_runs_on_a_pull_request`), so a branch run of these is a dispatch on the branch's ref, and ADR 0060 §2.4
 /// counts it at the `branch` level ("pull requests and branch runs"). Every other dispatch stays `manual`. These are the
 /// workflows that had the `pull_request` trigger until the ledger; a test checks each one has `workflow_dispatch`.
-pub const BRANCH_DISPATCH: &[&str] = &[
-    ".gitea/workflows/ci.yml",
-    ".gitea/workflows/debrief.yml",
-    ".gitea/workflows/debrief-mutants.yml",
-];
+pub const BRANCH_DISPATCH: &[&str] = &[".gitea/workflows/ci.yml", ".gitea/workflows/debrief.yml"];
 
 fn contexts(wf: &Workflow) -> Vec<Context> {
     let mut out = Vec::new();
@@ -1365,24 +1363,20 @@ pub fn build(src: &Sources) -> CiModel {
     }
     let mut contracts = BTreeMap::new();
     for (app, t) in &src.contracts {
-        match serde_json::from_str::<Json>(t) {
+        match crate::ci_run::contract::parse_text(t) {
             Ok(j) => {
                 contracts.insert(app.clone(), j);
             }
-            Err(e) => model
-                .problems
-                .push((format!("apps/{app}/paddock.ci.json"), format!("not valid JSON: {e}"))),
+            Err(e) => model.problems.push((format!("apps/{app}/paddock.ci.json"), e)),
         }
     }
     let mut root_contracts = BTreeMap::new();
     for (project, t) in &src.root_contracts {
-        match serde_json::from_str::<Json>(t) {
+        match crate::ci_run::contract::parse_text(t) {
             Ok(j) => {
                 root_contracts.insert(project.clone(), j);
             }
-            Err(e) => model
-                .problems
-                .push((format!("{project}/paddock.ci.json"), format!("not valid JSON: {e}"))),
+            Err(e) => model.problems.push((format!("{project}/paddock.ci.json"), e)),
         }
     }
     let exit_tools = match shell::ExitTools::parse(&src.exit_tools) {

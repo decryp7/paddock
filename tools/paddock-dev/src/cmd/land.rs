@@ -108,7 +108,14 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     ));
     let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
     let ended = land::land_queue(&mut ports, &mut ev, &a.branches, a.dry_run);
-    Ok(report(&ended, &a.branches, &id, &folder))
+    let mut r = report(&ended, &a.branches, &id, &folder);
+    // One line of the machine's health (decision 805): read-only, it prunes nothing and never changes the exit.
+    let s = crate::env_health::setup(paddock_env::vars().collect(), &cwd, None);
+    r.text.push('\n');
+    r.text.push_str(&crate::env_health::summary_line(&crate::env_health::check_here(
+        &s, false, false, None,
+    )));
+    Ok(r)
 }
 
 /// The answer: one block per branch, the ones not started, and the exit.

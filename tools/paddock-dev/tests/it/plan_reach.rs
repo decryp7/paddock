@@ -2,7 +2,7 @@
 //! reaches a project and no crate (`dev`, a register under `docs/`) once planned `packages: {}`, which `plan::reached_workspaces`
 //! read as "no workspace", so `./dev check --pre-push` skipped fmt, Clippy, lockfiles and tests and said "Safe to push".
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::plan::{Members, Request, planned_on_graph, reached_workspaces, read_graph};
+use paddock_dev::plan::{Members, Request, planned_each, planned_on_graph, reached_workspaces, read_graph};
 use paddock_repo_graph::GitHistory;
 use std::time::Duration;
 
@@ -110,26 +110,21 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
     let graph = read_graph(&root, &history).unwrap();
     let mut missed = Vec::new();
     let mut refused: Vec<String> = Vec::new();
+    // Files mode refuses a committed traced script (its reach is read from a commit range, `./dev plan <base>`): the job edges reach
+    // paddock-dev for it, and the declared input `paddock-dev-reads` names the script folder besides. The rest are planned together, the
+    // model built once (`planned_each`), not once per file (the nightly 11286: a model per file took 521 to 566 s on Windows, ER-12).
+    let dirty = paddock_dev::plan_repo::dirty_paths(&root).unwrap();
+    let mut asked: Vec<String> = Vec::new();
     for f in files.iter().filter(|f| !f.starts_with(".gitea/")) {
-        let req = Request {
-            files: vec![f.clone()],
-            all: false,
-            explain: true,
-            root: None,
-            base: None,
-            head: "HEAD".into(),
-        };
-        let plan = match planned_on_graph(&root, &history, &req, &graph) {
-            Ok(p) => p,
-            // Files mode refuses a committed traced script (its reach is read from a commit range, `./dev plan <base>`): the job
-            // edges reach paddock-dev for it, and the declared input `paddock-dev-reads` names the script folder besides.
-            Err(paddock_repo_graph::GraphError::CommittedPath { .. }) => {
-                refused.push(f.clone());
-                continue;
-            }
-            Err(e) => panic!("{f}: {e:?}"),
-        };
-        if plan["paddockDev"] != true || reached_workspaces(&plan).members("tools/paddock-dev").is_none() {
+        if paddock_dev::plan_gitea::committed_unreadable(f, &dirty) {
+            refused.push(f.clone());
+        } else {
+            asked.push(f.clone());
+        }
+    }
+    let plans = planned_each(&root, &history, &graph, &asked).unwrap();
+    for (f, plan) in asked.iter().zip(&plans) {
+        if plan["paddockDev"] != true || reached_workspaces(plan).members("tools/paddock-dev").is_none() {
             missed.push(f.clone());
         }
     }
@@ -160,7 +155,9 @@ fn graph_every_file_a_text_audit_reads_plans_that_audit() {
         "positive control: the declarations hold the trigger of decision 270: {audits:?}"
     );
     let mut missed = Vec::new();
-    for a in &audits {
+    // The file each declared read is planned through, collected first; one plan for all of them (the model built once).
+    let mut asked: Vec<(usize, String)> = Vec::new();
+    for (i, a) in audits.iter().enumerate() {
         // A committed workflow cannot be planned in files mode (the model reads it from a commit range): the existing derivation of
         // the paddock-dev reads skips `.gitea/` the same way.
         for read in a.reads.iter().filter(|r| !r.starts_with(".gitea/")) {
@@ -174,21 +171,28 @@ fn graph_every_file_a_text_audit_reads_plans_that_audit() {
                 missed.push(format!("{}: `{read}` matches no file", a.test));
                 continue;
             };
-            let req = Request {
-                files: vec![file.clone()],
-                all: false,
-                explain: true,
-                root: None,
-                base: None,
-                head: "HEAD".into(),
-            };
-            let plan = planned_on_graph(&root, &history, &req, &graph).unwrap();
-            let named = paddock_dev::text_audits::from_plan(&plan)
-                .iter()
-                .any(|h| h.app == a.app && h.test == a.test && h.files.contains(&file));
-            if !named {
-                missed.push(format!("{}: a change to {file} does not plan it", a.test));
-            }
+            asked.push((i, file));
+        }
+    }
+    let mut files: Vec<String> = asked.iter().map(|(_, f)| f.clone()).collect();
+    files.sort();
+    files.dedup();
+    // `planned_each` gives the reach; the text audits are written into each plan as `planned_on_graph` does (the one place, `annotate`).
+    let mut plans: std::collections::BTreeMap<String, serde_json::Value> = files
+        .iter()
+        .cloned()
+        .zip(planned_each(&root, &history, &graph, &files).unwrap())
+        .collect();
+    for (file, plan) in &mut plans {
+        paddock_dev::text_audits::annotate(plan, &graph, std::slice::from_ref(file)).unwrap();
+    }
+    for (i, file) in &asked {
+        let a = &audits[*i];
+        let named = paddock_dev::text_audits::from_plan(&plans[file])
+            .iter()
+            .any(|h| h.app == a.app && h.test == a.test && h.files.contains(file));
+        if !named {
+            missed.push(format!("{}: a change to {file} does not plan it", a.test));
         }
     }
     assert!(missed.is_empty(), "{missed:#?}");

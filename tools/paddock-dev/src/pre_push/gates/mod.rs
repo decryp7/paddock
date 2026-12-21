@@ -13,7 +13,7 @@ mod conformance;
 mod goldens;
 mod job_model;
 mod locks_guard;
-mod merged_revert_intake;
+mod merge_check;
 mod moved_paths;
 mod not_run;
 mod port_claims;
@@ -21,6 +21,7 @@ mod registrations;
 mod rule54;
 mod tests_rows;
 mod text_audits;
+mod unresolved_imports;
 mod whole_tree;
 
 use active_apps::active_apps_row;
@@ -34,7 +35,7 @@ use conformance::{approval_stage_env, conformance, conformance_tests};
 use goldens::goldens;
 use job_model::job_model;
 use locks_guard::locks_guard;
-use merged_revert_intake::merged_revert_intake;
+use merge_check::merge_check;
 use moved_paths::moved_paths;
 pub use not_run::NOT_RUN;
 use port_claims::port_claims;
@@ -44,6 +45,7 @@ pub use tests_rows::test_cache_command;
 pub use tests_rows::with_filter;
 use tests_rows::{member_tests, overlap_tests, tests_gate};
 use text_audits::text_audits;
+use unresolved_imports::unresolved_imports;
 pub use whole_tree::{COST_CLASS_WORKSPACES, WHOLE_TREE_INPUTS};
 
 use super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason, Untouched};
@@ -490,6 +492,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out.push(conformance_tests(plan, facts));
     out.extend(commit_lint(change));
     out.extend(port_claims(change, facts));
+    out.extend(unresolved_imports(change, facts));
     out.push(member_audits(change, facts));
     out.push(job_model(facts));
     out.push(goldens(facts));
@@ -542,7 +545,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     }
     out.push(locks_guard(change, facts));
     out.push(moved_paths(change, facts));
-    out.push(merged_revert_intake(change, facts));
+    out.push(merge_check(change, facts));
     // C100 (ADR 0060) on every push, like the conformance row (ER-41; ER-42: a hand list of its inputs missed apps/*/paddock.ci.json,
     // so that is not kept). Checks landed unwired on 2026-11-12 (four) and 2026-11-17 (C138). `./dev gates check` is CI's own command;
     // 5 to 8 s, in parallel with the conformance tests (docs/benchmarks.md, "C100 in the push gate"). It blocks from its first run:

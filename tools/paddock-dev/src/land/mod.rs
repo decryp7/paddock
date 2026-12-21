@@ -26,7 +26,7 @@
 //! other way, the branch was pushed again) the next branch is merged again onto the real main, as before. The next branch's push and its
 //! CI dispatch come after, so its counting run is on its exact final merged commit and only one branch is pushed to main at a time (ER-8).
 //!
-//! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests are shown as
+//! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests and `conformance-tests` are shown as
 //! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
 //!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
@@ -35,6 +35,7 @@
 
 pub mod events;
 pub mod real;
+pub mod slot;
 #[cfg(test)]
 mod tests;
 
@@ -115,10 +116,16 @@ pub enum Step {
     Prepare,
     /// The merge of main into the branch.
     MergeMain,
+    /// The merged tree's own tool, built or fetched before any check starts (its build never counts against a check's limit).
+    TreeTool,
+    /// The prerequisites of docs/prerequisites.toml the merge check's due generators need (`worktree ready`), made before it starts.
+    Prerequisites,
     /// The merge check against both parents.
     MergeCheck,
     /// The numbering of the `NEW-` rules of the merged tree (one commit, when there is any).
     NumberRules,
+    /// The removal of the growth approvals main already carries (decision 811), in one commit when there is any.
+    ReleaseGrowth,
     /// The push check with main's tool binary.
     PushCheck,
     /// The push of the merged branch (a fast-forward).
@@ -163,8 +170,11 @@ impl Step {
             Step::Head => "head",
             Step::Prepare => "prepare",
             Step::MergeMain => "merge-main",
+            Step::TreeTool => "tree-tool",
+            Step::Prerequisites => "prerequisites",
             Step::MergeCheck => "merge-check",
             Step::NumberRules => "number-rules",
+            Step::ReleaseGrowth => "release-growth",
             Step::PushCheck => "push-check",
             Step::PushBranch => "push-branch",
             Step::Overlap => "overlap",
@@ -294,6 +304,15 @@ pub struct Numbering {
     pub assigned: Vec<(String, u32)>,
 }
 
+/// What removing the used-up growth approvals of the merged tree made (decision 811).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Released {
+    /// The head after the removal commit (the head given, when nothing was used up).
+    pub head: String,
+    /// Each record removed: `(check, digest)`.
+    pub removed: Vec<(String, String)>,
+}
+
 /// The world a landing acts on. Every method is one step; an `Err` is a step that could not run, and stops the landing (ER-33).
 pub trait Ports {
     /// Fetches origin (bounded, prompts off) and returns `origin/main`'s commit.
@@ -307,12 +326,35 @@ pub trait Ports {
     /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
     /// could not run or the worktree could not be left clean.
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
+    /// Builds or fetches the merged tree's own tool at `head` (`./dev --print-binary`), once per head: what the merge check's generators
+    /// start in the tree, so that no check builds it under its own limit. The detail names the tool.
+    fn tree_tool_ready(&mut self, head: &str) -> Result<String, String>;
+    /// Makes the prerequisites (docs/prerequisites.toml: node_modules, ui/dist, ...) that the generators `head` makes due against `main`
+    /// `need`, through `worktree ready`, before the merge check. The detail names what was made.
+    fn prerequisites_ready(&mut self, main: &str, head: &str) -> Result<String, String>;
     /// The merge check of `head` against both parents. `Err` with the finding.
     fn merge_check(&mut self, head: &str) -> Result<(), String>;
     /// Numbers the `NEW-<slug>` rules of the merged tree at `head` with [`crate::rules_number::number_tree`] and commits the change on top
     /// of it (`head` itself when there is none). `Err` when the numbers could not be read or written, with the tree left as it was.
     fn number_rules(&mut self, branch: &str, head: &str) -> Result<Numbering, String>;
-    /// The push check of `head` with main's tool binary (the fast rows; the host tests are left to the landing CI run and said so):
+    /// Removes from the merged tree at `head` the `[[register_growth]]` records that `main` (the commit merged in) carries as well, and
+    /// commits the removal on top of it (`head` itself when none): what [`paddock_approvals::used_up`] names, written by
+    /// [`paddock_approvals::remove_records`], nothing else. A record that is on main landed together with its growth, so the live audit
+    /// would call it stale for every later branch (decision 811). `Err` with the tree left as it was.
+    fn release_growth(&mut self, branch: &str, main: &str, head: &str) -> Result<Released, String>;
+    /// The rule numbers taken on `origin/main` and on every open branch of origin now, read live with the one bulk reader
+    /// ([`crate::rules_number::taken_numbers`]); `Err` when they cannot be read, so a number is never judged free by a partial read (ER-33).
+    fn taken_rule_numbers(&mut self) -> Result<std::collections::BTreeSet<u32>, String>;
+    /// The merges `head` adds that `main` does not hold, oldest first, selected by the one function a push's `merge-check` row shares
+    /// ([`crate::merge_check::merges_not_in`]): what the merge check runs on when the branch already holds main. Empty when there is none.
+    fn merges_to_check(&mut self, head: &str, main: &str) -> Result<Vec<String>, String>;
+    /// Whether a recorded green pre-push of exactly `head` stands for the landing push check (`main` is its base; a record of the land set
+    /// counts; a head that changes the tool itself never does): a line naming the record, or `None`.
+    fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String>;
+    /// The merge check of these merges in one call (`./dev merge check <merge>... --no-generators`), whatever the checkout is: the
+    /// generator checks read the checkout, which is a merge result only on the merge path.
+    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String>;
+    /// The push check of `head` with main's tool binary (the fast rows; the host tests and `conformance-tests` are left to the landing CI run and said so):
     /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<String, String>;
     /// Pushes `head` to `branch` (a fast-forward, never forced).
@@ -358,6 +400,11 @@ pub trait Ports {
     /// The tool binaries the steps since the last call ran (each with its hash and whose it is: main's, or the merged tree's own,
     /// decision 766 a), for the step's end event; the list is emptied.
     fn take_tools(&mut self) -> Vec<String>;
+    /// Notices a step left for the events file (the first use of a landing slot the compile cache does not know), the list emptied. A world with
+    /// none answers an empty list.
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// The hash of the tool's own inputs (`tools/paddock-dev`) at `rev`: which tool a push check at that tree would run with. Two worlds
     /// that hash alike checked with the same tool. A world with no tool of its own answers the same for every rev.
     fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
@@ -516,36 +563,11 @@ fn traced<T>(
     }
 }
 
-/// The first two queued branches whose names make the same worktree name (`fix/a-b` and `fix-a/b` are both `land-fix-a-b`).
-pub fn slug_clash(branches: &[String]) -> Option<(&str, &str)> {
-    branches.iter().enumerate().find_map(|(i, a)| {
-        branches[..i]
-            .iter()
-            .find(|b| real::slug(b) == real::slug(a))
-            .map(|b| (b.as_str(), a.as_str()))
-    })
-}
-
 /// Lands `branches` one by one, in the given order, each merging the newest main. A branch that conflicts with main is skipped and the
 /// queue goes on (user decision 772 b); the first branch that stops (a red, a refusal, not measured) ends the queue, and the branches
 /// after it are not touched (they are reported as not started).
 pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], dry_run: bool) -> Vec<Ended> {
     let mut out = Vec::new();
-    if let Some((first, second)) = slug_clash(branches) {
-        // Both would use the one landing worktree `land-<slug>`: the second's preparation would check out its commit inside the first's.
-        let why = format!(
-            "{first} and {second} give the same landing worktree name ({}): the second would be checked out inside the first's worktree",
-            real::slug(first)
-        );
-        ev.note(&format!("refusing the queue: {why}"));
-        return vec![Ended::Stopped {
-            branch: second.to_string(),
-            step: Step::Prepare,
-            kind: StopKind::Refused,
-            why,
-            next: format!("land {first} and {second} in separate runs, or rename one of them; nothing was started"),
-        }];
-    }
     ev.note(&format!(
         "landing {} branch(es) in this order: {}{}",
         branches.len(),
@@ -595,9 +617,8 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
                 Err(s) => {
                     if let Some(p) = prepared.take() {
                         ev.note(&format!(
-                            "overlap: the preparation of {branch} (merge {}) is dropped, the queue stops before it; its landing worktree land-{} stays clean and is reused when it is landed (`./dev worktree drop` removes it)",
-                            short(&p.head),
-                            real::slug(branch)
+                            "overlap: the preparation of {branch} (merge {}) is dropped, the queue stops before it; its landing slot is kept as it is and the next landing switches it to its own commit",
+                            short(&p.head)
                         ));
                     }
                     Ended::Stopped {
@@ -711,7 +732,7 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
                 ));
                 None
             }
-            Some(p) => match usable(&p, branch, &main, &head) {
+            Some(p) => match usable_now(ports, ev, &p, branch, &main, &head) {
                 Ok(()) => Some(p),
                 Err(why) => {
                     ev.note(&format!(
@@ -729,11 +750,20 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
                 .map(|()| ((), String::new()))
                 .map_err(not_measured(Step::Prepare))
         })?;
+        for n in ports.take_notes() {
+            ev.note(&n);
+        }
         let head = if holds {
-            // No merge, but the NEW- rules are numbered all the same; a numbering commit is checked and pushed like a merge is.
-            let numbered = number_rules(ports, ev, branch, &head)?;
+            make_ready(ports, ev, branch, &main, &head)?;
+            // No merge to make, but the branch's own merge of main is checked all the same (a bad resolution there reaches main as it
+            // is), the NEW- rules are numbered, and the push check runs unless a recorded green pre-push covers exactly this commit.
+            check_added_merges(ports, ev, branch, &main, &head, None)?;
+            let numbered = number_rules(ports, ev, branch, &head)?.head;
+            let numbered = release_growth(ports, ev, branch, &main, &numbered)?;
             if numbered != head {
                 publish(ports, ev, branch, &numbered)?;
+            } else {
+                recorded_or_checked(ports, ev, branch, &main, &numbered)?;
             }
             numbered
         } else if let Some(p) = ready {
@@ -832,7 +862,10 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
             }
             Err(e) => {
                 ev.end(span, Outcome::Failed, &e);
-                notes.push(format!("::warning::fix items of run {run} not filed: {e}. Next: `./dev ci fix-items --workflow ci.yml --sha {head} --run {run}`"));
+                notes.push(format!(
+                    "::warning::fix items of run {run} not filed: {e}. Next: `./dev {}`",
+                    real::fix_items_args(&head, run, None).join(" ")
+                ));
             }
         }
         let span = ev.start(Step::Clean, branch, &format!("worktree clean --landed {branch}"));
@@ -877,14 +910,56 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
 
 /// Step 2: main merged into the branch, checked with main's tool, and the branch pushed.
 fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
-    let head = merge_checked(ports, ev, branch, main)?;
+    let (head, _) = merge_checked(ports, ev, branch, main)?;
     push_branch(ports, ev, branch, &head)?;
     Ok(head)
 }
 
+/// Makes what the checks of `head` start in the tree, each as its own phase with its duration: the tool's build and the prerequisites
+/// never count against a check's limit. Both the merge path and the path of a branch that already holds main call it.
+fn make_ready(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<(), Stop> {
+    // What the merge check's generators start in the tree is made first, each as its own phase with its duration: the tool's build and the
+    // prerequisites never count against a check's limit (a check that built the tool itself ran into its 300 s limit in a landing).
+    traced(
+        ports,
+        ev,
+        Step::TreeTool,
+        branch,
+        &format!("the merged tree's tool at {}", short(head)),
+        |p| {
+            p.tree_tool_ready(head).map(|d| ((), d)).map_err(|e| {
+                stop(
+                    Step::TreeTool,
+                    StopKind::NotMeasured,
+                    e,
+                    "the merged tree's tool could not be built or fetched: read the step log; no check ran and nothing was pushed",
+                )
+            })
+        },
+    )?;
+    traced(
+        ports,
+        ev,
+        Step::Prerequisites,
+        branch,
+        &format!("the prerequisites the checks of {} need", short(head)),
+        |p| {
+            p.prerequisites_ready(main, head).map(|d| ((), d)).map_err(|e| {
+                stop(
+                    Step::Prerequisites,
+                    StopKind::NotMeasured,
+                    e,
+                    "a prerequisite could not be made (`./dev worktree ready` says which): no check ran and nothing was pushed",
+                )
+            })
+        },
+    )?;
+    Ok(())
+}
+
 /// Step 2 without the push: main merged into the branch, the merge check, the push check with main's tool. What the preparation does
 /// while the branch before it is tested ([`prepare_job`]); the push waits until that branch has landed.
-fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
+fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<(String, Vec<(String, u32)>), Stop> {
     let head = traced(
         ports,
         ev,
@@ -909,6 +984,7 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
             )),
         },
     )?;
+    make_ready(ports, ev, branch, main, &head)?;
     traced(
         ports,
         ev,
@@ -926,15 +1002,18 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
             })
         },
     )?;
+    // The branch's older merges (a merge of main it made earlier, a merged sub-branch) are read as the push row reads them.
+    check_added_merges(ports, ev, branch, main, &head, Some(&head))?;
     // The NEW- rules are numbered on the merged tree before the push check, so the checked head is the one that lands.
-    let head = number_rules(ports, ev, branch, &head)?;
+    let numbering = number_rules(ports, ev, branch, &head)?;
+    let head = release_growth(ports, ev, branch, main, &numbering.head)?;
     push_check(ports, ev, branch, &head)?;
-    Ok(head)
+    Ok((head, numbering.assigned))
 }
 
 /// Numbers the `NEW-<slug>` rules of the landing tree at `head` (a merged tree, or a branch that already holds main): the new head, which
 /// is `head` itself when there is no placeholder (no commit). Run in every case, so a placeholder never reaches main (C31 refuses it there).
-fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<String, Stop> {
+fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<Numbering, Stop> {
     // The rules the branch wrote as `NEW-<slug>` get their numbers on the merged tree, with main's rules in it and the open branches'
     // numbers read, so the placeholder never reaches main (C31 refuses it there).
     let numbering = traced(
@@ -970,7 +1049,56 @@ fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
     for (slug, number) in &numbering.assigned {
         ev.assignment(branch, slug, *number);
     }
-    Ok(numbering.head)
+    Ok(numbering)
+}
+
+/// Removes the growth approvals `main` already carries from the landing tree at `head` (decision 811): the new head, which is `head`
+/// itself when none was used up (no commit). Each removal is an event with its check and digest. Run after the numbering and before the
+/// push check, so the head that is checked, tested and landed is the one without them; the records of the branch's own growth are not on
+/// main, so they stay and the growth rule is not weakened.
+fn release_growth(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<String, Stop> {
+    let released = traced(
+        ports,
+        ev,
+        Step::ReleaseGrowth,
+        branch,
+        &format!(
+            "remove the growth approvals main {} already carries from {}",
+            short(main),
+            short(head)
+        ),
+        |p| {
+            p.release_growth(branch, main, head)
+                .map(|r| {
+                    let detail = if r.removed.is_empty() {
+                        "no used-up growth approval".to_string()
+                    } else {
+                        format!(
+                            "{}; commit {}",
+                            r.removed
+                                .iter()
+                                .map(|(c, d)| format!("{c} {}", short(d)))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            short(&r.head)
+                        )
+                    };
+                    (r, detail)
+                })
+                .map_err(|e| {
+                    stop(
+                        Step::ReleaseGrowth,
+                        StopKind::Red,
+                        e,
+                        "the used-up growth approvals could not be removed: read docs/gates.toml of the branch; nothing was pushed",
+                    )
+                })
+        },
+    )?;
+    for (check, digest) in &released.removed {
+        ev.growth_removed(branch, check, digest);
+    }
+    Ok(released.head)
 }
 
 /// The push check of `head` with main's tool, then the push of the branch (a fast-forward).
@@ -979,7 +1107,61 @@ fn publish(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> 
     push_branch(ports, ev, branch, head)
 }
 
-/// The push check of `head` with main's tool: the fast rows; the host tests are the landing run's (decision 788 b).
+/// The merge check of every merge the branch adds that main does not hold (the push row's own selection), read against both parents in one
+/// call, without the generator checks, which need the checkout to be the merge. `except` is a merge already checked on its own (the one
+/// `land` just made, with generators). A branch with none has no merge to read. Run on both paths: a branch that holds main, and one that
+/// main was merged into, whose older merges would otherwise turn red only at the push to main, after the full CI run.
+fn check_added_merges(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    branch: &str,
+    main: &str,
+    head: &str,
+    except: Option<&str>,
+) -> Result<(), Stop> {
+    let mut merges = ports.merges_to_check(head, main).map_err(not_measured(Step::MergeCheck))?;
+    merges.retain(|m| Some(m.as_str()) != except);
+    if merges.is_empty() {
+        ev.note(&format!(
+            "{branch} adds no merge that main {} lacks besides the one checked on its own: no older merge to check",
+            short(main)
+        ));
+        return Ok(());
+    }
+    traced(
+        ports,
+        ev,
+        Step::MergeCheck,
+        branch,
+        &format!("merge check of {} merge(s) the branch adds (against both parents)", merges.len()),
+        |p| {
+            p.merge_check_only(&merges).map(|()| ((), "clean".into())).map_err(|e| {
+                stop(
+                    Step::MergeCheck,
+                    StopKind::Red,
+                    e,
+                    "the merge check found a dropped hunk, test or revert in a merge of the branch: the branch's author answers it; nothing was pushed",
+                )
+            })
+        },
+    )
+}
+
+/// The push check of an unchanged head, skipped only when a recorded green pre-push covers exactly this commit (said in the log).
+fn recorded_or_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<(), Stop> {
+    match ports.pass_record(head, main).map_err(not_measured(Step::PushCheck))? {
+        Some(record) => {
+            ev.note(&format!(
+                "push check of {} skipped: a recorded green pre-push covers exactly this commit ({record})",
+                short(head)
+            ));
+            Ok(())
+        }
+        None => push_check(ports, ev, branch, head),
+    }
+}
+
+/// The push check of `head` with main's tool: the fast rows; the host tests and `conformance-tests` are the landing run's (decision 788 b).
 fn push_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
     traced(
         ports,
@@ -987,7 +1169,7 @@ fn push_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) 
         Step::PushCheck,
         branch,
         &format!(
-            "push check of {} with main's tool (fast rows; the host tests are the landing run's)",
+            "push check of {} with main's tool (fast rows; the host tests and conformance-tests are the landing run's)",
             short(head)
         ),
         |p| {
@@ -1040,11 +1222,13 @@ pub struct Prepared {
     pub tool_main: String,
     /// The hash of the tool at the head of the branch being landed, which is main's tool once that one has landed.
     pub tool_head: String,
+    /// The rule numbers the preparation gave to `NEW-` rules: `(slug, number)`. Another branch may take one while it waits.
+    pub assigned: Vec<(String, u32)>,
 }
 
 /// Why a preparation may not be used for `branch` now that main is `main` and `origin/<branch>` is `head`; `Ok` when it may (decision 788 a):
 /// main is exactly the head it merged, and the branch has not moved since it started.
-pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str) -> Result<(), String> {
+pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str, taken: &std::collections::BTreeSet<u32>) -> Result<(), String> {
     if p.branch != branch {
         return Err(format!("it was made for {}", p.branch));
     }
@@ -1069,7 +1253,31 @@ pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str) -> Result<(), 
             short(&p.tool_head)
         ));
     }
+    if let Some((slug, number)) = p.assigned.iter().find(|(_, n)| taken.contains(n)) {
+        return Err(format!(
+            "rule NEW-{slug} was numbered {number} while it waited, and {number} is taken on origin now: it is numbered again on the real main"
+        ));
+    }
     Ok(())
+}
+
+/// [`usable`] with the numbers taken on origin read now, only when the preparation numbered a rule (nothing is read for one that did not).
+/// A read that fails is a reason not to use it: the real main is merged and numbered again (ER-33).
+fn usable_now(ports: &mut dyn Ports, ev: &mut Events, p: &Prepared, branch: &str, main: &str, head: &str) -> Result<(), String> {
+    let taken = if p.assigned.is_empty() {
+        std::collections::BTreeSet::new()
+    } else {
+        let numbers = ports.taken_rule_numbers();
+        ev.note(&format!(
+            "overlap: the numbers {} of {branch} checked against the ones taken on origin: {}",
+            p.assigned.iter().map(|(_, n)| n.to_string()).collect::<Vec<_>>().join(", "),
+            numbers
+                .as_ref()
+                .map_or_else(|e| format!("not read ({e})"), |t| format!("{} taken", t.len()))
+        ));
+        numbers.map_err(|e| format!("the rule numbers taken on origin could not be read: {e}"))?
+    };
+    usable(p, branch, main, head, &taken)
 }
 
 /// The work of the overlap, in a world of its own: the merge of `main` into `branch`, the merge check and the push check. `Ok(None)`: the
@@ -1094,7 +1302,10 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str)
                 .map_err(not_measured(Step::Prepare))
         },
     )?;
-    let head = merge_checked(ports, ev, branch, main)?;
+    for n in ports.take_notes() {
+        ev.note(&n);
+    }
+    let (head, assigned) = merge_checked(ports, ev, branch, main)?;
     Ok(Some(Prepared {
         branch: branch.to_string(),
         from,
@@ -1102,6 +1313,7 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str)
         head,
         tool_main,
         tool_head,
+        assigned,
     }))
 }
 

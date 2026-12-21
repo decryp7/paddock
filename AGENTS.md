@@ -113,6 +113,18 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `./dev disk clean --apply --scheduled` detached (nice 10, one lock, never waited for) when the last clean is 7+ days old or the dev disk
   is above 70% used; never in CI or under a test run. Its places come from `git config paddock.worktreeRoot`
   ([docs/dev-setup.md](docs/dev-setup.md#the-disk-cleans-itself-user-decision-2026-11-29-er-62), `tools/paddock-dev/src/disk/self_clean.rs`).
+- **`./dev health` reads the machine once and replaces fixed folder caps (decision 805, decision 804).** `./dev health` shows disk, load and CPU, memory
+  and swap, the open-file limit, the sccache server, whether the CI server answers and the size of each kept build folder (read-only);
+  `./dev health check` warns at 70% disk naming the biggest kept folders and deletes nothing, prunes the oldest build output at 85% and
+  says what went (incremental caches first, never a folder in use, a job's own folder never whole), and only warns on load, memory, swap
+  and the rest. **It never turns a code check red** (exit 0, `env_health::check::Outcome::exit_code`). It runs at the start of each CI job
+  with a kept build folder (the `build-folder` action; the fixed 20 GiB `prune-build-folder` cap that deleted the macOS paddock-dev
+  folder's incremental data on every run is gone, the action now only drops uploaded installers), at the first heavy `./dev` step of a
+  process beside the disk self-clean (`env_health::on_heavy_step`) and as one line of `./dev land`'s summary. Thresholds are the machine's:
+  `git config paddock.health.<key>`, then `~/.config/paddock/health.toml`, then defaults in code (`disk-warn-percent`,
+  `disk-emergency-percent`, `load-warn`, `memory-low-mib`, `swap-used-percent`, `open-files-min`; `env_health/config.rs`), never a repository
+  file. `env_health::read` is the one reader (ER-22): `./dev load`, `./dev disk` and the self-clean call it, and it reads load, idle share and
+  memory through throttle's own `SysLoad`.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
   `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,
@@ -127,8 +139,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **Affected tests (rule 3).** `./dev plan origin/main --explain` lists the projects a change reaches (the
   Cargo and npm graphs, Tauri `frontendDist`, `tsconfig`/`angular.json`/ESLint config paths, declared doc inputs). Run
   those, plus the touched specs. CI runs the same plan; nightly.yml runs everything.
-  Only `rust-toolchain`, the root `package.json`, `.npmrc`, `.nvmrc`, `.gitattributes` and `tsconfig/` still mark
-  everything; the `[[input]]` entries of `docs/repo-graph.toml` (read through `tools/paddock-dev/src/repo_inputs.rs`) say what every other former global reaches:
+  Only `rust-toolchain` still marks everything (`all`); the root `package.json`, `package-lock.json`, `.npmrc`, `.nvmrc`, `.gitattributes` and `tsconfig/` reach the projects (and, for the two npm files and `ci-image/**`, the installers of every app that declares them: decision 784 (e)) through their
+  `[[input]]` entries, as the plan's `installers` list shows; the `[[input]]` entries of `docs/repo-graph.toml` (read through `tools/paddock-dev/src/repo_inputs.rs`) say what every other former global reaches:
   `tools/paddock-dev/src/plan*.rs` mark paddock-dev (the planner's tests are its own; the recorded answers in
   `tools/paddock-dev/tests/golden` are its reference), `.cargo/` and `lint/` the Rust builds (`lint/` also conformance), a `ci.yml` change only
   the jobs whose text changed (everything if the file cannot be split into jobs, uses YAML anchors, its header changed or
@@ -203,6 +215,13 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   branch to the result, so a plain `git push` is a fast-forward. No live revert on the base is "nothing to re-land" and changes nothing. A conflict is
   undone and named; it resolves nothing and never pushes. Tests: `tools/paddock-dev/tests/it/merge_reland.rs` (the charts-attempt-records and the
   e2e-prod-build-all shapes, in git fixtures).
+- **The push runs the merge check on every merge it adds (ER-21, 2026-12-20).** The row `merge-check` of `./dev check --pre-push` runs
+  `./dev merge check --no-generators --range <merge base>..<tip>`: the merges of the range that `origin/main` (as fetched; unreadable is NOT
+  MEASURED) lacks, four at a time, the same selection `./dev land` uses (`merge_check::merges_not_in`). It blocks, runs first, and runs on `sync/*`
+  pushes. A red merge needs the reason line in its own message (a later commit does not count), so the merge is made again. The same command warns
+  about reverts a merge takes in (the former `merged-revert-intake` row).
+  A push's base is the nearest commit the remote already has, so a merge that is already pushed is not read again at the next push; `./dev land`
+  reads every merge the branch adds that main lacks, on both its paths (it holds main, or main was merged in).
 - **Old-base block (user, 2026-11-25).** `./dev merge check` refuses a train member that lacks the train's base (the newest commit of
   main, or of the earlier train, the train has merged) with one `::error::`: merge origin/main into the member and rerun its gate;
   `--old-base-anyway "<reason>"` is the logged emergency override (`tools/paddock-dev/src/merge_check/stale_base.rs`).
@@ -250,10 +269,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `./dev ci guard-record` records their first green use; overrides `--full-anyway` and `--red-main-anyway` take a logged reason).
 - **One command lands a branch: `./dev land <branch>... [--max <dur>] [--dry-run]` (user decision 758).** Run it from a checkout of main (its
   binary is then main's tool), with `GITEA_TOKEN` (write scope); `--dry-run` shows what each branch would take. Per branch, in the order given:
-  fetch; when the branch lacks main, merge it in the landing worktree `<worktree root>/land-<branch>`, run the merge check, the push check with
+  fetch; when the branch lacks main, merge it in a landing slot `<worktree root>/land-<k>` (fixed, kept between landings, switched to the commit; `paddock.landSlots`, default 2; `tools/paddock-dev/src/land/slot.rs`), run the merge check, the push check with
   MAIN's tool binary (`<tool cache>/bin/<hash of origin/main's tool>/`, never the branch's `./dev`) and push the branch (fast-forward). **The push check is
-  slim (decision 788 b, build 2026-12-19):** `check --pre-push --set land` runs the fast rows only (the rows `gate_rows.rs` does not mark `slow`); each host-test
-  row is listed as `skip` with the reason "left to the landing CI run" and the step's end event names it as SKIPPED, never passed (ER-33), because the landing
+  slim (decision 788 b, build 2026-12-19):** `check --pre-push --set land` runs the fast rows only (the rows `gate_rows.rs` does not mark `slow`, and not `conformance-tests`, whose home is `LANDING_CI_HOMES`); each host-test
+  row and `conformance-tests` is listed as `skip` with the reason "left to the landing CI run" and the step's end event names it as SKIPPED, never passed (ER-33), because the landing
   CI run runs those tests once on the exact commit (ER-8); a builder's own push is unchanged. **The next branch is prepared while this one is in CI (decision 788 a):**
   once this branch's head is final, a second world (`Ports::fork`: its own landing worktree and log folder `overlap-<branch>/`) merges THAT head (the tip main will
   have if it lands) into the next branch, runs the merge check and the slim push check, and pushes and dispatches nothing. When this branch has landed, the
@@ -265,7 +284,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   failed-only round first, user decision 759); a red whose failed jobs are all infrastructure faults is rerun once, any other red stops with its
   job, first error and link; rule 54 once, with `--gates` unless the counting run tested every app it builds (the reading `landing-held`
   holds); `landing-held`; main fetched again (a moved main sends the branch back to the merge); a fast-forward push of main confirmed with
-  `git ls-remote`; `ci fix-items --run <counting run>` into the invoking checkout; the landing worktree and `worktree clean --landed`; the
+  `git ls-remote`; `ci fix-items --run <counting run> --note` into the one note file outside every worktree (`<git common dir>/paddock-pre-push/fix-notes/fix-items.md`, declared in docs/kept-folders.toml as `land-fix-notes`; no worktree is left dirty); the landing worktree and `worktree clean --landed`; the
   leftover remote refs listed for the user's delete script. It never forces or deletes a ref, and the first red, refusal or not-measured
   step ends the queue; a branch that conflicts with main is skipped (the merge undone, the landing worktree checked clean) and listed at the
   end with its next step, and the queue goes on (decision 772 b; exit 4 when some were skipped and nothing was red). **Two tools (decision
@@ -280,6 +299,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   until `ci guard-record` records its first green use) asks for a green failed-only round before the next full run on that branch, not only on
   `train/*`; `--full-anyway "<reason>"` is the logged override. A builder's `ci dispatch --trial` after a red trial dispatches that run's
   failed-only round (`since_run`) instead, and the whole trial once a round is green.
+- **The demos' installers are the counting run's `bundle` job (decision 784 (e) of 2026-12-19; docs/rules.md rule 54 (a6)).** An app whose `paddock.ci.json` has a `bundle` block
+  is not dispatched by `./dev ci rule54` (it is listed `skipped` with the reason) and has no throwaway ref: `ci.yml`'s `bundle <app> (<os>)` job (the `bundle-app` action, no secret) builds
+  its installers when `./dev plan` says they are due (the `app-installers` input of `docs/repo-graph.toml`, or the plan is everything), and `landing-held` reads the run's `bundles` record
+  (`run_scope::Bundles`, with the head commit) and needs each due app's legs to have run. Tag path and products unchanged.
 - **Rule 54 is `./dev ci rule54` (user decision 271, 2026-12-05), once per train; a member branch runs one `ci.yml` trial with the apps it reaches switched on instead (user decision 306, 2026-12-07; below).** `./dev ci rule54 --train <train-branch> --max <duration>` (add `--dry-run` to
   see the plan first) does what the integrator did by hand: it asks the planner which apps the train reaches (`--apps a,b` or `--all` instead), makes the throwaway ref
   `throwaway/rule54-<train>-<short sha>-<apps>` (the train tip plus one commit that makes those apps active; the same tip and apps make the same commit, a ref that exists at another commit is never moved, a run of other apps gets another name; pushed from the tool's own clone, never by hand) and dispatches each app's release workflow (its `workflow` in `apps/<app>/paddock.ci.json`, else `<app>-release.yml`: Debrief's is `debrief.yml`) on it all at once
@@ -533,6 +556,7 @@ Apply these deliberately. They are not decoration:
 ## Working practices
 
 - Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
+- A fix branch starts by reading the FLAKY note a landing left, `<git common dir>/paddock-pre-push/fix-notes/fix-items.md` (run, test, job and log of each fix item; `./dev land` prints its path): fix each with a failing reproduction first, copy the bullets into docs/lessons.md in that branch and remove the file.
 - Research official sources before choosing libraries or relying on another program's behaviour, and record what you
   found and when in the ADR or doc comment. Prefer well-maintained, permissively licensed dependencies.
 - Navigate code with Serena's symbol tools (find symbol, references, overview) when they are available instead of

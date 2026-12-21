@@ -283,9 +283,20 @@ fn one_line(s: &str) -> String {
 }
 
 #[cfg(test)]
-thread_local! {
-    /// The end lines this thread logged (a unit test reads them; the log facade is process-wide).
-    pub(crate) static TEST_LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+static TEST_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The one end line of this process that holds `part` (a connection's id or label), whichever thread logged it: a connection is ended
+/// by the thread that closes it, so a test never reads "the last line" or a list of its own thread. Panics when it is not exactly one.
+#[cfg(test)]
+pub(crate) fn the_one_line(part: &str) -> String {
+    let all = TEST_LINES.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let of_it: Vec<_> = all.iter().filter(|l| l.contains(part)).collect();
+    assert_eq!(
+        of_it.len(),
+        1,
+        "end lines with {part}: {of_it:?}; every line: {all:?}"
+    );
+    of_it[0].clone()
 }
 
 /// Logs the end line and counts the end. Every endpoint's every connection end goes through here.
@@ -306,7 +317,10 @@ pub fn log_end(e: &End<'_>) {
         one_line(e.detail)
     );
     #[cfg(test)]
-    TEST_LINES.with(|l| l.borrow_mut().push(line.clone()));
+    TEST_LINES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(line.clone());
     log::info!("{line}");
     let n = TOTAL.fetch_add(1, Ordering::Relaxed) + 1;
     if n.is_multiple_of(SUMMARY_EVERY) {
@@ -338,10 +352,6 @@ pub(crate) fn log_handshake_end(
 mod tests {
     use super::*;
 
-    fn last() -> String {
-        TEST_LINES.with(|l| l.borrow().last().cloned().unwrap_or_default())
-    }
-
     #[test]
     fn the_marker_is_the_one_the_harness_looks_for() {
         #[cfg(feature = "test-support")]
@@ -356,11 +366,19 @@ mod tests {
             drain: DrainOutcome::TimeCap,
             bytes: 7,
             detail: "a \"quoted\"\nline",
-            ..End::new(ConnId::Peer(3), "a caller", Phase::Open, EndCode::Stalled)
+            ..End::new(
+                // A number no real peer of this process gets: the lines of every test are in one list.
+                ConnId::Peer(u64::MAX),
+                "a caller",
+                Phase::Open,
+                EndCode::Stalled,
+            )
         });
-        let line = last();
+        let id = format!("id=p{} ", u64::MAX);
+        let line = the_one_line(&id);
         for want in [
-            "connection ended id=p3 ",
+            "connection ended ",
+            "conn=\"a caller\"",
             "phase=open",
             "code=stalled",
             "reason=sent",

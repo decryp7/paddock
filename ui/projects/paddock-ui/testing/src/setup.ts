@@ -1,3 +1,4 @@
+import { installFrameCheck } from './frames';
 import { leakDetectorInstalled } from './leaks';
 
 /** The test globals the kit uses when a test runner defines them (Vitest through the Angular unit-test builder does). */
@@ -100,6 +101,7 @@ class PointerEventPolyfill extends MouseEvent {
  * empties the page and both storages, checks that every timer global is the real one recorded by the worker's first install
  * (putting it back, and failing the test that left it replaced), and deletes the window keys (a spec that stands in for Tauri sets
  * `window.__TAURI_INTERNALS__`, which would make the next spec believe it runs inside Tauri). Only what is missing is added.
+ * After each file it also asks the window for one real animation frame and names the file after which none comes (`installFrameCheck`).
  * Safe to call twice.
  */
 export function installTestKit(options: TestKitOptions = {}): void {
@@ -136,10 +138,11 @@ export function installTestKit(options: TestKitOptions = {}): void {
   // (it empties the body itself once it has judged; the next beforeEach empties it in any case).
   const drop = (keepBody = false): string[] => {
     for (const key of keys) delete win[key];
-    // Spies first, then the clock: a spy on a faked timer restored after the clock is gone would write the dead fake back.
+    // Spies first, then the stubs, then the clock: a spy or a stub made on a faked timer and undone after the clock is gone would
+    // write the dead fake back (the stub's saved original is the fake; frames.ts).
     hooks.vi?.restoreAllMocks();
-    hooks.vi?.useRealTimers();
     hooks.vi?.unstubAllGlobals();
+    hooks.vi?.useRealTimers();
     if (!keepBody && typeof document !== 'undefined') document.body?.replaceChildren();
     clearStorage('localStorage');
     clearStorage('sessionStorage');
@@ -159,11 +162,15 @@ export function installTestKit(options: TestKitOptions = {}): void {
         `This test left ${names} replaced after its clean-up (the kit put the real one back). Do not vi.spyOn a ` +
           `timer while fake timers are on: Vitest restores the spied-on fake at every restoreAllMocks, even after ` +
           `mockRestore, and once the clock is gone its timers never fire, so later specs in this worker hang. Count timers ` +
-          `with vi.getTimerCount() instead, or spy before vi.useFakeTimers().`,
+          `with vi.getTimerCount() instead, or spy before vi.useFakeTimers(). The same happens to a global stubbed with ` +
+          `vi.stubGlobal under fake timers and unstubbed after vi.useRealTimers(): call vi.unstubAllGlobals() first.`,
       );
     });
   });
   hooks.afterEach?.(() => {
     left = drop(leakDetectorInstalled());
   });
+  // After each file one real animation frame must still come (the first file after which none does is named). Registered here, early in the
+  // setup, so that it runs after the setup's later `afterAll` hooks (they run in reverse order).
+  installFrameCheck();
 }

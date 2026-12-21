@@ -3,122 +3,13 @@
 // and a real change (a dropped need, a lost condition) still does. New workflow tests use this helper (ER-21: three tests
 // pinned YAML text and broke on intended edits; lib-usage.test.mjs keeps new ones honest).
 //
-// The reader is a small YAML subset (block maps and lists, flow lists and maps, quoted and plain scalars, `|` and `>` block
-// scalars, comments); the repo has no YAML dependency, and conformance/src/util/workflows.mjs is line based and has no `if`,
-// `with` or outputs. Anchors, aliases and merge keys throw, so a file that uses them is never read wrongly.
+// The reader is `parseYaml` of conformance/src/util/workflows.mjs.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseYaml } from '../../src/util/workflows.mjs';
 import { PADDOCK } from '../helpers.mjs';
 
-const isBlank = (t) => t === '' || t.startsWith('#');
-const KEY = /^(?:"[^"]*"|'[^']*'|[^\s"'#[{\-][^:]*?|-[^\s:][^:]*?):(?:\s|$)/;
-
-/** Cuts a trailing ` # comment` that is outside quotes. */
-function uncomment(s) {
-  let q = null;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (q) { if (c === q) q = null; } else if (c === '"' || c === "'") q = c;
-    else if (c === '#' && (i === 0 || /\s/.test(s[i - 1]))) return s.slice(0, i).trimEnd();
-  }
-  return s;
-}
-
-/** Splits at top-level commas of a flow collection body. */
-function splitFlow(body) {
-  const out = []; let depth = 0, q = null, cur = '';
-  for (const c of body) {
-    if (q) { cur += c; if (c === q) q = null; continue; }
-    if (c === '"' || c === "'") { q = c; cur += c; continue; }
-    if ('[{'.includes(c)) depth++;
-    if (']}'.includes(c)) depth--;
-    if (c === ',' && depth === 0) { out.push(cur); cur = ''; } else cur += c;
-  }
-  if (cur.trim()) out.push(cur);
-  return out;
-}
-
-function scalar(raw) {
-  const s = uncomment(raw.trim());
-  if (/^[&*]\w/.test(s) || s.startsWith('<<')) throw new Error(`YAML anchors, aliases and merge keys are not read: ${s}`);
-  if (s.startsWith('"')) return JSON.parse(s);
-  if (s.startsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
-  if (s.startsWith('[')) return splitFlow(s.slice(1, -1)).map(scalar);
-  if (s.startsWith('{')) {
-    return Object.fromEntries(splitFlow(s.slice(1, -1)).map((kv) => {
-      const at = kv.indexOf(':');
-      return [scalar(kv.slice(0, at)), scalar(kv.slice(at + 1))];
-    }));
-  }
-  if (s === 'true') return true;
-  if (s === 'false') return false;
-  if (s === 'null' || s === '~' || s === '') return null;
-  if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
-  return s;
-}
-
-/** The YAML subset above as plain objects, arrays and scalars. */
-export function parseYaml(text) {
-  const lines = text.replace(/\r\n/g, '\n').split('\n').map((s) => ({ s, indent: s.length - s.trimStart().length, t: s.trim() }));
-  let p = 0;
-  const skip = () => { while (p < lines.length && isBlank(lines[p].t)) p++; };
-  const isItem = (l) => l && (l.t === '-' || l.t.startsWith('- '));
-
-  function node(min) {
-    skip();
-    const L = lines[p];
-    if (!L || L.indent < min) return null;
-    if (isItem(L)) return seq(L.indent);
-    if (KEY.test(L.t)) return map(L.indent);
-    p++;
-    return scalar(L.t);
-  }
-  function seq(ind) {
-    const out = [];
-    for (;;) {
-      skip();
-      const L = lines[p];
-      if (!isItem(L) || L.indent !== ind) break;
-      const rest = L.t.slice(1).trimStart();
-      if (!rest) { p++; out.push(node(ind + 1)); continue; }
-      // The item's own text is a node at the column after "- ".
-      const col = ind + (L.t.length - rest.length);
-      lines[p] = { s: ' '.repeat(col) + rest, indent: col, t: rest };
-      out.push(node(col));
-    }
-    return out;
-  }
-  function map(ind) {
-    const out = {};
-    for (;;) {
-      skip();
-      const L = lines[p];
-      if (!L || L.indent !== ind || isItem(L) || !KEY.test(L.t)) break;
-      const m = /^("[^"]*"|'[^']*'|.*?):(?:\s+(.*))?$/.exec(L.t);
-      const key = scalar(m[1]);
-      const rest = (m[2] ?? '').trim();
-      p++;
-      if (/^[|>][+-]?\d*(\s+#.*)?$/.test(rest)) { out[key] = blockScalar(ind, rest[0] === '>'); continue; }
-      if (rest && !rest.startsWith('#')) { out[key] = scalar(rest); continue; }
-      skip();
-      const next = lines[p];
-      out[key] = next && (next.indent > ind || (next.indent === ind && isItem(next))) ? node(next.indent) : null;
-    }
-    return out;
-  }
-  function blockScalar(ind, fold) {
-    const body = [];
-    while (p < lines.length && (lines[p].t === '' || lines[p].indent > ind)) body.push(lines[p++]);
-    while (body.length && body[body.length - 1].t === '') body.pop();
-    const base = Math.min(...body.filter((l) => l.t).map((l) => l.indent), Infinity);
-    const rows = body.map((l) => l.s.slice(Math.min(base, l.indent)));
-    return (fold ? rows.join(' ') : rows.join('\n')) + '\n';
-  }
-  const root = node(0);
-  skip();
-  if (p < lines.length) throw new Error(`YAML not read from line ${p + 1}: ${lines[p].t}`);
-  return root;
-}
+export { parseYaml };
 
 /** A workflow or action file of the repository, parsed. */
 export const loadYaml = (...rel) => parseYaml(readFileSync(join(PADDOCK, ...rel), 'utf8'));

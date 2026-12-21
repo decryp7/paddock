@@ -36,6 +36,8 @@
 //!   of merged and stale-pushed folders ([`disk`]).
 //! - `debrief test-setup`: libduckdb, the store worker and the plugins for Debrief's host tests, as CI's `rust tests` job has them
 //!   ([`debrief_test_setup`], user decision 245).
+//! - `health [check]`: one environment check over disk, load, memory, swap, open files and the kept build folders; `check` warns and, at
+//!   85% disk, prunes the oldest build output, and never fails ([`env_health`], decision 805).
 //! - `load`: start, hold or stop for new agents, from the load, the free disk and the CI queue ([`load`], ER-24).
 //! - `places`: the machine's dev folders, derived from `paddock.worktreeRoot` for the scripts, `--pinned` for the VM guards ([`places`]).
 //! - `probe`: the diagnostics that read this machine for real, by name, never in CI ([`probe`]).
@@ -58,6 +60,7 @@ pub mod check_ids;
 pub mod child_env;
 pub mod ci_build_env;
 pub mod ci_build_jobs;
+pub mod ci_cargo_downloads;
 pub mod ci_dev_tool_store;
 pub mod ci_dyno_linux_units;
 pub mod ci_host;
@@ -81,6 +84,7 @@ pub mod curl_config;
 pub mod deny_policy;
 pub mod disk;
 pub mod download;
+pub mod env_health;
 pub mod escape_ci;
 pub mod fan_out;
 pub mod full_tree;
@@ -106,7 +110,6 @@ pub mod lessons_driver;
 pub mod light;
 pub mod lists_driver;
 pub mod load;
-pub mod local_sccache;
 pub mod locks;
 pub mod locks_guard;
 pub mod log_text;
@@ -125,6 +128,7 @@ pub mod plan_cmd;
 pub mod plan_gitea;
 pub mod plan_repo;
 pub mod plan_since;
+pub mod plan_whole_tree;
 pub mod port;
 pub mod port_retire;
 pub mod pr;
@@ -156,6 +160,7 @@ pub mod text_audits;
 pub mod throttle;
 pub mod tool_cache;
 pub mod trailers;
+pub mod unresolved_new;
 pub mod wait;
 pub mod wait_lock;
 pub mod worktree;
@@ -167,6 +172,7 @@ pub mod deps_cache;
 pub mod escape;
 pub mod health;
 pub mod kept_folders;
+pub mod local_sccache;
 pub mod mutants_gate;
 pub mod plan_graph;
 pub mod repo_model;

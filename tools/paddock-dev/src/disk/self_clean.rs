@@ -80,14 +80,18 @@ impl std::fmt::Display for Why {
     }
 }
 
+/// Whether this process is a CI job: the runners set `CI`, and Gitea's and GitHub's act runners set their own variable, to `true`.
+pub fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let on = |k: &str| env(k).is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"));
+    ["CI", "GITHUB_ACTIONS", "GITEA_ACTIONS"].iter().any(|k| on(k))
+}
+
 /// Why this process must not start a clean, `None` when it may.
 pub fn skip_reason(env: &dyn Fn(&str) -> Option<String>, test_run: bool) -> Option<&'static str> {
     if cfg!(not(unix)) {
         return Some("this platform cannot read which folders are in use, so the clean does not run here");
     }
-    // The CI runners set `CI`, and Gitea's and GitHub's act runners set their own variable, to `true`.
-    let on = |k: &str| env(k).is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"));
-    if ["CI", "GITHUB_ACTIONS", "GITEA_ACTIONS"].iter().any(|k| on(k)) {
+    if in_ci(env) {
         return Some("this is a CI job: the runner's disk is not the developer's");
     }
     if test_run {
@@ -176,7 +180,8 @@ pub fn take_lock(dir: &Path) -> Result<crate::wait_lock::WaitLock, crate::wait_l
 
 /// Starts `cmd` detached (its own process group, outliving this process) and returns at once.
 pub fn start_detached(cmd: &mut std::process::Command) -> Result<std::process::Child, String> {
-    paddock_proc::spawn_detached(cmd).map_err(|e| e.to_string())
+    // The clean and the prune ask no server and sign in nowhere.
+    crate::child_env::spawn_own_run(cmd, &[]).map_err(|e| e.to_string())
 }
 
 /// Tries the lock the clean holds for its whole run; free means this call could take it (and it is given back at once).
@@ -229,7 +234,7 @@ pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String
     let lock_dir = lock_dir_of(&index);
     let log = index.parent().map(|p| p.join(LOG_FILE)).unwrap_or_else(|| PathBuf::from(LOG_FILE));
     let stamps = || read_stamps(&index);
-    let used = || super::check::used_percent(&disk_path, &df);
+    let used = || crate::env_health::read::used_percent(&disk_path, &df);
     let free = || lock_is_free(&lock_dir);
     let spawn = |why: &Why| spawn_clean(root, &log, why);
     let d = Deps {
@@ -629,6 +634,21 @@ mod tests {
             },
         );
         assert!(matches!(o, Outcome::Failed(m) if m.contains("no such program")));
+    }
+
+    /// The clean and the prune (both start here) follow the developer's settings and get no credential.
+    #[test]
+    fn the_clean_gets_the_developers_settings_and_no_credential() {
+        let d = tempfile::tempdir().unwrap();
+        let clean = paddock_testkit::StandIn::new(d.path(), "clean")
+            .records_env(&crate::child_env::planted::names())
+            .install()
+            .unwrap();
+        let mut env = paddock_testkit::env_lock();
+        crate::child_env::planted::plant(&mut env, d.path());
+        let mut child = start_detached(&mut paddock_proc::command(clean.program())).unwrap();
+        assert!(child.wait().unwrap().success());
+        crate::child_env::planted::assert_seen(&clean, &[crate::child_env::planted::SETTING], d.path());
     }
 
     #[cfg(unix)]

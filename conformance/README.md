@@ -238,6 +238,9 @@ Debrief's `install-test-browser.mjs`; `--pin` and `--rust-source` stay until the
 in `.gitea/actions/` run (see its README); they are plain Node and bash, tested here, and work from a Paddock checkout. A
 workflow that uses the actions can drop the steps they replace, and C15 accepts them.
 
+`receive-artifacts.mjs` receives files of another job of the run in a job that holds a credential: named artifacts, named entries, paths the
+caller writes, a size limit, anything else refused. No download action there: an archive could replace the job's own scripts (ER-54).
+
 ## Release scripts (`release/`)
 
 `publish.mjs`, `latest-json.mjs` (the apps' copies, unified; output equals Pitwall's), `strip-keys.mjs`
@@ -286,7 +289,7 @@ side: `paddock_build::Build` (build.rs: the Windows manifest in every binary, em
 ## Hardening workflows (plan X41)
 
 The reusable fuzz, mutation and never-panics workflows of the separate repositories were deleted when nothing called them (ADR 0060); Debrief's own
-`debrief-fuzz.yml` and `debrief-mutants.yml` run them for Debrief. C36 finds parser crates without a fuzz target or a never-panics test; `paddock_testkit::{corpus,
+`debrief-fuzz.yml` only does the fuzzing for Debrief (mutation testing is `mutants.yml`, over `tools/paddock-dev` and `crates/`). C36 finds parser crates without a fuzz target or a never-panics test; `paddock_testkit::{corpus,
 never_panics}` is the dependency-free test for a parser. Debrief's `corpus.yml` stays in Debrief (its data and pins are its own); the
 `plan` and `nightly-mark` actions it hand-copied are the shared ones.
 

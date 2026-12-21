@@ -10,6 +10,7 @@
  "ciImage": false,
  "paddockDev": true,
  "apps": [],
+ "installers": [],
  "kinds": {},
  "packages": {},
  "cargoOnly": [],

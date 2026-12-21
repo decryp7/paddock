@@ -19,12 +19,8 @@ const ALLOWED: &[(&str, &str)] = &[
         "FOLLOW-UP: the CI slot sweep of kept folders (idle-run) adopts safe_remove",
     ),
     (
-        "tools/paddock-dev/src/worktree/ops.rs",
-        "FOLLOW-UP: `worktree drop` (git worktree remove) adopts safe_remove (fix/worktree-drop-after-release)",
-    ),
-    (
-        "tools/paddock-dev/src/worktree/inventory.rs",
-        "FOLLOW-UP: `worktree clean` (git worktree remove) adopts safe_remove",
+        "tools/paddock-dev/src/worktree/pool.rs",
+        "the one `git worktree remove` of a linked worktree, under the lane or slot lock (`worktree drop`, `clean`, `release_expired` and safe_remove call it); FOLLOW-UP: adopts safe_remove's proof",
     ),
     (
         "tools/paddock-dev/src/release_isolation/fixture.rs",
@@ -137,4 +133,92 @@ fn a_checkout_under_a_folder_named_src_does_not_change_what_is_scanned() {
         .collect();
     rel.sort();
     assert_eq!(rel, ["tools/x/src/lib.rs", "tools/x/src/tests/unit.rs"]);
+}
+
+/// A kept build folder is removed from only through `env_health::folders` (decision 805: `in_use` re-reads the folder's state and
+/// holds its cargo locks for the whole removal). A production file that calls `remove_under` and reads a kept build folder (cargo's
+/// lock files, `PADDOCK_BUILD_FOLDER`, the incremental folders) must be listed with its reason; the list only shrinks (ER-41), and an
+/// entry whose file no longer does it fails the test.
+const KEPT_FOLDER_REMOVERS: &[(&str, &str)] = &[
+    (
+        "tools/paddock-dev/src/env_health/folders.rs",
+        "the one judgement (`in_use`) and the removals under it",
+    ),
+    (
+        "tools/paddock-dev/src/pre_push/kept.rs",
+        "it takes the cargo locks of a folder before it prunes, but it is NOT proven safe: it can still remove a folder under another push's running tests (no record, no process check). FOLLOW-UP: route it through `in_use`",
+    ),
+    (
+        "tools/paddock-dev/src/ci_host/prune.rs",
+        "the explicit `ci prune-folder` and `prune-build-folder --max-gb` commands and the uploaded installers' removal; FOLLOW-UP: route the cap through `in_use`",
+    ),
+];
+
+/// The files among `sources` (repository-relative name, text) that remove from a kept build folder: production code that calls
+/// `remove_under(` and reads one.
+fn kept_folder_removers(sources: &[(String, String)]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|(rel, _)| !rel.ends_with("tests.rs") && !rel.contains("/tests/"))
+        .filter(|(_, text)| {
+            let production = paddock_dev::check::lex::rust::production_lines(text).join("\n");
+            let touches_kept = [".cargo-build-lock", "PADDOCK_BUILD_FOLDER", "incremental_folders("]
+                .iter()
+                .any(|w| production.contains(w));
+            production.contains("remove_under(") && touches_kept
+        })
+        .map(|(rel, _)| rel.clone())
+        .collect()
+}
+
+#[test]
+fn a_kept_build_folder_is_removed_only_through_env_health_or_a_listed_caller() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    rust_files(&repo, &repo.join("tools/paddock-dev/src"), &mut files);
+    assert!(files.len() > 30, "the scan found only {} files: wrong root?", files.len());
+    let sources: Vec<(String, String)> = files
+        .iter()
+        .map(|f| {
+            (
+                paddock_testkit::path::text(f.strip_prefix(&repo).unwrap()),
+                std::fs::read_to_string(f).unwrap(),
+            )
+        })
+        .collect();
+    let found = kept_folder_removers(&sources);
+    let unlisted: Vec<_> = found.iter().filter(|f| !KEPT_FOLDER_REMOVERS.iter().any(|(a, _)| a == f)).collect();
+    assert!(
+        unlisted.is_empty(),
+        "these files remove from a kept build folder without `env_health::folders::in_use`: {unlisted:?}. Remove through `RealGround` (it judges the folder again and holds its locks)."
+    );
+    let stale: Vec<_> = KEPT_FOLDER_REMOVERS
+        .iter()
+        .filter(|(a, _)| !found.iter().any(|f| f == a))
+        .map(|(a, _)| *a)
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "listed but no longer removing from a kept build folder (delete the entry): {stale:?}"
+    );
+}
+
+/// A positive control (ER-33): a file shaped like a kept-folder remover is found, the same text in test code is not, and a file that
+/// removes without touching a kept folder is not.
+#[test]
+fn the_kept_folder_lint_sees_a_remover_and_ignores_the_rest() {
+    let remover = "fn f() { for i in incremental_folders(d) { safe_remove::remove_under(d, &i, None); } }";
+    let sources = vec![
+        ("tools/paddock-dev/src/x.rs".to_string(), remover.to_string()),
+        ("tools/paddock-dev/src/x/tests.rs".to_string(), remover.to_string()),
+        (
+            "tools/paddock-dev/src/y.rs".to_string(),
+            format!("#[cfg(test)]\nmod tests {{ {remover} }}"),
+        ),
+        (
+            "tools/paddock-dev/src/z.rs".to_string(),
+            "fn f() { remove_under(a, b, None); }".to_string(),
+        ),
+    ];
+    assert_eq!(kept_folder_removers(&sources), ["tools/paddock-dev/src/x.rs"]);
 }

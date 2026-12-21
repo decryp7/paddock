@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { makeTempDir } from '../conformance/test/helpers.mjs';
 import { assertNoRustflagsEnv, cleanKey, executableFrom, isRelease, parseArgs, remapConfig, setupEnv, stage } from './stage-paddock-setup.mjs';
 
 const conf = { productName: 'Dyno', identifier: 'net.decryptology.dyno', version: '1.1.0', mainBinaryName: 'dyno-app' };
@@ -40,7 +40,7 @@ test('arguments: the app is needed, the target and cargo folder are optional, no
 });
 
 test('staging fails closed without the paddock-setup crate, copies the built program next to the hooks otherwise', () => {
-  const root = mkdtempSync(join(tmpdir(), 'stage-'));
+  const root = makeTempDir('stage-');
   const src = join(root, 'apps/dyno/app/src-tauri');
   mkdirSync(join(src, 'windows'), { recursive: true });
   writeFileSync(join(src, 'tauri.conf.json'), JSON.stringify(conf));
@@ -82,7 +82,7 @@ test('the key is stripped of every whitespace like the bundle action does, and a
   assert.throws(() => isRelease({ PADDOCK_TAG_REHEARSAL: '1', GITHUB_REF: 'refs/tags/dyno-v1.1.0' }, false), /never runs on a tag/);
   assert.equal(isRelease({ GITHUB_REF_TYPE: 'tag' }, false), true);
   assert.deepEqual(parseArgs(['--app', 'dyno', '--require-key']).requireKey, true);
-  const root = mkdtempSync(join(tmpdir(), 'stage-'));
+  const root = makeTempDir('stage-');
   const src = join(root, 'apps/dyno/app/src-tauri');
   mkdirSync(join(src, 'windows'), { recursive: true });
   mkdirSync(join(root, 'crates/paddock-setup'), { recursive: true });
@@ -104,7 +104,7 @@ test('the key is stripped of every whitespace like the bundle action does, and a
 test("the program's bytes do not depend on the app release: no app version in its build, no test override, no incremental state", () => {
   assert.equal('PADDOCK_SETUP_VERSION' in setupEnv(conf, 'K'), false);
   assert.deepEqual(setupEnv({ ...conf, version: '1.1.1' }, 'K'), setupEnv({ ...conf, version: '9.9.9' }, 'K'));
-  const root = mkdtempSync(join(tmpdir(), 'stage-'));
+  const root = makeTempDir('stage-');
   const src = join(root, 'apps/dyno/app/src-tauri');
   mkdirSync(join(src, 'windows'), { recursive: true });
   mkdirSync(join(root, 'crates/paddock-setup'), { recursive: true });

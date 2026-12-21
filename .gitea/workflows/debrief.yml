@@ -596,11 +596,18 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
+    env:
+      # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Full history so pull requests can check every commit message.
           fetch-depth: 0
+          persist-credentials: false
+
+      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); a tag's tools below may compile.
+      - uses: ./.gitea/actions/build-jobs
 
       # cargo-deny comes with the image; cargo-about does not. Pinned: the committed notices are its output, and a new
       # release can find more licence texts (0.9.3 found five more than 0.9.2 on 2026-10-28); bump it together with
@@ -616,6 +623,8 @@ jobs:
           angular-dir: ''
           name: debrief-licences
       - name: Install npm packages (for the notices check)
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npm ci --ignore-scripts
         working-directory: .
 
@@ -643,15 +652,65 @@ jobs:
       # The binary, not the Docker-based action: no image to pull on every run. Every workspace crate, not just
       # the root package.
       - name: Licences, advisories and sources
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
       - name: Third-party notices are up to date
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
           node scripts/ci/check-quarantine.mjs
           node scripts/ci/scan-fixtures.mjs
           node scripts/ci/check-icons.mjs
           cd ../.. && scripts/notices.sh debrief --check
+
+      # A tag's release notes and SBOMs are made here, not in the release job: the tools are installed or compiled when the image lacks them,
+      # which is foreign code, and this job has no credential. The release job downloads the files (tests/it/write_jobs.rs).
+      # git-cliff comes with the image.
+      - name: Release notes (git-cliff)
+        if: startsWith(github.ref, 'refs/tags/debrief-v')
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          command -v git-cliff >/dev/null || cargo install git-cliff --locked
+          # Debrief's commits and the shared ones it ships (ADR 0014 §4), between its own debrief-v* tags.
+          mkdir -p artifacts
+          git cliff -r ../.. --config cliff.toml --tag-pattern 'debrief-v.*' --include-path 'apps/debrief/**' \
+            --include-path 'crates/**' --include-path 'ui/**' --latest --strip header -o artifacts/RELEASE_NOTES.md
+          # Not signed or notarized yet (decision 2026-10-23): every release explains the first launch. Copies installed
+          # before the move to the monorepo cannot verify the family's updater key: they are reinstalled once by hand.
+          cat >> artifacts/RELEASE_NOTES.md <<'FIRST_LAUNCH'
+
+          ### First launch
+
+          Debrief is not code-signed yet, so your system may warn the first time you open it.
+
+          - **Existing installs:** download this version once by hand and install it over the old one. Copies installed before Debrief moved to the Paddock repository cannot update themselves to it; later versions update as usual.
+          - **macOS:** first drag Debrief from the disk image to Applications and open it from there. The first time, macOS says "“Debrief” Not Opened": choose **Done** (not Move to Trash). Open System Settings > Privacy & Security, scroll down to "“Debrief” was blocked to protect your Mac." and choose **Open Anyway**. macOS asks once more, "Open “Debrief”?": choose **Open Anyway** again, then enter an administrator's name and password. You do this once; later starts open normally. If the button is missing, open Debrief again first.
+          - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info > Run anyway**.
+          FIRST_LAUNCH
+
+      # cargo-cyclonedx comes with the image.
+      - name: SBOMs (CycloneDX)
+        if: startsWith(github.ref, 'refs/tags/debrief-v')
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          command -v cargo-cyclonedx >/dev/null || cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --manifest-path app/src-tauri/Cargo.toml --format json --override-filename debrief-rust.cdx
+          cp app/src-tauri/debrief-rust.cdx.json artifacts/
+          # cyclonedx-npm is a dev dependency of debrief-app, so the lock file pins it and what it needs; it reads the lock file alone.
+          cd ../..
+          npx --no-install cyclonedx-npm --package-lock-only --workspace debrief-app --omit dev --output-file apps/debrief/artifacts/debrief-ui.cdx.json
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: startsWith(github.ref, 'refs/tags/debrief-v')
+        with:
+          name: debrief-release-files
+          path: apps/debrief/artifacts/*
+          if-no-files-found: error
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: cache3
@@ -677,8 +736,7 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
-      # Read credential and tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b; a tag run builds from source).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # Tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b; a tag run builds from source).
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     defaults:
       run:
@@ -689,6 +747,8 @@ jobs:
       # Vitest uses its own default number of workers (user decision 652; run 8753 had 29 beside five other lanes and its slowest specs ran past
       # the 20 s test timeout: the old share is gone, see docs/lessons.md).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # The job's own temp and socket folders (ER-14; on the host runners job-isolation's acquire makes the same): the tests
       # and the leak check never touch a folder other runs use. The socket folder goes with the job's last step.
@@ -702,6 +762,8 @@ jobs:
 
       # One npm workspace for the monorepo (ADR 0014 §1): the root lock installs every package.
       - name: Install
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           (cd ../../.. && npm ci)
           # The family's npm audit with its approved exceptions (scripts/npm-audit-allow.json, ER-46).
@@ -709,26 +771,36 @@ jobs:
 
       # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
       - name: Build the shared UI
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: (cd ../../.. && npm run build -w ui)
 
       - name: Lint
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npm run lint
 
       # The report-only ESLint rules (ER-41; eslint.config.js, DEBRIEF_LINT_REPORT=1): warnings in the log, until each rule's first
       # green run makes it an error in `npm run lint`. C100 counts this line as the gate of `lint:report`.
       - name: Lint (report-only rules)
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npm run lint:report
 
       # Needs the installed TypeScript (a type-checked call-graph walk), so it runs here and not with the other script tests.
       - name: Dialog command lint tests
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: node --test scripts/check-dialog-commands.test.mjs
 
       # --stats-json writes dist/app/browser-stats.json for the window-weight step below (the one build of this job).
       - name: Frontend build
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npx ng build --stats-json
 
       # Paddock rule 35: the JS each window loads before first paint (static closure of main, bootstrap, app and
@@ -737,15 +809,21 @@ jobs:
       # fails on one); the pop-out window is reported and has no budget yet.
       - name: First-paint JS budget (main window)
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: node ../../../conformance/bin/paddock-conformance.mjs window-weight --app debrief --root ..
 
       # No inline <style>/<script> (Tauri's CSP nonce would disable the app's styles) and the start-up splash is present.
       - name: Built index.html (no inline elements, splash present)
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: node ../scripts/ci/check-index.mjs
 
       - name: Translations are extracted and the pseudo-locale builds
         if: needs.plan.outputs.frontend_include == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           node --test scripts/i18n/locales.test.mjs
           npx ng extract-i18n --output-path .i18n-check 2>&1 | tee .i18n-check.log
@@ -756,6 +834,7 @@ jobs:
       # run before landing measures it); the steps above passed in that run and are skipped.
       - name: Frontend unit tests
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           RERUN_INCLUDE: ${{ needs.plan.outputs.frontend_include }}
         run: |
           node ../scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --snapshot "$RUNNER_TEMP/temp-leaks-ui.json"
@@ -786,8 +865,7 @@ jobs:
         # ci.yml's crate legs, proven on this Gitea.
         include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}
     env:
-      # Read credential and tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b; a tag run builds from source).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # Tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b; a tag run builds from source).
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     defaults:
       run:
@@ -797,6 +875,8 @@ jobs:
 
       # Playwright's workers are the config's own count (2 in Debrief's config); no share of the host is computed.
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: ./.gitea/actions/node-caches
         with:
@@ -804,18 +884,25 @@ jobs:
           name: debrief-e2e-${{ matrix.shard }}
 
       - name: Install
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: (cd ../../.. && npm ci)
 
       # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
       - name: Build the shared UI
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: (cd ../../.. && npm run build -w ui)
 
       # One production build serves every project of this shard, under the Tauri CSP.
       - name: Production build for the end-to-end tests
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: npx ng build
 
       - name: Frontend end-to-end tests
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           CI: "true"
           # Required by playwright.config.ts in CI (no default port, no reused server): one per shard, as jobs may share a host.
           DEBRIEF_E2E_PORT: "435${{ matrix.shard }}"
@@ -854,8 +941,7 @@ jobs:
     # paddock-timing-job: macos — the sidecar start checks have a 40 s limit each (C113)
     runs-on: ${{ matrix.os }}
     env:
-      # Read credential and tag rule for ./dev's prebuilt download (ADR 0022 R0b; a tag run builds from source).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # Tag rule for ./dev's prebuilt download (ADR 0022 R0b; a tag run builds from source).
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     # Linux legs run in the paddock-ci image; Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
@@ -889,9 +975,13 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # npm's download cache on the Windows host (node-caches keeps it elsewhere): the job slot's kept folder npm-s<n>.
       - name: npm cache (Windows)
@@ -908,6 +998,8 @@ jobs:
           name: debrief-${{ github.job }}-${{ runner.os }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -982,11 +1074,15 @@ jobs:
       - name: Reuse node_modules for this lockfile (Windows)
         if: runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash apps/debrief/scripts/ci/windows-node-modules.sh link
 
       - name: Debug app binary
         if: runner.os != 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           [ -d ../../../node_modules ] || (cd ../../.. && npm ci)
           # The app imports the shared library from ui/dist (tsconfig paths).
@@ -999,6 +1095,7 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_CARGO_PROFILE: debug
         run: |
           (cd ../../.. && npm ci)
@@ -1010,6 +1107,7 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           # The launch-and-quit half needs a window server, which the CI Mac (a LaunchDaemon, ADR 0120) does not have.
           SMOKE_LAUNCH: "0"
         run: |
@@ -1024,12 +1122,15 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
         # Keep Debrief's folders so a failure can show the app's own logs (next step).
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_E2E_KEEP_DATA: "1"
         run: npm run e2e:tauri
 
       - name: Debrief logs of the failed smoke run (Windows)
         if: failure() && runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           for f in $(find e2e-tauri/.tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: the folder may not exist when the run failed before it was made: the loop then has no log to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
@@ -1043,6 +1144,7 @@ jobs:
         # WebKitGTK in a CI container: its web-process sandbox (bubblewrap) cannot start as root inside Docker, and
         # there is no GPU. These switches apply to this throwaway test container only, never to Debrief itself.
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
@@ -1053,6 +1155,8 @@ jobs:
 
       - name: Debrief logs of the failed smoke run (Linux)
         if: failure() && runner.os == 'Linux'
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           for f in $(find /tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: no such log is the answer after a run that failed early: the loop then has nothing to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
@@ -1086,6 +1190,7 @@ jobs:
       - name: Start-up benchmark (Linux, report only)
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux'
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
@@ -1107,6 +1212,8 @@ jobs:
       - name: Unlink the shared node_modules (Windows)
         if: always() && runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash apps/debrief/scripts/ci/windows-node-modules.sh unlink
 
       - uses: ./.gitea/actions/sccache-stats
@@ -1138,8 +1245,8 @@ jobs:
     env:
       # Only a tag builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 run of the installers is a branch
       # run and takes the prebuilt tool on Linux (decision 383); the macOS and Windows legs keep the shell path (run 10226: +122 s, +133 s).
+      # The download credential below has the same condition turned around: a leg that may not download gets an empty one.
       PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux legs run in the paddock-ci image; Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
     defaults:
@@ -1165,9 +1272,13 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ !startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-latest' && secrets.BUILD_INPUTS_TOKEN || '' }}
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ !startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-latest' && secrets.BUILD_INPUTS_TOKEN || '' }}
 
       # npm's download cache on the Windows host (node-caches keeps it elsewhere): the job slot's kept folder npm-s<n>.
       - name: npm cache (Windows)
@@ -1184,6 +1295,8 @@ jobs:
           name: debrief-${{ github.job }}-${{ runner.os }}
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ !startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-latest' && secrets.BUILD_INPUTS_TOKEN || '' }}
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
@@ -1238,11 +1351,15 @@ jobs:
       - name: Reuse node_modules for this lockfile (Windows)
         if: ${{ runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/') }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash apps/debrief/scripts/ci/windows-node-modules.sh link
 
       - name: No kept node_modules on a tag (Windows)
         if: ${{ runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/') }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash apps/debrief/scripts/ci/windows-node-modules.sh unlink
 
       # No cargo-about and no notices regeneration here: the licences job fails when the committed notices
@@ -1255,6 +1372,7 @@ jobs:
       - name: Build installers
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           # One updater key for the family (ADR 0014, amendment): every release is signed with the shared key only. Copies
           # installed before the move cannot verify it and are reinstalled once by hand (the release notes say so).
           # The private key and its password reach this step on a debrief-v* release tag only (ADR 0085 D7, rule 78); any other
@@ -1326,6 +1444,8 @@ jobs:
       - name: Shipped binaries need no VC++ runtime (Windows)
         if: runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           # Node on Windows reads C:/... paths, not Git Bash's /c/...
           dir="$PADDOCK_BUILD_FOLDER"
@@ -1339,6 +1459,8 @@ jobs:
       - name: Packaged store worker finds libduckdb by run path (Linux, macOS)
         if: runner.os != 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           bundle="$PADDOCK_BUILD_FOLDER/dist/bundle"
           if [ "$RUNNER_OS" = Linux ]; then
@@ -1376,10 +1498,14 @@ jobs:
       - name: Verify the .app and the DMG are ad-hoc sealed and load (macOS)
         if: runner.os == 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/macos-verify-bundle.sh
 
       - name: Collect installers
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           mkdir -p dist
           dir="$PADDOCK_BUILD_FOLDER"
@@ -1405,6 +1531,8 @@ jobs:
       - name: Unlink the shared node_modules (Windows)
         if: always() && runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash apps/debrief/scripts/ci/windows-node-modules.sh unlink
 
       - uses: ./.gitea/actions/sccache-stats
@@ -1437,6 +1565,9 @@ jobs:
     if: needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/debrief-v')
     needs: [plan, bundle, tauri-smoke, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, keychain]
     runs-on: ubuntu-latest
+    # The release is written with RELEASE_TOKEN.
+    permissions:
+      contents: read
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
@@ -1445,42 +1576,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
-
-      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
-      - uses: ./.gitea/actions/build-jobs
+          persist-credentials: false
 
       - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
         with:
           path: apps/debrief/artifacts
 
-      # git-cliff comes with the image.
-      - name: Release notes (git-cliff)
-        run: |
-          command -v git-cliff >/dev/null || cargo install git-cliff --locked
-          # Debrief's commits and the shared ones it ships (ADR 0014 §4), between its own debrief-v* tags.
-          git cliff -r ../.. --config cliff.toml --tag-pattern 'debrief-v.*' --include-path 'apps/debrief/**' \
-            --include-path 'crates/**' --include-path 'ui/**' --latest --strip header -o artifacts/RELEASE_NOTES.md
-          # Not signed or notarized yet (decision 2026-10-23): every release explains the first launch. Copies installed
-          # before the move to the monorepo cannot verify the family's updater key: they are reinstalled once by hand.
-          cat >> artifacts/RELEASE_NOTES.md <<'FIRST_LAUNCH'
-
-          ### First launch
-
-          Debrief is not code-signed yet, so your system may warn the first time you open it.
-
-          - **Existing installs:** download this version once by hand and install it over the old one. Copies installed before Debrief moved to the Paddock repository cannot update themselves to it; later versions update as usual.
-          - **macOS:** first drag Debrief from the disk image to Applications and open it from there. The first time, macOS says "“Debrief” Not Opened": choose **Done** (not Move to Trash). Open System Settings > Privacy & Security, scroll down to "“Debrief” was blocked to protect your Mac." and choose **Open Anyway**. macOS asks once more, "Open “Debrief”?": choose **Open Anyway** again, then enter an administrator's name and password. You do this once; later starts open normally. If the button is missing, open Debrief again first.
-          - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info > Run anyway**.
-          FIRST_LAUNCH
-
-      # cargo-cyclonedx comes with the image.
-      - name: SBOMs (CycloneDX)
-        run: |
-          command -v cargo-cyclonedx >/dev/null || cargo install cargo-cyclonedx --locked
-          cargo cyclonedx --manifest-path app/src-tauri/Cargo.toml --format json --override-filename debrief-rust.cdx
-          cp app/src-tauri/debrief-rust.cdx.json artifacts/
-          (cd ../.. && npm ci && npx --yes @cyclonedx/cyclonedx-npm --workspace debrief-app --omit dev --output-file apps/debrief/artifacts/debrief-ui.cdx.json)
+      - name: The notes and SBOMs beside the installers
+        run: mv artifacts/debrief-release-files/* artifacts/
 
       # latest.json for the updater (the shared conformance/release/latest-json.mjs, tested there): version, notes from RELEASE_NOTES.md, pub_date and, per platform, the
       # installer's URL in this release, its signature (.sig) and size. Installed apps fetch

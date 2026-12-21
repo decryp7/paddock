@@ -65,16 +65,31 @@ pub fn compare_base(root: &Path, base_ref: &str) -> Result<String, CompareError>
             why: e.stderr,
         })
     };
+    // HEAD first: the error of a folder with no commit names `git rev-parse HEAD`, as the JavaScript host's does.
     let head = run(&["rev-parse", "HEAD"])?;
-    let tip = resolve(root, base_ref).map_err(|why| CompareError {
-        command: format!("Command failed: git merge-base HEAD {base_ref}"),
-        why,
-    })?;
-    let base = run(&["merge-base", "HEAD", &tip])?;
+    let base = plain_merge_base(root, base_ref)?;
     if base == head {
         return run(&["rev-parse", "HEAD^1"]);
     }
     Ok(base)
+}
+
+/// The plain merge base of HEAD and what `base_ref` means now ([`resolve`]): on main, HEAD itself (not its first parent, which
+/// [`compare_base`] gives growth checks). What a tree inherits from its base, such as the records a register already carried
+/// (decision 811), is read here.
+pub fn plain_merge_base(root: &Path, base_ref: &str) -> Result<String, CompareError> {
+    let git = Git::new(root);
+    let run = |args: &[&str]| {
+        git.text(args).map(|t| t.trim().to_string()).map_err(|e| CompareError {
+            command: format!("Command failed: git {}", args.join(" ")),
+            why: e.stderr,
+        })
+    };
+    let tip = resolve(root, base_ref).map_err(|why| CompareError {
+        command: format!("Command failed: git merge-base HEAD {base_ref}"),
+        why,
+    })?;
+    run(&["merge-base", "HEAD", &tip])
 }
 
 /// Whether a remote's URL is on this machine: a path or `file://`. Anything with a scheme (`https://`, `ssh://`) or an scp-like

@@ -223,16 +223,7 @@ pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<Atomic
     let shard = env.get("E2E_SHARD").map(String::as_str).unwrap_or("");
     child_env.insert("E2E_INDEX".into(), shard.split('/').next().unwrap_or("").to_string());
     if args.list {
-        for l in &lines {
-            match l {
-                Line::Cd(dir) => {
-                    let _ = writeln!(out, "cd {dir}");
-                }
-                Line::Cmd { text, cwd } => {
-                    let _ = writeln!(out, "[{}] {text}", if cwd.is_empty() { "." } else { cwd });
-                }
-            }
-        }
+        print_lines(&lines, out);
         return 0;
     }
     let heavy = if args.heavy { throttle_prefix(env) } else { Vec::new() };
@@ -250,7 +241,19 @@ fn throttle_prefix(env: &HashMap<String, String>) -> Vec<String> {
     crate::throttle::throttle_prefix(env, &|p| crate::pathfind::on_path(env, p))
 }
 
-fn execute(
+/// The lines, one per line with the folder each runs in (`--list`).
+pub(crate) fn print_lines(lines: &[Line], out: &mut dyn Write) {
+    for l in lines {
+        let _ = match l {
+            Line::Cd(dir) => writeln!(out, "cd {dir}"),
+            Line::Cmd { text, cwd } => writeln!(out, "[{}] {text}", if cwd.is_empty() { "." } else { cwd }),
+        };
+    }
+}
+
+/// Runs the lines in order, each logged with its duration and end; the first failing line's exit code (`args.project` and `args.phase` name
+/// the run in its messages).
+pub(crate) fn execute(
     args: &RunArgs,
     root: &Path,
     lines: &[Line],
@@ -324,9 +327,9 @@ fn execute(
     if failed == 0 { 0 } else { 1 }
 }
 
-/// The credentials a CI job has that its test and gate commands never get: the download credential of `./dev` itself, which does not
-/// reach the programs a contract runs.
-pub const JOB_ENV_DROPPED: [&str; 2] = [PADDOCK_DEV_TOKEN.name, "BUILD_INPUTS_TOKEN"];
+/// The credentials a CI job has that its test and gate commands never get: the download credential of `./dev` itself, and the token the
+/// runner puts into every step for its cache and artifacts (ER-54: no contract line uses either).
+pub const JOB_ENV_DROPPED: [&str; 3] = [PADDOCK_DEV_TOKEN.name, "BUILD_INPUTS_TOKEN", "ACTIONS_RUNTIME_TOKEN"];
 
 /// The environment CI gives a job's commands: the job's whole environment as the runner and the step's `env:` give it (the account,
 /// HOME, TMPDIR, the toolchain, the job's settings), less [`JOB_ENV_DROPPED`]. The one definition: `ci run` runs every contract line

@@ -909,9 +909,10 @@ impl Chromium {
     /// may not offer to restore them at its next start.
     ///
     /// Chrome on macOS holds a quit that finds a download in progress on a modal alert nobody answers (`NSAlert runModal`; CI run
-    /// 11032 waited 300 s), and from then on answers no DevTools command, so a cancel after `Browser.close` cannot help. The limit
-    /// that leaves: a browser's very first download, when it begins in the moment between the look and `Browser.close`, can still
-    /// hold the quit; the tree is then ended when the grace is over.
+    /// 11032 waited 300 s), and from then on answers no DevTools command, so a cancel after `Browser.close` cannot help. What is
+    /// left: a browser's very first download can begin in the moment between the look and `Browser.close`; and a page that started
+    /// many downloads still held the quit in 3 of 980 closes although every reported download had ended (cause open,
+    /// docs/lessons.md). The tree is then ended when the grace is over.
     /// Ending a browser that is still starting by force can leave a copy of it
     /// behind on macOS (the code-sign clone), so every normal end comes through here. Returns true when it exited by itself.
     /// Idempotent.
@@ -929,11 +930,7 @@ impl Chromium {
                     json!({}),
                     left().min(Duration::from_secs(2)),
                 );
-                self.close_answered = match &answer {
-                    // It quit on its own once its tabs were closed, before it read the command.
-                    Err(Error::Closed) if tabs != Tabs::Kept => None,
-                    answer => Some(answer.is_ok()),
-                };
+                self.close_answered = close_answered_of(&answer, tabs);
                 if let Err(e) = answer {
                     // Not an error to the caller (a closing browser may drop the connection before it answers), but the
                     // reason a close was slow or forced.
@@ -944,7 +941,7 @@ impl Chromium {
         }
         if !exited {
             log::warn!(
-                "The browser did not quit within {grace:?} after Browser.close (answered: {:?}) and is ended",
+                "The browser did not quit within {grace:?} after Browser.close (answered within the grace: {:?}) and is ended",
                 self.close_answered
             );
         }
@@ -1050,8 +1047,9 @@ impl Chromium {
     }
 
     /// Whether the browser answered the last `Browser.close` that [`close_gracefully`](Self::close_gracefully) sent
-    /// (`None` when none was sent: the browser or its connection had ended already, or it quit when its last tab was closed). For a slow or forced close it tells
-    /// "the browser never took the request" from "it took it and was slow to exit".
+    /// (`None` when none was sent: the browser or its connection had ended already, or it quit when its last tab was closed).
+    /// `Some(false)` is "no answer within the time left of the grace": a late answer is not seen, so it does not mean the browser never
+    /// took the request (a starved machine spends the grace before the answer is heard).
     pub fn close_answered(&self) -> Option<bool> {
         self.close_answered
     }
@@ -1080,6 +1078,16 @@ impl Chromium {
 impl Drop for Chromium {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// What [`Chromium::close_answered`] records for the answer to `Browser.close`: `Some(true)` when it came, `Some(false)` when the call
+/// ended without one (an answer that is late is none: the call has only what is left of the grace), and `None` when the browser quit on
+/// its own once its tabs were closed, before it read the command. A pure function, so the mapping is tested without a clock.
+fn close_answered_of<T>(answer: &Result<T>, tabs: Tabs) -> Option<bool> {
+    match answer {
+        Err(Error::Closed) if tabs != Tabs::Kept => None,
+        answer => Some(answer.is_ok()),
     }
 }
 

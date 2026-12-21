@@ -163,7 +163,23 @@ describe('fetch-verified.sh', () => {
   const src = join(dir, 'src.txt');
   writeFileSync(src, body);
   const sum = createHash('sha256').update(body).digest('hex');
-  const env = { PATH: process.env.PATH };
+  // A no-op `sleep` first on PATH: the download loop waits between tries and a test must not (no real sleeps).
+  const stubs = join(dir, 'stubs');
+  mkdirSync(stubs, { recursive: true });
+  writeFileSync(join(stubs, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const env = { PATH: `${stubs}:${process.env.PATH}` };
+
+  test('a curl that exits 0 and writes no file is a failed download (the macOS 27.3 behaviour with a retry option)', () => {
+    const only = join(dir, 'liar');
+    mkdirSync(only, { recursive: true });
+    writeFileSync(join(only, 'curl'), '#!/bin/sh\necho "curl: (22) 404" >&2\nexit 0\n', { mode: 0o755 });
+    const dest = join(dir, 'liar.txt');
+    const r = sh('fetch-verified.sh', [`file://${src}`, sum, dest], { env: { PATH: `${only}:${stubs}:${process.env.PATH}` } });
+    assert.equal(r.code, 1, r.out);
+    assert.ok(!existsSync(dest));
+    assert.match(r.out, /download failed/);
+    assert.doesNotMatch(r.out, /checksum mismatch|^verified /m);
+  });
 
   test('keeps a file whose checksum matches', () => {
     const dest = join(dir, 'ok', 'a.txt');

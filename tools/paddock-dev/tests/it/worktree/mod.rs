@@ -73,7 +73,10 @@ impl Fixture {
         let gitconfig = root.join("gitconfig");
         std::fs::write(
             &gitconfig,
-            "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n",
+            format!(
+                "{}[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n",
+                paddock_testkit::process::GITCONFIG
+            ),
         )
         .unwrap();
         let fx = Fixture {

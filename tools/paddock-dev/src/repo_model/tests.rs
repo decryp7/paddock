@@ -320,6 +320,7 @@ fn two_commits(n: usize) -> (tempfile::TempDir, String, String) {
     for i in 0..n {
         std::fs::write(d.path().join(format!("tools/src/f{i}.txt")), "one").unwrap();
     }
+    std::fs::write(d.path().join("tools/src/lib.rs"), "const N: u8 = 1;\n").unwrap();
     git_in(&["add", "-A"]);
     git_in(&["commit", "-q", "-m", "one"]);
     let base = git_in(&["rev-parse", "HEAD"]);
@@ -488,6 +489,7 @@ fn every_extractor_reports_an_unresolvable_reference_and_the_plan_widens_to_its_
             dynamic: BTreeMap::new(),
             rev: None,
             spawned: Default::default(),
+            memo: Default::default(),
         };
         let adapters: Vec<Box<dyn Extractor>> = vec![Box::new(a)];
         build(&r.paths(), &r, &adapters).model
@@ -522,7 +524,7 @@ fn every_extractor_reports_an_unresolvable_reference_and_the_plan_widens_to_its_
 fn graph_every_declared_smoke_set_names_real_packages_and_phases() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let history = paddock_repo_graph::GitHistory::new(&root, std::time::Duration::from_secs(120));
-    let graph = crate::plan::read_graph_unplaced(&root, &history).unwrap();
+    let graph = crate::plan::read_graph(&root, &history).unwrap();
     let decls = decl::load(
         &crate::repo_model::decl::working_tree(&root),
         &graph,
@@ -577,6 +579,45 @@ fn graph_every_declared_smoke_set_names_real_packages_and_phases() {
     assert_eq!(missing("crates", "package(=paddock-no-such-crate)"), ["paddock-no-such-crate"]);
 }
 
+/// A ref name is resolved once and every file is then read in process: git answers one request per revision, whatever the number of
+/// files. It answered one per file before (3,964 for a plan of this repository, each a wait on a pipe). The control: the reader
+/// without gix asks git for each file.
+#[test]
+fn a_plan_of_ref_names_asks_git_once_per_revision_whatever_the_number_of_files() {
+    for n in [3, 40] {
+        let (d, _, _) = two_commits(n);
+        let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+        let trips = |bulk: GitBulk| {
+            let (changed, reached, _) = reach_with(d.path(), &history, &request("HEAD~1", "HEAD"), &RepoGraph::default(), &bulk).unwrap();
+            assert_eq!(changed.len(), n);
+            (bulk.round_trips(), format!("{:?}", reached.nodes))
+        };
+        let (in_process, reached) = trips(GitBulk::new(d.path(), Some("HEAD")));
+        assert_eq!(in_process, 2, "{n} files: HEAD and HEAD~1");
+        let (through_git, the_same) = trips(GitBulk::through_git(d.path(), Some("HEAD")));
+        assert!(through_git > 2 * n, "control: {through_git} requests for {n} files");
+        assert_eq!(reached, the_same);
+    }
+}
+
+/// A revision git does not know is an error that names it as it was asked for, on both paths.
+#[test]
+fn a_revision_that_is_not_there_is_named_as_it_was_asked_for() {
+    let (d, _, _) = two_commits(1);
+    let gone = "0123456789012345678901234567890123456789";
+    for rev in ["no-such-ref", gone] {
+        for bulk in [GitBulk::new(d.path(), Some(rev)), GitBulk::through_git(d.path(), Some(rev))] {
+            let said = format!("revision {rev} is not in the repository");
+            assert_eq!(bulk.bytes_at(rev, "a"), Err(said.clone()));
+            assert_eq!(bulk.tracked_at(rev), Err(said));
+            assert!(
+                matches!(bulk.bytes_at("HEAD", "docs/repo-graph.toml"), Ok(Some(_))),
+                "control: HEAD is there"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_contracts_are_read_at_the_requested_revision_not_the_working_tree() {
     // Failing first (integrator item 4c): decl::load read every contract from the working tree, so a replay or a plan of another
@@ -624,7 +665,7 @@ fn graph_every_tracked_file_of_the_tree_has_an_owner_and_the_control_names_an_un
     let counter = paddock_env::starts::count_starts();
     let root = repo_root();
     let history = paddock_repo_graph::GitHistory::new(&root, std::time::Duration::from_secs(120));
-    let graph = crate::plan::read_graph_unplaced(&root, &history).unwrap();
+    let graph = crate::plan::read_graph(&root, &history).unwrap();
     let world = build_world(&root, &history, &graph, None).unwrap();
     let req = Request {
         files: world.files.clone(),
@@ -683,12 +724,10 @@ fn graph_every_tracked_file_of_the_tree_has_an_owner_and_the_control_names_an_un
     assert_eq!(control.unowned, stray);
 }
 
-/// The repository model's own checks read the graphs without the OS placement (failing first: `every_tracked_file_of_the_tree...`
-/// spent about 90% of its 15 s lexing every Rust source of three workspaces for a placement it never reads, and ran 60 s on a loaded
-/// Windows runner, run 8674; it starts 5 git processes whatever the tree holds, so the cost is work, not process starts). The
-/// control: `read_graph` over the same tree derives it, and the two read the same cargo and npm graphs.
+/// Reading the graphs and planning on them derive no OS placement: it read every Rust source of seven workspaces, 92% of the time of
+/// `read_graph`, and ran 60 s on a loaded Windows runner (run 8674). The first question derives it, once per graph.
 #[test]
-fn graph_the_unplaced_graph_skips_the_os_placement_and_reads_the_same_graphs() {
+fn graph_the_os_placement_is_derived_when_it_is_first_asked_for_and_once() {
     let d = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let p = d.path().join(path);
@@ -702,6 +741,10 @@ fn graph_the_unplaced_graph_skips_the_os_placement_and_reads_the_same_graphs() {
     );
     write("crates/a/src/lib.rs", "pub fn f() {}\n");
     write("crates/paddock.ci.json", r#"{"hostTests": {"skip": []}}"#);
+    write(
+        crate::repo_inputs::FILE,
+        &std::fs::read_to_string(repo_root().join(crate::repo_inputs::FILE)).unwrap(),
+    );
     let git_in = |args: &[&str]| {
         let mut c = crate::git_env::git();
         c.arg("-C")
@@ -714,17 +757,28 @@ fn graph_the_unplaced_graph_skips_the_os_placement_and_reads_the_same_graphs() {
     git_in(&["init", "-q"]);
     git_in(&["add", "-A"]);
     git_in(&["commit", "-q", "-m", "one"]);
+    write("crates/a/src/lib.rs", "pub fn two() {}\n");
+    commit_all(d.path(), "two");
     let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
-    let placed = crate::plan::read_graph(d.path(), &history).unwrap();
-    let unplaced = crate::plan::read_graph_unplaced(d.path(), &history).unwrap();
-    assert!(
-        placed.host.contains_key("crates"),
-        "control: read_graph derives it: {:?}",
-        placed.host.keys()
+    let graph = crate::plan::read_graph(d.path(), &history).unwrap();
+    assert_eq!(
+        graph.host.declared().collect::<Vec<_>>(),
+        ["crates"],
+        "control: it declares hostTests"
     );
-    assert!(unplaced.host.is_empty(), "{:?}", unplaced.host.keys());
-    assert_eq!(unplaced.cargo.iter().count(), placed.cargo.iter().count());
-    assert!(unplaced.cargo.iter().count() > 0);
+    assert!(graph.cargo.iter().count() > 0);
+    assert_eq!(graph.host.derivations(), 0, "reading the graph derives nothing");
+    crate::plan::planned_on_graph(d.path(), &history, &request("HEAD~1", "HEAD"), &graph).unwrap();
+    assert_eq!(graph.host.derivations(), 0, "a plan asks for no placement");
+    let first = graph.derived("crates").unwrap();
+    assert_eq!(first.known_packages, ["a".to_string()].into(), "asked for: derived");
+    std::fs::remove_file(d.path().join("crates/a/Cargo.toml")).unwrap();
+    assert_eq!(
+        graph.derived("crates").unwrap(),
+        first,
+        "once per graph: a later question reads no source again"
+    );
+    assert_eq!(graph.host.derivations(), 1);
 }
 
 /// The whole check starts a fixed number of readers whatever the tree holds (ER-20): the world over `n` tracked files and the reach
@@ -749,4 +803,122 @@ fn the_world_and_the_reach_of_every_file_start_a_fixed_number_of_git_processes()
         assert_eq!(bulk.starts(), 1, "{n} files: the reach's reader");
         assert_eq!((adapters, grep), (1, 0), "{n} files: adapter processes");
     }
+}
+
+/// A `HEAD` that moves while a plan is made does not change the plan: it is the plan of the commit `HEAD` was when the plan began.
+/// The commit that moves it here has an inputs file nothing can read, so a step that asks for `HEAD` again fails the plan.
+#[test]
+fn a_head_that_moves_during_a_plan_does_not_change_its_answer() {
+    struct Moves(paddock_repo_graph::GitHistory, std::path::PathBuf);
+    impl History for Moves {
+        fn tracked_files(&self) -> Result<Vec<String>, paddock_repo_graph::GraphError> {
+            self.0.tracked_files()
+        }
+        fn changed_files(&self, base: &str, head: &str) -> Result<Vec<String>, paddock_repo_graph::GraphError> {
+            let changed = self.0.changed_files(base, head);
+            let inputs = self.1.join(crate::repo_inputs::FILE);
+            let good = std::fs::read(&inputs).unwrap();
+            std::fs::write(&inputs, "not = [toml").unwrap();
+            commit_all(&self.1, "moved");
+            std::fs::write(&inputs, good).unwrap();
+            changed
+        }
+        fn file_at(&self, rev: &str, path: &str) -> Result<Option<String>, paddock_repo_graph::GraphError> {
+            self.0.file_at(rev, path)
+        }
+        fn log(&self, range: &str, limit: usize) -> Result<Vec<paddock_repo_graph::Commit>, paddock_repo_graph::GraphError> {
+            self.0.log(range, limit)
+        }
+    }
+    let (d, base, head) = two_commits(3);
+    let history = || paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+    let graph = RepoGraph::default();
+    let still = crate::plan::planned_on_graph(d.path(), &history(), &request(&base, &head), &graph).unwrap();
+    let moves = Moves(history(), d.path().to_path_buf());
+    let moved = crate::plan::planned_on_graph(d.path(), &moves, &request("HEAD~1", "HEAD"), &graph).unwrap();
+    assert_eq!(moved, still);
+    // Control: HEAD did move, to a commit that has no plan.
+    let e = crate::plan::planned_on_graph(d.path(), &history(), &request(&base, "HEAD"), &graph).unwrap_err();
+    assert!(e.to_string().contains(crate::repo_inputs::FILE), "{e}");
+}
+
+fn commit_all(root: &Path, message: &str) {
+    for args in [vec!["add", "-A"], vec!["commit", "-q", "-m", message]] {
+        let mut c = crate::git_env::git();
+        c.arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(&args);
+        assert!(c.status().unwrap().success(), "{args:?}");
+    }
+}
+
+/// A second plan on the same graph, in the same process, reads only what changed: one Rust source and one script are read again, and
+/// the declared test reads are matched once. Every plan read and parsed 3,960 files of this repository (docs/benchmarks.md,
+/// 2026-12-20).
+#[test]
+fn a_second_plan_on_a_graph_parses_only_the_files_that_changed() {
+    let (d, ..) = two_commits(1);
+    let write = |path: &str, text: &str| {
+        let p = d.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    for i in 0..20 {
+        write(
+            &format!("crates/a/src/f{i}.rs"),
+            "const X: &str = include_str!(\"../../../docs/x.txt\");\n",
+        );
+        write(&format!("tools/s{i}.mjs"), &format!("import './s{}.mjs';\n", (i + 1) % 20));
+    }
+    write("docs/x.txt", "x");
+    write(
+        ".gitea/workflows/ci.yml",
+        "name: ci\non: [push]\njobs:\n  a:\n    steps:\n      - run: node tools/s0.mjs\n",
+    );
+    commit_all(d.path(), "sources");
+    let mut graph = RepoGraph::default();
+    graph.cargo.insert(
+        "crates/a",
+        paddock_repo_graph::Node {
+            name: "a".into(),
+            workspace: "crates".into(),
+            deps: Vec::new(),
+        },
+    );
+    let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
+    let plan = |graph: &RepoGraph| crate::plan::planned_on_graph(d.path(), &history, &request("HEAD~1", "HEAD"), graph).unwrap();
+
+    plan(&graph);
+    let first = graph.memo.made();
+    assert_eq!(
+        (first.rust, first.scripts, first.test_reads),
+        (20, 20, 1),
+        "the first plan reads all: {first:?}"
+    );
+    let again = plan(&graph);
+    assert_eq!(graph.memo.made(), first, "the same tree: nothing is read again");
+
+    write(
+        "crates/a/src/f3.rs",
+        "const Y: &str = include_str!(\"../../../docs/repo-graph.toml\");\n",
+    );
+    write("tools/s3.mjs", "import './s4.mjs';\nimport './s5.mjs';\n");
+    commit_all(d.path(), "edit");
+    let edited = plan(&graph);
+    let second = graph.memo.made();
+    assert_eq!(
+        (
+            second.rust - first.rust,
+            second.scripts - first.scripts,
+            second.grepped - first.grepped,
+            second.test_reads
+        ),
+        (1, 1, 1, 1),
+        "{second:?}"
+    );
+    // The same answer as a graph that has kept nothing; and the edit's plan is another one.
+    graph.memo = Default::default();
+    assert_eq!(plan(&graph), edited);
+    assert_ne!(again, edited);
 }

@@ -15,7 +15,8 @@
 #     node-caches <angular-dir> <name>            ci node-caches --angular-dir --name | host/node-caches.sh (ANGULAR_DIR, NAME)
 #     host-tools | sccache-stats                  ci host-tools | ci sccache-stats | host/<step>.sh
 #     build-folder <workspace> <name>             ci build-folder | build-folder.sh
-#     prune-build-folder <max-gb> [drop-bundles]  ci prune-build-folder --max-gb [--drop-bundles] | tools/prune-ci-build-folder.sh
+#     prune-build-folder <max-gb|none> [drop-bundles]  ci prune-build-folder --max-gb|--no-cap [--drop-bundles] | tools/prune-ci-build-folder.sh
+#     health                                      health check (warnings only, never fails) | skipped
 #     prune-folder <folder> <max-gb>              ci prune-folder | tools/prune-build-folders.sh
 #     host-cleanup <host-cleanup options>         ci host-cleanup | tools/host-cleanup.sh
 #     kept-clone <name> <profile> [<fresh>]       ci kept-clone --name --profile [--fresh] | kept-clone.sh (NAME, PROFILE, FRESH)
@@ -93,7 +94,12 @@ release_reason() {
   case "${GITHUB_REF:-}" in refs/tags/*) echo "a tag run"; return 0 ;; esac
   # The tag rehearsal takes the tag's path (is-tag-run.mjs; a rehearsal on a real tag never gets here: the build step refuses it first).
   if [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ]; then echo "a tag rehearsal"; return 0; fi
-  if [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ]; then echo "PADDOCK_DEV_DOWNLOAD=0 (a release run)"; return 0; fi
+  # `local` is not a release (ADR 0022 amendment "local"); 0 and every value this script does not know are: the strict side.
+  case "${PADDOCK_DEV_DOWNLOAD:-}" in
+    '' | 1 | local) ;;
+    0) echo "PADDOCK_DEV_DOWNLOAD=0 (a release run)"; return 0 ;;
+    *) echo "PADDOCK_DEV_DOWNLOAD=${PADDOCK_DEV_DOWNLOAD} (an unknown value counts as 0: a release run)"; return 0 ;;
+  esac
   return 1
 }
 
@@ -219,8 +225,16 @@ dev_run() {
   exec bash "$root/dev" ci "$@"
 }
 
+# dev_top <args>: `./dev <args>` (a top-level command), the same tool as dev_run.
+dev_top() {
+  dev_env
+  if [ -n "${PADDOCK_DEV:-}" ]; then exec "$PADDOCK_DEV" "$@"; fi
+  tools_home
+  exec bash "$root/dev" "$@"
+}
+
 host_usage() {
-  echo "usage: kit.sh host stable-workspace <name> | node-caches <angular-dir> <name> | host-tools | sccache-stats | build-folder <workspace> <name> | prune-build-folder <max-gb> [drop-bundles] | prune-folder <folder> <max-gb> | host-cleanup <options> | kept-clone <name> <profile> [<fresh>] | guardian-as-user" >&2
+  echo "usage: kit.sh host stable-workspace <name> | node-caches <angular-dir> <name> | host-tools | sccache-stats | build-folder <workspace> <name> | prune-build-folder <max-gb|none> [drop-bundles] | health | prune-folder <folder> <max-gb> | host-cleanup <options> | kept-clone <name> <profile> [<fresh>] | guardian-as-user" >&2
   exit 2
 }
 
@@ -246,9 +260,15 @@ kit_host() {
         ;;
       build-folder | prune-folder | host-cleanup) dev_run "$step" "$@" ;;
       prune-build-folder)
+        # `none`: no size cap; ./dev health judges the folder's size (decision 805), the bundles still go.
+        if [ "${1:-20}" = none ]; then
+          if [ "${2:-}" = true ]; then dev_run prune-build-folder --no-cap --drop-bundles; fi
+          dev_run prune-build-folder --no-cap
+        fi
         if [ "${2:-}" = true ]; then dev_run prune-build-folder --max-gb "${1:-20}" --drop-bundles; fi
         dev_run prune-build-folder --max-gb "${1:-20}"
         ;;
+      health) dev_top health check ;;
       *) host_usage ;;
     esac
   fi
@@ -260,6 +280,7 @@ kit_host() {
     guardian-as-user) exec bash "$here/guardian-as-user.sh" ;;
     build-folder) exec bash "$here/build-folder.sh" "$@" ;;
     prune-folder) exec bash "$root/tools/prune-build-folders.sh" "$@" ;;
+    health) echo "kit: health needs the Rust tool (PADDOCK_CI_KIT=shell or a tag run): skipped; it never fails a job." >&2; exit 0 ;;
     host-cleanup) exec bash "$root/tools/host-cleanup.sh" "$@" ;;
     prune-build-folder)
       dir="${PADDOCK_BUILD_FOLDER:-}"
