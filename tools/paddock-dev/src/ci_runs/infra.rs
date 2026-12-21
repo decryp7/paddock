@@ -72,7 +72,9 @@ pub const STATE_MISMATCH_WHAT: &str = "infra: Gitea state disagrees with the log
 /// runner's work root answered `Operation not permitted`.
 pub const DISK_ACCESS_WHAT: &str = "infra: runner lost disk access";
 
-/// What a job whose runner went away is called ("infra: runner <name> lost"; the table names it without the runner).
+/// What a job whose runner went away is called ("infra: runner <name> lost"; the table names it without the runner). Declaration only:
+/// no reader of the table reaches this entry (`runner_lost` needs the server's runner list, which the table has not), so it is there to
+/// say that a lost runner's rerun does not count for a landing; the one entry whose shape is `|_, _| false`.
 pub const RUNNER_LOST_WHAT: &str = "infra: runner lost";
 
 /// What a job whose checkout lost the connection to the server is called in a report (run 11269, job 81786, 2026-12-20).
@@ -275,6 +277,12 @@ pub fn checkout_lost_server(job: &TimedJob, log: Option<&str>) -> bool {
     });
     let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
     !steps_of_ours && has("from promisor remote") && (has("RPC failed") || has("early EOF"))
+}
+
+/// Whether `line` (plain text) is one [`checkout_lost_server`] reads: a step's group line, and the promisor and transfer errors. The
+/// recorder of replay fixtures ([`super::record::trim_log`]) keeps exactly these, so a recording is read as the whole log was.
+pub fn reads_checkout_lost(line: &str) -> bool {
+    line.contains("::group::Run ") || line.contains("from promisor remote") || line.contains("RPC failed") || line.contains("early EOF")
 }
 
 /// A runner that lost its access to the disk (user decision 421, run 10366): [`work_root_without_access`] finds the job's work root in
@@ -741,6 +749,10 @@ mod tests {
             .map(|e| e.1)
             .collect();
         assert_eq!(counting, [STATE_MISMATCH_WHAT, START_CHECK_WHAT, CHECKOUT_LOST_WHAT]);
+        // The one declaration-only entry: its shape matches no job (a reader that reached it would count it).
+        let job = job(&[], &[]);
+        let silent: Vec<&str> = RERUN_TABLE.iter().filter(|e| !(e.0)(&job, Some("x"))).map(|e| e.1).collect();
+        assert!(silent.contains(&RUNNER_LOST_WHAT), "{silent:?}");
     }
 
     #[test]

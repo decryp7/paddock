@@ -125,8 +125,10 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
             "/Volumes/disk/gitea-runners/runner-1",
         ),
         (format!("/Volumes/{NAME}"), "/Volumes/disk"),
-        (format!("/Users/{NAME}"), "/Users/user"),
-        (format!("/home/{NAME}"), "/home/user"),
+        // A home folder starts a path: `app/home/user-card.spec.ts` is a repository path whose scrubbed name would stop the vitest reader
+        // from matching it again (the recording of a log must equal the trim of itself).
+        (format!("(^|[^A-Za-z0-9_./-])/Users/{NAME}"), "${1}/Users/user"),
+        (format!("(^|[^A-Za-z0-9_./-])/home/{NAME}"), "${1}/home/user"),
         (
             format!(r"(?i)([A-Z]:)(\\{{1,2}}|/)Users(\\{{1,2}}|/){NAME}"),
             "${1}${2}Users${3}user",
@@ -153,7 +155,13 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
             .find(|p| !plain(p).trim().is_empty())
             .is_some_and(|p| plain(p).contains("panicked at "))
             && !plain(l).trim().is_empty();
-        if before_exit || after_panic || keep.is_match(&plain(l)) || crate::ci_runs::logfind::reads(&plain(l)) {
+        if before_exit
+            || after_panic
+            || keep.is_match(&plain(l))
+            || crate::ci_runs::logfind::reads(&plain(l))
+            || crate::ci_runs::infra::reads_checkout_lost(&plain(l))
+            || plain(l).contains(crate::ci_runs::gate_job::MARKER)
+        {
             let mut l = rename(l, real_host, real_owner);
             for (re, with) in &rules {
                 l = re.replace_all(&l, *with).into_owned();
@@ -381,6 +389,42 @@ mod tests {
                 {"runner_name": "Gitea Action Runner (box-1)"}, {"runner_name": ""}, {"runner_name": "undefined"}]})
     }
 
+    /// ER-21 (the review of fix/checkout-lost-server found a full log pasted by hand into a fixture, with the real server in it; earlier
+    /// fixtures were edited by hand too): every job log of every replay shape is what the recorder writes, so it equals the trim and the
+    /// scrub of itself (both are idempotent). "A reader change records its real run" means the tool's own recording.
+    #[test]
+    fn every_replay_log_is_what_the_recorder_writes() {
+        let mut off = Vec::new();
+        for shape in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs")).unwrap() {
+            for f in std::fs::read_dir(shape.unwrap().path()).unwrap() {
+                let path = f.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if !(name.starts_with("log-") && name.ends_with(".txt")) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let again = trim_log(&text, "", "");
+                if again != text {
+                    let first = text.lines().zip(again.lines()).find(|(a, b)| a != b).map(|(a, b)| {
+                        format!(
+                            "{} -> {}",
+                            a.chars().take(60).collect::<String>(),
+                            b.chars().take(60).collect::<String>()
+                        )
+                    });
+                    off.push(format!(
+                        "{} (first line that differs: {first:?})",
+                        path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display()
+                    ));
+                }
+            }
+        }
+        assert!(
+            off.is_empty(),
+            "logs that are not the recorder's own output (re-record them with `./dev ci record-fixture`): {off:?}"
+        );
+    }
+
     #[test]
     fn a_trimmed_log_keeps_what_the_playwright_and_vitest_readers_need() {
         // Run 10212's recording kept 843 bytes and lost the Playwright summary, so a replay saw a failure in "a step that is not a test".
@@ -489,6 +533,18 @@ mod tests {
         let kept = trim_log(log, "real.example.net", "jdoe");
         assert!(kept.contains("error[E0433]: failed to resolve"), "{kept}");
         assert!(!kept.contains("rustup"), "{kept}");
+    }
+
+    /// A repository path with a `home/<name>` folder is not a home folder: its name is kept (`runner-lost-disk-access`, log 72491), so the
+    /// vitest reader matches the recorded line as it matched the real one. A real one at the start of a path or after a space is scrubbed.
+    #[test]
+    fn a_repository_folder_named_home_is_not_a_home_folder() {
+        let log = "2026-01-01T00:00:00.0Z  \u{2713} app src/app/home/user-card.spec.ts (3 tests) 5ms\n";
+        let kept = trim_log(log, "", "");
+        assert!(kept.contains("src/app/home/user-card.spec.ts"), "{kept}");
+        assert_eq!(trim_log(&kept, "", ""), kept, "idempotent");
+        let home = trim_log("::error::failed in /home/jdoe/src and (/Users/jane/x)\n", "", "");
+        assert!(home.contains("/home/user/src") && home.contains("(/Users/user/x)"), "{home}");
     }
 
     #[test]
