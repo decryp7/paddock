@@ -108,7 +108,7 @@ fn killing_stress_load_ends_the_load_and_the_stress_run_it_started() {
          *\" --no-run \"*) exit 0;;\n\
          *\" list \"*) exit 0;;\n\
          *\" --stress-count \"*) echo $$ > {dir}/stress.pid; sleep 300;;\n\
-         *) echo $$ > {dir}/load.pid; echo '     Starting 4 tests across 1 binary'; i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; sleep 300;;\n\
+         *) echo $$ > {dir}/load.pid; echo '     Starting 4 tests across 1 binary'; echo '        PASS [   0.001s] (1/4) pkg::bin t1'; i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; sleep 300;;\n\
          esac"
     );
     let (bin, root) = fixture(d.path(), &body);
