@@ -382,6 +382,17 @@ eviction = "a waiter removes its own per-target lock file and its own worktrees/
 sites = []
 
 [[entry]]
+id = "land-lock"
+path = "<git common dir>/paddock-pre-push/land.lock and land.lock.info (the state folder, `git::state_dir`); PADDOCK_PREPUSH_STATE in a test"
+shared_by = "every `./dev land` and every dispatch of a trial, a member or a stress run on this machine, by design (the dispatch must see the landing)"
+key = "one file per repository (the state folder is the git common dir's)"
+lock = "a kernel lock (paddock_proc::InstanceLock) held by `./dev land` for the whole landing and freed by the kernel on any exit; a dispatch probes it by taking it and letting it go at once, never waiting; the `.info` text names the branches and is read only to name the holder in a log line"
+owner = "./dev land (land_hold.rs: hold) and the dispatch guard (land_hold.rs: probe)"
+cap = "two files of a few bytes"
+eviction = "none: the files stay on purpose, the kernel lock is the state; the `.info` text is rewritten by the next landing"
+sites = ["tools/paddock-dev/src/land_hold.rs"]
+
+[[entry]]
 id = "run-latest"
 path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock <folder>.lock, the fetch stamp and run-latest.log beside them"
 shared_by = "every caller of the launcher from every worktree of the repository, by design (agent hooks, git hooks, CI steps run the same latest script)"
