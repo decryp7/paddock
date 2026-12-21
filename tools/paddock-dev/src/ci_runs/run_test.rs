@@ -55,6 +55,8 @@ pub const POLL: Duration = Duration::from_secs(15);
 
 /// The most iterations one run takes: a bound on a typed number, not a speed limit (the job's own timeout is the backstop).
 pub const MAX_STRESS: u32 = 1000;
+/// How often `--new` repeats each new or changed test on each system when `--stress` is not given (decision 848).
+pub const NEW_STRESS_DEFAULT: u32 = 20;
 
 /// The longest filterset accepted: a bound on input that goes into a workflow input.
 pub const MAX_FILTER: usize = 2000;
@@ -106,11 +108,12 @@ pub struct RunTestArgs {
     #[arg(long, requires = "app")]
     pub project: Option<String>,
     /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`).
+    /// Required, except with `--new`: default 20 with --new (decision 848).
     #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
     pub stress: Option<u32>,
-    /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run once on Linux and on Windows from the
-    /// pushed branch head, one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
-    #[arg(long, conflicts_with_all = ["app", "workspace", "filter", "os", "stress"])]
+    /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows from the
+    /// pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
+    #[arg(long, conflicts_with_all = ["app", "workspace", "filter", "os"])]
     pub new: bool,
     /// With `--new`: the revision the branch is compared with (default `origin/main`).
     #[arg(long, requires = "new", value_name = "REV")]
@@ -220,6 +223,19 @@ pub fn filter(f: &str) -> Result<String, String> {
     Ok(f.to_string())
 }
 
+/// `--stress` is 1 to `most` (the one range check of `run-test` and `run-test --new`).
+pub fn check_stress(stress: u32, most: u32) -> Result<u32, String> {
+    if stress == 0 || stress > most {
+        return Err(format!("--stress {stress} is out of range: use 1 to {most}"));
+    }
+    Ok(stress)
+}
+
+/// How often `run-test --new` repeats each test: `--stress` when given, else [`NEW_STRESS_DEFAULT`]; checked the same way as `parse`.
+pub fn new_stress(a: &RunTestArgs) -> Result<u32, String> {
+    check_stress(a.stress.unwrap_or(NEW_STRESS_DEFAULT), MAX_STRESS)
+}
+
 /// Checks the command line (nothing is read or sent).
 pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     let given = |v: &Option<String>| v.clone().unwrap_or_default();
@@ -229,9 +245,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     };
     let most = if browser.is_some() { browser::MAX_REPEATS } else { MAX_STRESS };
     let (os, stress) = (a.os.ok_or("--os is required")?, a.stress.ok_or("--stress is required")?);
-    if stress == 0 || stress > most {
-        return Err(format!("--stress {stress} is out of range: use 1 to {most}"));
-    }
+    check_stress(stress, most)?;
     if browser.is_some() && os != Os::Linux {
         return Err(format!(
             "--os {} has no Playwright browsers: a browser test runs with --os linux (the CI image holds them)",

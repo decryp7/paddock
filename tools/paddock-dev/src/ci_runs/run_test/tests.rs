@@ -628,6 +628,53 @@ fn a_counter_padded_to_the_width_of_the_total_loses_no_test() {
     assert_eq!(read_stress(&log).tests.len(), 17);
 }
 
+#[test]
+fn stress_is_optional_with_new_and_required_without_it() {
+    use clap::Parser;
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        a: RunTestArgs,
+    }
+    let tail = ["--ref", "b", "--max", "1h"];
+    let with = |extra: &[&str]| Cli::try_parse_from(["x"].iter().chain(extra).chain(tail.iter()));
+    // `--new` alone: no count given
+    let new = with(&["--new"]).unwrap();
+    assert_eq!((new.a.new, new.a.stress), (true, None));
+    // what the command repeats each test is `new_stress` (the one function `run_test::new` reads): 20, an override, the range
+    assert_eq!(super::new_stress(&new.a), Ok(20));
+    let n = |extra: &[&str]| super::new_stress(&with(extra).unwrap().a);
+    assert_eq!(n(&["--new", "--stress", "5"]), Ok(5));
+    assert_eq!(n(&["--new", "--repeat", "7"]), Ok(7));
+    assert_eq!(n(&["--new", "--stress", "1"]), Ok(1));
+    assert_eq!(n(&["--new", "--stress", "1000"]), Ok(1000));
+    assert!(n(&["--new", "--stress", "0"]).unwrap_err().contains("out of range: use 1 to 1000"));
+    assert!(
+        n(&["--new", "--stress", "1001"])
+            .unwrap_err()
+            .contains("out of range: use 1 to 1000")
+    );
+    // the ordinary run `--new` starts per workspace and system carries that count
+    let sub = |extra: &[&str]| {
+        let a = with(extra).unwrap().a;
+        super::new::sub_args(
+            &a,
+            Os::Linux,
+            "w",
+            "test(=t)",
+            super::new_stress(&a).unwrap(),
+            std::time::Duration::from_secs(60),
+        )
+        .stress
+    };
+    assert_eq!(sub(&["--new"]), Some(20));
+    assert_eq!(sub(&["--new", "--stress", "5"]), Some(5));
+    // without `--new` the count stays required
+    assert!(with(&["--os", "linux", "--workspace", "crates", "--filter", "test(=a)"]).is_err());
+    // `--new` still refuses the options of one named test
+    assert!(with(&["--new", "--os", "linux"]).is_err());
+}
+
 // ---- the results file wins over the log (`reconcile`) ----
 
 fn file(rows: &[(&str, crate::ci_runs::results::Outcome)]) -> Vec<(String, crate::ci_runs::results::Outcome)> {

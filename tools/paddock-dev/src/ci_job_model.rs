@@ -449,7 +449,7 @@ const UPLOAD_ACTION: &str = "ChristopherHX/gitea-upload-artifact@";
 /// run or a release produced, which a person or a later job reads as the answer) stays fatal: it has no `continue-on-error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadKind {
-    /// The plan's selection record, the coverage file, the Windows Chrome logs.
+    /// The plan's selection record, the coverage file, the Windows Chrome logs, the plan job's ./dev handed to the Linux installer legs.
     Diagnostic,
     /// The browser tests' failure reports.
     Result,
@@ -458,7 +458,7 @@ pub enum UploadKind {
 /// The kind of the artifact named `name` (a template with `${{ }}` parts keeps its literal start or middle); `None` for one not declared here:
 /// a new upload is classified when it is added, never by default (ER-52: an unresolved case fails closed).
 pub fn upload_kind(name: &str) -> Option<UploadKind> {
-    let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-"];
+    let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-", "dev-tool-linux"];
     let result = ["e2e-webkit-results"];
     if diagnostic.iter().any(|d| name.starts_with(d)) {
         Some(UploadKind::Diagnostic)

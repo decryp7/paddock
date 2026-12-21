@@ -213,8 +213,9 @@ Train and integrator work goes before everything else in the queue, so nobody ha
 which becomes `throttle run --high` for the step. One explicit switch, no environment variable.
 
 - **Who asks.** A push to a `train/*` branch, `main` or a release tag; `./dev merge check --gates` (its member gate and generator steps);
-  and an integrator's own `./dev check --pre-push --member-gate --priority train [--set slow]` and `./dev gen check --priority train`
-  (the train flow printed by `./dev` carries the flag). Everyone else runs their heavy steps through `./dev` as before and waits in order.
+  an integrator's own `./dev check --pre-push --member-gate --priority train [--set slow]` and `./dev gen check --priority train`
+  (the train flow printed by `./dev` carries the flag); and `./dev land`'s own push check (`check --pre-push --set land --priority train`, so a
+  landing's check is not held behind builders' queued steps: it took 525 s at load 228, 2026-12-21). Everyone else runs their heavy steps through `./dev` as before and waits in order.
 - **What it does.** A `--high` run has no ticket: it writes a marker (`pitcrew-heavy.high.<pid>-<name>`, 3 lines: pid, its start time, when) and
   polls. A normal waiter reads the markers before it looks at a slot (`Acquirer::poll`), so while a train step waits or runs, the next
   free slot is the train step's and a normal step that arrives queues behind it. Normal runs, quick-lane rows included, do not take a free slot
