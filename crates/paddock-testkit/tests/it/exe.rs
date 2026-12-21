@@ -53,7 +53,6 @@ fn a_written_program_is_executable_and_runs() {
 #[test]
 fn a_start_refused_because_the_file_is_held_open_for_writing_succeeds_after_it_is_let_go() {
     use paddock_env::text_busy::{is_text_busy, retries_for};
-    use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("prog");
     program(&path, None, 0);
@@ -64,15 +63,11 @@ fn a_start_refused_because_the_file_is_held_open_for_writing_succeeds_after_it_i
         "precondition: {raw:?}"
     );
     let label = format!("run {}", path.display());
-    let releaser = std::thread::spawn(move || {
-        let guard = Instant::now() + paddock_testkit::HANG_GUARD;
-        while retries_for(&label) == 0 && Instant::now() < guard {
-            std::thread::yield_now();
-        }
-        drop(writer);
-    });
+    // The writer is let go inside the retry itself, after the first failed try and before the pause: the retry is shown by the
+    // hook, never by a clock.
+    paddock_env::text_busy::before_pause_for(&label, move || drop(writer));
     let status = exe::status(&mut paddock_env::command::command(&path)).unwrap();
-    releaser.join().unwrap();
+    assert!(retries_for(&label) >= 1, "the start was retried");
     assert!(status.success());
 }
 

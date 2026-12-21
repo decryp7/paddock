@@ -57,17 +57,17 @@ fn connect_loopback_does_the_handshake_and_the_connection_lists_and_calls_tools(
         .call_tool(
             "echo",
             json!({"text": "hello"}),
-            Some(Duration::from_secs(10)),
+            Some(paddock_testkit::HANG_GUARD),
         )
         .unwrap();
     assert_eq!(out.text(), "hello");
     // A tool that fails is a result with is_error, not a client error.
     let boom = conn
-        .call_tool("boom", json!({}), Some(Duration::from_secs(10)))
+        .call_tool("boom", json!({}), Some(paddock_testkit::HANG_GUARD))
         .unwrap();
     assert!(boom.is_error, "{boom:?}");
     // An unknown tool is the server's protocol error, with its message.
-    match conn.call_tool("nope", json!({}), Some(Duration::from_secs(10))) {
+    match conn.call_tool("nope", json!({}), Some(paddock_testkit::HANG_GUARD)) {
         Err(ClientError::Rpc { code, .. }) => assert_eq!(code, -32602),
         other => panic!("{other:?}"),
     }
@@ -186,7 +186,7 @@ fn a_listener_that_accepts_and_never_answers_ends_at_the_answer_limit() {
         let _ = hold.recv();
     });
     let limits = ConnectLimits {
-        // clock: expires — the listener accepts and never answers
+        // clock: expires — a peer that holds the connection and never answers: the answer limit is the whole subject
         answer: Duration::from_millis(50),
         ..ConnectLimits::default()
     };
@@ -293,9 +293,8 @@ fn owned_listener(dir: &std::path::Path, owner: &std::process::Child) -> std::ne
     listener
 }
 
-/// Limits at the hang guard: only the owner's end can finish the handshake early, so a client that does not look at its owner
-/// does not return in any time a test runs for. No clock decides these tests; a client that waited its limit out is a hung test
-/// (ER-12), and the answer it would give then is a timeout, not `NotOpen`.
+/// Limits at the hang bound: only the owner's end can finish the handshake early, so a client that does not look at its owner
+/// ends with `NoAnswer` (the limit spent), never with `NotOpen`, which is what the tests below assert.
 const LONG: ConnectLimits = ConnectLimits {
     connect: paddock_testkit::HANG_GUARD,
     answer: paddock_testkit::HANG_GUARD,
@@ -364,6 +363,12 @@ fn a_stale_file_of_a_killed_owner_answers_without_touching_its_port() {
             app: "The app".into()
         }
     );
+    // Nothing was contacted: a connection to the port would sit in its backlog, where a look at the listener finds it.
+    listener.set_nonblocking(true).unwrap();
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the port was contacted"
+    );
     drop(listener);
 }
 
@@ -388,6 +393,12 @@ fn a_killed_owner_that_is_not_collected_yet_reads_as_not_open_at_once() {
         ConnectError::NotOpen {
             app: "The app".into()
         }
+    );
+    // Nothing was contacted: a connection to the port would sit in its backlog, where a look at the listener finds it.
+    listener.set_nonblocking(true).unwrap();
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the port was contacted"
     );
     owner.wait().unwrap();
     drop(listener);

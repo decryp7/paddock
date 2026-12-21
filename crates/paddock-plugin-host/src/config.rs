@@ -46,7 +46,7 @@ pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The time a plugin has to end a call after the cancel unless the app sets another (5 s): [`HostConfig::hang_grace`] and the row
 /// `plugin.hang_grace`.
 pub const DEFAULT_HANG_GRACE: Duration = Duration::from_secs(5);
-/// The time a plugin has to start unless the app sets another (15 s): [`HostConfig::start_timeout`] and the row `plugin.start`.
+/// How long a starting plugin may use no CPU before it connects, unless the app sets another (15 s; the start judge's idle limit): [`HostConfig::start_timeout`] and the row `plugin.start`.
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl HostConfig {

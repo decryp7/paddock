@@ -6,7 +6,7 @@ use std::time::Duration;
 /// How long each kind of call may take before the plugin counts as hung and is killed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
-    /// From starting the process to its connecting (5 s).
+    /// How long a starting process may use no CPU before it connects (5 s, the start judge's idle limit; ADR 0031).
     pub start: Duration,
     /// `Describe` (2 s).
     pub describe: Duration,
