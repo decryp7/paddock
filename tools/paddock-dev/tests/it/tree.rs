@@ -343,7 +343,11 @@ fn ci_yml_wires_the_plan_job_outputs_and_the_commits_job_asks_for_its_range() {
             "dev plan --ci writes {step}"
         );
     }
-    let names: Vec<&String> = declared.iter().map(|(n, _)| n).collect();
+    // Outputs the plan job takes from another of its own steps (the ./dev it hands to the installer legs, `steps.devtool`): not written by
+    // the planner, so they are names only.
+    let own_step = regex::Regex::new(r"(?m)^ {6}([a-z0-9_]+): \$\{\{ steps\.devtool\.outputs\.[a-z0-9_]+ \}\}").unwrap();
+    let own: Vec<String> = own_step.captures_iter(plan_job).map(|c| c[1].to_string()).collect();
+    let names: Vec<&String> = declared.iter().map(|(n, _)| n).chain(own.iter()).collect();
     for c in regex::Regex::new(r"needs\.plan\.outputs\.([a-z0-9_]+)").unwrap().captures_iter(&ci) {
         assert!(
             names.iter().any(|n| **n == c[1]),
