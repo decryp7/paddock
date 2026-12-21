@@ -438,12 +438,43 @@ mod tests {
         let ended = r.end().clone();
         assert_eq!(ended.len(), 1);
         assert_eq!(ended[0].how, "child");
+        // `end()` itself reads the table, so the count is taken after it: the wait must read it again to say `Gone`.
+        let after_end = r.looks.load(Ordering::Relaxed);
         assert_eq!(r.wait(Duration::from_secs(5)), Waited::Gone);
         assert!(
-            r.looks.load(Ordering::Relaxed) >= 1,
+            r.looks.load(Ordering::Relaxed) > after_end,
             "Gone is only said after reading the table once nothing known runs"
         );
         let _ = child.wait();
+    }
+
+    /// A member only the table shows: an orphan that names the reaper's folder, started outside the reaper, whose parent has ended. No
+    /// child or descendant of the reaper runs, so only the table read can keep `wait` from saying `Gone` while it runs.
+    #[test]
+    fn wait_reports_the_bound_while_a_process_only_the_table_shows_runs() {
+        let parent = tempfile::tempdir().unwrap();
+        let mut reaper = Reaper::new("table-only wait");
+        let folder = reaper
+            .scratch_in(parent.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut outside = parent_of_a_detached_grandchild(&folder).spawn().unwrap();
+        let orphan = grandchild(&mut outside);
+        let_parent_end(&mut outside);
+        assert!(orphan.confirmed_running(), "the orphan runs");
+        assert_eq!(
+            reaper.wait(Duration::from_millis(100)),
+            Waited::Bound,
+            "a process only the table shows is a member"
+        );
+        let _ = reaper.end();
+        assert!(
+            own::has_ended(orphan),
+            "the orphan {} outlived the reaper",
+            orphan.pid()
+        );
+        assert_eq!(reaper.wait(Duration::from_secs(5)), Waited::Gone);
     }
 
     /// A shell that starts a grandchild (`sleep 20` under a second shell whose `$0` is `arg`) in its own process group, detached
