@@ -183,18 +183,11 @@ impl Reaper {
     }
 
     /// Says why `id`, a process the caller knows is running and below one of this reaper's children, is not among
-    /// [`Reaper::candidates`] (ER-27): one block on stderr from fresh looks taken now, not the reaper's earlier ones. It holds
+    /// [`Reaper::candidates`] (ER-27): the text of one block from fresh looks taken now, not the reaper's earlier ones. It holds
     /// the process's row and its parent's row in the table look, the `own::look` row, the reaper's own record (its start bound,
-    /// whether `id` is in its recorded descendants, its roots and group leaders) and the one candidate list it judged by. Does
-    /// nothing when `id` is a candidate. For a test to call just before `reap`, so a failure names the step that lost the process.
-    #[cfg(all(test, unix))]
-    pub(crate) fn explain_miss(&self, id: ProcessId) {
-        if let Some(report) = self.miss_report(id) {
-            eprintln!("{report}");
-        }
-    }
-
-    /// The text [`Reaper::explain_miss`] prints, or `None` when `id` is a candidate.
+    /// whether `id` is in its recorded descendants, its roots and group leaders) and the one candidate list it judged by. `None`
+    /// when `id` is a candidate. For a test to call just before `reap`, print and put in its failing messages, so a failure names
+    /// the step that lost the process.
     #[cfg(all(test, unix))]
     pub(crate) fn miss_report(&self, id: ProcessId) -> Option<String> {
         let candidates = self.candidates();
@@ -561,7 +554,9 @@ mod tests {
             "the grandchild outlives the child (the leak this guards)"
         );
         let miss = reaper.miss_report(g);
-        reaper.explain_miss(g);
+        if let Some(m) = &miss {
+            eprintln!("{m}");
+        }
         let ended = reaper.reap();
         assert!(
             own::has_ended(g),
@@ -585,7 +580,9 @@ mod tests {
             "the grandchild outlives its parent (the leak this guards)"
         );
         let miss = reaper.miss_report(g);
-        reaper.explain_miss(g);
+        if let Some(m) = &miss {
+            eprintln!("{m}");
+        }
         let ended = reaper.reap();
         assert!(
             own::has_ended(g),
