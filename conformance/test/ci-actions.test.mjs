@@ -718,6 +718,28 @@ test('every job that builds Rust on a host sets its build folder with the build-
   assert.equal(copies.stdout.trim(), '', 'no app keeps its own copy of the build-folder script (rule 43)');
 });
 
+// nextest writes its store (and its junit.xml) under the workspace's own target/nextest whatever the build folder is (docs/lessons.md:420; runs
+// 11291, 11378, 11415 on Windows), so no workflow reads `$PADDOCK_BUILD_FOLDER/nextest`: every reader of a report goes through `ci test-results`
+// (results_find knows both places). Seen twice (run-test's artifact step, ci.yml's keep comment).
+const buildFolderNextest = (text) =>
+  text
+    .split('\n')
+    .filter((l) => !/^\s*#/.test(l))
+    .filter((l) => /(?:BUILD_FOLDER|build[- ]folder)[^\s/]*\/nextest\b/.test(l));
+
+test('no workflow reads a nextest report from the build folder by path: ci test-results is the one reader', () => {
+  // Positive control: the step run-test.yml had before run 11378 is found.
+  assert.equal(buildFolderNextest('junit="${PADDOCK_BUILD_FOLDER:-}/nextest/ci/junit.xml"').length, 1);
+  assert.equal(buildFolderNextest('# <build folder>/nextest/ci/junit.xml is a comment').length, 0);
+  const files = readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x)).map((x) => join(WORKFLOWS, x));
+  const actions = join(PADDOCK, '.gitea', 'actions');
+  for (const a of readdirSync(actions, { withFileTypes: true })) if (a.isDirectory()) files.push(join(actions, a.name, 'action.yml'));
+  for (const f of files) {
+    const text = read(f);
+    assert.deepEqual(buildFolderNextest(text), [], `${f}: a nextest path under the build folder; read reports through \`./dev ci test-results\``);
+  }
+});
+
 // Run 6365: after stable-workspace linked the macOS work folder, `node <work folder>/.../install-test-browser.mjs` exited 0 and
 // printed nothing. Node gives the main module's import.meta.url its real path, so `import.meta.url === pathToFileURL(argv[1])`
 // was false and main() never ran; the real-browser test then failed with "CHROMIUM_TEST_PATH names no Chrome for Testing".
@@ -1346,7 +1368,7 @@ test('node-caches keeps the caches in the host slot\'s folders, or in a containe
 
 test('the node-caches action keys npm by OS, Node and the lockfile and Angular by the lockfile and the sources, each cache pinned and summarised', () => {
   const action = read(join(ACTIONS, 'node-caches', 'action.yml'));
-  assert.match(action, /key: npm-v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-node-\$\{\{ steps\.node\.outputs\.version \}\}-\$\{\{ hashFiles\('package-lock\.json'\) \}\}\n\s+restore-keys:/, 'npm may fall back to an older cache');
+  assert.match(action, /key: npm-v1\$\{\{ inputs\.key-scope && format\('-\{0\}', inputs\.key-scope\) \|\| '' \}\}-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-node-\$\{\{ steps\.node\.outputs\.version \}\}-\$\{\{ hashFiles\('package-lock\.json'\) \}\}\n\s+restore-keys:/, 'npm may fall back to an older cache');
   const ng = (/id: angular-cache[\s\S]*?(?=\n    - name:)/.exec(action)?.[0] ?? '').replace(/^\s*#.*$/gm, '');
   assert.match(ng, /hashFiles\('package-lock\.json'\)[\s\S]*hashFiles\(format\('\{0\}\/projects\/\*\*'/, 'the Angular key holds the lockfile and the sources');
   assert.match(ng, /restore-keys: \|\n\s+ng-v1-[^\n]*hashFiles\('package-lock\.json'\) \}\}-(?:\n|$)/, 'the Angular cache is content-addressed: an entry of the same lockfile may be restored partly, one of another lockfile never');

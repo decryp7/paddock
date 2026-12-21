@@ -174,6 +174,93 @@ pub enum TestResultsCommand {
     /// Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes
     /// over `junit.xml` (run 10803: a job's five runs left only the last one's report).
     Keep(KeepArgs),
+    /// Copy this job's one fresh `junit.xml` to a file (the `run-test` workflow's artifact), wherever nextest wrote it: the build folder's
+    /// `nextest/ci` or a `target/nextest/ci` of the checkout (run 11391: on Windows the dev tool's report lay in its own `target`).
+    Collect(CollectArgs),
+}
+
+/// Arguments of `dev ci test-results collect`.
+#[derive(Args, Debug)]
+pub struct CollectArgs {
+    /// The checkout (or the workspace folder) to search, as `write --discover` does.
+    #[arg(long)]
+    pub discover: PathBuf,
+    /// The job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well.
+    #[arg(long)]
+    pub build_folder: Option<PathBuf>,
+    /// The file the report is copied to.
+    #[arg(long)]
+    pub to: PathBuf,
+    /// The tests step ran, so a report must exist: finding none is a `::warning::` (the artifact lacks its counts), not a notice.
+    #[arg(long)]
+    pub expect_report: bool,
+}
+
+/// `dev ci test-results collect`, the runner's temp folder from `$RUNNER_TEMP`.
+pub fn collect(a: &CollectArgs) -> Result<Report, CliError> {
+    collect_with(a, std::env::var_os("RUNNER_TEMP").map(PathBuf::from).as_deref())
+}
+
+/// [`collect`] with the runner's temp folder given (the job's start marker is below it). Only a `junit.xml` newer than the marker is this
+/// job's (the build folder and the checkout are kept between jobs); no marker proves nothing, so none is taken. No report is a warning when the tests
+/// ran (`--expect-report`) and a notice when they did not; two different fresh reports, or a folder that cannot be listed, are a warning and
+/// none is copied, never a guess (ER-33).
+pub fn collect_with(a: &CollectArgs, runner_temp: Option<&std::path::Path>) -> Result<Report, CliError> {
+    // No runner temp folder, no marker, and no guess at one (a relative path would name whatever folder the step runs in): nothing is taken.
+    let Some(runner_temp) = runner_temp else {
+        return Ok(Report::new(
+            json!({"collected": false}),
+            "::warning::test-results: RUNNER_TEMP is not set, so nothing proves a report is this job's; none is collected\n".to_string(),
+        ));
+    };
+    let marker = crate::ci_build_jobs::job_start_marker(runner_temp);
+    let found = super::results_find::find_reports(&a.discover, a.build_folder.as_deref());
+    let mut text = String::new();
+    for p in &found.problems {
+        text.push_str(&format!("::warning::test-results: {}\n", p.why));
+    }
+    let mut fresh = Vec::new();
+    for f in found.nextest.iter().filter(|f| f.file_name().is_some_and(|n| n == "junit.xml")) {
+        match stale(f, Some(&marker)) {
+            None => fresh.push(f.clone()),
+            Some(why) => text.push_str(&format!("test-results: {why}\n")),
+        }
+    }
+    if !found.problems.is_empty() {
+        // A folder that could not be listed may hold the report: what was found is not the whole answer (ER-33).
+        text.push_str("::warning::test-results: a folder of the search could not be listed, so no report is collected\n");
+        return Ok(Report::new(json!({"collected": false}), text));
+    }
+    match fresh.as_slice() {
+        [one] => match std::fs::create_dir_all(a.to.parent().unwrap_or(std::path::Path::new("."))).and_then(|()| std::fs::copy(one, &a.to))
+        {
+            Ok(_) => text.push_str(&format!("test-results: collected {} as {}\n", one.display(), a.to.display())),
+            Err(e) => text.push_str(&format!(
+                "::warning::test-results: {} could not be copied to {} ({e})\n",
+                one.display(),
+                a.to.display()
+            )),
+        },
+        [] => text.push_str(&format!(
+            "{}test-results: no fresh nextest `ci` junit.xml under {} or the build folder{}\n",
+            if a.expect_report { "::warning::" } else { "::notice::" },
+            a.discover.display(),
+            if a.expect_report {
+                " although the tests ran: the artifact has no counts"
+            } else {
+                " (the tests did not run)"
+            }
+        )),
+        many => {
+            let names: Vec<String> = many.iter().map(|f| f.display().to_string()).collect();
+            text.push_str(&format!(
+                "::warning::test-results: {} fresh junit.xml files ({}); none is copied, so the artifact has no report\n",
+                many.len(),
+                names.join(", ")
+            ));
+        }
+    }
+    Ok(Report::new(json!({"collected": a.to.is_file()}), text))
 }
 
 /// Arguments of `dev ci test-results keep`.
@@ -1112,5 +1199,121 @@ mod tests {
         assert!(tmp.path().join("on").join(RESULTS_FILE).exists(), "the reporter's file is read");
         write_with(&args("off", false), Some(&runner)).unwrap();
         assert!(!tmp.path().join("off").exists());
+    }
+
+    /// Run 11391 (Windows, `tools/paddock-dev`): the build folder held no report, because nextest wrote `junit.xml` under the workspace's
+    /// own `target/nextest/ci` (its log is `tests/ci-runs/run-11391-windows-collect.log`). The artifact must still get it, but only a report
+    /// newer than the job's start, and never a guess between two.
+    #[test]
+    fn collect_finds_the_report_nextest_wrote_under_the_workspace_target_when_the_build_folder_has_none() {
+        let log = include_str!("../../tests/ci-runs/run-11391-windows-collect.log");
+        let seen = log
+            .lines()
+            .find(|l| l.contains("/tools/paddock-dev/target/nextest/ci/junit.xml"))
+            .expect("the run's listing names the report");
+        let rel = seen.split("Windows-s1/").nth(1).expect("the checkout of slot 1");
+        let tmp = tempfile::tempdir().unwrap();
+        let (checkout, bf, temp) = (
+            tmp.path().join("checkout"),
+            tmp.path().join("target-run-test-s1"),
+            tmp.path().join("runner-temp"),
+        );
+        std::fs::create_dir_all(&bf).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let old = checkout.join(rel);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+            .unwrap();
+        crate::ci_build_jobs::mark_job_start(temp.to_str()).unwrap();
+        let to = tmp.path().join("out/junit.xml");
+        let args = CollectArgs {
+            discover: checkout.join("tools/paddock-dev"),
+            build_folder: Some(bf.clone()),
+            to: to.clone(),
+            expect_report: true,
+        };
+        // An earlier job's report on the kept checkout is left out.
+        let r = collect_with(&args, Some(&temp)).unwrap();
+        assert!(!to.exists() && r.text.contains("older than the job's start"), "{}", r.text);
+        // This job's report, in the workspace's own target, is collected.
+        std::fs::write(&old, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        let r = collect_with(&args, Some(&temp)).unwrap();
+        assert!(to.is_file() && r.text.contains("collected"), "{}", r.text);
+        // A second fresh report (the build folder's) is a warning and nothing is copied over the first.
+        std::fs::remove_file(&to).unwrap();
+        std::fs::create_dir_all(bf.join("nextest/ci")).unwrap();
+        std::fs::write(
+            bf.join("nextest/ci/junit.xml"),
+            include_str!("../../tests/ci-runs/nextest-junit-r1.xml"),
+        )
+        .unwrap();
+        let r = collect_with(&args, Some(&temp)).unwrap();
+        assert!(
+            !to.exists() && r.text.contains("::warning::") && r.text.contains("2 fresh junit.xml"),
+            "{}",
+            r.text
+        );
+        // No marker proves nothing: nothing is taken.
+        let bare = tempfile::tempdir().unwrap();
+        let r = collect_with(&args, Some(bare.path())).unwrap();
+        assert!(!to.exists() && r.text.contains("no job start marker"), "{}", r.text);
+        // No runner temp folder at all: no relative fallback, a warning.
+        let r = collect_with(&args, None).unwrap();
+        assert!(
+            !to.exists() && r.text.contains("::warning::") && r.text.contains("RUNNER_TEMP is not set"),
+            "{}",
+            r.text
+        );
+    }
+
+    /// The tests ran (`--expect-report`) and the log is there, but nothing fresh is: a warning, never a quiet notice; a report of another
+    /// run beside it (`junit-all-features.xml`, kept by `test-results keep`) is not this run's report and is not counted.
+    #[test]
+    fn collect_warns_when_the_tests_ran_and_no_report_is_found_and_never_counts_a_kept_report() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, temp) = (tmp.path().join("ws"), tmp.path().join("runner-temp"));
+        std::fs::create_dir_all(ws.join("target/nextest/ci")).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        crate::ci_build_jobs::mark_job_start(temp.to_str()).unwrap();
+        std::fs::write(temp.join("nextest.log"), "Summary: 1 test run: 1 passed\n").unwrap();
+        std::fs::write(
+            ws.join("target/nextest/ci/junit-all-features.xml"),
+            include_str!("../../tests/ci-runs/nextest-junit-r1.xml"),
+        )
+        .unwrap();
+        let to = tmp.path().join("out/junit.xml");
+        let mut args = CollectArgs {
+            discover: ws.clone(),
+            build_folder: None,
+            to: to.clone(),
+            expect_report: true,
+        };
+        let r = collect_with(&args, Some(&temp)).unwrap();
+        assert!(!to.exists(), "a kept report is not the run's report");
+        assert!(
+            r.text.contains("::warning::") && r.text.contains("although the tests ran"),
+            "{}",
+            r.text
+        );
+        // The tests did not run: a notice.
+        args.expect_report = false;
+        let r = collect_with(&args, Some(&temp)).unwrap();
+        assert!(r.text.contains("::notice::") && !r.text.contains("::warning::"), "{}", r.text);
+        // A place of the search that cannot be listed (a file where the folder should be): the answer is not whole, nothing is collected.
+        let odd = tmp.path().join("odd");
+        std::fs::create_dir_all(odd.join("target/nextest")).unwrap();
+        std::fs::write(odd.join("target/nextest/ci"), "not a folder").unwrap();
+        args.discover = odd;
+        let r = collect_with(&args, Some(&temp)).unwrap();
+        assert!(
+            !to.exists() && r.text.contains("cannot be listed") && r.text.contains("no report is collected"),
+            "{}",
+            r.text
+        );
     }
 }

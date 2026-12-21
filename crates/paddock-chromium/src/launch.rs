@@ -1245,7 +1245,11 @@ fn process_liveness(process: &Mutex<Supervised>, dir: &Path) -> Liveness {
 /// What every later command of the browser `process` is waited for with (user decision 763): its process tree (or the test's CPU
 /// sampler) and its DevTools messages, on the browser's clock.
 fn browser_watch(process: &Mutex<Supervised>, opts: &LaunchOptions) -> crate::cdp::Watch {
-    let id = lock(process).process();
+    watch_of(lock(process).process(), opts)
+}
+
+/// The watch of a browser whose process is `id`: its limits are the shared [`paddock_proc::STALL`] and [`paddock_proc::SPIN`].
+fn watch_of(id: Option<ProcessId>, opts: &LaunchOptions) -> crate::cdp::Watch {
     let sampler = opts.cpu_sampler.clone();
     crate::cdp::Watch {
         progress: Arc::new(move || browser_progress(id, sampler.as_ref())),

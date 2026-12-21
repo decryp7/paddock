@@ -983,9 +983,9 @@ jobs:
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
-      # npm's download cache on the Windows host (node-caches keeps it elsewhere): the job slot's kept folder npm-s<n>.
+      # npm's download cache on the Windows host (node-caches keeps it elsewhere): the job slot's kept folder npm-s<n>. Not on a tag (rule 78).
       - name: npm cache (Windows)
-        if: runner.os == 'Windows'
+        if: ${{ runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/') }}
         working-directory: .
         run: |
           dir="$(bash conformance/ci/kit.sh isolation path npm)"
@@ -1071,12 +1071,21 @@ jobs:
       # on disk. A finished node_modules per package-lock.json lives in the job slot's kept folder node-modules and is linked into the
       # job's checkout (a directory junction); npm ci runs only when the lockfile changed. The last step removes the
       # junction, so no cleanup ever walks into the shared copy (a junction a killed job left is removed here first).
+      # Not on a tag (rule 78): the kept node_modules is written by branch runs. A tag removes a junction a killed job left (only the link,
+      # never its target) and the build step runs a fresh npm ci.
       - name: Reuse node_modules for this lockfile (Windows)
-        if: runner.os == 'Windows'
+        if: ${{ runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/') }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: bash apps/debrief/scripts/ci/windows-node-modules.sh link
+
+      - name: No kept node_modules on a tag (Windows)
+        if: ${{ runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/') }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: bash apps/debrief/scripts/ci/windows-node-modules.sh unlink
 
       - name: Debug app binary
         if: runner.os != 'macOS'

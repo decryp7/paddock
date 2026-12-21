@@ -5126,6 +5126,19 @@ landing like 50 (205 to 220 s) falls to about 90 s with `goldens` (71 s) as the 
 only (`c99-clippy-fixture:70`, `ci-scripts:171` and `:532`, `dyno-helper-sign:197`, `macos-verify-bundle`); they run in a builder's push only when the change reaches conformance, on the
 branch as pushed. On a merge made by `land` they don't run.
 
+## Kept npm and Angular caches for the Linux bundle jobs (2026-12-21, perf/bundle-node-caches)
+
+Before (ci.yml run 11293, the two Linux `bundle` jobs, which have no node-caches step): `npm ci` took 53 s (job 82102, line
+`added 956 packages, and audited 968 packages in 53s`) and 43 to 53 s in the second job (82105); the same step takes 8 to 24 s in the
+jobs that restore the npm cache (the 166 MB cache restores in 0.4 to 1 s, so `npm ci` is only unpacking and linking).
+
+After: **not measured yet.** A trial is a member run and plans no installers, so the `bundle` job cannot run in a trial (a known limit,
+decision 845); the first real run is the branch's landing run. Read it there, in both Linux bundle jobs: the `Cache summary` lines
+(`- npm cache ...: restored: exact hit | partial hit | miss; saved: not by this job`, and the Angular one) and the `added N packages,
+and audited N packages in Ns` line of `bundle.sh`'s `npm ci`. The bundle jobs install a subset, so they keep their own npm key (`key-scope: bundle`): the first run of the branch can only miss it,
+the second hits. The garage image may lack curl or zstd, or reach to the cache service, in which case
+`PADDOCK_ACTIONS_CACHE_DOWN` skips the steps and the summary says so.
+
 ## Kept Cargo downloads on a Linux lane (2026-12-21, perf/keep-package-downloads)
 
 **Question.** How much of a Linux job's time is Cargo downloading crates into a fresh container, and what does keeping `registry/index` and `registry/cache` in the

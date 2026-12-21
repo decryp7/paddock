@@ -113,6 +113,54 @@ pub fn push_check_args(tree_tool: &str) -> Vec<String> {
     .into()
 }
 
+/// The two parents of `head` in the one line `git rev-list --parents -n 1 <head>` prints (`<head> <parent> <parent>`); `None` for a commit
+/// with any other number of parents.
+fn merge_parents<'a>(line: &'a str, head: &str) -> Option<(&'a str, &'a str)> {
+    let mut words = line.split_whitespace();
+    if !words.next().is_some_and(|h| h == head) {
+        return None;
+    }
+    let (a, b) = (words.next()?, words.next()?);
+    words.next().is_none().then_some((a, b))
+}
+
+/// The spec of `land`'s own merge of main (`main` is main's full commit) into `branch`: the one place its subject and trailers are
+/// built, read by [`LandWorld::merge_main`] to make the merge and by [`is_lands_merge_message`] to know it again (ER-22).
+fn lands_merge_spec<'a>(branch: &str, main: &'a str) -> crate::merge_check::tool_merge::Spec<'a> {
+    crate::merge_check::tool_merge::Spec {
+        what: "land",
+        subject: format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]),
+        member: "origin/main",
+        member_sha: main,
+        relands: &[],
+        known: Vec::new(),
+        extra: Vec::new(),
+    }
+}
+
+/// Whether a commit message carries a marker that makes CI skip the commit (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`,
+/// `[actions skip]`, in any letter case: the list of `conformance/ci/request-tag.mjs`).
+fn has_ci_skip_marker(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"]
+        .iter()
+        .any(|m| lower.contains(m))
+}
+
+/// Whether `message` is exactly the one `land`'s own merge of main writes for `branch`: the message `merge_main` builds from the same
+/// spec (`main_parent` is main's full commit) with `answers` as the lines the merge check regenerated for that merge (`answer_lines`, the
+/// one owner of them: `Reverted:` and the `Hunks-dropped:` lines carried from the member's own commits), byte for byte. Any other text,
+/// trailer (in any letter case), `Co-Authored-By` or CI skip marker, in the message or in an answer, makes it a different message.
+pub fn is_lands_merge_message(message: &str, branch: &str, main_parent: &str, answers: &[String]) -> bool {
+    if main_parent.len() < 9 || has_ci_skip_marker(message) || answers.iter().any(|l| has_ci_skip_marker(l)) {
+        return false;
+    }
+    let spec = lands_merge_spec(branch, main_parent);
+    let mut lines = spec.lines();
+    lines.extend(answers.iter().cloned());
+    message.trim_end() == spec.message(&lines).trim_end()
+}
+
 /// What a passing slim push check says for its step's end event: the rows it left to the landing CI run (the `skip` lines of its table
 /// whose reason starts with [`crate::pre_push::skip::LANDING_CI_PREFIX`]) and its own summary line. Never "passed" for a left-out row (ER-33).
 pub fn push_check_detail(log: &str) -> String {
@@ -504,6 +552,61 @@ impl Ports for Real {
         }
     }
 
+    fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String> {
+        let root = self.root.clone();
+        let line = self.git_list("head-parents", &root, &["rev-list", "--parents", "-n", "1", head])?;
+        let Some((p1, p2)) = merge_parents(&line, head) else {
+            return Ok(false);
+        };
+        let (cleared_parent, other) = match (p1.starts_with(cleared), p2.starts_with(cleared)) {
+            (true, false) => (p1, p2),
+            (false, true) => (p2, p1),
+            _ => return Ok(false),
+        };
+        // The other parent is something main already holds (is-ancestor `other` `main`).
+        if !self.holds(main, other)? {
+            return Ok(false);
+        }
+        let message = self.git_ok("head-message", &root, &["log", "-1", "--format=%B", head])?;
+        // The answers the merge check gives this merge: asked through the one entry (`tool_merge::merge`) of a commit with the same parents
+        // and tree and the message before any answer, as `merge_main` asked them (an answered finding is no finding).
+        let spec = lands_merge_spec(branch, other);
+        let tree = self.git_ok("head-tree", &root, &["rev-parse", "--verify", &format!("{head}^{{tree}}")])?;
+        let mut maker = crate::merge_check::tool_merge::TreeMaker {
+            git: |args: &[&str]| {
+                let ran = self.git("answer-probe", &root, args, GIT_MAX)?;
+                Ok(crate::merge_check::tool_merge::Ran {
+                    ok: ran.code == Some(0),
+                    out: ran.text(),
+                    err: String::new(),
+                })
+            },
+            tree,
+            first: p1.to_string(),
+            second: p2.to_string(),
+        };
+        let answers =
+            match crate::merge_check::tool_merge::merge(&mut maker, &root, &spec, &crate::merge_check::answer_lines, &mut |_, _| ())? {
+                crate::merge_check::tool_merge::Merged::Made { answered, .. } => answered,
+                _ => return Ok(false),
+            };
+        if !is_lands_merge_message(&message, branch, other, &answers) {
+            return Ok(false);
+        }
+        let ran = self.git("merge-tree", &root, &["merge-tree", "--write-tree", cleared_parent, other], GIT_MAX)?;
+        if ran.code != Some(0) {
+            // A conflict (exit 1): the two do not merge cleanly, so `head` is not their merge.
+            return if ran.code == Some(1) {
+                Ok(false)
+            } else {
+                Err(ran.why("git merge-tree --write-tree"))
+            };
+        }
+        let merged = ran.text().lines().next().unwrap_or("").trim().to_string();
+        let tree = self.git_ok("head-tree", &root, &["rev-parse", "--verify", &format!("{head}^{{tree}}")])?;
+        Ok(merged.len() == 40 && merged == tree)
+    }
+
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
         // A fixed slot (`land-1`, `land-2`), switched to the commit and kept (decision 788 a): its path is in the compile cache's base list and
         // its build folders stay warm. The lock is held until this world ends.
@@ -545,19 +648,11 @@ impl Ports for Real {
     }
 
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
-        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan, Spec};
+        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan};
         let wt = self.wt()?.to_path_buf();
         // The one entry for a tool's merge (user decision 337): its message, the branch's own `Reverted:` answers read from the merge as
         // made, and the merge drivers of `.gitattributes`. The member trailer names origin/main, as the subject did for merges by hand.
-        let spec = Spec {
-            what: "land",
-            subject: format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]),
-            member: "origin/main",
-            member_sha: main,
-            relands: &[],
-            known: Vec::new(),
-            extra: Vec::new(),
-        };
+        let spec = lands_merge_spec(branch, main);
         let drivers = crate::merge_drivers::merge_prefix(&wt, crate::git::driver_exe().as_deref())?;
         let max = self.max;
         let log = self.logs.join(format!("{:02}-merge-main.log", self.seq + 1));
@@ -1304,8 +1399,17 @@ fn left_clean(r: &mut Real, wt: &Path) -> Result<(), String> {
     }
 }
 
-/// The run folders kept under `<state>/land/` (docs/kept-folders.toml, entry pre-push-state): older ones are pruned at each start.
+/// The run folders under `<state>/land/` that always stay (docs/kept-folders.toml, entry pre-push-state).
 pub const KEEP_RUNS: usize = 20;
+
+/// What `<state>/land/` keeps (decision 618; decision 834 of 2026-12-20): the newest [`KEEP_RUNS`] always, and older ones for 14 days,
+/// while all of them together take at most 4 GiB. It keeps more than "the newest 20", never fewer; a folder goes at each start of a
+/// landing, and a landing that is running is never pruned.
+pub const RETENTION: crate::pre_push::exec::Retention = crate::pre_push::exec::Retention {
+    newest: KEEP_RUNS,
+    max_age: std::time::Duration::from_secs(14 * 24 * 3600),
+    max_bytes: Some(4 * 1024 * 1024 * 1024),
+};
 
 /// Where a run's step logs and events go: `<state>/land/<run id>/`.
 pub fn run_folder(root: &Path, id: &str) -> PathBuf {
@@ -1313,11 +1417,11 @@ pub fn run_folder(root: &Path, id: &str) -> PathBuf {
 }
 
 /// Claims this run's folder (its owner file holds this process's pid, so no prune takes it while it runs) and prunes the folders beyond
-/// the newest [`KEEP_RUNS`], through the push gate's own pruner (ER-22, ER-51: a kept folder has a cap and an eviction).
+/// the [`RETENTION`], through the push gate's own pruner (ER-22, ER-51: a kept folder has a cap and an eviction).
 pub fn claim_and_prune(folder: &Path) {
     crate::pre_push::exec::claim_run_logs(folder);
     if let Some(parent) = folder.parent() {
-        crate::pre_push::exec::prune_run_logs(parent, KEEP_RUNS);
+        crate::pre_push::exec::prune_run_logs_aged(parent, &RETENTION);
     }
 }
 
@@ -1418,6 +1522,224 @@ mod tests {
         );
         assert!(slot_dir.join("saved-during-the-wait.txt").exists());
         assert!(p.slot.is_none(), "the lock is let go");
+    }
+
+    /// A cleared head the branch no longer has, because an earlier `land` run pushed the merge of main into it, is accepted only by content:
+    /// two parents, one the cleared commit, the other held by main, and the tree equal to their clean merge. Controls: a merge with an edit
+    /// folded in, a merge of a commit main does not hold, and a plain commit on the cleared head are all refused.
+    #[test]
+    fn a_merge_of_main_into_the_cleared_head_is_accepted_by_its_content_and_nothing_else_is() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let mut p = ports_at(dir, logs.path());
+        let main = git_in(dir, &["rev-parse", "main"]);
+        let x = git_in(dir, &["rev-parse", "fix/x"]);
+        let cleared = &x[..10];
+        // The message `land` writes for `branch`: the subject and trailers of its spec, as `merge_main` builds them.
+        let message = |branch: &str| {
+            format!(
+                "Merge origin/main ({}) into {branch}\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n",
+                &main[..9]
+            )
+        };
+        git_in(dir, &["checkout", "-q", "fix/x"]);
+        // The pure merge, as `land` makes it.
+        git_in(
+            dir,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                &format!(
+                    "Merge origin/main ({}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}",
+                    &main[..9]
+                ),
+                "main",
+            ],
+        );
+        let pure = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            p.merges_cleared(&pure, cleared, &main, "fix/x").unwrap(),
+            "the merge main into the cleared head"
+        );
+        assert!(p.merges_cleared(&pure, &x, &main, "fix/x").unwrap(), "a full sha as well");
+        // The cleared commit itself is not a merge, and neither is a commit on top of the merge.
+        assert!(!p.merges_cleared(&x, cleared, &main, "fix/x").unwrap());
+        std::fs::write(dir.join("c.txt"), "more\n").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "fix: more"]);
+        let on_top = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            !p.merges_cleared(&on_top, cleared, &main, "fix/x").unwrap(),
+            "a plain commit on the merge"
+        );
+        // The control for the message: the very same merge content under another subject is refused.
+        git_in(dir, &["checkout", "-q", "-B", "worded", &x]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main [skip ci]", "main"]);
+        let worded = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            !p.merges_cleared(&worded, cleared, &main, "fix/x").unwrap(),
+            "another subject, same content"
+        );
+        // The very same merge with an answer line the check does not regenerate for it (a `Reverted:` that explains nothing, and one
+        // carrying a skip marker): refused, though the merge's content is the clean one.
+        for (n, extra) in ["Reverted: a.txt: why", "Reverted: a.txt: [ci skip]", "Hunks-dropped: a.txt: why"]
+            .into_iter()
+            .enumerate()
+        {
+            git_in(dir, &["checkout", "-q", "-B", &format!("answered{n}"), &x]);
+            git_in(
+                dir,
+                &["merge", "-q", "--no-ff", "-m", &format!("{}{extra}\n", message("fix/x")), "main"],
+            );
+            let answered = git_in(dir, &["rev-parse", "HEAD"]);
+            assert!(!p.merges_cleared(&answered, cleared, &main, "fix/x").unwrap(), "{extra}");
+        }
+        // The same merge with an edit folded in: its tree is not the clean merge of its parents.
+        git_in(dir, &["checkout", "-q", "-B", "edited", &x]);
+        git_in(dir, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        std::fs::write(dir.join("smuggled.txt"), "not in either parent\n").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", &message("fix/x")]);
+        let edited = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            !p.merges_cleared(&edited, cleared, &main, "fix/x").unwrap(),
+            "an edit folded into the merge"
+        );
+        // The merge made the other way round (main first, the cleared commit second) is the same merge.
+        git_in(dir, &["checkout", "-q", "-B", "reversed", "main"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", &message("fix/x"), &x]);
+        let reversed = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            p.merges_cleared(&reversed, cleared, &main, "fix/x").unwrap(),
+            "the cleared commit as the second parent"
+        );
+        // Two parents that do not merge cleanly (fix/y and main both change a.txt) are no clean merge, and that is an answer, not an error.
+        let y = git_in(dir, &["rev-parse", "fix/y"]);
+        git_in(dir, &["checkout", "-q", "-B", "conflicting", &y]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-s", "ours", "-m", &message("fix/y"), "main"]);
+        let conflicting = git_in(dir, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            p.merges_cleared(&conflicting, &y, &main, "fix/y"),
+            Ok(false),
+            "a merge of parents that conflict"
+        );
+        // A merge of a commit main does not hold (a branch of its own).
+        git_in(dir, &["checkout", "-q", "-B", "other", &x]);
+        git_in(
+            dir,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                &format!("Merge origin/main ({}) into fix/x", &main[..9]),
+                "fix/y",
+            ],
+        );
+        let other = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            !p.merges_cleared(&other, cleared, &main, "fix/x").unwrap(),
+            "the other parent is not main's"
+        );
+    }
+
+    /// The parents of a commit are read from the one line `rev-list --parents` prints; any other count is no merge of two.
+    #[test]
+    fn merge_parents_reads_exactly_two() {
+        assert_eq!(merge_parents("h a b", "h"), Some(("a", "b")));
+        assert_eq!(merge_parents("h a", "h"), None);
+        assert_eq!(merge_parents("h", "h"), None);
+        assert_eq!(merge_parents("h a b c", "h"), None);
+        assert_eq!(merge_parents("x a b", "h"), None);
+    }
+
+    /// Only the message `land`'s own merge writes counts for a cleared head: its subject names main's commit and the branch, its trailers are
+    /// the spec's, and what follows is exactly the answers the merge check regenerates for that merge (`Reverted:` and the `Hunks-dropped:`
+    /// lines carried from the member's own commits), never a CI skip marker, never another line.
+    #[test]
+    fn only_lands_own_merge_message_is_accepted() {
+        let main = "0123456789abcdef0123456789abcdef01234567";
+        let spec_msg = format!("Merge origin/main (012345678) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n");
+        let none: Vec<String> = Vec::new();
+        assert!(is_lands_merge_message(&spec_msg, "fix/x", main, &none));
+        // The answers the check regenerated, written in its order: `Reverted:` and a carried `Hunks-dropped:` line.
+        let answers = vec![
+            "Reverted: a.txt: why".to_string(),
+            "Hunks-dropped: b/c.rs: the branch removed it on purpose".to_string(),
+        ];
+        let answered = format!("{spec_msg}{}\n", answers.join("\n"));
+        assert!(
+            is_lands_merge_message(&answered, "fix/x", main, &answers),
+            "carried Hunks-dropped lines are the merge's own"
+        );
+        let bad_cases = [
+            ("Merge main\n".to_string(), none.clone()),
+            ("Merge origin/main (012345678) into fix/x\n".to_string(), none.clone()),
+            (
+                format!("Merge origin/main (012345678) into fix/y\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
+                none.clone(),
+            ),
+            (
+                format!("Merge origin/main (999999999) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
+                none.clone(),
+            ),
+            (spec_msg.replace("fix/x\n", "fix/x [skip ci]\n"), none.clone()),
+            (format!("{spec_msg}body [skip ci]\n"), none.clone()),
+            (format!("{spec_msg}[ci skip]\n"), none.clone()),
+            (format!("{spec_msg}[NO CI]\n"), none.clone()),
+            (format!("{spec_msg}[skip actions]\n"), none.clone()),
+            (format!("{spec_msg}[actions skip]\n"), none.clone()),
+            (format!("{spec_msg}Co-Authored-By: someone <a@b.c>\n"), none.clone()),
+            (format!("{spec_msg}Paddock-Reland: r1\n"), none.clone()),
+            (format!("{spec_msg}paddock-reland: r1\n"), none.clone()),
+            (format!("{spec_msg}paddock-member: fix/z\n"), none.clone()),
+            (format!("{spec_msg}Paddock-Trial-Activate: dyno\n"), none.clone()),
+            (format!("{spec_msg}\nfree text\n"), none.clone()),
+            (spec_msg.replace("Member: main\n", "Member: fix/z\n"), none.clone()),
+            (spec_msg.replace(main, "ffffffffffff"), none.clone()),
+            (spec_msg.replace("Paddock-Member:", "paddock-member:"), none.clone()),
+            // A line the check does not regenerate, whatever its shape, is not the merge's own.
+            (format!("{spec_msg}Reverted: a.txt: why\n"), none.clone()),
+            (format!("{spec_msg}Hunks-dropped: a.txt: why\n"), none.clone()),
+            // Answers the message lacks, in another order, or changed.
+            (spec_msg.clone(), answers.clone()),
+            (format!("{spec_msg}{}\n{}\n", answers[1], answers[0]), answers.clone()),
+            (
+                format!("{spec_msg}Reverted: a.txt: other why\nHunks-dropped: b/c.rs: x\n"),
+                answers.clone(),
+            ),
+            (format!("{answered}Reverted: z.txt: more\n"), answers.clone()),
+            (format!("{}{}\n", spec_msg.trim_end(), answers[0]), vec![answers[0].clone()]),
+        ];
+        for (bad, regenerated) in &bad_cases {
+            assert!(
+                !is_lands_merge_message(bad, "fix/x", main, regenerated),
+                "{bad:?} against {regenerated:?}"
+            );
+        }
+        // The same answer carrying a skip marker is refused even when the check regenerated exactly that line.
+        let marked = vec!["Reverted: a.txt: [ci skip]".to_string()];
+        assert!(
+            !is_lands_merge_message(&format!("{spec_msg}{}\n", marked[0]), "fix/x", main, &marked),
+            "a skip marker in an answer"
+        );
+        let marked_hunks = vec!["Hunks-dropped: a.txt: [skip ci] reason".to_string()];
+        assert!(!is_lands_merge_message(
+            &format!("{spec_msg}{}\n", marked_hunks[0]),
+            "fix/x",
+            main,
+            &marked_hunks
+        ));
+        // A main commit of fewer than nine characters names nothing (the subject carries nine); nine is the shortest that does.
+        let short8 = &main[..8];
+        let short_msg = format!("Merge origin/main ({short8}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {short8}\n");
+        assert!(!is_lands_merge_message(&short_msg, "fix/x", short8, &none), "eight characters");
+        let nine = &main[..9];
+        let nine_msg = format!("Merge origin/main ({nine}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {nine}\n");
+        assert!(is_lands_merge_message(&nine_msg, "fix/x", nine, &none), "nine characters");
     }
 
     /// P1-3: the second `prepare` of one landing (round 2, after main moved) reuses the slot this world holds; with one slot a second claim
@@ -2195,5 +2517,27 @@ a7\trefs/heads/main
         let log = std::fs::read_to_string(&calls).unwrap();
         let lines: Vec<&str> = log.lines().map(str::trim).collect();
         assert_eq!(lines, ["merge check abc123 fed987 --no-generators", "merge check def456"], "{log}");
+    }
+
+    /// Decision 618: a landing's folder is kept 14 days whatever their number, so 21 folders with the oldest one day old lose none.
+    #[test]
+    fn claim_and_prune_keeps_a_day_old_folder_beyond_the_newest_twenty() {
+        let root = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let mut made = Vec::new();
+        for i in 0..21u64 {
+            let d = root.path().join(format!("land-{i:02}"));
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("events.clef"), "x").unwrap();
+            // Oldest first: the first is a day old, the rest minutes.
+            let age = if i == 0 { 24 * 3600 } else { (21 - i) * 60 };
+            paddock_testkit::file_time::set_folder_time(&d, now - std::time::Duration::from_secs(age));
+            made.push(d);
+        }
+        let mine = root.path().join("land-new");
+        std::fs::create_dir(&mine).unwrap();
+        claim_and_prune(&mine);
+        assert!(made.iter().all(|d| d.exists()), "no folder under 14 days old is removed: {made:?}");
+        assert!(mine.exists());
     }
 }

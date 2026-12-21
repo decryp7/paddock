@@ -13,6 +13,9 @@ inputs:
   upload:
     description: "`true` uploads apps/<app>/dist/* as the artifact `paddock-<app>-<runner os>` (a tag's release job reads it); anything else publishes nothing."
     default: "false"
+  node-caches:
+    description: "`true` restores npm's download cache and the UI's Angular build cache on the Linux leg of a branch run, through the node-caches action (under the npm key of its own, `key-scope: bundle`: a bundle job installs a subset of the packages, which must not be saved under the key the full-install jobs share). On a tag the action itself restores and saves nothing (rule 78, ADR 0085 section 4), whatever this input says. The host legs use the runner user's own npm cache and ignore it (run 11293 jobs 82102 and 82105, the Linux legs, spent 46 to 53 s in `npm ci` against 8 to 24 s in the jobs that restore a cache)."
+    default: "false"
 runs:
   using: composite
   steps:
@@ -70,6 +73,16 @@ runs:
       if: runner.os == 'Linux'
       with:
         node-version: 24
+
+    # Linux only, after the toolchain choice above (the tool cache hashes with rustc) and Node: npm's download cache and the UI's Angular cache,
+    # keyed by the lockfile, kept under its own npm key (`key-scope: bundle`: this job installs a subset, which must not be saved under the key the full-install jobs restore); the build below runs `npm ci` from
+    # it. On a tag the node-caches action itself does nothing (its guard, rule 78).
+    - uses: ./.gitea/actions/node-caches
+      if: runner.os == 'Linux' && inputs.node-caches == 'true'
+      with:
+        angular-dir: ui
+        name: bundle-${{ inputs.app }}
+        key-scope: bundle
 
     # The About page's commit and date (plan X10): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for option_env!.
     - uses: ./.gitea/actions/build-env
