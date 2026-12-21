@@ -293,7 +293,6 @@ fn out_of_files(for_accept: bool) {
     use paddock_ipc::Host;
     use paddock_ipc::endpoint::Stream;
     use paddock_ipc::frame::{self, Frame};
-    use std::time::Duration;
     let limit = FrameLimit::default();
     let mut host = Host::listen(limit, ProtocolVersion::UNVERSIONED).unwrap();
     let mut fillers = fill_descriptors();
