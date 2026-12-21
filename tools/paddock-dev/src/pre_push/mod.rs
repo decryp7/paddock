@@ -603,7 +603,6 @@ fn command_in(
         node_env_problem(cfg!(windows) && work != root, &|p| std::fs::read_to_string(work.join(p)).ok())
     };
     facts.member_gate = args.member_gate;
-    facts.land_set = args.set == train_split::RowSet::Land;
     facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());
     if let Some(t) = &facts.tree_exe {
         notes.push(format!(
@@ -2175,7 +2174,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         conformance_env: None,
         windows_clippy: windows,
         member_gate: false,
-        land_set: false,
         kept_targets: None,
         pitwall_tests: tests,
         dev_exe: ex.dev_program(),

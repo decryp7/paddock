@@ -122,6 +122,7 @@ jobs:
 
       # The same checks as the tool's (run_test::parse), before anything uses an input: a run started by hand from the web page too.
       - name: Check the inputs
+        id: inputs
         env:
           OS: ${{ inputs.os }}
         run: |
@@ -199,6 +200,7 @@ jobs:
 
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests (stress)
+        id: tests
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
         env:
@@ -242,18 +244,22 @@ jobs:
           set -o pipefail
           ./dev ci browser-repeat --app "$APP" --spec "$SPEC" --project "$PROJECT" --repeats "$STRESS" --output "$RUNNER_TEMP/run-test-results/playwright" 2>&1 | tee "$RUNNER_TEMP/run-test-results/playwright.log"
 
-      # The JUnit report of the run (the profile's `junit` path under the workspace's target folder), beside the log, for the artifact.
+      # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
+      # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
+      # is forbidden here, C-test ci-actions), so the report is looked for there and in the build folder's `nextest/ci`;
+      # only one newer than the job's start counts (`ci test-results collect`, which leaves the artifact without a report, with a
+      # warning, when it finds none or two).
       - name: Collect the results
-        if: always() && inputs.app == ''
+        # Only after the input check passed (a bad `workspace` must not reach a path outside the checkout); a missing report is a warning
+        # when the tests step ran (`--expect-report`), never a quiet notice.
+        if: always() && steps.inputs.outcome == 'success' && inputs.app == ''
         env:
           ACTIONS_RUNTIME_TOKEN: ''
+          TESTS_RAN: ${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
-          # nextest writes its store under <workspace>/target/nextest whatever `build.target-dir` says (docs/lessons.md), so the path is the
-          # workspace's, not the build folder's (four green Windows runs logged "no JUnit report" from the build folder).
-          junit="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE/target/nextest/ci/junit.xml"
-          if [ -f "$junit" ]; then cp "$junit" "$RUNNER_TEMP/run-test-results/junit.xml"
-          else echo "::notice::no JUnit report at '$junit' (the profile writes none, or the tests did not run)"; fi
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-results collect --discover "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE" \
+            ${PADDOCK_BUILD_FOLDER:+--build-folder "$PADDOCK_BUILD_FOLDER"} ${TESTS_RAN:+--expect-report} --to "$RUNNER_TEMP/run-test-results/junit.xml"
 
       - id: save-results
         if: always()

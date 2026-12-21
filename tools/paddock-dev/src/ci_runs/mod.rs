@@ -51,7 +51,7 @@ pub mod schedule_skip;
 pub mod slow_record;
 pub mod step_log;
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 pub mod time;
 pub mod trace;
 pub mod triage;
