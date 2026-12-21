@@ -5028,6 +5028,32 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
 
+## 2026-12-20: Test results search: one bounded walk of the checkout (`ci test-results write --discover`, perf/test-results-write)
+
+- **Before (measured, CI run 11200, landing 51's ci.yml, Windows runner, job `crate (windows-latest)`, job 81305):** the `job-record` action's
+  "Write the test results" step took 56 s (13:47:20.8 to 13:48:17.2, then the upload): two `find "$root" -maxdepth 6` listings, then
+  `./dev ci test-results write` on 5 nextest files (5347 lines). The same step in `paddock-dev (windows-latest)` (job 81301, 1 file, 1238
+  lines) took 2.8 s in all, and in the Mac and Linux crate jobs the record and results steps together took 2 to 6 s.
+- **Cause: likely, not proven.** The log of job 81305 names the reports as `...\.paddock-ci\src\paddock-checkout-Windows-s3/crates/target/nextest/ci/junit-*.xml`,
+  so `crates/target` lies inside the checkout the two listings of it walk (unless that folder is a link: not checked), and the 20 s between the
+  step's two `bash.exe` warnings (13:47:20.86 and 13:47:40.80) fits them. The third `find`, over `$PADDOCK_BUILD_FOLDER` (the kept build folder, to
+  four levels), is a suspect of equal weight: it is the same folder when the build folder is `crates/target`. The split between the three listings,
+  the start of `./dev` from the wrong folder (the step had no working directory) and the tool's reading of the files is **not measured**: the time
+  lines this change adds show it in the next real run.
+- **Change:** the tool finds the reports itself (`ci_runs/results_find.rs`): `<build folder>/[<folder>/]nextest/ci/junit*.xml`, every
+  `target/nextest/ci/junit*.xml` and one folder below `target` (`llvm-cov-target`), `target` at depth 1 to 4 (a demo's `apps/<demo>/src-tauri/target`
+  is at 4; neither the old nor the new search reached it before this change), and every `.angular/vitest-results/vitest-*.json`; it never enters
+  `node_modules`, `.git`, `target` or `.angular` otherwise and follows no link. Its output names the search (milliseconds, folders read, files
+  found) and each file (bytes, read and parse milliseconds); a folder or a report that exists and cannot be read is a `::warning::` with its path and
+  a `problem` line of that tool. The step also runs from the kept clone (`working-directory`), as the other steps do.
+- **Bound (test, a count and no clock):** a checkout with 0 and with 300 folders in each of `target/debug/deps`, `node_modules` and a build
+  folder beside it reads the same number of folders (exactly 25); a full walk of the larger one reads over 1500.
+- **After:** to come from the real run (the step's own time lines); not measured yet.
+- **A copy of the same mechanism, left as it is:** `conformance/ci/kept-clone.sh:172` (`unlink_caches`) searches the kept clone with
+  `find "$stable" -maxdepth 6 -path '*/.angular/cache' -not -path '*/node_modules/*' -not -path "$stable/.git/*"`; `-not -path` does not prune, so
+  it still walks `node_modules`. It runs only when a clone is created. `ci_host/kept_clone.rs` (`angular_cache_links`) is the Rust copy. Fix it
+  where that script moves to Rust, with the Rust walk as the one implementation.
+
 ## 2026-12-20: the merge-check row of the push (fix/push-checks-every-merge)
 
 - **What:** `./dev merge check --no-generators <merge>... ` or `--range <base>..<tip>` (the merges the range holds that `origin/main` lacks), four
