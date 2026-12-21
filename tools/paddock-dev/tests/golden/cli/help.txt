@@ -348,8 +348,9 @@ The test results of the job that is ending (user decision 398): `write` turns th
 Usage: dev ci test-results [OPTIONS] <COMMAND>
 
 Commands:
-  write  Turn the native reports of this job's test tools into the one `results.jsonl` the readers read (the `job-record` action runs it)
-  keep   Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes over `junit.xml` (run 10803: a job's five runs left only the last one's report)
+  write    Turn the native reports of this job's test tools into the one `results.jsonl` the readers read (the `job-record` action runs it)
+  keep     Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes over `junit.xml` (run 10803: a job's five runs left only the last one's report)
+  collect  Copy this job's one fresh `junit.xml` to a file (the `run-test` workflow's artifact), wherever nextest wrote it: the build folder's `nextest/ci` or a `target/nextest/ci` of the checkout (run 11391: on Windows the dev tool's report lay in its own `target`)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -387,6 +388,18 @@ Options:
       --profile <PROFILE>  The nextest profile whose report is kept (`<build folder>/nextest/<profile>/junit.xml`) [default: ci]
       --in <DIRS>          The build folders to look in (default: `$PADDOCK_BUILD_FOLDER`, the build-folder action's, and `target` of the current folder)
   -h, --help               Print help
+
+=== ci test-results collect
+Copy this job's one fresh `junit.xml` to a file (the `run-test` workflow's artifact), wherever nextest wrote it: the build folder's `nextest/ci` or a `target/nextest/ci` of the checkout (run 11391: on Windows the dev tool's report lay in its own `target`)
+
+Usage: dev ci test-results collect [OPTIONS] --discover <DISCOVER> --to <TO>
+
+Options:
+      --discover <DISCOVER>          The checkout (or the workspace folder) to search, as `write --discover` does
+      --json                         Write exactly one JSON object to standard output (errors included)
+      --build-folder <BUILD_FOLDER>  The job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well
+      --to <TO>                      The file the report is copied to
+  -h, --help                         Print help
 
 === ci dyno-linux-units
 Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
