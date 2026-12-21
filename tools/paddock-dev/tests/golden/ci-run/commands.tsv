@@ -614,8 +614,8 @@ job	e2e			USED="$(cg memory.current)"
 job	e2e			VERSION=0.22.0
 job	e2e			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	e2e			args=(
-job	e2e			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
-job	e2e			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
+job	e2e			bash "$r" line Angular "${{ steps.angular-cache.outputs.cache-primary-key || steps.angular-restore.outputs.cache-primary-key }}" "${{ steps.angular-cache.outputs.cache-hit || steps.angular-restore.outputs.cache-hit }}" "${{ steps.angular-cache.outputs.cache-matched-key || steps.angular-restore.outputs.cache-matched-key }}" "pending"
+job	e2e			bash "$r" line npm "${{ steps.npm-cache.outputs.cache-primary-key || steps.npm-restore.outputs.cache-primary-key }}" "${{ steps.npm-cache.outputs.cache-hit || steps.npm-restore.outputs.cache-hit }}" "${{ steps.npm-cache.outputs.cache-matched-key || steps.npm-restore.outputs.cache-matched-key }}" "pending"
 job	e2e			bash "conformance/ci/dev-tool-cache.sh" key
 job	e2e			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	e2e			bash "conformance/ci/dev-tool-cache.sh" probe
@@ -638,6 +638,9 @@ job	e2e			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
 job	e2e			case "$TOTAL" in ''
 job	e2e			case "$v" in ''
 job	e2e			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
+job	e2e			case "refs/heads/main" in
+job	e2e			case "refs/heads/topic" in
+job	e2e			case "refs/tags/vx" in
 job	e2e			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	e2e			chmod +x "$DEST/$BIN.part.$$"
 job	e2e			continue
@@ -686,6 +689,9 @@ job	e2e			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
 job	e2e			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
 job	e2e			echo "kit=$kit" >> "$GITHUB_OUTPUT"
 job	e2e			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
+job	e2e			echo "node-caches: tag refs/heads/main: the Actions cache is neither restored nor saved (rule 78)"
+job	e2e			echo "node-caches: tag refs/heads/topic: the Actions cache is neither restored nor saved (rule 78)"
+job	e2e			echo "node-caches: tag refs/tags/vx: the Actions cache is neither restored nor saved (rule 78)"
 job	e2e			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
 job	e2e			echo "sccache: base directories $BASES"
 job	e2e			echo "sccache: local disk $DIR"
@@ -694,6 +700,8 @@ job	e2e			echo "sccache: the server did not start; stopping it and starting it o
 job	e2e			echo "sccache: this job has no lane ($SEEN)"
 job	e2e			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	e2e			echo "setup-rust: compile cache through the $kit implementation"
+job	e2e			echo "tag=false" >> "$GITHUB_OUTPUT"
+job	e2e			echo "tag=true" >> "$GITHUB_OUTPUT"
 job	e2e			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	e2e			else
 job	e2e			exit 0
@@ -1060,8 +1068,8 @@ job	ui			USED="$(cg memory.current)"
 job	ui			VERSION=0.22.0
 job	ui			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	ui			args=(
-job	ui			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
-job	ui			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
+job	ui			bash "$r" line Angular "${{ steps.angular-cache.outputs.cache-primary-key || steps.angular-restore.outputs.cache-primary-key }}" "${{ steps.angular-cache.outputs.cache-hit || steps.angular-restore.outputs.cache-hit }}" "${{ steps.angular-cache.outputs.cache-matched-key || steps.angular-restore.outputs.cache-matched-key }}" "pending"
+job	ui			bash "$r" line npm "${{ steps.npm-cache.outputs.cache-primary-key || steps.npm-restore.outputs.cache-primary-key }}" "${{ steps.npm-cache.outputs.cache-hit || steps.npm-restore.outputs.cache-hit }}" "${{ steps.npm-cache.outputs.cache-matched-key || steps.npm-restore.outputs.cache-matched-key }}" "pending"
 job	ui			bash "conformance/ci/dev-tool-cache.sh" key
 job	ui			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	ui			bash "conformance/ci/dev-tool-cache.sh" probe
@@ -1083,6 +1091,9 @@ job	ui			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
 job	ui			case "$TOTAL" in ''
 job	ui			case "$v" in ''
 job	ui			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
+job	ui			case "refs/heads/main" in
+job	ui			case "refs/heads/topic" in
+job	ui			case "refs/tags/vx" in
 job	ui			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	ui			chmod +x "$DEST/$BIN.part.$$"
 job	ui			continue
@@ -1131,6 +1142,9 @@ job	ui			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
 job	ui			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
 job	ui			echo "kit=$kit" >> "$GITHUB_OUTPUT"
 job	ui			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
+job	ui			echo "node-caches: tag refs/heads/main: the Actions cache is neither restored nor saved (rule 78)"
+job	ui			echo "node-caches: tag refs/heads/topic: the Actions cache is neither restored nor saved (rule 78)"
+job	ui			echo "node-caches: tag refs/tags/vx: the Actions cache is neither restored nor saved (rule 78)"
 job	ui			echo "release=$(bash "conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
 job	ui			echo "sccache: base directories $BASES"
 job	ui			echo "sccache: local disk $DIR"
@@ -1139,6 +1153,8 @@ job	ui			echo "sccache: the server did not start; stopping it and starting it on
 job	ui			echo "sccache: this job has no lane ($SEEN)"
 job	ui			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	ui			echo "setup-rust: compile cache through the $kit implementation"
+job	ui			echo "tag=false" >> "$GITHUB_OUTPUT"
+job	ui			echo "tag=true" >> "$GITHUB_OUTPUT"
 job	ui			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	ui			else
 job	ui			exit 0

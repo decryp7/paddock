@@ -98,6 +98,7 @@ mod merge_check;
 mod merge_one_path;
 mod merge_reland;
 mod merged_intake;
+mod node_caches_guard;
 mod old_versions;
 mod os_scoped;
 mod os_watch_class;

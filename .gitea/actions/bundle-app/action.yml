@@ -14,7 +14,7 @@ inputs:
     description: "`true` uploads apps/<app>/dist/* as the artifact `paddock-<app>-<runner os>` (a tag's release job reads it); anything else publishes nothing."
     default: "false"
   node-caches:
-    description: "`true` keeps npm's download cache (and the Angular build cache of ui/) between branch runs on the Linux leg, through the node-caches action (a Linux container has no kept folder of its own: run 11293 jobs 82102 and 82105 spent 46 to 53 s in `npm ci` against 8 to 24 s in the jobs that restore it). A tag's release job leaves it `false`: a tag reads no cache a branch run could have written (rule 78, ADR 0085 section 4); the host legs keep their slot's folders already."
+    description: "`true` restores npm's download cache and the UI's Angular build cache on the Linux leg of a branch run, through the node-caches action (restore only: a bundle job installs a subset of the packages and never saves a cache under the key the full-install jobs share). On a tag the action itself restores and saves nothing (rule 78, ADR 0085 section 4), whatever this input says. The host legs use the runner user's own npm cache and ignore it (run 11293 jobs 82102 and 82105, the Linux legs, spent 46 to 53 s in `npm ci` against 8 to 24 s in the jobs that restore a cache)."
     default: "false"
 runs:
   using: composite
@@ -63,12 +63,14 @@ runs:
         node-version: 24
 
     # Linux only, after the toolchain choice above (the tool cache hashes with rustc) and Node: npm's download cache and the UI's Angular cache,
-    # keyed by the lockfile; the build below runs `npm ci` from it. Not on a tag (the `node-caches` input).
+    # keyed by the lockfile, restored and never saved here (`save: false`: this job installs a subset); the build below runs `npm ci` from
+    # it. On a tag the node-caches action itself does nothing (its guard, rule 78).
     - uses: ./.gitea/actions/node-caches
       if: runner.os == 'Linux' && inputs.node-caches == 'true'
       with:
         angular-dir: ui
         name: bundle-${{ inputs.app }}
+        save: "false"
 
     # The About page's commit and date (plan X10): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for option_env!.
     - uses: ./.gitea/actions/build-env
