@@ -202,8 +202,9 @@ pub fn collect(a: &CollectArgs) -> Result<Report, CliError> {
 }
 
 /// [`collect`] with the runner's temp folder given (the job's start marker is below it). Only a `junit.xml` newer than the marker is this
-/// job's (the build folder and the checkout are kept between jobs); no marker proves nothing, so none is taken. No report is a notice (the
-/// tests did not run); two different fresh reports are a warning and none is copied, never a guess (ER-33).
+/// job's (the build folder and the checkout are kept between jobs); no marker proves nothing, so none is taken. No report is a warning when the tests
+/// ran (`--expect-report`) and a notice when they did not; two different fresh reports, or a folder that cannot be listed, are a warning and
+/// none is copied, never a guess (ER-33).
 pub fn collect_with(a: &CollectArgs, runner_temp: Option<&std::path::Path>) -> Result<Report, CliError> {
     // No runner temp folder, no marker, and no guess at one (a relative path would name whatever folder the step runs in): nothing is taken.
     let Some(runner_temp) = runner_temp else {

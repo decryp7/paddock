@@ -611,6 +611,19 @@ fn collect_problems(text: &str) -> Vec<String> {
     if run.contains("nextest/ci/junit.xml") {
         out.push("the step names a nextest report path itself".into());
     }
+    // The flag expands from `TESTS_RAN`, which reads the outcome of the step with `id: tests`: lose either and `--expect-report` never expands.
+    if !steps
+        .iter()
+        .any(|s| s["id"].as_str() == Some("tests") && s["name"].as_str() == Some("Tests (stress)"))
+    {
+        out.push("`Tests (stress)` has no `id: tests`".into());
+    }
+    if step["env"]["TESTS_RAN"].as_str() != Some("${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}") {
+        out.push("the step's `TESTS_RAN` is not the outcome of `steps.tests`".into());
+    }
+    if !run.contains("${TESTS_RAN:+--expect-report}") {
+        out.push("`--expect-report` does not expand from `TESTS_RAN`".into());
+    }
     if !steps
         .iter()
         .any(|s| s["id"].as_str() == Some("inputs") && s["name"].as_str() == Some("Check the inputs"))
@@ -632,5 +645,17 @@ fn the_collect_step_goes_through_the_one_reader_after_the_input_check() {
         .replace("--expect-report", "")
         .replace("steps.inputs.outcome == 'success' && ", "");
     let found = collect_problems(&old);
-    assert_eq!(found.len(), 4, "{found:?}");
+    assert_eq!(found.len(), 5, "{found:?}");
+    // Each way the flag can silently never expand is found alone.
+    let w = workflow();
+    for (what, broken) in [
+        ("the step id", w.replace("id: tests", "id: testz")),
+        (
+            "the env expression",
+            w.replace("steps.tests.outcome != 'skipped'", "steps.tests.outcome == 'x'"),
+        ),
+        ("the expansion", w.replace("${TESTS_RAN:+--expect-report}", "--expect-report-never")),
+    ] {
+        assert!(!collect_problems(&broken).is_empty(), "a broken {what} is not found");
+    }
 }
