@@ -7,7 +7,7 @@
 2026-11-10T10:00:07.1234567Z [1m[94m1[0m [1m[94m|[0m pub fn f(v: &Vec<u8>) -> usize {
 2026-11-10T10:00:08.1234567Z   [1m[94m|[0m             [1m[91m^^^^^^^^[0m
 2026-11-10T10:00:09.1234567Z   [1m[94m|[0m
-2026-11-10T10:00:10.1234567Z   [1m[94m= [0m[1mhelp[0m: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#ptr_arg
+2026-11-10T10:00:10.1234567Z   [1m[94m= [0m[1mhelp[0m: for further information visit https://gitea.invalid/rust-clippy/rust-1.99.0/index.html#ptr_arg
 2026-11-10T10:00:11.1234567Z   [1m[94m= [0m[1mnote[0m: `-D clippy::ptr-arg` implied by `-D warnings`
 2026-11-10T10:00:12.1234567Z   [1m[94m= [0m[1mhelp[0m: to override `-D warnings` add `#[allow(clippy::ptr_arg)]`
 2026-11-10T10:00:13.1234567Z [1m[96mhelp[0m: change this to
@@ -24,7 +24,7 @@
 2026-11-10T10:00:24.1234567Z [1m[94m3[0m [1m[94m|[0m     x
 2026-11-10T10:00:25.1234567Z   [1m[94m|[0m     [1m[91m^[0m
 2026-11-10T10:00:26.1234567Z   [1m[94m|[0m
-2026-11-10T10:00:27.1234567Z   [1m[94m= [0m[1mhelp[0m: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#let_and_return
+2026-11-10T10:00:27.1234567Z   [1m[94m= [0m[1mhelp[0m: for further information visit https://gitea.invalid/rust-clippy/rust-1.99.0/index.html#let_and_return
 2026-11-10T10:00:28.1234567Z   [1m[94m= [0m[1mnote[0m: `-D clippy::let-and-return` implied by `-D warnings`
 2026-11-10T10:00:29.1234567Z   [1m[94m= [0m[1mhelp[0m: to override `-D warnings` add `#[allow(clippy::let_and_return)]`
 2026-11-10T10:00:30.1234567Z [1m[96mhelp[0m: return the expression directly
@@ -39,7 +39,7 @@
 2026-11-10T10:00:39.1234567Z [1m[94m2[0m [1m[94m|[0m     let x = v.len() as usize;
 2026-11-10T10:00:40.1234567Z   [1m[94m|[0m             [1m[91m^^^^^^^^^^^^^^^^[0m [1m[91mhelp: try: `v.len()`[0m
 2026-11-10T10:00:41.1234567Z   [1m[94m|[0m
-2026-11-10T10:00:42.1234567Z   [1m[94m= [0m[1mhelp[0m: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#unnecessary_cast
+2026-11-10T10:00:42.1234567Z   [1m[94m= [0m[1mhelp[0m: for further information visit https://gitea.invalid/rust-clippy/rust-1.99.0/index.html#unnecessary_cast
 2026-11-10T10:00:43.1234567Z   [1m[94m= [0m[1mnote[0m: `-D clippy::unnecessary-cast` implied by `-D warnings`
 2026-11-10T10:00:44.1234567Z   [1m[94m= [0m[1mhelp[0m: to override `-D warnings` add `#[allow(clippy::unnecessary_cast)]`
 2026-11-10T10:00:45.1234567Z 

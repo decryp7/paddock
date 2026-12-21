@@ -49,6 +49,11 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, args: &Args, links
     let Some(os) = step.var("RUNNER_OS").map(str::to_string) else {
         return step.fail("RUNNER_OS is not set.", "run this step in a runner job.");
     };
+    // A tag reads no cache a branch run could have written (rule 78, ADR 0085 section 4): the same as `conformance/ci/tag-node-caches.sh`,
+    // here so every caller of the action gets it, on every OS (the kept slot folders are what branch runs fill).
+    if step.var("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/")) {
+        return tag_run(&mut step, args);
+    }
     let folder = folder_name(&args.name);
     let want_angular = !args.angular_dir.is_empty();
     let (npm_cache, ng_cache): (String, String);
@@ -135,6 +140,69 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, args: &Args, links
     0
 }
 
+/// A tag run: npm's cache is a new folder of this run under the job's temp folder (so every package is downloaded and checked against
+/// the lockfile's integrity) and no kept Angular cache is linked; one an earlier run left in a kept checkout is removed as a link.
+fn tag_run(step: &mut Step<'_>, args: &Args) -> i32 {
+    let Some(temp) = step.var("RUNNER_TEMP").map(PathBuf::from) else {
+        return step.fail("RUNNER_TEMP is not set.", "run this step in a runner job.");
+    };
+    let run = step.var("GITHUB_RUN_ID").unwrap_or("local").to_string();
+    let cache = temp.join(format!("npm-cache-tag-{run}"));
+    let home_dir = step.var("HOME").or_else(|| step.var("USERPROFILE")).map(PathBuf::from);
+    if cache.exists()
+        && let Err(e) = safe_remove::remove_under(&temp, &cache, home_dir.as_deref())
+    {
+        return step.fail(
+            format!("cannot clear {}: {e}.", cache.display()),
+            "remove that folder by hand, then re-run the job.",
+        );
+    }
+    if let Err(e) = std::fs::create_dir_all(&cache) {
+        return step.fail(
+            format!("cannot create {}: {e}.", cache.display()),
+            "check the free space of the job's temp folder.",
+        );
+    }
+    let text = cache.display().to_string();
+    let shown = if step.windows { home::native(&text) } else { text.clone() };
+    if let Err(e) = step.append_to("GITHUB_ENV", &format!("npm_config_cache={shown}")) {
+        return step.fail(e, "run this step in a runner job.");
+    }
+    step.say(format!("tag-node-caches: npm {text} (new, this run only)"));
+    if args.angular_dir.is_empty() {
+        return 0;
+    }
+    let Some(ws) = step
+        .var(PADDOCK_WORKSPACE.name)
+        .or_else(|| step.var("GITHUB_WORKSPACE"))
+        .map(PathBuf::from)
+    else {
+        return step.fail(
+            "neither PADDOCK_WORKSPACE nor GITHUB_WORKSPACE is set.",
+            "run this step in a runner job.",
+        );
+    };
+    let angular = ws.join(&args.angular_dir).join(".angular");
+    let link = angular.join("cache");
+    if let Ok(meta) = std::fs::symlink_metadata(&link) {
+        let was_link = meta.file_type().is_symlink();
+        // As the shell twin names it: relative to the workspace.
+        let shown_link = format!("{}/.angular/cache", args.angular_dir);
+        if let Err(e) = safe_remove::remove_under(&angular, &link, home_dir.as_deref()) {
+            return step.fail(
+                format!("cannot remove {}: {e}.", link.display()),
+                "remove it by hand on this runner; a tag must not read a kept Angular cache.",
+            );
+        }
+        step.say(if was_link {
+            format!("tag-node-caches: removed the link {shown_link} (the kept Angular cache is not read)")
+        } else {
+            format!("tag-node-caches: removed {shown_link} (the build writes a new Angular cache)")
+        });
+    }
+    0
+}
+
 /// The isolation's own message is the cause; it already carries its next step.
 fn isolation_failed(step: &mut Step<'_>, text: &str) -> i32 {
     step.say(text);
@@ -187,6 +255,38 @@ mod tests {
         std::fs::write(d.path().join("ws/ui/.angular/cache/stale"), "").unwrap();
         let env = env_in(d.path(), "macOS");
         (d, env)
+    }
+
+    #[test]
+    fn a_tag_run_gets_a_fresh_npm_folder_and_no_kept_angular_link_on_any_os() {
+        for (os, win) in [("macOS", false), ("Linux", false), ("Windows", true)] {
+            let (d, mut env) = setup();
+            env.insert("RUNNER_OS".into(), os.into());
+            env.insert("GITHUB_REF".into(), "refs/tags/debrief-v1.0.0".into());
+            env.insert("RUNNER_TEMP".into(), d.path().join("tmp").display().to_string());
+            env.insert("GITHUB_RUN_ID".into(), "77".into());
+            // What a branch run left: the workspace's Angular cache is a link to a kept folder.
+            let kept = d.path().join("kept-angular");
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::create_dir_all(d.path().join("ws/tagged/.angular")).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&kept, d.path().join("ws/tagged/.angular/cache")).unwrap();
+            #[cfg(not(unix))]
+            std::fs::create_dir_all(d.path().join("ws/tagged/.angular/cache")).unwrap();
+            let links = RecordingLinks::default();
+            let (code, out) = go(&env, win, "tagged", &links);
+            assert_eq!(code, 0, "{os}: {out}");
+            let written = std::fs::read_to_string(d.path().join("github-env")).unwrap();
+            assert!(written.contains("npm-cache-tag-77"), "{os}: {written}");
+            assert!(!written.contains(".paddock-ci"), "{os}: no slot folder: {written}");
+            assert!(d.path().join("tmp/npm-cache-tag-77").is_dir(), "{os}");
+            assert!(
+                std::fs::symlink_metadata(d.path().join("ws/tagged/.angular/cache")).is_err(),
+                "{os}: the kept link is gone"
+            );
+            assert!(kept.is_dir(), "{os}: what the link pointed at is never touched");
+            assert!(links.made.lock().unwrap().is_empty(), "{os}: nothing is linked on a tag");
+        }
     }
 
     #[test]
