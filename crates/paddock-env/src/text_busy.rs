@@ -39,6 +39,21 @@ pub const FIRST_PAUSE: Duration = Duration::from_millis(5);
 static RETRIES: AtomicU64 = AtomicU64::new(0);
 static BY_LABEL: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 
+/// What a test runs once, in the retry named by its label, after the failed try is counted and before the pause: the event "the first
+/// try failed" as a call, so a test releases what held the file (a write handle) before the next try with no thread racing the pause.
+type Hook = Box<dyn FnOnce() + Send>;
+static BEFORE_PAUSE: Mutex<Vec<(String, Hook)>> = Mutex::new(Vec::new());
+
+/// Test seam: runs `hook` once, in the retry named `what`, right after its first failed try is counted and before the pause. A start that
+/// is never refused never runs it. The table is empty in a program that registers nothing; one lock per retry is the only cost.
+#[doc(hidden)]
+pub fn before_pause_for(what: &str, hook: impl FnOnce() + Send + 'static) {
+    BEFORE_PAUSE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push((what.to_string(), Box::new(hook)));
+}
+
 /// Whether `error` is `ETXTBSY`: the file is being executed (or held open for writing by a child that has not exec'd yet).
 pub fn is_text_busy(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::ExecutableFileBusy
@@ -78,6 +93,16 @@ pub fn retry<T>(what: &str, mut op: impl FnMut() -> io::Result<T>) -> io::Result
                 log::warn!(
                     "{what}: text file busy ({e}); a program was written or ended a moment ago, trying again in {pause:?} (retry {attempt} of {MAX_RETRIES})"
                 );
+                let hook = {
+                    let mut hooks = BEFORE_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+                    hooks
+                        .iter()
+                        .position(|(w, _)| w == what)
+                        .map(|i| hooks.remove(i).1)
+                };
+                if let Some(hook) = hook {
+                    hook();
+                }
                 std::thread::sleep(pause);
                 pause = pause.saturating_mul(2);
             }

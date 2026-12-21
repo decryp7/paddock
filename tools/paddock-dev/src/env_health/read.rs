@@ -190,6 +190,9 @@ pub fn run_text(program: &str, args: &[&str], limit: Duration) -> Result<String,
     let mut cmd = command(program);
     cmd.args(args);
     let out = run_bounded(cmd, Limits::new(limit).max_output(1 << 16)).map_err(|e| format!("{program} did not run: {e}"))?;
+    if out.outcome == paddock_proc::Outcome::TimedOut {
+        return Err(format!("{program} timed out after {} s and was ended", limit.as_secs()));
+    }
     if !out.success() {
         return Err(format!("{program} failed: {}", out.stderr_text().trim()));
     }
@@ -261,10 +264,38 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_tool_that_hangs_is_cut_off_with_a_reason() {
-        // `sleep 30` stands for a df on a dead network volume; the call must come back in about its limit, not 30 s.
-        let started = std::time::Instant::now();
+        // `sleep 30` stands for a df on a dead network volume; the call must end with an error that names the tool and its limit.
         let e = run_text("sleep", &["30"], Duration::from_secs(1)).unwrap_err();
-        assert!(e.contains("did not run") || e.contains("failed"), "{e}");
-        assert!(started.elapsed().as_secs() < 20);
+        assert_eq!(e, "sleep timed out after 1 s and was ended");
+    }
+
+    #[test]
+    fn a_folder_that_does_not_exist_is_not_measured_and_never_on_another_disk() {
+        // The reader never swaps in another path: an unmounted disk's folder would read as the system disk.
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("no-such-disk").join("wt").join("target");
+        let e = disk_use(&missing, "df").unwrap_err();
+        assert!(e.contains("failed"), "{e}");
+        assert!(
+            disk_use(&tmp.path().join("target"), "df").is_err(),
+            "not even its direct parent is tried here"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_and_an_unreadable_parent_are_not_measured() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path().join("gone"), &link).unwrap();
+        assert!(disk_use(&link, "df").is_err());
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = disk_use(&locked.join("sub"), "df");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // (a process that may read anything, such as root, still sees no such folder: `sub` was never made)
+        assert!(r.is_err(), "{r:?}");
     }
 }

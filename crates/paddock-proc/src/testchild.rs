@@ -7,7 +7,9 @@ use std::process::Command;
 use std::time::Duration;
 
 const MODE: &str = "PADDOCK_PROC_MODE";
-/// A file the [`Mode::Endless`] child creates once its first block is in the pipe: the test's signal that the child runs and has written.
+/// A file a child creates when it has done its first work, the test's signal that it runs: [`Mode::Endless`] after its first block is in
+/// the pipe, [`Mode::Tree`] and [`Mode::Leave`] after the line that names the grandchild's pid is. A [`Mode::Sleep`] child (the
+/// grandchild too, it inherits the variable) writes `<file>.lived` when [`LIFETIME`] runs out: a test sees that nothing ended it.
 const READY_FILE: &str = "PADDOCK_PROC_READY_FILE";
 /// A child never outlives this, whatever the test did.
 const LIFETIME: Duration = Duration::from_secs(120);
@@ -20,9 +22,11 @@ const PREFIX: &str = "CHILD:";
 pub enum Mode {
     /// Wait for [`LIFETIME`].
     Sleep,
-    /// Start a sleeping grandchild that shares the stdout pipe, print its pid, sleep.
+    /// Start a sleeping grandchild that shares the stdout pipe, print its pid, sleep. With the ready file set ([`with_ready_file`]) it
+    /// creates it after printing the pid.
     Tree,
-    /// Start a sleeping grandchild that shares the pipes and exit at once.
+    /// Start a sleeping grandchild that shares the pipes, print its pid and exit at once. With the ready file set ([`with_ready_file`])
+    /// it creates it after printing the pid, just before it exits.
     Leave,
     /// Write to stdout forever. With `PADDOCK_PROC_READY_FILE` set ([`endless_with_ready_file`]) it first writes one block, then creates
     /// that file.
@@ -99,7 +103,14 @@ pub fn child_of(exe: &std::path::Path, mode: Mode) -> Command {
 /// timeout cannot pass while a slow start (Windows loads this whole test binary, antivirus scans it) still keeps the child from
 /// writing: the timeout then ends a child that has written, whatever the load.
 pub fn endless_with_ready_file(ready: &std::path::Path) -> Command {
-    let mut c = child(Mode::Endless);
+    with_ready_file(Mode::Endless, ready)
+}
+
+/// A child of `mode` that creates `ready` once it has done its first work: [`Mode::Endless`] its first block, [`Mode::Tree`] and
+/// [`Mode::Leave`] the line that names the grandchild's pid (already in the pipe, which needs no reader). A sleeper that lives out its
+/// [`LIFETIME`] (nothing ended it) writes `<ready>.lived`: see [`lived_marker`].
+pub fn with_ready_file(mode: Mode, ready: &std::path::Path) -> Command {
+    let mut c = child(mode);
     c.env(READY_FILE, ready);
     c
 }
@@ -120,6 +131,17 @@ fn say(line: &str) {
 
 fn sleep_out() {
     std::thread::sleep(LIFETIME);
+    // Nothing ended it in time: say so, for a test that asserts its limit really ended the tree.
+    if let Some(ready) = std::env::var_os(READY_FILE) {
+        let _ = std::fs::write(lived_marker(std::path::Path::new(&ready)), b"lived");
+    }
+}
+
+/// The file a sleeper writes when it outlived [`LIFETIME`], for the ready file `ready` of its test.
+pub fn lived_marker(ready: &std::path::Path) -> std::path::PathBuf {
+    let mut name = ready.as_os_str().to_owned();
+    name.push(".lived");
+    name.into()
 }
 
 #[test]
@@ -133,6 +155,10 @@ fn helper_main() {
             let mut g = child(Mode::Sleep);
             let Ok(grandchild) = g.spawn() else { return };
             say(&format!("pid {}", grandchild.id()));
+            // The test's signal that the pid line is in the pipe (a slow start, a loaded runner, comes before it, never after).
+            if let Some(ready) = std::env::var_os(READY_FILE) {
+                let _ = std::fs::write(ready, b"ready");
+            }
             if mode == "tree" {
                 sleep_out();
             }
@@ -224,9 +250,9 @@ fn helper_main() {
 /// A bare pid on purpose (rule 53, C128's class, reviewed on fix/test-pid-reader): it only observes, never acts, and the callers
 /// read the pid after the code under test ended the process, when no identity can be taken any more. A pid handed on within the
 /// bound reads as "not gone", a false failure and never an action on another process; macOS and Linux hand out pids in sequence,
-/// so that needs the whole pid space to wrap within ten seconds.
+/// so that needs the whole pid space to wrap within the hang guard.
 pub(crate) fn is_gone(pid: u32) -> bool {
-    let end_at = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end_at = std::time::Instant::now() + paddock_testkit::HANG_GUARD;
     // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
     while crate::presence(pid) != crate::Presence::Gone {
         if std::time::Instant::now() >= end_at {
