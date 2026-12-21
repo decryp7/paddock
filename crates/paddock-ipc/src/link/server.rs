@@ -588,11 +588,11 @@ mod tests {
     fn a_client_whose_handshake_thread_cannot_start_is_told_busy_with_the_cause() {
         let host = Host::listen(FrameLimit::default(), ProtocolVersion::UNVERSIONED).unwrap();
         let mut listener = Listener::bind().unwrap();
-        let mut client = Stream::connect(listener.name(), Duration::from_secs(10)).unwrap();
+        let mut client = Stream::connect(listener.name(), paddock_testkit::HANG_GUARD).unwrap();
         client
             .set_read_timeout(Some(paddock_testkit::HANG_GUARD))
             .unwrap();
-        let (stream, _) = listener.accept(Duration::from_secs(10)).unwrap();
+        let (stream, _) = listener.accept(paddock_testkit::HANG_GUARD).unwrap();
         let ran = Arc::new(AtomicBool::new(false));
         let r = ran.clone();
         let recorded = Arc::new(Mutex::new(None));
@@ -628,8 +628,8 @@ mod tests {
     fn a_started_handshake_thread_gets_the_stream() {
         let host = Host::listen(FrameLimit::default(), ProtocolVersion::UNVERSIONED).unwrap();
         let mut listener = Listener::bind().unwrap();
-        let _client = Stream::connect(listener.name(), Duration::from_secs(10)).unwrap();
-        let (stream, _) = listener.accept(Duration::from_secs(10)).unwrap();
+        let _client = Stream::connect(listener.name(), paddock_testkit::HANG_GUARD).unwrap();
+        let (stream, _) = listener.accept(paddock_testkit::HANG_GUARD).unwrap();
         let ran = Arc::new(AtomicBool::new(false));
         let r = ran.clone();
         let started = hand_over(

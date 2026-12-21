@@ -67,6 +67,7 @@ mod exit_probe {
     use std::time::Duration;
 
     /// Longest the first thread holds the handlers for a second one (it ends as soon as one arrives).
+    // clock: expires — a second exit that never comes: the correct child has no second thread, so the window is the whole subject
     const PROBE_WAIT: Duration = Duration::from_millis(500);
 
     struct State {
@@ -281,9 +282,9 @@ fn out_of_files(for_accept: bool) {
     let mut fillers = fill_descriptors();
     // One free descriptor for the client, then (`for_accept`) one for the host's accept: none is left for what follows.
     drop(fillers.pop());
-    let mut client = Stream::connect(host.endpoint(), Duration::from_secs(10)).unwrap();
+    let mut client = Stream::connect(host.endpoint(), paddock_env::hang_guard::HANG_GUARD).unwrap();
     client
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(paddock_env::hang_guard::HANG_GUARD))
         .unwrap();
     let hello = Frame::Hello {
         version: frame::VERSION,
@@ -295,7 +296,7 @@ fn out_of_files(for_accept: bool) {
     if for_accept {
         drop(fillers.pop());
     }
-    let host_result = host.accept(Duration::from_secs(10));
+    let host_result = host.accept(paddock_env::hang_guard::HANG_GUARD);
     let answer = frame::read_frame(&mut client, limit);
     drop(fillers);
     println!("host: {:?}", host_result.map(|_| "welcomed"));
@@ -332,7 +333,7 @@ fn fill_descriptors() -> Vec<std::fs::File> {
             .filter(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } == -1)
             .count()
     };
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let until = std::time::Instant::now() + paddock_env::hang_guard::HANG_GUARD;
     while free() > 0 && std::time::Instant::now() < until {
         match std::fs::File::open("/dev/null") {
             Ok(f) => fillers.push(f),
@@ -379,11 +380,11 @@ fn out_of_files_idle() {
     let was_free = free.is_ok();
     drop(free);
     drop(fillers.pop());
-    let mut client = Stream::connect(host.endpoint(), Duration::from_secs(10)).unwrap();
+    let mut client = Stream::connect(host.endpoint(), paddock_env::hang_guard::HANG_GUARD).unwrap();
     client
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(paddock_env::hang_guard::HANG_GUARD))
         .unwrap();
-    let host_result = host.accept(Duration::from_secs(10));
+    let host_result = host.accept(paddock_env::hang_guard::HANG_GUARD);
     let answer = frame::read_frame(&mut client, limit);
     drop(fillers);
     println!("idle: {:?}", idle.map(|_| "welcomed"));
