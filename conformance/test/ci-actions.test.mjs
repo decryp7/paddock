@@ -3082,6 +3082,10 @@ test('the plan job hands its ./dev over and the Linux leg accepts it only with t
   assert.ok(keep && take, 'both steps exist');
   const upload = stepsOf(wf.jobs.plan).find((s) => s.name === "Hand over this run's ./dev");
   for (const [what, st] of [['plan step', keep], ['leg step', take]]) assert.match(String(st.if), /!startsWith\(github\.ref, 'refs\/tags\/'\)/, `${what}: never on a tag run`);
+  // a release run: the plan step is off (so no hash is output and the leg step is skipped); the leg's own `if` cannot name `inputs.release`
+  // (decision 383: installer jobs follow the tag rule only), so only the plan step's clause is asserted
+  assert.match(String(keep.if), /inputs\.release != true/, 'the plan step is off on a release run');
+  assert.match(String(wf.jobs.plan.outputs.dev_tool_hash), /steps\.hand-over-dev\.outcome == 'success'/, 'the outputs name a hash only after a successful upload');
   assert.match(String(upload.if), /steps\.devtool\.outputs\.hash != ''/, 'the upload runs only when the plan step handed a tool over (it is skipped on a tag run)');
   for (const [what, st] of [['plan step', keep], ['plan upload', upload], ['leg step', take]]) assert.equal(st['continue-on-error'], true, `${what}: never fails the job`);
   assert.equal(stepsOf(wf.jobs.bundle).findIndex((s) => s.name === "This run's ./dev (Linux)") < stepsOf(wf.jobs.bundle).findIndex((s) => String(s.uses ?? '').endsWith('/actions/bundle-app')), true, 'it comes before bundle-app');
@@ -3096,14 +3100,16 @@ test('the plan job hands its ./dev over and the Linux leg accepts it only with t
   sh('rustc', 'echo "host: x86_64-unknown-linux-gnu"');
   sh('sha256sum', 'shasum -a 256 "$@"'); // the runner image has sha256sum
   sh('dev', '[ "$1" = --wrapper-hash ] && echo abc123');
-  const tool = (hash) => `#!/bin/sh\n[ "$1 $2" = "self hash" ] && echo "embedded ${hash}"\n`;
+  // the stand-in tool leaves a marker when it is started: a file must never be run before its digest is checked
+  const started = join(root, 'tool-started');
+  const tool = (hash) => `#!/bin/sh\n: >> ${JSON.stringify(started)}\n[ "$1 $2" = "self hash" ] && echo "embedded ${hash}"\n`;
   const place = (home, hash, body) => {
     mkdirSync(join(home, 'bin', 'abc123'), { recursive: true });
     writeFileSync(join(home, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu'), body ?? tool(hash));
     chmodSync(join(home, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu'), 0o755);
   };
   const env = (home, extra = {}) => ({ PATH: `${join(root, 'bin')}:/usr/bin:/bin`, HOME: root, PADDOCK_DEV_HOME: home, RUNNER_TEMP: root, GITHUB_OUTPUT: join(root, 'out'), ...extra });
-  const run = (step, e) => spawnSync('bash', ['-c', step.run], { cwd: join(root, 'repo'), encoding: 'utf8', env: e });
+  const run = (step, e) => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], { cwd: join(root, 'repo'), encoding: 'utf8', env: e });
   // plan side: the tool of the hash is found, copied, and its hash and SHA-256 are the step's outputs
   const planHome = join(root, 'plan-home');
   place(planHome, 'abc123');
@@ -3144,11 +3150,16 @@ test('the plan job hands its ./dev over and the Linux leg accepts it only with t
   const goodHome = join(root, 'leg-good');
   // the SHA of the stand-in body is whatever the plan step computed from the same body
   const same = readFileSync(join(planHome, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu'));
+  rmSync(started, { force: true });
   const good = run(take, legEnv(goodHome, same, sha));
+  assert.ok(existsSync(started), 'a file that passed both checks was started');
+  assert.doesNotMatch(good.stdout, /wrapper-hash is/, 'no warning when the leg\'s own wrapper hash is the plan job\'s');
   assert.equal(good.status, 0, good.stdout + good.stderr);
   assert.ok(existsSync(legPlace(goodHome)), 'the file is placed');
   assert.match(good.stdout, /dev-tool hand-over: abc123 for x86_64-unknown-linux-gnu in place/);
+  rmSync(started, { force: true });
   const badSha = run(take, legEnv(join(root, 'leg-sha'), same, '0'.repeat(64)));
+  assert.ok(!existsSync(started), 'a file whose SHA-256 is not the plan job\'s is never run');
   assert.equal(badSha.status, 0);
   assert.match(badSha.stdout, /::warning::dev-tool hand-over: its SHA-256 is not the plan job's/);
   assert.ok(!existsSync(legPlace(join(root, 'leg-sha'))), 'nothing placed on a wrong SHA-256');

@@ -122,9 +122,9 @@ jobs:
       bundle_legs: ${{ steps.plan.outputs.bundle_legs }}
       any_bundle: ${{ steps.plan.outputs.any_bundle }}
       # The plan job's own ./dev, handed to the Linux installer legs as the artifact `dev-tool-linux` (never on a tag or a release run): its input hash
-      # and the SHA-256 of the file, which each leg compares before it uses the file. Empty when nothing was handed over (the legs then build).
-      dev_tool_hash: ${{ steps.devtool.outputs.hash }}
-      dev_tool_sha256: ${{ steps.devtool.outputs.sha256 }}
+      # and the SHA-256 of the file, which each leg compares before it uses the file. Empty when nothing was handed over, or when the upload did not succeed (the legs then build).
+      dev_tool_hash: ${{ steps.hand-over-dev.outcome == 'success' && steps.devtool.outputs.hash || '' }}
+      dev_tool_sha256: ${{ steps.hand-over-dev.outcome == 'success' && steps.devtool.outputs.sha256 || '' }}
       # A rerun of a run's failures (the since_run input): the jobs that rerun (empty otherwise; each job's `if` reads an empty
       # list as its own name, so a normal run gates on the projects alone). The crate and paddock-dev legs: in a rerun of their
       # failures the failed ones, each with the nextest filter of its failed tests (empty: the whole leg); otherwise every OS.
@@ -1791,6 +1791,8 @@ jobs:
           mkdir -p "$dest" || skip "$dest cannot be made"
           mv "$recv/paddock-dev" "$dest/paddock-dev-$host" || skip "the file could not be moved to $dest"
           echo "dev-tool hand-over: $WANT_HASH for $host in place"
+          mine=$(./dev --wrapper-hash) || mine=
+          [ "$mine" = "$WANT_HASH" ] || echo "::warning::dev-tool hand-over: this leg's ./dev --wrapper-hash is ${mine:-unreadable} but the plan job's is $WANT_HASH; the wrapper will ignore the file."
 
       - uses: ./.gitea/actions/bundle-app
         with:
