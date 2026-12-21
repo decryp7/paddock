@@ -303,6 +303,7 @@ jobs:
             echo "::warning::dev-tool hand-over: no tool for hash $hash at $src; the legs build their own."
           fi
       - name: Hand over this run's ./dev
+        id: hand-over-dev
         if: ${{ steps.devtool.outputs.hash != '' }}
         continue-on-error: true
         timeout-minutes: 3
@@ -312,6 +313,10 @@ jobs:
           path: ${{ runner.temp }}/dev-tool/paddock-dev
           retention-days: 1
           if-no-files-found: warn
+      - name: Say that the ./dev hand-over was not uploaded
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.hand-over-dev.outcome == 'failure' }}
+        run: |
+          echo "::warning::dev-tool hand-over: record not uploaded (the artifact service failed or timed out); the Linux installer legs build their own ./dev."
 
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
