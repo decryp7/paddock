@@ -409,16 +409,10 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # The inputs and generator tests read the cargo metadata of tools/throttle offline: its packages must be in
-      # the job's cargo home, not only paddock-dev's (heavy's paddock-env dependency was missing on 2026-11-13, run 8050).
-      - name: Fetch the other tools' dependencies
+      - uses: ./.gitea/actions/fetch-tool-deps
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools
-        run: |
-          for t in throttle; do
-            (cd "$t" && cargo fetch --locked) || {
-              echo "::error::cargo fetch --locked failed in tools/$t, so the offline metadata tests cannot read it. Next step: run it on the runner to see why"; exit 1; }
-          done
+        with:
+          root: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
 
       - name: Tests
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
@@ -1691,7 +1685,7 @@ jobs:
   # (an app's release path reached, or the plan is everything) and writes one leg per app and runner into `bundle_legs`; the nightly's whole-tree
   # plan builds every wanted app. Nothing is published and nothing is uploaded: a red leg is a red landing run, a skipped, cancelled or missing
   # leg of a due app is not held (`landing-held` reads the scope line's `bundles` record). The steps are the `bundle-app` action's, the ones an app's
-  # own release workflow runs for a tag. No secret reaches it (ER-54): PADDOCK_DEV_DOWNLOAD=local on the macOS and Windows legs (0 on a tag and on Linux) means no tool is downloaded and no read credential is needed. The macOS and Windows legs start the host's tool for their slot (`job-isolation acquire` runs `./dev ci slot acquire`) the bundle-app step "Kept build folder (Windows)" starts it to ask for a folder name, and every leg's job-record step starts it once more; with `local` a leg takes the tool from the host's `bin` when the crate or prebuild job already built it, else it builds it under the host's one lock (run 11206: 313 s Windows, 86 s Mac, and the same again in job-record). The Linux leg keeps `0`: it takes no slot, so only job-record starts the tool there (hash of the image's own compiler, built in the job: run 11206, 99 and 105 s; the pinned compiler is not in that image).
+  # own release workflow runs for a tag. No secret reaches it (ER-54): PADDOCK_DEV_DOWNLOAD=local on the macOS and Windows legs (0 on a tag and on Linux) means no tool is downloaded and no read credential is needed. The macOS and Windows legs start the host's tool for their slot (`job-isolation acquire` runs `./dev ci slot acquire`), the bundle-app step "Kept build folder (Windows)" starts it to ask for a folder name, and every leg's job-record step starts it once more; with `local` a leg takes the tool from the host's `bin` when the crate or prebuild job already built it, else it builds it under the host's one lock (run 11206: 313 s Windows, 86 s Mac, and the same again in job-record). The Linux leg keeps `0` for now: it takes no slot, so only job-record starts the tool there, and it builds it in the job (run 11242: 108 and 116 s) because the leg has no way to receive the plan job's binary yet.
   bundle:
     name: bundle ${{ matrix.app }} (${{ matrix.os }})
     needs: [plan]
@@ -1705,8 +1699,8 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.bundle_legs) }}
     env:
       # A tag run and the Linux leg: 0, the shell route and a tool built from source in `bin-source` (ADR 0022: release and tag jobs build
-      # fresh; the Linux leg runs in the garage image, whose compiler gives a hash nobody has built and which has no runner store or
-      # Actions cache, so `local` would only give it a new input). The macOS and Windows legs of a landing's test installers (rule 54,
+      # fresh; the Linux leg runs in the CI image, so its tool has the hash the plan job built, but the leg is a container with no shared
+      # `bin` and no way yet to receive that tool from the plan job: it builds its own in the job-record step, in the strict mode). The macOS and Windows legs of a landing's test installers (rule 54,
       # decision 383) take `local`: the host's `bin` cache by content hash, so the tool the crate and prebuild jobs built is not built
       # again, and a build on a miss. It asks no store and sends no token, whatever the job's environment holds (the job has no read
       # credential: ER-54). `./dev` is started by `job-isolation` on the hosts (the slot) and by the job-record step on every runner;

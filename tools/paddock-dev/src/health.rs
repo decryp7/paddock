@@ -286,6 +286,8 @@ pub struct Held<'a, 'b> {
     inner: &'a mut dyn Probe,
     health: &'a mut Health<'b>,
     notes: Vec<String>,
+    /// Whether the current run of failed looks has been named already ("server slow"): once per outage.
+    slow_said: bool,
 }
 
 impl<'a, 'b> Held<'a, 'b> {
@@ -295,11 +297,16 @@ impl<'a, 'b> Held<'a, 'b> {
             inner,
             health,
             notes: Vec::new(),
+            slow_said: false,
         }
     }
 }
 
 impl Probe for Held<'_, '_> {
+    /// The inner probe's own policy: the gate holds, it does not change how failed looks are counted.
+    fn policy(&self) -> crate::wait::Policy {
+        self.inner.policy()
+    }
     fn describe(&self) -> String {
         format!("{} (holding while {} is down)", self.inner.describe(), self.health.names())
     }
@@ -309,17 +316,38 @@ impl Probe for Held<'_, '_> {
         if let Some(fatal) = look.fatal {
             return Ok(Poll::Failed(fatal));
         }
-        if look.down.is_empty() {
-            self.inner.poll()
-        } else {
-            Ok(Poll::Pending(format!("{}; holding", look.down.join("; "))))
+        if !look.down.is_empty() {
+            // A hold is no answer: the inner look is not made and a run of failed looks before it is not ended.
+            return Ok(Poll::Held(format!("{}; holding", look.down.join("; "))));
         }
+        let looked = self.inner.poll();
+        match &looked {
+            // The services answer and the read fails: slow, not down (ER-27). One line per outage, from the one reader of the health.
+            Err(e)
+                if !self.slow_said && {
+                    let policy = self.inner.policy();
+                    policy.outage_bound.is_some() && !(policy.permanent)(e) && !(policy.few_looks)(e)
+                } =>
+            {
+                self.slow_said = true;
+                self.notes.push(format!(
+                    "server slow: {} answers while the read failed; waiting for it with growing pauses",
+                    self.health.names()
+                ));
+            }
+            Ok(_) => self.slow_said = false,
+            Err(_) => {}
+        }
+        looked
     }
     fn next_step(&self) -> String {
         self.health.next_step().unwrap_or_else(|| self.inner.next_step())
     }
     fn take_notes(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.notes)
+        // The gate's own lines, then the inner probe's (a held 401 shows in the real log).
+        let mut notes = std::mem::take(&mut self.notes);
+        notes.extend(self.inner.take_notes());
+        notes
     }
 }
 
@@ -389,6 +417,9 @@ pub fn hold_gitea(
 pub struct Ready(pub &'static str);
 
 impl Probe for Ready {
+    fn policy(&self) -> crate::wait::Policy {
+        crate::wait::Policy::count()
+    }
     fn describe(&self) -> String {
         self.0.to_string()
     }
@@ -397,6 +428,9 @@ impl Probe for Ready {
     }
     fn next_step(&self) -> String {
         "run the command again".into()
+    }
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
     }
 }
 

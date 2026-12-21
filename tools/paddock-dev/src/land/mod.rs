@@ -18,6 +18,9 @@
 //! 6. The fix items of the COUNTING run, the landed worktrees dropped (`worktree clean --landed`), and the remote refs the branch left
 //!    listed for the user's delete script (never deleted here).
 //!
+//! **Cleared heads (decision 846 of 2026-12-21).** `BRANCH@SHA` names the head a branch was cleared at; before it starts, origin is fetched
+//! and the branch must still be there ([`land_queue_cleared`]), else the queue stops with nothing of it started.
+//!
 //! **Overlap (decision 788 a).** With more than one branch queued, the branch after the one being landed is prepared while that one is in
 //! CI: once the head of the branch being landed is final, a second world ([`Ports::fork`]: its own landing worktree and logs) merges THAT
 //! head (the tip main will have if it lands) into the next branch, runs the merge check and the push check ([`Overlap`], [`prepare_job`]).
@@ -28,6 +31,11 @@
 //!
 //! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests and `conformance-tests` are shown as
 //! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
+//! One host-test row stays whole: `tests tools/paddock-dev` runs, with its `graph_` and `tree_` classes, when the change touches
+//! `tools/paddock-dev` or a file the planner's declared inputs say reach the tool (the workflows, actions and app contracts; decisions 837 and
+//! 840 of 2026-12-21, [`crate::pre_push::push_shape::FULL_ROW_BEFORE_LANDING`]); red or not measured, the landing stops (ER-33). It runs every
+//! time (the tool is one package in `no_test_cache`: no pass record narrows or reuses it) and costs about 271 s alone, up to 450 s under load
+//! (`docs/benchmarks.md`, "Host tests in a developer's push").
 //!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
 //! queue and touches nothing more. `--dry-run` prints the plan and changes nothing on origin or in a worktree. Every step writes a
@@ -53,6 +61,7 @@ pub fn dispatch_args(branch: &str, max: &str, since: Option<u64>) -> Vec<String>
     args
 }
 use std::fmt;
+use std::time::Duration;
 
 /// How many times a branch is merged with a main that moved while it was tested, before the landing stops (a busy main is reported,
 /// never chased for ever).
@@ -363,8 +372,12 @@ pub trait Ports {
     fn ci_state(&mut self, head: &str) -> CiState;
     /// Dispatches one full `ci.yml` run on `branch` (at `head`): the run id.
     fn dispatch(&mut self, branch: &str, head: &str) -> Result<u64, String>;
-    /// Waits for `run` to end (one bounded wait).
-    fn wait(&mut self, run: u64) -> Result<(), String>;
+    /// Waits for `run` to end (one wait, ended at `budget` at the latest).
+    fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String>;
+    /// The whole time the landing may spend waiting on one run, all its waits together (its `--max`).
+    fn wait_budget(&self) -> Duration;
+    /// A monotonic time, from any start: two readings tell how long something took (a fake moves it by the waits it makes).
+    fn now(&self) -> Duration;
     /// The red run a failed-only round must rerun before the next full run of `branch` (the failed-first guard's own reading, user
     /// decision 759), `None` when no round is due.
     fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String>;
@@ -567,7 +580,35 @@ fn traced<T>(
 /// queue goes on (user decision 772 b); the first branch that stops (a red, a refusal, not measured) ends the queue, and the branches
 /// after it are not touched (they are reported as not started).
 pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], dry_run: bool) -> Vec<Ended> {
+    land_queue_cleared(ports, ev, branches, &[], dry_run)
+}
+
+/// [`land_queue`] for branches that were cleared at a head (`BRANCH@SHA`, decision 846 of 2026-12-21): `cleared` pairs a branch with the
+/// head (a full sha or an abbreviation of at least 7 hex digits) it was cleared at. Just before a cleared branch starts, origin is fetched
+/// and the branch must still be at that head: a branch pushed again after its review is refused (nothing of it is started, the queue
+/// stops, the branches after it are not touched, ER-33; a dry run checks it too). The same head is required again in every round of the
+/// branch's landing (it must be the cleared head or a merge this run pushed itself: rule 53), and a branch listed twice is refused. A
+/// branch with no head named starts as before.
+pub fn land_queue_cleared(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    branches: &[String],
+    cleared: &[(String, String)],
+    dry_run: bool,
+) -> Vec<Ended> {
     let mut out = Vec::new();
+    if let Some(i) = (1..branches.len()).find(|&i| branches[..i].contains(&branches[i])) {
+        // Listed twice (with two heads, `a@1 a@2`, one of them could never be the cleared one).
+        let why = format!("{} is listed twice in the queue", branches[i]);
+        ev.note(&format!("refusing the queue: {why}"));
+        return vec![Ended::Stopped {
+            branch: branches[i].clone(),
+            step: Step::Prepare,
+            kind: StopKind::Refused,
+            why,
+            next: "list each branch once (with the one head it was cleared at); nothing was started".into(),
+        }];
+    }
     ev.note(&format!(
         "landing {} branch(es) in this order: {}{}",
         branches.len(),
@@ -578,7 +619,16 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
     let mut prepared: Option<Prepared> = None;
     for (i, branch) in branches.iter().enumerate() {
         let ended = if dry_run {
-            plan_one(ports, ev, branch, i)
+            match cleared_head_moved(ports, ev, branch, cleared) {
+                Some(s) => Ended::Stopped {
+                    branch: branch.clone(),
+                    step: s.step,
+                    kind: s.kind,
+                    why: s.why,
+                    next: s.next,
+                },
+                None => plan_one(ports, ev, branch, i),
+            }
         } else {
             // Between branches, never in the middle of one: inside the quiet window the queue stops here.
             match traced(
@@ -608,19 +658,27 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
                     )),
                 },
             ) {
-                Ok(()) => {
-                    let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
-                    let ended = land_one_with(ports, ev, branch, prepared.take(), &mut ov);
-                    prepared = ov.finish(ev, &ended);
-                    ended
-                }
-                Err(s) => {
-                    if let Some(p) = prepared.take() {
-                        ev.note(&format!(
-                            "overlap: the preparation of {branch} (merge {}) is dropped, the queue stops before it; its landing slot is kept as it is and the next landing switches it to its own commit",
-                            short(&p.head)
-                        ));
+                Ok(()) => match cleared_head_moved(ports, ev, branch, cleared) {
+                    Some(s) => {
+                        drop_preparation(ev, prepared.take(), branch);
+                        Ended::Stopped {
+                            branch: branch.clone(),
+                            step: s.step,
+                            kind: s.kind,
+                            why: s.why,
+                            next: s.next,
+                        }
                     }
+                    None => {
+                        let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
+                        let want = cleared.iter().find(|(b, _)| b == branch).map(|(_, h)| h.as_str());
+                        let ended = land_one_cleared(ports, ev, branch, prepared.take(), &mut ov, want);
+                        prepared = ov.finish(ev, &ended);
+                        ended
+                    }
+                },
+                Err(s) => {
+                    drop_preparation(ev, prepared.take(), branch);
                     Ended::Stopped {
                         branch: branch.clone(),
                         step: s.step,
@@ -647,6 +705,44 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
     out
 }
 
+/// The note for a preparation the queue drops because it stops before its branch.
+fn drop_preparation(ev: &mut Events, prepared: Option<Prepared>, branch: &str) {
+    if let Some(p) = prepared {
+        ev.note(&format!(
+            "overlap: the preparation of {branch} (merge {}) is dropped, the queue stops before it; its landing slot is kept as it is and the next landing switches it to its own commit",
+            short(&p.head)
+        ));
+    }
+}
+
+/// The refusal when `branch` was cleared at a head (`cleared`) and origin has it elsewhere now; `None` when it is at its cleared head or
+/// none was named. The head is read after a fetch, so a push made after the review is seen; a head that cannot be read is not measured.
+fn cleared_head_moved(ports: &mut dyn Ports, ev: &mut Events, branch: &str, cleared: &[(String, String)]) -> Option<Stop> {
+    let (_, want) = cleared.iter().find(|(b, _)| b == branch)?;
+    traced(
+        ports,
+        ev,
+        Step::Head,
+        branch,
+        &format!("is origin/{branch} still at its cleared head {}?", short(want)),
+        |p| {
+            p.fetch().map_err(not_measured(Step::Head))?;
+            let head = p.head(branch).map_err(not_measured(Step::Head))?;
+            if head.starts_with(want.as_str()) {
+                Ok(((), format!("at {}", short(&head))))
+            } else {
+                Err(stop(
+                    Step::Head,
+                    StopKind::Refused,
+                    format!("origin/{branch} is at {}, not at its cleared head {}", short(&head), short(want)),
+                    format!("{branch} was pushed again after it was cleared: have the new head cleared, then run `./dev land {branch}@<new head>`; nothing of it was started"),
+                ))
+            }
+        },
+    )
+    .err()
+}
+
 /// Lands one branch (steps 1 to 6 of the module docs).
 pub fn land_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Ended {
     land_one_with(ports, ev, branch, None, &mut Overlap::off())
@@ -655,7 +751,20 @@ pub fn land_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Ended {
 /// [`land_one`] with the preparation made for this branch while the one before it was tested (`prepared`), and the overlap of the branch
 /// after it (`ov`).
 pub fn land_one_with(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Option<Prepared>, ov: &mut Overlap) -> Ended {
-    match land_inner(ports, ev, branch, prepared, ov) {
+    land_one_cleared(ports, ev, branch, prepared, ov, None)
+}
+
+/// [`land_one_with`] for a branch cleared at `cleared` (decision 846): every round reads origin's head again, and it must be the cleared
+/// head or a merge this run pushed itself, else the branch stops (rule 53: a name read earlier is not acted on).
+pub fn land_one_cleared(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    branch: &str,
+    prepared: Option<Prepared>,
+    ov: &mut Overlap,
+    cleared: Option<&str>,
+) -> Ended {
+    match land_inner(ports, ev, branch, prepared, ov, cleared) {
         Ok(done) => done,
         Err(s) if s.kind == StopKind::Skipped => Ended::Skipped {
             branch: branch.to_string(),
@@ -684,8 +793,17 @@ fn not_measured(step: Step) -> impl Fn(String) -> Stop {
     }
 }
 
-fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Option<Prepared>, ov: &mut Overlap) -> Result<Ended, Stop> {
+fn land_inner(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    branch: &str,
+    prepared: Option<Prepared>,
+    ov: &mut Overlap,
+    cleared: Option<&str>,
+) -> Result<Ended, Stop> {
     let mut merged_any = false;
+    // The heads this run pushed to the branch itself (each round's final head): the only heads besides the cleared one it may land.
+    let mut mine: Vec<String> = Vec::new();
     // Only the first round may use a preparation: a round after a moved main merges the newest main again.
     let mut prepared = prepared;
     for round in 1..=MAX_ROUNDS {
@@ -712,6 +830,23 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
                 Ok(((head, holds), detail))
             },
         )?;
+        if let Some(want) = cleared
+            && !head.starts_with(want)
+            && !mine.contains(&head)
+        {
+            return Err(stop(
+                Step::Head,
+                StopKind::Refused,
+                format!(
+                    "origin/{branch} is at {} in round {round}, not at its cleared head {} nor at a merge this run pushed",
+                    short(&head),
+                    short(want)
+                ),
+                format!(
+                    "{branch} was pushed again after it was cleared: have the new head cleared, then run `./dev land {branch}@<new head>`; nothing of this round was started"
+                ),
+            ));
+        }
         if ports.holds(&main, &head).map_err(not_measured(Step::Head))? {
             ev.note(&format!(
                 "{branch} at {} is already in main {}: nothing to land",
@@ -779,6 +914,7 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
             merge(ports, ev, branch, &main)?
         };
         merged_any |= !holds;
+        mine.push(head.clone());
         // The head is final: the branch after this one is prepared on it while this one is in CI.
         ov.start(ports, ev, &head);
         let run = counting_run(ports, ev, branch, &head)?;
@@ -1775,12 +1911,35 @@ fn window_note(ports: &mut dyn Ports, ev: &mut Events, branch: &str) {
     }
 }
 
+/// How many times in all the landing waits on one run when the wait keeps giving up on a server that does not answer (each wait has
+/// waited out that outage for [`crate::wait::CI_OUTAGE_BOUND`] already, so three is over an hour and a half of silence).
+const MAX_OUTAGE_WAITS: usize = 3;
+
 fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
-    traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
-        p.wait(run)
-            .map(|()| ((), format!("run {run} ended")))
-            .map_err(not_measured(Step::Wait))
-    })
+    let next = format!(
+        "run `./dev land {branch}` again: it finds run {run} and waits on it while it runs, or reuses it when it is green (never a second run); or read it with `./dev wait --ci-run {run} --max <duration>`"
+    );
+    let mut attempt = 1;
+    // The waits of one run share one budget: the time left of `--max`, never a fresh one per wait.
+    let (started, total) = (ports.now(), ports.wait_budget());
+    loop {
+        let left = total.saturating_sub(ports.now().saturating_sub(started));
+        let ended = traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
+            p.wait(run, left)
+                .map(|()| ((), format!("run {run} ended")))
+                .map_err(|e| stop(Step::Wait, StopKind::NotMeasured, e, next.clone()))
+        });
+        match ended {
+            // Only the wait's own ending on a silent server is taken up again: the run is the same, the look is what failed.
+            Err(s) if crate::wait::ended_on_outage(&s.why) && attempt < MAX_OUTAGE_WAITS && ports.now().saturating_sub(started) < total => {
+                ev.note(&format!(
+                    "the wait on run {run} gave up on a silent server (wait {attempt} of {MAX_OUTAGE_WAITS}): waiting on it again"
+                ));
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
 }
 
 /// Step 4: rule 54 once, with its gates decided first.
