@@ -18,6 +18,9 @@
 //! 6. The fix items of the COUNTING run, the landed worktrees dropped (`worktree clean --landed`), and the remote refs the branch left
 //!    listed for the user's delete script (never deleted here).
 //!
+//! **Cleared heads (decision 846 of 2026-12-21).** `BRANCH@SHA` names the head a branch was cleared at; before it starts, origin is fetched
+//! and the branch must still be there ([`land_queue_cleared`]), else the queue stops with nothing of it started.
+//!
 //! **Overlap (decision 788 a).** With more than one branch queued, the branch after the one being landed is prepared while that one is in
 //! CI: once the head of the branch being landed is final, a second world ([`Ports::fork`]: its own landing worktree and logs) merges THAT
 //! head (the tip main will have if it lands) into the next branch, runs the merge check and the push check ([`Overlap`], [`prepare_job`]).
@@ -571,6 +574,20 @@ pub fn slug_clash(branches: &[String]) -> Option<(&str, &str)> {
 /// queue goes on (user decision 772 b); the first branch that stops (a red, a refusal, not measured) ends the queue, and the branches
 /// after it are not touched (they are reported as not started).
 pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], dry_run: bool) -> Vec<Ended> {
+    land_queue_cleared(ports, ev, branches, &[], dry_run)
+}
+
+/// [`land_queue`] for branches that were cleared at a head (`BRANCH@SHA`, decision 846 of 2026-12-21): `cleared` pairs a branch with the
+/// head (a full sha or an abbreviation of at least 7 hex digits) it was cleared at. Just before a cleared branch starts, origin is fetched
+/// and the branch must still be at that head: a branch pushed again after its review is refused (nothing of it is started, the queue
+/// stops, the branches after it are not touched, ER-33). A branch with no head named starts as before.
+pub fn land_queue_cleared(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    branches: &[String],
+    cleared: &[(String, String)],
+    dry_run: bool,
+) -> Vec<Ended> {
     let mut out = Vec::new();
     if let Some((first, second)) = slug_clash(branches) {
         // Both would use the one landing worktree `land-<slug>`: the second's preparation would check out its commit inside the first's.
@@ -627,12 +644,24 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
                     )),
                 },
             ) {
-                Ok(()) => {
-                    let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
-                    let ended = land_one_with(ports, ev, branch, prepared.take(), &mut ov);
-                    prepared = ov.finish(ev, &ended);
-                    ended
-                }
+                Ok(()) => match cleared_head_moved(ports, ev, branch, cleared) {
+                    Some(s) => {
+                        prepared = None;
+                        Ended::Stopped {
+                            branch: branch.clone(),
+                            step: s.step,
+                            kind: s.kind,
+                            why: s.why,
+                            next: s.next,
+                        }
+                    }
+                    None => {
+                        let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
+                        let ended = land_one_with(ports, ev, branch, prepared.take(), &mut ov);
+                        prepared = ov.finish(ev, &ended);
+                        ended
+                    }
+                },
                 Err(s) => {
                     if let Some(p) = prepared.take() {
                         ev.note(&format!(
@@ -665,6 +694,34 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
         }
     }
     out
+}
+
+/// The refusal when `branch` was cleared at a head (`cleared`) and origin has it elsewhere now; `None` when it is at its cleared head or
+/// none was named. The head is read after a fetch, so a push made after the review is seen; a head that cannot be read is not measured.
+fn cleared_head_moved(ports: &mut dyn Ports, ev: &mut Events, branch: &str, cleared: &[(String, String)]) -> Option<Stop> {
+    let (_, want) = cleared.iter().find(|(b, _)| b == branch)?;
+    traced(
+        ports,
+        ev,
+        Step::Head,
+        branch,
+        &format!("is origin/{branch} still at its cleared head {}?", short(want)),
+        |p| {
+            p.fetch().map_err(not_measured(Step::Head))?;
+            let head = p.head(branch).map_err(not_measured(Step::Head))?;
+            if head.starts_with(want.as_str()) {
+                Ok(((), format!("at {}", short(&head))))
+            } else {
+                Err(stop(
+                    Step::Head,
+                    StopKind::Refused,
+                    format!("origin/{branch} is at {}, not at its cleared head {}", short(&head), short(want)),
+                    format!("{branch} was pushed again after it was cleared: have the new head cleared, then run `./dev land {branch}@<new head>`; nothing of it was started"),
+                ))
+            }
+        },
+    )
+    .err()
 }
 
 /// Lands one branch (steps 1 to 6 of the module docs).

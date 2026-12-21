@@ -465,6 +465,41 @@ fn a_branch_that_lacks_main_is_merged_checked_with_mains_tool_pushed_and_given_o
     assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1, "one full run");
 }
 
+/// Decision 846 of 2026-12-21: a branch cleared at a head is landed only while origin still has it there. Moved after its review, it
+/// is refused before anything of it starts, the queue stops and the branch after it is not touched (ER-33); at its head it lands as ever.
+#[test]
+fn a_branch_that_moved_after_its_review_is_refused_before_it_starts_and_the_queue_stops() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        head_of: vec![("a".into(), HEAD_B.into()), ("b".into(), HEAD.into())],
+        ..Fake::default()
+    };
+    let cleared = [("a".to_string(), HEAD[..10].to_string()), ("b".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["a".to_string(), "b".to_string()], &cleared, false);
+    assert_eq!(out.len(), 1, "the queue stops at the first branch: {out:?}");
+    assert!(
+        matches!(&out[0], Ended::Stopped { branch, step: Step::Head, kind: StopKind::Refused, why, .. }
+            if branch == "a" && why.contains("not at its cleared head")),
+        "{out:?}"
+    );
+    for c in ["prepare a", "merge", "push-check", "dispatch a", "dispatch b"] {
+        assert!(!f.calls.iter().any(|x| x.starts_with(c)), "{c} must not start: {:?}", f.calls);
+    }
+}
+
+#[test]
+fn a_branch_at_its_cleared_head_lands_and_a_branch_with_no_head_named_starts_as_before() {
+    let (mut ev, _) = events();
+    let mut f = Fake::default();
+    let cleared = [("fix/x".to_string(), HEAD[..7].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(matches!(&out[0], Ended::Landed { branch, .. } if branch == "fix/x"), "{out:?}");
+    let (mut ev, _) = events();
+    let mut g = Fake::default();
+    let out = land_queue_cleared(&mut g, &mut ev, &["fix/x".to_string()], &[], false);
+    assert!(matches!(&out[0], Ended::Landed { .. }), "{out:?}");
+}
+
 #[test]
 fn a_branch_already_in_main_is_reported_and_the_queue_goes_on_without_touching_it() {
     // Main moved to (or past) the branch's head: it landed earlier.

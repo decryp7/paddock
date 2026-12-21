@@ -2838,10 +2838,10 @@ Options:
 === land
 Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main into a branch that lacks it (merge check, push check with main's tool binary and its self-check rows with the merged tree's own tool, a fast-forward push of the branch); rule 54 and landing-held with the merged tree's own tool (decision 766 a); reuse the green landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote; the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces, never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more; a branch that conflicts with main is skipped (the landing worktree left clean) and the queue goes on (decision 772 b). Every step writes start and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or planned), 4 some skipped or held by the quiet window and nothing red, 5 red or refused, 6 not measured. No branch starts inside the quiet window (`git config paddock.landQuietWindow`, HH:MM-HH:MM in UTC, default 20:15-22:30): the queue stops between branches. Needs GITEA_TOKEN (write scope) in the environment
 
-Usage: dev land [OPTIONS] <BRANCH>...
+Usage: dev land [OPTIONS] <BRANCH[@SHA]>...
 
 Arguments:
-  <BRANCH>...  The branches on origin, landed in this order
+  <BRANCH[@SHA]>...  The branches on origin, landed in this order. `BRANCH@SHA` names the head the branch was cleared at (7 to 40 hex digits): just before it starts, origin is fetched and the branch must still be at that head, else the queue stops there with nothing of it started (decision 846 of 2026-12-21)
 
 Options:
       --json             Write exactly one JSON object to standard output (errors included)
