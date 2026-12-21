@@ -283,6 +283,37 @@ fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
     assert!(failures.is_empty(), "{}\n{REGENERATE}", failures.join("\n"));
 }
 
+/// An uncommitted edit of one ci.yml job (files mode, the working tree) has the plan of the same edit committed (a range), and it is
+/// narrowed: the live narrowing tests plan commits only. Once committed, files mode refuses the file.
+#[test]
+fn graph_an_uncommitted_job_edit_has_the_plan_of_the_committed_one() {
+    let (_keep, root) = fixture_repo();
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let ci = ".gitea/workflows/ci.yml";
+    let req = |files: &[&str], base: Option<&str>| Request {
+        files: files.iter().map(|f| f.to_string()).collect(),
+        all: false,
+        explain: true,
+        root: None,
+        base: base.map(String::from),
+        head: "HEAD".into(),
+    };
+    let text = std::fs::read_to_string(root.join(ci)).unwrap();
+    std::fs::write(root.join(ci), touched(&text, ci, Some("ui"))).unwrap();
+    let dirty = canonical(planned(&root, &history, &req(&[ci], None)).unwrap());
+    assert_eq!(dirty["all"], false, "{dirty}");
+    assert_eq!(
+        (&dirty["ui"], &dirty["crates"]),
+        (&json!(true), &json!(false)),
+        "only the edited job: {dirty}"
+    );
+    git(&root, &["commit", "-qam", "the same edit"]);
+    let committed = canonical(planned(&root, &history, &req(&[], Some("HEAD~1"))).unwrap());
+    assert_eq!(dirty, committed);
+    let refused = planned(&root, &history, &req(&[ci], None)).unwrap_err();
+    assert_eq!(error_kind(&refused), "CommittedPath", "{refused}");
+}
+
 /// User decision 178: every reader of a plan goes through `plan::planned`, which answers with the graph planner (`planner: "graph"`).
 #[test]
 fn graph_planned_answers_with_the_graph_planner_for_every_request_shape() {
@@ -722,7 +753,7 @@ impl Edits {
 
 /// Writes `refs/edits/<n>` for the n-th edit (a file and its new text), each one commit on `HEAD`, with one git process for all.
 fn commit_edits(repo: &Path, edits: &[(String, String)]) {
-    let head = Command::new("git")
+    let head = paddock_dev::git_env::git()
         .arg("-C")
         .arg(repo)
         .args(["rev-parse", "HEAD"])
@@ -748,7 +779,7 @@ fn commit_edits(repo: &Path, edits: &[(String, String)]) {
 fn git_with_input(dir: &Path, args: &[&str], input: Vec<u8>) {
     use std::io::Write;
     use std::process::Stdio;
-    let mut child = Command::new("git")
+    let mut child = paddock_dev::git_env::git()
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -785,7 +816,7 @@ const PLANNER_DISK: &[&str] = &["docs/repo-graph.toml", ":(glob)**/paddock.ci.js
 /// per copy on the Windows runner with five copies at once (nightly 11064, job 79629), past the 900 s guard.
 fn copy_checked_out_files(src: &Path, dst: &Path, checkout: &[&str]) {
     let git = |dir: &Path, args: &[&str]| {
-        let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        let out = paddock_dev::git_env::git().arg("-C").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         out.stdout
     };
@@ -865,7 +896,7 @@ fn copy_checked_out_files(src: &Path, dst: &Path, checkout: &[&str]) {
 
 /// Tracked files of `src` whose content on disk differs from the index (`git ls-files -m`).
 fn modified_files(src: &Path) -> Vec<String> {
-    let out = Command::new("git")
+    let out = paddock_dev::git_env::git()
         .arg("-C")
         .arg(src)
         .args(["ls-files", "-m", "-z"])
@@ -882,7 +913,7 @@ fn modified_files(src: &Path) -> Vec<String> {
 /// Objects in `repo`'s own store, loose and packed (`count` plus `in-pack` of `git count-objects -v`; its alternates are not
 /// counted). Both, because `gc --auto` may pack loose objects at any time.
 fn own_objects(repo: &Path) -> usize {
-    let out = Command::new("git")
+    let out = paddock_dev::git_env::git()
         .arg("-C")
         .arg(repo)
         .args(["count-objects", "-v"])
@@ -907,7 +938,7 @@ fn tree_the_repository_copy_reuses_the_source_objects_instead_of_hashing_every_f
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("copy");
     copy_checked_out_files(&repo_root(), &copy, &[]);
-    let listed = Command::new("git")
+    let listed = paddock_dev::git_env::git()
         .arg("-C")
         .arg(&copy)
         .args(["ls-files", "-z"])
@@ -919,6 +950,36 @@ fn tree_the_repository_copy_reuses_the_source_objects_instead_of_hashing_every_f
         .filter(|r| !r.is_empty())
         .map(|r| Path::new(std::str::from_utf8(r).unwrap()))
         .collect();
+    // No checkout: writing every file is what took the narrowing tests past their guard on Windows (nightly 11064).
+    let mut on_disk = Vec::new();
+    files_below(&copy, &copy, &mut on_disk);
+    let on_disk: BTreeSet<String> = on_disk
+        .iter()
+        .filter(|f| !f.starts_with(".git"))
+        .map(|f| f.to_str().unwrap().replace('\\', "/"))
+        .collect();
+    let edited: BTreeSet<String> = modified_files(&repo_root()).into_iter().collect();
+    let planner: BTreeSet<String> = files
+        .iter()
+        .map(|f| f.to_str().unwrap())
+        .filter(|f| *f == "docs/repo-graph.toml" || f.rsplit('/').next() == Some("paddock.ci.json"))
+        .map(String::from)
+        .collect();
+    assert!(
+        planner.len() > 5,
+        "a positive control: the planner's files are listed ({planner:?})"
+    );
+    assert!(
+        planner.is_subset(&on_disk),
+        "the planner's files are written: {planner:?}, on disk {on_disk:?}"
+    );
+    let more: Vec<&String> = on_disk.iter().filter(|f| !planner.contains(*f) && !edited.contains(*f)).collect();
+    assert!(
+        more.is_empty(),
+        "the copy wrote {} files the planner does not read from disk: {:?}",
+        more.len(),
+        &more[..more.len().min(5)]
+    );
     let folders: std::collections::BTreeSet<&Path> = files.iter().flat_map(|f| f.ancestors().skip(1)).collect();
     assert!(
         files.len() > 1000,

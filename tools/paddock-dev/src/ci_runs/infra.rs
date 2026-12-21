@@ -20,6 +20,10 @@
 //!   [`STATE_MISMATCH_WHAT`] as not measured, never a pass (ER-33), with one rerun of that job alone as the next step; the actors (rule 54,
 //!   the train's dispatch and landing) rerun it, and the readers judge the rerun's attempt.
 //!
+//! - **The checkout lost the server** ([`checkout_lost_server`], run 11269): its failed steps are `actions/checkout` and the local actions that always run after it, its log
+//!   shows git failing to fetch the missing blobs from the server (`could not fetch <sha> from promisor remote` after an `RPC failed` or
+//!   `early EOF`), and no step of ours ran. The same text printed by a step of ours (a test that quotes it) stays [`Fault::Real`].
+//!
 //! - **A follow-on of an infra fault** ([`follows`], user decision 305, run 9859): a job that fails only to report that another job of the
 //!   run failed. A release workflow's last job (`installers verdict`, the `release-verdict` action) ends its run with
 //!   `::error::installers: build FAILED (<app>); see the bundle jobs` when the installers job failed, and a caller job (`installers`)
@@ -67,6 +71,14 @@ pub const STATE_MISMATCH_WHAT: &str = "infra: Gitea state disagrees with the log
 /// What a runner that lost its access to the disk is called in a report (user decision 421, run 10366): the macOS job's own files under the
 /// runner's work root answered `Operation not permitted`.
 pub const DISK_ACCESS_WHAT: &str = "infra: runner lost disk access";
+
+/// What a job whose runner went away is called ("infra: runner <name> lost"; the table names it without the runner). Declaration only:
+/// no reader of the table reaches this entry (`runner_lost` needs the server's runner list, which the table has not), so it is there to
+/// say that a lost runner's rerun does not count for a landing; the one entry whose shape is `|_, _| false`.
+pub const RUNNER_LOST_WHAT: &str = "infra: runner lost";
+
+/// What a job whose checkout lost the connection to the server is called in a report (run 11269, job 81786, 2026-12-20).
+pub const CHECKOUT_LOST_WHAT: &str = "infra: the checkout lost its connection to the server";
 
 /// What a job whose start check failed is called in a report (user decision 688): `./dev start-check` found the machine unhealthy before
 /// the job's own work began, and said so in one verdict line ([`crate::start_check::VERDICT`], the one producer).
@@ -124,7 +136,10 @@ impl Fault {
     /// Whether the rerun of a run with this one failed job applies to that job alone (Gitea's per-job rerun): the job's own state or runner
     /// was at fault (users decisions 388, 393 and 421), not something the whole run's failed jobs share.
     pub fn reruns_alone(&self) -> bool {
-        matches!(self, Fault::Infra(STATE_MISMATCH_WHAT | DISK_ACCESS_WHAT) | Fault::RunnerLost(_))
+        matches!(
+            self,
+            Fault::Infra(STATE_MISMATCH_WHAT | DISK_ACCESS_WHAT | CHECKOUT_LOST_WHAT) | Fault::RunnerLost(_)
+        )
     }
 
     /// The report line of an infra fault and the next step it names, `None` for [`Fault::Real`]: the one wording every reader (triage, the
@@ -192,6 +207,8 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
         Fault::Infra(STATE_MISMATCH_WHAT)
     } else if disk_access_lost(log) {
         Fault::Infra(DISK_ACCESS_WHAT)
+    } else if checkout_lost_server(job, log) {
+        Fault::Infra(CHECKOUT_LOST_WHAT)
     } else {
         Fault::Real
     }
@@ -238,6 +255,34 @@ pub fn work_root_without_access(log: Option<&str>) -> Option<String> {
                 (root.starts_with('/') && root.len() > 1).then(|| root.to_string())
             })
     })
+}
+
+/// The checkout step lost the connection to the server (run 11269): its failed steps are an `actions/checkout` step and the local actions that always run after it, its own
+/// part of the log has the lazy fetch of blobs from the promisor remote failing (`could not fetch <sha> from promisor remote`, after
+/// `RPC failed` or `early EOF`), and no step of ours ran: every step group of the log is the checkout's. A step of ours that prints the same
+/// text is a failure of ours (a test quoting it), never rerun.
+pub fn checkout_lost_server(job: &TimedJob, log: Option<&str>) -> bool {
+    let Some(log) = log else { return false };
+    let checkout = |name: &str| name.contains("actions/checkout@");
+    // The checkout, and the steps that always run after it and need its files (the job's local actions, which the missing checkout
+    // cannot supply: `sccache-stats`, `job-record`). Any other failed step is a step of ours.
+    let after = |name: &str| name.starts_with("Run ./.gitea/actions/");
+    if job.failed_steps.iter().filter(|n| checkout(n)).count() != 1 || !job.failed_steps.iter().all(|n| checkout(n) || after(n)) {
+        return false;
+    }
+    let lines: Vec<String> = log.lines().map(|l| plain(l).to_string()).collect();
+    let steps_of_ours = lines.iter().any(|l| {
+        l.split_once("::group::Run ")
+            .is_some_and(|(_, rest)| !rest.starts_with("actions/checkout@") && !rest.starts_with("Post "))
+    });
+    let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
+    !steps_of_ours && has("from promisor remote") && (has("RPC failed") || has("early EOF"))
+}
+
+/// Whether `line` (plain text) is one [`checkout_lost_server`] reads: a step's group line, and the promisor and transfer errors. The
+/// recorder of replay fixtures ([`super::record::trim_log`]) keeps exactly these, so a recording is read as the whole log was.
+pub fn reads_checkout_lost(line: &str) -> bool {
+    line.contains("::group::Run ") || line.contains("from promisor remote") || line.contains("RPC failed") || line.contains("early EOF")
 }
 
 /// A runner that lost its access to the disk (user decision 421, run 10366): [`work_root_without_access`] finds the job's work root in
@@ -314,17 +359,87 @@ pub fn start_check_failed(job: &TimedJob, log: Option<&str>) -> bool {
 /// A shape of a failed job: its steps and log say whether it is this one.
 type Shape = fn(&TimedJob, Option<&str>) -> bool;
 
-/// The shapes of a failed job that a rerun of that job settles: a job of these that passed in the deciding attempt is accepted, named once.
-/// One table, read by the verdict reader's earlier attempts through [`rerun_accepts`] (ER-22). A shape alone never accepts: the verdict
-/// reader reads the job's own record first, and a failing record stays red.
-const ACCEPTED_AFTER_RERUN: [(Shape, &str); 2] = [(state_mismatch, STATE_MISMATCH_WHAT), (start_check_failed, START_CHECK_WHAT)];
+/// Whether a passed rerun of a job of a shape counts for a landing (ER-8: a proven infrastructure fault). Every entry of
+/// [`RERUN_TABLE`] says so itself: there is no default, so a new shape must decide, and a fault that is not proven without doubt stays
+/// [`Landing::Refused`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    /// A passed rerun counts. Holds why the fault is proven (one line).
+    Counts(&'static str),
+    /// A passed rerun does not count for a landing. Holds why it is not proven.
+    Refused(&'static str),
+}
 
-/// What `job`'s failure is called when a passed rerun settles it ([`ACCEPTED_AFTER_RERUN`]), or `None`.
+/// A shape of a failed job, what it is called, and whether its passed rerun counts for a landing.
+type Entry = (Shape, &'static str, Landing);
+
+/// Every infra shape of this module and what a passed rerun of it does for a landing. One table, read by the verdict reader's earlier
+/// attempts through [`rerun_accepts`] (ER-22), and a test that every `*_WHAT` of the module is in it. A shape alone never accepts: the
+/// verdict reader reads the job's own record first, and a failing record stays red.
+const RERUN_TABLE: [Entry; 8] = [
+    (
+        state_mismatch,
+        STATE_MISMATCH_WHAT,
+        Landing::Counts(
+            "Gitea says failed while the job's own log ends `Job succeeded` with no failed step, or nothing ran and there is no log; no result record failing (decision 388)",
+        ),
+    ),
+    (
+        start_check_failed,
+        START_CHECK_WHAT,
+        Landing::Counts("`./dev start-check` ended the job with its own verdict line before any work of ours began (decision 688)"),
+    ),
+    (
+        checkout_lost_server,
+        CHECKOUT_LOST_WHAT,
+        Landing::Counts(
+            "git's own error shows the server connection died in the checkout, before any step of ours ran; the failed steps are the checkout and the actions that need its files",
+        ),
+    ),
+    (
+        |job, log| upload_timeout(&job.failed_steps, log),
+        UPLOAD_TIMEOUT_WHAT,
+        Landing::Refused(
+            "the upload failed after the work ran; it is not proven that the uploaded result matches the passed rerun (rule 54 reruns it, a landing does not count it)",
+        ),
+    ),
+    (
+        teardown_stall,
+        TEARDOWN_STALL_WHAT,
+        Landing::Refused("a lost report is judged by the verdict readers' own proof (decisions 137 and 172), not by this table"),
+    ),
+    (
+        |_, log| disk_access_lost(log),
+        DISK_ACCESS_WHAT,
+        Landing::Refused("the runner's disk was damaged in an unknown way; only a rerun of that job alone by rule 54"),
+    ),
+    (
+        follows,
+        FOLLOW_ON_WHAT,
+        Landing::Refused("it only reports another job's failure; it follows that job's own entry"),
+    ),
+    (
+        |_, _| false,
+        RUNNER_LOST_WHAT,
+        Landing::Refused("a lost runner needs the server's runner list, which this table has no access to; rule 54 reruns it alone"),
+    ),
+];
+
+/// What `job`'s failure is called when a passed rerun settles it for a landing ([`RERUN_TABLE`]: an entry that is [`Landing::Counts`]),
+/// or `None`.
 pub fn rerun_accepts(job: &TimedJob, log: Option<&str>) -> Option<&'static str> {
-    ACCEPTED_AFTER_RERUN
+    RERUN_TABLE
         .iter()
-        .find(|(shape, _)| shape(job, log))
-        .map(|(_, what)| *what)
+        .find(|(shape, _, landing)| matches!(landing, Landing::Counts(_)) && shape(job, log))
+        .map(|(_, what, _)| *what)
+}
+
+/// The proof of a counting entry, for the notice and the body of a change that adds one.
+pub fn rerun_proof(what: &str) -> Option<&'static str> {
+    RERUN_TABLE.iter().find_map(|(_, w, l)| match l {
+        Landing::Counts(p) if *w == what => Some(*p),
+        _ => None,
+    })
 }
 
 /// An upload timeout: the log shows both parts of it AND every failed step is an upload step (there is at least one). A log that shows
@@ -604,6 +719,42 @@ mod tests {
         );
     }
 
+    /// ER-8 for a landing: only these shapes count after a passed rerun. A new `*_WHAT` of this module must be in the table (so it must
+    /// decide), and the counting ones are exactly these three.
+    #[test]
+    fn every_infra_shape_decides_whether_its_rerun_counts_for_a_landing() {
+        let src = include_str!("infra.rs");
+        let consts: Vec<&str> = src
+            .lines()
+            .filter_map(|l| l.strip_prefix("pub const ")?.split(':').next())
+            .filter(|n| n.ends_with("_WHAT") && !n.starts_with("NEXT"))
+            .collect();
+        assert!(consts.len() >= 8, "{consts:?}");
+        for name in consts {
+            let in_table = src
+                .split("const RERUN_TABLE")
+                .nth(1)
+                .unwrap()
+                .split("pub fn rerun_accepts")
+                .next()
+                .unwrap();
+            assert!(
+                in_table.contains(&format!("{name},")),
+                "{name} has no entry in RERUN_TABLE: decide whether its rerun counts"
+            );
+        }
+        let counting: Vec<&str> = RERUN_TABLE
+            .iter()
+            .filter(|e| matches!(e.2, Landing::Counts(_)))
+            .map(|e| e.1)
+            .collect();
+        assert_eq!(counting, [STATE_MISMATCH_WHAT, START_CHECK_WHAT, CHECKOUT_LOST_WHAT]);
+        // The one declaration-only entry: its shape matches no job (a reader that reached it would count it).
+        let job = job(&[], &[]);
+        let silent: Vec<&str> = RERUN_TABLE.iter().filter(|e| !(e.0)(&job, Some("x"))).map(|e| e.1).collect();
+        assert!(silent.contains(&RUNNER_LOST_WHAT), "{silent:?}");
+    }
+
     #[test]
     fn the_rerun_table_names_both_shapes() {
         let log = format!("{BODY}{START_VERDICT_LINE}\n");
@@ -666,5 +817,52 @@ mod tests {
         assert!(!upload_timeout(&[], Some(log)));
         assert!(!upload_timeout(&["Upload".to_string()], None));
         assert!(!upload_timeout(&["Upload".to_string()], Some("Failed to CreateArtifact\n")));
+    }
+
+    /// The log of run 11269's checkout, with the names made generic: the step starts, git's lazy fetch of blobs dies after two
+    /// minutes and nothing of ours ever ran.
+    fn checkout_lost(extra_group: &str) -> String {
+        format!(
+            "2026-12-20T18:22:30.3Z ::group::Run actions/checkout@11d5960a\n\
+             2026-12-20T18:22:30.7Z [command]/usr/bin/git checkout --progress --force -B fix/x refs/remotes/origin/fix/x\n\
+             2026-12-20T18:24:48.0Z error: RPC failed; curl 92 HTTP/2 stream 3 was not closed cleanly: INTERNAL_ERROR (err 2)\n\
+             2026-12-20T18:24:49.4Z fatal: early EOF\n\
+             2026-12-20T18:24:49.4Z fatal: could not fetch 243c1aee from promisor remote\n{extra_group}"
+        )
+    }
+
+    #[test]
+    fn a_checkout_that_lost_the_server_before_any_step_of_ours_is_infra_and_reruns_alone() {
+        let j = job(
+            &["Run actions/checkout@11d5960a", "Run ./dev ci run x"],
+            &["Run actions/checkout@11d5960a"],
+        );
+        let log = checkout_lost("");
+        assert!(checkout_lost_server(&j, Some(&log)));
+        assert_eq!(classify(&j, Some(&log)), Fault::Infra(CHECKOUT_LOST_WHAT));
+        assert!(Fault::Infra(CHECKOUT_LOST_WHAT).reruns_alone());
+    }
+
+    /// Positive control (ER-33): the same words from anything but the checkout, or with a step of ours that ran, are a real red.
+    #[test]
+    fn the_same_text_from_a_step_of_ours_or_after_one_ran_stays_a_real_red() {
+        let log = checkout_lost("");
+        // A test step that quotes the text.
+        let ours = job(&["Run actions/checkout@11d5960a", "Run ./dev test"], &["Run ./dev test"]);
+        assert_eq!(classify(&ours, Some(&log)), Fault::Real);
+        // The checkout failed, but a step of ours had run in the same log.
+        let j = job(&["Run actions/checkout@11d5960a"], &["Run actions/checkout@11d5960a"]);
+        let after = checkout_lost("2026-12-20T18:25:00.0Z ::group::Run ./dev ci run x\n");
+        assert_eq!(classify(&j, Some(&after)), Fault::Real);
+        // Two failed steps.
+        let two = job(
+            &["Run actions/checkout@11d5960a", "Run ./dev test"],
+            &["Run actions/checkout@11d5960a", "Run ./dev test"],
+        );
+        assert_eq!(classify(&two, Some(&log)), Fault::Real);
+        // A checkout that failed for another reason (authentication), and no log at all.
+        let auth = "2026-12-20T18:22:30.3Z ::group::Run actions/checkout@11d5960a\n2026-12-20T18:22:31.0Z fatal: Authentication failed\n";
+        assert_eq!(classify(&j, Some(auth)), Fault::Real);
+        assert_eq!(classify(&j, None), Fault::Real);
     }
 }
