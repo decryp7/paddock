@@ -625,3 +625,26 @@ fn a_counter_padded_to_the_width_of_the_total_loses_no_test() {
     log.push_str("        PASS [   0.006s] [ 2/10] ( 1/ 1) paddock-dev m::padded_iteration\n");
     assert_eq!(read_stress(&log).tests.len(), 17);
 }
+
+#[test]
+fn stress_is_optional_with_new_and_required_without_it() {
+    use clap::Parser;
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        a: RunTestArgs,
+    }
+    let tail = ["--ref", "b", "--max", "1h"];
+    let with = |extra: &[&str]| Cli::try_parse_from(["x"].iter().chain(extra).chain(tail.iter()));
+    // `--new` alone: no count given, the command applies its default of 20
+    let new = with(&["--new"]).unwrap();
+    assert_eq!((new.a.new, new.a.stress), (true, None));
+    assert_eq!(super::NEW_STRESS_DEFAULT, 20);
+    // `--stress N` and its alias `--repeat N` override it
+    assert_eq!(with(&["--new", "--stress", "5"]).unwrap().a.stress, Some(5));
+    assert_eq!(with(&["--new", "--repeat", "7"]).unwrap().a.stress, Some(7));
+    // without `--new` the count stays required
+    assert!(with(&["--os", "linux", "--workspace", "crates", "--filter", "test(=a)"]).is_err());
+    // `--new` still refuses the options of one named test
+    assert!(with(&["--new", "--os", "linux"]).is_err());
+}

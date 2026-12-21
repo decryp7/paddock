@@ -1,4 +1,4 @@
-//! `ci run-test --new`: the Rust tests this branch adds, run once on Linux and on Windows from the pushed branch head, before the
+//! `ci run-test --new`: the Rust tests this branch adds, run on Linux and on Windows (each repeated 20 times unless `--stress N` says otherwise) from the pushed branch head, before the
 //! landing, because twice a new test was green on the Mac and red only in the landing run (a Windows path, root in the Linux
 //! container). Each run is the ordinary `ci run-test` of one workspace and one OS; the two systems run one after the other in this
 //! version, inside one `--max`.
@@ -567,6 +567,13 @@ fn not_measured(what: String, next: &str) -> CliError {
 pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
     let started = Instant::now();
     let max = crate::wait::parse_duration(&a.max).map_err(CliError::usage)?;
+    let stress = a.stress.unwrap_or(super::NEW_STRESS_DEFAULT);
+    if stress == 0 || stress > super::MAX_STRESS {
+        return Err(CliError::usage(format!(
+            "--stress {stress} is out of range: use 1 to {}",
+            super::MAX_STRESS
+        )));
+    }
     let root = a
         .root
         .clone()
@@ -685,7 +692,7 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
         app: None,
         spec: None,
         project: None,
-        stress: Some(1),
+        stress: Some(a.stress.unwrap_or(super::NEW_STRESS_DEFAULT)),
         new: false,
         base: None,
         git_ref: a.git_ref.clone(),

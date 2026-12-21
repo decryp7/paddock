@@ -55,6 +55,8 @@ pub const POLL: Duration = Duration::from_secs(15);
 
 /// The most iterations one run takes: a bound on a typed number, not a speed limit (the job's own timeout is the backstop).
 pub const MAX_STRESS: u32 = 1000;
+/// How often `--new` repeats each new or changed test on each system when `--stress` is not given (decision 848).
+pub const NEW_STRESS_DEFAULT: u32 = 20;
 
 /// The longest filterset accepted: a bound on input that goes into a workflow input.
 pub const MAX_FILTER: usize = 2000;
@@ -106,11 +108,12 @@ pub struct RunTestArgs {
     #[arg(long, requires = "app")]
     pub project: Option<String>,
     /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`).
+    /// Required, except with `--new`: default 20 with --new (decision 848).
     #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
     pub stress: Option<u32>,
-    /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run once on Linux and on Windows from the
-    /// pushed branch head, one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
-    #[arg(long, conflicts_with_all = ["app", "workspace", "filter", "os", "stress"])]
+    /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows from the
+    /// pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
+    #[arg(long, conflicts_with_all = ["app", "workspace", "filter", "os"])]
     pub new: bool,
     /// With `--new`: the revision the branch is compared with (default `origin/main`).
     #[arg(long, requires = "new", value_name = "REV")]
