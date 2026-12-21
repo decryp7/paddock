@@ -132,7 +132,8 @@ success-output = "final"
 
     #[test]
     fn the_config_file_is_the_named_one_or_nextests_own_and_a_missing_one_is_empty() {
-        let d = Path::new("/w/crates");
+        let d = Path::new("w").join("crates");
+        let d = d.as_path();
         assert_eq!(path_of(d, &[]), d.join(".config/nextest.toml"));
         let flags = ["--all-features", "--config-file", "../x/n.toml"].map(String::from);
         assert_eq!(path_of(d, &flags), d.join("../x/n.toml"));
