@@ -17,6 +17,7 @@ runs:
       name: Write the result record
       shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         JOB_NAME: ${{ inputs.job-name }}
         JOB_STATUS: ${{ inputs.status }}
         STEPS_JSON: ${{ inputs.steps }}
@@ -25,6 +26,8 @@ runs:
       run: |
         # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
         # A record that cannot be written is a warning, never a failed job: it is a backstop for a lost report.
+        # The tool runs from the kept clone it came from (a composite action gets no `env.` context for `working-directory`, C184).
+        cd "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
         "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "$JOB_NAME" --status "$JOB_STATUS" --steps "$STEPS_JSON" \
           --dir "$RUNNER_TEMP/job-record" --run "$RUN_ID" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT" \
           || echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
@@ -54,17 +57,16 @@ runs:
       name: Write the test results
       shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         JOB_NAME: ${{ inputs.job-name }}
         RUN_ATTEMPT: ${{ github.run_attempt }}
       run: |
         root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+        cd "$root"
         args=()
-        # `junit*.xml`: a job that runs nextest more than once keeps each earlier run's report as junit-<label>.xml (`ci test-results keep`).
-        # probe-quiet: a results folder that was not made (the leg ran no such tests) lists nothing: the find is a listing of what exists
-        while IFS= read -r f; do [ -n "$f" ] && args+=(--nextest "$f"); done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u)
-        # probe-quiet: a results folder that was not made (the leg ran no vitest) lists nothing: the find is a listing of what exists
-        while IFS= read -r f; do [ -n "$f" ] && args+=(--vitest "$f"); done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u)
-        "$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "$JOB_NAME" --attempt "${RUN_ATTEMPT:-1}" \
+        # The tool finds the reports itself (`--discover`, ci_runs/results_find.rs): it replaces three `find` listings; cost and cause in docs/benchmarks.md ("Test results search").
+        if [ -n "${PADDOCK_BUILD_FOLDER:-}" ]; then args+=(--build-folder "$PADDOCK_BUILD_FOLDER"); fi
+        "$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "$JOB_NAME" --attempt "${RUN_ATTEMPT:-1}" \
           --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT" \
           || echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
     - name: Upload the test results
@@ -81,5 +83,7 @@ runs:
     - name: Say that the record was not uploaded
       if: steps.upload.outcome == 'failure'
       shell: bash
+      env:
+        ACTIONS_RUNTIME_TOKEN: ''
       run: |
         echo "::warning::job result record not uploaded (the artifact service failed or timed out, see the step above); the readers grade this job not measured from its log if its report is lost."

@@ -4,7 +4,7 @@
 //! Main held reverts of those two members (each with git's `This reverts commit <sha>` line), and git takes the newer side's revert,
 //! so the branch silently lost the changes it had merged itself. Nothing in the pushed range said so.
 //!
-//! The push gate runs this over the pushed range (`pre_push` row `merged-revert-intake`). For each merge `C` in the range with first
+//! The push gate runs this over the pushed range (`merge check --range`, the `pre_push` row `merge-check`). For each merge `C` in the range with first
 //! parent `P` and another parent `T` it asks the reader the train merge check already uses ([`super::reverted_base`]: the
 //! `This reverts commit` lines read by line, a hand-made `Revert "<subject>"` by subject, a revert of a revert as a re-land, the
 //! trailers of a train merge through `trailers::merge_member`) what `P..T` reverted of a merge that `P` holds. A finding is one

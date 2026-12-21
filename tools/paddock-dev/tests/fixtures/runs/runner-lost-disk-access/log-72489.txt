@@ -1,4 +1,25 @@
 2026-12-14T23:12:30.8942194Z Job: plugin-sdk
+2026-12-14T23:12:31.6588865Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:12:50.1204008Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-14T23:12:50.1260734Z ::group::Run set -euo pipefail
+2026-12-14T23:12:50.2289357Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:12:50.2361321Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-14T23:12:50.2922457Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-14T23:12:50.4485399Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "2764b5657c953b987921b3d4600ed864db267610"
+2026-12-14T23:12:50.4970841Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-14T23:12:50.6623212Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "" ""
+2026-12-14T23:13:50.5893190Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "miss" "true" "" "" ""
+2026-12-14T23:13:50.7782737Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-14T23:13:51.2300525Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-14T23:13:51.5231289Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-14T23:13:51.8455782Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-14T23:13:52.9866886Z ::group::Run mkdir -p /tmp/plugins/.cargo
+2026-12-14T23:13:53.1421030Z ::group::Run cargo install --path crates/cargo-debrief-plugin --locked --debug --target-dir /tmp/debrief-sdk-target
+2026-12-14T23:14:10.7326245Z ::group::Run set -e
+2026-12-14T23:14:34.2537886Z ::group::Run cargo debrief-plugin test
+2026-12-14T23:15:02.8529214Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-14T23:15:02.8702827Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-14T23:15:03.0831205Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
 2026-12-14T23:15:03.4922312Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 2026-12-14T23:15:03.4923492Z Cleaning up container for job plugin SDK templates
 2026-12-14T23:15:05.7967325Z Job succeeded

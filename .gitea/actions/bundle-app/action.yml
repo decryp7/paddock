@@ -1,5 +1,5 @@
 name: bundle-app
-description: "One app's installers on one runner, from checkout to verified bundles (rule 54, user decision 784 (e)): the steps ci.yml's `bundle` job and an app's own release workflow share, so the landing's counting run and a tag build them one way (ER-22, ER-62). The caller checks the repository out first (`persist-credentials: false`), and runs the job in the garage image on Linux. It builds with `scripts/demo/bundle.sh <app> <bundles>`, verifies a macOS .app and .dmg (`macos-verify` rule 23: `scripts/demo/verify-macos.sh`), starts the bundled sidecars with --self-test on Linux and Windows (`sidecar-self-test`), and uploads the installers only when asked to (a tag's release job reads them; a landing run builds them to prove they build and publishes nothing). It takes no secret and sets none: the kit's steps on the host legs run the host's shared ./dev tool (PADDOCK_DEV_DOWNLOAD=local: read from the shared cache, never downloaded, built on a miss) and on Linux and for a tag the shell route (PADDOCK_DEV_DOWNLOAD=0), so the caller must hold no secret and publish nothing (ER-54, ADR 0022 amendment \"local\")."
+description: "One app's installers on one runner, from checkout to verified bundles (rule 54, user decision 784 (e)): the steps ci.yml's `bundle` job and an app's own release workflow share, so the landing's counting run and a tag build them one way (ER-22, ER-62). The caller checks the repository out first (`persist-credentials: false`), and runs the job in the CI image (paddock-ci) on Linux. It builds with `scripts/demo/bundle.sh <app> <bundles>`, verifies a macOS .app and .dmg (`macos-verify` rule 23: `scripts/demo/verify-macos.sh`), starts the bundled sidecars with --self-test on Linux and Windows (`sidecar-self-test`), and uploads the installers only when asked to (a tag's release job reads them; a landing run builds them to prove they build and publishes nothing). It takes no secret and sets none: the kit's steps on the host legs run the host's shared ./dev tool (PADDOCK_DEV_DOWNLOAD=local: read from the shared cache, never downloaded, built on a miss) and on Linux and for a tag the shell route (PADDOCK_DEV_DOWNLOAD=0), so the caller must hold no secret and publish nothing (ER-54, ADR 0022 amendment \"local\")."
 inputs:
   app:
     description: "The app (the folder under apps/), e.g. shell-demo."
@@ -13,15 +13,30 @@ inputs:
   upload:
     description: "`true` uploads apps/<app>/dist/* as the artifact `paddock-<app>-<runner os>` (a tag's release job reads it); anything else publishes nothing."
     default: "false"
+  node-caches:
+    description: "`true` restores npm's download cache and the UI's Angular build cache on the Linux leg of a branch run, through the node-caches action (under the npm key of its own, `key-scope: bundle`: a bundle job installs a subset of the packages, which must not be saved under the key the full-install jobs share). On a tag the action itself restores and saves nothing (rule 78, ADR 0085 section 4), whatever this input says. The host legs use the runner user's own npm cache and ignore it (run 11293 jobs 82102 and 82105, the Linux legs, spent 46 to 53 s in `npm ci` against 8 to 24 s in the jobs that restore a cache)."
+    default: "false"
 runs:
   using: composite
   steps:
     # On Windows the caller's job puts Git bash on PATH before this action (a `cmd` step: bash there is WSL until it does).
-    # The Linux leg runs in the garage image (only `stable`): use it as it is, instead of downloading the pinned version named by
-    # rust-toolchain.toml on every run. First, because build-jobs and job-isolation build ./dev (RUSTUP_TOOLCHAIN outranks the file).
-    - if: runner.os == 'Linux'
+    # The Linux leg runs in the CI image (ci-image/VERSION), whose default Rust is the one rust-toolchain.toml pins and the tests use: no toolchain
+    # step here. A step that named another one (`stable` of the old garage image was 1.99.1 beside the pinned 1.100.0) would give the installers
+    # and ./dev another compiler than the tests (scripts/ci-image.test.mjs).
+    # The first step of the Linux leg, before any step that starts ./dev: the image's own default Rust (read from `/`, outside the repository,
+    # so rustup does not read rust-toolchain.toml) is the `channel` the file pins, or the job stops here with the next step. A different one
+    # would build the installers with another compiler than the tests, and rustup would download the pinned one without a word.
+    - name: The image's Rust is the pinned one (Linux)
+      if: runner.os == 'Linux'
       shell: bash
-      run: echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+      run: |
+        want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml) || want=
+        have=$(cd / && rustc --version | awk '{print $2}') || have=
+        if [ -z "$want" ] || [ "$have" != "$want" ]; then
+          echo "::error::the image's default Rust is ${have:-missing} but rust-toolchain.toml pins ${want:-nothing}: rebuild the CI image (ci-image/Dockerfile RUST_VERSION) and bump ci-image/VERSION. No toolchain is downloaded here."
+          exit 1
+        fi
+        echo "Rust $have from the CI image, the one rust-toolchain.toml pins"
 
     - name: Build folder of the job (macOS)
       if: runner.os == 'macOS'
@@ -37,6 +52,14 @@ runs:
     # A slot of the host (job isolation; after Git bash on Windows); on Windows the build folder is the slot's kept one.
     - uses: ./.gitea/actions/job-isolation
 
+    # A tag run reads no npm cache that a branch run could have written (ADR 0085 §4 item 1): a new folder of this run under the job's temp
+    # folder, so every package is downloaded and checked against the lockfile's integrity (the other apps' release jobs do the same).
+    # After job-isolation, which sets the job's temp folder; it starts no ./dev.
+    - name: Fresh npm cache (tag)
+      if: startsWith(github.ref, 'refs/tags/')
+      shell: bash
+      run: bash conformance/ci/tag-node-caches.sh
+
     - name: Kept build folder (Windows)
       if: runner.os == 'Windows'
       shell: bash
@@ -51,30 +74,51 @@ runs:
       with:
         node-version: 24
 
+    # Linux only, after the toolchain choice above (the tool cache hashes with rustc) and Node: npm's download cache and the UI's Angular cache,
+    # keyed by the lockfile, kept under its own npm key (`key-scope: bundle`: this job installs a subset, which must not be saved under the key the full-install jobs restore); the build below runs `npm ci` from
+    # it. On a tag the node-caches action itself does nothing (its guard, rule 78).
+    - uses: ./.gitea/actions/node-caches
+      if: runner.os == 'Linux' && inputs.node-caches == 'true'
+      with:
+        angular-dir: ui
+        name: bundle-${{ inputs.app }}
+        key-scope: bundle
+
     # The About page's commit and date (plan X10): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for option_env!.
     - uses: ./.gitea/actions/build-env
 
-    # The host Windows leg installs the family's one Rust version, the `channel` of rust-toolchain.toml (rule 55), with the pinned
+    # The host legs (Windows and macOS) install the family's one Rust version, the `channel` of rust-toolchain.toml (rule 55), with the pinned
     # action's `toolchain` input (that revision has no default).
-    - name: Rust version of the family (Windows)
+    - name: Rust version of the family (host legs)
       id: rust
-      if: runner.os == 'Windows'
+      if: runner.os != 'Linux'
       shell: bash
       run: echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
     - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-      if: runner.os == 'Windows'
+      if: runner.os != 'Linux'
       with:
         toolchain: ${{ steps.rust.outputs.toolchain }}
 
+    # The compiler the repository itself gets (rustup reads rust-toolchain.toml here) is the pinned one, with rustup's auto-install off so a
+    # missing toolchain is an error line, never a download.
     - name: Toolchain present
       shell: bash
-      run: rustc --version && cargo --version && node --version
+      run: |
+        want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml) || want=
+        have=$(RUSTUP_AUTO_INSTALL=0 rustc --version | awk '{print $2}') || have=
+        if [ -z "$want" ] || [ "$have" != "$want" ]; then
+          echo "::error::rustc in the repository is ${have:-missing} but rust-toolchain.toml pins ${want:-nothing}: fix the toolchain step before this one (the CI image on Linux)."
+          exit 1
+        fi
+        rustc --version && cargo --version && node --version
 
     - name: Build the installers
       shell: bash
       env:
         CI: "true"
+        # This step runs package code, which needs no cache token (tools/paddock-dev/tests/it/job_credentials.rs).
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
         BUNDLES: ${{ inputs.bundles }}
       run: |
@@ -86,6 +130,7 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: bash scripts/demo/verify-macos.sh "$APP"
 

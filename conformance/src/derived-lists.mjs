@@ -12,6 +12,8 @@
 // test/check-lists.test.mjs) fails when a list is stale and prints that command. Everything here is pure over texts;
 // bin/paddock-check-lists.mjs does the reading and writing.
 
+import { parseContract } from './util/fs.mjs';
+
 /** A check module's file name: `C<n>-<slug>.mjs`. */
 export const MODULE = /^C(\d+)-[a-z0-9][a-z0-9-]*\.mjs$/;
 
@@ -72,7 +74,7 @@ export function indexText(mods) {
  * does not run.
  */
 export function contractText(text, mods) {
-  const json = JSON.parse(text);
+  const json = parseContract(CONTRACT_PATH, text);
   const c = json.conformance;
   if (!c || typeof c !== 'object') throw new Error(`${CONTRACT_PATH} has no \`conformance\` object`);
   const skip = c.skip;

@@ -1,4 +1,36 @@
 2026-12-14T23:43:59.5469395Z Job: tauri-smoke
+2026-12-14T23:43:59.5731784Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:44:42.4474721Z ::group::Run rem Which account runs the job: WebView2 smoke tests cannot run as SYSTEM (its temp is C:\Windows\SystemTemp).
+2026-12-14T23:44:42.5191329Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-14T23:44:42.5217438Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:44:42.5372824Z ::group::Run bash "C:\gitea-runner\work\ae3dffb7e15d3266\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-14T23:47:38.4561005Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:47:38.4578203Z ::group::Run bash "C:\gitea-runner\work\ae3dffb7e15d3266\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-14T23:47:41.1714789Z ::group::Run dir="$(bash conformance/ci/kit.sh isolation path npm)"
+2026-12-14T23:47:42.0232495Z ::group::Run ./.gitea/actions/stable-workspace
+2026-12-14T23:47:42.0245434Z ::group::Run bash "C:\gitea-runner\work\ae3dffb7e15d3266\hostexecutor/.gitea/actions/stable-workspace/../../../conformance/ci/kit.sh" host stable-workspace "$NAME"
+2026-12-14T23:48:19.5967772Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-14T23:48:19.6004533Z ::group::Run set -euo pipefail
+2026-12-14T23:48:27.8178769Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:48:27.8352011Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "C:\gitea-runner\work\ae3dffb7e15d3266\hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-14T23:48:27.9142638Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-14T23:48:29.8232535Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-14T23:48:29.8961428Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-14T23:48:34.1930481Z ::group::Run ./.gitea/actions/build-folder
+2026-12-14T23:48:34.1965148Z ::group::Run bash "C:\gitea-runner\work\ae3dffb7e15d3266\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-14T23:48:35.2301783Z ::group::Run ext=; if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+2026-12-14T23:48:35.2969026Z ::group::Run want=$(tr -d ' v\r\n' < app/.nvmrc | cut -d. -f1)
+2026-12-14T23:48:35.6279667Z ::group::Run bash scripts/ci/libduckdb-env.sh
+2026-12-14T23:48:36.6435630Z ::group::Run command -v tauri-driver || cargo install tauri-driver --locked
+2026-12-14T23:48:36.7249883Z ::group::Run node e2e-tauri/scripts/fetch-msedgedriver.mjs
+2026-12-14T23:48:37.4473777Z ::group::Run bash apps/debrief/scripts/ci/windows-node-modules.sh link
+2026-12-14T23:48:38.3586837Z ::group::Run [ -d ../../../node_modules ] || (cd ../../.. && npm ci)
+2026-12-14T23:50:39.7400483Z ::group::Run npm run e2e:tauri
+2026-12-14T23:51:41.3037068Z ::group::Run bash apps/debrief/scripts/ci/windows-node-modules.sh unlink
+2026-12-14T23:51:41.4641419Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-14T23:51:41.4653697Z ::group::Run bash "C:\gitea-runner\work\ae3dffb7e15d3266\hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-14T23:51:44.4345315Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:51:44.4375436Z ::group::Run bash "C:\gitea-runner\work\ae3dffb7e15d3266\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
 2026-12-14T23:51:52.2423443Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 2026-12-14T23:51:52.2423972Z Cleaning up container for job real-app smoke (windows-latest)
 2026-12-14T23:52:02.2059914Z Job succeeded

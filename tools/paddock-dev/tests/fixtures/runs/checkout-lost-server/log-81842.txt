@@ -1,0 +1,27 @@
+2026-12-20T18:32:05.7184810Z Job: bundle
+2026-12-20T18:32:07.9929202Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:32:52.9095781Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-20T18:32:52.9358489Z ::group::Run echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+2026-12-20T18:32:53.0523584Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-20T18:32:53.0667419Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-20T18:32:53.0844322Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-20T18:32:53.1972860Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-20T18:32:53.3783113Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-20T18:32:53.5634098Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-20T18:32:53.5761171Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-20T18:32:53.7818346Z ::group::Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+2026-12-20T18:33:02.3974373Z ::group::Run ./.gitea/actions/build-env
+2026-12-20T18:33:02.4176176Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-20T18:33:02.6625380Z ::group::Run rustc --version && cargo --version && node --version
+2026-12-20T18:33:02.7756366Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+2026-12-20T18:39:36.4285772Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-20T18:39:36.4364007Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-20T18:39:36.5576130Z ::group::Run ./.gitea/actions/job-record
+2026-12-20T18:39:36.5650506Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-20T18:41:27.2672120Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-20T18:41:28.0991068Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-20T18:41:28.5113476Z Success - Post actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+2026-12-20T18:41:28.5361152Z Success - Post ./.gitea/actions/bundle-app
+2026-12-20T18:41:28.6978255Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:41:28.6979363Z Cleaning up container for job bundle workbench-demo (ubuntu-latest)
+2026-12-20T18:41:30.5697965Z Job succeeded

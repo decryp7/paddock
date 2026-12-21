@@ -19,12 +19,8 @@ const ALLOWED: &[(&str, &str)] = &[
         "FOLLOW-UP: the CI slot sweep of kept folders (idle-run) adopts safe_remove",
     ),
     (
-        "tools/paddock-dev/src/worktree/ops.rs",
-        "FOLLOW-UP: `worktree drop` (git worktree remove) adopts safe_remove (fix/worktree-drop-after-release)",
-    ),
-    (
-        "tools/paddock-dev/src/worktree/inventory.rs",
-        "FOLLOW-UP: `worktree clean` (git worktree remove) adopts safe_remove",
+        "tools/paddock-dev/src/worktree/pool.rs",
+        "the one `git worktree remove` of a linked worktree, under the lane or slot lock (`worktree drop`, `clean`, `release_expired` and safe_remove call it); FOLLOW-UP: adopts safe_remove's proof",
     ),
     (
         "tools/paddock-dev/src/release_isolation/fixture.rs",

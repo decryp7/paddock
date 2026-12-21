@@ -1,0 +1,25 @@
+2026-12-20T18:22:31.1493190Z Job: bundle
+2026-12-20T18:22:31.2170240Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:24:30.5991590Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-20T18:24:30.5997190Z ::group::Run echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-$APP" >> "$GITHUB_ENV"
+2026-12-20T18:24:30.6084790Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-20T18:24:30.6087560Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-20T18:24:30.6097400Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/7cb312b3234c2020/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-20T18:24:30.9049240Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-20T18:24:31.0210750Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/7cb312b3234c2020/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-20T18:24:32.2166540Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-20T18:24:32.2169240Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/7cb312b3234c2020/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-20T18:24:34.2967710Z ::group::Run ./.gitea/actions/build-env
+2026-12-20T18:24:34.2971420Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/7cb312b3234c2020/hostexecutor/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-20T18:24:35.3280990Z ::group::Run rustc --version && cargo --version && node --version
+2026-12-20T18:24:35.4295380Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+2026-12-20T18:30:55.1526580Z ::group::Run bash scripts/demo/verify-macos.sh "$APP"
+2026-12-20T18:31:08.9991650Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-20T18:31:08.9999870Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/7cb312b3234c2020/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-20T18:31:09.9060640Z ::group::Run ./.gitea/actions/job-record
+2026-12-20T18:31:09.9063890Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-20T18:31:10.4546110Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-20T18:31:11.4061620Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-20T18:31:14.4788180Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:31:14.4788880Z Cleaning up container for job bundle workbench-demo (macos-latest)
+2026-12-20T18:31:21.4444160Z Job succeeded

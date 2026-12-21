@@ -142,7 +142,9 @@ fn classify(output: &str) -> Output {
     }
     match output {
         "any_app" | "apps" | "any_bundle" => Output::Apps,
-        "rerun_jobs" | "webkit" | "selection" | "partial" => Output::Shape,
+        "rerun_jobs" | "webkit" | "selection" | "partial" | "dev_tool_hash" | "dev_tool_sha256" => {
+            Output::Shape
+        }
         o if o.ends_with("_legs") || o.ends_with("_filter") => Output::Shape,
         _ => Output::Unknown,
     }
