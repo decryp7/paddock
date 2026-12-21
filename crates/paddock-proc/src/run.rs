@@ -237,7 +237,7 @@ fn take(c: &Arc<Mutex<Captured>>) -> Captured {
 /// error: look at [`Output::outcome`]. A timeout or the output cap ends the program's whole tree (the child leads its
 /// own process group on Unix) and is reported in the outcome, with what it wrote until then.
 pub fn run_bounded(cmd: Command, limits: Limits) -> Result<Output, RunError> {
-    run_bounded_inner(cmd, limits, None, &|_| {})
+    run_bounded_inner(cmd, limits, None, &|_| {}, Seams::default())
 }
 
 /// [`run_bounded`] that tells `on_start` the program's identity right after it started, before the run waits for anything: a caller
@@ -249,7 +249,7 @@ pub fn run_bounded_noting(
     limits: Limits,
     on_start: &dyn Fn(Option<ProcessId>),
 ) -> Result<Output, RunError> {
-    run_bounded_inner(cmd, limits, None, on_start)
+    run_bounded_inner(cmd, limits, None, on_start, Seams::default())
 }
 
 /// The most bytes [`run_bounded_with_input`] writes to a child.
@@ -292,7 +292,26 @@ pub fn run_bounded_with_input_noting(
             )),
         ));
     }
-    run_bounded_inner(cmd, limits, Some(input), on_start)
+    run_bounded_inner(cmd, limits, Some(input), on_start, Seams::default())
+}
+
+/// What a test sets to reach a timing of the run that a loaded machine only sometimes produces (ER-12): the production values are the
+/// defaults, and only the tests of this file build another.
+#[derive(Clone, Copy)]
+struct Seams {
+    /// How long the waiter thread holds back before it reads the child's status.
+    waiter_delay: Duration,
+    /// How long, after the tree was ended, the run waits for the pipes (a status that is certain to come is waited for apart).
+    pipe_grace: Duration,
+}
+
+impl Default for Seams {
+    fn default() -> Self {
+        Self {
+            waiter_delay: Duration::ZERO,
+            pipe_grace: PIPE_GRACE,
+        }
+    }
 }
 
 fn run_bounded_inner(
@@ -300,6 +319,7 @@ fn run_bounded_inner(
     limits: Limits,
     input: Option<Vec<u8>>,
     on_start: &dyn Fn(Option<ProcessId>),
+    seams: Seams,
 ) -> Result<Output, RunError> {
     let name = program_name(&cmd);
     cmd.stdin(if input.is_some() {
@@ -348,6 +368,9 @@ fn run_bounded_inner(
     });
     let waiter = tx.clone();
     std::thread::spawn(move || {
+        if !seams.waiter_delay.is_zero() {
+            std::thread::sleep(seams.waiter_delay);
+        }
         // silent: the receiver is gone once the run has ended (the tree was killed), and nothing waits for the event then
         #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
         let _ = waiter.send(Event::Exit(child.wait()));
@@ -371,10 +394,18 @@ fn run_bounded_inner(
     let mut status: Option<std::io::Result<ExitStatus>> = None;
     let mut stopped: Option<Outcome> = None;
     let mut killed_at: Option<Instant> = None;
+    // The program had ended before the limit was read, only the waiter had not yet read its status: that status is certain to come, so
+    // it is waited for up to the hang guard, not the pipes' grace (a starved waiter thread is not a lost status).
+    let mut ended_unread = false;
     while status.is_none() || pipes > 0 {
         let wait = match killed_at {
             // After the kill the tree is gone; only a helper that left it can still hold a pipe.
-            Some(at) => PIPE_GRACE.saturating_sub(at.elapsed()),
+            Some(at) => if ended_unread && status.is_none() {
+                paddock_env::hang_guard::HANG_GUARD
+            } else {
+                seams.pipe_grace
+            }
+            .saturating_sub(at.elapsed()),
             None => {
                 let guard = limits.timeout.saturating_sub(started.elapsed());
                 watch
@@ -427,8 +458,12 @@ fn run_bounded_inner(
                     // ended on its own, only not yet read by the waiter (it starts after `on_start`, so under load the limit can win that
                     // race), is `Exited` with its real status: it ended before this kill, which is read from the OS (a zombie, or the
                     // signaled handle), never guessed from the exit code. Its pid is still held by the unreaped child.
-                    if status.is_none() && !root.is_some_and(crate::sys::root_ended) {
-                        stopped = Some(Outcome::TimedOut);
+                    if status.is_none() {
+                        if root.is_some_and(crate::sys::root_ended) {
+                            ended_unread = true;
+                        } else {
+                            stopped = Some(Outcome::TimedOut);
+                        }
                     }
                     if let Some(r) = root {
                         kill_tree(r);
@@ -616,7 +651,7 @@ mod tests {
     }
 
     /// The gate of a test that starts its timer after the child's first work (`run_bounded_noting`'s callback returns first): waits for
-    /// the ready file, and with `program_ends` also (except on macOS, see below) for the child to have ended. A child that ended without the file, or never got there,
+    /// the ready file, and with `program_ends` also for the child to have ended. A child that ended without the file, or never got there,
     /// is ended with its tree before the failure is reported, so no process is left behind.
     fn ready_gate(ready: &std::path::Path, id: Option<crate::ProcessId>, program_ends: bool) {
         let ended = || id.is_some_and(ended_unreaped);
@@ -673,6 +708,38 @@ mod tests {
                 o.outcome
             );
         }
+    }
+
+    /// The waiter thread reads the status of a program that had already ended, but is held back past the pipes' grace: the status is
+    /// certain to come, so the run waits for it and reports `Exited`, never "the process status was lost".
+    #[test]
+    fn an_ended_program_whose_waiter_is_held_past_the_grace_is_still_exited() {
+        let o = run_bounded_inner(
+            child(Mode::Exit3),
+            // clock: expires — a zero limit: the program has already ended when it is read, whatever the waiter's timing
+            Limits::new(Duration::ZERO),
+            None,
+            &|id| {
+                let id = id.expect("the child's identity is readable");
+                assert!(
+                    paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                        ended_unreaped(id)
+                    }),
+                    "the child ended"
+                );
+            },
+            Seams {
+                // clock: data — a seam length, not a verdict: the waiter is held back and the grace is nil, so the grace always runs out first
+                waiter_delay: Duration::from_millis(300),
+                pipe_grace: Duration::ZERO,
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(o.outcome, Outcome::Exited(s) if s.code() == Some(3)),
+            "{:?}",
+            o.outcome
+        );
     }
 
     /// Decision 699: with a stall check a silent, idle program is ended long before its guard, and one that keeps writing is never
