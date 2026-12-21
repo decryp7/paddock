@@ -910,7 +910,23 @@ mod tests {
 
     #[test]
     fn a_hung_program_and_its_grandchild_are_ended_at_the_timeout() {
-        let o = run_bounded(child(Mode::Tree), Limits::new(Duration::from_millis(1500))).unwrap();
+        // The timer starts after the child has told its grandchild's pid (the callback returns first), so a slow start of this whole test
+        // binary cannot end the run before there is a pid to look for. The child never ends by itself; only the timeout does.
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let o = run_bounded_noting(
+            crate::testchild::with_ready_file(Mode::Tree, &ready),
+            // clock: expires — a program that never ends; the test asserts nothing of ours before the expiry
+            Limits::new(Duration::from_millis(300)),
+            &|_| {
+                paddock_testkit::wait_until_within(
+                    "the child's pid line",
+                    paddock_testkit::HANG_GUARD,
+                    || ready.exists(),
+                );
+            },
+        )
+        .unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut);
         let pid: u32 = lines(&o.stdout_text())
             .iter()
@@ -945,6 +961,7 @@ mod tests {
         let ready = dir.path().join("ready");
         let o = run_bounded_noting(
             crate::testchild::endless_with_ready_file(&ready),
+            // clock: expires — a writer that never stops; it has written (the ready file) before the timer starts
             Limits::new(Duration::from_millis(800)).max_output(1000),
             &|_| {
                 paddock_testkit::wait_until_within(
@@ -964,7 +981,24 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_left_holding_the_pipes_does_not_hang_the_run() {
-        let o = run_bounded(child(Mode::Leave), Limits::new(Duration::from_millis(800))).unwrap();
+        // The subject is the run returning, with the program's own `Exited` outcome, when the limit ends a helper that holds the pipes after
+        // the program is gone. The limit must run out (the helper never lets go), so it is a real expiry: the timer starts after the child
+        // has started its helper and told its pid (the callback returns first), and the program exits at once after that.
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let o = run_bounded_noting(
+            crate::testchild::with_ready_file(Mode::Leave, &ready),
+            // clock: expires — a helper that holds the pipes and never lets go; nothing of ours is asserted before the expiry
+            Limits::new(Duration::from_millis(800)),
+            &|_| {
+                paddock_testkit::wait_until_within(
+                    "the child's helper and pid line",
+                    paddock_testkit::HANG_GUARD,
+                    || ready.exists(),
+                );
+            },
+        )
+        .unwrap();
         assert!(
             o.success(),
             "the program itself exited cleanly: {:?}",

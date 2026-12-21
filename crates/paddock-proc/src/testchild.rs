@@ -99,7 +99,13 @@ pub fn child_of(exe: &std::path::Path, mode: Mode) -> Command {
 /// timeout cannot pass while a slow start (Windows loads this whole test binary, antivirus scans it) still keeps the child from
 /// writing: the timeout then ends a child that has written, whatever the load.
 pub fn endless_with_ready_file(ready: &std::path::Path) -> Command {
-    let mut c = child(Mode::Endless);
+    with_ready_file(Mode::Endless, ready)
+}
+
+/// A child of `mode` that creates `ready` once it has done its first work: [`Mode::Endless`] its first block, [`Mode::Tree`] and
+/// [`Mode::Leave`] the line that names the grandchild's pid (already in the pipe, which needs no reader).
+pub fn with_ready_file(mode: Mode, ready: &std::path::Path) -> Command {
+    let mut c = child(mode);
     c.env(READY_FILE, ready);
     c
 }
@@ -133,6 +139,10 @@ fn helper_main() {
             let mut g = child(Mode::Sleep);
             let Ok(grandchild) = g.spawn() else { return };
             say(&format!("pid {}", grandchild.id()));
+            // The test's signal that the pid line is in the pipe (a slow start, a loaded runner, comes before it, never after).
+            if let Some(ready) = std::env::var_os(READY_FILE) {
+                let _ = std::fs::write(ready, b"ready");
+            }
             if mode == "tree" {
                 sleep_out();
             }

@@ -8,7 +8,7 @@ use paddock_proc::{Limits, Supervised, run_bounded};
 use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// A copy of `echo` of its own (a program the kernel maps, not a script), and a write handle on it that is let go when the first retry has happened (or after the hang guard).
 fn held_program() -> (tempfile::TempDir, PathBuf, std::thread::JoinHandle<()>) {
@@ -25,7 +25,8 @@ fn held_program() -> (tempfile::TempDir, PathBuf, std::thread::JoinHandle<()>) {
     // The label `spawn_retrying` logs for this program: only a retry of this very start lets the handle go.
     let label = format!("start {}", path.display());
     let releaser = std::thread::spawn(move || {
-        let guard = Instant::now() + Duration::from_secs(20);
+        // Let go when the first retry has happened; the hang guard only bounds a retry that never comes (then the run fails on its own).
+        let guard = Instant::now() + paddock_testkit::HANG_GUARD;
         while retries_for(&label) == 0 && Instant::now() < guard {
             std::thread::yield_now();
         }
@@ -39,7 +40,7 @@ fn a_bounded_run_of_a_program_held_open_for_writing_starts_after_the_retry() {
     let (_dir, path, releaser) = held_program();
     let mut cmd = paddock_proc::command(&path);
     cmd.arg("started");
-    let out = run_bounded(cmd, Limits::new(Duration::from_secs(30))).unwrap();
+    let out = run_bounded(cmd, Limits::new(paddock_testkit::HANG_GUARD)).unwrap();
     releaser.join().unwrap();
     assert!(out.success(), "{out:?}");
     assert_eq!(out.stdout_text().trim(), "started");
