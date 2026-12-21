@@ -527,6 +527,7 @@ fn outage(for_how_long: &str) -> String {
             "curl (28) timed out",
             failed_for + std::time::Duration::from_secs(60),
             failed_for,
+            std::time::Duration::ZERO,
             40,
             true
         )
