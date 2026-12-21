@@ -1,6 +1,7 @@
 import { expect, type Browser } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { watched } from './failure-log.ts';
 import { dialogWindowUrl, type DialogContractEntry } from './shell.ts';
 
 /** The scales of the size checks (ADR 0043 check 4): CSS rounding and re-wrap show at the fractional ones. */
@@ -36,7 +37,7 @@ export async function expectSizeToContent(browser: Browser, baseURL: string, fix
   const { id, contract } = fixture;
   const where = `${id} at ${scale}x`;
   const cap = Math.floor(1080 * 0.75);
-  const context = await browser.newContext({ baseURL, deviceScaleFactor: scale, viewport: { width: contract.width, height: cap } });
+  const context = watched(await browser.newContext({ baseURL, deviceScaleFactor: scale, viewport: { width: contract.width, height: cap } }));
   try {
     const page = await context.newPage();
     const state = () =>
@@ -179,7 +180,7 @@ export async function expectSizeToContent(browser: Browser, baseURL: string, fix
  */
 export async function expectLoopSettles(browser: Browser, baseURL: string, id: string, contract: DialogContractEntry, scale: number, input: unknown = {}): Promise<void> {
   const where = `${id} at ${scale}x`;
-  const context = await browser.newContext({ baseURL, deviceScaleFactor: scale, viewport: { width: contract.width, height: Math.floor(1080 * 0.75) } });
+  const context = watched(await browser.newContext({ baseURL, deviceScaleFactor: scale, viewport: { width: contract.width, height: Math.floor(1080 * 0.75) } }));
   try {
     const page = await context.newPage();
     const warnings: string[] = [];

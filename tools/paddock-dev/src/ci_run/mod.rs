@@ -237,16 +237,7 @@ pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<Atomic
     let shard = env.get("E2E_SHARD").map(String::as_str).unwrap_or("");
     child_env.insert("E2E_INDEX".into(), shard.split('/').next().unwrap_or("").to_string());
     if args.list {
-        for l in &lines {
-            match l {
-                Line::Cd(dir) => {
-                    let _ = writeln!(out, "cd {dir}");
-                }
-                Line::Cmd { text, cwd } => {
-                    let _ = writeln!(out, "[{}] {text}", if cwd.is_empty() { "." } else { cwd });
-                }
-            }
-        }
+        print_lines(&lines, out);
         return 0;
     }
     let heavy = if args.heavy { throttle_prefix(env) } else { Vec::new() };
@@ -264,7 +255,19 @@ fn throttle_prefix(env: &HashMap<String, String>) -> Vec<String> {
     crate::throttle::throttle_prefix(env, &|p| crate::pathfind::on_path(env, p))
 }
 
-fn execute(
+/// The lines, one per line with the folder each runs in (`--list`).
+pub(crate) fn print_lines(lines: &[Line], out: &mut dyn Write) {
+    for l in lines {
+        let _ = match l {
+            Line::Cd(dir) => writeln!(out, "cd {dir}"),
+            Line::Cmd { text, cwd } => writeln!(out, "[{}] {text}", if cwd.is_empty() { "." } else { cwd }),
+        };
+    }
+}
+
+/// Runs the lines in order, each logged with its duration and end; the first failing line's exit code (`args.project` and `args.phase` name
+/// the run in its messages).
+pub(crate) fn execute(
     args: &RunArgs,
     root: &Path,
     lines: &[Line],

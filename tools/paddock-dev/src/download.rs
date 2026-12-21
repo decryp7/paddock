@@ -70,8 +70,14 @@ fn forget(dest: &Path) {
     let _ = std::fs::remove_file(dest);
 }
 
+/// Seconds curl waits to connect, when the caller's call sets no `--connect-timeout` of its own.
+pub const CONNECT_TIMEOUT_SECS: &str = "20";
+
 /// Downloads `url` into `dest` with `base` (a `curl` call that carries every option but `-o`, `-w` and the URL: `-fsSL`, limits,
 /// the environment to pass, the secrets to mask). `Ok` means curl exited 0 and `dest` exists. Each try is logged to `log`.
+///
+/// `base`'s timeout is the TOTAL for all tries and the waits between them, measured on `clock` (it was the limit of the whole
+/// `curl --retry` run before): a try gets what is left of it, and no new try starts when the wait would pass it.
 pub fn fetch(
     env: &HashMap<String, String>,
     base: &ToolCall,
@@ -81,18 +87,31 @@ pub fn fetch(
     log: &mut dyn Write,
 ) -> Result<(), Failed> {
     let shown = base.masked(url);
+    let total = base.limit();
+    let begun = clock.elapsed();
+    let spent = |clock: &dyn Clock| clock.elapsed().saturating_sub(begun);
     let mut n = 0;
     loop {
         n += 1;
         forget(dest);
-        let call = base.clone().args(["-w", "%{http_code}", "-o", &dest.to_string_lossy(), url]);
+        let mut call = base
+            .clone()
+            .timeout(total.saturating_sub(spent(clock)).max(Duration::from_secs(1)))
+            .args(["-w", "%{http_code}", "-o", &dest.to_string_lossy(), url]);
+        if !base.has_arg("--connect-timeout") {
+            // After the URL, so the positions of the others do not move (curl takes options anywhere).
+            call = call.args(["--connect-timeout", CONNECT_TIMEOUT_SECS]);
+        }
+        // Logged from the call itself, so the log shows the limit curl was really given.
+        let limit = call.limit();
         let ran = call.run(env, log).map_err(Failed::Start)?;
         let status = status_of(&ran.stdout);
         let present = dest.is_file();
         if ran.success && present {
             let _ = writeln!(
                 log,
-                "download: try {n}/{MAX_TRIES} of {shown}: {} and HTTP {status}; done.",
+                "download: try {n}/{MAX_TRIES} of {shown} (limit {} s): {} and HTTP {status}; done.",
+                limit.as_secs(),
                 ran.how
             );
             return Ok(());
@@ -104,16 +123,28 @@ pub fn fetch(
             ran.how.clone()
         };
         let stderr = tail(&ran.stderr, 3).trim().to_string();
-        let again = n < MAX_TRIES && transient(&how, status);
-        let next = if again {
+        let out_of_time = spent(clock) + wait_after(n) >= total;
+        let again = n < MAX_TRIES && transient(&how, status) && !out_of_time;
+        let next = if out_of_time && n < MAX_TRIES && transient(&how, status) {
+            format!("transient, but the total limit of {} s is used up", total.as_secs())
+        } else if again {
             format!("transient; waiting {} s, then try {}", wait_after(n).as_secs(), n + 1)
         } else if n >= MAX_TRIES && transient(&how, status) {
             "tries used up; check the network path to the server and run it again".to_string()
         } else {
             "not retried (not a transient error); check the URL, the tag and the access".to_string()
         };
-        let _ = writeln!(log, "download: try {n}/{MAX_TRIES} of {shown}: {how}, HTTP {status}; {next}.");
+        let _ = writeln!(
+            log,
+            "download: try {n}/{MAX_TRIES} of {shown} (limit {} s): {how}, HTTP {status}; {next}.",
+            limit.as_secs()
+        );
         if !again {
+            let how = if out_of_time && transient(&how, status) && n < MAX_TRIES {
+                format!("{how}; total limit of {} s used up", total.as_secs())
+            } else {
+                how
+            };
             return Err(Failed::Tries { how, stderr, tries: n });
         }
         clock.sleep(wait_after(n));
@@ -182,7 +213,7 @@ mod tests {
         fn curl(dir: &Path, script: &str) -> ToolCall {
             let path = dir.join("fake-curl");
             let body = format!(
-                "#!/bin/sh\nOUT=; while [ $# -gt 0 ]; do [ \"$1\" = -o ] && OUT=$2; shift; done\n\
+                "#!/bin/sh\nALL=\"$*\"; OUT=; while [ $# -gt 0 ]; do [ \"$1\" = -o ] && OUT=$2; shift; done\n\
                  C=\"{d}/count\"; TRY=$(( $(cat \"$C\" 2>/dev/null || echo 0) + 1 )); echo $TRY > \"$C\"\n{script}\n",
                 d = dir.display()
             );
@@ -238,19 +269,122 @@ mod tests {
         }
 
         #[test]
-        fn the_log_never_shows_a_secret() {
+        fn every_try_writing_a_part_and_failing_leaves_no_file() {
+            let (r, _, _, exists) = run("echo part > \"$OUT\"; printf 503; exit 22");
+            assert!(matches!(r, Err(Failed::Tries { tries: 4, .. })), "{r:?}");
+            assert!(!exists, "a failed try leaves no partial file");
+        }
+
+        #[test]
+        fn a_part_from_an_earlier_try_is_not_taken_for_the_file_of_a_later_exit_0_that_wrote_nothing() {
+            let (r, _, _, exists) = run("if [ $TRY -lt 2 ]; then echo part > \"$OUT\"; printf 503; exit 22; fi\nexit 0");
+            match r {
+                Err(Failed::Tries { how, tries, .. }) => assert_eq!((how.as_str(), tries), ("exit 0 but no file was written", 2)),
+                other => panic!("{other:?}"),
+            }
+            assert!(!exists);
+        }
+
+        /// A clock that goes on 100 s every time it is read, as a curl that takes that long would.
+        struct Ticking(std::cell::Cell<u64>, Vec<Duration>);
+        impl Clock for Ticking {
+            fn elapsed(&self) -> Duration {
+                self.0.set(self.0.get() + 100);
+                Duration::from_secs(self.0.get())
+            }
+            fn sleep(&mut self, d: Duration) {
+                self.1.push(d);
+            }
+        }
+
+        #[test]
+        fn the_total_limit_is_for_all_tries_together_on_the_injected_clock() {
             let d = tempfile::tempdir().unwrap();
-            let base = curl(d.path(), "printf 404; exit 22").secret("pw");
-            let mut log = Vec::new();
-            let _ = fetch(
+            let base = curl(d.path(), "printf 503; exit 22").timeout(Duration::from_secs(250));
+            let mut clock = Ticking(Default::default(), Vec::new());
+            let r = fetch(
                 &HashMap::new(),
                 &base,
-                "https://u:pw@h/x",
+                "https://h/x",
                 &d.path().join("g"),
-                &mut Sleeps::default(),
-                &mut log,
+                &mut clock,
+                &mut Vec::new(),
             );
-            assert!(!String::from_utf8(log).unwrap().contains("pw"));
+            match r {
+                Err(Failed::Tries { how, tries, .. }) => {
+                    assert!(tries < MAX_TRIES, "{tries} tries");
+                    assert!(how.contains("total limit of 250 s used up"), "{how}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// A clock that reads out `secs` one by one (the last one for ever), so a test says how long each try took.
+        struct Scripted(std::cell::RefCell<Vec<u64>>);
+        impl Clock for Scripted {
+            fn elapsed(&self) -> Duration {
+                let mut v = self.0.borrow_mut();
+                let now = if v.len() > 1 { v.remove(0) } else { v[0] };
+                Duration::from_secs(now)
+            }
+            fn sleep(&mut self, _: Duration) {}
+        }
+
+        #[test]
+        fn a_try_gets_only_what_is_left_of_the_total() {
+            let d = tempfile::tempdir().unwrap();
+            let base = curl(d.path(), "exit 28").timeout(Duration::from_secs(10));
+            // Reads: the start; try 1's limit; the check after try 1 (4 s spent); try 2's limit (4 s); the check after try 2.
+            let mut clock = Scripted(std::cell::RefCell::new(vec![0, 0, 4, 4, 100]));
+            let mut log = Vec::new();
+            let _ = fetch(&HashMap::new(), &base, "https://h/x", &d.path().join("g"), &mut clock, &mut log);
+            let log = String::from_utf8(log).unwrap();
+            assert!(log.contains("try 1/4 of https://h/x (limit 10 s)"), "{log}");
+            assert!(log.contains("try 2/4 of https://h/x (limit 6 s)"), "{log}");
+        }
+
+        #[test]
+        fn curl_gets_a_connect_timeout_unless_the_caller_set_one() {
+            let seen = |base_args: &[&str]| {
+                let d = tempfile::tempdir().unwrap();
+                let base = curl(d.path(), "echo \"$ALL\" > \"$OUT.args\"; printf 404; exit 22").args(base_args.iter().copied());
+                let dest = d.path().join("g");
+                let _ = fetch(
+                    &HashMap::new(),
+                    &base,
+                    "https://h/x",
+                    &dest,
+                    &mut Sleeps::default(),
+                    &mut Vec::new(),
+                );
+                std::fs::read_to_string(d.path().join("g.args")).unwrap()
+            };
+            assert!(seen(&[]).contains("--connect-timeout 20"));
+            let own = seen(&["--connect-timeout", "10"]);
+            assert!(
+                own.contains("--connect-timeout 10") && !own.contains("--connect-timeout 20"),
+                "{own}"
+            );
+        }
+
+        #[test]
+        fn the_log_never_shows_a_secret() {
+            // A long secret no random temp-folder name in a logged path can contain ("pw" did, once).
+            const CANARY: &str = "canary-canary-canary-canary";
+            let logged = |masked: bool| {
+                let d = tempfile::tempdir().unwrap();
+                let mut base = curl(d.path(), "printf 404; exit 22");
+                if masked {
+                    base = base.secret(CANARY);
+                }
+                let mut log = Vec::new();
+                let url = format!("https://u:{CANARY}@h/x");
+                let _ = fetch(&HashMap::new(), &base, &url, &d.path().join("g"), &mut Sleeps::default(), &mut log);
+                String::from_utf8(log).unwrap()
+            };
+            assert!(!logged(true).contains(CANARY));
+            // The control: with the mask removed the same run does print it, so the assertion above can see a leak.
+            assert!(logged(false).contains(CANARY), "the control run must show the secret");
         }
     }
 }

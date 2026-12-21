@@ -7,8 +7,10 @@
 //! Producers: `./dev plan --ci` for ci.yml ([`ci_scope`]), `./dev ci scope` for the app workflows ([`app_scope`]).
 //! The reader: [`read`] and [`Declared::complete`].
 
+mod bundles;
 mod expected;
 
+pub use bundles::{Bundles, Entry as BundleEntry};
 pub use expected::{
     Expected, ExpectedMap, Found, LEG_KEYS, PlannedLegs, app_expected, expected_of, load_model, load_model_from, lookup, lookup_entry,
     strip_caller,
@@ -143,6 +145,10 @@ pub struct Declared {
     pub reused: BTreeMap<String, Vec<String>>,
     /// The jobs the run should have, by display name, each with its workflow job and leg (empty for a run that ran nothing).
     pub expected: ExpectedMap,
+    /// The installers the run owes (rule 54, user decision 784 (e)): one entry per app the register wants built, due or not due, for the
+    /// commit the plan ran for. Written by the ci.yml plan only; a line without the key (an older producer, an app workflow's) has none,
+    /// and a landing then rests on no record of installers.
+    pub bundles: Option<Bundles>,
 }
 
 impl Declared {
@@ -178,6 +184,9 @@ impl Declared {
         }
         if !self.reused.is_empty() {
             v["reused"] = json!(self.reused);
+        }
+        if let Some(b) = &self.bundles {
+            v["bundles"] = b.json();
         }
         format!("{SCOPE_LINE}{v}")
     }
@@ -286,6 +295,11 @@ impl Declared {
             .iter()
             .flat_map(|(job, ts)| ts.iter().map(move |t| format!("{job}: reused {t}")))
             .collect()
+    }
+
+    /// This declaration with the record of the installers the run owes.
+    pub fn with_bundles(self, bundles: Option<Bundles>) -> Declared {
+        Declared { bundles, ..self }
     }
 
     /// This declaration with the apps its tree's active set left out.
@@ -410,6 +424,10 @@ fn parse(text: &str) -> Result<Declared, String> {
             }
         },
         expected: parse_expected(&v["expected"])?,
+        bundles: match &v["bundles"] {
+            Value::Null => None,
+            other => Some(Bundles::parse(other)?),
+        },
         reused: match &v["reused"] {
             Value::Null => BTreeMap::new(),
             Value::Object(o) => o
@@ -541,6 +559,7 @@ pub fn ci_scope(ran: Scope, rerun: bool, need: Scope, need_whole: bool) -> Decla
         tiered: BTreeSet::new(),
         reused: BTreeMap::new(),
         expected: ExpectedMap::new(),
+        bundles: None,
     }
 }
 
@@ -585,6 +604,7 @@ pub fn app_scope(workflow: &str, app: &str, full: bool, run: bool, since_run: bo
         tiered: BTreeSet::new(),
         reused: BTreeMap::new(),
         expected: ExpectedMap::new(),
+        bundles: None,
     }
 }
 
@@ -872,9 +892,43 @@ mod tests {
         // A line that expects no jobs although the run ran some is not measured, never a pass (ER-33).
         let blind = Declared {
             expected: ExpectedMap::new(),
+            bundles: None,
             ..d
         };
         assert!(matches!(check_ran(&blind, &jobs), Err(RanProblem::Missing(m)) if m.contains("not measured")));
+    }
+
+    /// Rule 54, user decision 784 (e): the plan writes the installers it owes into the line, for the exact commit; a line without the
+    /// record (an older producer, a reused run, an app workflow) reads as none, and a malformed record is refused, never read as none.
+    #[test]
+    fn the_bundles_record_is_written_to_the_line_and_read_back_and_a_malformed_one_is_refused() {
+        let head = "0123456789abcdef0123456789abcdef01234567";
+        let record = Bundles {
+            head: head.into(),
+            apps: BTreeMap::from([("shell-demo".to_string(), BundleEntry::Due("its tauri.conf.json changed".into()))]),
+            note: String::new(),
+            none: String::new(),
+        };
+        let line = declared(true, &[]).with_bundles(Some(record.clone())).line();
+        assert!(
+            line.contains(r#""shell-demo":{"due":true,"why":"its tauri.conf.json changed"}"#),
+            "{line}"
+        );
+        assert!(line.contains(&format!(r#""head":"{head}""#)), "{line}");
+        assert_eq!(read(&line).unwrap().unwrap().bundles, Some(record));
+        let plain = declared(true, &[]).line();
+        assert!(!plain.contains("bundles"), "{plain}");
+        assert_eq!(
+            read(&plain).unwrap().unwrap().bundles,
+            None,
+            "a line without the key holds no record"
+        );
+        assert!(
+            read_err(&line.replace(head, "main")).contains("head commit"),
+            "{}",
+            read_err(&line.replace(head, "main"))
+        );
+        assert!(read_err(&line.replace(r#""due":true"#, r#""due":"yes""#)).contains("bundles.apps.shell-demo"));
     }
 
     fn read_err(line: &str) -> String {
@@ -1069,6 +1123,7 @@ mod tests {
             tiered: BTreeSet::new(),
             reused: BTreeMap::new(),
             expected: ExpectedMap::new(),
+            bundles: None,
         };
         assert!(nothing.complete().unwrap_err().contains("empty"));
     }

@@ -8,7 +8,7 @@
 export { test, expect, type PaddockFixtures } from './fixtures.ts';
 export type { Page, Locator, BrowserContext } from '@playwright/test';
 export { e2ePort, resultsReporters } from './env.ts';
-export { stablePressPoint } from './press.ts';
+export { pressAcrossLoad, stablePressPoint } from './press.ts';
 export { scrollAnchoringShift, expectNoScrollMovesOfItsOwn, anchoringVerdict, type AnchoringShift } from './owned-scroll.ts';
 export { clickShape, hoverShape, pointInShape, type PagePoint } from './svg.ts';
 export { assertChromeForTesting, browserProblems, isInstalledBrowser, pinnedChrome, CHROME_ENV, CHROMIUM_TEST_ENV, INSTALLED_CHANNELS, type BrowserUse, type GuardedConfig } from './browser.ts';

@@ -119,6 +119,10 @@ jobs:
       paddock_dev: ${{ steps.plan.outputs.paddock_dev }}
       apps: ${{ steps.plan.outputs.apps }}
       any_app: ${{ steps.plan.outputs.any_app }}
+      # The installers a landing run builds beside its tests (rule 54, user decision 784 (e)): one leg per app and runner the planner finds due
+      # (tools/paddock-dev/src/plan_ci.rs `bundle_legs`; an app's `bundle` block), and whether there is any. A run that builds none says why in its scope line.
+      bundle_legs: ${{ steps.plan.outputs.bundle_legs }}
+      any_bundle: ${{ steps.plan.outputs.any_bundle }}
       # A rerun of a run's failures (the since_run input): the jobs that rerun (empty otherwise; each job's `if` reads an empty
       # list as its own name, so a normal run gates on the projects alone). The crate and paddock-dev legs: in a rerun of their
       # failures the failed ones, each with the nextest filter of its failed tests (empty: the whole leg); otherwise every OS.
@@ -1104,6 +1108,14 @@ jobs:
       - name: Unused dependencies
         run: ./dev ci run crates machete
 
+      # Every crate built as it is published, without the workspace-hack crate: on 2026-12-20 several compiled only because the hack switched a
+      # feature of `log` on, and nothing but a v* tag would have shown it. In the nightly, a release and a tag, as the coverage below: it took 358 s
+      # for 61 crates on the Mac (2026-12-20), so a packaging fault is first seen there and not on a branch. With every feature only: a crate that
+      # does not compile with its default features is not found.
+      - name: Build every crate from its package
+        if: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
+        run: ./dev ci run crates packaged
+
       # Merged line coverage over all test binaries, adapters included (the per-binary summary counts unused generic instances).
       # Native glue files are left out (crates/README.md: never logic, reviewed by hand), and so are paddock-proc's test child (a
       # re-executed test binary that its parent ends with SIGKILL, so its coverage data is never written) and paddock-ipc's (the same); paddock-ipc's endpoint/{unix,windows}.rs are
@@ -1659,6 +1671,63 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
+  # The installers of the apps the counting run owes them (rule 54, user decision 784 (e)): beside the tests, on the exact commit that lands,
+  # so a landing no longer waits for a second run of the release workflow. The planner decides which apps are due from the repository graph
+  # (an app's release path reached, or the plan is everything) and writes one leg per app and runner into `bundle_legs`; the nightly's whole-tree
+  # plan builds every wanted app. Nothing is published and nothing is uploaded: a red leg is a red landing run, a skipped, cancelled or missing
+  # leg of a due app is not held (`landing-held` reads the scope line's `bundles` record). The steps are the `bundle-app` action's, the ones an app's
+  # own release workflow runs for a tag. No secret reaches it (ER-54): PADDOCK_DEV_DOWNLOAD=local on the macOS and Windows legs (0 on a tag and on Linux) means no tool is downloaded and no read credential is needed. The macOS and Windows legs start the host's tool for their slot (`job-isolation acquire` runs `./dev ci slot acquire`) the bundle-app step "Kept build folder (Windows)" starts it to ask for a folder name, and every leg's job-record step starts it once more; with `local` a leg takes the tool from the host's `bin` when the crate or prebuild job already built it, else it builds it under the host's one lock (run 11206: 313 s Windows, 86 s Mac, and the same again in job-record). The Linux leg keeps `0`: it takes no slot, so only job-record starts the tool there (hash of the image's own compiler, built in the job: run 11206, 99 and 105 s; the pinned compiler is not in that image).
+  bundle:
+    name: bundle ${{ matrix.app }} (${{ matrix.os }})
+    needs: [plan]
+    if: ${{ needs.plan.outputs.any_bundle == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["bundle"]'), 'bundle') }}
+    runs-on: ${{ matrix.os }}
+    # The image (name and tag) comes from the app's `bundle` block through the plan; its registry host is ci_server::REAL's (no new site literal, C186) and its owner is this repository's, joined here because the runner drops a job output that holds the owner's name (run 11180).
+    container: ${{ matrix.image && format('{0}/{1}/{2}', matrix.registry, github.repository_owner, matrix.image) || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.bundle_legs) }}
+    env:
+      # A tag run and the Linux leg: 0, the shell route and a tool built from source in `bin-source` (ADR 0022: release and tag jobs build
+      # fresh; the Linux leg runs in the garage image, whose compiler gives a hash nobody has built and which has no runner store or
+      # Actions cache, so `local` would only give it a new input). The macOS and Windows legs of a landing's test installers (rule 54,
+      # decision 383) take `local`: the host's `bin` cache by content hash, so the tool the crate and prebuild jobs built is not built
+      # again, and a build on a miss. It asks no store and sends no token, whatever the job's environment holds (the job has no read
+      # credential: ER-54). `./dev` is started by `job-isolation` on the hosts (the slot) and by the job-record step on every runner;
+      # bundle.sh, the sidecar test and the verify scripts start none, so nothing of the tool is in an installer (ci-actions.test.mjs).
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os == 'ubuntu-latest') && '0' || 'local' }}
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
+      - name: Git bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - uses: ./.gitea/actions/bundle-app
+        with:
+          app: ${{ matrix.app }}
+          bundles: ${{ matrix.bundles }}
+          sidecars: ${{ matrix.sidecars }}
+
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: bundle ${{ matrix.app }} (${{ matrix.os }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
   # Secret scan (.gitea/actions/gitleaks): the tree and the commits this branch adds on top of origin/main. It runs on every change,
   # whatever the plan reaches, because a secret is a leak wherever it is; .gitleaks.toml lists the known fixtures, one entry each.
   gitleaks:
@@ -1733,6 +1802,10 @@ jobs:
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
+      # The job's own temp folder before the first script that makes a temp file (run 11070: Git bash's /tmp, the runner user's shared temp
+      # folder, vanished in the middle of the step below and `mktemp` failed). The legs get it from `build-jobs`.
+      - uses: ./.gitea/actions/job-tmpdir
+
       - name: Build ./dev for this tree's hash (never fails the job)
         env:
           # The read token of the prebuilt download, in the one step that runs ./dev; never a tag or a release run (the job's `if`), and
@@ -1802,6 +1875,11 @@ jobs:
           # `./dev --print-binary` finds the tool the step above left; the tag rule of every step that runs ./dev (never on a tag anyway).
           PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
         run: bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove
 
   # The short Linux checks in one job (user, 2026-11-25): each took under 2 minutes as a job of its own (C99 0.7-0.9, the heavy tool
   # 0.6-1.2, audit 0.9; runs 8226 and 9021), mostly container start, checkout and setup, and each held a Linux lane. The secret scan

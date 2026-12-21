@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { main } from '../src/cli.mjs';
 import { fullCheckoutProblem } from '../src/util/full-checkout.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...a], { cwd, stdio: 'pipe', encoding: 'utf8' });
 
 /** A throw-away repository with folders `apps/one`, `apps/two`, `crates` and `ui`, optionally sparse on `crates`. */
 function repo({ sparse }) {
-  const dir = mkdtempSync(join(tmpdir(), 'full-checkout-'));
+  const dir = makeTempDir('full-checkout-');
   git(dir, 'init', '-q', '-b', 'main');
   for (const d of ['apps/one', 'apps/two', 'crates', 'ui']) {
     mkdirSync(join(dir, d), { recursive: true });
@@ -37,7 +37,7 @@ test('a sparse checkout names every missing folder and the command that fixes it
 });
 
 test('a folder outside any repository is no problem', () => {
-  assert.equal(fullCheckoutProblem(mkdtempSync(join(tmpdir(), 'no-repo-')), {}), null);
+  assert.equal(fullCheckoutProblem(makeTempDir('no-repo-'), {}), null);
 });
 
 test('the conformance run stops with that error in a sparse checkout, before it reads anything', async () => {

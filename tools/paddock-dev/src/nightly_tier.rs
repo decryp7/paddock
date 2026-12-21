@@ -21,11 +21,8 @@ use crate::ci_runs::role::Role;
 use paddock_repo_graph::model::glob;
 use std::collections::BTreeSet;
 
-/// The only paths no audit reads, declared once: prose of the design record. Every audit that scans the tree (`safe_remove_lint`,
-/// `cargo_target_lint`, the live checks, the plan against the real graph, the registers) reads code, config, registers or workflows, so a
-/// change outside this list can reach one. A path is added here only with the audit's test showing it. Read by the developer's push
-/// (`pre_push::gates` re-exports it) and by the nightly tier (ER-22).
-pub const AUDIT_BLIND: &[&str] = &["docs/adr/", "docs/research/", "docs/plans/", "docs/planned/", "docs/wiki/"];
+/// The audits' blind list: one definition, [`crate::test_cost::AUDIT_BLIND`], read by the developer's push, the planner and this tier (ER-22).
+pub use crate::test_cost::AUDIT_BLIND;
 
 /// The register, relative to the repository root.
 pub const REGISTER: &str = "docs/nightly-tier.toml";
@@ -230,8 +227,8 @@ inert = ["**/*.md", "**/*.png"]
             r.conformance_inert.iter().any(|g| glob::matches(g, "docs/a.md"))
                 && r.conformance_inert.iter().any(|g| glob::matches(g, "icons/a.png"))
         );
-        // The audits' blind list is the developer's push's own (one list, ER-22).
-        assert_eq!(AUDIT_BLIND, crate::pre_push::gates::AUDIT_BLIND);
+        // The audits' blind list is the developer's push's own: the same item (ER-22).
+        assert!(std::ptr::eq(AUDIT_BLIND, crate::pre_push::gates::AUDIT_BLIND));
     }
 
     #[test]

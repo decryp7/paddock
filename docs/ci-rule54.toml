@@ -20,6 +20,9 @@ last = ["pitcrew"]
 # run once a night on main instead (a red one stops the line, decision 410). An explicit `ci rule54 --apps <app>` still builds the app: a
 # product tag needs a full rule 54 on its exact commit. The same switch limits a train's landing ci.yml run to the active apps and these
 # (user decision 508, 2026-12-17; read by `./dev plan --ci`). Remove these four keys to ask every reached app again.
+# An app with a `bundle` block in its paddock.ci.json (the demos) is not dispatched by rule 54 any more: the counting ci.yml run's `bundle` job builds
+# its installers when a change reaches them (decision 784 (e) of 2026-12-19; docs/rules.md rule 54 (a6)); `phase_apps` and `release_preparation`
+# say which of those apps `landing-held` requires a `bundles` record entry for (`Register::bundles_wanted`).
 phase = "foundation"
 phase_apps = ["shell-demo", "workbench-demo"]
 # User decision 797 (nightly tier): a landing builds no installer. `phase_apps` still switches the demos on in a landing's ci.yml run (their tests and

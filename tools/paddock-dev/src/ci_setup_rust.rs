@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 
 /// The pinned sccache release, the same on every OS (one version, one cache format). The CI image pins the same
 /// (`ci-image/Dockerfile`, checked by scripts/ci-image.test.mjs).
-pub const SCCACHE_VERSION: &str = "0.20.1";
+pub const SCCACHE_VERSION: &str = "0.22.0";
 const RELEASES: &str = "https://github.com/mozilla/sccache/releases/download";
 /// The size of one Linux lane's compile cache. Fixed: no count of lanes divides a budget, because no count exists (a lane is the first
 /// free one by lock, else a new one). The mount holds as many lanes as jobs ever ran at once, so it holds at most that many times
@@ -112,8 +112,16 @@ pub fn server_conf_text() -> String {
 pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
 
 /// What an sccache child gets from the job's environment besides the base list (paddock_proc::KEPT_ENV): its own settings,
-/// cargo's and rustup's. Never a token.
+/// cargo's and rustup's.
 const SCCACHE_PASS: [&str; 3] = ["SCCACHE_*", "CARGO_*", "RUSTUP_*"];
+
+/// `call` with [`SCCACHE_PASS`] from `env`, less cargo's credentials (`CARGO_REGISTRIES_<name>_TOKEN`), which the patterns would pass: the
+/// server lives until the job ends and downloads no crate.
+fn pass_sccache(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
+    env.keys()
+        .filter(|k| !k.starts_with("SCCACHE_") && crate::child_env::is_secret(k))
+        .fold(call.pass(SCCACHE_PASS), |c, k| c.without(k))
+}
 /// The packages Tauri needs on Linux.
 const TAURI_LINUX_PACKAGES: [&str; 6] = [
     "libwebkit2gtk-4.1-dev",
@@ -158,22 +166,22 @@ pub fn pin_for(os: &str, arch: &str) -> Option<Pin> {
         ("Linux", "x86_64") => pin(
             "x86_64-unknown-linux-musl",
             "tar.gz",
-            "c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9",
+            "4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c",
         ),
         ("Linux", "aarch64" | "arm64") => pin(
             "aarch64-unknown-linux-musl",
             "tar.gz",
-            "505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230",
+            "cacd62d3ca19167f6ab9a0aeb571bef7b1da368ef008817f3f40074ffa5aceb0",
         ),
         ("macOS", "arm64" | "aarch64") => pin(
             "aarch64-apple-darwin",
             "tar.gz",
-            "d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec",
+            "6dc66b4708994e0fae454f290ec010cb54eb3e1d409580c1c4bd5e99aad0d2ab",
         ),
         ("Windows", "x86_64") => pin(
             "x86_64-pc-windows-msvc",
             "zip",
-            "ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa",
+            "4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d",
         ),
         _ => None,
     }
@@ -229,6 +237,18 @@ const GUARD_START: Duration = Duration::from_secs(5);
 struct GuardStarted {
     port: u16,
     log: String,
+}
+
+/// Starts the timeout guard `exe` detached and without this step's handles: the runner ends every process that keeps a pipe of the
+/// step (run 8019).
+fn spawn_s3_guard(exe: &Path, endpoint: &str, log: &str) -> Result<std::process::Child, paddock_proc::DetachError> {
+    let mut cmd = paddock_proc::command(exe);
+    cmd.args(["ci", "s3-guard", "serve", "--upstream", endpoint, "--log", log])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let names = crate::child_env::of_step_helper();
+    paddock_proc::spawn_detached_clearing_handles(&mut cmd, paddock_proc::DetachedEnv::Only(&names))
 }
 
 /// The health check of the S3 store before a job uses it: an HTTP GET of [`S3_HEALTH_PATH`] that must answer 2xx. A TCP connect proved
@@ -421,11 +441,13 @@ pub fn wants_incremental(kept_folder: Option<&str>, release_run: Option<&str>) -
 /// or `build.incremental` brings them back, so merely not pinning 0 gives nothing (trial run 11016: the kept folder's incremental
 /// cache stayed empty). One rule for every OS and every leg (`docs/benchmarks.md`, "Incremental builds on kept build folders").
 pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bool, incremental: bool) -> Vec<String> {
-    let mut lines = vec![
-        "RUSTC_WRAPPER=sccache".to_string(),
-        "SCCACHE_IGNORE_SERVER_IO_ERROR=1".to_string(),
-        endpoint.env_line(),
-    ];
+    let mut lines = vec!["RUSTC_WRAPPER=sccache".to_string()];
+    lines.extend(
+        paddock_ci_config::settings::sccache::CLIENT_ENV
+            .iter()
+            .map(|(k, v)| format!("{k}={v}")),
+    );
+    lines.push(endpoint.env_line());
     // After the wrapper: the `CARGO_*` variables sccache hashes into every key, one definition with the agents' shim.
     lines.splice(
         1..1,
@@ -650,7 +672,8 @@ impl Step<'_> {
         let call = ToolCall::new(exe.to_string_lossy())
             .args(["--version"])
             .timeout(Duration::from_secs(30));
-        let ran = self.run(&call.pass(SCCACHE_PASS)).ok()?;
+        let call = pass_sccache(call, &self.ctx.env_snapshot());
+        let ran = self.run(&call).ok()?;
         // `sccache 0.19.0`: the second field, as `awk '{print $2}'`.
         ran.stdout.split_whitespace().nth(1).map(str::to_string)
     }
@@ -691,7 +714,9 @@ impl Step<'_> {
             Err(failed) => {
                 // A failed download must not fail the job: the build runs without the cache.
                 let why = match failed {
-                    crate::download::Failed::Tries { how, stderr, .. } => format!("curl {how}; {}", stderr.trim()),
+                    crate::download::Failed::Tries { how, stderr, tries } => {
+                        format!("curl {how} after {tries} try(ies); {}", stderr.trim())
+                    }
                     crate::download::Failed::Start(e) => e,
                 };
                 self.say(format!(
@@ -925,14 +950,15 @@ impl Step<'_> {
             .map(|(userinfo, _)| userinfo.to_string())
             .unwrap_or_default();
         let password = endpoint_password(&endpoint).unwrap_or_default();
+        let job_env = self.ctx.env_snapshot();
         let call = |a: &str| {
             let c = ToolCall::new(sccache.to_string_lossy())
                 .args([a])
                 .env(listen.env().0, listen.env().1)
                 .secret(secret.clone())
                 .secret(password.clone())
-                .pass(SCCACHE_PASS)
                 .timeout(Duration::from_secs(60));
+            let c = pass_sccache(c, &job_env);
             // One shared way to start a server that may serve S3 (local_sccache.rs, also the agents' server).
             let s3 = !s3_keys.is_empty();
             server_env(c, server_settings.as_deref().unwrap_or(&settings), s3, s3, &s3_keys)
@@ -1054,14 +1080,8 @@ impl Step<'_> {
         }
         let exe = crate::tool_cache::self_exe().map_err(|e| off(format!("the timeout guard cannot find this program to start it: {e}")))?;
         let log = self.temp_base().join("s3-guard.log").display().to_string();
-        let mut cmd = paddock_proc::command(&exe);
-        cmd.args(["ci", "s3-guard", "serve", "--upstream", &s3.endpoint, "--log", &log])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        // Detached and without this step's handles: the runner ends every process that keeps a pipe of the step (run 8019).
-        let mut child = paddock_proc::spawn_detached_clearing_handles(&mut cmd)
-            .map_err(|e| off(format!("the timeout guard could not be started: {e}")))?;
+        let mut child =
+            spawn_s3_guard(&exe, &s3.endpoint, &log).map_err(|e| off(format!("the timeout guard could not be started: {e}")))?;
         let line = crate::slots::first_line(&mut child, GUARD_START);
         let port = line
             .as_deref()
@@ -1336,6 +1356,43 @@ fn dir_writable(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The guard serves until the job ends, so it must not hold what the step that started it was given (review N1): the step has the
+    /// download token, the runner's token and the store's keys, and any process of the same user can read a live one's environment.
+    #[test]
+    fn the_s3_guard_never_holds_a_credential_of_the_step_that_started_it() {
+        let d = tempfile::tempdir().unwrap();
+        let guard = paddock_testkit::StandIn::new(d.path(), "guard")
+            .records_env(&crate::child_env::planted::names())
+            .stdout("PORT 1")
+            .install()
+            .unwrap();
+        let mut env = paddock_testkit::env_lock();
+        crate::child_env::planted::plant(&mut env, d.path());
+        let mut child = spawn_s3_guard(guard.program(), "store.invalid:1", "guard.log").unwrap();
+        assert!(child.wait().unwrap().success());
+        crate::child_env::planted::assert_seen(&guard, &[], d.path());
+    }
+
+    /// The job's sccache server gets its settings and cargo's, and no registry token: it lives until the job ends.
+    #[test]
+    fn the_sccache_server_gets_its_settings_and_no_registry_token() {
+        let env: HashMap<String, String> = [
+            "CARGO_HOME",
+            "CARGO_REGISTRIES_DECRYP7_TOKEN",
+            "RUSTUP_HOME",
+            "SCCACHE_DIR",
+            "PADDOCK_DEV_TOKEN",
+        ]
+        .map(|k| (k.to_string(), "planted-dummy".to_string()))
+        .into();
+        let got: Vec<String> = pass_sccache(ToolCall::new("sccache"), &env)
+            .child_env(&env)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(got, ["CARGO_HOME", "RUSTUP_HOME", "SCCACHE_DIR"]);
+    }
 
     #[test]
     fn every_runner_class_has_its_pin_and_others_have_none() {
@@ -1697,7 +1754,7 @@ mod tests {
             let name = format!("sccache-v{SCCACHE_VERSION}-test-target");
             let stage = root.join("stage").join(&name);
             std::fs::create_dir_all(&stage).unwrap();
-            std::fs::write(stage.join(exe), "sccache 0.20.1 stand-in bytes\n").unwrap();
+            std::fs::write(stage.join(exe), "sccache 0.22.0 stand-in bytes\n").unwrap();
             let rel = root.join("rel").join(format!("v{SCCACHE_VERSION}"));
             std::fs::create_dir_all(&rel).unwrap();
             let archive = rel.join(format!("{name}.tar.gz"));
@@ -1736,7 +1793,7 @@ mod tests {
             let bin = dest.join(exe);
             assert_eq!(step.download(pin, &dest, &bin), Ok(true), "{os}: {}", String::from_utf8_lossy(&out));
             assert_eq!(std::fs::metadata(&bin).unwrap().permissions().mode() & 0o777, 0o755, "{os}");
-            assert_eq!(std::fs::read_to_string(&bin).unwrap(), "sccache 0.20.1 stand-in bytes\n");
+            assert_eq!(std::fs::read_to_string(&bin).unwrap(), "sccache 0.22.0 stand-in bytes\n");
             let left: Vec<_> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name()).collect();
             assert_eq!(left.len(), 1, "{os}: no part file is left: {left:?}");
             assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0, "{os}: the download folder is removed");

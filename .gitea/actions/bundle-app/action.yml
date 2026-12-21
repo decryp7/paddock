@@ -1,0 +1,127 @@
+name: bundle-app
+description: "One app's installers on one runner, from checkout to verified bundles (rule 54, user decision 784 (e)): the steps ci.yml's `bundle` job and an app's own release workflow share, so the landing's counting run and a tag build them one way (ER-22, ER-62). The caller checks the repository out first (`persist-credentials: false`), and runs the job in the garage image on Linux. It builds with `scripts/demo/bundle.sh <app> <bundles>`, verifies a macOS .app and .dmg (`macos-verify` rule 23: `scripts/demo/verify-macos.sh`), starts the bundled sidecars with --self-test on Linux and Windows (`sidecar-self-test`), and uploads the installers only when asked to (a tag's release job reads them; a landing run builds them to prove they build and publishes nothing). It takes no secret and sets none: the kit's steps on the host legs run the host's shared ./dev tool (PADDOCK_DEV_DOWNLOAD=local: read from the shared cache, never downloaded, built on a miss) and on Linux and for a tag the shell route (PADDOCK_DEV_DOWNLOAD=0), so the caller must hold no secret and publish nothing (ER-54, ADR 0022 amendment \"local\")."
+inputs:
+  app:
+    description: "The app (the folder under apps/), e.g. shell-demo."
+    required: true
+  bundles:
+    description: "The bundle list of this runner: deb,appimage | nsis | app,dmg (apps/<app>/paddock.ci.json `bundle.legs`)."
+    required: true
+  sidecars:
+    description: "The app's sidecars, one per line (apps/<app>/paddock.ci.json `bundle.sidecars`); empty: none to start."
+    default: ""
+  upload:
+    description: "`true` uploads apps/<app>/dist/* as the artifact `paddock-<app>-<runner os>` (a tag's release job reads it); anything else publishes nothing."
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # On Windows the caller's job puts Git bash on PATH before this action (a `cmd` step: bash there is WSL until it does).
+    # The Linux leg runs in the garage image (only `stable`): use it as it is, instead of downloading the pinned version named by
+    # rust-toolchain.toml on every run. First, because build-jobs and job-isolation build ./dev (RUSTUP_TOOLCHAIN outranks the file).
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+
+    - name: Build folder of the job (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+      run: |
+        echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-$APP" >> "$GITHUB_ENV"
+
+    # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
+    - uses: ./.gitea/actions/build-jobs
+
+    # A slot of the host (job isolation; after Git bash on Windows); on Windows the build folder is the slot's kept one.
+    - uses: ./.gitea/actions/job-isolation
+
+    # A tag run reads no npm cache that a branch run could have written (ADR 0085 §4 item 1): a new folder of this run under the job's temp
+    # folder, so every package is downloaded and checked against the lockfile's integrity (the other apps' release jobs do the same).
+    # After job-isolation, which sets the job's temp folder; it starts no ./dev.
+    - name: Fresh npm cache (tag)
+      if: startsWith(github.ref, 'refs/tags/')
+      shell: bash
+      run: bash conformance/ci/tag-node-caches.sh
+
+    - name: Kept build folder (Windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+      run: |
+        dir="$(bash conformance/ci/kit.sh isolation path target "$APP")"
+        echo "CARGO_TARGET_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
+
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      if: runner.os == 'Linux'
+      with:
+        node-version: 24
+
+    # The About page's commit and date (plan X10): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for option_env!.
+    - uses: ./.gitea/actions/build-env
+
+    # The host Windows leg installs the family's one Rust version, the `channel` of rust-toolchain.toml (rule 55), with the pinned
+    # action's `toolchain` input (that revision has no default).
+    - name: Rust version of the family (Windows)
+      id: rust
+      if: runner.os == 'Windows'
+      shell: bash
+      run: echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+    - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      if: runner.os == 'Windows'
+      with:
+        toolchain: ${{ steps.rust.outputs.toolchain }}
+
+    - name: Toolchain present
+      shell: bash
+      run: rustc --version && cargo --version && node --version
+
+    - name: Build the installers
+      shell: bash
+      env:
+        CI: "true"
+        APP: ${{ inputs.app }}
+        BUNDLES: ${{ inputs.bundles }}
+      run: |
+        bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+
+    # Rule 23: sealed ad-hoc, hardened runtime off, `codesign --verify --deep --strict` on the .app and on the app inside
+    # the DMG, every Mach-O with the app's TeamIdentifier, the agent started with --self-test; the app is never started.
+    - name: Verify the .app and the DMG (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+      run: bash scripts/demo/verify-macos.sh "$APP"
+
+    # Rule 23 on Linux and Windows: the sidecars (externalBin) start with --self-test; on Linux from the .deb's own files (unpacked,
+    # never installed), on Windows from the copy the installer bundles.
+    - name: The bundled sidecars start (Linux)
+      if: runner.os == 'Linux' && inputs.sidecars != ''
+      uses: ./.gitea/actions/sidecar-self-test
+      with:
+        deb: apps/${{ inputs.app }}/dist/*.deb
+        sidecars: ${{ inputs.sidecars }}
+
+    - name: The bundled sidecars start (Windows)
+      if: runner.os == 'Windows' && inputs.sidecars != ''
+      uses: ./.gitea/actions/sidecar-self-test
+      with:
+        dir: apps/${{ inputs.app }}/src-tauri/binaries
+        sidecars: ${{ inputs.sidecars }}
+
+    - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      if: inputs.upload == 'true'
+      with:
+        name: paddock-${{ inputs.app }}-${{ runner.os }}
+        path: apps/${{ inputs.app }}/dist/*
+        if-no-files-found: error
+
+    # The slot back, whatever happened (the caller's last step after this one is the job's result record).
+    - uses: ./.gitea/actions/job-isolation
+      if: always()
+      with:
+        mode: release

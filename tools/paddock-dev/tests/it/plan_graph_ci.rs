@@ -72,19 +72,37 @@ fn the_app_job_edit_holds_for_a_crlf_checkout() {
 
 /// What the plan job of a dispatch with the parent as its base logs and writes, after one commit that writes `edit`.
 fn plan_job(edit: &[(&str, &str)]) -> Value {
-    plan_job_with(edit, &[], &[])
+    plan_job_with(false, edit).0
 }
 
-/// [`plan_job`] with files committed into the fixture before the change (`base`) and environment given the run (`env`, after the defaults).
-fn plan_job_with(edit: &[(&str, &str)], base: &[(&str, String)], env: &[(&str, &str)]) -> Value {
+/// `plan_job`, with the app `x` declaring an installer (`bundle` block) in a commit before the base when `bundle` is set.
+fn plan_job_with(bundle: bool, edit: &[(&str, &str)]) -> (Value, String) {
+    plan_job_env(bundle, edit, &[], true)
+}
+
+/// `plan_job_with`, with more plan variables and, when `base` is false, a dispatch without a base (a landing-shaped run: the whole tree).
+fn plan_job_env(bundle: bool, edit: &[(&str, &str)], vars: &[(&str, &str)], base: bool) -> (Value, String) {
+    plan_job_full(bundle, &[], edit, vars, base)
+}
+
+/// `plan_job_env`, with files committed into the fixture before the change (`files`: the nightly tier's registers).
+fn plan_job_full(bundle: bool, files: &[(&str, String)], edit: &[(&str, &str)], vars: &[(&str, &str)], base: bool) -> (Value, String) {
     let (_keep, root) = fixture();
-    if !base.is_empty() {
-        for (path, text) in base {
+    if !files.is_empty() {
+        for (path, text) in files {
             std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
             std::fs::write(root.join(path), text).unwrap();
         }
         crate::golden::git(&root, &["add", "-A"]);
         crate::golden::git(&root, &["commit", "-q", "-m", "base files"]);
+    }
+    if bundle {
+        let path = root.join("apps/x/paddock.ci.json");
+        let mut x: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        x["bundle"] = json!({"legs": [{"os": "windows-latest", "bundles": "nsis"}], "sidecars": []});
+        std::fs::write(&path, serde_json::to_string_pretty(&x).unwrap()).unwrap();
+        crate::golden::git(&root, &["add", "-A"]);
+        crate::golden::git(&root, &["commit", "-q", "-m", "an installer"]);
     }
     for (path, text) in edit {
         std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
@@ -103,9 +121,11 @@ fn plan_job_with(edit: &[(&str, &str)], base: &[(&str, String)], env: &[(&str, &
     program
         .env("GITHUB_OUTPUT", dir.path().join("out"))
         .env("GITHUB_EVENT_NAME", "workflow_dispatch")
-        .env("GITHUB_REF", "refs/heads/topic")
-        .env("PLAN_BASE", "HEAD~1");
-    for (k, v) in env {
+        .env("GITHUB_REF", "refs/heads/topic");
+    if base {
+        program.env("PLAN_BASE", "HEAD~1");
+    }
+    for (k, v) in vars {
         program.env(k, v);
     }
     let out = program.output().unwrap();
@@ -124,7 +144,7 @@ fn plan_job_with(edit: &[(&str, &str)], base: &[(&str, String)], env: &[(&str, &
         .filter_map(|l| l.split_once('='))
         .map(|(k, v)| (k.to_string(), json!(mask(v))))
         .collect();
-    json!({"code": out.status.code(), "log": lines, "outputs": outputs})
+    (json!({"code": out.status.code(), "log": lines, "outputs": outputs}), log)
 }
 
 #[test]
@@ -171,7 +191,10 @@ fn the_plan_job_log_and_outputs_under_the_graph_planner() {
             .find(|l| l.starts_with("plan scope:"))
             .unwrap()
             .to_string();
-        paddock_dev::run_scope::read(&line).unwrap().unwrap()
+        // The log masks every commit id as `<sha>`; the `bundles` record's head must read as one.
+        paddock_dev::run_scope::read(&line.replace("<sha>", &"0".repeat(40)))
+            .unwrap()
+            .unwrap()
     };
     let out = |case: &str, k: &str| got[case]["outputs"][k].as_str().map(str::to_string);
     for (case, _) in &cases {
@@ -271,6 +294,66 @@ fn the_real_tree_declares_the_publisher_as_an_input_of_uis_publish_dry_run() {
     );
 }
 
+/// Rule 54 (decision 784 (e)), the two ends of the scope line: a `base` dispatch (a member run, which `landing-held` never counts) whose
+/// change marks everything, run through the real path from `plan --ci` to the reader of its scope line. The plan says the run builds no
+/// installers, and the record read back from that very line is refused by `covers`, so the member run cannot settle them for a landing.
+#[test]
+fn a_base_dispatch_that_marks_everything_settles_no_installers() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let (out, log) = plan_job_with(true, &[("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.0\"\n")]);
+    assert_eq!(out["code"], json!(0), "the plan job ends well: {log}");
+    assert!(log.contains("\"whole\":true"), "the change marks everything: {log}");
+    let declared = paddock_dev::run_scope::read(&log)
+        .expect("a scope line")
+        .expect("a scope line that reads");
+    let bundles = declared.bundles.expect("the scope line carries a bundles record");
+    let wanted: BTreeSet<String> = ["x".to_string()].into();
+    let refused = bundles.covers(&bundles.head, &wanted, &BTreeMap::new());
+    assert!(refused.is_err(), "a member run's record settles nothing: {refused:?}");
+    // The `none` state itself is what refuses: with nothing wanted a record without it would settle (Ok), so this fails if `covers` ignores it.
+    let nothing_wanted = bundles.covers(&bundles.head, &BTreeSet::new(), &BTreeMap::new());
+    assert!(
+        !bundles.none.is_empty() && nothing_wanted.is_err(),
+        "a record that builds none settles nothing, even when nothing is wanted: {nothing_wanted:?}"
+    );
+    assert_eq!(
+        out["outputs"]["any_bundle"],
+        json!("false"),
+        "a member run starts no bundle leg: {out}"
+    );
+}
+
+/// Review P2 of 784e: an app's own gates (a release workflow's call of ci.yml: `PLAN_APP`, or `PLAN_RELEASE=true`) build no demo installers,
+/// even though they plan without a base. The same dispatch without those variables is the landing shape and builds them. Red when the
+/// `PLAN_APP` / `PLAN_RELEASE` branch of `plan_cmd` is removed: the two runs below would then say `any_bundle=true`.
+#[test]
+fn an_apps_own_gates_build_no_installers_and_the_same_run_without_them_does() {
+    let edit: &[(&str, &str)] = &[("docs/readme.md", "# readme, edited\n")];
+    let (landing, log) = plan_job_env(true, edit, &[], false);
+    assert_eq!(
+        landing["outputs"]["any_bundle"],
+        json!("true"),
+        "a run without a base is the landing shape: {log}"
+    );
+    let none_of = |log: &str| {
+        let declared = paddock_dev::run_scope::read(log)
+            .expect("a scope line")
+            .expect("a scope line that reads");
+        declared.bundles.expect("a bundles record").none
+    };
+    assert!(none_of(&log).is_empty(), "the landing shape records no `none`");
+    for (name, vars) in [("PLAN_APP", [("PLAN_APP", "x")]), ("PLAN_RELEASE", [("PLAN_RELEASE", "true")])] {
+        let (out, log) = plan_job_env(true, edit, &vars, false);
+        assert_eq!(out["code"], json!(0), "{name}: the plan job ends well: {log}");
+        assert_eq!(
+            out["outputs"]["any_bundle"],
+            json!("false"),
+            "{name}: an app's own gates start no bundle leg: {log}"
+        );
+        assert!(!none_of(&log).is_empty(), "{name}: the record says it builds none: {log}");
+    }
+}
+
 /// The tier's registers as the repository has them, committed into the fixture: the audits' profile and the register.
 fn tier_files() -> Vec<(&'static str, String)> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -280,17 +363,18 @@ fn tier_files() -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// The plan job of a landing (its token declares the landing, the base is the parent, no `PLAN_BASE`), with the tier's registers in the tree.
+fn plan_landing(edit: &[(&str, &str)]) -> Value {
+    let vars = [
+        ("PADDOCK_DISPATCH_ID", "0345e2da38202bb6.full.landing"),
+        ("PLAN_LANDING_BASE", "HEAD~1"),
+    ];
+    plan_job_full(false, &tier_files(), edit, &vars, false).0
+}
+
 /// A landing's plan job (its token declares the landing, the base is the parent): what the paddock-dev legs and the output carry.
 fn landing_tier(edit: &[(&str, &str)]) -> (Vec<Value>, String) {
-    let got = plan_job_with(
-        edit,
-        &tier_files(),
-        &[
-            ("PADDOCK_DISPATCH_ID", "0345e2da38202bb6.full.landing"),
-            ("PLAN_LANDING_BASE", "HEAD~1"),
-            ("PLAN_BASE", ""),
-        ],
-    );
+    let got = plan_landing(edit);
     let out = &got["outputs"];
     let legs: Vec<Value> = serde_json::from_str(out["paddock_dev_legs"].as_str().expect("the plan emits paddock-dev legs")).unwrap();
     (legs, out["tier_skip_checks"].as_str().unwrap_or_default().to_string())
@@ -307,15 +391,7 @@ fn a_landing_of_design_prose_leaves_the_audits_and_the_scanning_checks_to_the_ni
     }
     assert_eq!(checks, "C30,C36,C37,C54,C71,C115");
     // The scope line names what was left out, so a tag refuses the run.
-    let got = plan_job_with(
-        &edit,
-        &tier_files(),
-        &[
-            ("PADDOCK_DISPATCH_ID", "0345e2da38202bb6.full.landing"),
-            ("PLAN_LANDING_BASE", "HEAD~1"),
-            ("PLAN_BASE", ""),
-        ],
-    );
+    let got = plan_landing(&edit);
     let scope = got["log"]
         .as_array()
         .unwrap()

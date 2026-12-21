@@ -1,4 +1,4 @@
-# The tag rehearsal (user, 2026-11-20; train B): the release path of a tag, run every day on main's head and by hand, with no tag, no
+# The tag rehearsal (user, 2026-11-20; train B): the release path of a tag, run by hand on main's head (decision 549 of 2026-12-17: no schedule), with no tag, no
 # release and nothing published. Two release-path failures showed only on a real tag: run 8384 (tag.yml's checker spawned a bare `dev`,
 # ENOENT) and run 8395 (Dyno's macOS helper unsigned: signing ran in the key-stripped hook). A dispatched release run is release=0, so it
 # never ran the tag-only paths.
@@ -30,22 +30,13 @@
 #   5. Apps without an app-release.yml caller are not rehearsed here: Debrief (its bundle step in debrief.yml honours the same switch
 #      but has no rehearsal caller yet; its tag checks ARE run), and the demos and `heavy` (manual releases, no updater key).
 # Report-only (ER-41): nothing waits on it: it is no job of a train, of ci.yml or of any tag gate, so a red run blocks no landing and no tag.
-# docs/gates.toml cannot list a workflow as report_only (its ids are checks and `step:<project>/<phase>`); its first green run is recorded
-# in docs/ci-schedules.md ("Tag rehearsal") by run id, and the schedule is enabled only after that run.
 #
-# Runner use (ER-24): a scheduled run ends early while a train is in CI (schedule-skip, never twice in a row, never past 36 h); the four
-# apps run one after the other (their jobs chain), each on its three OS jobs, in the 09:03 UTC+8 slot after nightly and debrief
-# (docs/ci-schedules.md). The schedule is DISABLED in Gitea like the other schedule-only workflows until Dyno 1.2.0 ships (memory
-# note scheduled-ci-paused: PUT /api/v1/repos/<owner>/<repo>/actions/workflows/tag-rehearsal.yml/disable, enable after the Dyno tag).
-# Gate for enabling it (ER-24): a dispatched run that really ran (no train skip) has been timed, its duration is in docs/ci-schedules.md and
-# fits the 09:03 slot before the next scheduled workflow, and the Mac and Windows runners are measured free then. The chain between apps
-# holds no reservation of the runner; only the start yields to a train (schedule-skip).
+# Runner use (ER-24): by hand only, so it is in no night's slot. The
+# four apps run one after the other (their jobs chain), each on its three OS jobs (docs/ci-schedules.md).
 
 name: tag-rehearsal
 
 on:
-  schedule:
-    - cron: "3 1 * * *" # 09:03 UTC+8
   workflow_dispatch:
 
 permissions:
@@ -59,14 +50,12 @@ env:
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 jobs:
-  # A scheduled run ends early while a train is in CI; a manual run always runs. Only main: a rehearsal never runs from a tag or another ref.
+  # Only main: a rehearsal never runs from a tag or another ref.
   guard:
-    name: guard (main, no train in CI?)
+    name: guard (main only)
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    outputs:
-      skip: ${{ steps.train.outputs.skip }}
     steps:
       - name: Main only
         shell: bash
@@ -75,18 +64,12 @@ jobs:
             echo "::error::tag rehearsal: this run is on $GITHUB_REF; a rehearsal runs from main only (never a tag). Next step: dispatch tag-rehearsal.yml with ref main."
             exit 1
           fi
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - id: train
-        uses: ./.gitea/actions/schedule-skip
-        with:
-          workflow: tag-rehearsal.yml
-          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
   # The checks of tag.yml, in dry-run mode, for every app's current version, at main's head.
   tag-checks:
     name: tag checks (dry run)
     needs: [guard]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.guard.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -142,7 +125,7 @@ jobs:
   rehearse-setup-windows-tests:
     name: rehearse paddock-setup Windows tests
     needs: [guard, tag-checks]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.guard.result == 'success' }}
     uses: ./.gitea/workflows/setup-windows-tests.yml
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -154,7 +137,7 @@ jobs:
   rehearse-dyno:
     name: rehearse Dyno release
     needs: [guard, tag-checks, rehearse-setup-windows-tests]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.guard.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -203,7 +186,7 @@ jobs:
   rehearse-pitcrew:
     name: rehearse Pitcrew release
     needs: [guard, rehearse-dyno]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.guard.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -230,7 +213,7 @@ jobs:
   rehearse-pitwall:
     name: rehearse Pitwall release
     needs: [guard, rehearse-pitcrew]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.guard.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -262,7 +245,7 @@ jobs:
   rehearse-spotter:
     name: rehearse Spotter release
     needs: [guard, rehearse-pitwall]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.guard.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.guard.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -286,12 +269,11 @@ jobs:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
       rehearsal: true
 
-  # Red with the failed step named when any rehearsal step failed; a skipped (train) run is reported as skipped, never green.
+  # Red with the failed step named when any rehearsal step failed.
   verdict:
     name: rehearsal verdict
     needs: [guard, tag-checks, rehearse-setup-windows-tests, rehearse-dyno, rehearse-pitcrew, rehearse-pitwall, rehearse-spotter]
-    # A skipped night (a train in CI) skips this job: neutral, never green (ER-33); the run is not a measurement.
-    if: ${{ always() && needs.guard.outputs.skip != 'true' }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3

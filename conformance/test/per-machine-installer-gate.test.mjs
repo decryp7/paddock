@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { checkInstaller, checkNsisVersion, nsisVersionOf, checkSetupSubsystem, subsystemOf, checkSelfTest, find7z, checkSignatureName, trustedCommentOf, findInstallers, hasAdministratorManifest, includeVersionOf, listedFiles, checkSetupDescribed, resourceStringOf, crateVersion, checkReleasedHash, previousTag, previousProgramVersion } from '../release/check-per-machine-installer.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const utf16 = (s) => Buffer.from(s, 'utf16le');
 const installer = ({ admin = true, version = '1' } = {}) =>
@@ -32,7 +32,7 @@ test('7z -slt output is read into the file names inside the installer', () => {
 });
 
 test('installers are found under the bundle folder', () => {
-  const d = mkdtempSync(join(tmpdir(), 'gate-'));
+  const d = makeTempDir('gate-');
   mkdirSync(join(d, 'bundle/nsis'), { recursive: true });
   writeFileSync(join(d, 'bundle/nsis/Dyno_1.1.0_x64-setup.exe'), 'x');
   writeFileSync(join(d, 'bundle/nsis/other.txt'), 'x');

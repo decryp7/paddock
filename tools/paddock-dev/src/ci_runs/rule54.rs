@@ -362,11 +362,30 @@ impl Register {
         (kept, left.into_iter().map(|a| (a, p.why_not_built())).collect())
     }
 
-    /// `release` less the apps the phase leaves to the nightly: what a train's rule 54, a landing and a member's gate ask of.
+    /// `release` less the apps the phase leaves to the nightly and the apps whose installers the counting `ci.yml` run builds
+    /// (`Target::bundled`, user decision 784 (e)): what a train's rule 54, a landing and a member's gate ask of.
     pub fn release_in_phase(&self, release: BTreeMap<String, Target>) -> BTreeMap<String, Target> {
+        let release: BTreeMap<String, Target> = release.into_iter().filter(|(_, t)| !t.bundled).collect();
         match &self.phase {
             None => release,
             Some(p) => release.into_iter().filter(|(a, _)| p.release_apps.contains(a)).collect(),
+        }
+    }
+
+    /// The apps whose installers the counting `ci.yml` run owes (user decision 784 (e)), among `capable` (the apps with a `bundle` block):
+    /// with the phase set its apps and the apps in release preparation, with none every capable app. The one reader of the wish (ER-22):
+    /// the planner writes the record for these, `landing-held` asks the record about the same set.
+    pub fn bundles_wanted(&self, capable: &BTreeSet<String>) -> BTreeSet<String> {
+        match &self.phase {
+            None => capable.clone(),
+            // The apps in release preparation come through `installers_planned`, the one reader of that list (ER-22).
+            Some(p) => p
+                .apps
+                .iter()
+                .cloned()
+                .chain(self.installers_planned("refs/heads/main"))
+                .filter(|a| capable.contains(a))
+                .collect(),
         }
     }
 }
@@ -423,6 +442,9 @@ pub struct Target {
     /// Whether the app's contract declares its own CI `workflow` (Debrief's `debrief.yml`): it has no app legs in `ci.yml`, so a
     /// `ci.yml` trial with it switched on can never show a leg of it.
     pub own_workflow: bool,
+    /// Whether the app's contract declares a `bundle` block: its installers are built by the counting `ci.yml` run's `bundle` job beside
+    /// the tests (rule 54, user decision 784 (e)), so no release workflow is dispatched for it and no record of one is asked of a landing.
+    pub bundled: bool,
 }
 
 impl Target {
@@ -507,10 +529,26 @@ pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, S
                 takes_bundles: t.takes_input("bundles"),
                 proof: Proof::parse(&contract, &app)?,
                 own_workflow: declared_own,
+                bundled: contract.get("bundle").is_some(),
                 app,
                 workflow,
             },
         );
+    }
+    Ok(out)
+}
+
+/// The apps of `src` that declare installers for the counting run: a `bundle` block in `apps/<app>/paddock.ci.json`.
+pub fn bundle_capable(src: &dyn Source) -> Result<BTreeSet<String>, String> {
+    let mut out = BTreeSet::new();
+    for app in src.apps()? {
+        let Some(text) = src.read(&format!("apps/{app}/paddock.ci.json"))? else {
+            continue;
+        };
+        let contract = serde_json::from_str::<Value>(&text).map_err(|e| format!("apps/{app}/paddock.ci.json is not JSON: {e}"))?;
+        if contract.get("bundle").is_some() {
+            out.insert(app);
+        }
     }
     Ok(out)
 }
@@ -1412,6 +1450,10 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     if let Some(bad) = reached.iter().find(|app| !known.contains(app)) {
         return Err(usage(format!("{bad} is not an app (no apps/{bad}/paddock.ci.json).")));
     }
+    // An app whose installers the counting `ci.yml` run builds is never dispatched here (user decision 784 (e)): its release workflow
+    // runs for a tag only, and a landing reads the counting run's bundles record instead of this command's.
+    let (bundled, reached): (BTreeSet<String>, BTreeSet<String>) =
+        reached.into_iter().partition(|app| release.get(app).is_some_and(|t| t.bundled));
     let (reached, phased_out) = if explicit {
         (reached, Vec::new())
     } else {
@@ -1419,6 +1461,12 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     };
     let (targets, mut skipped) = select(&reached, &release, &register);
     skipped.extend(phased_out);
+    skipped.extend(bundled.into_iter().map(|app| {
+        let why = String::from(
+            "its installers are built by the counting ci.yml run's `bundle` job beside the tests (rule 54, decision 784 (e)); nothing to dispatch here"
+        );
+        (app, why)
+    }));
     // The apps the tip's counting `ci.yml` run tested (read only when it could change the answer): their gates are that run's.
     let tested = if a.gates {
         BTreeSet::new()

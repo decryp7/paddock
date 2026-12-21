@@ -1605,6 +1605,10 @@ mod tests {
     fn a_group_of_zombies_has_no_member_that_runs() {
         use std::os::unix::process::CommandExt;
         let mut dead = crate::command("/bin/sh");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test holds and ends the child"
+        )]
         dead.args(["-c", "exit 0"]).process_group(0);
         let mut dead = dead.spawn().unwrap();
         let zombie = dead.id();
@@ -1622,6 +1626,10 @@ mod tests {
         dead.wait().unwrap();
 
         let mut live = crate::command("/bin/sh");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test holds and ends the child"
+        )]
         live.args(["-c", "exec sleep 60"]).process_group(0);
         let mut live = live.spawn().unwrap();
         assert!(group_exists(live.id()));

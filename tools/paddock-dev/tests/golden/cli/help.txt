@@ -135,6 +135,7 @@ Commands:
   reuse                Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed
   rule54               Rule 54 in one command (user decision 271): the apps the train reaches (the planner), a throwaway ref of the train tip with those apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only
   run-test             One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main or a train) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
+  browser-repeat       The job's half of `ci run-test --app`: one browser test of an app N times, with the app's own end-to-end commands from its `paddock.ci.json`, no retry and one worker. `run-test.yml` runs it. Every input is checked again and reaches the commands only as a variable. Exit 0 only when every asked repeat ran and passed
   dispatch             Dispatch a workflow at once: no wait for another run on a runner class (each runner queues its own jobs, decision 783). A non-landing dispatch first yields to a queued landing run of its workflow, at most --max, and the log names the other runs in flight on the workflow's macOS or Windows runner
   trial-prune          Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
   rerun-check          In a failed-only round's test step: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
@@ -360,18 +361,20 @@ Turn the native reports of this job's test tools into the one `results.jsonl` th
 Usage: dev ci test-results write [OPTIONS] --dir <DIR>
 
 Options:
-      --json                     Write exactly one JSON object to standard output (errors included)
-      --nextest <NEXTEST>        nextest's JUnit XML files (every `junit.xml` of the job's runs); a missing file is skipped
-      --playwright <PLAYWRIGHT>  Playwright's JSON report files; a missing file is skipped
-      --vitest <VITEST>          vitest's JSON report files; a missing file is skipped
-      --dir <DIR>                The folder `results.jsonl` is written to
-      --newer-than <NEWER_THAN>  The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read
-      --since-job-start          The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`)
-      --runner-reports           Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder)
-      --job-name <JOB_NAME>      The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`
-      --attempt <ATTEMPT>        The run attempt
-      --output <OUTPUT>          The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended
-  -h, --help                     Print help
+      --json                         Write exactly one JSON object to standard output (errors included)
+      --nextest <NEXTEST>            nextest's JUnit XML files (every `junit.xml` of the job's runs); a missing file is skipped
+      --playwright <PLAYWRIGHT>      Playwright's JSON report files; a missing file is skipped
+      --vitest <VITEST>              vitest's JSON report files; a missing file is skipped
+      --dir <DIR>                    The folder `results.jsonl` is written to
+      --newer-than <NEWER_THAN>      The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read
+      --since-job-start              The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`)
+      --runner-reports               Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder)
+      --discover <DISCOVER>          The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci` and vitest's `vitest-*.json` of every `.angular/vitest-results`, none of it inside `node_modules` or `.git`. Added to the files named above
+      --build-folder <BUILD_FOLDER>  With `--discover`: the job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well
+      --job-name <JOB_NAME>          The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`
+      --attempt <ATTEMPT>            The run attempt
+      --output <OUTPUT>              The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended
+  -h, --help                         Print help
 
 === ci test-results keep
 Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes over `junit.xml` (run 10803: a job's five runs left only the last one's report)
@@ -940,6 +943,7 @@ Options:
       --sha <SHA>            The full 40-hex commit id that landed
       --nightly              File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job
       --run <RUN>            With `--nightly`: this nightly run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer run of the same commit, such as the push to main, never stands in its way; user decision 758)
+      --note                 File the items as a note in the one file outside every worktree ([`fix_items::note_path`]) instead of docs/lessons.md, so the checkout stays clean: what a landing does. The next fix branch copies the bullets into the lessons file and removes the file
       --root <ROOT>          The checkout whose docs/lessons.md is written (default: the current folder)
       --repo <REPO>          The repository [default: decryp7/paddock]
       --server <SERVER>      The Gitea server [default: https://dev.decryptology.net]
@@ -1097,7 +1101,7 @@ Options:
 === ci run-test
 One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main or a train) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
 
-Usage: dev ci run-test [OPTIONS] --os <OS> --workspace <WORKSPACE> --filter <FILTER> --stress <STRESS> --ref <BRANCH> --max <DURATION>
+Usage: dev ci run-test [OPTIONS] --os <OS> --stress <STRESS> --ref <BRANCH> --max <DURATION>
 
 Options:
       --json
@@ -1117,8 +1121,19 @@ Options:
       --filter <FILTER>
           The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`
 
+      --app <APP>
+          A browser test instead: the app (its folder under `apps/`) whose `playwright.config.ts` has it. Linux only (the CI image holds Playwright's browsers)
+
+      --spec <FILE:LINE>
+          The browser test: its spec file relative to the folder of the app's Playwright config, and its line, for example `e2e/flows.spec.ts:743`
+
+      --project <PROJECT>
+          The Playwright project (the browser) it runs in, for example `webkit`
+
       --stress <STRESS>
-          How many times nextest runs the selection (`--stress-count`), 1 to 1000
+          How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`)
+          
+          [alias: --repeat]
 
       --ref <BRANCH>
           The pushed branch to run on (never `main` or `train/*`)
@@ -1141,6 +1156,22 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+
+=== ci browser-repeat
+The job's half of `ci run-test --app`: one browser test of an app N times, with the app's own end-to-end commands from its `paddock.ci.json`, no retry and one worker. `run-test.yml` runs it. Every input is checked again and reaches the commands only as a variable. Exit 0 only when every asked repeat ran and passed
+
+Usage: dev ci browser-repeat [OPTIONS] --app <APP> --spec <FILE:LINE> --project <PROJECT> --repeats <REPEATS> --output <OUTPUT>
+
+Options:
+      --app <APP>          The app: its folder under `apps/`
+      --json               Write exactly one JSON object to standard output (errors included)
+      --spec <FILE:LINE>   The spec file, relative to the app's Playwright config, and its line
+      --project <PROJECT>  The Playwright project
+      --repeats <REPEATS>  How many times the test runs, 1 to 200
+      --output <OUTPUT>    The folder of the failed repeats' traces and page snapshots
+      --list               Print the commands and run nothing
+      --root <ROOT>        The repository root (default: the folder with a `.git` above the current one)
+  -h, --help               Print help
 
 === ci dispatch
 Dispatch a workflow at once: no wait for another run on a runner class (each runner queues its own jobs, decision 783). A non-landing dispatch first yields to a queued landing run of its workflow, at most --max, and the log names the other runs in flight on the workflow's macOS or Windows runner
@@ -1649,7 +1680,7 @@ Publish the crates and npm packages, then create the release of the tag; a dry r
 Usage: dev packages publish [OPTIONS] [FLAGS]...
 
 Arguments:
-  [FLAGS]...  `--publish`, `--skip-build` or `--offline` (the script's own flags; anything else is refused, as the script did)
+  [FLAGS]...  `--publish`, `--skip-build`, `--offline`, `--pack` or `--versions` (the script's own flags; anything else is refused, as the script did)
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)
@@ -1828,6 +1859,7 @@ Commands:
   lists                 The lists that name the Rust host's checks, written from the checks' own `impl Check` (user decision 2026-11-28, ER-40): `conformance.rust` of conformance/paddock.ci.json and the table of Rust checks in conformance/README.md. `--check` changes nothing and exits 1 with the difference when one is stale (`./dev gen check`, entry `rust-check-lists`)
   ipc-endpoints         C102 (ADR 0072): every listen site is in docs/ipc-endpoints.toml with an ending test or a reason, and the ratchet of connection endings is well formed. With `--tag`, also refuses a release tag that a ratchet entry blocks
   test-features         C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, and paddock-setup) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
+  unresolved            The push row `unresolved-imports`: a new import the planner cannot resolve is red (the model is read; nothing is compiled or run)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -1977,6 +2009,17 @@ Options:
       --json         Write exactly one JSON object to standard output (errors included)
       --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
   -h, --help         Print help
+
+=== check unresolved
+The push row `unresolved-imports`: a new import the planner cannot resolve is red (the model is read; nothing is compiled or run)
+
+Usage: dev check unresolved [OPTIONS] --range <RANGE>
+
+Options:
+      --json           Write exactly one JSON object to standard output (errors included)
+      --range <RANGE>  The commit range of the push (`<base>..<head>`)
+      --root <ROOT>    The repository root (default: the folder containing .git)
+  -h, --help           Print help
 
 === worktree
 Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
@@ -2586,7 +2629,7 @@ Commands:
   ready-check     Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests; in the normal lane of the queue). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
   member          Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place. Take a train merge by this command, never by hand (user decision 100, 2026-11-27)
   reland          Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and named; nothing is pushed. "Nothing to re-land" when the base holds no live revert of the branch
-  intake-reverts  Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0; the `merged-revert-intake` row of `check --pre-push` runs it over the pushed ranges
+  intake-reverts  Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0; `merge check --range` (the `merge-check` row of `check --pre-push`) runs it over the pushed ranges too
   lessons-driver  Git's merge driver of docs/lessons.md (`merge=lessons`, set by `./dev hooks install`): `./dev merge lessons-driver %O %A %B`. Git's union merge of two appended sections, then the blank line it drops before a `## ` heading put back. The result is written to the second file (ours)
   append-driver   Git's strict merge driver of CHANGELOG.md (`merge=append`, set by `./dev hooks install`): `./dev merge append-driver %O %A %B %P`. Keeps ours then theirs where both sides only added lines at one place; every other overlap stays a conflict. The result is written to the second file (ours); exit 1 when a conflict is left. A path with no rule in `append_driver::RULES` is refused
   lists-driver    Git's merge driver of the generated check lists (`merge=lists`, set by `./dev hooks install`): `./dev merge lists-driver %O %A %B %P`. Merges `conformance/tooling-files.json` and `paddock.ci.json` by value, takes ours for a conflict hunk inside a generated text list (`index.mjs`, the README's check tables) and leaves any other hunk a conflict; the result goes to the second file (ours), exit 1 when a conflict is left. A path with no rule in `lists_driver::RULES` is refused. `./dev check lists` writes what ours left stale
@@ -2598,16 +2641,17 @@ Options:
 === merge check
 Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
 
-Usage: dev merge check [OPTIONS] [COMMIT]
+Usage: dev merge check [OPTIONS] [COMMIT]...
 
 Arguments:
-  [COMMIT]  The merge commit to check
+  [COMMIT]...  The merge commit to check; several give the merge check of each (without generators and the member gate, which read one merge's checkout)
 
 Options:
       --json                      Write exactly one JSON object to standard output (errors included)
       --root <ROOT>               The repository root (default: the folder containing .git, found from the current folder)
       --branch <BRANCH>           A branch about to be merged (before the merge exists); needs --target
       --target <TARGET>           The branch it would be merged into
+      --range <BASE..TIP>         Also check every merge of `<base>..<tip>` that `origin/main` lacks (repeatable): what a push or a landing adds. Without a readable `origin/main` it is NOT MEASURED. Like several commits, it runs no generator checks and no member gate
       --no-generators             Do not run the generator checks of docs/generators.toml (by default the commit form runs those the merge makes due; the checkout must be the merge result, else they are NOT MEASURED)
       --heavy-generators          Also run the heavy generators the merge makes due (each builds a workspace: minutes per merge). By default they are named as deferred to the final `./dev gen check --base origin/main`, which runs the train's union of them once
       --gates                     Also run the member gate on the merge commit: `check --pre-push --base <merge>^1`, the fast gates on the combined tree (ADR 0098). The checkout must be the merge result. Report-only until its first green run on a real train is recorded
@@ -2713,7 +2757,7 @@ Options:
   -h, --help         Print help
 
 === merge intake-reverts
-Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0; the `merged-revert-intake` row of `check --pre-push` runs it over the pushed ranges
+Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0; `merge check --range` (the `merge-check` row of `check --pre-push`) runs it over the pushed ranges too
 
 Usage: dev merge intake-reverts [OPTIONS] --range <BASE..TIP>
 

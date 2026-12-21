@@ -40,9 +40,17 @@ test('the root of the derivation is the git top level, from any folder below it'
   assert.equal(repoRoot('/'), '/');
 });
 
-test('the JSON results reporter writes into the runner temp folder in CI and is off locally (user decision 398)', () => {
-  assert.deepEqual(resultsReporters({}), [], 'no runner temp folder: no extra reporter');
-  const [[name, options]] = resultsReporters({ RUNNER_TEMP: '/job/tmp' });
-  assert.equal(name, 'json');
-  assert.match(options.outputFile, /^\/job\/tmp\/test-results\/playwright-\d+\.json$/, 'the folder and name the job-record action collects');
+test('the failure context reporter is always on; the JSON results reporter writes into the runner temp folder in CI and is off locally (user decision 398)', () => {
+  const local = resultsReporters({});
+  assert.equal(local.length, 1, 'no runner temp folder: no results file');
+  assert.match(local[0]![0], /failure-context-reporter\.ts$/);
+  const [context, results] = resultsReporters({ RUNNER_TEMP: '/job/tmp' });
+  assert.deepEqual(context, local[0]);
+  assert.equal(results![0], 'json');
+  assert.match(results![1]!.outputFile, /^\/job\/tmp\/test-results\/playwright-\d+\.json$/, 'the folder and name the job-record action collects');
+});
+
+test('a repeat run (`./dev ci run-test --app`) gets the reporter that counts its repeats; any other run does not', () => {
+  assert.match(resultsReporters({ PW_REPEATS: '100' })[1]![0], /repeat-reporter\.ts$/);
+  assert.equal(resultsReporters({ PW_REPEATS: '' }).length, 1);
 });

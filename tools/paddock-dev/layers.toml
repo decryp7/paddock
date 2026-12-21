@@ -123,6 +123,7 @@ modules = [
     "plan_gitea",
     "plan_graph",
     "plan_repo",
+    "plan_whole_tree",
     "registers",
     "rules_number",
     "plan_since",
@@ -131,6 +132,7 @@ modules = [
     "subject",
     "test_features",
     "text_audits",
+    "unresolved_new",
 ]
 
 [[layer]]

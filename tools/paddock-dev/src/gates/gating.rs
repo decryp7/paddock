@@ -352,7 +352,9 @@ impl AppFacts {
     pub fn from_contracts(contracts: &BTreeMap<String, String>) -> AppFacts {
         let mut apps = BTreeMap::new();
         for (name, text) in contracts {
-            let Ok(j) = serde_json::from_str::<Json>(text) else { continue };
+            let Ok(j) = crate::ci_run::contract::parse_text(text) else {
+                continue;
+            };
             let rust = j.get("cargo").and_then(Json::as_str).is_some_and(|c| !c.is_empty());
             let ui = j.get("ui").and_then(Json::as_array).is_some_and(|a| !a.is_empty()) || j.get("angularDir").is_some();
             apps.insert(name.clone(), (rust, ui));

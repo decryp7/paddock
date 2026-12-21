@@ -53,9 +53,9 @@ fn with_the_queue_set_back_a_third_step_waits_as_before() {
     let mut a = heavy_env(&w, &marked_hold("A", flag, out, &sc), &ON);
     wait_until("A started", || started(&w) == 1);
     let mut b = heavy_env(&w, &marked_hold("B", flag, out, &sc), &ON);
-    wait_until("B queued", || w.count("pitcrew-heavy.ticket.") >= 1);
+    wait_until("B queued", || w.queued("B"));
     let mut c = heavy_env(&w, &marked_hold("C", flag, out, &sc), &ON);
-    wait_until("C queued", || w.count("pitcrew-heavy.ticket.") >= 2);
+    wait_until("C queued", || w.queued("C"));
     assert_eq!(started(&w), 1, "B and C wait while A holds the slot");
     w.release();
     for x in [&mut a, &mut b, &mut c] {

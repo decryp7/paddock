@@ -101,6 +101,46 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-21, one repository model for all the files of a test (fix/bundle-due-reads-graph-once; nightly 11286)
+
+- **Commit:** base 3f868d8ab4 (origin/main) against the change on that base.
+- **Machine:** the Mac mini that builds here, warm build folder; load 4 to 15 during the runs (nothing else building).
+- **Corpus:** the real tree (16,806 files); the files each test plans: 16 to 21 (bundle_due), 40 (plan_reach, paddock-dev reads), the declared text-audit reads (plan_reach).
+- **Command:** `cargo nextest run bundle_due:: plan_reach::` in tools/paddock-dev through `./dev throttle`.
+- **Runs:** single, before and after.
+- **Numbers (seconds, Mac):**
+
+  | Test | Before | After |
+  |---|---|---|
+  | bundle_due::graph_every_file_an_installer_is_made_from_or_holds_makes_it_due | 75.0 | 6.9 |
+  | bundle_due::graph_the_toolchain_and_the_build_image_make_every_installer_due | 34.7 | 5.7 |
+  | bundle_due::graph_a_conformance_source_and_a_shared_crate_source_make_the_installers_due | 15.7 | 8.6 |
+  | bundle_due::graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due | 12.7 | 8.5 |
+  | plan_reach::graph_every_file_a_text_audit_reads_plans_that_audit | 82.2 | 3.6 |
+  | plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev | 43.4 | 3.5 |
+
+- **Notes:** the cause was `planned_on_graph` (and, in `bundle_due`, `read_graph`) once per file: each call builds the repository model. `planned_each` builds it once. On the Windows runner the two slowest tests took 566 s and 521 s in the nightly 11286 (a first try timed out at 900 s, so FLAKY, red). No limit was raised. A guard (`plan_loops`) finds a plan or graph read inside a `for` loop without a `// per-item:` reason. The Windows time after the change is in the commit that records the run-test.
+
+### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
+
+- **Commit:** see the branch tip; base f4e776ac54
+- **Machine:** Mac mini, shared; the 1-minute load was 57 to 74 throughout, so there was no quiet moment (the numbers are an indication, benchmarks.md rule 2)
+- **Build:** debug build of `tools/paddock-dev` (what `./dev` runs)
+- **Command:** `./dev check unresolved --range origin/main..HEAD` (the row's command: the planner's model read at the merge base and at the tip; no compile, no test)
+- **Runs:** 1 run at load about 57, then 5 runs one after the other at load 65 to 74
+- **Numbers:**
+
+  | Measure | Before | After | Source |
+  |---|---|---|---|
+  | cost of the row on a push | no row: 0 s | 4.1 s (load about 57); 5.8 to 8.4 s over 5 runs (load 65 to 74) | measured, `time` |
+  | a push with a computed `import()` in a spec (cc0675f344^2..cc0675f344) | green in `./dev check --pre-push`; four `tree::graph_` tests red on the landing | red in the row: file, line 16, the import, the next step | measured |
+  | the `tree::graph_` tests the push check does not run | 185.3 s plus about 10 minutes of compiling | not run | measured earlier, see the lessons entry of run 11113 |
+
+- **Notes:** the row reads the same model `./dev plan --explain` uses (`repo_model::build_world`, twice: base and tip), so its cost is the
+  planner's own model build, not a new reader. A pair of quiet-machine runs (before and after, interleaved) is still due (ER-20); record it
+  here. The row is not static-first: it takes no `throttle` slot but runs for seconds, so it may be moved to `static_first` once a quiet run
+  shows it under about 5 s.
+
 ### 2026-12-17, static rows decide before any heavy row of a push starts (perf/no-heavy-after-static-red, speed lever 4)
 
 - **Commit:** see the branch tip; base 02b19d11d5
@@ -4853,3 +4893,201 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Folder size:** the incremental caches of macOS slot 1 are 2.2 to 2.3 GiB on a 19.7 GiB folder, 22 GiB in all, over the 20 GiB cap of
   `prune-build-folder`; slots 2 to 4 had not run the leg and hold none. Windows folder size: not measured.
 - **Not measured:** Windows incremental cache size and Defender effect; the `crate` legs (their trials rebuilt nothing); a landing run.
+
+### 2026-12-20, a plan reads its revision in process, places OS code on demand and keeps what it parsed (perf/plan-process-starts)
+
+- **Question:** where does the time of one plan and of one `read_graph` go, and what does each cut save?
+- **Commit:** d6f0b522f7 against 12905f3ae3 (main 95dca8df6e plus one commit that changes tests and a comment)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.3; 1-minute load 18 to 31 for the release runs and the first debug round, up to
+  69 in the second debug round (an indication, not a quiet run)
+- **Command:** prebuilt binaries, run in turn (before, after), one at a time: `paddock-dev plan origin/main` on d6f0b522f7, and the test binary with
+  `--exact golden::<test> --nocapture`; memory is "peak memory footprint" of `/usr/bin/time -l`
+- **Counts before** (this repository, about 17,000 files): one plan of `origin/main..HEAD` made 3,964 round trips to `git cat-file` and read
+  3,960 files, 48 MB, each time; `read_graph` started `cargo metadata` 24 times (0.5 s) and read 4,286 Rust files, 54 MB, for the OS
+  placement: 92% of its time, for an answer only the CI matrix, the narrowed legs, the test cache and the push gate ask for.
+- **Counts after:** 2 round trips per plan (base and head to commit ids); the placement is derived at the first question, once per graph;
+  a second plan on one graph parses only the blobs it has not seen (two plans of one tree: 0 Rust sources and 0 scripts).
+
+  | What | Release before | Release after | Debug before | Debug after |
+  |---|---|---|---|---|
+  | `plan origin/main` (3 runs) | 2.86 to 2.89 s | 1.72 to 2.32 s | 9.74 to 9.88 s | 3.54 to 4.63 s |
+  | `read_graph` (4 runs release, 2 debug) | 1.0 to 1.8 s | 0.4 s | 6.6 to 7.0 s | 0.5 s |
+  | `graph_guard_edits_mark_conformance` (4 plans) | 8.2 to 9.2 s | 2.7 s | 23.7 s | 6.8 s |
+  | `graph_workflow_action_and_script_edits_narrow_the_plan` (19 plans) | 19.1 to 19.2 s | 5.2 s | 36.7 s | 10.2 s |
+
+  The debug columns of the last three rows are the first round; in the second, at a load that rose to 69, the two tests took 48.3 and
+  55.1 s before, 12.2 and 19.0 s after. A later plan on the same graph took 0.2 to 0.3 s (release) against 1.7 s.
+- **Answers:** old and new binary (12905f3ae3 and 4232264c09) gave the same standard output, error output and exit code for the last 100 first-parent
+  commits of main (`plan <parent> <commit> --explain`, the files of 95dca8df6e on disk; 5 ranges delete files, 2 rename), and for 26 runs of
+  `plan --ci` over 13 of those commits, each checked out, with the parent as base (outputs, summary and plan record too). The 100 ranges
+  planned on one graph in one process gave the plans of the 100 separate runs. The recorded goldens are unchanged.
+- **Memory:** the kept answers are 3.4 MB after one plan and 3.5 MB after a plan over 40 commits. The whole plan process peaks at 181 to 199 MB
+  (release; 161 to 187 MB before), mostly the object cache of gix (16 MB for each reader) and the trees kept by it. The workflow test,
+  four plans at once, peaks at 690 to 714 MB (539 to 559 MB before).
+- **Not cut:** the 24 `cargo metadata` starts (0.5 s of the Mac's time one after another; more on Windows, where the split is not measured).
+- **Windows** (debug, one iteration each, the two tests side by side): run 11074 (before) took 408 s for the guard test and 425 s for the workflow
+  test; run 11082 (3ae6ad60b8) took 22.2 s and 25.3 s: copy 5.9 s, `read_graph` 2.6 s, the first plan 7.6 s, each later one 1.4 to 2.1 s.
+  In nightly 11079 the guard test was slow, not stuck: copy 91 s, `read_graph` 76 s, plans of 144, 134 and 329 s before the 900 s guard.
+- **Not measured:** Windows under the nightly's load; Linux; a plan on a blob-less clone (git still answers for a blob the clone left out).
+
+## sccache stuck probe: the time of one test compile and the limit (2026-12-20, fix/sccache-stuck-probe, decision 815)
+
+- **What was measured.** One tiny real compile through a private sccache 0.20.1 server (`sccache rustc --crate-name paddock_sccache_probe
+  --crate-type lib --emit=metadata`, a new comment line in the source each time so that every one misses the cache and goes the whole way
+  through the server). A private server on its own port and cache folder, from a copy of the pinned binary, local disk only, or the two
+  levels with dummy keys against a store that this machine made (nothing of the machine's real server or store). Mac mini, 14 cores,
+  macOS 27.3, rustc 1.100.0, one run each.
+- **Results** (seconds of one compile, a miss; the first one or two of a server are slower because the server starts its compiler cache):
+
+  | Case | Load average at the time | First two | Later ones (n) | Max |
+  |---|---|---|---|---|
+  | local disk | 14 to 18 (the machine's own work) | 0.45, 0.33 | 0.08 to 0.10 (10) | 0.45 |
+  | local disk, 28 busy loops added | 23 | 0.50, 0.51 | 0.13 to 0.17 (8) | 0.51 |
+  | two levels, second level refuses | 29 | 0.62, 0.50 | 0.13 to 0.16 (6) | 0.62 |
+  | two levels, second level answers, then goes mute after 12 s | 80 | 0.84, 0.82 | 0.11 to 0.23 (38) | 0.84 |
+  | two levels, second level unreachable at the start (connect time-out) | 78 | 10.04 to 10.07 (6) | | 10.07 |
+
+  The last row is the server's start (its check of the second level) and a compile that cannot reach it: the connect time-out is 10 s.
+- **The limit, 20 s (`probe::PROBE_LIMIT`), and what it measures.** The slowest answer of a healthy, idle server at load average 80 was
+  0.84 s. A compile that misses the cache makes FOUR requests to the second level one after the other, so a store that needs 7 s a request
+  needs 21 s for one compile, and the connect time-out of an unreachable store is 10 s a request. A healthy answer of 11.2 s was seen on the
+  real server on 2026-12-20 (events.jsonl, 02:59:21Z). The limit does NOT mean that a healthy server stays inside it: the test compile waits
+  in the server's queue, so it measures load and queue length, not health (review of 2026-12-20: a private healthy server with 60 waiting
+  clients answered statistics in 0.02 to 0.06 s and the test compile in 68 s; the probe fired twice on the real server at 05:55:50Z and
+  06:06:36Z while it worked). So a compile with no answer within 20 s is not the verdict: two statistics answers a window apart (2 s) are
+  compared, and finished work (hits, misses, writes; never `Compile requests`) that moved is `probe-busy`: this one build goes uncached, no
+  file is written. Nothing moved, or statistics do not answer in 10 s (`STATS_LIMIT`): the bypass of 10 minutes (`BYPASS_MINUTES`), which
+  ends nothing and is fine for a slow store too. A healthy, idle server costs one compile (about 0.1 to 0.8 s), and one that answered less
+  than 30 s ago (`PROBE_REUSE`) is not asked again.
+- **Slow against stuck.** This change judges nothing as stuck and touches no server: no answer within the limit and no finished work between
+  two statistics answers is a bypass, whatever the cause (a stuck server and a slow store look the same from here); finished work that moved
+  is a busy server and no bypass.
+- **Not reproduced.** The 2026-12-20 hang itself did not reproduce: a second level that goes mute while the server runs did not slow the
+  compiles (38 compiles over 30 s after it went mute, 0.11 to 0.23 s). So the cause below is not proven by a repetition.
+- **Not measured:** Linux and Windows; a store that goes mute for longer than 30 s; the load of the nightly.
+
+## sccache 0.22.0 against 0.20.1: slots, store requests, hit rate, sharing (2026-12-20, perf/sccache-0.22.0, decision 826)
+
+- **What was measured.** Private servers of the two release binaries (each in a file named `sccache`: a copy named otherwise runs as a
+  compiler wrapper and forks without end) on their own ports, folders and a fake S3 store on loopback (path style, plain http, region
+  `auto`, dummy keys), never the machine's real server or store. Mac mini, 14 cores, rustc 1.100.0, one run each.
+- **Job slots (the leak, #3047).** The review's `leak2.sh` (a stand-in rustc that holds one extra jobserver slot, clients killed while it
+  holds it): free slots of 14 at the end of the normal wave, after 5 clients killed with KILL, after 4 more with TERM.
+
+  | Version | normal | after KILL x5 | after TERM x4 |
+  |---|---|---|---|
+  | 0.20.1 (control) | 14 | 9 | 5 |
+  | 0.22.0 | 14 | 14 | 14 |
+
+- **Store requests per cache-missing compile (#3122), two levels disk,s3.** 5 distinct misses, requests counted by the fake store after
+  the start: 0.20.1 20 (GET and PUT of `.sccache_check` plus the GET and PUT of the key: 4 each), 0.22.0 10 (the GET and the PUT of the
+  key: 2 each). The start check is 2 requests in both. On a store that needs 7 s a request, a miss costs 14 s instead of 28 s.
+- **Hit rate across two checkouts**, `cargo build --locked` of `tools/throttle` (219 packages, 105 compiles through the wrapper), the
+  second one from another path with the same sources, `SCCACHE_BASEDIRS` naming both, one server and one disk folder per version:
+  0.22.0 100 of 105 hits (95.2%), 0.20.1 91 of 105 (86.7%). The first build is all misses in both (0 of 105).
+- **Built results, and one wrong hit the review found.** In my build of `tools/throttle`, 13 of 103 rlibs differ between two builds of the
+  same source into two target folders with no cache at all, and the same 13 differ between the cached and the uncached build; for those
+  crates the cache added nothing. That is not a proof for every crate: the independent review (`review-sccache-8e4c7013/v22`, `hit.sh`
+  and `scan.py`) reproduced a wrong hit with 0.22.0 across two checkouts, because of the change of #3051 (the build folder is taken out of
+  env-dep values such as `OUT_DIR`):
+
+  | What the crate does | Across two checkouts with 0.22.0 |
+  |---|---|
+  | `include!(concat!(env!("OUT_DIR"), "/x.rs"))`: generated source included | right |
+  | `env!("OUT_DIR")` used as a value (a path in the output) | checkout 2 gets the path of checkout 1 |
+  | a path a build script passes with `cargo:rustc-env=NAME=<path>` | checkout 2 gets the path of checkout 1 |
+
+  None of our library code is affected, and none of the 1,366 of the 1,516 crates of our lockfiles that the review scanned (alsa-sys is settled: the library only uses `include!`); test programs are not
+  cached. A check that refuses `env!("OUT_DIR")` outside `include*!` in our library code, and path values in `cargo:rustc-env`, and the
+  scan as something to repeat when a lockfile changes, are proposed as their own branch (not built here).
+- **Old and new share entries, both ways, on the disk folder and on the S3 prefix.** A 0.22.0 server on the disk folder of a 0.20.1 run:
+  5 of 5 hits; on an empty disk and the 0.20.1 run's S3 prefix: 5 of 5; and the reverse, 5 of 5 both times (plain Rust metadata
+  compiles; a crate with an `OUT_DIR` env dependency: see the wrong hit above). A 0.20.1 client works against a
+  0.22.0 server and a 0.22.0 client against a 0.20.1 server; neither replaces the server.
+- **Keys.** `CARGO_INCREMENTAL`, `CARGO_TERM_COLOR` and `CARGO_PKG_NAME` still change the Rust key in 0.22.0 (so `CI_KEY_ENV` stays
+  needed); `CARGO_TRIM_PATHS_*` no longer does (#3114: a compile that differs only by it is a hit; in 0.20.1 a miss).
+- **S3 settings (opendal 0.59.4, #2902).** The two-level chain with `SCCACHE_ENDPOINT=host:port`, `SCCACHE_S3_USE_SSL=false`,
+  `SCCACHE_REGION=auto` and a key prefix wrote and read (GET 404 then PUT, later GET 200 as a hit) against the fake store.
+- **Not measured by me:** Linux and Windows binaries; the real store.
+
+## 2026-12-20: The planner's fixture repository built once per machine (`golden::fixture_repo`, chore/c174-tests-it)
+
+- **Machine:** Apple M4 Pro, macOS 27.3; debug test binaries of a8def12b9d (before) and of this branch (after)
+- **Command:** each test alone with `--exact`, with a wrapper named `git` first in `PATH` that writes one line per start. The starts the program
+  under test makes itself (`dev plan`) are not in the counts: its environment is cleared.
+- **Counts:** one fixture was 42 starts, 35 of them for the 11 `step-*` commits that only the tests of `cases.json` read.
+
+  | Test | git starts before | After, template there | After, first test of the build |
+  |---|---|---|---|
+  | `recorded_command_line_cases_…` (9 fixtures) | 431 | 53 | 95 |
+  | `ci_plan_declares_a_scope_…` (9) | 387 | 9 | 51 |
+  | `a_member_run_narrows_nextest_…` (6) | 276 | 24 | 66 |
+  | `the_plan_job_log_and_outputs_…` (7) | 336 | 42 | 84 |
+- **Windows** (debug, one iteration, the four side by side, no nightly load; in the order of the table): run 11084 (a8def12b9d, before) 52.8, 43.6,
+  32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
+- **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
+  775 and 583 s in nightly 11079.
+
+## 2026-12-20: Test results search: one bounded walk of the checkout (`ci test-results write --discover`, perf/test-results-write)
+
+- **Before (measured, CI run 11200, landing 51's ci.yml, Windows runner, job `crate (windows-latest)`, job 81305):** the `job-record` action's
+  "Write the test results" step took 56 s (13:47:20.8 to 13:48:17.2, then the upload): two `find "$root" -maxdepth 6` listings, then
+  `./dev ci test-results write` on 5 nextest files (5347 lines). The same step in `paddock-dev (windows-latest)` (job 81301, 1 file, 1238
+  lines) took 2.8 s in all, and in the Mac and Linux crate jobs the record and results steps together took 2 to 6 s.
+- **Cause: likely, not proven.** The log of job 81305 names the reports as `...\.paddock-ci\src\paddock-checkout-Windows-s3/crates/target/nextest/ci/junit-*.xml`,
+  so `crates/target` lies inside the checkout the two listings of it walk (unless that folder is a link: not checked), and the 20 s between the
+  step's two `bash.exe` warnings (13:47:20.86 and 13:47:40.80) fits them. The third `find`, over `$PADDOCK_BUILD_FOLDER` (the kept build folder, to
+  four levels), is a suspect of equal weight: it is the same folder when the build folder is `crates/target`. The split between the three listings,
+  the start of `./dev` from the wrong folder (the step had no working directory) and the tool's reading of the files is **not measured**: the time
+  lines this change adds show it in the next real run.
+- **Change:** the tool finds the reports itself (`ci_runs/results_find.rs`): `<build folder>/[<folder>/]nextest/ci/junit*.xml`, every
+  `target/nextest/ci/junit*.xml` and one folder below `target` (`llvm-cov-target`), `target` at depth 1 to 4 (a demo's `apps/<demo>/src-tauri/target`
+  is at 4; neither the old nor the new search reached it before this change), and every `.angular/vitest-results/vitest-*.json`; it never enters
+  `node_modules`, `.git`, `target` or `.angular` otherwise and follows no link. Its output names the search (milliseconds, folders read, files
+  found) and each file (bytes, read and parse milliseconds); a folder or a report that exists and cannot be read is a `::warning::` with its path and
+  a `problem` line of that tool. The step also runs from the kept clone (`working-directory`), as the other steps do.
+- **Bound (test, a count and no clock):** a checkout with 0 and with 300 folders in each of `target/debug/deps`, `node_modules` and a build
+  folder beside it reads the same number of folders (exactly 25); a full walk of the larger one reads over 1500.
+- **After:** to come from the real run (the step's own time lines); not measured yet.
+- **A copy of the same mechanism, left as it is:** `conformance/ci/kept-clone.sh:172` (`unlink_caches`) searches the kept clone with
+  `find "$stable" -maxdepth 6 -path '*/.angular/cache' -not -path '*/node_modules/*' -not -path "$stable/.git/*"`; `-not -path` does not prune, so
+  it still walks `node_modules`. It runs only when a clone is created. `ci_host/kept_clone.rs` (`angular_cache_links`) is the Rust copy. Fix it
+  where that script moves to Rust, with the Rust walk as the one implementation.
+
+## 2026-12-20: the merge-check row of the push (fix/push-checks-every-merge)
+
+- **What:** `./dev merge check --no-generators <merge>... ` or `--range <base>..<tip>` (the merges the range holds that `origin/main` lacks), four
+  merges at a time, each its own measurement (`merge_check::check_many`).
+- **Measured** (debug binary of the branch, the first 1, 5 and 20 first-parent merges of origin/main 10296e2649, one run each, Mac mini at a
+  1-minute load of 67): 1 merge 5.8 s (the single-merge form: it also runs the stale-base and reverted-base steps), 5 merges 11.6 s, 20 merges
+  19.0 s (about 1 s a merge once four run at once). The real branches waiting that day: 1 to 22 merges in 1.7 to 14.7 s.
+- **Verdicts on the waiting branches** (`--range origin/main..<branch>`, origin/main 10296e2649): fix/sccache-stuck-probe-2 10 merges, perf/rule54-in-landing-run-2 22,
+  fix/plan-reaches-tree-audits 2, perf/failed-tests-first-list 2, perf/windows-jobs-shorter 1, perf/conformance-and-ui-split 1,
+  fix/publish-credentials 5, fix/lessons-merge-driver 2: 45 merges, all clean, every one measured. The known red one is the case that started
+  it, c2e97c99bd (both sides add `docs/gates.toml`, the merge takes one whole): red in the fixture of `tests/it/merge_check.rs`.
+- **Not measured:** a quiet machine; the push row inside a whole `./dev check --pre-push`.
+
+## 2026-12-20: the whole-tree test class in the landing run (rule 132)
+
+What: `plan_whole_tree` adds the `graph_` and `tree_` classes of paddock-dev to the plan of a landing run that does not reach paddock-dev in full, as three Linux partitions without the lint steps.
+
+| Measure | Value | Source |
+|---|---|---|
+| One of three partitions, `ci` profile, warm build, `--partition hash:1/3` | 35 tests, 67 s | measured here, 14-core Mac at a 1-minute load of about 50, 2026-12-20 |
+| The whole class, estimated from that one partition | about 3 minutes of test time over 3 runners | estimate (3 x 67 s), not measured as a whole |
+| The class in a full run (3 Linux legs) | 1,146 s of test time in all (333, 435, 378 s) | run 11161 job logs |
+| The three job times in CI | not yet measured | to be filled from the first landing run that adds the class: `paddock-dev (ubuntu-latest, 1/3)`, `2/3`, `3/3` |
+
+## `./dev land`: conformance-tests is left to the landing CI run (2026-12-20, perf/land-leaves-conformance-tests)
+
+**Question.** Does `land`'s push check need to run `conformance-tests` (115 to 153 s) when the landing's own CI run runs `./dev ci run conformance tests` once on the
+exact commit (ER-8)? **Count (a small sample, named as such).** `.git/paddock-pre-push/land` of 2026-12-20 holds 20 land attempts; 12 reached the push to main
+and 11 push checks had finished (the 12th was running): 0 of the 11 was red after a green hook on the same branch. `step-history.jsonl` (all runs, not tied to land):
+`conformance-tests` red 10 of 224, `goldens` 4 of 247. **What runs where.** The `conformance` job of ci.yml runs in every plan (`conformance always runs`) and
+`landing-held` waits for every declared job, so a landing run narrowed to its diff has it too; `goldens` (`gen check`) runs only in the nightly, so `land` keeps it.
+**Cost of a red seen only in CI.** The landing run took about 10 minutes (landing 50: dispatch 20:22:50, wait ended 20:32:51); the conformance job's red comes an
+estimated 4 to 6 minutes after dispatch (not measured: the job times were not read), and the landing is refused before the push to main. **Expected.** The push check of a
+landing like 50 (205 to 220 s) falls to about 90 s with `goldens` (71 s) as the longest row. **Measured:** not yet; the next landings' `row-timings.tsv` show
+`conformance-tests` as skipped ("left to the landing CI run") and the check's total. **Not covered by CI's Linux job:** a few conformance tests run on macOS
+only (`c99-clippy-fixture:70`, `ci-scripts:171` and `:532`, `dyno-helper-sign:197`, `macos-verify-bundle`); they run in a builder's push only when the change reaches conformance, on the
+branch as pushed. On a merge made by `land` they don't run.
