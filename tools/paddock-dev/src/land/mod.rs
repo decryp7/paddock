@@ -116,6 +116,8 @@ pub fn window_refusal((from, to): (u32, u32), now: u32) -> Option<String> {
 /// The steps, in the order a landing takes them: the name each event carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    /// The test merges of the whole queue before its first branch starts (decision 796).
+    Preflight,
     /// `git fetch origin`, bounded.
     Fetch,
     /// The branch's head and whether it holds main.
@@ -174,6 +176,7 @@ impl Step {
     /// The step's name in events and lines.
     pub fn name(self) -> &'static str {
         match self {
+            Step::Preflight => "preflight",
             Step::Fetch => "fetch",
             Step::Head => "head",
             Step::Prepare => "prepare",
@@ -346,18 +349,13 @@ pub trait Ports {
     fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String>;
     /// Makes (or finds) the landing worktree of `branch` at `head`.
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String>;
-    /// The preflight of the queue ([`preflight::pairwise`]): every branch test-merged onto main and onto the branches queued before it,
-    /// one line each. Reads and writes no ref; a world with no repository answers no lines.
-    fn preflight(&mut self, branches: &[String]) -> Result<Vec<preflight::Line>, String> {
-        let _ = branches;
-        Ok(Vec::new())
-    }
+    /// The preflight of the queue ([`preflight::pairwise`]): every branch test-merged with main and with the branches queued before it,
+    /// one line each. A branch whose head cannot be read is a `not measured` line for that branch only. It reads and writes no ref;
+    /// `Err` only when main itself cannot be read.
+    fn preflight(&mut self, branches: &[String]) -> Result<Vec<preflight::Line>, String>;
     /// What the landing record of `branch` needs from before the landing, read from the refs of the last fetch (after the landing main
-    /// holds the branch and the range is empty). A world with no repository answers nothing.
-    fn record_start(&mut self, branch: &str) -> Result<RecordStart, String> {
-        let _ = branch;
-        Ok(RecordStart::default())
-    }
+    /// holds the branch and the range is empty).
+    fn record_start(&mut self, branch: &str) -> Result<RecordStart, String>;
     /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
     /// could not run or the worktree could not be left clean.
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
@@ -750,19 +748,33 @@ fn run_preflight(ports: &mut dyn Ports, ev: &mut Events, branches: &[String]) {
     if branches.len() < 2 {
         return;
     }
-    match ports.preflight(branches) {
-        Ok(lines) => {
-            for l in &lines {
-                ev.note(&format!("preflight: {l}"));
-            }
+    // One traced step with its duration (ER-27). Its failure is not the queue's: the step ends `not measured` and the queue goes on.
+    let lines = traced(
+        ports,
+        ev,
+        Step::Preflight,
+        &branches.join(" "),
+        "test-merge every queued branch with main and with the ones before it",
+        |p| {
+            let lines = p.preflight(branches).map_err(|e| {
+                stop(
+                    Step::Preflight,
+                    StopKind::NotMeasured,
+                    e,
+                    "none: the queue goes on and each merge is judged when its branch is reached",
+                )
+            })?;
             let conflicts = lines.iter().filter(|l| l.is_conflict()).count();
-            ev.note(&format!(
-                "preflight: {} of {} branch(es) conflict; nothing was pushed or dispatched",
-                conflicts,
+            let detail = format!(
+                "{conflicts} of {} branch(es) conflict; nothing was pushed or dispatched",
                 branches.len()
-            ));
-        }
-        Err(e) => ev.note(&format!("preflight: not measured: {e}; the queue goes on")),
+            );
+            Ok((lines, detail))
+        },
+    );
+    match lines {
+        Ok(lines) => lines.iter().for_each(|l| ev.note(&format!("preflight: {l}"))),
+        Err(s) => ev.note(&format!("preflight: not measured: {}; the queue goes on", s.why)),
     }
 }
 

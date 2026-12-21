@@ -1,7 +1,7 @@
 //! The preflight of a landing queue (decision 796; ER-33): before the first branch is touched, every queued branch is test-merged onto
 //! main, and then pairwise in queue order (each onto main plus the branches queued before it), so a conflict between two queued
-//! branches is told at the start and not an hour later when the second one is reached. It writes nothing but the commits it needs as
-//! merge parents (loose objects, no ref), pushes nothing and dispatches nothing. It only informs: a conflict still skips the later
+//! branches is told at the start and not an hour later when the second one is reached. It writes no commit and no ref (only the trees
+//! and blobs `git merge-tree --write-tree` makes, loose objects git prunes), pushes nothing and dispatches nothing. It only informs: a conflict still skips the later
 //! branch when it is reached (user decision 772 b), with the real merge as the judge.
 
 use std::fmt;
@@ -83,6 +83,7 @@ pub fn git_merge(git: &crate::git::Git<'_>, a: &str, b: &str) -> Result<Probe, S
 pub fn pairwise(main: &str, queue: &[(String, String)], merge: &mut dyn FnMut(&str, &str) -> Result<Probe, String>) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut earlier: Vec<(&str, &str)> = Vec::new();
+    // per-item: a test merge is one git start per pair (n against main, at most n(n-1)/2 between branches); git has no bulk merge-tree
     for (branch, head) in queue {
         match merge(main, head) {
             Ok(Probe::Clean) => {}
@@ -102,6 +103,7 @@ pub fn pairwise(main: &str, queue: &[(String, String)], merge: &mut dyn FnMut(&s
             }
         }
         let mut line = Line::Ok(branch.clone());
+        // per-item: one merge-tree start per earlier branch; the first conflict ends the loop
         for (other, other_head) in &earlier {
             match merge(other_head, head) {
                 Ok(Probe::Clean) => {}
@@ -189,6 +191,18 @@ mod tests {
         assert_eq!(g(d.path(), &["for-each-ref", "--format=%(refname)"]).lines().count(), 4);
         // No commit object was made: the history holds the four commits only.
         assert_eq!(g(d.path(), &["rev-list", "--all", "--count"]), "4");
+    }
+
+    /// Rule 85: a queue of n branches costs one git start per test merge, never more: n against main plus at most n(n-1)/2 pairs.
+    #[test]
+    fn the_preflight_spends_one_git_start_per_test_merge() {
+        let (d, [main, a, b, c]) = repo();
+        let git = crate::git::Git::new(d.path());
+        let queue = vec![("a".to_string(), a), ("b".to_string(), b), ("c".to_string(), c)];
+        let before = git.starts();
+        let _ = pairwise(&main, &queue, &mut |x, y| git_merge(&git, x, y));
+        // main-a, main-b, a-b, main-c, a-c (a conflict: b-c is not asked)
+        assert_eq!(git.starts() - before, 5, "one start per test merge");
     }
 
     /// A world where each branch touches a set of files; two commits conflict when they share a file. `main` touches what is given.

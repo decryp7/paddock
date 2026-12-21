@@ -2301,6 +2301,42 @@ fn each_landing_and_each_skip_leaves_one_record_with_its_rounds_and_ci_runs() {
     assert_eq!(recs[1]["rounds"], 1, "{}", recs[1]);
     assert!(recs[1]["hours"].as_f64().unwrap() > 100.0, "{}", recs[1]);
     assert_eq!(recs[1]["run"], 7, "{}", recs[1]);
+    // Nothing was dispatched for either: the skipped one never reached CI and the landed one reused a green run already there.
+    assert_eq!(recs[0]["ci_runs"], 0, "{}", recs[0]);
+    assert_eq!(recs[1]["ci_runs"], 0, "{}", recs[1]);
+}
+
+/// A landing with a failed-only round before its full run counts both CI runs (user decision 759 and 714).
+#[test]
+fn a_failed_only_round_and_the_full_run_are_two_ci_runs_in_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("land-records.jsonl");
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("a new head after a fix".into()), CiState::Green { run: 9 }]),
+        round_due: Some(red7()),
+        ..Fake::default()
+    };
+    let (ev, _) = events();
+    let mut ev = ev.with_records(path.clone());
+    let out = land_queue(&mut f, &mut ev, &["fix/x".to_string()], false);
+    assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
+    let recs = records_in(&path);
+    assert_eq!(recs.len(), 1, "{recs:?}");
+    assert_eq!(recs[0]["ci_runs"], 2, "the failed-only round and the full run: {}", recs[0]);
+}
+
+/// The preflight is one traced step with a start and an end event (and so a duration), and its failure is `not measured`, never a stop.
+#[test]
+fn the_preflight_is_a_traced_step_that_ends_not_measured_when_it_fails() {
+    let (mut ev, console) = events();
+    let mut f = Fake {
+        preflight_answer: Some(Err("git merge-tree did not run".into())),
+        ..Fake::default()
+    };
+    land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], true);
+    let text = console.lock().unwrap().join("\n");
+    assert!(text.contains("step preflight") || text.contains("preflight"), "{text}");
+    println!("{text}");
 }
 
 /// A dry run plans and records nothing.

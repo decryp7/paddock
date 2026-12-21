@@ -649,14 +649,29 @@ impl Ports for Real {
 
     fn preflight(&mut self, branches: &[String]) -> Result<Vec<preflight::Line>, String> {
         let main = self.fetch()?;
-        let mut queue = Vec::new();
+        // A branch whose head cannot be read is a `not measured` line for it alone; the others are still merged.
+        let mut slots: Vec<Result<(String, String), preflight::Line>> = Vec::new();
+        // per-item: one rev-parse of a ref per branch; the refs are local after the one fetch
         for b in branches {
-            queue.push((b.clone(), self.head(b)?));
+            slots.push(
+                self.head(b)
+                    .map(|h| (b.clone(), h))
+                    .map_err(|why| preflight::Line::NotMeasured { branch: b.clone(), why }),
+            );
         }
+        let queue: Vec<(String, String)> = slots.iter().filter_map(|s| s.as_ref().ok().cloned()).collect();
         let root = self.root.clone();
         let git = crate::git::Git::new(&root);
         let mut merge = |a: &str, b: &str| preflight::git_merge(&git, a, b);
-        Ok(preflight::pairwise(&main, &queue, &mut merge))
+        let mut measured = preflight::pairwise(&main, &queue, &mut merge).into_iter();
+        // Back in queue order: the answer of each readable branch, the failure of each unreadable one.
+        Ok(slots
+            .into_iter()
+            .filter_map(|s| match s {
+                Ok(_) => measured.next(),
+                Err(line) => Some(line),
+            })
+            .collect())
     }
 
     fn record_start(&mut self, branch: &str) -> Result<RecordStart, String> {
@@ -2562,5 +2577,122 @@ a7\trefs/heads/main
         claim_and_prune(&mine);
         assert!(made.iter().all(|d| d.exists()), "no folder under 14 days old is removed: {made:?}");
         assert!(mine.exists());
+    }
+
+    /// A clone with a local bare `origin` (ER-14: never a real service): `main` moved twice after `fix/a` left it, and `fix/a` merged main
+    /// both times (its own first commit is dated 2026-01-02); `fix/b` touches another file; `fix/c` touches `a.txt` like `fix/a`; `fix/d`
+    /// touches `m.txt` like main's first move. Built once per machine; each test copies it and points `origin` at its own copy.
+    fn queue_repo() -> tempfile::TempDir {
+        let t = paddock_testkit::git_fixture::template("land-preflight-queue", include_str!("real.rs"), |build, _ready| {
+            let (origin, work) = (build.join("origin.git"), build.join("work"));
+            git_in(build, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+            git_in(build, &["init", "-q", "-b", "main", work.to_str().unwrap()]);
+            paddock_testkit::git_fixture::lf_only(&work);
+            let cfg = work.join(".git").join("config");
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            std::fs::write(
+                &cfg,
+                format!("{text}[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"),
+            )
+            .unwrap();
+            let commit = |date: &str, msg: &str| {
+                let out = crate::git_env::git()
+                    .args(["commit", "-qam", msg])
+                    .env("GIT_AUTHOR_DATE", date)
+                    .env("GIT_COMMITTER_DATE", date)
+                    .current_dir(&work)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            };
+            for f in ["a.txt", "b.txt", "m.txt", "n.txt"] {
+                std::fs::write(work.join(f), "base\n").unwrap();
+            }
+            git_in(&work, &["add", "-A"]);
+            git_in(&work, &["commit", "-qm", "chore: base"]);
+            let base = git_in(&work, &["rev-parse", "HEAD"]);
+            for (name, file, text) in [
+                ("fix/a", "a.txt", "from a\n"),
+                ("fix/b", "b.txt", "from b\n"),
+                ("fix/c", "a.txt", "from c\n"),
+                ("fix/d", "m.txt", "from d\n"),
+            ] {
+                git_in(&work, &["checkout", "-q", "-b", name, &base]);
+                std::fs::write(work.join(file), text).unwrap();
+                commit("2026-01-02T03:04:05+00:00", &format!("fix: {name}"));
+            }
+            git_in(&work, &["checkout", "-q", "main"]);
+            std::fs::write(work.join("m.txt"), "main one\n").unwrap();
+            commit("2026-01-03T00:00:00+00:00", "feat: main moves");
+            git_in(&work, &["checkout", "-q", "fix/a"]);
+            git_in(&work, &["merge", "-q", "--no-ff", "-m", "Merge main into fix/a", "main"]);
+            git_in(&work, &["checkout", "-q", "main"]);
+            std::fs::write(work.join("n.txt"), "main two\n").unwrap();
+            commit("2026-01-04T00:00:00+00:00", "feat: main moves again");
+            git_in(&work, &["checkout", "-q", "fix/a"]);
+            git_in(&work, &["merge", "-q", "--no-ff", "-m", "Merge main into fix/a again", "main"]);
+            git_in(&work, &["checkout", "-q", "main"]);
+            git_in(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+            git_in(&work, &["push", "-q", "origin", "main", "fix/a", "fix/b", "fix/c", "fix/d"]);
+        });
+        let d = tempfile::tempdir().unwrap();
+        paddock_testkit::git_fixture::copy_tree(&t, d.path());
+        git_in(
+            &d.path().join("work"),
+            &["remote", "set-url", "origin", d.path().join("origin.git").to_str().unwrap()],
+        );
+        d
+    }
+
+    /// The real preflight on a real queue: a clean branch that merged main twice, one that conflicts with an earlier queued branch, one
+    /// that conflicts with main, and one that does not exist (its line alone is `not measured`, the others are still judged).
+    #[test]
+    fn the_real_preflight_judges_each_branch_and_a_missing_one_only_for_itself() {
+        let d = queue_repo();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(&d.path().join("work"), logs.path());
+        let queue: Vec<String> = ["fix/a", "fix/missing", "fix/b", "fix/c", "fix/d"].map(String::from).to_vec();
+        let lines = p.preflight(&queue).unwrap();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert_eq!(lines[0], preflight::Line::Ok("fix/a".into()));
+        assert!(
+            matches!(&lines[1], preflight::Line::NotMeasured { branch, .. } if branch == "fix/missing"),
+            "{lines:?}"
+        );
+        assert_eq!(lines[2], preflight::Line::Ok("fix/b".into()));
+        assert_eq!(
+            lines[3],
+            preflight::Line::ConflictWith {
+                branch: "fix/c".into(),
+                other: "fix/a".into(),
+                paths: vec!["a.txt".into()]
+            }
+        );
+        assert_eq!(
+            lines[4],
+            preflight::Line::ConflictMain {
+                branch: "fix/d".into(),
+                paths: vec!["m.txt".into()]
+            }
+        );
+        // Nothing was written to a ref or the checkout.
+        let work = d.path().join("work");
+        assert_eq!(git_in(&work, &["status", "--porcelain"]), "");
+    }
+
+    /// The record's start: the head, and the author time of the branch's own first commit even after it merged main twice.
+    #[test]
+    fn the_real_record_start_is_the_branchs_own_first_commit_after_two_merges_of_main() {
+        let d = queue_repo();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(&d.path().join("work"), logs.path());
+        p.fetch().unwrap();
+        let start = p.record_start("fix/a").unwrap();
+        assert_eq!(
+            start.head,
+            git_in(&d.path().join("work"), &["rev-parse", "refs/remotes/origin/fix/a"])
+        );
+        assert_eq!(start.first_commit_at.as_deref(), Some("2026-01-02T03:04:05Z"));
+        assert!(p.record_start("fix/missing").is_err());
     }
 }

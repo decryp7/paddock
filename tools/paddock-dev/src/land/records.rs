@@ -1,6 +1,8 @@
-//! The record of each landing (decision 714): one JSON line per branch that ended, appended to `land-records.jsonl` in the repository's
-//! state folder (beside `land/`, which is pruned; this file is the history). It keeps the hours from the branch's first commit to
-//! landing and how many rounds and CI runs the landing took, so a branch's real cost is read from data. Review rounds are not counted
+//! The record of each landing (decision 714): one JSON line per branch that ended in `land_one_cleared` (landed, skipped or stopped),
+//! appended to `land-records.jsonl` in the repository's state folder (beside `land/`, which is pruned; this file is the history). A
+//! branch the quiet window holds, or whose cleared head moved, is never started and leaves no record; nor does a plan or a branch that
+//! landed earlier. It keeps the hours from the branch's first commit (its author time, `%aI`) to `ended_at` (the end of this run's work
+//! on it), and how many rounds and CI runs the landing took, so a branch's real cost is read from data. Review rounds are not counted
 //! (nothing in the tool sees them). A record that cannot be written is a warning: it never stops a landing.
 
 use super::{Ended, events::Events};
@@ -24,16 +26,16 @@ pub fn record_of(ev: &Events, branch: &str, head: &str, first_commit_at: Option<
         Ended::Stopped { .. } => ("stopped", None, head),
         Ended::AlreadyLanded { .. } | Ended::Planned { .. } => return None,
     };
-    let landed_at = paddock_throttle::timefmt::rfc3339_micros(ev.now_us());
+    let ended_at = paddock_throttle::timefmt::rfc3339_micros(ev.now_us());
     let (rounds, ci_runs) = ev.tally(branch);
-    let hours = first_commit_at.and_then(|f| hours_between(f, &landed_at));
+    let hours = first_commit_at.and_then(|f| hours_between(f, &ended_at));
     Some(json!({
         "branch": branch,
         "head": head,
         "outcome": outcome,
         "run": run,
         "first_commit_at": first_commit_at,
-        "landed_at": landed_at,
+        "ended_at": ended_at,
         "hours": hours,
         "rounds": rounds,
         "ci_runs": ci_runs,
@@ -41,8 +43,29 @@ pub fn record_of(ev: &Events, branch: &str, head: &str, first_commit_at: Option<
     }))
 }
 
-/// Appends `record` as one line to the file at `path`.
+/// The size past which the file keeps only its newest half (about 2,500 lines: years of landings), so it never grows without a limit
+/// (ER-51; `docs/kept-folders.toml`, `pre-push-state`).
+pub const CAP_BYTES: u64 = 1 << 20;
+
+/// Cuts the file at `path` to its newest whole lines, about half of `cap`, when it is over `cap`; the file is replaced atomically.
+fn trim(path: &Path, cap: u64) -> Result<(), String> {
+    let Ok(meta) = std::fs::metadata(path) else { return Ok(()) };
+    if meta.len() <= cap {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    let keep_from = text.len().saturating_sub((cap / 2) as usize);
+    let start = text[keep_from..].find('\n').map_or(text.len(), |i| keep_from + i + 1);
+    paddock_env::write_atomic(path, &text.as_bytes()[start..], false).map_err(|e| format!("{} cannot be cut: {e}", path.display()))
+}
+
+/// Appends `record` as one line to the file at `path`, after cutting the file to its newest half when it is over [`CAP_BYTES`].
 pub fn append(path: &Path, record: &Value) -> Result<(), String> {
+    append_capped(path, record, CAP_BYTES)
+}
+
+fn append_capped(path: &Path, record: &Value, cap: u64) -> Result<(), String> {
+    trim(path, cap)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
     }
@@ -188,5 +211,40 @@ mod tests {
             },
         );
         assert!(ev.lines().iter().any(|l| l.contains("was not written")));
+    }
+
+    /// A file over its cap is cut to its newest whole lines before the next line is added; one under it is only appended to.
+    #[test]
+    fn a_file_over_its_cap_keeps_its_newest_whole_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("land-records.jsonl");
+        for i in 0..40 {
+            append_capped(&path, &serde_json::json!({"n": i}), 200).unwrap();
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.len() < 400, "{} bytes", text.len());
+        let ns: Vec<u64> = text
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["n"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ns.last(), Some(&39), "the newest line is kept: {ns:?}");
+        assert!(ns.windows(2).all(|w| w[1] == w[0] + 1), "whole lines, in order: {ns:?}");
+        assert!(ns[0] > 0, "the oldest are gone: {ns:?}");
+    }
+
+    /// The cut is exact: ten 9-byte lines (90 bytes) over a cap of 60 keep the lines that lie wholly inside the last 30 bytes, the last 3.
+    #[test]
+    fn the_cut_keeps_exactly_the_whole_lines_of_the_newest_half_cap() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("r.jsonl");
+        let text: String = (10..20).map(|n| format!("{{\"n\":{n}}}\n")).collect();
+        assert_eq!(text.len(), 90);
+        std::fs::write(&path, &text).unwrap();
+        trim(&path, 60).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text[63..]);
+        // At or under the cap nothing is cut.
+        std::fs::write(&path, &text).unwrap();
+        trim(&path, 90).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 }
