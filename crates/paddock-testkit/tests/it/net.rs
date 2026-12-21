@@ -1,7 +1,6 @@
 use paddock_testkit::net::HeldPort;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
 
 /// Writes a request and reads until the stream ends or fails.
 fn exchange(port: &HeldPort) -> std::io::Result<Vec<u8>> {
