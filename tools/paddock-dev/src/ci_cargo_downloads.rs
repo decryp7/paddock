@@ -140,6 +140,12 @@ pub fn keep_bounded(
 ) -> Result<Report, String> {
     let started = std::time::Instant::now();
     let registry = kept.join("registry");
+    // A link planted where the lane's folder or its `registry` belongs is replaced first (never followed): measuring or clearing through
+    // it would reach what it points at, and a link left there would turn this lane's cache off for good.
+    let mut purged = 0;
+    for dir in [kept.to_path_buf(), registry.clone()] {
+        purged += ensure_real_dir(&dir)?;
+    }
     let (crates, bytes) = measure(&registry);
     let mut outcome = if crates > 0 { Outcome::Hit } else { Outcome::Miss };
     if bytes > cap {
@@ -147,8 +153,7 @@ pub fn keep_bounded(
         outcome = Outcome::Cleared;
     }
     // A link is never followed: one where a folder of the lane belongs (a planted one) is removed, then the folder is made.
-    let mut purged = 0;
-    for dir in [kept.to_path_buf(), registry.clone(), registry.join("index"), registry.join("cache")] {
+    for dir in [registry.join("index"), registry.join("cache")] {
         purged += ensure_real_dir(&dir)?;
     }
     purged += purge_non_regular(&registry)?;
@@ -638,6 +643,27 @@ mod tests {
             outside.join("real-1.0.0.crate").is_file() && outside.join("inner/other-1.0.0.crate").is_file(),
             "what a link pointed at is never touched"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_planted_at_the_lanes_folder_is_replaced_and_what_it_points_at_is_never_measured_or_cleared() {
+        let (_d, mount, kept, cargo_home) = setup();
+        let outside = mount.parent().unwrap().join("target-of-link");
+        put(&outside.join("registry/cache/index.crates.io-x/big-1.0.0.crate"), 100);
+        std::fs::remove_dir_all(&kept).ok();
+        std::os::unix::fs::symlink(&outside, &kept).unwrap();
+        let r = keep(&mount, &kept, &cargo_home, 10, None, &Checksums::new()).unwrap();
+        assert_eq!(r.crates, 0, "{r:?}");
+        assert!(
+            std::fs::symlink_metadata(&kept).unwrap().is_dir(),
+            "the lane's folder is a real folder now"
+        );
+        assert!(
+            outside.join("registry/cache/index.crates.io-x/big-1.0.0.crate").is_file(),
+            "the target of the link is untouched"
+        );
+        assert!(cargo_home.join("registry/cache").is_symlink());
     }
 
     #[test]
