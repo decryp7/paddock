@@ -5,10 +5,14 @@ runs:
   steps:
     - name: sccache statistics
       shell: bash
+      env:
+        ACTIONS_RUNTIME_TOKEN: ''
       run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
     - name: Compile-cache lane still held
       if: runner.os == 'Linux' && always()
       shell: bash
+      env:
+        ACTIONS_RUNTIME_TOKEN: ''
       run: |
         # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
         # build is what it is, but its cache results are unverified.

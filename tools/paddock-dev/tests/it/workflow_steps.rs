@@ -163,7 +163,7 @@ pub(super) fn unpacking_downloads(text: &str) -> usize {
 }
 
 /// Every YAML file below `dir`, by its path from `root`.
-fn yaml_below(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+pub(crate) fn yaml_below(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
     for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
         if path.is_dir() {
             yaml_below(root, &path, out);

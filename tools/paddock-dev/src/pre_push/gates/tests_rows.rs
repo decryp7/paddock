@@ -152,7 +152,7 @@ pub(super) fn member_tests(plan: &Value, change: &Change, facts: &Facts) -> Vec<
             next: "run `./dev plan origin/main --explain` to see the plan's error, or run the nextest `ci` profile of the touched workspaces yourself; this is not a finding in your change".into(),
         }];
     }
-    let (candidates, off): (BTreeSet<String>, BTreeSet<String>) = touched_workspaces(plan, change)
+    let (candidates, off): (BTreeSet<String>, BTreeSet<String>) = touched_workspaces(plan, change, &facts.repo_inputs)
         .into_iter()
         .partition(|ws| inactive_app(facts, ws).is_none());
     let mut out: Vec<Planned> = Vec::new();

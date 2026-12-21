@@ -1487,7 +1487,7 @@ test('ci.yml runs the icon tests and `install.mjs --check` in steps of the ui jo
   const job = ci.slice(at + 1, ci.indexOf('\n  # ', at + 1) > 0 ? ci.indexOf('\n  # ', at + 1) : undefined);
   assert.doesNotMatch(job.match(/^    if: (.*)$/m)?.[1] ?? '', /outputs\.(ui|eslint|icons)/, 'the job asks no project: each check step asks its own (C100)');
   for (const phase of ['tests', 'installed']) {
-    assert.match(job, new RegExp(`if: needs\\.plan\\.outputs\\.icons == 'true'\\n        run: \\./dev ci run icons ${phase}`), `the icons ${phase} step runs when the plan says icons`);
+    assert.match(job, new RegExp(`if: needs\\.plan\\.outputs\\.icons == 'true'\\n        env:\\n          ACTIONS_RUNTIME_TOKEN: ''\\n        run: \\./dev ci run icons ${phase}`), `the icons ${phase} step runs when the plan says icons`);
   }
   const contract = JSON.parse(read(join(PADDOCK, 'icons', 'paddock.ci.json')));
   assert.deepEqual(contract.tests, ['cd icons', 'npm test'], 'the contract holds the icon tests');
@@ -1867,11 +1867,12 @@ const EARLY_STEPS = new Map([
   ['debrief.yml:tauri-smoke:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
   ['debrief.yml:bundle:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
   ['run-test.yml:run-test:Check the inputs', 'validates inputs with `case`; no file'],
-  ['shell-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
-  ['workbench-demo-release.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
+  // decision 853 of 2026-12-21: the three RUSTUP_TOOLCHAIN=stable entries are replaced by the three guard entries below (none writes anything).
+  ['shell-demo-release.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
+  ['workbench-demo-release.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
+  ['ci.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
   ['shell-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
   ['workbench-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
-  ['ci.yml:bundle:echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"', 'one line to GITHUB_ENV, Linux only'],
   ['ci.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
 ]);
 // The installer jobs run their steps through the composite `bundle-app` action (rule 54, decision 784 e): its steps are the job's, in its
@@ -2478,7 +2479,7 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
     assert.match(job.text, TAG_ONLY, `ci.yml:${job.id}: only a run for a tag builds the tool from source`);
     tagJobs += 1;
   }
-  assert.equal(tagJobs, 6, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: the three that take a host slot, conformance, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) set it on their ./dev steps only (WP-3 review)');
+  assert.equal(tagJobs, 4, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: two that take a host slot, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) and conformance set it on their ./dev steps only (WP-3 review), the app legs on the steps that make ./dev');
   // The landing run's installer job (rule 54, decision 784 e) is the one job of ci.yml that holds no read credential, and this is why:
   // its steps run `tauri build` of the commit's own code (build scripts, proc macros), so no secret may be in its environment (ER-54).
   // On a tag and on its Linux leg PADDOCK_DEV_DOWNLOAD is 0 (the kit takes its shell route, kit.sh release_reason); on the macOS and Windows
@@ -3010,6 +3011,67 @@ test('nothing that makes an installer starts ./dev: the prebuilt tool cannot end
   assert.ok(startsDev('./dev ci job-record write'), './dev');
   assert.ok(startsDev('bash dev ci x'), 'bash dev');
   assert.ok(!startsDev('bash scripts/demo/bundle.sh "$APP" "$BUNDLES"'), 'bundle.sh');
+});
+
+// The Linux installer leg stops at once when the image's default Rust is not the pinned one, with the next step in one line (no silent
+// toolchain download, no installers with another compiler than the tests).
+test('bundle-app on Linux fails before any kit step when the image default Rust is not the channel of rust-toolchain.toml', (t) => {
+  const steps = stepsOf(loadAction('bundle-app'));
+  const idx = steps.findIndex((s) => s.name === "The image's Rust is the pinned one (Linux)");
+  assert.equal(idx, 0, 'it is the first step of the action, before build-jobs and job-isolation');
+  assert.equal(steps[idx].if, "runner.os == 'Linux'");
+  const root = makeTempDir('rust-pin-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(root, 'rust-toolchain.toml'), '[toolchain]\nchannel = "1.100.0"\nprofile = "minimal"\n');
+  const run = (have) => {
+    writeFileSync(join(bin, 'rustc'), `#!/bin/sh\necho "rustc ${have} (abc 2026-01-01)"\n`);
+    chmodSync(join(bin, 'rustc'), 0o755);
+    return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', steps[idx].run], { cwd: root, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
+  };
+  const same = run('1.100.0');
+  assert.equal(same.status, 0, same.stdout + same.stderr);
+  const other = run('1.99.1');
+  assert.equal(other.status, 1, other.stdout + other.stderr);
+  const lines = (other.stdout + other.stderr).split('\n').filter((l) => l.startsWith('::error::'));
+  assert.equal(lines.length, 1, 'one error line');
+  assert.match(lines[0], /default Rust is 1\.99\.1 but rust-toolchain\.toml pins 1\.100\.0: rebuild the CI image .* bump ci-image\/VERSION/);
+  // fail closed, as Gitea runs a bash step (-e -o pipefail): no rustc on PATH and no rust-toolchain.toml each end non-zero with one error line
+  const failsClosed = (what, dir, path, pattern) => {
+    const r = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', steps[idx].run], { cwd: dir, encoding: 'utf8', env: { PATH: path } });
+    assert.notEqual(r.status, 0, `${what}: ${r.stdout}${r.stderr}`);
+    const errs = (r.stdout + r.stderr).split('\n').filter((l) => l.startsWith('::error::'));
+    assert.equal(errs.length, 1, `${what}: one error line`);
+    assert.match(errs[0], pattern, what);
+  };
+  const emptyBin = join(root, 'empty-bin');
+  mkdirSync(emptyBin);
+  failsClosed('no rustc', root, `${emptyBin}:/usr/bin:/bin`, /default Rust is missing but rust-toolchain\.toml pins 1\.100\.0: rebuild the CI image/);
+  const bare = join(root, 'bare');
+  mkdirSync(bare);
+  failsClosed('no rust-toolchain.toml', bare, `${bin}:/usr/bin:/bin`, /pins nothing: rebuild the CI image/);
+  // "Toolchain present" compares the repository's own compiler with the pin the same way, rustup's auto-install off
+  // the host legs install the pin themselves, so "Toolchain present" holds on macOS and Windows too
+  const rustStep = steps.find((s) => s.name === 'Rust version of the family (host legs)');
+  assert.equal(rustStep?.if, "runner.os != 'Linux'");
+  const dtolnay = steps.find((s) => /^dtolnay\/rust-toolchain@/.test(s.uses ?? ''));
+  assert.equal(dtolnay?.if, "runner.os != 'Linux'");
+  assert.equal(dtolnay.with.toolchain, '${{ steps.rust.outputs.toolchain }}');
+  assert.equal(steps.find((s) => s.name === 'Toolchain present').if, undefined, 'it runs on every OS');
+  const present = steps.find((s) => s.name === 'Toolchain present');
+  assert.match(present.run, /RUSTUP_AUTO_INSTALL=0 rustc --version/);
+  const runPresent = (have) => {
+    writeFileSync(join(bin, 'rustc'), `#!/bin/sh\necho "rustc ${have} (abc 2026-01-01)"\n`);
+    writeFileSync(join(bin, 'cargo'), '#!/bin/sh\necho "cargo x"\n');
+    writeFileSync(join(bin, 'node'), '#!/bin/sh\necho "v24"\n');
+    for (const b of ['rustc', 'cargo', 'node']) chmodSync(join(bin, b), 0o755);
+    return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', present.run], { cwd: root, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
+  };
+  assert.equal(runPresent('1.100.0').status, 0);
+  const wrong = runPresent('1.99.1');
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stdout + wrong.stderr, /::error::rustc in the repository is 1\.99\.1 but rust-toolchain\.toml pins 1\.100\.0/);
 });
 
 test('bundle-app gives a tag run a fresh npm cache, after the job temp folder is set and before anything installs', () => {

@@ -101,6 +101,30 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-21, the checkout step of CI jobs, split by phase (run 11271; fix/checkout-lost-server)
+
+- **Commit:** run 11271 on `fix/ci-contract-duplicate-keys` (landing 58's trial), commit 3f868d8ab4; step totals also from runs 11253 and 11262.
+- **Machine:** the CI runners (Linux container jobs, Windows and macOS hosts); the full-checkout jobs of ci.yml.
+- **Load:** several Windows jobs started at the same second (+45 s of the run), so the Windows figures include contention.
+- **Corpus:** the repository tree, 16,806 files, 563 MiB; 381 branches and 16 tags on the server.
+- **Command:** `./dev runs open --ci <run>` for the step totals; the phases are cut by the timestamps of the checkout's own log groups (job logs 81844, 81847, 81851, 81856, 81857, 81860, 81870, 81873).
+- **Runs:** single, one run each.
+- **Numbers:**
+
+  | Job | Step | Fetch | Lazy blobs (Checking out the ref) | Removing auth | Fetch shape |
+  |---|---|---|---|---|---|
+  | plan (Linux) | 25 s | 2 s | 23 s | under 1 s | `--filter=blob:none`, all refs |
+  | ui | 65 s | 5 s | 59 s | under 1 s | same |
+  | conformance | 64 s | 5 s | 58 s | under 1 s | same |
+  | paddock-dev 1/3 | 41 s | 3 s | 38 s | under 1 s | same |
+  | gitleaks | 203 s | 200 s | 2 s | under 1 s | all history, all blobs |
+  | bundle shell-demo (Windows) | 222 s | 62 s | 141 s | 16 s | `--depth=1` |
+  | bundle workbench-demo (Windows) | 52 s | 24 s | 20 s | 3 s | `--depth=1` |
+  | bundle shell-demo (macOS) | 80 s | 67 s | 9 s | 3 s | `--depth=1` |
+
+  Step totals over the 27 jobs: 1087 s (11253), 1079 s (11262), 1382 s (11271). On the Linux filter jobs more than 90% of the step is the lazy fetch of one tree.
+- **Notes:** the fetch and tag/branch listing cannot be told apart (2 to 5 s on Linux). One log per job, not repeated. The two Windows bundles read the same files, started in the same second (+45 s) and took 222 s and 65 s in run 11271 (52 s in the table is the job log's own time): the file count does not explain it; whether it is two runners or one contended disk is not measured.
+
 ### 2026-12-21, one repository model for all the files of a test (fix/bundle-due-reads-graph-once; nightly 11286)
 
 - **Commit:** base 3f868d8ab4 (origin/main) against the change on that base.
@@ -5028,6 +5052,16 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
 
+## `./dev land`: fixed landing slots instead of a worktree per branch (2026-12-21, perf/land-fixed-worktrees)
+
+Measured on landing 53 (2026-12-20): the goldens row took 537 s with 16 builds and 572 s of summed compile time; the landings before it about 180 s. Cause (read from
+`local_sccache::worktree_roots`, `docs/research/sccache-basedirs-2026-11-16.md`): the shared sccache server reads `SCCACHE_BASEDIRS` once, at its start, from
+`git worktree list`, so a worktree made later keeps its full path in the cache key and compiles cold; `land` made `land-<branch slug>` and a `gen-check` folder per landing.
+Change: `land-1` and `land-2` (`paddock.landSlots`, default 2) are made once and switched to each landing's commit; their build folders follow the name and replace the
+per-branch ones. Disk, measured 2026-12-20 for one landing: checkout 12.4 GiB, gen-check folder 22.6 GiB (13.2 GiB for another), build folder 2 to 3 GiB; four `land-*`
+worktrees held about 120 GiB. Limit: 20 GiB of build folders per slot, 40 GiB for both. Not measured yet: the goldens row of a landing in a slot that the server knows
+(the next landings show it in `step-history.jsonl`; expected near the 180 s of the landings before 53).
+
 ## 2026-12-20: Test results search: one bounded walk of the checkout (`ci test-results write --discover`, perf/test-results-write)
 
 - **Before (measured, CI run 11200, landing 51's ci.yml, Windows runner, job `crate (windows-latest)`, job 81305):** the `job-record` action's
@@ -5104,3 +5138,35 @@ decision 845); the first real run is the branch's landing run. Read it there, in
 and audited N packages in Ns` line of `bundle.sh`'s `npm ci`. The bundle jobs install a subset, so they keep their own npm key (`key-scope: bundle`): the first run of the branch can only miss it,
 the second hits. The garage image may lack curl or zstd, or reach to the cache service, in which case
 `PADDOCK_ACTIONS_CACHE_DOWN` skips the steps and the summary says so.
+
+## Kept Cargo downloads on a Linux lane (2026-12-21, perf/keep-package-downloads)
+
+**Question.** How much of a Linux job's time is Cargo downloading crates into a fresh container, and what does keeping `registry/index` and `registry/cache` in the
+lane's folder (`<mount>/cargo-<lane>`, `ci_cargo_downloads`) save? **Baseline (read only).** CI runs 11293 and 11297, the jobs' own logs read with the runs API: each Linux Rust
+job downloaded 303 to 536 crates (`Downloaded <crate> vX` lines: conformance 303, app shell-demo 411, bundle shell-demo 410, bundle workbench-demo 362, paddock-dev shards 391, 380, 380,
+crate shards 536). The span from the first to the last such line is 1.9 to 8.4 s in all but three jobs (an earlier summary counted the time from "Updating crates.io index"
+to the last line: 128 to 147 s a run). **Correction of that figure:** the 58 to 70 s of `paddock-dev (ubuntu-latest, 1/3)` (job 82161) is two download batches of about 3 s and
+5 s with 54 s of compiling between them (23:55:45 to 23:56:39), not 58 s of downloading; the two bundle shell-demo jobs' 34 to 40 s were not read the same way.
+**After (trial of this branch, ci.yml run 11324 and its failed-only round 11334; run-test runs 11321 and 11323 for the first and second use of one lane).** The line
+`cargo-downloads: lane=<l> outcome=<hit|miss|cleared> crates=<n> mb=<n> adopted=<n>` is in each job's log:
+
+| job | lane | outcome at the start | kept at the start | crates downloaded in the job | download span |
+|---|---|---|---|---|---|
+| run-test 11321 (job 82372) | s1 | miss | 0 crates | (the self-built `./dev` downloaded 303 first; 303 `adopted` into the lane) | not read |
+| run-test 11323 (job 82374) | s1 | hit | 303 crates, 58 MB | 0 | 0 s |
+| conformance (82382) | s3 | miss | 0 | 303 | 1.3 s |
+| paddock-dev 3/3 (82432) | s4 | miss | 0 | 380 | 7.0 s |
+| paddock-dev 2/3 (82431) | s2 | hit | 1144 crates, 249 MB | 0 | 0 s |
+| paddock-dev 1/3, failed-only round (82469) | s1 | hit | 391 crates, 106 MB | 0 | 0 s |
+
+**Result.** A hit job downloads nothing (0 of 391, 0 of 380, 0 of 303 crates); a miss job downloads exactly what it did before (303 to 380 crates in 1.3 to 7 s) and leaves the
+lane warm. The saving is therefore the download span of the baseline per Linux Rust job, 2 to 8 s, about 40 to 60 s summed over a run once its lanes are warm, not the 128 to 147 s
+first estimated. **Folder size.** About 0.2 MB a crate (58 MB for 303, 106 MB for 391); a lane that has seen several lockfiles held 1144 crates, 249 MB. The cap of 3 GiB
+(`CAP_BYTES`) is 12 times that. **Not measured:** the index update time (`Updating crates.io index`, 0.3 to 2.6 s in the jobs read) is kept too but its saving was not separated; the first
+run of every lane is a miss, so a landing right after a runner restart saves nothing; a full-run before/after on the same commit was not made (the trial's jobs landed on lanes with different histories).
+**Windows bundle npm (not changed here).** `npm ci` took 300 s in job 82103 (run 11293) and 240 s in job 82171 (run 11297) for bundle shell-demo on Windows, and 48 to 53 s in
+the bundle workbench-demo jobs 82106 and 82174 of the same runs. Both pairs were cold (`slot-affinity: ... its kept folders and compile cache are cold`) and ran the same 956 packages. The slow job's `npm ci` ran from 23:26 to
+23:31 (run 11293) and 23:57 to 00:01 (run 11297) beside `paddock-dev (windows-latest)` and `crate (windows-latest)` of the same run on the same runner (`decryp7ology-dev`); the fast job's started
+after both had ended (23:33, 00:02). Cause: the host's load from two concurrent Cargo test jobs, not a cache miss and not our code (Defender is not told apart from disk and CPU load by these logs).
+**npm on Linux.** The npm download cache (166 MB) is restored by `actions/cache` in 0.4 to 1 s (exact hit, jobs 82080, 82088, 82101), so `npm ci` there is unpack and link only: 8 to 24 s
+(ui 12 s, app shell-demo 8 s, app workbench-demo 24 s). The two Linux bundle jobs use no `node-caches` step (the `bundle-app` action has none): `npm ci` took 53 s and 46 s (run 11293, jobs 82102 and 82105) and 44 s and 43 s (run 11297).
