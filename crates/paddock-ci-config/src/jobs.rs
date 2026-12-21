@@ -597,6 +597,9 @@ pub struct RunnerJob {
     pub uses: Option<String>,
     /// The matrix values the `runs-on` expression can take.
     pub matrix: MatrixValues,
+    /// The workflow inputs (`inputs.<name>`) that the `runs-on` labels or the matrix values read, by whole name: `inputs.os_full` is
+    /// `os_full`, never `os`. Sorted, each once. Only these two places choose the runner.
+    pub inputs_read: Vec<String>,
     /// The display `name:` (the id when absent).
     pub name: String,
     /// The jobs it needs.
@@ -656,6 +659,31 @@ fn scalars(n: &Node, out: &mut Vec<String>) {
     n.entries().iter().for_each(|(_, v)| scalars(v, out));
 }
 
+/// The names after `inputs.` in `texts`, whole names only (`inputs.os_full` names `os_full`), sorted, each once.
+fn inputs_read<'a>(texts: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for t in texts {
+        let mut rest = t.as_str();
+        while let Some(i) = rest.find("inputs.") {
+            // `github.event.inputs.x` is the same input read another way; both name it. A longer word before `inputs` (`myinputs.`)
+            // is not the context.
+            let before = rest[..i].chars().next_back();
+            rest = &rest[i + "inputs.".len()..];
+            if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+                continue;
+            }
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if !name.is_empty() {
+                names.insert(name);
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
 /// The runner side of every job of a workflow, in file order; a problem when the text is not YAML or has no `jobs:`.
 pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> {
     let doc = yaml::parse(workflow_text).map_err(|e| vec![problem(None, 0, e)])?;
@@ -678,6 +706,7 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
             if let Some(m) = body.get("strategy").and_then(|s| s.get("matrix")) {
                 scalars(m, &mut values);
             }
+            let inputs_read = inputs_read(runs_on.iter().chain(values.iter()));
             let matrix = if values.iter().any(|v| v.contains("${{")) {
                 MatrixValues::Dynamic
             } else if values.is_empty() {
@@ -690,6 +719,7 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
                 runs_on,
                 uses: body.get_text("uses").map(str::to_string),
                 matrix,
+                inputs_read,
                 name: body.get_text("name").unwrap_or(id).to_string(),
                 needs: text_list(body.get("needs")),
                 step_uses: body

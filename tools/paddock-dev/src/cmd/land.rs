@@ -129,6 +129,30 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         crate::wait::fmt_duration(max),
         folder.display()
     ));
+    // Held from the first step to the return (a crash or a signal frees it too): a dispatch of a trial or a stress run asks it, so it waits
+    // for this landing before this landing's own CI run exists (`crate::land_hold`). A dry run changes nothing and holds nothing.
+    let _hold = if a.dry_run {
+        None
+    } else {
+        match crate::land_hold::hold(&root, &a.branches) {
+            crate::land_hold::Taken::Held(h) => {
+                ev.note("holding the landing lock: trials and stress runs wait for this landing");
+                Some(h)
+            }
+            crate::land_hold::Taken::Other(who) => {
+                ev.note(&format!(
+                    "::warning::another landing ({who}) holds the landing lock; its dispatch guard covers both"
+                ));
+                None
+            }
+            crate::land_hold::Taken::Unavailable(why) => {
+                ev.note(&format!(
+                    "::warning::the landing lock could not be taken ({why}); a dispatch will not see this landing before its CI run exists"
+                ));
+                None
+            }
+        }
+    };
     let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
     let ended = land::land_queue_cleared(&mut ports, &mut ev, &a.branches, &cleared, a.dry_run);
     let mut r = report(&ended, &a.branches, &id, &folder);

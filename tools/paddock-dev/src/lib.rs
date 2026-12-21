@@ -163,6 +163,7 @@ pub mod tool_cache;
 pub mod trailers;
 pub mod unresolved_new;
 pub mod wait;
+pub mod land_hold;
 pub mod wait_lock;
 pub mod worktree;
 // generated-mods:end

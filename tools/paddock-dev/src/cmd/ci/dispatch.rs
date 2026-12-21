@@ -139,7 +139,12 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             a.interval.as_deref(),
         )
         .map_err(|e| CliError::usage(e).with_hint(hint))?;
-        dispatch::classes_of(&a.workflow, &read).map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
+        let probe_req = dispatch::Request {
+            local_landing: Some(dispatch::LocalLanding::of_repo(root.clone())),
+            ..probe_req
+        };
+        let probe_classes = dispatch::request_classes(&probe_req, &read)
+            .map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
         // A builder's trial takes its turn in the one shared queue (user decision 390, `dispatch_queue`): trains and rule 54 go first, two
         // trials run at once, and the wait counts no --max. The queue covers what the two older waits covered (the train's local
         // reservation and a train run on the server), so it replaces them for a builder's trial. An integrator's member trial
@@ -159,7 +164,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                     token: &token,
                 },
                 &probe_req,
-                &read,
+                &dispatch::Classified {
+                    classes: &probe_classes,
+                    read: &read,
+                },
                 &mut dispatch::system_clock(),
                 &mut log,
                 None,
@@ -230,6 +238,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let mut req = dispatch::parse_request(&a.workflow, &git_ref, &inputs, &a.max, a.interval.as_deref())
         .map_err(|e| CliError::usage(e).with_hint(hint))?;
     req.landing = a.landing;
+    req.local_landing = Some(dispatch::LocalLanding::of_repo(root.clone()));
     for (flag, reason) in [
         ("--full-anyway", &a.full_anyway),
         ("--red-main-anyway", &a.red_main_anyway),
