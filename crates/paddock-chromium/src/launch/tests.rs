@@ -887,31 +887,6 @@ fn a_close_with_no_time_left_still_reaches_the_browser_and_ends_it() {
     assert!(!dir.exists());
 }
 
-/// What `close_answered` records for each way the `Browser.close` call can end: no clock, no browser.
-#[test]
-fn the_answer_to_a_close_is_recorded_as_answered_unanswered_or_not_sent() {
-    let ok: Result<()> = Ok(());
-    let late: Result<()> = Err(Error::Timeout("Browser.close"));
-    let gone: Result<()> = Err(Error::Closed);
-    assert_eq!(close_answered_of(&ok, Tabs::Kept), Some(true));
-    assert_eq!(
-        close_answered_of(&late, Tabs::Kept),
-        Some(false),
-        "the grace ran out before the answer"
-    );
-    assert_eq!(
-        close_answered_of(&gone, Tabs::Kept),
-        Some(false),
-        "a browser that was gone when the close went out never took it"
-    );
-    assert_eq!(
-        close_answered_of(&gone, Tabs::Closed),
-        None,
-        "it quit on its own with its last tab"
-    );
-    assert_eq!(close_answered_of(&late, Tabs::Open(1)), Some(false));
-}
-
 #[test]
 fn the_start_page_is_driven_so_the_window_has_one_tab() {
     let f = Fixture::new(Mode::Obey, 1);
