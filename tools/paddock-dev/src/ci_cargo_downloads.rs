@@ -648,7 +648,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_link_planted_at_the_lanes_folder_is_replaced_and_what_it_points_at_is_never_measured_or_cleared() {
-        let (_d, mount, kept, cargo_home) = setup();
+        let (_d, mount, _kept, cargo_home) = setup();
         let outside = mount.parent().unwrap().join("target-of-link");
         put(&outside.join("registry/cache/index.crates.io-x/big-1.0.0.crate"), 100);
         let kept = mount.join("cargo-planted");
