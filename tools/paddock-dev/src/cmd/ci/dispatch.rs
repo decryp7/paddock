@@ -137,9 +137,11 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             &probe_inputs,
             &a.max,
             a.interval.as_deref(),
+            dispatch::LocalLanding::of_repo(root.clone()),
         )
         .map_err(|e| CliError::usage(e).with_hint(hint))?;
-        dispatch::classes_of(&a.workflow, &read).map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
+        let probe_classes = dispatch::request_classes(&probe_req, &read)
+            .map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
         // A builder's trial takes its turn in the one shared queue (user decision 390, `dispatch_queue`): trains and rule 54 go first, two
         // trials run at once, and the wait counts no --max. The queue covers what the two older waits covered (the train's local
         // reservation and a train run on the server), so it replaces them for a builder's trial. An integrator's member trial
@@ -159,6 +161,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                     token: &token,
                 },
                 &probe_req,
+                &dispatch::Classified {
+                    classes: &probe_classes,
+                    read: &read,
+                },
                 &mut dispatch::system_clock(),
                 &mut log,
                 None,
@@ -226,8 +232,15 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         let with = landing::with_real_landing_base(&mut CurlHttp, &target, &root, &a.workflow, &git_ref, a.landing, pairs.clone());
         inputs.extend(with[pairs.len()..].iter().map(|(k, v)| format!("{k}={v}")));
     }
-    let mut req = dispatch::parse_request(&a.workflow, &git_ref, &inputs, &a.max, a.interval.as_deref())
-        .map_err(|e| CliError::usage(e).with_hint(hint))?;
+    let mut req = dispatch::parse_request(
+        &a.workflow,
+        &git_ref,
+        &inputs,
+        &a.max,
+        a.interval.as_deref(),
+        dispatch::LocalLanding::of_repo(root.clone()),
+    )
+    .map_err(|e| CliError::usage(e).with_hint(hint))?;
     req.landing = a.landing;
     for (flag, reason) in [
         ("--full-anyway", &a.full_anyway),
@@ -528,7 +541,7 @@ mod tests {
     }
 
     fn request() -> dispatch::Request {
-        dispatch::parse_request("ci.yml", "ci/x", &[], "10m", None).unwrap()
+        dispatch::parse_request("ci.yml", "ci/x", &[], "10m", None, dispatch::LocalLanding::none()).unwrap()
     }
 
     const TAGGED: &str = "run-name: x\non:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        required: false\n";
