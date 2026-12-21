@@ -199,6 +199,8 @@ pub struct Facts {
     pub tree_exe: Option<String>,
     /// The run is the member gate of `./dev merge check --gates` (`--member-gate`): the repository-wide audits run too.
     pub member_gate: bool,
+    /// The run is `./dev land`'s push check (`--set land`): the dev tool's `tests` row runs whole in it, never narrowed (decision 840).
+    pub land_set: bool,
     /// A kept build folder per workspace (`<it>/<workspace>`), used when the caller sets no `CARGO_TARGET_DIR`: the throw-away
     /// worktree of a pushed commit must not hold the builds (they would start cold every run).
     pub kept_targets: Option<String>,
@@ -599,16 +601,20 @@ pub const DEV_TOOL_WORKSPACE: &str = "tools/paddock-dev";
 
 /// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), `crates` when only
 /// `.cargo/` (which every build of it reads) changed, and every workspace the plan reaches in full. Pure.
-pub fn touched_workspaces(plan: &Value, change: &Change) -> BTreeSet<String> {
+pub fn touched_workspaces(
+    plan: &Value,
+    change: &Change,
+    declared: &Result<paddock_repo_graph::model::inputs::Inputs, String>,
+) -> BTreeSet<String> {
     let code: Vec<String> = change.files.iter().filter(|f| !docs_only(f)).cloned().collect();
     let mut out = own_workspaces(plan, &code);
     if workspaces(plan).iter().any(|w| w == "crates") && code.iter().any(|f| f.starts_with(".cargo/")) {
         out.insert("crates".into());
     }
-    // The workflows and actions are paddock-dev's own inputs (`ci-files-planner`): its tests read them, so a change under `.gitea/` is a
-    // change of the tool's tests too, though no file of the workspace changed (decision 837 of 2026-12-21;
-    // landings 58 and 59 and the reds of that night were such cases).
-    if code.iter().any(|f| f.starts_with(".gitea/")) && workspaces(plan).iter().any(|w| w == DEV_TOOL_WORKSPACE) {
+    // A file the declared inputs of `docs/repo-graph.toml` say reach paddock-dev (the workflows, actions and app contracts of
+    // `ci-files-planner`) is a change of the tool's tests too, though no file of the workspace changed (decision 837 of 2026-12-21;
+    // landings 58 and 59 and the reds of that night were such cases). Declarations that cannot be read: every code file counts (ER-33).
+    if workspaces(plan).iter().any(|w| w == DEV_TOOL_WORKSPACE) && code.iter().any(|f| whole_tree::reaches_dev_project(f, declared)) {
         out.insert(DEV_TOOL_WORKSPACE.into());
     }
     // A workspace the plan reaches in full (`Members::All`: a file outside it, such as `dev` or a register under `docs/`, that its tests

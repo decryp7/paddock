@@ -311,6 +311,14 @@ fn a_change_under_gitea_plans_the_dev_tools_test_row() {
     };
     assert!(tests(&with, &[".gitea/workflows/ci.yml"]));
     assert!(tests(&with, &[".gitea/actions/job-record/action.yml"]));
+    assert!(
+        tests(&with, &["apps/debrief/paddock.ci.json"]),
+        "an app's CI contract is a declared input that reaches the tool, outside .gitea/"
+    );
+    assert!(
+        !tests(&with, &[".gitea/ISSUE_TEMPLATE/bug.yml"]),
+        "a file under .gitea/ that no declared input reaches the tool with plans nothing"
+    );
     assert!(!tests(&with, &[".gitea/actions/README.md"]), "a note is not code");
     assert!(
         !tests(&with, &["crates/paddock-proc/src/lib.rs"]),
