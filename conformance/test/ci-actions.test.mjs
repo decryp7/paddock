@@ -3124,12 +3124,21 @@ test('the plan job hands its ./dev over and the Linux leg accepts it only with t
   assert.equal(none.status, 0);
   assert.match(none.stdout, /::warning::dev-tool hand-over: no tool for hash abc123/);
   assert.equal(readFileSync(join(root, 'out'), 'utf8'), '');
-  // leg side: a stand-in node writes the received file where `--entry paddock-dev=<path>` says
+  // leg side: only the download is replaced. The stand-in `node` runs the REAL parseArgs and writeNew of conformance/ci/receive-artifacts.mjs
+  // on the argv the step builds (the same paths the real run refuses: an absolute entry leaves the working folder), and writes the
+  // received body where the entry says, relative to the folder the step ran the receiver in (ER-33: a stand-in must not hide the guard).
+  const receiver = join(PADDOCK, 'conformance', 'ci', 'receive-artifacts.mjs');
+  writeFileSync(
+    join(root, 'receive-stand-in.mjs'),
+    `import { readFileSync } from 'node:fs';\nimport { parseArgs, writeNew } from ${JSON.stringify(receiver)};\n` +
+      `const { artifacts } = parseArgs(process.argv.slice(3));\n` +
+      `for (const a of artifacts) for (const path of a.entries.values()) writeNew(path, readFileSync(process.env.RECEIVED));\n`,
+  );
   const legEnv = (home, body, wantSha, wantHash = 'abc123') => {
     const received = join(root, 'received');
     writeFileSync(received, body);
-    sh('node', 'for a in "$@"; do last=$a; done; p=${last#paddock-dev=}; mkdir -p "$(dirname "$p")"; cp ' + received + ' "$p"');
-    return env(home, { WANT_HASH: wantHash, WANT_SHA256: wantSha });
+    sh('node', `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(root, 'receive-stand-in.mjs'))} "$@"`);
+    return env(home, { WANT_HASH: wantHash, WANT_SHA256: wantSha, RECEIVED: received, GITHUB_WORKSPACE: join(root, 'repo') });
   };
   const legPlace = (home) => join(home, 'bin', 'abc123', 'paddock-dev-x86_64-unknown-linux-gnu');
   const goodHome = join(root, 'leg-good');

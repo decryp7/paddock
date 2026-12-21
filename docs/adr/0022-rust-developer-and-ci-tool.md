@@ -1156,7 +1156,7 @@ of the amendment of 2026-12-20.
   plan job uploads its own `./dev` as the artifact `dev-tool-linux` (retention 1 day) and prints its hash and SHA-256 as job outputs; each leg
   receives it with `conformance/ci/receive-artifacts.mjs` before bundle-app and sets `PADDOCK_DEV_DOWNLOAD=local`. The leg uses the file only
   when its SHA-256 is the output's and it reports that hash as its own, and the wrapper then uses it only for a tree whose own hash is the same;
-  every other case is a warning and the leg builds its own tool. Never on a tag or a release run (both steps and the job's `if` say so). Trust:
+  every other case is a warning and the leg builds its own tool. Never on a tag (both steps say so) or a release run (the plan step says so, so no hash is output and the leg step is skipped; the leg's own download rule is the tag rule only, decision 383). Trust:
   the artifact comes from a job of the same run and tree that the leg trusts to build the tree; the container's `bin` is its own and ends with the
   job, so, unlike on a host, nothing it receives reaches another job. This supersedes "only the macOS and Windows legs use `local`" of the
   amendment of 2026-12-20 for the Linux leg.

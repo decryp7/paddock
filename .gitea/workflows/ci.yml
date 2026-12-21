@@ -289,13 +289,12 @@ jobs:
         continue-on-error: true
         run: |
           hash=$(./dev --wrapper-hash) || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash failed; the legs build their own."; exit 0; }
-          host=$(rustc -vV | sed -n 's/^host: //p')
+          host=$(rustc -vV | sed -n 's/^host: //p') || { echo "::warning::dev-tool hand-over: rustc did not report its host; the legs build their own."; exit 0; }
           src="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$hash/paddock-dev-$host"
           got=""
           if [ -x "$src" ]; then got=$("$src" self hash 2>&1) || got=""; fi
           if grep -qx "embedded $hash" <<<"$got"; then
-            mkdir -p "$RUNNER_TEMP/dev-tool"
-            cp "$src" "$RUNNER_TEMP/dev-tool/paddock-dev"
+            mkdir -p "$RUNNER_TEMP/dev-tool" && cp "$src" "$RUNNER_TEMP/dev-tool/paddock-dev" || { echo "::warning::dev-tool hand-over: the tool could not be copied; the legs build their own."; exit 0; }
             echo "hash=$hash" >> "$GITHUB_OUTPUT"
             echo "sha256=$(sha256sum "$RUNNER_TEMP/dev-tool/paddock-dev" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
             echo "dev-tool hand-over: $hash for $host, $(wc -c < "$RUNNER_TEMP/dev-tool/paddock-dev") bytes"
@@ -1768,7 +1767,7 @@ jobs:
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
       # The Linux leg's ./dev is the plan job's binary (the same image and Rust, so the same hash), received as the run's artifact
-      # `dev-tool-linux` through the one script that unpacks a foreign archive (no step here holds a credential: ER-54). The file is used
+      # `dev-tool-linux` through the one script that unpacks a foreign archive (the receiver reads the run's artifact token, ACTIONS_RUNTIME_TOKEN, and nothing else: ER-54). The file is used
       # only when its SHA-256 is the one the plan job output and it reports that hash as its own; the wrapper then uses it only if its own
       # hash for this tree is the same (a file for another hash is ignored); any failure is a warning and the leg builds its own tool. Never on a tag or a release run. It comes before bundle-app, whose
       # first step starts ./dev.
@@ -1781,15 +1780,16 @@ jobs:
         run: |
           recv="$RUNNER_TEMP/dev-tool-recv"
           skip() { echo "::warning::dev-tool hand-over: $1; this leg builds its own ./dev."; rm -rf "$recv"; exit 0; }
-          node conformance/ci/receive-artifacts.mjs --max-bytes 300000000 --artifact dev-tool-linux --entry "paddock-dev=$recv/paddock-dev" || skip "the artifact was not received"
+          # The receiver writes only below its working folder (an absolute entry is refused), so it runs in the job's temp folder.
+          (cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/conformance/ci/receive-artifacts.mjs" --max-bytes 300000000 --artifact dev-tool-linux --entry "paddock-dev=dev-tool-recv/paddock-dev") || skip "the artifact was not received"
           [ "$(sha256sum "$recv/paddock-dev" | cut -d' ' -f1)" = "$WANT_SHA256" ] || skip "its SHA-256 is not the plan job's"
           chmod +x "$recv/paddock-dev"
           got=$("$recv/paddock-dev" self hash 2>&1) || skip "it did not run: $got"
           grep -qx "embedded $WANT_HASH" <<<"$got" || skip "it is not built for hash $WANT_HASH"
-          host=$(rustc -vV | sed -n 's/^host: //p')
+          host=$(rustc -vV | sed -n 's/^host: //p') || skip "rustc did not report its host"
           dest="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$WANT_HASH"
-          mkdir -p "$dest"
-          mv "$recv/paddock-dev" "$dest/paddock-dev-$host"
+          mkdir -p "$dest" || skip "$dest cannot be made"
+          mv "$recv/paddock-dev" "$dest/paddock-dev-$host" || skip "the file could not be moved to $dest"
           echo "dev-tool hand-over: $WANT_HASH for $host in place"
 
       - uses: ./.gitea/actions/bundle-app
