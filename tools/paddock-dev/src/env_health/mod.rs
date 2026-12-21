@@ -122,7 +122,13 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
 /// and no more. Every other answer (a parent that is missing too, a folder that cannot be read, a link) keeps the folder itself, and
 /// the reader then says "not measured": climbing further would read the system disk for a disk that is not mounted.
 pub fn build_folder_disk(folder: &Path) -> (PathBuf, Option<String>) {
-    match std::fs::symlink_metadata(folder) {
+    build_folder_disk_with(folder, &|p| std::fs::symlink_metadata(p).map(|_| ()))
+}
+
+/// [`build_folder_disk`] over a reader of the folder (`Ok` when it is there, the error the file system gave otherwise): a test injects
+/// `PermissionDenied` here, because a real unreadable folder cannot be made for a process that is root (CI's Linux jobs) or on Windows.
+pub fn build_folder_disk_with(folder: &Path, stat: &dyn Fn(&Path) -> std::io::Result<()>) -> (PathBuf, Option<String>) {
+    match stat(folder) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match folder.parent().filter(|p| !p.as_os_str().is_empty() && p.is_dir()) {
             Some(parent) => (
                 parent.to_path_buf(),

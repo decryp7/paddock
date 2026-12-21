@@ -1194,20 +1194,24 @@ fn the_measured_on_note_reaches_the_printed_line_and_only_for_a_disk_that_was_re
     assert!(!disk.text.contains("measured on"), "{}", disk.text);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_build_folder_in_an_unreadable_parent_keeps_its_own_path() {
-    use std::os::unix::fs::PermissionsExt;
+    // The read error is injected: a real unreadable folder cannot be made by a process that is root (CI's Linux jobs: mode 0o000 does not
+    // stop it, run 11422) or on Windows, so a test on the real file system measured nothing there.
     let tmp = tempfile::tempdir().unwrap();
-    let locked = tmp.path().join("locked");
-    std::fs::create_dir(&locked).unwrap();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let folder = locked.join("target");
-    let got = super::build_folder_disk(&folder);
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let folder = tmp.path().join("locked").join("target");
+    // The parent is there, so a wrong answer (the parent's disk) is possible: only the error kind keeps the folder itself.
+    std::fs::create_dir(tmp.path().join("locked")).unwrap();
+    let denied = |_: &std::path::Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    let got = super::build_folder_disk_with(&folder, &denied);
     assert_eq!(
         got,
-        (folder, None),
+        (folder.clone(), None),
         "PermissionDenied is not NotFound: the folder itself, then `not measured`"
     );
+    // The control: the same folder, answered NotFound with its parent there, is judged on the parent.
+    let missing = |_: &std::path::Path| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    let (path, note) = super::build_folder_disk_with(&folder, &missing);
+    assert_eq!(path, tmp.path().join("locked"));
+    assert!(note.is_some());
 }
