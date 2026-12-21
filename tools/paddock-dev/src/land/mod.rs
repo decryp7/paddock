@@ -28,6 +28,9 @@
 //!
 //! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests and `conformance-tests` are shown as
 //! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
+//! One host-test row stays whole: `tests tools/paddock-dev` runs when the change touches `tools/paddock-dev` or `.gitea/` (decisions 837 and 840 of
+//! 2026-12-21, [`crate::pre_push::push_shape::FULL_ROW_BEFORE_LANDING`]); red or not measured, the landing stops (ER-33), and a trusted pass
+//! record of the same tree is reused by the row's own test cache.
 //!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
 //! queue and touches nothing more. `--dry-run` prints the plan and changes nothing on origin or in a worktree. Every step writes a

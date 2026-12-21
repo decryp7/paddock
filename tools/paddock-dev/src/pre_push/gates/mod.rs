@@ -594,6 +594,9 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out
 }
 
+/// The workspace of the developer tool itself.
+pub const DEV_TOOL_WORKSPACE: &str = "tools/paddock-dev";
+
 /// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), `crates` when only
 /// `.cargo/` (which every build of it reads) changed, and every workspace the plan reaches in full. Pure.
 pub fn touched_workspaces(plan: &Value, change: &Change) -> BTreeSet<String> {
@@ -601,6 +604,12 @@ pub fn touched_workspaces(plan: &Value, change: &Change) -> BTreeSet<String> {
     let mut out = own_workspaces(plan, &code);
     if workspaces(plan).iter().any(|w| w == "crates") && code.iter().any(|f| f.starts_with(".cargo/")) {
         out.insert("crates".into());
+    }
+    // The workflows and actions are paddock-dev's own inputs (`ci-files-planner`): its tests read them, so a change under `.gitea/` is a
+    // change of the tool's tests too, though no file of the workspace changed (decision 837 of 2026-12-21;
+    // landings 58 and 59 and the reds of that night were such cases).
+    if code.iter().any(|f| f.starts_with(".gitea/")) && workspaces(plan).iter().any(|w| w == DEV_TOOL_WORKSPACE) {
+        out.insert(DEV_TOOL_WORKSPACE.into());
     }
     // A workspace the plan reaches in full (`Members::All`: a file outside it, such as `dev` or a register under `docs/`, that its tests
     // read; the packages of one reached through Cargo alone are named) is tested whole, as CI runs it (ER-33, ER-8).
