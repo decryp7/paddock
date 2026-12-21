@@ -34,7 +34,7 @@ on:
     outputs:
       built:
         description: "The result of the bundle jobs (success, failure, cancelled or skipped): the caller's verdict reads it, since a skipped bundle leaves the call itself a success."
-        value: ${{ jobs.built.outputs.result }}
+        value: ${{ jobs.keychain.outputs.result }}
   # Builds and verifies the installers without releasing (the "one CI build with bundles" before a tag).
   workflow_dispatch:
     inputs:
@@ -172,24 +172,11 @@ jobs:
           upload: "true"
 
   # Conformance C99 (ADR 0057 §3.4, rule 72): the shared keychain action, scoped to this app and crates/ (ER-31); the release
-  # waits for it. Tags and manual runs only (this workflow runs on nothing else).
+  # waits for it. Tags and manual runs only (this workflow runs on nothing else). It runs after the bundles and also reports what they came
+  # to, for a caller (the nightly's verdict): `needs.bundle.result` is `skipped` when the call was told to build nothing, and then the
+  # steps are skipped too (one job, not two: C186 counts the registry name per file and its list only shrinks).
   keychain:
     name: C99 (no Keychain in a macOS build)
-    # Not for a call that builds nothing (`skip`): its result would make the call a success.
-    if: ${{ inputs.skip != 'true' }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - uses: ./.gitea/actions/keychain
-        with:
-          scope: apps/workbench-demo
-
-  # What the bundle jobs came to, for a caller (the nightly's verdict): `needs.bundle.result` is `skipped` when the call was told to build nothing.
-  built:
-    name: bundle result
     needs: [bundle]
     if: ${{ always() }}
     runs-on: ubuntu-latest
@@ -198,6 +185,14 @@ jobs:
     outputs:
       result: ${{ needs.bundle.result }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.skip != 'true' }}
+
+      - uses: ./.gitea/actions/keychain
+        if: ${{ inputs.skip != 'true' }}
+        with:
+          scope: apps/workbench-demo
+
       - run: echo "bundle result ${{ needs.bundle.result }}"
 
   release:

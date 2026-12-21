@@ -167,9 +167,14 @@ test('the nightly builds the demos\' bundles by calling their release workflows 
     const verdictCall = calls.find((c) => c.with.app === app);
     assert.equal(expr(verdictCall.with['release-result']), `needs.installers-${app}.outputs.built`, `${app}: the verdict reads the bundle result`);
     const callee0 = loadWorkflow(`${app}-release.yml`);
-    assert.equal(expr(callee0.on.workflow_call.outputs.built.value), 'jobs.built.outputs.result', app);
-    assert.equal(expr(job(callee0, 'built').outputs.result), 'needs.bundle.result', app);
-    assert.equal(expr(job(callee0, 'keychain').if), "inputs.skip != 'true'", `${app}: a call that builds nothing runs no keychain job`);
+    // The keychain job also carries the result (one job, not two: the file names the registry's image once, C186), after the bundles.
+    assert.equal(expr(callee0.on.workflow_call.outputs.built.value), 'jobs.keychain.outputs.result', app);
+    assert.equal(expr(job(callee0, 'keychain').outputs.result), 'needs.bundle.result', app);
+    assert.deepEqual(needsOf(job(callee0, 'keychain')), ['bundle'], `${app}: the result is read after the bundles`);
+    assert.equal(expr(job(callee0, 'keychain').if), 'always()', `${app}: it runs for a skipped call too, to say so`);
+    for (const st of stepsOf(job(callee0, 'keychain')).filter((st) => st.uses)) {
+      assert.equal(expr(st.if), "inputs.skip != 'true'", `${app}: a call that builds nothing runs no keychain step (${st.uses})`);
+    }
     const callee = loadWorkflow(`${app}-release.yml`);
     assert.ok(callee.on.workflow_call, `${app}: callable`);
     assert.ok(!JSON.stringify(callee.concurrency).includes('github.workflow'), `${app}: a named concurrency group, never the caller's`);
