@@ -85,6 +85,9 @@ pub fn planner(text: &str) -> Result<Planner, String> {
 }
 
 /// [`planner`] of the inputs file under `root` (the checkout the plan job runs in).
+///
+/// This and the CI contracts ([`crate::ci_run::contract::load`]) are all that a plan of a commit range reads from disk. A new read from
+/// disk is added to `PLANNER_DISK` in `tests/it/golden.rs`, whose copies hold nothing else.
 pub fn load_planner(root: &Path) -> Result<Planner, String> {
     let text = std::fs::read_to_string(root.join(FILE)).map_err(|e| format!("{FILE} cannot be read: {e}"))?;
     planner(&text)
