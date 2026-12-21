@@ -163,11 +163,43 @@ struct LoadState {
     cpu: [AtomicU64; MAX_COPIES as usize],
     /// Tests each copy has finished (a `PASS`/`FAIL`/... result line of its output), over all its passes.
     finished: [AtomicU64; MAX_COPIES as usize],
+    /// What each copy's current pass has printed so far (read by the copy's own thread, and once more by `measure` after the stress step).
+    scans: [Mutex<CopyScan>; MAX_COPIES as usize],
     failed: Mutex<BTreeSet<String>>,
     error: Mutex<Option<String>>,
 }
 
+/// How far a copy's current pass has been read, and its `Starting <n> tests` count once it printed one.
+#[derive(Default)]
+struct CopyScan {
+    reader: LogReader,
+    starting: Option<u64>,
+}
+
 impl LoadState {
+    /// A new pass of copy `k` starts reading its log from the top.
+    fn reset_scan(&self, k: u8) {
+        *self.scans[usize::from(k) - 1]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = CopyScan::default();
+    }
+
+    /// Reads what copy `k`'s pass printed since the last read (by anyone): its start line, and one finished test for each result line.
+    /// Returns the pass's `Starting` count, if it has printed one. `flush`: the pass has ended, so an unfinished last line counts too.
+    fn scan(&self, k: u8, log: &Path, flush: bool) -> Option<u64> {
+        let mut scan = self.scans[usize::from(k) - 1]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for line in scan.reader.new_lines(log, flush) {
+            if scan.starting.is_none() {
+                scan.starting = starting_count(&line);
+            } else if is_result_line(&line) {
+                self.finished[usize::from(k) - 1].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        scan.starting
+    }
+
     fn fail(&self, why: String) {
         let mut e = self.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         e.get_or_insert(why);
@@ -318,18 +350,11 @@ fn load_loop(scope: &Scope, k: u8, p: &Plan, filter: &str, stop: &AtomicBool, st
         };
         st.started.fetch_add(1, Ordering::Relaxed);
         st.alive.fetch_add(1, Ordering::Relaxed);
-        let (mut starting, mut last_cpu, mut reader) = (None::<u64>, 0u64, LogReader::default());
-        // Reads what the pass printed since the last look: its start line, and one result line for each test it finished (the proof of
-        // progress). True when the suite turns out to be empty.
-        let read_new = |starting: &mut Option<u64>, copy_counted: &mut bool, reader: &mut LogReader, flush: bool| -> bool {
-            for line in reader.new_lines(&log, flush) {
-                if starting.is_none() {
-                    *starting = starting_count(&line);
-                } else if is_result_line(&line) {
-                    st.finished[usize::from(k) - 1].fetch_add(1, Ordering::Relaxed);
-                }
-            }
-            match *starting {
+        st.reset_scan(k);
+        let mut last_cpu = 0u64;
+        // Reads what the pass printed since the last look (see [`LoadState::scan`]). True when the suite turns out to be empty.
+        let read_new = |copy_counted: &mut bool, flush: bool| -> bool {
+            match st.scan(k, &log, flush) {
                 Some(0) => {
                     st.fail(format!(
                         "the rest of the suite is empty: load copy {k} printed `Starting 0 tests` (the selection covers the workspace); not measured"
@@ -353,7 +378,7 @@ fn load_loop(scope: &Scope, k: u8, p: &Plan, filter: &str, stop: &AtomicBool, st
                 }
                 last_cpu = us;
             }
-            read_new(&mut starting, &mut copy_counted, &mut reader, false)
+            read_new(&mut copy_counted, false)
         });
         st.alive.fetch_sub(1, Ordering::Relaxed);
         let Some(_code) = code else {
@@ -364,10 +389,15 @@ fn load_loop(scope: &Scope, k: u8, p: &Plan, filter: &str, stop: &AtomicBool, st
             break;
         };
         // A pass can end between two looks: its log still says whether it ran tests.
-        if read_new(&mut starting, &mut copy_counted, &mut reader, true) {
+        if read_new(&mut copy_counted, true) {
             return;
         }
-        if starting.is_none() {
+        if st.scans[usize::from(k) - 1]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .starting
+            .is_none()
+        {
             // The pass ended before any test started (a build or config error): say so and stop this copy, never spin.
             return st.fail(format!("load copy {k} ended before it ran a test; read {}", log.display()));
         }
@@ -589,21 +619,35 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
     let cpu_at_start: Vec<u64> = state.cpu.iter().map(|c| c.load(Ordering::Relaxed)).collect();
     let finished_at_start: Vec<u64> = state.finished.iter().map(|c| c.load(Ordering::Relaxed)).collect();
     let step = Instant::now();
-    let (busy, alive_samples, code, alive_at_start, alive_at_end) = std::thread::scope(|ts| {
+    let (busy, alive_samples, intervals, progress, code, alive_at_start, alive_at_end) = std::thread::scope(|ts| {
         let copies = usize::from(p.copies);
-        let sampling = &sampling;
+        let (sampling, finished_at_start) = (&sampling, &finished_at_start);
         let sampler = ts.spawn(move || {
             // A host that cannot be read gives no sample, and no sample is no proof of a load (fail closed).
             let Ok(mut sys) = sysinfo::System::new() else {
-                return (Vec::new(), 0);
+                return (Vec::new(), 0, 0, Vec::new());
             };
             sys.refresh_cpu_usage();
-            let (mut busy, mut alive_samples) = (Vec::new(), 0usize);
-            let mut take = |sys: &mut sysinfo::System| {
+            let (mut busy, mut alive_samples, mut intervals) = (Vec::new(), 0usize, 0usize);
+            let mut progress = vec![0usize; copies];
+            let mut seen = finished_at_start.clone();
+            // `count`: the interval since the last sample is a whole one (not the first, which only covers sysinfo's own minimum, and not
+            // the last, which is cut by the end of the step); only whole intervals judge whether each copy keeps finishing tests.
+            let mut take = |sys: &mut sysinfo::System, count: bool| {
                 sys.refresh_cpu_usage();
                 busy.push(f64::from(sys.global_cpu_usage()).clamp(0.0, 100.0));
                 if state.alive.load(Ordering::Relaxed) >= copies {
                     alive_samples += 1;
+                }
+                if count {
+                    intervals += 1;
+                }
+                for (k, last) in seen.iter_mut().enumerate().take(copies) {
+                    let now = state.finished[k].load(Ordering::Relaxed);
+                    if count && now > *last {
+                        progress[k] += 1;
+                    }
+                    *last = now;
                 }
             };
             // The first read covers the CPU interval sysinfo needs; then one every SAMPLE_EVERY; one more when the stress ends, so a
@@ -618,15 +662,15 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
                     SAMPLE_EVERY
                 };
                 if since.elapsed() >= due {
-                    take(&mut sys);
+                    take(&mut sys, !first);
                     since = Instant::now();
                     first = false;
                 }
             }
             if since.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
-                take(&mut sys);
+                take(&mut sys, false);
             }
-            (busy, alive_samples)
+            (busy, alive_samples, intervals, progress)
         });
         let alive_at_start = all_alive(state, p.copies);
         let code = match run_cargo(scope, p, &stress_args(p)) {
@@ -638,13 +682,13 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
         };
         let alive_at_end = all_alive(state, p.copies);
         sampling.store(false, Ordering::Relaxed);
-        let (busy, alive_samples) = sampler.join().unwrap_or_default();
-        (busy, alive_samples, code, alive_at_start, alive_at_end)
+        let (busy, alive_samples, intervals, progress) = sampler.join().unwrap_or_default();
+        (busy, alive_samples, intervals, progress, code, alive_at_start, alive_at_end)
     });
     let step_secs = step.elapsed();
-    if p.copies > 0 {
-        // One more look of the load's readers (they read every 200 ms) before the results seen during the step are counted.
-        std::thread::sleep(Duration::from_millis(450));
+    // The results the copies printed since their readers last looked (they look every 200 ms) are read now, once more, by this thread.
+    for k in 1..=p.copies {
+        state.scan(k, &p.out.join(format!("load-{k}.log")), false);
     }
     stop.store(true, Ordering::Relaxed);
     let cpu = cpu_of(&busy);
@@ -707,6 +751,13 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
                 why.push(format!(
                     "load copy {} finished no test during the stress step (hung or idle)",
                     k + 1
+                ));
+            } else if intervals > 0 && !present(progress[k], intervals) {
+                // One finished test in a long step is not a load: the copy must finish tests in most whole sample intervals (as for alive).
+                why.push(format!(
+                    "load copy {} finished tests in only {} of {intervals} sample intervals of the stress step",
+                    k + 1,
+                    progress[k]
                 ));
             }
         }
@@ -975,6 +1026,29 @@ mod tests {
             );
             // It did use CPU: the report says how much, and the verdict does not rest on it.
             assert!(said.contains("finished 0 tests and used "), "{said}");
+        }
+
+        /// A long stress step needs progress in most whole sample intervals, not one finished test: a load that prints 15 results in its first
+        /// 1.5 s and then hangs silent fails the 80% rule over a 5 s step; the control (a load that keeps finishing tests) passes it.
+        #[test]
+        fn a_load_that_stops_finishing_tests_early_in_a_long_step_is_not_measured() {
+            let d = tempfile::tempdir().unwrap();
+            let bursty = "echo '     Starting 3 tests across 1 binary'; n=0; while [ $n -lt 15 ]; do n=$((n+1)); \
+                          echo \"        PASS [   0.001s] ($n/15) pkg::bin t$n\"; sleep 0.1; done; sleep 60";
+            let prog = fake(d.path(), "exit 0", "sleep 5; exit 0", bursty);
+            let mut out = Vec::new();
+            let o = run(&plan_in(d.path(), prog, 1), &mut out);
+            let said = lines(out).join("\n");
+            assert_eq!(o.code, 6, "{said}");
+            assert!(said.contains("sample intervals of the stress step"), "{said}");
+            // The control: the same step with a load that keeps finishing tests.
+            let d = tempfile::tempdir().unwrap();
+            let prog = fake(d.path(), "exit 0", "sleep 5; exit 0", WORKING_LOAD);
+            let mut out = Vec::new();
+            let o = run(&plan_in(d.path(), prog, 1), &mut out);
+            let said = lines(out).join("\n");
+            assert_eq!(o.code, 0, "{said}");
+            assert!(!said.contains("sample intervals"), "{said}");
         }
 
         /// A selection that covers the workspace leaves a load of 0 tests: `Starting 0 tests` is not measured, and the stress run never starts.

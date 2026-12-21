@@ -50,6 +50,13 @@ The test code is that of 885586f842, before the fixes. If a control stays green 
 again; if it still does, or the `--load 0` row is red, stop and report. A limit is never lengthened. The ref is
 `throwaway/stress-control-885586f842`; nothing else is pushed under `throwaway/`, and the user deletes it.
 
+## Windows control: the scope ends what it started
+In the Windows control, one run is cancelled on purpose (`./dev ci cancel <run>` of that run only, while its stress step runs). The job
+log then has no `stress-load: scope:` line (the command was killed), so the next run on the same runner proves nothing was left: its job log
+starts with the runner's process list taken by the workflow's existing health step, which must hold no `cargo-nextest`, `cargo` or
+test binary of the cancelled run. If that step does not list processes, the cancelled run's own post-job log (the job's cleanup) is read
+instead and the gap is reported. The result goes into the Results section.
+
 ## Cost
 The runner is held for the build plus the longer of the stress iterations and one pass of the rest of the suite (about 3.5 min on macOS,
 10 min on Windows, 4 min per part on Linux), then the load ends. It is a trial-class run and yields to landings.
@@ -60,6 +67,9 @@ The runner is held for the build plus the longer of the stress iterations and on
 - A load copy counts only if it finishes tests during the stress step: its own output must show result lines (`PASS`, `FAIL`, ...)
   between the step's start and end. Progress is a result, not CPU time: the real nextest uses a few ms of CPU every few seconds while a
   test hangs, so a CPU floor would count a hung copy (round 2 review). The tree's CPU time (`paddock_proc::tree_cpu_time`) is only reported.
+- One finished test in a long step is not enough: the copy must also finish tests in at least 80% of the whole sample intervals of the step
+  (the same rule as for being alive; the first and the last, cut intervals are not judged). After the step `measure` reads each copy's log
+  once more itself (no pause).
 - No CPU sample in a stress step of one interval (2 s) or more is `not measured`, with the reason in the `load running: no (...)` line; a
   shorter step is allowed no sample and says so.
 - The build, the `nextest list` calls, the load and the stress run are children of one `paddock_proc::scope::Scope` (ADR 0119): the
