@@ -1321,7 +1321,10 @@ mod tests {
         let mut http = Script::new(vec![run_of(11401, "matrix.yml", "refs/heads/run-test/x", "in_progress")]);
         let (r, log) = go_ref(&mut http, "planned.yml", "train/2026-12-22-b");
         assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
-        assert!(log.contains("not waiting") && log.contains("11401"), "it only logs the stress run in flight: {log}");
+        assert!(
+            log.contains("not waiting") && log.contains("11401"),
+            "it only logs the stress run in flight: {log}"
+        );
         // A Linux-only workflow shares no single-machine class with the landing: it goes at once.
         let mut http = Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/run-test/x");
