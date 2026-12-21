@@ -197,10 +197,11 @@ fn a_cancel_ends_a_wait_and_the_end_then_ends_the_child() {
         waiter.join().unwrap()
     });
     assert_eq!(waited, Waited::Cancelled);
-    // The kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the wait fails it.
+    // conformance: hang-guard — the kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the wait fails it
     assert!(
         began.elapsed() < HANG_GUARD,
-        "the wait ran past the hang guard after the cancel"
+        "the wait ran {:?} after the cancel",
+        began.elapsed()
     );
     assert!(
         !has_ended(id),
@@ -230,10 +231,11 @@ fn a_cancel_ends_a_run_in_progress_and_nothing_starts_after_it() {
     });
     let out = out.expect("the run started");
     assert!(!out.success(), "a cancelled run did not succeed: {out:?}");
-    // The kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the run fails it.
+    // conformance: hang-guard — the kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the run fails it
     assert!(
         began.elapsed() < HANG_GUARD,
-        "the run ran past the hang guard after the cancel"
+        "the run ran {:?} after the cancel",
+        began.elapsed()
     );
     assert!(
         scope.start(self_as("sleep")).is_err(),

@@ -612,7 +612,7 @@ fn a_stand_in_that_waits_for_a_file_runs_on_only_once_it_exists() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    // clock: expires — the child waits for a file that never comes; a slow machine can only pass this vacuously, never turn it red
+    // clock: absence — the child waits for a file that never comes; a slow machine can only pass this vacuously, never turn it red
     std::thread::sleep(Duration::from_millis(200));
     assert!(
         child.try_wait().unwrap().is_none(),
@@ -735,7 +735,7 @@ fn a_named_pipe_hands_one_stand_in_to_another_and_the_reader_blocks_until_it_is_
         .spawn()
         .unwrap();
     wait_until("the named pipe exists", || fifo.exists());
-    // clock: expires — the reader blocks on a pipe nobody writes; a slow machine can only pass this vacuously
+    // clock: absence — the reader blocks on a pipe nobody writes; a slow machine can only pass this vacuously
     std::thread::sleep(Duration::from_millis(150));
     assert!(
         child.try_wait().unwrap().is_none(),
@@ -773,7 +773,7 @@ fn a_stand_in_that_ignores_term_survives_it_and_dies_of_kill() {
         .status()
         .unwrap();
     assert!(term.success());
-    // clock: expires — the child ignores TERM; a slow machine can only pass this vacuously
+    // clock: absence — the child ignores TERM; a slow machine can only pass this vacuously
     std::thread::sleep(Duration::from_millis(200));
     assert!(child.try_wait().unwrap().is_none(), "SIGTERM ended it");
     child.kill().unwrap();
@@ -822,7 +822,7 @@ fn a_stand_in_that_stops_itself_goes_on_after_sigcont() {
         .unwrap();
     let mut child = TestCommand::new(p.program()).spawn().unwrap();
     wait_until("it wrote before stopping", || before.exists());
-    // clock: expires — the child stops itself; a slow machine can only pass this vacuously
+    // clock: absence — the child stops itself; a slow machine can only pass this vacuously
     std::thread::sleep(Duration::from_millis(300));
     assert!(!after.exists(), "it did not stop");
     let id = child.id().to_string();
@@ -1272,7 +1272,7 @@ fn repeats_its_steps_until_it_is_ended_and_burns_cpu_until_it_is_ended() {
         .install()
         .unwrap();
     let mut burner = TestCommand::new(b.program()).spawn().unwrap();
-    // clock: expires — the burner never ends by itself; a slow machine can only pass this vacuously
+    // clock: absence — the burner never ends by itself; a slow machine can only pass this vacuously
     std::thread::sleep(Duration::from_millis(200));
     assert!(burner.try_wait().unwrap().is_none(), "it ended by itself");
     burner.kill().unwrap();
@@ -1418,6 +1418,7 @@ fn a_stand_in_replaced_while_it_starts_still_reads_its_own_script() {
 fn a_sleep_over_the_cap_is_refused_at_install_wherever_it_hides() {
     use paddock_testkit::MAX_SLEEP;
     let s = Scratch::new();
+    // clock: data — a sleep one second over the cap: the install refuses it
     let long = MAX_SLEEP + Duration::from_secs(1);
     assert!(
         StandIn::new(&s.work(), "ok")

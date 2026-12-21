@@ -77,6 +77,7 @@ fn stop_ends_a_child_that_ignores_its_lifeline() {
     assert_eq!(child.peer().call(b"x".to_vec(), T).unwrap(), b"x");
     // A short grace that the child sits out: it is ended after it.
     let id = identity(child.pid());
+    // clock: expires — the child sits out a short grace and is ended after it
     child.stop(Duration::from_millis(30));
     assert!(child.exited());
     assert!(gone(id));
@@ -89,8 +90,8 @@ fn stop_ends_a_child_that_ignores_its_lifeline() {
 fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
     // The first start of a fresh binary can sit in the OS's scan with no CPU: run it once so that the start under test is warm.
     drop(launch(&spec(&["exit"]), Arc::new(NoCalls)));
-    // clock: expires — the limit is the subject: it is shorter than the child's work, and only a stall may end the start
     let mut s = spec(&["slow-start", "3500"]);
+    // clock: expires — the limit is the subject: it is shorter than the child's work, and only a stall may end the start
     s.start_timeout = Duration::from_secs(2); // conformance: expiry-under-test — the limit is shorter than the child's work; only a stall may end the start
     s.start_spin = Some(HANG_GUARD);
     let child = launch(&s, Arc::new(NoCalls)).expect("a working child is not a stalled one");
@@ -102,6 +103,7 @@ fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
 #[test]
 fn a_child_that_spins_without_connecting_is_called_stuck_by_its_cpu() {
     let mut s = spec(&["slow-start", "600000"]);
+    // clock: expires — the limit is the subject; the child never connects
     s.start_spin = Some(Duration::from_secs(1)); // conformance: expiry-under-test — the limit is the subject; the child never connects
     match launch(&s, Arc::new(NoCalls)) {
         Err(IpcError::Stalled(r)) => assert!(matches!(r.cause, StallCause::Spinning(_)), "{r:?}"),
@@ -119,6 +121,7 @@ fn children_that_exit_or_never_connect_fail_the_launch() {
     }
     // A child that does nothing is stuck for what it is: the typed ending carries the judge's cause (the idle limit is the subject).
     let mut silent = spec(&["silent"]);
+    // clock: expires — the limit is the subject; the child never connects
     silent.start_timeout = Duration::from_secs(1); // conformance: expiry-under-test — the limit is the subject; the child never connects
     match launch(&silent, Arc::new(NoCalls)) {
         Err(IpcError::Stalled(r)) => assert!(matches!(r.cause, StallCause::Idle(_)), "{r:?}"),

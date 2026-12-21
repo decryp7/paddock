@@ -89,6 +89,7 @@ impl StartProbe for ByPid {
         Some(self.0)
     }
     fn cpu_time(&mut self) -> Option<Duration> {
+        // clock: data — the CPU time a fake probe reports
         Some(Duration::from_secs(1))
     }
 }

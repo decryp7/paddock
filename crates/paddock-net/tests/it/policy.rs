@@ -904,9 +904,9 @@ fn defaults_are_the_strict_ones() {
     );
     assert!(p.user_agent.starts_with("paddock-net/") && p.hosts.is_none());
     let p = Policy::default()
-        .timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(3)) // clock: data — a field read back below; nothing runs
         .max_body(9)
-        .min_gap(Duration::from_millis(5));
+        .min_gap(Duration::from_millis(5)); // clock: data — a field read back below; nothing runs
     assert_eq!(
         (p.timeout, p.max_body, p.min_gap),
         (Duration::from_secs(3), 9, Duration::from_millis(5))
