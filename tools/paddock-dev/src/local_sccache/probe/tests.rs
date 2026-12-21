@@ -153,14 +153,31 @@ here="$(dirname "$0")"
 ask() { exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT" || exit 7; printf '%s\n' "$1" >&3; out=$(cat <&3); [ -n "$out" ] || exit 8; printf '%s\n' "$out"; }
 case "$1" in
   --version) echo "sccache 0.22.0" ;;
-  # Like the real one, it returns once the server listens (a condition, bounded by the hang guard `FAKE_HANG_SECS`, never by a speed), or at once when nothing will ever listen.
-  --start-server) echo start >>"$here/calls"; for _ in $(seq $((FAKE_HANG_SECS * 20))); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null && break; [ -e "$here/nolisten" ] && break; sleep 0.05; done ;;
-  # Like the real one, it returns once the server no longer listens (bounded by the hang guard `FAKE_HANG_SECS`).
-  --stop-server) echo stop >>"$here/calls"; for _ in $(seq $((FAKE_HANG_SECS * 20))); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null || break; [ -e "$here/nostop" ] && break; sleep 0.05; done ;;
+  # Like the real one, it returns once the server listens (a condition, bounded by the hang guard `@HANG_LOOPS@` looks of 50 ms, never by a speed), or at once when nothing will ever listen.
+  --start-server) echo start >>"$here/calls"; for _ in $(seq @HANG_LOOPS@); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null && break; [ -e "$here/nolisten" ] && break; sleep 0.05; done ;;
+  # Like the real one, it returns once the server no longer listens (bounded by the hang guard `@HANG_LOOPS@` looks of 50 ms).
+  --stop-server) echo stop >>"$here/calls"; for _ in $(seq @HANG_LOOPS@); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null || break; [ -e "$here/nostop" ] && break; sleep 0.05; done ;;
   --show-adv-stats) [ -e "$here/failstats" ] && exit 5; ask stats ;;
   *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}|${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >>"$here/envs"; if [ -e "$here/failcompile" ]; then echo "sccache: error: Can't assign requested address (os error 49)" >&2; exit 2; fi; ask compile ;;
 esac
 "#;
+
+/// The fake sccache as written to disk: its waits for a server to start or stop (a condition, never a speed) last as long as the hang guard,
+/// written into the text because the tool starts it with a clean environment.
+fn script() -> String {
+    let looks = paddock_testkit::wait::HANG_GUARD.as_secs() * 20;
+    SCRIPT.replace("@HANG_LOOPS@", &looks.to_string())
+}
+
+#[test]
+fn the_fake_sccache_as_written_holds_no_unreplaced_placeholder_and_waits_as_long_as_the_hang_guard() {
+    let text = script();
+    assert!(!text.contains('@'), "an unreplaced placeholder: {text}");
+    assert!(
+        text.contains(&format!("seq {}", paddock_testkit::wait::HANG_GUARD.as_secs() * 20)),
+        "{text}"
+    );
+}
 
 fn world(mode: Mode) -> World {
     use std::os::unix::fs::PermissionsExt;
@@ -177,10 +194,9 @@ fn world(mode: Mode) -> World {
     env.insert("SCCACHE_DIR".into(), cache);
     env.insert("PATH".into(), format!("{}:/usr/bin:/bin", tools.display()));
     env.insert("SCCACHE_SERVER_PORT".into(), server.port.to_string());
-    env.insert("FAKE_HANG_SECS".into(), paddock_testkit::wait::HANG_GUARD.as_secs().to_string());
     let bin = install_path(&env).unwrap();
     std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-    std::fs::write(&bin, SCRIPT).unwrap();
+    std::fs::write(&bin, script()).unwrap();
     for p in [&bin, &rustc] {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -813,7 +829,11 @@ fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
             Prep::OlderRelease => {
                 let old = tools.parent().unwrap().parent().unwrap().join("0.20.1").join("sccache");
                 std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-                std::fs::write(&old, SCRIPT.replace("  *) echo \"", "  *) echo x >>\"$here/oldcompiles\"; echo \"")).unwrap();
+                std::fs::write(
+                    &old,
+                    script().replace("  *) echo \"", "  *) echo x >>\"$here/oldcompiles\"; echo \""),
+                )
+                .unwrap();
                 std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
                 program = Some(old.display().to_string());
             }
