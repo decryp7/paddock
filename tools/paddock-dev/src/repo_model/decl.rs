@@ -177,20 +177,14 @@ mod tests {
     use serde_json::json;
 
     /// `graph.whole` (decision 861): read as a flag, refused with a smoke set beside it (a whole project has none to run), refused when it is not
-    /// a boolean; and the dev tool's own contract declares it, with no smoke set.
+    /// a boolean; the dev tool's own contract declares it in the change after this one (main's tool refuses an unknown `graph` field, so the declaration cannot land with the code that reads it).
     #[test]
-    fn a_contract_declares_a_whole_project_and_the_dev_tool_is_one() {
+    fn a_contract_declares_a_whole_project() {
         let d = parse("a", "a", "f", &json!({"graph": {"whole": true}})).unwrap();
         assert!(d.whole && d.smoke.is_none());
         assert!(!parse("a", "a", "f", &json!({"graph": {"whole": false}})).unwrap().whole);
         assert!(parse("a", "a", "f", &json!({"graph": {"whole": true, "smoke": {"phases": ["checks"]}}})).is_err());
         assert!(parse("a", "a", "f", &json!({"graph": {"whole": "yes"}})).is_err());
-        let real: Value = serde_json::from_str(include_str!("../../paddock.ci.json")).unwrap();
-        let dev = parse(PADDOCK_DEV, "tools/paddock-dev", "paddock.ci.json", &real).unwrap();
-        assert!(
-            dev.whole && dev.smoke.is_none(),
-            "the dev tool's whole row is the counting run's (decision 861)"
-        );
     }
 
     #[test]

@@ -1411,6 +1411,34 @@ fn the_next_branch_is_prepared_while_the_one_before_it_is_in_ci_and_its_prepared
     );
 }
 
+/// The branch before it changed the tool, so main's tool is now another one than the preparation's push check ran with. The prepared merge
+/// is still main plus the branch: it is pushed as it is (no second merge, merge check or numbering; before this a second merge of the same
+/// tree was made, c1fff2e47f on 9b2be3ec48's tree in land 20261221101827), and only the push check, an input that changed, runs again.
+#[test]
+fn a_changed_tool_keeps_the_prepared_merge_and_runs_only_its_push_check_again() {
+    let mut f = two_branches();
+    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
+    let (out, ev) = queue(&mut f);
+    assert!(
+        matches!(&out[1], Ended::Landed { branch, sha, .. } if branch == "b" && sha == MERGED_B),
+        "{out:?}"
+    );
+    let t = f.trace();
+    assert!(!t.contains(&"main: merge d".to_string()), "no second merge: {t:#?}");
+    assert_eq!(
+        t.iter().filter(|c| c.ends_with("push-check")).count(),
+        3,
+        "a, b prepared, and b again with the new tool: {t:#?}"
+    );
+    assert!(at(&t, "main: push-main d") < at(&t, "main: push-branch b f"), "{t:#?}");
+    let log = ev.lines().join("\n");
+    assert!(log.contains("only its push check runs again"), "{log}");
+    // Control: the same queue with an unchanged tool checks b once.
+    let mut g = two_branches();
+    let (_, _) = queue(&mut g);
+    assert_eq!(g.trace().iter().filter(|c| c.ends_with("push-check")).count(), 2);
+}
+
 #[test]
 fn the_next_branch_is_dispatched_only_after_the_one_before_it_has_landed_and_only_one_branch_is_pushed_to_main_at_a_time() {
     let mut f = two_branches();
@@ -1487,8 +1515,12 @@ fn a_preparation_is_usable_only_for_its_branch_on_exactly_the_main_it_merged_and
         tool_head: "t2".into(),
         ..p.clone()
     };
-    let why = usable(&retooled, "b", MERGED, HEAD_B, &none).unwrap_err();
-    assert!(why.contains("changes the tool"), "{why}");
+    assert_eq!(
+        usable(&retooled, "b", MERGED, HEAD_B, &none),
+        Ok(()),
+        "a changed tool re-runs the check, not the merge"
+    );
+    assert!(tool_changed(&retooled) && !tool_changed(&p));
     let pushed = usable(&p, "b", MERGED, MAIN3, &none).unwrap_err();
     assert!(pushed.contains("pushed again"), "{pushed}");
     // A number it assigned that another branch took meanwhile makes it unusable; one nobody took does not.
@@ -1691,20 +1723,6 @@ fn a_next_branch_that_already_holds_main_has_nothing_to_prepare_and_nothing_to_m
         !t.iter()
             .any(|c| c.starts_with("prep: merge") || c.starts_with("main: push-branch b")),
         "{t:#?}"
-    );
-}
-
-#[test]
-fn a_prepared_push_check_is_refused_when_the_branch_before_it_changes_the_tool() {
-    let mut f = two_branches();
-    // Main's tool is t1 now; at the head of the branch being landed it is t2: the push check ran with the old tool.
-    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
-    let (out, ev) = queue(&mut f);
-    assert!(landed(&out, "b"), "{out:?}");
-    assert!(log_of(&ev).contains("changes the tool"), "{}", log_of(&ev));
-    assert!(
-        f.trace().contains(&"main: merge d".to_string()),
-        "merged and checked again with the new tool"
     );
 }
 

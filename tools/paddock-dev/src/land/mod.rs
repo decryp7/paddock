@@ -32,8 +32,8 @@
 //! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests and `conformance-tests` are shown as
 //! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
 //! The dev tool's own host tests are not in the push check either: a landing's counting `ci.yml` run runs the whole `tests tools/paddock-dev`
-//! row (with its `graph_` and `tree_` classes) whenever the plan reaches `tools/paddock-dev`, as the project's `graph.whole` declaration says
-//! (decision 861 of 2026-12-21, which replaces decisions 837 and 840's local row: the one CI verdict, and so the main guard, covers it).
+//! row (with its `graph_` and `tree_` classes) whenever the plan reaches `tools/paddock-dev`, as the project's `graph.whole` declaration says (the planner reads
+//! it since this change; the contract declares it in the next, as main's tool refuses an unknown field) (decision 861 of 2026-12-21, which replaces decisions 837 and 840's local row: the one CI verdict, and so the main guard, covers it).
 //!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
 //! queue and touches nothing more. `--dry-run` prints the plan and changes nothing on origin or in a worktree. Every step writes a
@@ -697,6 +697,10 @@ pub fn land_queue_cleared(
         if let Ended::Skipped { why, .. } = &ended {
             ev.note(&format!("{branch} is skipped ({why}); the queue goes on"));
         }
+        if let Ended::Landed { sha, .. } = &ended {
+            // One line as each branch lands, not only in the report at the end (a queue of several runs for an hour).
+            eprintln!("land: {branch}: landed {sha} on main");
+        }
         out.push(ended);
         if stopped {
             let rest: Vec<&str> = branches[i + 1..].iter().map(String::as_str).collect();
@@ -915,6 +919,17 @@ fn land_inner(
                 short(&p.head),
                 short(&main)
             ));
+            if tool_changed(&p) {
+                ev.note(&format!(
+                    "overlap: the branch before {branch} changes the tool (the preparation's push check ran with main's tool {}, main's tool is now {}): the prepared merge {} is kept, only its push check runs again",
+                    short(&p.tool_main),
+                    short(&p.tool_head),
+                    short(&p.head)
+                ));
+                make_ready(ports, ev, branch, &main, &p.head)?;
+                // Never the recorded pass of this head: it is the preparation's own, made with the tool that changed.
+                push_check(ports, ev, branch, &p.head)?;
+            }
             push_branch(ports, ev, branch, &p.head)?;
             p.head
         } else {
@@ -1369,8 +1384,15 @@ pub struct Prepared {
     pub assigned: Vec<(String, u32)>,
 }
 
+/// Whether the preparation's push check ran with another tool than main's now (the branch before it changes the tool): its merge is
+/// still the one to push (main is the commit it merged), but the check is of an input that changed, so it runs again on that merge
+/// (ER-8: a result is reused only for the same input), with no second merge, merge check or numbering.
+pub fn tool_changed(p: &Prepared) -> bool {
+    p.tool_main != p.tool_head
+}
+
 /// Why a preparation may not be used for `branch` now that main is `main` and `origin/<branch>` is `head`; `Ok` when it may (decision 788 a):
-/// main is exactly the head it merged, and the branch has not moved since it started.
+/// main is exactly the head it merged, and the branch has not moved since it started ([`tool_changed`] is not a reason: only the push check runs again).
 pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str, taken: &std::collections::BTreeSet<u32>) -> Result<(), String> {
     if p.branch != branch {
         return Err(format!("it was made for {}", p.branch));
@@ -1387,13 +1409,6 @@ pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str, taken: &std::c
             "{branch} was pushed again ({} now, {} when it started)",
             short(head),
             short(&p.from)
-        ));
-    }
-    if p.tool_main != p.tool_head {
-        return Err(format!(
-            "the branch before it changes the tool: the push check ran with main's tool {} and main's tool is now {}",
-            short(&p.tool_main),
-            short(&p.tool_head)
         ));
     }
     if let Some((slug, number)) = p.assigned.iter().find(|(_, n)| taken.contains(n)) {
