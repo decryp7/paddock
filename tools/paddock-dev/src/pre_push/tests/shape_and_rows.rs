@@ -330,6 +330,27 @@ fn a_change_under_gitea_plans_the_dev_tools_test_row() {
     );
 }
 
+/// Fail closed (ER-33): when the declared inputs of `docs/repo-graph.toml` cannot be read, whether a changed file reaches the dev tool is
+/// unknown, so the row is planned for any code change of a plan that has the workspace, an app-only one included. With the declarations
+/// readable the same app-only change plans nothing for the tool.
+#[test]
+fn unreadable_declared_inputs_plan_the_dev_tools_row_for_an_app_only_change() {
+    let mut with = plan();
+    with["packages"]["tools/paddock-dev"] = json!(["paddock-dev"]);
+    let tests = |facts: &Facts| -> bool {
+        ids(&plan_gates(&with, &change(&["apps/x/app/src/main.rs"]), facts))
+            .iter()
+            .any(|id| id == "tests tools/paddock-dev")
+    };
+    let mut unreadable = facts();
+    unreadable.repo_inputs = Err("docs/repo-graph.toml cannot be read".into());
+    assert!(tests(&unreadable), "unknown reach: the row is planned");
+    assert!(
+        !tests(&facts()),
+        "control: with the declarations readable an app-only change plans no dev tool row"
+    );
+}
+
 /// One changed line in each app's AGENTS.md cost 20 minutes of Clippy (train bw): documentation next to code cannot change what Clippy or
 /// rustfmt say, as the test rows already knew (`touched_workspaces`), so the lint rows read the same "own" workspaces. The controls: an
 /// app `.rs` change plans the app's Clippy, fmt and Windows Clippy, and a doc beside a `.rs` change does not hide it.
