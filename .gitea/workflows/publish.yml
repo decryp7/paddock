@@ -64,6 +64,8 @@ jobs:
 
       - name: UI (install, tokens, specs, script tests)
         working-directory: ui
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           (cd .. && npm ci)  # the root npm workspace (ADR 0014 §1)
           npm run test:tokens
@@ -73,6 +75,8 @@ jobs:
       # What the tag publishes, made here because all of it runs foreign code: the UI build, and the build cargo makes from each packaged crate
       # (`publish` uploads with --no-verify). This job has no secret and a token that only reads.
       - name: Build the npm packages and list what the tag publishes
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev packages publish --pack
 
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
@@ -88,6 +92,8 @@ jobs:
       # The same command as in the nightly (ci.yml, crates): a package has no workspace-hack dependency, so a crate that only compiles with a
       # feature the hack switches on fails here.
       - name: Build every crate from its package
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run crates packaged
 
   # The one job with credentials. `./dev` is compiled in a step of its own that has none, and the last step starts the finished file. It is
