@@ -1609,7 +1609,7 @@ mod tests {
         ));
         let bad_cases = [
             "Merge main\n".to_string(),
-            format!("Merge origin/main (012345678) into fix/x\n"),
+            "Merge origin/main (012345678) into fix/x\n".to_string(),
             format!("Merge origin/main (012345678) into fix/y\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
             format!("Merge origin/main (999999999) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
             spec_msg.replace("fix/x\n", "fix/x [skip ci]\n"),
