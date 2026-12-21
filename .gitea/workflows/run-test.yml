@@ -232,7 +232,8 @@ jobs:
             ls -la "${PADDOCK_BUILD_FOLDER:-/nonexistent}" 2>&1 || true
             echo "::notice::diagnostic: the workspace's .cargo/ci.toml and cargo's target directory"
             ws="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE"
-            ls -la "$ws/.cargo" 2>&1 || true
+            ls -la "$ws/.cargo" "$ws/target" "$ws/target/nextest/ci" 2>&1 || true
+            date
             cat "$ws/.cargo/ci.toml" 2>&1 || true
             (cd "$ws" && cargo metadata --no-deps --format-version 1 --locked 2>&1 | grep -o '"target_directory":"[^"]*"') || true
             env | grep -i '^CARGO\|^PADDOCK_BUILD' | sed 's/TOKEN=.*/TOKEN=hidden/' || true
