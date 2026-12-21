@@ -452,16 +452,10 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # The inputs and generator tests read the cargo metadata of tools/throttle offline: its packages must be in
-      # the job's cargo home, not only paddock-dev's (heavy's paddock-env dependency was missing on 2026-11-13, run 8050).
-      - name: Fetch the other tools' dependencies
+      - uses: ./.gitea/actions/fetch-tool-deps
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools
-        run: |
-          for t in throttle; do
-            (cd "$t" && cargo fetch --locked) || {
-              echo "::error::cargo fetch --locked failed in tools/$t, so the offline metadata tests cannot read it. Next step: run it on the runner to see why"; exit 1; }
-          done
+        with:
+          root: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
 
       - name: Tests
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}

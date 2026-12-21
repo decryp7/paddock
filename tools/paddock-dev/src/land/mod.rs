@@ -35,6 +35,7 @@
 
 pub mod events;
 pub mod real;
+pub mod slot;
 #[cfg(test)]
 mod tests;
 
@@ -399,6 +400,11 @@ pub trait Ports {
     /// The tool binaries the steps since the last call ran (each with its hash and whose it is: main's, or the merged tree's own,
     /// decision 766 a), for the step's end event; the list is emptied.
     fn take_tools(&mut self) -> Vec<String>;
+    /// Notices a step left for the events file (the first use of a landing slot the compile cache does not know), the list emptied. A world with
+    /// none answers an empty list.
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// The hash of the tool's own inputs (`tools/paddock-dev`) at `rev`: which tool a push check at that tree would run with. Two worlds
     /// that hash alike checked with the same tool. A world with no tool of its own answers the same for every rev.
     fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
@@ -557,36 +563,11 @@ fn traced<T>(
     }
 }
 
-/// The first two queued branches whose names make the same worktree name (`fix/a-b` and `fix-a/b` are both `land-fix-a-b`).
-pub fn slug_clash(branches: &[String]) -> Option<(&str, &str)> {
-    branches.iter().enumerate().find_map(|(i, a)| {
-        branches[..i]
-            .iter()
-            .find(|b| real::slug(b) == real::slug(a))
-            .map(|b| (b.as_str(), a.as_str()))
-    })
-}
-
 /// Lands `branches` one by one, in the given order, each merging the newest main. A branch that conflicts with main is skipped and the
 /// queue goes on (user decision 772 b); the first branch that stops (a red, a refusal, not measured) ends the queue, and the branches
 /// after it are not touched (they are reported as not started).
 pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], dry_run: bool) -> Vec<Ended> {
     let mut out = Vec::new();
-    if let Some((first, second)) = slug_clash(branches) {
-        // Both would use the one landing worktree `land-<slug>`: the second's preparation would check out its commit inside the first's.
-        let why = format!(
-            "{first} and {second} give the same landing worktree name ({}): the second would be checked out inside the first's worktree",
-            real::slug(first)
-        );
-        ev.note(&format!("refusing the queue: {why}"));
-        return vec![Ended::Stopped {
-            branch: second.to_string(),
-            step: Step::Prepare,
-            kind: StopKind::Refused,
-            why,
-            next: format!("land {first} and {second} in separate runs, or rename one of them; nothing was started"),
-        }];
-    }
     ev.note(&format!(
         "landing {} branch(es) in this order: {}{}",
         branches.len(),
@@ -636,9 +617,8 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
                 Err(s) => {
                     if let Some(p) = prepared.take() {
                         ev.note(&format!(
-                            "overlap: the preparation of {branch} (merge {}) is dropped, the queue stops before it; its landing worktree land-{} stays clean and is reused when it is landed (`./dev worktree drop` removes it)",
-                            short(&p.head),
-                            real::slug(branch)
+                            "overlap: the preparation of {branch} (merge {}) is dropped, the queue stops before it; its landing slot is kept as it is and the next landing switches it to its own commit",
+                            short(&p.head)
                         ));
                     }
                     Ended::Stopped {
@@ -770,6 +750,9 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
                 .map(|()| ((), String::new()))
                 .map_err(not_measured(Step::Prepare))
         })?;
+        for n in ports.take_notes() {
+            ev.note(&n);
+        }
         let head = if holds {
             make_ready(ports, ev, branch, &main, &head)?;
             // No merge to make, but the branch's own merge of main is checked all the same (a bad resolution there reaches main as it
@@ -1319,6 +1302,9 @@ fn prepare_job(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str)
                 .map_err(not_measured(Step::Prepare))
         },
     )?;
+    for n in ports.take_notes() {
+        ev.note(&n);
+    }
     let (head, assigned) = merge_checked(ports, ev, branch, main)?;
     Ok(Some(Prepared {
         branch: branch.to_string(),

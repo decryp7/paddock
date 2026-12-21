@@ -663,6 +663,27 @@ fn stamp_file(run: &Path) -> PathBuf {
     run.join("start-stamp")
 }
 
+/// The base folders of a start stamp's `bases=` line (colon separated), or none.
+pub(crate) fn stamp_bases(stamp: &str) -> Vec<&str> {
+    stamp
+        .lines()
+        .find_map(|l| l.strip_prefix("bases="))
+        .map_or_else(Vec::new, |b| b.split(':').filter(|x| !x.is_empty()).collect())
+}
+
+/// Whether the running server on our port was started with `path` among its base folders: `Some(false)` when its compiles of that worktree
+/// keep the full path in the cache key (cold), `None` when nothing says (no stamp: no server of ours, or an older one). The one reader of
+/// that question (ER-22); `land` asks it for a slot's first use.
+pub fn started_with_base(env: &HashMap<String, String>, path: &Path) -> Option<bool> {
+    let stamp = std::fs::read_to_string(stamp_file(&run_folder(env).ok()?)).ok()?;
+    let bases = stamp_bases(&stamp);
+    if bases.is_empty() {
+        return None;
+    }
+    let want = path.to_string_lossy();
+    Some(bases.iter().any(|b| *b == want || want.starts_with(&format!("{b}/"))))
+}
+
 /// What the server reads once at its start and its stats cannot confirm: the base folders and the S3 key prefix.
 pub(crate) fn start_stamp(backend: &Backend, basedirs: &[(String, String)]) -> String {
     let bases = basedirs

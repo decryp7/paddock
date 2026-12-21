@@ -98,9 +98,14 @@ fn merged_state(repo: &Repo, w: &WorktreeInfo, base: &str) -> Merged {
 
 /// Reads every worktree: git's data, the lock note, the owner map, merged, dirty and in-use.
 pub fn rows(repo: &Repo, base: &str, with_in_use: bool) -> Result<Vec<Row>, CliError> {
+    rows_with(repo, base, with_in_use.then(procs::process_folders))
+}
+
+/// [`rows`] with the process list given (`None`: not looked at, so `in_use` is `None`): the one reader the removal functions and their
+/// tests share, so a test can state what the machine's process list says instead of depending on the system (ER-62).
+fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, String>>) -> Result<Vec<Row>, CliError> {
     let list = worktrees(repo).map_err(git_failure)?;
     let owners = OwnerStore::open(&repo.common_dir).read().map_err(owner_failure)?;
-    let folders = if with_in_use { Some(procs::process_folders()) } else { None };
     let now = now_secs();
     let mut out = Vec::new();
     for (i, mut w) in list.iter().cloned().enumerate() {
@@ -445,7 +450,19 @@ fn stash_names(repo: &Repo, branch: &str) -> bool {
 /// names are looked at, and a lock does not keep them (git still unlocks and removes without `--force`, and puts the lock back
 /// when it refuses).
 pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, caller: &super::ops::Caller) -> Result<Report, CliError> {
-    let rows = rows(repo, base, true)?;
+    clean_in(repo, base, dry_run, landed, caller, procs::process_folders())
+}
+
+/// [`clean`] with the process list given. Where it is an error (Windows: no list exists) every worktree is kept, by design.
+fn clean_in(
+    repo: &Repo,
+    base: &str,
+    dry_run: bool,
+    landed: Option<&Landed>,
+    caller: &super::ops::Caller,
+    folders: Result<Vec<PathBuf>, String>,
+) -> Result<Report, CliError> {
+    let rows = rows_with(repo, base, Some(folders))?;
     if let Some(l) = landed {
         authorize_landed(repo, base, l, &rows, caller)?;
     }
@@ -454,8 +471,16 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, ca
 
 /// Only the locked worktrees whose owner is released ([`Life::releasable`]), under the same checks as every removal: what `disk clean`
 /// runs before it looks at folders (user decision 380), so the self-clean frees the locks nobody holds any more.
+///
+/// Where the process list cannot be read (Windows) nothing is removed, so the lanes and landing folders there are cleaned by hand; `land`
+/// and the ready-check lanes run on the Mac today.
 pub fn release_expired(repo: &Repo, base: &str, dry_run: bool) -> Result<Report, CliError> {
-    let rows = rows(repo, base, true)?;
+    release_expired_in(repo, base, dry_run, procs::process_folders())
+}
+
+/// [`release_expired`] with the process list given.
+fn release_expired_in(repo: &Repo, base: &str, dry_run: bool, folders: Result<Vec<PathBuf>, String>) -> Result<Report, CliError> {
+    let rows = rows_with(repo, base, Some(folders))?;
     clean_rows(repo, base, dry_run, None, true, &rows)
 }
 
@@ -477,6 +502,15 @@ fn clean_rows(
         .filter(|r| !only_expired || (r.info.locked.is_some() && r.life.is_some_and(Life::releasable)))
     {
         let k = r.key();
+        // A landing slot is kept by design and never expires by the age of its lock (the next landing reuses it); a `merge ready-check` lane
+        // expires like any worktree (user decision 380). A run that holds either keeps it: `pool::remove` takes the lock for the removal.
+        if crate::kept_folders::lanes::land_slot_index(Path::new(&k)).is_some() && landed.is_none() {
+            text.push_str(&format!(
+                "keep {k} (a landing slot is kept by design; `worktree drop` removes it)\n"
+            ));
+            kept.push(json!({"path": k, "reason": "a landing slot is kept by design"}));
+            continue;
+        }
         let scratch = landed.is_some_and(|l| r.info.branch.as_deref().is_some_and(|b| l.is_scratch(b)));
         let why = match keep_reason_in(r, base, landed.is_some(), scratch) {
             Some(w) if w == "uncommitted changes" => Some(match WorkState::of(Path::new(&k)) {
@@ -513,32 +547,17 @@ fn clean_rows(
             removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true, "evicted": kept_data, "lock_released": released}));
             continue;
         }
-        // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it: unlock, remove,
-        // and put the lock back when git refuses.
-        let relock = r.info.locked.clone();
-        if let Some(reason) = &relock
-            && let Err(e) = repo.git().text(&["worktree", "unlock", &k])
-        {
-            let why = format!("git would not unlock it: {}", e.stderr.trim());
-            text.push_str(&format!("keep {k} ({why})\n"));
-            kept.push(json!({"path": k, "reason": why, "lock": reason}));
-            continue;
-        }
-        if let Err(e) = repo.git().text(&["worktree", "remove", &k]) {
-            let back = relock.as_ref().map_or(String::new(), |reason| {
-                match repo.git().text(&["worktree", "lock", "--reason", reason, &k]) {
-                    Ok(_) => "; the lock was put back".to_string(),
-                    Err(le) => format!(
-                        "; the lock could NOT be put back ({}): run `git worktree lock --reason \"{reason}\" {k}`",
-                        le.stderr.trim()
-                    ),
-                }
-            });
-            let why = format!("git would not remove it: {}{back}", e.stderr.trim());
-            text.push_str(&format!("keep {k} ({why})\n"));
-            kept.push(json!({"path": k, "reason": why}));
-            continue;
-        }
+        // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it or its owner is released:
+        // the one removal lifts the lock, removes, and puts the lock back when git refuses; it holds a lane's or slot's lock throughout.
+        // The returned lock is held until this iteration ends, past the eviction of the kept build folders below.
+        let _lane = match super::pool::remove(repo, &k, r.info.locked.as_deref()) {
+            Ok(held) => held,
+            Err(super::pool::Kept(why)) => {
+                text.push_str(&format!("keep {k} ({why})\n"));
+                kept.push(json!({"path": k, "reason": why}));
+                continue;
+            }
+        };
         let _ = store.update(|m| m.remove(&k));
         let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
         let mut branch_note = String::new();
@@ -845,5 +864,98 @@ mod tests {
         ] {
             assert!(keep_reason(&r, "origin/main", true).unwrap().contains(want), "{want}");
         }
+    }
+
+    /// A repository with one commit and a merged, clean, unlocked worktree called `name`.
+    fn repo_with_worktree(name: &str) -> (tempfile::TempDir, Repo, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let main = d.path().join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["config", "user.name", "t"]);
+        git(&main, &["config", "user.email", "t@example.invalid"]);
+        git(&main, &["config", "commit.gpgsign", "false"]);
+        // `worktree clean` reads the checkout with a scrubbed git (no global configuration): with the machine's `core.autocrlf=true` the
+        // checkout holds CRLF files that reader sees as changed and keeps (run 11260), so this fixture says its own line-ending rule.
+        git(&main, &["config", "core.autocrlf", "false"]);
+        std::fs::write(main.join("a.txt"), "x\n").unwrap();
+        git(&main, &["add", "-A"]);
+        git(&main, &["commit", "-q", "-m", "chore: base"]);
+        // a remote that has the commit, so "no commit is lost" holds for a removal
+        let bare = d.path().join("origin.git");
+        git(d.path(), &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        git(&main, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&main, &["push", "-q", "origin", "main"]);
+        git(&main, &["fetch", "-q", "origin"]);
+        let wt = d.path().join("wt").join(name);
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        git(&main, &["worktree", "add", "--detach", "-q", wt.to_str().unwrap(), "HEAD"]);
+        let repo = Repo::discover(&main).unwrap();
+        (d, repo, wt)
+    }
+
+    fn caller() -> super::super::ops::Caller {
+        super::super::ops::Caller { agent: None }
+    }
+
+    /// Class fix (P1-2): the one removal takes the pool lock: a held landing slot or ready-check lane is kept whatever its lock note says; an
+    /// idle landing slot is kept by design; an idle lane whose old git lock names no session expires like any worktree (decision 380).
+    #[test]
+    fn a_held_slot_or_lane_is_never_removed_an_idle_slot_is_kept_and_an_idle_lane_expires() {
+        let hold = |path: PathBuf| match paddock_proc::InstanceLock::claim(&path).unwrap() {
+            paddock_proc::Claim::Acquired(l) => l,
+            _ => panic!("the lock was not free"),
+        };
+        let old_lock = |repo: &Repo, wt: &Path| {
+            // a git lock with a time long ago and no session: `release_expired` would release it
+            let reason = "owner=land:test; branch=detached; base=abc; created=2026-01-01T00:00:00Z; by=coordinator";
+            repo.git()
+                .text(&["worktree", "lock", "--reason", reason, wt.to_str().unwrap()])
+                .unwrap();
+        };
+        // a held landing slot, with an old lock: both functions keep it
+        let (_d, repo, wt) = repo_with_worktree("land-1");
+        old_lock(&repo, &wt);
+        let lock = crate::kept_folders::lanes::land_lock_path(&repo, 1);
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let held = hold(lock);
+        for report in [
+            clean(&repo, "HEAD", false, None, &caller()).unwrap(),
+            release_expired(&repo, "HEAD", false).unwrap(),
+        ] {
+            assert!(wt.exists(), "a held slot stays: {}", report.text);
+        }
+        drop(held);
+        let report = release_expired(&repo, "HEAD", false).unwrap();
+        assert!(wt.exists(), "an idle slot never expires by the age of its lock: {}", report.text);
+        assert!(report.text.contains("kept by design"), "{}", report.text);
+        // a held lane with an old lock is kept; the same lane idle expires
+        let (_d2, repo2, lane) = repo_with_worktree("ready-check-lane-1");
+        old_lock(&repo2, &lane);
+        let lane_lock = crate::kept_folders::lanes::lock_path(&repo2, 1);
+        std::fs::create_dir_all(lane_lock.parent().unwrap()).unwrap();
+        let held = hold(lane_lock);
+        let report = release_expired(&repo2, "HEAD", false).unwrap();
+        assert!(lane.exists(), "a held lane stays: {}", report.text);
+        drop(held);
+        // The controls name the process list (nobody has a folder inside), so they hold on every system, Windows included.
+        let report = release_expired_in(&repo2, "HEAD", false, Ok(Vec::new())).unwrap();
+        assert!(
+            !lane.exists(),
+            "the control: an idle lane with a released lock expires: {}",
+            report.text
+        );
+        // the control: a worktree of another name is removed by `clean`
+        let (_d3, repo3, wt3) = repo_with_worktree("other");
+        let report = clean_in(&repo3, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
+        assert!(
+            !wt3.exists(),
+            "the control: an idle merged worktree of another name goes: {}",
+            report.text
+        );
     }
 }
