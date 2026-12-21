@@ -230,15 +230,16 @@ pub fn untested_line(planned: &[Planned]) -> Option<String> {
 
 /// The rows `./dev land`'s push check leaves to the landing CI run: the slow rows and the rows of [`rows::LANDING_CI_HOMES`].
 fn landing_ci_row(id: &str) -> bool {
-    (detached_row(id) && id != FULL_ROW_BEFORE_LANDING) || rows::left_to_landing_ci(id)
+    detached_row(id) || rows::left_to_landing_ci(id)
 }
 
-/// The row `./dev land`'s push check runs whole on the merged commit when the change reaches it: the dev tool's host tests (decisions
-/// 837 and 840 of 2026-12-21). It is planned only for a change of `tools/paddock-dev` or of a file whose declared input reaches the tool
-/// (`gates::touched_workspaces`), and runs whole, the `graph_` and `tree_` classes included (`whole_tree::narrowed`, `Facts::land_set`). A
-/// row that is red or not measured stops the landing like any other row of the push check (ER-33). It runs every time: the tool is one
-/// package in `no_test_cache`, so no pass record narrows or reuses it. Measured: about 271 s alone, up to 450 s under load
-/// (`docs/benchmarks.md`, "Host tests in a developer's push").
+/// The row that must be green on the exact merged commit before a landing reaches main: the dev tool's host tests (decisions 837, 840 and
+/// 849 of 2026-12-21). It is planned only for a change of `tools/paddock-dev` or of a file whose declared input reaches the tool
+/// (`gates::touched_workspaces`) and runs whole, the `graph_` and `tree_` classes included (`whole_tree::narrowed`, `Facts::land_set`).
+/// `./dev land`'s push check leaves it out (it is one of the slow rows it shows as skipped); `./dev land` runs it as `--set slow --only`
+/// beside the landing CI run it has dispatched, and pushes to main only when both are green (a red row cancels the run, ER-33). It runs
+/// every time: the tool is one package in `no_test_cache`, so no pass record narrows or reuses it. Measured: about 271 s alone, up to 450 s
+/// under load, and 744 s for the whole push check when it ran before the dispatch at load 125 to 185 (`docs/benchmarks.md`).
 pub const FULL_ROW_BEFORE_LANDING: &str = "tests tools/paddock-dev";
 
 /// `./dev land`'s push check (`--set land`): the slow rows (the host tests) and the rows of [`rows::LANDING_CI_HOMES`]

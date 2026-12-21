@@ -33,6 +33,8 @@ struct Fake {
     head_of: Vec<(String, String)>,
     /// Heads that are only a clean merge of their cleared commit with a commit main holds (what `Ports::merges_cleared` answers true for).
     pure_merges: Vec<String>,
+    /// What the dev tool's whole row says (default: passed).
+    full_row: Result<FullRow, String>,
     /// The merge made for a given main (its sha), before `merge`.
     merge_by_main: Vec<(String, Result<Merge, String>)>,
     /// What the push check says it ran and skipped.
@@ -110,6 +112,7 @@ impl Default for Fake {
             tool_by_rev: Vec::new(),
             head_of: Vec::new(),
             pure_merges: Vec::new(),
+            full_row: Ok(FullRow::Passed("1 passed".into())),
             merge_by_main: Vec::new(),
             push_detail: "passed".into(),
             can_fork: false,
@@ -271,6 +274,14 @@ impl Ports for Fake {
         self.tools.push("main's tool m1".into());
         self.tools.push("the merged tree's tool t1".into());
         self.push_check.clone().map(|()| self.push_detail.clone())
+    }
+    fn full_row(&mut self, _: &str) -> Result<FullRow, String> {
+        self.log("full-row");
+        self.full_row.clone()
+    }
+    fn cancel_run(&mut self, run: u64) -> Result<(), String> {
+        self.log(format!("cancel {run}"));
+        Ok(())
     }
     fn push_branch(&mut self, branch: &str, head: &str) -> Result<(), String> {
         self.log(format!("push-branch {branch} {}", &head[..1]));
@@ -460,6 +471,7 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
             "release-growth a b",
             "pass-record",
             "verdict",
+            "full-row",
             "gates 7",
             "rule54 On",
             "landing-held b",
@@ -470,6 +482,100 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
             "clean fix/x"
         ]
     );
+}
+
+/// Decision 849 of 2026-12-21 (the ER-53 split): the dev tool's whole row is not before CI. CI is dispatched first, the row runs beside it,
+/// the landing waits for the run afterwards, and main is pushed only after both.
+#[test]
+fn the_dev_tools_row_runs_after_the_dispatch_and_before_the_wait_and_main_is_pushed_after_both() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("no run".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
+    let at = |c: &str| {
+        f.calls
+            .iter()
+            .position(|x| x.starts_with(c))
+            .unwrap_or_else(|| panic!("{c} never ran: {:?}", f.calls))
+    };
+    assert!(at("push-check") < at("dispatch"), "{:?}", f.calls);
+    assert!(
+        at("dispatch") < at("full-row"),
+        "the row is beside CI, not before it: {:?}",
+        f.calls
+    );
+    assert!(at("full-row") < at("wait 9"), "{:?}", f.calls);
+    assert!(at("wait 9") < at("push-main"), "{:?}", f.calls);
+    assert_eq!(
+        f.calls.iter().filter(|c| *c == "full-row").count(),
+        1,
+        "once per head: {:?}",
+        f.calls
+    );
+    assert!(!f.calls.iter().any(|c| c.starts_with("cancel")), "{:?}", f.calls);
+}
+
+/// A red row cancels its own CI run by id, stops the landing as red and pushes nothing (ER-33). Control: the same landing with the row green.
+#[test]
+fn a_red_dev_tool_row_cancels_its_ci_run_and_nothing_is_pushed() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("no run".into()), CiState::Green { run: 9 }]),
+        full_row: Ok(FullRow::Red("tests tools/paddock-dev: 1 failed".into())),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::FullRow, StopKind::Red)), "{e:?}");
+    assert!(f.calls.iter().any(|c| c == "cancel 9"), "its own run, by id: {:?}", f.calls);
+    for c in ["wait", "push-main", "rule54", "landing-held"] {
+        assert!(
+            !f.calls.iter().any(|x| x.starts_with(c)),
+            "{c} must not run after a red row: {:?}",
+            f.calls
+        );
+    }
+}
+
+/// A row that could not run is not a pass: the landing stops as not measured and the run is left alone (ER-33). A change that reaches no
+/// such row has nothing to wait for and lands as before.
+#[test]
+fn a_row_that_could_not_run_stops_the_landing_and_a_row_not_due_does_not() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("no run".into()), CiState::Green { run: 9 }]),
+        full_row: Err("the tool could not start".into()),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::FullRow, StopKind::NotMeasured)), "{e:?}");
+    assert!(
+        !f.calls.iter().any(|c| c.starts_with("cancel") || c.starts_with("push-main")),
+        "{:?}",
+        f.calls
+    );
+    let mut g = Fake {
+        full_row: Ok(FullRow::NotDue("no row planned".into())),
+        ..Fake::default()
+    };
+    assert!(matches!(land(&mut g), Ended::Landed { .. }));
+}
+
+/// The row is also run when the counting run is reused green (no dispatch to be beside): no landing without it on the exact commit.
+#[test]
+fn the_row_also_runs_when_the_counting_run_is_reused() {
+    let mut f = Fake::default();
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { run: 7, .. }), "{e:?}");
+    let at = |c: &str| {
+        f.calls
+            .iter()
+            .position(|x| x == c)
+            .unwrap_or_else(|| panic!("{c} never ran: {:?}", f.calls))
+    };
+    assert!(at("full-row") < at("push-main b"), "{:?}", f.calls);
 }
 
 #[test]

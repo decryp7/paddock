@@ -603,7 +603,7 @@ fn command_in(
         node_env_problem(cfg!(windows) && work != root, &|p| std::fs::read_to_string(work.join(p)).ok())
     };
     facts.member_gate = args.member_gate;
-    facts.land_set = args.set == train_split::RowSet::Land;
+    facts.land_set = matches!(args.set, train_split::RowSet::Land | train_split::RowSet::Slow);
     facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());
     if let Some(t) = &facts.tree_exe {
         notes.push(format!(

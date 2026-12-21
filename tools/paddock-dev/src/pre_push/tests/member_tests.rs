@@ -467,7 +467,7 @@ fn a_developers_push_drops_the_whole_tree_classes_when_no_planner_or_graph_input
 /// land exception the row would lose the `graph_` and `tree_` classes (about 36% of the tests) for a change that reaches no planner input,
 /// and a land would pass on a row that CI's whole run then fails. The control is the developer's push of the same change, which narrows.
 #[test]
-fn the_land_set_plans_the_dev_tools_row_whole_for_a_land_change_and_a_developers_push_does_not() {
+fn the_land_and_slow_sets_plan_the_dev_tools_row_whole_for_a_land_change_and_a_developers_push_does_not() {
     let change = change(&["tools/paddock-dev/src/land/mod.rs"]);
     let land = Facts {
         land_set: true,

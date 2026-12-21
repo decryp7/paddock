@@ -220,15 +220,15 @@ mod tests {
         ];
         let (out, left_out) = skip_for_landing(select(plan, RowSet::Land));
         assert_eq!(
-            left_out, 2,
-            "tests crates and conformance-tests (left to the landing CI run); tests tools/paddock-dev runs whole (decision 840)"
+            left_out, 3,
+            "tests crates, tests tools/paddock-dev and conformance-tests are left out: the landing runs the dev tool's row beside CI (decision 849)"
         );
         let ran: Vec<&str> = out
             .iter()
             .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.as_str()) } else { None })
             .collect();
-        assert_eq!(ran, ["fmt crates", "tests tools/paddock-dev", "clippy crates", "member-audits"]);
-        for id in ["tests crates", "conformance-tests"] {
+        assert_eq!(ran, ["fmt crates", "clippy crates", "member-audits"]);
+        for id in ["tests crates", "tests tools/paddock-dev", "conformance-tests"] {
             let p = out
                 .iter()
                 .find(|p| id_of(p) == id)
@@ -241,11 +241,11 @@ mod tests {
         }
     }
 
-    /// Decision 840 of 2026-12-21: a planted red row. The dev tool's host tests stay in the land set whole, and when they fail the land
-    /// set's verdict is red (a Failed row, never a skip or a pass); the same plan with the row passing is green, so the red comes from the
-    /// row and nothing else (ER-33). `tests crates` stays a skip that names the landing CI run.
+    /// Decision 849 of 2026-12-21: the dev tool's host tests leave the land set (the landing runs them beside CI as `--set slow`). In the
+    /// land set the row is a skip that names the landing, never a pass; in the slow set a planted red row is a Failed row, and the same plan
+    /// with the row passing is green, so the red comes from the row and nothing else (ER-33).
     #[test]
-    fn a_red_dev_tool_row_makes_the_land_set_red_and_a_green_one_does_not() {
+    fn the_dev_tools_row_is_a_skip_in_the_land_set_and_red_or_green_in_the_slow_set() {
         use crate::pre_push::exec::{Done, Ending, Exec, Kind, Limits, run_all, test_subject};
         use crate::pre_push::gates::{Gate, gate};
         use crate::pre_push::push_shape::skip_for_landing;
@@ -272,27 +272,27 @@ mod tests {
                 })
             }
         }
-        let planned = || {
+        let plan = || {
             let run = |id: &str| Planned::Run(gate(id.into(), "", "true", &[], 0, String::new()));
-            skip_for_landing(select(
-                vec![run("fmt crates"), run("tests crates"), run("tests tools/paddock-dev")],
-                RowSet::Land,
-            ))
-            .0
+            vec![run("fmt crates"), run("tests crates"), run("tests tools/paddock-dev")]
         };
-        let kinds = |red: &'static str| -> Vec<(String, Kind)> {
-            run_all(&planned(), &Scripted { red }, &test_subject())
+        let kinds = |planned: Vec<Planned>, red: &'static str| -> Vec<(String, Kind)> {
+            run_all(&planned, &Scripted { red }, &test_subject())
                 .into_iter()
                 .map(|(id, r)| (id, r.kind()))
                 .collect()
         };
-        let red = kinds("tests tools/paddock-dev");
+        let land = kinds(skip_for_landing(select(plan(), RowSet::Land)).0, "tests tools/paddock-dev");
+        assert!(
+            land.contains(&("tests tools/paddock-dev".to_string(), Kind::Skipped)),
+            "the land set shows the dev tool's row as skipped: {land:?}"
+        );
+        let red = kinds(select(plan(), RowSet::Slow), "tests tools/paddock-dev");
         assert!(
             red.contains(&("tests tools/paddock-dev".to_string(), Kind::Failed)),
-            "the dev tool's row ran and is red: {red:?}"
+            "the slow set runs the dev tool's row and it is red: {red:?}"
         );
-        assert!(red.contains(&("tests crates".to_string(), Kind::Skipped)), "{red:?}");
-        let green = kinds("none");
+        let green = kinds(select(plan(), RowSet::Slow), "none");
         assert!(
             green.iter().all(|(_, k)| matches!(k, Kind::Passed | Kind::Skipped)),
             "with the row green nothing is red: {green:?}"
