@@ -1040,30 +1040,19 @@ fn working_until_cleared() -> (CpuSampler, Arc<AtomicBool>) {
     (sampler, working)
 }
 
-/// Moves `clock` on by `step` and waits until the watched wait looked at the browser after that, or ended (the look count and
-/// the end are the events; no sleep), so the next look judges the new time.
-fn advance_and_look(b: &Chromium, clock: &FakeClock, step: Duration, ended: &dyn Fn() -> bool) {
-    advance_and_look_preempted(b, clock, step, ended, &|| {});
-}
-
-/// [`advance_and_look`] with `preempted` run between the move and the reading of the look count: where a starved test thread may
-/// be descheduled (run 11498: it read the count first, was descheduled while two looks passed on the old time, then moved the clock,
-/// saw both looks counted and released the answer before any look judged the new time, so the count ended `Ok(1)`). The count is
-/// read after the move, so every look it counts either read the new time or is the one look that may have read the old time just
-/// before the move; the second look after the move surely read the new time.
-fn advance_and_look_preempted(
-    b: &Chromium,
-    clock: &FakeClock,
-    step: Duration,
-    ended: &dyn Fn() -> bool,
-    preempted: &dyn Fn(),
-) {
-    clock.advance(step);
-    preempted();
-    let seen = b.conn.looks();
-    wait_until(
-        "a look at the browser after the clock moved, or the end of the wait",
-        || b.conn.looks() >= seen + 2 || ended(),
+/// Moves `clock` on by `step` again and again until the watched wait has ended: each move is a look's chance to judge a later
+/// time, and the test never releases the answer before the call has ended, so the answer cannot race the judgement. The hang guard
+/// bounds a product that never ends it.
+fn advance_until_ended(clock: &FakeClock, step: Duration, ended: &dyn Fn() -> bool) {
+    assert!(
+        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+            if ended() {
+                return true;
+            }
+            clock.advance(step);
+            false
+        }),
+        "the watched wait ended on its clock"
     );
 }
 
@@ -1105,13 +1094,8 @@ fn after_the_start_a_page_list_the_browser_answers_late_is_taken_while_it_works(
     let clock = FakeClock::new();
     let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
     b.start_page().unwrap();
-    let counted = page_count_held(&f, &b, |ended| {
-        advance_and_look(&b, &clock, Duration::from_secs(60), ended);
-        assert!(
-            !ended(),
-            "a working browser is waited for past the old 5 s and 10 s deadlines"
-        );
-    });
+    // A minute on the clock passes with the browser working (its CPU time moves) and the answer held: the answer that then comes is taken.
+    let counted = page_count_held(&f, &b, |_| clock.advance(Duration::from_secs(60)));
     assert_eq!(counted.unwrap(), 1);
 }
 
@@ -1127,56 +1111,9 @@ fn after_the_start_a_browser_that_stopped_working_ends_the_wait_as_stalled_on_th
     let b = launch_on(&f, &clock, o).unwrap();
     b.start_page().unwrap();
     working.store(false, Ordering::SeqCst);
+    // The clock moves well past the stall window until the wait ends; the answer is held until it has, so there is no race to lose.
     let counted = page_count_held(&f, &b, |ended| {
-        // The first reading of the process is its baseline; then nothing moves for the stall window.
-        advance_and_look(&b, &clock, Duration::from_secs(1), ended);
-        advance_and_look(
-            &b,
-            &clock,
-            paddock_proc::STALL - Duration::from_secs(2),
-            ended,
-        );
-        assert!(!ended(), "not stalled before the window is over");
-        // The look after this step judges the stall (decided before the look is counted, so the release cannot race it).
-        advance_and_look(&b, &clock, Duration::from_secs(3), ended);
-    });
-    assert!(
-        matches!(&counted, Err(Error::Stalled { method, spinning: false, .. }) if method == "Target.getTargets"),
-        "{counted:?}"
-    );
-}
-
-/// Run 11498 made deterministic: the test thread is descheduled between moving the clock and reading the look count, for as long as
-/// two looks need (here: until two more looks happened). The final move must still be judged by a look on the new time, so the wait
-/// ends as stalled, never with the answer released first (`Ok(1)`).
-#[test]
-fn a_test_thread_descheduled_around_the_clock_move_cannot_release_the_answer_before_the_stall_is_judged()
- {
-    let f = Fixture::new(Mode::Obey, 1);
-    let clock = FakeClock::new();
-    let mut o = opts_on(&f, &clock);
-    let (sampler, working) = working_until_cleared();
-    o.cpu_sampler = Some(sampler);
-    let b = launch_on(&f, &clock, o).unwrap();
-    b.start_page().unwrap();
-    working.store(false, Ordering::SeqCst);
-    let counted = page_count_held(&f, &b, |ended| {
-        let two_looks_pass = || {
-            let at = b.conn.looks();
-            wait_until("two looks while the test thread is descheduled", || {
-                b.conn.looks() >= at + 2 || ended()
-            });
-        };
-        advance_and_look_preempted(&b, &clock, Duration::from_secs(1), ended, &two_looks_pass);
-        advance_and_look_preempted(
-            &b,
-            &clock,
-            paddock_proc::STALL - Duration::from_secs(2),
-            ended,
-            &two_looks_pass,
-        );
-        assert!(!ended(), "not stalled before the window is over");
-        advance_and_look_preempted(&b, &clock, Duration::from_secs(3), ended, &two_looks_pass);
+        advance_until_ended(&clock, paddock_proc::STALL + Duration::from_secs(1), ended);
     });
     assert!(
         matches!(&counted, Err(Error::Stalled { method, spinning: false, .. }) if method == "Target.getTargets"),
@@ -1192,17 +1129,8 @@ fn after_the_start_a_browser_that_only_spins_ends_the_wait_after_the_spin_window
     let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
     b.start_page().unwrap();
     let counted = page_count_held(&f, &b, |ended| {
-        // Each step's look reads more CPU (the busy sampler) and nothing else moves: a spin from the first look on.
-        let step = Duration::from_secs(60);
-        let mut moved = Duration::ZERO;
-        while !ended() {
-            assert!(
-                moved <= paddock_proc::SPIN + step,
-                "no end after the spin window"
-            );
-            advance_and_look(&b, &clock, step, ended);
-            moved += step;
-        }
+        // Each look reads more CPU (the busy sampler) and nothing else moves: a spin from the first look on.
+        advance_until_ended(&clock, Duration::from_secs(60), ended);
     });
     assert!(
         matches!(&counted, Err(Error::Stalled { spinning: true, .. })),

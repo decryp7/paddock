@@ -66,8 +66,6 @@ struct Events {
 struct Inner {
     /// Every message the browser sent so far (answers and events, kept or not): the DevTools side of its progress.
     received: AtomicU64,
-    /// How many times a watched wait looked at the browser's progress ([`Connection::call_watched`]; tests wait on it).
-    looks: AtomicU64,
     /// How many waits for a download's end found it still in progress ([`Connection::wait_downloads_ended`]; tests wait on it).
     download_waits: AtomicU64,
     /// The time all bounded waits that ran out were allowed, in microseconds ([`Connection::expired_waits`]).
@@ -163,7 +161,6 @@ impl Connection {
             .map_err(|e| Error::Connection(e.to_string()))?;
         let inner = Arc::new(Inner {
             received: AtomicU64::new(0),
-            looks: AtomicU64::new(0),
             download_waits: AtomicU64::new(0),
             expired_us: AtomicU64::new(0),
             watch: Mutex::new(Watch::default()),
@@ -248,12 +245,6 @@ impl Connection {
         *lock(&self.inner.watch) = watch;
     }
 
-    /// How many looks at the browser's progress the watched waits made so far (tests wait for one after moving the clock).
-    #[doc(hidden)]
-    pub fn looks(&self) -> u64 {
-        self.inner.looks.load(Ordering::Acquire)
-    }
-
     /// How often a wait for a download's end found it in progress so far (tests let the download end only after one did).
     #[doc(hidden)]
     pub fn download_waits(&self) -> u64 {
@@ -283,9 +274,10 @@ impl Connection {
         params: Value,
     ) -> Result<Value> {
         let watch = lock(&self.inner.watch).clone();
+        // Read before the command goes out: a test that moves the clock once the browser holds the command must not land before it.
+        let began = watch.clock.monotonic();
         let pending = self.send(session, method, params)?;
         let id = pending.id;
-        let began = watch.clock.monotonic();
         let first_received = self.inner.received.load(Ordering::Acquire);
         log::debug!(
             "cdp.wait start id={id} method={method} stall_s={} spin_s={}",
@@ -330,7 +322,6 @@ impl Connection {
                 }
                 p
             });
-            self.inner.looks.fetch_add(1, Ordering::AcqRel);
             match verdict {
                 Verdict::Alive => {}
                 Verdict::NotMeasured => {
@@ -869,7 +860,6 @@ mod tests {
     fn inner() -> Inner {
         Inner {
             received: AtomicU64::new(0),
-            looks: AtomicU64::new(0),
             download_waits: AtomicU64::new(0),
             expired_us: AtomicU64::new(0),
             watch: Mutex::new(Watch::default()),
