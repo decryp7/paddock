@@ -500,6 +500,98 @@ fn a_branch_at_its_cleared_head_lands_and_a_branch_with_no_head_named_starts_as_
     assert!(matches!(&out[0], Ended::Landed { .. }), "{out:?}");
 }
 
+/// Rule 53: the head read at the queue's check is not the head that lands. A push in the gap before the first round is read stops it.
+#[test]
+fn a_branch_pushed_between_the_cleared_check_and_its_first_round_is_refused() {
+    let (mut ev, _) = events();
+    // 1st read: the queue's check (at its head); 2nd read: round 1, after somebody pushed.
+    let mut f = Fake {
+        heads: VecDeque::from([HEAD.to_string(), HEAD_B.to_string()]),
+        ..Fake::default()
+    };
+    let cleared = [("fix/x".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(
+        matches!(&out[0], Ended::Stopped { step: Step::Head, kind: StopKind::Refused, why, .. } if why.contains("round 1")),
+        "{out:?}"
+    );
+    for c in ["prepare", "merge", "push-branch", "push-main", "dispatch"] {
+        assert!(!f.calls.iter().any(|x| x.starts_with(c)), "{c} must not start: {:?}", f.calls);
+    }
+}
+
+/// Main moves while the branch is tested, so round 2 reads the head again: a head that is neither the cleared one nor the merge this run
+/// pushed is somebody else's push and is not landed.
+#[test]
+fn a_branch_pushed_after_round_one_is_refused_in_round_two_and_never_reaches_main() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        // fetches: the cleared check, round 1, right before the push (main moved), round 2.
+        mains: VecDeque::from([MAIN.to_string(), MAIN.to_string(), MAIN2.to_string()]),
+        // check, round 1 (at its cleared head), round 2 (neither the cleared head nor the merge this run pushed).
+        heads: VecDeque::from([HEAD.to_string(), HEAD.to_string(), HEAD_B.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 7 }]),
+        ..Fake::default()
+    };
+    let cleared = [("fix/x".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(
+        matches!(&out[0], Ended::Stopped { step: Step::Head, kind: StopKind::Refused, why, .. } if why.contains("round 2")),
+        "{out:?}"
+    );
+    assert!(!f.calls.iter().any(|x| x.starts_with("push-main")), "{:?}", f.calls);
+}
+
+/// The merge this run pushed in round 1 is what round 2 finds on origin: it is not a refusal.
+#[test]
+fn the_merge_this_run_pushed_is_accepted_in_the_next_round() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string(), MAIN2.to_string(), MAIN3.to_string()]),
+        heads: VecDeque::from([HEAD.to_string(), HEAD.to_string(), MERGED.to_string()]),
+        ci: VecDeque::from([
+            CiState::NoRun("none".into()),
+            CiState::Green { run: 7 },
+            CiState::NoRun("n".into()),
+            CiState::Green { run: 9 },
+        ]),
+        ..Fake::default()
+    };
+    let cleared = [("fix/x".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(matches!(&out[0], Ended::Landed { sha, .. } if sha == MERGED), "{out:?}");
+}
+
+#[test]
+fn a_dry_run_checks_the_cleared_heads_too_and_a_branch_listed_twice_is_refused() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        head_of: vec![("a".into(), HEAD_B.into())],
+        ..Fake::default()
+    };
+    let cleared = [("a".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["a".to_string()], &cleared, true);
+    assert!(
+        matches!(
+            &out[0],
+            Ended::Stopped {
+                step: Step::Head,
+                kind: StopKind::Refused,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    let (mut ev, _) = events();
+    let mut g = Fake::default();
+    let out = land_queue(&mut g, &mut ev, &["a".to_string(), "b".to_string(), "a".to_string()], true);
+    assert!(
+        matches!(&out[..], [Ended::Stopped { branch, kind: StopKind::Refused, why, .. }] if branch == "a" && why.contains("twice")),
+        "{out:?}"
+    );
+    assert!(g.calls.is_empty(), "{:?}", g.calls);
+}
+
 #[test]
 fn a_branch_already_in_main_is_reported_and_the_queue_goes_on_without_touching_it() {
     // Main moved to (or past) the branch's head: it landed earlier.
