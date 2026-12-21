@@ -27,7 +27,7 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: |
-        want=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)
+        want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)
         have=$(cd / && rustc --version | awk '{print $2}')
         if [ -z "$want" ] || [ "$have" != "$want" ]; then
           echo "::error::the image's default Rust is ${have:-missing} but rust-toolchain.toml pins ${want:-nothing}: rebuild the CI image (ci-image/Dockerfile RUST_VERSION) and bump ci-image/VERSION. No toolchain is downloaded here."
