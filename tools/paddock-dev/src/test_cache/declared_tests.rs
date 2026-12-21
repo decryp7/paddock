@@ -71,6 +71,8 @@ fn repo(metadata: &str) -> tempfile::TempDir {
         ".gitea/workflows/ci.yml",
         "name: ci\njobs:\n  crate:\n    steps:\n      - run: cargo nextest run --profile ci\n",
     );
+    write(d.path(), "rust-toolchain.toml", "[toolchain]\nchannel = \"1.100.0\"\n");
+    write(d.path(), ".nvmrc", "24\n");
     write(d.path(), "data/table.txt", "one\n");
     write(d.path(), "other/x.txt", "one\n");
     git(d.path(), &["init", "-q"]);

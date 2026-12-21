@@ -216,6 +216,7 @@ fn real_record() -> Record {
         secs: 38.5,
         at: 1_800_000_000,
         os_build: "10.0.26100".into(),
+        launch_env: String::new(),
     }
 }
 

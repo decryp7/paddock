@@ -4,7 +4,8 @@
 //!
 //! The text of every `ci.yml` job that runs for the workspace's project ([`crate::plan_gitea::CI_JOBS`], the table the job model is held to),
 //! every local action those jobs run (and the actions those run, and their files), the CI kit's scripts (`conformance/ci`) and the files that
-//! pin a tool (`rust-toolchain.toml`, `.nvmrc`). A change to any of them is a different key: it over-invalidates (a job's text edit that
+//! pin a tool (`rust-toolchain.toml`, `.nvmrc`), and the workflow's header (its own `env:`). The environment a test is launched with is not read
+//! here but at the launch ([`super::launch_env`]), where it is known. A change to any of them is a different key: it over-invalidates (a job's text edit that
 //! changes no test still misses once), never the other way. What it cannot read it does not guess: the target is then never reused.
 
 use crate::input_hash::digest;
@@ -45,7 +46,9 @@ pub fn digest_of(workspace: &str, files: &[String], text: &dyn Fn(&str) -> Optio
     let (project, own_workflow) = project_of(workspace)?;
     let ci = text(".gitea/workflows/ci.yml").ok_or("`.gitea/workflows/ci.yml` cannot be read")?;
     let workflow = crate::plan_gitea::workflow_jobs(&ci).ok_or("`ci.yml` cannot be split into jobs (anchors or an unknown shape)")?;
-    let mut parts: Vec<String> = vec!["paddock-ci-settings".into(), project.into()];
+    // The header too: the workflow's own `env:` reaches every job's steps (review of `bbab25824e`, P1-1), and its `on:` and `concurrency:` decide
+    // which runs there are.
+    let mut parts: Vec<String> = vec!["paddock-ci-settings".into(), project.into(), format!("header\n{}", workflow.header)];
     let mut scanned: Vec<String> = Vec::new();
     let mut found = 0;
     for (name, body) in &workflow.jobs {
@@ -61,9 +64,9 @@ pub fn digest_of(workspace: &str, files: &[String], text: &dyn Fn(&str) -> Optio
     if found == 0 {
         return Err(format!("`ci.yml` has no job that runs for `{project}`"));
     }
-    if let Some(f) = &own_workflow
-        && let Some(t) = text(f)
-    {
+    if let Some(f) = &own_workflow {
+        // A tracked settings file that cannot be read is an error, never a setting left out of the key (review P3-9).
+        let t = text(f).ok_or_else(|| format!("`{f}` cannot be read"))?;
         parts.push(format!("workflow {f}\n{t}"));
         scanned.push(t);
     }
@@ -88,7 +91,7 @@ pub fn digest_of(workspace: &str, files: &[String], text: &dyn Fn(&str) -> Optio
         parts.push(format!("kit {f}\n{}", text(f).ok_or_else(|| format!("`{f}` cannot be read"))?));
     }
     for f in PIN_FILES {
-        parts.push(format!("pin {f}\n{}", text(f).unwrap_or_default()));
+        parts.push(format!("pin {f}\n{}", text(f).ok_or_else(|| format!("`{f}` cannot be read"))?));
     }
     Ok(digest(&parts))
 }

@@ -989,6 +989,10 @@ Options:
           `shadow-run`: add a clean run's id to `[switch] green_runs` of docs/test-cache.toml (the file is only changed by this flag)
       --out <OUT>
           `plan`: where to write the reuse plan (`PLAN_TEST_CACHE_FILE` of `./dev plan --ci`)
+      --launch-env-file <LAUNCH_ENV_FILE>
+          `launch`: the file the digest of the launch environment is written to; `record`: the file it is read from (the Tests step's)
+      --reuse-env <REUSE_ENV>
+          `launch`: the plan's `test_cache_env` of the leg (a JSON object, package to the launch environment its record was made under)
       --log <LOG>
           `record`: the file holding a nextest run's output (stdout and stderr), read as the run's result
       --filter <FILTER>

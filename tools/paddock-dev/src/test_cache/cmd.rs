@@ -52,6 +52,12 @@ pub struct TestCacheArgs {
     /// `plan`: where to write the reuse plan (`PLAN_TEST_CACHE_FILE` of `./dev plan --ci`).
     #[arg(long)]
     out: Option<PathBuf>,
+    /// `launch`: the file the digest of the launch environment is written to; `record`: the file it is read from (the Tests step's).
+    #[arg(long)]
+    launch_env_file: Option<PathBuf>,
+    /// `launch`: the plan's `test_cache_env` of the leg (a JSON object, package to the launch environment its record was made under).
+    #[arg(long)]
+    reuse_env: Option<String>,
     /// `record`: the file holding a nextest run's output (stdout and stderr), read as the run's result.
     #[arg(long)]
     log: Option<PathBuf>,
@@ -296,6 +302,7 @@ fn command_of(a: &TestCacheArgs) -> Result<Report, CliError> {
         "probe" => probe(shared.as_ref()),
         "blind" => blind_sites(&root, &a.workspace),
         "plan" => plan(a, &root, store),
+        "launch" => launch(a),
         "shadow-run" => shadow_run(a, &root),
         "lookup" | "run" | "forget" | "record" => {
             let class = class_of(a);
@@ -318,7 +325,17 @@ fn command_of(a: &TestCacheArgs) -> Result<Report, CliError> {
                 return record(a, &root, &cfg, &cands, store, &class);
             }
             let ask = |asked: &[String], whole: bool, reused_any: bool| nextest(a, &root, &cfg, asked, whole, reused_any);
-            run_with(a, &root, &cfg, &cands, store, &class, &env_get, &trust_check(&cfg), &ask)
+            run_with(
+                a,
+                &root,
+                &cfg,
+                &cands,
+                store,
+                &class,
+                &env_get,
+                &trust_check(Some(super::launch_env::of_process())),
+                &ask,
+            )
         }
         other => Err(fail(format!(
             "::error::ci test-cache: unknown action `{other}`. Next step: use `run`, `lookup` or `audit`."
@@ -478,6 +495,7 @@ pub(super) fn run_with(
                             secs: ran_secs,
                             at: now(),
                             os_build: os_build(),
+                            launch_env: super::launch_env::of_process(),
                         });
                     }
                 }
@@ -784,13 +802,19 @@ pub(super) type Trust = Box<dyn Fn(&Record) -> Result<(), super::trust::Distrust
 
 /// The reader-side trust check (§7): in CI every record's run is asked of the Gitea API; a local run reads its own store as is. With no
 /// token nothing can be verified: every record is undecided (never trusted, and never replaced).
-fn trust_check(cfg: &Config) -> Trust {
+///
+/// Then the class (only a class whose tools the image pins is reused, [`super::trust::reusable_class_check`]) and, when `launch` is given, the
+/// environment the tests are launched with ([`super::trust::launch_env_check`]). The plan job has no `launch`: it is not the process that
+/// starts nextest, so each leg compares at its own launch (`launch`, [`super::plan::kept`]).
+fn trust_check(launch: Option<String>) -> Trust {
     let provenance = provenance_check();
-    let (here, observed, declared) = (RunnerClass::here(), os_build(), cfg.runner_builds.clone());
-    // The record's run and job first (who made it), then the OS build it ran on (what it ran on): both must hold.
     Box::new(move |r| {
+        super::trust::reusable_class_check(r)?;
         provenance(r)?;
-        super::trust::os_build_check(r, &here, &observed, &declared)
+        match &launch {
+            Some(l) => super::trust::launch_env_check(r, l),
+            None => Ok(()),
+        }
     })
 }
 
@@ -855,13 +879,25 @@ fn record(
         commit: git_text(root, &["rev-parse", "HEAD"]).unwrap_or_default().trim().to_string(),
         at: now(),
         os_build: os_build(),
+        // The digest the Tests step wrote at its own launch (the record step's environment is not the tests' own). Without it: empty, so
+        // nothing is reused on this record and nothing it matched is counted (ER-33).
+        launch_env: a
+            .launch_env_file
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|t| t.trim().to_string())
+            .unwrap_or_default(),
     };
     let filter = filter_of(a);
-    let (mut lines, stored) = record_with(&log, cands, cfg, class, &filter, &meta, store, &trust_check(cfg));
-    // The build this runner reports, so `runner_builds` of docs/test-cache.toml can be declared for the classes a plan reads from elsewhere.
-    lines.insert(
-        0,
-        format!("::notice::test-cache: this {} runner's OS build is `{}`", class.0, meta.os_build),
+    let (lines, stored) = record_with(
+        &log,
+        cands,
+        cfg,
+        class,
+        &filter,
+        &meta,
+        store,
+        &trust_check(Some(meta.launch_env.clone())),
     );
     Ok(Report::new(serde_json::json!({"stored": stored}), lines.join("\n")))
 }
@@ -969,11 +1005,11 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
     if let Err(w) = &allowed {
         text.push(format!("::notice::test-cache: reuse is off for this run: {w}. Every target runs."));
     }
-    let trust = trust_check(&cfg);
+    let trust = trust_check(None);
     let mut would = 0;
     let w = if allowed.is_ok() { Some(world(root)?) } else { None };
     if let Some(w) = &w {
-        for class in ["Linux-X64", "macOS-ARM64", "Windows-X64"] {
+        for class in super::key::REUSED_CLASSES {
             let class = RunnerClass(class.to_string());
             for ws in ["crates", "tools/paddock-dev"] {
                 let cands = match candidates_in(root, w, ws, os_of(&class)) {
@@ -1016,7 +1052,13 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
                                     .or_default()
                                     .entry(filter.clone())
                                     .or_default()
-                                    .insert(c.target.package.clone(), format!("{}@{} from run {}", r.target, class.0, r.run));
+                                    .insert(
+                                        c.target.package.clone(),
+                                        super::plan::Reuse {
+                                            note: format!("{}@{} from run {}", r.target, class.0, r.run),
+                                            env: r.launch_env.clone(),
+                                        },
+                                    );
                             }
                         }
                     }
@@ -1041,6 +1083,57 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
         })?;
     }
     Ok(Report::new(serde_json::json!({"would": would, "skipping": skip}), text.join("\n")))
+}
+
+/// `launch`: run by the Tests step of a leg just before nextest. Writes the digest of this process's environment ([`super::launch_env`]) to
+/// `--launch-env-file` (the record step reads it) and the filterset that leaves out the packages whose record was made under the same
+/// environment to `--out` (empty: nothing is left out). `--reuse-env` is the leg's `test_cache_env`; one that cannot be read leaves nothing out.
+fn launch(a: &TestCacheArgs) -> Result<Report, CliError> {
+    let digest = super::launch_env::of_process();
+    let file = a.launch_env_file.as_ref().ok_or_else(|| {
+        fail("::error::ci test-cache launch: --launch-env-file <file> is required. Next step: pass the file the record step reads.".into())
+    })?;
+    let write = |p: &Path, text: &str| {
+        std::fs::write(p, text).map_err(|e| {
+            fail(format!(
+                "::error::ci test-cache launch: {} cannot be written: {e}. Next step: check the path.",
+                p.display()
+            ))
+        })
+    };
+    write(file, &digest)?;
+    let (reuse, bad): (std::collections::BTreeMap<String, String>, Option<String>) =
+        match a.reuse_env.as_deref().filter(|t| !t.trim().is_empty()) {
+            None => (Default::default(), None),
+            Some(t) => match serde_json::from_str(t) {
+                Ok(m) => (m, None),
+                Err(e) => (
+                    Default::default(),
+                    Some(format!("the plan's `test_cache_env` cannot be read ({e}): nothing is left out")),
+                ),
+            },
+        };
+    let (keep, run) = super::plan::kept(&reuse, &digest);
+    let exclusion = if keep.is_empty() {
+        String::new()
+    } else {
+        super::plan::exclude(&keep.iter().collect::<Vec<_>>())
+    };
+    if let Some(p) = &a.out {
+        write(p, &exclusion)?;
+    }
+    let mut text = vec![format!(
+        "test-cache launch: environment {}, {} package(s) left out, {} run though a record exists (launched under another environment): {}",
+        digest.get(..12).unwrap_or(&digest),
+        keep.len(),
+        run.len(),
+        if run.is_empty() { "none".to_string() } else { run.join(", ") }
+    )];
+    text.extend(bad.map(|b| format!("::notice::test-cache: {b}")));
+    Ok(Report::new(
+        serde_json::json!({"left_out": keep.len(), "ran": run.len()}),
+        text.join("\n"),
+    ))
 }
 
 /// The step whose log carries a job's shadow line.
@@ -1079,6 +1172,12 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
         Ok(None) => return not_measured(format!("run {id} does not exist")),
         Err(e) => return not_measured(format!("run {id} could not be read: {e}")),
     };
+    if run.run_attempt > 1 {
+        return not_measured(format!(
+            "run {id} is a rerun (attempt {}): the logs of its earlier attempts are not read",
+            run.run_attempt
+        ));
+    }
     if run.workflow() != "ci.yml"
         || crate::ci_runs::role::of_run(&run) != crate::ci_runs::role::Role::Landing
         || run.conclusion != "success"
@@ -1115,28 +1214,28 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
     if sum.matched == 0 {
         return not_measured(format!("{summary}: nothing matched a record, so nothing was proven"));
     }
-    // ER-41, "no finding in between": every finished landing run of ci.yml after the first recorded green run and before this one is read,
-    // the red ones included, because a matched target that failed shows in a red run, never in a green one.
-    let first = super::config::Config::read(root)
-        .ok()
-        .and_then(|c| c.switch.green_runs.iter().copied().min())
-        .unwrap_or(id)
-        .min(id);
-    match landing_runs_between(&mut client, first, id) {
-        Ok(runs) => match super::findings_between(&runs, &mut |r| shadow_of_run(&mut client, r)) {
+    // ER-41, "no finding in between": every run after the first recorded green run and before this one is fully read, whatever its workflow
+    // and however it ended, or the window is not measured ([`super::findings_between`]): a matched target that failed shows in a red run.
+    // A configuration that cannot be read is not a window of none: the whole window is not measured (review P3-8).
+    let first = match super::config::Config::read(root) {
+        Ok(c) => c.switch.green_runs.iter().copied().min().unwrap_or(id).min(id),
+        Err(e) => return not_measured(format!("docs/test-cache.toml cannot be read for the window: {e}")),
+    };
+    match runs_between(&mut client, first, id) {
+        Ok(runs) => match super::findings_between(&runs, &mut |r| record_jobs(&mut client, r)) {
             Ok(bad) if bad.is_empty() => {}
             Ok(bad) => {
                 return Ok(Report::new(
                     serde_json::json!({"verdict": "finding", "run": id, "between": bad}),
                     format!(
-                        "::error::ci test-cache shadow-run: landing run(s) {bad:?} between run {first} and run {id} show a matched target that failed: the key misses an input; the switch stays off."
+                        "::error::ci test-cache shadow-run: run(s) {bad:?} between run {first} and run {id} show a matched target that failed: the key misses an input; the switch stays off."
                     ),
                 )
                 .with_exit(Exit::Findings));
             }
-            Err(why) => return not_measured(format!("the landing runs between {first} and {id}: {why}")),
+            Err(why) => return not_measured(format!("the runs between {first} and {id}: {why}")),
         },
-        Err(why) => return not_measured(format!("the landing runs between {first} and {id} could not be listed: {why}")),
+        Err(why) => return not_measured(format!("the runs between {first} and {id} could not be listed: {why}")),
     }
     let mut text = format!("test-cache shadow-run: clean: {summary}");
     if a.write {
@@ -1156,25 +1255,53 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
 
 /// The shadow lines of every record job of run `id`, summed (`Ok(None)`: no job printed one).
 fn shadow_of_run(client: &mut crate::ci_runs::client::Client, id: u64) -> Result<Option<(usize, super::Shadow)>, String> {
-    let jobs = client
-        .timed_jobs(id)
-        .map_err(|e| format!("the jobs could not be read: {e}"))?
-        .ok_or_else(|| "it has no job list".to_string())?;
-    let mut logs = Vec::new();
-    // per-item: one log per record job of one run
-    for j in jobs.iter().filter(|j| j.steps.iter().any(|(n, _)| n == RECORD_STEP)) {
-        match client.log(j.id) {
-            Ok(Some(l)) => logs.push(l),
-            Ok(None) => return Err(format!("job {} has no log", j.id)),
-            Err(e) => return Err(format!("the log of job {} could not be read: {e}", j.id)),
-        }
+    let jobs = record_jobs(client, id)?;
+    let mut lines = 0;
+    let mut sum = super::Shadow::default();
+    for j in jobs.iter().filter_map(|j| j.shadow.as_ref()) {
+        lines += 1;
+        sum.matched += j.matched;
+        sum.passed += j.passed;
+        sum.findings.extend(j.findings.iter().cloned());
     }
-    super::read_shadow(&logs)
+    Ok((lines > 0).then_some((lines, sum)))
 }
 
-/// The finished landing runs of `ci.yml` with an id strictly between `first` and `last`, with their conclusions (newest page first; stops
-/// at the page that holds an id at or below `first`). Cancelled and skipped runs ran no record step and are left out.
-fn landing_runs_between(client: &mut crate::ci_runs::client::Client, first: u64, last: u64) -> Result<Vec<(u64, String)>, String> {
+/// The record jobs of run `id` (the jobs with the record step that did not end skipped), each with its shadow line read.
+fn record_jobs(client: &mut crate::ci_runs::client::Client, id: u64) -> Result<Vec<super::RecordJob>, String> {
+    let jobs = client
+        .timed_jobs(id)
+        .map_err(|e| format!("the jobs of run {id} could not be read: {e}"))?
+        .ok_or_else(|| format!("run {id} has no job list"))?;
+    let mut out = Vec::new();
+    // per-item: one log per record job of one run
+    for j in jobs
+        .iter()
+        .filter(|j| j.outcome != crate::job_outcome::JobOutcome::Skipped && j.steps.iter().any(|(n, _)| n == RECORD_STEP))
+    {
+        let passed = j.outcome == crate::job_outcome::JobOutcome::Passed;
+        let log = match client.log(j.id) {
+            Ok(Some(l)) => l,
+            // A job that never ran has no log: it did not pass and printed nothing, which the window rule reads as not measured.
+            Ok(None) if !passed => String::new(),
+            Ok(None) => return Err(format!("job {} of run {id} has no log", j.id)),
+            Err(e) => return Err(format!("the log of job {} of run {id} could not be read: {e}", j.id)),
+        };
+        let shadow = super::read_shadow(&[log])
+            .map_err(|e| format!("job {} of run {id}: {e}", j.id))?
+            .map(|(_, s)| s);
+        out.push(super::RecordJob {
+            name: j.name.clone(),
+            passed,
+            shadow,
+        });
+    }
+    Ok(out)
+}
+
+/// Every run with an id strictly between `first` and `last`, whatever its workflow, branch or conclusion (newest page first; stops at the page
+/// that holds an id at or below `first`). Which of them have a record step is read from their jobs, not guessed from the workflow's name.
+fn runs_between(client: &mut crate::ci_runs::client::Client, first: u64, last: u64) -> Result<Vec<super::WindowRun>, String> {
     let mut out = Vec::new();
     for page in 1..=40u32 {
         let p = client.runs_page(page)?;
@@ -1185,13 +1312,12 @@ fn landing_runs_between(client: &mut crate::ci_runs::client::Client, first: u64,
         for r in &p.runs {
             if r.id <= first {
                 reached = true;
-            } else if r.id < last
-                && r.workflow() == "ci.yml"
-                && r.finished()
-                && !matches!(r.conclusion.as_str(), "cancelled" | "skipped")
-                && crate::ci_runs::role::of_run(r) == crate::ci_runs::role::Role::Landing
-            {
-                out.push((r.id, r.conclusion.clone()));
+            } else if r.id < last {
+                out.push(super::WindowRun {
+                    id: r.id,
+                    finished: r.finished(),
+                    attempt: r.run_attempt,
+                });
             }
         }
         if reached {

@@ -40,6 +40,9 @@ pub struct Record {
     pub at: u64,
     /// The runner's OS build as observed: reported, not keyed (decision D5).
     pub os_build: String,
+    /// The digest of the environment the tests were launched with ([`super::launch_env`]); empty when the step that writes it did not run, and
+    /// then the record is never reused (ER-33).
+    pub launch_env: String,
 }
 
 impl Record {
@@ -47,7 +50,7 @@ impl Record {
     pub fn json(&self) -> Value {
         json!({"schema": SCHEMA, "key": self.key, "target": self.target, "class": self.class.0, "verdict": "pass", "filter": self.filter,
                "run": self.run, "job": self.job, "attempt": self.attempt, "ref": self.git_ref, "commit": self.commit, "tests": self.tests, "secs": self.secs, "at": self.at,
-               "os_build": self.os_build})
+               "os_build": self.os_build, "launch_env": self.launch_env})
     }
 
     /// The record out of `text`, when it is a pass record of this schema for exactly this key, target and class.
@@ -73,6 +76,7 @@ impl Record {
             secs: v["secs"].as_f64().unwrap_or(0.0),
             at: v["at"].as_u64().unwrap_or(0),
             os_build: s("os_build"),
+            launch_env: s("launch_env"),
         })
     }
 

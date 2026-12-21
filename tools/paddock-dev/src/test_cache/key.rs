@@ -5,7 +5,11 @@
 use crate::input_hash::digest;
 
 /// Bumped when the key or the record changes: an older record is then never read.
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
+
+/// The runner classes whose records are reused: the Linux jobs run in the pinned CI image, so their tools are what the key says they are.
+/// macOS and Windows are hosts (see [`super::trust::reusable_class_check`]).
+pub const REUSED_CLASSES: &[&str] = &["Linux-X64"];
 
 /// The runner class of a record: an OS and an architecture, as CI names its runners (`Linux-X64`, `macOS-ARM64`, `Windows-X64`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

@@ -19,6 +19,7 @@ pub mod config;
 mod declared_tests;
 pub mod held;
 pub mod key;
+pub mod launch_env;
 pub mod plan;
 pub mod probe;
 pub mod reasons;
@@ -349,6 +350,8 @@ pub struct RunMeta {
     pub at: u64,
     /// The runner's OS build, reported.
     pub os_build: String,
+    /// The digest of the environment the tests were launched with ([`launch_env::of_process`], read from the file the Tests step wrote).
+    pub launch_env: String,
 }
 
 /// The records a nextest log proves, and no others (ADR 0116 §3, ER-12, ER-33): one per candidate whose package ran in the log with
@@ -379,6 +382,7 @@ pub fn records_from_log(log: &str, cands: &[Candidate], cfg: &Config, class: &Ru
             secs: 0.0,
             at: m.at,
             os_build: m.os_build.clone(),
+            launch_env: m.launch_env.clone(),
         })
         .collect()
 }
@@ -532,27 +536,62 @@ pub fn read_shadow(logs: &[String]) -> Result<Option<(usize, Shadow)>, String> {
     Ok((lines > 0).then_some((lines, sum)))
 }
 
-/// The landing runs between two recorded green ones that carried a soundness finding (ER-41: "no finding in between"): `runs` are the
-/// finished landing runs of `ci.yml` strictly between the first recorded run and the one being recorded, red ones included (a red run is
-/// where a matched target that failed shows), and `read` gives a run's shadow lines (`Ok(None)`: none printed). A run whose lines cannot be
-/// read, or that printed none although it failed, is an error (not measured, ER-33), never a clean run. Returns the ids with a finding.
-pub fn findings_between(
-    runs: &[(u64, String)],
-    read: &mut dyn FnMut(u64) -> Result<Option<(usize, Shadow)>, String>,
-) -> Result<Vec<u64>, String> {
+/// A run of the window between the first recorded green run and the one being recorded, as far as the rule needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowRun {
+    /// The run's id.
+    pub id: u64,
+    /// Whether it is over.
+    pub finished: bool,
+    /// Which attempt it is on (a rerun is another attempt: the earlier attempts' logs are not what is read).
+    pub attempt: u64,
+}
+
+/// A job of a window run that has the record step: whether it passed, and the shadow line its log printed (`None`: no line).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordJob {
+    /// The job's display name.
+    pub name: String,
+    /// Whether the job ended `success`.
+    pub passed: bool,
+    /// The shadow line of its log.
+    pub shadow: Option<Shadow>,
+}
+
+/// The runs of the window that carried a soundness finding (ER-41: "no finding in between"). One rule: every run of the window is fully read,
+/// or the whole window is not measured (`Err`, ER-33). The window holds every run between the two, whatever its workflow (a nightly or a
+/// trial run has a record step too) and however it ended. A run is not fully read when it is unfinished, is a rerun (attempt above 1), when
+/// its jobs cannot be listed, or when a job with a record step did not pass and printed no shadow line (a red or cancelled job may have
+/// failed before its record step: it cannot be called clean). A passed job with no line is a cache job the plan skipped: nothing to measure.
+/// `read` lists a run's record jobs (a job the run skipped is not one).
+pub fn findings_between(runs: &[WindowRun], read: &mut dyn FnMut(u64) -> Result<Vec<RecordJob>, String>) -> Result<Vec<u64>, String> {
     let mut bad = Vec::new();
-    for (id, conclusion) in runs {
-        match read(*id)? {
-            Some((_, sum)) if !sum.findings.is_empty() => bad.push(*id),
-            Some(_) => {}
-            // A green run with a record step and no line is a run whose cache job was skipped by the plan (nothing to measure); a red
-            // one may have failed before its record step: neither is a finding, but a red run with no line cannot be called clean.
-            None if conclusion == "success" => {}
-            None => {
-                return Err(format!(
-                    "landing run {id} ({conclusion}) printed no `test-cache shadow:` line, so its findings are not known"
-                ));
+    for r in runs {
+        if !r.finished {
+            return Err(format!("run {} has not finished, so its record steps are not all read", r.id));
+        }
+        if r.attempt > 1 {
+            return Err(format!(
+                "run {} is a rerun (attempt {}): the logs of its earlier attempts are not read",
+                r.id, r.attempt
+            ));
+        }
+        let jobs = read(r.id)?;
+        let mut found = false;
+        for j in &jobs {
+            match &j.shadow {
+                Some(s) => found |= !s.findings.is_empty(),
+                None if j.passed => {}
+                None => {
+                    return Err(format!(
+                        "job `{}` of run {} did not pass and printed no `test-cache shadow:` line, so its findings are not known",
+                        j.name, r.id
+                    ));
+                }
             }
+        }
+        if found {
+            bad.push(r.id);
         }
     }
     Ok(bad)

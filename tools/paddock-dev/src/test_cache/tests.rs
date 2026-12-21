@@ -91,6 +91,7 @@ fn rec(c: &Candidate, class: &RunnerClass, at: u64) -> Record {
         secs: 1.5,
         at,
         os_build: String::new(),
+        launch_env: String::new(),
     }
 }
 
@@ -275,6 +276,7 @@ fn a_failed_lookup_in_the_record_step_is_named_and_writes_nothing() {
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     };
     let log = [
         "    Starting 1 test across 1 binaries",
@@ -351,6 +353,7 @@ fn the_record_step_never_replaces_a_trusted_or_undecided_record_and_names_the_un
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     };
     let log = [
         "    Starting 5 tests across 5 binaries",
@@ -426,6 +429,7 @@ fn a_record_step_whose_lookup_failed_says_so_and_counts_its_held_records_under_i
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     };
     let log = [
         "    Starting 2 tests across 2 binaries",
@@ -483,6 +487,7 @@ fn the_record_line_counts_what_the_leg_did_not_run_and_names_blind_never_and_dir
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     };
     let log = [
         "    Starting 3 tests across 3 binaries",
@@ -605,6 +610,7 @@ fn a_key_whose_lookup_failed_runs_that_target_only_and_the_others_keep_their_ans
         commit: "c".into(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     };
     let log = [
         "    Starting 3 tests across 3 binaries",
@@ -1212,6 +1218,7 @@ fn record_stores_a_package_only_when_all_its_tests_passed_first_time_in_a_whole_
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     };
     let mut dirty = cand("dirty", "h");
     dirty.dirty = true;
@@ -1257,82 +1264,90 @@ fn leg(os: &str, packages: &str, filter: &str) -> serde_json::Value {
 
 fn reuse_plan() -> super::plan::ReusePlan {
     super::plan::ReusePlan::parse(
-        r#"{"macOS-ARM64": {"": {"a": "rust:crates/a@macOS-ARM64 from run 8635", "b": "rust:crates/b@macOS-ARM64 from run 8635"},
-                            "test(/^ci_host::/)": {"c": "rust:crates/c@macOS-ARM64 from run 8635"}},
-            "Linux-X64": {"": {"a": "rust:crates/a@Linux-X64 from run 8635"}}}"#,
+        r#"{"Linux-X64": {"": {"a": {"note": "rust:crates/a@Linux-X64 from run 8635", "env": "ea"},
+                              "b": {"note": "rust:crates/b@Linux-X64 from run 8635", "env": "eb"}},
+                          "test(/^ci_host::/)": {"c": {"note": "rust:crates/c@Linux-X64 from run 8635", "env": "ec"}}},
+            "macOS-ARM64": {"": {"a": {"note": "rust:crates/a@macOS-ARM64 from run 8635", "env": "ea"}}}}"#,
     )
     .unwrap()
 }
 
+/// The launch environments of a leg's `test_cache_env` (a JSON object written as a string).
+fn env_of(leg: &serde_json::Value) -> std::collections::BTreeMap<String, String> {
+    serde_json::from_str(leg["test_cache_env"].as_str().unwrap()).unwrap()
+}
+
 #[test]
-fn a_whole_workspace_leg_gets_an_exclusion_and_keeps_its_filter_empty_so_the_run_stays_whole() {
+fn a_whole_workspace_leg_gets_the_launch_environments_of_its_records_and_keeps_its_filter_empty() {
     let applied = super::plan::apply(
-        vec![leg("macos-latest", "", ""), leg("windows-latest", "", "")],
-        "crate",
+        vec![leg("ubuntu-latest", "", ""), leg("windows-latest", "", "")],
+        "paddock-dev",
         &reuse_plan(),
-        false,
+        true,
     );
-    assert_eq!(applied.legs[0]["test_cache_exclude"], "not (package(=a) | package(=b))");
+    assert_eq!(
+        env_of(&applied.legs[0]),
+        std::collections::BTreeMap::from([("a".to_string(), "ea".to_string()), ("b".to_string(), "eb".to_string())])
+    );
     assert_eq!(
         applied.legs[0]["test_filter"], "",
         "the declared filter is untouched: `whole` stays true"
     );
     assert!(
-        applied.legs[1].get("test_cache_exclude").is_none(),
-        "no record for Windows: nothing excluded"
+        applied.legs[1].get("test_cache_env").is_none(),
+        "no record for Windows: nothing planned"
     );
-    assert_eq!(applied.reused["crate@macos-latest"].len(), 2);
-    assert!(!applied.reused.contains_key("crate@windows-latest"));
+    assert_eq!(applied.reused["paddock-dev@ubuntu-latest"].len(), 2);
+    assert!(!applied.reused.contains_key("paddock-dev@windows-latest"));
 }
 
 #[test]
-fn a_package_list_leg_loses_the_reused_packages_and_ends_when_none_is_left() {
-    let some = super::plan::apply(vec![leg("macos-latest", "a c", "")], "crate", &reuse_plan(), false);
-    assert_eq!(some.legs[0]["test_packages"], "c");
-    assert_eq!(some.legs[0]["test_skip"], "");
-    let all = super::plan::apply(vec![leg("macos-latest", "a b", "")], "crate", &reuse_plan(), false);
-    assert_eq!(all.legs[0]["test_packages"], "");
-    assert_eq!(
-        all.legs[0]["test_skip"], "true",
-        "nothing left to test on this runner: said, never an empty list (which means everything)"
-    );
-    let none = super::plan::apply(vec![leg("macos-latest", "c", "")], "crate", &reuse_plan(), false);
-    assert_eq!(none.legs[0], leg("macos-latest", "c", ""));
-    assert!(none.reused.is_empty());
+fn a_host_class_is_never_planned_even_when_the_plan_file_names_it() {
+    // review P1-2: the macOS entry of the file is not read; only the classes whose tools the image pins are.
+    let applied = super::plan::apply(vec![leg("macos-latest", "", "")], "paddock-dev", &reuse_plan(), true);
+    assert_eq!(applied.legs[0], leg("macos-latest", "", ""));
+    assert!(applied.reused.is_empty());
+}
+
+#[test]
+fn a_package_list_leg_is_left_alone_because_it_cannot_add_a_package_back() {
+    let list = super::plan::apply(vec![leg("ubuntu-latest", "a c", "")], "paddock-dev", &reuse_plan(), true);
+    assert_eq!(list.legs[0], leg("ubuntu-latest", "a c", ""));
+    assert!(list.reused.is_empty());
 }
 
 #[test]
 fn a_filtered_leg_reuses_only_a_pass_of_its_own_filter() {
-    // The leg's filter has an entry: its package is left out, the filter stays (the run stays declared as it was).
-    let same = super::plan::apply(vec![leg("macos-latest", "c", "test(/^ci_host::/)")], "crate", &reuse_plan(), false);
-    assert_eq!(same.legs[0]["test_skip"], "true", "the only package has a pass under this filter");
-    assert_eq!(same.legs[0]["test_filter"], "test(/^ci_host::/)");
-    assert_eq!(same.reused["crate@macos-latest"].len(), 1);
-    // The spelling of the filter is not part of it.
-    let spaced = super::plan::apply(
-        vec![leg("macos-latest", "c", "  test(/^ci_host::/) ")],
-        "crate",
-        &reuse_plan(),
-        false,
-    );
-    assert_eq!(spaced.legs[0]["test_skip"], "true");
-    // Another filter finds no pass: the unfiltered pass of `a` does not stand in for a filtered run, nor the other way round.
-    let other = super::plan::apply(vec![leg("macos-latest", "a c", "test(/^other::/)")], "crate", &reuse_plan(), false);
-    assert_eq!(other.legs[0], leg("macos-latest", "a c", "test(/^other::/)"));
-    assert!(other.reused.is_empty());
-    let whole = super::plan::apply(vec![leg("macos-latest", "c", "")], "crate", &reuse_plan(), false);
-    assert!(
-        whole.reused.is_empty(),
-        "the filtered pass of `c` is not a pass of the whole package"
-    );
-    // A one-crate workspace (no package list): an exclusion, which the step ANDs with the leg's filter.
-    let ws = super::plan::apply(
-        vec![leg("macos-latest", "", "test(/^ci_host::/)")],
+    let same = super::plan::apply(
+        vec![leg("ubuntu-latest", "", "test(/^ci_host::/)")],
         "paddock-dev",
         &reuse_plan(),
         true,
     );
-    assert_eq!(ws.legs[0]["test_cache_exclude"], "not (package(=c))");
+    assert_eq!(env_of(&same.legs[0]).keys().collect::<Vec<_>>(), ["c"]);
+    assert_eq!(same.legs[0]["test_filter"], "test(/^ci_host::/)");
+    // The spelling of the filter is not part of it.
+    let spaced = super::plan::apply(
+        vec![leg("ubuntu-latest", "", "  test(/^ci_host::/) ")],
+        "paddock-dev",
+        &reuse_plan(),
+        true,
+    );
+    assert_eq!(env_of(&spaced.legs[0]).keys().collect::<Vec<_>>(), ["c"]);
+    // Another filter finds no pass: the unfiltered pass of `a` does not stand in for a filtered run, nor the other way round.
+    let other = super::plan::apply(
+        vec![leg("ubuntu-latest", "", "test(/^other::/)")],
+        "paddock-dev",
+        &reuse_plan(),
+        true,
+    );
+    assert_eq!(other.legs[0], leg("ubuntu-latest", "", "test(/^other::/)"));
+    assert!(other.reused.is_empty());
+    let whole = super::plan::apply(vec![leg("ubuntu-latest", "", "")], "paddock-dev", &reuse_plan(), true);
+    assert!(
+        !env_of(&whole.legs[0]).contains_key("c"),
+        "the filtered pass of `c` is not a pass of the whole package"
+    );
 }
 
 #[test]
@@ -1340,28 +1355,108 @@ fn the_coverage_run_and_a_leg_with_nothing_to_test_are_left_alone() {
     // The crate job's Linux leg runs no tests (the coverage job does, uncached, D4).
     let linux_crate = super::plan::apply(vec![leg("ubuntu-latest", "", "")], "crate", &reuse_plan(), false);
     assert!(linux_crate.reused.is_empty());
-    // The same Linux leg of paddock-dev runs its tests plainly, so it is cacheable there.
-    let linux_dev = super::plan::apply(vec![leg("ubuntu-latest", "", "")], "paddock-dev", &reuse_plan(), true);
-    assert_eq!(linux_dev.legs[0]["test_cache_exclude"], "not (package(=a))");
-    let mut skip = leg("macos-latest", "a", "");
+    let mut skip = leg("ubuntu-latest", "", "");
     skip["test_skip"] = serde_json::json!("true");
-    assert!(super::plan::apply(vec![skip], "crate", &reuse_plan(), false).reused.is_empty());
+    assert!(super::plan::apply(vec![skip], "paddock-dev", &reuse_plan(), true).reused.is_empty());
 }
 
 #[test]
 fn a_plan_file_that_is_not_a_class_package_note_map_is_refused() {
     for bad in [
         "[]",
-        "{\"macOS-ARM64\": []}",
-        "{\"macOS-ARM64\": {\"\": []}}",
-        "{\"macOS-ARM64\": {\"\": {\"a\": \"\"}}}",
-        "{\"macOS-ARM64\": {\"a\": \"note\"}}",
+        "{\"Linux-X64\": []}",
+        "{\"Linux-X64\": {\"\": []}}",
+        "{\"Linux-X64\": {\"\": {\"a\": \"a note, no environment\"}}}",
+        "{\"Linux-X64\": {\"\": {\"a\": {\"note\": \"n\", \"env\": \"\"}}}}",
+        "{\"Linux-X64\": {\"\": {\"a\": {\"note\": \"\", \"env\": \"e\"}}}}",
+        "{\"Linux-X64\": {\"a\": \"note\"}}",
         "not json",
     ] {
         assert!(super::plan::ReusePlan::parse(bad).is_err(), "{bad}");
     }
     let p = reuse_plan();
     assert_eq!(super::plan::ReusePlan::parse(&p.json().to_string()).unwrap(), p);
+}
+
+/// Review P1-1, the leg side: a package is left out only when its record's tests were launched with the environment this launch has.
+#[test]
+fn a_leg_leaves_out_only_the_packages_recorded_under_its_own_launch_environment() {
+    let reuse = std::collections::BTreeMap::from([("a".to_string(), "e1".to_string()), ("b".to_string(), "e2".to_string())]);
+    assert_eq!(super::plan::kept(&reuse, "e1"), (vec!["a".to_string()], vec!["b".to_string()]));
+    assert_eq!(
+        super::plan::kept(&reuse, "e3").0,
+        Vec::<String>::new(),
+        "another environment keeps nothing"
+    );
+    assert_eq!(
+        super::plan::kept(&reuse, "").0,
+        Vec::<String>::new(),
+        "no launch environment keeps nothing (ER-33)"
+    );
+    let none = std::collections::BTreeMap::new();
+    assert_eq!(super::plan::kept(&none, "e1"), (vec![], vec![]));
+}
+
+mod launch_env {
+    use super::super::launch_env::{digest_of, is_per_run};
+
+    fn vars(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter().map(|(k, x)| (k.to_string(), x.to_string())).collect()
+    }
+
+    #[test]
+    fn a_header_env_a_job_env_and_an_exported_variable_each_move_the_digest() {
+        let base = vars(&[("CARGO_TERM_COLOR", "always"), ("PADDOCK_CI_KIT", "")]);
+        let d = digest_of(&base);
+        assert_eq!(d, digest_of(&base), "stable");
+        // The header's `env:` (PADDOCK_CI_KIT), a job's `env:` (CARGO_TERM_COLOR) and a GITHUB_ENV export (RUSTUP_TOOLCHAIN) all arrive as
+        // variables of the launching process: a changed or added one is another digest.
+        for (what, v) in [
+            ("a job env changed", vars(&[("CARGO_TERM_COLOR", "never"), ("PADDOCK_CI_KIT", "")])),
+            (
+                "a variable exported to GITHUB_ENV",
+                vars(&[("CARGO_TERM_COLOR", "always"), ("RUSTUP_TOOLCHAIN", "1.100.0")]),
+            ),
+            (
+                "a variable of the image",
+                vars(&[("CARGO_TERM_COLOR", "always"), ("RUST_BACKTRACE", "1")]),
+            ),
+        ] {
+            assert_ne!(digest_of(&v), d, "{what}");
+        }
+        // Order is not a difference.
+        assert_eq!(
+            digest_of(&vars(&[("B", "2"), ("A", "1")])),
+            digest_of(&vars(&[("A", "1"), ("B", "2")]))
+        );
+    }
+
+    #[test]
+    fn the_variables_that_differ_in_every_run_are_not_in_the_digest() {
+        let d = digest_of(&vars(&[("A", "1")]));
+        for name in [
+            "GITHUB_RUN_ID",
+            "GITHUB_SHA",
+            "GITHUB_RUN_ATTEMPT",
+            "RUNNER_TEMP",
+            "TMPDIR",
+            "PADDOCK_DISPATCH_ID",
+            "PADDOCK_CI_SLOT",
+            "BUILD_INPUTS_TOKEN",
+            "PADDOCK_TEST_CACHE_SECRET",
+            "INPUT_ROOT",
+        ] {
+            assert!(is_per_run(name), "{name} is declared per run");
+            assert_eq!(
+                digest_of(&vars(&[("A", "1"), (name, "other")])),
+                d,
+                "{name} does not move the digest"
+            );
+        }
+        // Positive control: a name that is not declared does move it.
+        assert!(!is_per_run("RUSTFLAGS"));
+        assert_ne!(digest_of(&vars(&[("A", "1"), ("RUSTFLAGS", "-D warnings")])), d);
+    }
 }
 
 #[test]
@@ -1454,6 +1549,7 @@ fn every_reader_of_the_test_outcome_handles_passed_failed_and_not_seen() {
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     };
     let recs = records_from_log(&log, &[a, b, c], &cfg(), &RunnerClass::here(), "", &meta);
     assert_eq!(recs.iter().map(|r| r.target.as_str()).collect::<Vec<_>>(), vec!["rust:a"]);
@@ -1614,6 +1710,7 @@ fn a_target_with_a_read_the_graph_cannot_resolve_is_never_reused_and_says_why() 
         commit: String::new(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     };
     a.target.package = "nxflaky".into();
     assert_eq!(
@@ -1649,6 +1746,7 @@ fn a_filtered_host_leg_records_under_its_filter_and_an_identical_one_reuses_but_
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     };
     let put = records_from_log(&log, std::slice::from_ref(&a), &cfg(), &class, filter, &meta);
     assert_eq!(put.len(), 1, "a filtered leg records the package it ran");
@@ -2059,6 +2157,7 @@ fn run_meta() -> RunMeta {
         commit: "c".into(),
         at: NOW,
         os_build: String::new(),
+        launch_env: String::new(),
     }
 }
 
@@ -2366,37 +2465,101 @@ fn the_repository_switch_follows_its_recorded_runs_and_can_be_rolled_back() {
     assert_eq!(with("11340, 11379"), Mode::On, "two runs switch it on");
 }
 
-/// ER-41 "no finding in between": a red landing run between the recorded runs whose lines show a matched target that failed blocks the switch,
-/// a red run without findings does not, and a run whose lines are unknown is not measured (never clean).
+/// ER-41 "no finding in between", one rule (review P2-4 to P3-8): every run of the window is fully read, or the whole window is not measured.
 #[test]
-fn a_finding_in_a_red_landing_run_between_the_recorded_runs_is_found() {
-    let finding = |n: usize| {
-        Some((
-            1,
-            Shadow {
-                matched: 3,
-                passed: 3 - n,
-                findings: (0..n).map(|i| format!("finding {i}")).collect(),
-            },
-        ))
+fn every_run_of_the_window_is_fully_read_or_the_window_is_not_measured() {
+    use super::{RecordJob, WindowRun};
+    let shadow = |n: usize| Shadow {
+        matched: 3,
+        passed: 3 - n,
+        findings: (0..n).map(|i| format!("finding {i}")).collect(),
     };
-    let runs = vec![
-        (11350, "failure".to_string()),
-        (11360, "failure".to_string()),
-        (11370, "success".to_string()),
+    let job = |name: &str, passed: bool, line: Option<Shadow>| RecordJob {
+        name: name.to_string(),
+        passed,
+        shadow: line,
+    };
+    let run = |id: u64, finished: bool, attempt: u64| WindowRun { id, finished, attempt };
+    // (what, the run, the jobs its record steps gave, the answer)
+    type Answer = Result<Vec<u64>, &'static str>;
+    let cases: Vec<(&str, WindowRun, Vec<RecordJob>, Answer)> = vec![
+        (
+            "a clean run",
+            run(1, true, 1),
+            vec![job("crate", true, Some(shadow(0)))],
+            Ok(vec![]),
+        ),
+        (
+            "a red run that shows a finding",
+            run(2, true, 1),
+            vec![job("crate", false, Some(shadow(1)))],
+            Ok(vec![2]),
+        ),
+        (
+            "a red run without a finding",
+            run(3, true, 1),
+            vec![job("crate", false, Some(shadow(0)))],
+            Ok(vec![]),
+        ),
+        (
+            "a passed job the plan left without a line",
+            run(4, true, 1),
+            vec![job("crate", true, None)],
+            Ok(vec![]),
+        ),
+        (
+            "a run with no record step at all (another workflow)",
+            run(5, true, 1),
+            vec![],
+            Ok(vec![]),
+        ),
+        (
+            "an unfinished run",
+            run(6, false, 1),
+            vec![job("crate", true, Some(shadow(0)))],
+            Err("has not finished"),
+        ),
+        ("a rerun", run(7, true, 2), vec![job("crate", true, Some(shadow(0)))], Err("rerun")),
+        (
+            "a failed job that printed no line",
+            run(8, true, 1),
+            vec![job("crate", false, None)],
+            Err("printed no"),
+        ),
+        (
+            "a cancelled job that printed no line",
+            run(9, true, 1),
+            vec![job("crate", false, None)],
+            Err("printed no"),
+        ),
+        (
+            "a clean job beside a failed one with no line",
+            run(10, true, 1),
+            vec![job("a", true, Some(shadow(0))), job("b", false, None)],
+            Err("printed no"),
+        ),
     ];
-    let mut read = |id: u64| -> Result<Option<(usize, Shadow)>, String> { Ok(if id == 11360 { finding(1) } else { finding(0) }) };
-    assert_eq!(super::findings_between(&runs, &mut read).unwrap(), vec![11360]);
-    // Control: the same window with no finding anywhere is clean.
-    let mut quiet = |_: u64| -> Result<Option<(usize, Shadow)>, String> { Ok(finding(0)) };
-    assert!(super::findings_between(&runs, &mut quiet).unwrap().is_empty());
-    // A red run that printed no shadow line cannot be called clean; a green one without a line had no cache job.
-    let mut none = |_: u64| -> Result<Option<(usize, Shadow)>, String> { Ok(None) };
-    assert!(super::findings_between(&runs[..2], &mut none).unwrap_err().contains("11350"));
-    assert!(super::findings_between(&runs[2..], &mut none).unwrap().is_empty());
-    // A run that cannot be read is an error, not a pass.
-    let mut broken = |_: u64| -> Result<Option<(usize, Shadow)>, String> { Err("no log".into()) };
-    assert!(super::findings_between(&runs, &mut broken).is_err());
+    for (what, r, jobs, want) in cases {
+        let mut read = |_: u64| -> Result<Vec<RecordJob>, String> { Ok(jobs.clone()) };
+        let got = super::findings_between(&[r], &mut read);
+        match want {
+            Ok(ids) => assert_eq!(got, Ok(ids), "{what}"),
+            Err(words) => assert!(got.as_ref().is_err_and(|e| e.contains(words)), "{what}: {got:?}"),
+        }
+    }
+    // One unreadable run makes the whole window not measured, whatever the others say; the unfinished one after a finding is still an error.
+    let mut read = |id: u64| -> Result<Vec<RecordJob>, String> {
+        if id == 12 {
+            Err("no log".into())
+        } else {
+            Ok(vec![job("crate", true, Some(shadow(1)))])
+        }
+    };
+    assert!(super::findings_between(&[run(11, true, 1), run(12, true, 1)], &mut read).is_err());
+    assert_eq!(
+        super::findings_between(&[run(11, true, 1), run(13, true, 1)], &mut read),
+        Ok(vec![11, 13])
+    );
 }
 
 /// The CI settings are in the key (ADR 0116 §2, review P1): the same node hash under another job text, another action file, another kit
@@ -2433,6 +2596,40 @@ mod ci_settings {
         digest_of(ws, &files, &|f| m.get(f).cloned())
     }
 
+    /// Review P1-1: the workflow header's `env:` reaches every job, so a change there is another key.
+    #[test]
+    fn a_change_of_the_workflow_headers_env_is_another_digest() {
+        let with = |v: &str| CI.replace("name: ci\n", &format!("name: ci\nenv:\n  PADDOCK_X: {v}\n"));
+        let a = digest(&tree(&[(".gitea/workflows/ci.yml", &with("1"))]), "crates").unwrap();
+        let b = digest(&tree(&[(".gitea/workflows/ci.yml", &with("2"))]), "crates").unwrap();
+        assert_ne!(a, b, "the header is in the key");
+        assert_ne!(
+            a,
+            digest(&tree(&[]), "crates").unwrap(),
+            "a header with an env differs from one without"
+        );
+    }
+
+    /// Review P3-9: a tracked settings file that cannot be read is an error (the target is blind), never a setting left out of the key.
+    #[test]
+    fn a_pin_file_or_an_apps_workflow_that_cannot_be_read_is_an_error() {
+        for gone in ["rust-toolchain.toml", ".nvmrc"] {
+            let mut m = tree(&[]);
+            m.remove(gone);
+            let files: Vec<String> = m.keys().cloned().chain([gone.to_string()]).collect();
+            let got = digest_of("crates", &files, &|f| m.get(f).cloned());
+            assert!(got.is_err_and(|e| e.contains(gone)), "{gone}");
+        }
+        let ci = CI.replace("  ui:", "  app:\n    steps:\n      - run: app\n  ui:");
+        let m = tree(&[(".gitea/workflows/ci.yml", &ci)]);
+        let files: Vec<String> = m.keys().cloned().collect();
+        let got = digest_of("apps/debrief", &files, &|f| m.get(f).cloned());
+        assert!(
+            got.is_err_and(|e| e.contains("debrief.yml")),
+            "an app whose own workflow is missing"
+        );
+    }
+
     #[test]
     fn a_change_to_what_a_jobs_tests_run_under_is_another_digest() {
         let base = digest(&tree(&[]), "crates").unwrap();
@@ -2460,10 +2657,23 @@ mod ci_settings {
         let plan = CI.replace("run: plan", "run: plan again");
         assert_eq!(digest(&tree(&[(".gitea/workflows/ci.yml", &ui)]), "crates").unwrap(), base);
         assert_eq!(digest(&tree(&[(".gitea/workflows/ci.yml", &plan)]), "crates").unwrap(), base);
-        // The same change does move the ui job's own settings, so the table is read, not ignored (positive control).
+        // Positive control (the table is read, not ignored): with a `paddock-dev` job in the file, the same edit of the ui job leaves that
+        // project's digest alone, and an edit of its own job moves it. Without such a job the project is not keyable at all.
         assert!(
             digest(&tree(&[]), "tools/paddock-dev").is_err(),
             "no paddock-dev job in this ci.yml: not keyable"
+        );
+        let with_dev = CI.replace("  ui:", "  paddock-dev:\n    steps:\n      - run: cargo nextest run\n  ui:");
+        let dev = digest(&tree(&[(".gitea/workflows/ci.yml", &with_dev)]), "tools/paddock-dev").unwrap();
+        let ui_edit = with_dev.replace("npm test", "npm run other");
+        assert_eq!(
+            digest(&tree(&[(".gitea/workflows/ci.yml", &ui_edit)]), "tools/paddock-dev").unwrap(),
+            dev
+        );
+        let own_edit = with_dev.replace("cargo nextest run\n", "cargo nextest run --retries 3\n");
+        assert_ne!(
+            digest(&tree(&[(".gitea/workflows/ci.yml", &own_edit)]), "tools/paddock-dev").unwrap(),
+            dev
         );
     }
 
@@ -2506,56 +2716,127 @@ mod ci_settings {
     }
 }
 
-/// The host OS build is compared (ADR 0116 D5, review P1): a record made on another build of the same runner class is refused, a record of a
-/// class this machine cannot see is compared with the class's declared build, and with no declaration it is undecided, never reused.
+/// Review P1-2: the host classes are never reused, and only the class whose tools the image pins is. No half-check of the OS build.
 #[test]
-fn a_record_made_on_another_os_build_is_not_reused() {
-    use super::trust::{Distrust, os_build_check};
-    let here = RunnerClass::of("linux", "x86_64");
-    let mac = RunnerClass::of("macos", "aarch64");
-    let mut r = rec(&cand("crates/a", "h"), &here, NOW);
-    let none = std::collections::BTreeMap::new();
-    r.os_build = "Linux 6.8".into();
-    assert_eq!(os_build_check(&r, &here, "Linux 6.8", &none), Ok(()), "the same build");
-    assert!(matches!(os_build_check(&r, &here, "Linux 6.9", &none), Err(Distrust::Refused(w)) if w.contains("6.8") && w.contains("6.9")));
-    r.os_build = String::new();
-    assert!(
-        matches!(os_build_check(&r, &here, "Linux 6.9", &none), Err(Distrust::Unknown(_))),
-        "a record that names no build"
-    );
-    // A class of another machine: the declaration is the only reference.
-    let mut m = rec(&cand("crates/a", "h"), &mac, NOW);
-    m.os_build = "Darwin 25.1".into();
-    assert!(
-        matches!(os_build_check(&m, &here, "Linux 6.8", &none), Err(Distrust::Unknown(_))),
-        "not seen, not declared"
-    );
-    let declared = std::collections::BTreeMap::from([("macOS-ARM64".to_string(), "Darwin 25.1".to_string())]);
-    assert_eq!(os_build_check(&m, &here, "Linux 6.8", &declared), Ok(()));
-    let newer = std::collections::BTreeMap::from([("macOS-ARM64".to_string(), "Darwin 25.2".to_string())]);
-    assert!(
-        matches!(os_build_check(&m, &here, "Linux 6.8", &newer), Err(Distrust::Refused(_))),
-        "declared build moved on"
-    );
-    // Through the decision: a refused record is a run with its reason, never a reuse.
+fn a_host_class_is_never_reused() {
+    use super::trust::reusable_class_check;
+    let linux = RunnerClass::of("linux", "x86_64");
     let (_d, s) = scratch();
     let c = cand("crates/a", "h");
-    let mut stored = rec(&c, &here, NOW - 60);
-    stored.os_build = "Linux 6.8".into();
-    s.put_many(&[stored]).unwrap();
-    let check = |observed: &'static str| {
-        let (d, _) = decide(std::slice::from_ref(&c), &cfg(), &here, "", &s, NOW, &|r: &Record| {
-            os_build_check(r, &here, observed, &none)
+    for (class, reused) in [
+        (RunnerClass::of("linux", "x86_64"), true),
+        (RunnerClass::of("macos", "aarch64"), false),
+        (RunnerClass::of("windows", "x86_64"), false),
+    ] {
+        let mut stored = rec(&c, &class, NOW - 60);
+        stored.launch_env = "e".into();
+        s.put_many(&[stored.clone()]).unwrap();
+        assert_eq!(reusable_class_check(&stored).is_ok(), reused, "{}", class.0);
+        let (d, _) = decide(std::slice::from_ref(&c), &cfg(), &class, "", &s, NOW, &|r: &Record| {
+            reusable_class_check(r)
         });
-        d
-    };
-    assert!(matches!(check("Linux 6.8")[0], Decision::Reuse(_)));
-    assert!(matches!(&check("Linux 7.0")[0], Decision::Run(Why::Untrusted(w)) if w.contains("OS build")));
-    // The declared table parses and rejects a wrong shape.
-    let with = |t: &str| Config::parse(&format!("{}\n{t}", cfg_text()));
-    assert_eq!(
-        with("[runner_builds]\n\"Linux-X64\" = \"Linux 6.8\"\n").unwrap().runner_builds["Linux-X64"],
-        "Linux 6.8"
+        assert_eq!(matches!(d[0], Decision::Reuse(_)), reused, "{}", class.0);
+        if !reused {
+            assert!(
+                matches!(&d[0], Decision::Run(Why::Untrusted(w)) if w.contains("never reused")),
+                "{}",
+                class.0
+            );
+        }
+    }
+    let _ = linux;
+}
+
+/// Review P1-1, the reader side: a record counts only under the environment it was launched with, and a record or a reader with none counts for nothing.
+#[test]
+fn a_record_launched_under_another_environment_is_not_reused() {
+    use super::trust::{Distrust, launch_env_check};
+    let class = RunnerClass::of("linux", "x86_64");
+    let mut r = rec(&cand("crates/a", "h"), &class, NOW);
+    r.launch_env = "e1".into();
+    assert_eq!(launch_env_check(&r, "e1"), Ok(()));
+    assert!(matches!(launch_env_check(&r, "e2"), Err(Distrust::Refused(_))));
+    assert!(matches!(launch_env_check(&r, ""), Err(Distrust::Refused(_))), "the reader has none");
+    r.launch_env = String::new();
+    assert!(
+        matches!(launch_env_check(&r, "e1"), Err(Distrust::Refused(_))),
+        "the record has none"
     );
-    assert!(with("[runner_builds]\n\"Linux-X64\" = 3\n").is_err());
+    assert!(
+        matches!(launch_env_check(&r, ""), Err(Distrust::Refused(_))),
+        "neither has one: still not a match"
+    );
+}
+
+/// The record carries the launch environment the step handed it, through the one place that makes records.
+#[test]
+fn a_record_carries_the_launch_environment_of_its_run() {
+    let class = RunnerClass::of("linux", "x86_64");
+    let cands = vec![cand("crates/a", "h")];
+    let mut meta = RunMeta {
+        run: "9".into(),
+        job: "crate".into(),
+        attempt: 1,
+        git_ref: "refs/heads/main".into(),
+        commit: "c".into(),
+        at: NOW,
+        os_build: String::new(),
+        launch_env: "env-digest".into(),
+    };
+    let log = [
+        "    Starting 1 test across 1 binaries",
+        "        PASS [   0.010s] ( 1/1) crates/a t::ok",
+        "     Summary [   0.050s] 1 test run: 1 passed, 0 failed, 0 skipped",
+    ]
+    .join("\n");
+    let got = records_from_log(&log, &cands, &cfg(), &class, "", &meta);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].launch_env, "env-digest");
+    meta.launch_env = String::new();
+    assert_eq!(records_from_log(&log, &cands, &cfg(), &class, "", &meta)[0].launch_env, "");
+    let parsed = Record::parse(&got[0].json().to_string(), &got[0].key, &got[0].target, &class).unwrap();
+    assert_eq!(parsed.launch_env, "env-digest", "it survives the store");
+}
+
+/// The `launch` action (review P1-1): it writes the digest the record step reads, and leaves out only what its records' environments allow.
+#[test]
+fn launch_writes_its_environment_and_leaves_out_only_the_packages_recorded_under_it() {
+    use clap::Parser;
+    #[derive(clap::Parser)]
+    struct W {
+        #[command(flatten)]
+        a: super::cmd::TestCacheArgs,
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (env_file, out) = (d.path().join("env"), d.path().join("exclude"));
+    let mine = super::launch_env::of_process();
+    let run = |reuse: &str| {
+        let w = W::parse_from([
+            "t",
+            "launch",
+            "--launch-env-file",
+            env_file.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--reuse-env",
+            reuse,
+        ]);
+        super::cmd::command(&w.a).unwrap()
+    };
+    let r = run(&format!("{{\"a\": \"{mine}\", \"b\": \"another\"}}"));
+    assert_eq!(
+        std::fs::read_to_string(&env_file).unwrap(),
+        mine,
+        "the record step reads the same digest"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        "not (package(=a))",
+        "b was recorded under another environment"
+    );
+    assert!(r.text.contains("1 package(s) left out, 1 run"), "{}", r.text);
+    // An unreadable plan value leaves nothing out and says so.
+    let r = run("{not json");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "");
+    assert!(r.text.contains("cannot be read"), "{}", r.text);
 }

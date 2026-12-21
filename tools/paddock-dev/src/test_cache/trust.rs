@@ -154,38 +154,35 @@ impl From<&str> for Distrust {
     }
 }
 
-/// The OS build check of a record (ADR 0116 decision D5, review P1: the host OS build is compared, not only reported). A record counts only
-/// when the build it ran on is the build the reader's runner of that class has: this machine's own build (`here` and `observed`) when the
-/// record is of this machine's class, else the one `declared` for the class in `docs/test-cache.toml`. A class that is neither (no
-/// observation, no declaration), or a record that names no build, cannot be compared: [`Distrust::Unknown`], never reused and never replaced.
-pub fn os_build_check(
-    r: &Record,
-    here: &super::key::RunnerClass,
-    observed: &str,
-    declared: &std::collections::BTreeMap<String, String>,
-) -> Result<(), Distrust> {
-    let expected = if &r.class == here && !observed.is_empty() {
-        observed
+/// The host classes are never reused (review of `bbab25824e`, P1-2): only a class whose tools the CI image pins ([`super::key::REUSED_CLASSES`])
+/// has a record counted. A macOS or Windows runner is a host whose OS build, compiler and SDK nobody pins, so a pass there says nothing about the
+/// next run on it. A half-check (a `uname` that compares only the kernel) would look like a guard and not be one (YAGNI, ER-33).
+///
+/// What host reuse would need: on macOS the `sw_vers` build and the clang version; on Windows the UBR and the MSVC and SDK versions, each
+/// observed on the reading runner and in the key, with a positive control that a changed one misses.
+pub fn reusable_class_check(r: &Record) -> Result<(), Distrust> {
+    if super::key::REUSED_CLASSES.contains(&r.class.0.as_str()) {
+        Ok(())
     } else {
-        declared.get(&r.class.0).map_or("", String::as_str)
-    };
-    if expected.is_empty() {
-        return Err(Distrust::Unknown(format!(
-            "the OS build of the {} runner is neither observed here nor declared in `runner_builds`",
+        Err(Distrust::Refused(format!(
+            "the {} runner is a host whose tools nobody pins: its records are never reused",
             r.class.0
-        )));
+        )))
     }
-    if r.os_build.is_empty() {
-        return Err(Distrust::Unknown(format!(
-            "the record names no OS build (the {} runner has `{expected}`)",
-            r.class.0
-        )));
+}
+
+/// A record counts only when the environment its tests were launched with is the one the reader launches with ([`super::launch_env`]). A record
+/// with no digest, or a reader with none (the step that writes it did not run), cannot be compared: refused, never reused (ER-33).
+pub fn launch_env_check(r: &Record, launch: &str) -> Result<(), Distrust> {
+    if r.launch_env.is_empty() || launch.is_empty() {
+        return Err(Distrust::Refused(
+            "the environment the tests were launched with is not recorded on one side".into(),
+        ));
     }
-    if r.os_build != expected {
-        return Err(Distrust::Refused(format!(
-            "the record was made on OS build `{}`, the {} runner has `{expected}`",
-            r.os_build, r.class.0
-        )));
+    if r.launch_env != launch {
+        return Err(Distrust::Refused(
+            "the tests were launched with another environment than the one recorded".into(),
+        ));
     }
     Ok(())
 }
