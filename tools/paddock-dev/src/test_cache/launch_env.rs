@@ -11,9 +11,13 @@
 //!
 //! An over-wide environment only costs reuse (a variable that differs in every run keeps the digest moving, so nothing is reused and the
 //! shadow line says `matched 0`); a variable missing from the declared list is added there, in this file, by a change that names the run it
-//! was read from. The list shrinks nothing silently: the test below holds it.
+//! was read from. The tests hold the list.
 
 use crate::input_hash::digest;
+use paddock_ci_config::settings::{
+    PADDOCK_APPROVAL_STAGE_FROM_REF, PADDOCK_DISPATCH_ID, PADDOCK_JOB_NAME, PADDOCK_RUN_ATTEMPT, PADDOCK_TEST_COST_REPORT,
+    PADDOCK_WORKSPACE,
+};
 
 /// Variables that differ in every run or on every runner slot, whatever they hold: the run, the commit, the attempt, the temp paths, the slot's
 /// folders and the per-step files of the runner. Declared once, here.
@@ -61,16 +65,13 @@ pub const PER_RUN: &[&str] = &[
     "TEST_CACHE_ENV",
     "PART_LABEL",
     "RERUN",
-    // Derived from the ref, the dispatch or the slot, never from what the tests are.
-    "PADDOCK_APPROVAL_STAGE_FROM_REF",
-    "PADDOCK_DISPATCH_ID",
-    "PADDOCK_DEV_CI_PACKAGES",
-    "PADDOCK_WORKSPACE",
-    "PADDOCK_TEST_COST_REPORT",
-    "PADDOCK_JOB_NAME",
-    "PADDOCK_JOB_ABORTED",
-    "PADDOCK_RUN_ATTEMPT",
-    "CARGO_TARGET_DIR",
+    // Derived from the ref, the dispatch or the slot, never from what the tests are; named through their declarations (C175).
+    PADDOCK_APPROVAL_STAGE_FROM_REF.name,
+    PADDOCK_DISPATCH_ID.name,
+    PADDOCK_WORKSPACE.name,
+    PADDOCK_TEST_COST_REPORT.name,
+    PADDOCK_JOB_NAME.name,
+    PADDOCK_RUN_ATTEMPT.name,
 ];
 
 /// Variables whose name starts with one of these differ per slot, per step or per run (the slot's lanes and folders, the sccache state, an
@@ -80,6 +81,11 @@ pub const PER_RUN_PREFIXES: &[&str] = &[
     "PADDOCK_CI_",
     "PADDOCK_SCCACHE_",
     "PADDOCK_TEST_CACHE_",
+    // The job's own bookkeeping (its name, its abort flag) and the ref-dependent download tier.
+    "PADDOCK_JOB_",
+    "PADDOCK_DEV_CI_",
+    // The build folder, set as a variable by an action: a per-slot path.
+    "CARGO_TARGET_",
     "RUNNER_",
     "GITEA_",
     "ACTIONS_",

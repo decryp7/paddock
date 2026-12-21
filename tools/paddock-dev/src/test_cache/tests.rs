@@ -1452,6 +1452,8 @@ mod launch_env {
             "RUNNER_TEMP",
             "TMPDIR",
             "PADDOCK_DISPATCH_ID",
+            "PADDOCK_JOB_ABORTED",
+            "PADDOCK_DEV_CI_PACKAGES",
             "PADDOCK_CI_SLOT",
             "BUILD_INPUTS_TOKEN",
             "PADDOCK_TEST_CACHE_SECRET",
