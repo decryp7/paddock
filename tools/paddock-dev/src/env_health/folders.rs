@@ -117,11 +117,12 @@ impl RealGround<'_> {
 }
 
 impl Ground for RealGround<'_> {
-    fn kept(&mut self) -> Vec<Kept> {
+    fn kept(&mut self) -> Result<Vec<Kept>, String> {
         let mut v: Vec<Kept> = self.own().into_iter().collect();
-        let Some(dt) = &self.dev_targets else { return v };
-        let Ok(entries) = std::fs::read_dir(dt) else { return v };
-        for e in entries.flatten() {
+        let Some(dt) = &self.dev_targets else { return Ok(v) };
+        let entries = std::fs::read_dir(dt).map_err(|e| format!("{} cannot be listed: {e}", dt.display()))?;
+        for e in entries {
+            let e = e.map_err(|e| format!("{} cannot be listed: {e}", dt.display()))?;
             let path = e.path();
             if !e.file_type().is_ok_and(|t| t.is_dir()) || v.iter().any(|k| k.path == path) {
                 continue;
@@ -139,7 +140,7 @@ impl Ground for RealGround<'_> {
                 });
             }
         }
-        v
+        Ok(v)
     }
 
     fn size_of(&mut self, path: &Path) -> u64 {

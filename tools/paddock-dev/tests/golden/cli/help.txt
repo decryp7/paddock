@@ -1131,12 +1131,12 @@ Options:
           The Playwright project (the browser) it runs in, for example `webkit`
 
       --stress <STRESS>
-          How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`)
+          How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`). Required, except with `--new`: default 20 with --new (decision 848)
           
           [alias: --repeat]
 
       --new
-          Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run once on Linux and on Windows from the pushed branch head, one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
+          Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
 
       --base <REV>
           With `--new`: the revision the branch is compared with (default `origin/main`)
