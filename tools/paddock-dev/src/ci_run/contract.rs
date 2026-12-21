@@ -40,6 +40,61 @@ pub fn repo_path_of(project: &str) -> String {
     }
 }
 
+/// The text of a contract of the checked-out tree, parsed. A key that one object holds twice is refused, at any depth: JSON takes the last
+/// one, so the first never counts and nothing says so (Dyno's `rustChecks`, two lists that a merge of 2026-11-09 joined into one file).
+/// The JavaScript readers' twin is `parseContract` in conformance/src/util/fs.mjs. A reader of another commit parses leniently: an older one
+/// holds such a key. The error names no file; [`parse`] does.
+pub fn parse_text(text: &str) -> Result<Value, String> {
+    let value: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    // The text is JSON, so a string before a colon is a key, and every bracket outside a string opens or closes a value. An array has no
+    // keys of its own, only its objects do.
+    let mut open: Vec<std::collections::BTreeMap<String, usize>> = Vec::new();
+    let (mut at, mut line) = (0, 1);
+    while let Some(c) = text[at..].chars().next() {
+        match c {
+            '{' | '[' => open.push(Default::default()),
+            '}' | ']' => drop(open.pop()),
+            '\n' => line += 1,
+            '"' => {
+                let len = string_len(&text[at..]);
+                let token = &text[at..at + len];
+                at += len;
+                if text[at..].trim_start().starts_with(':')
+                    && let (Some(keys), Ok(key)) = (open.last_mut(), serde_json::from_str::<String>(token))
+                    && let Some(first) = keys.insert(key, line)
+                {
+                    return Err(format!(
+                        "line {line}: the key {token} is already on line {first} of the same object; JSON takes the last one, so the first never counts. Next step: join the two"
+                    ));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        at += c.len_utf8();
+    }
+    Ok(value)
+}
+
+/// The length in bytes of the JSON string `text` starts with, its quotes included.
+fn string_len(text: &str) -> usize {
+    let mut escaped = false;
+    for (i, b) in text.bytes().enumerate().skip(1) {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => return i + 1,
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// [`parse_text`] of the contract at the repository path `path`, which the error names.
+pub fn parse(path: &str, text: &str) -> Result<Value, String> {
+    parse_text(text).map_err(|e| format!("{path} is refused: {e}"))
+}
+
 /// The contract of `project`, parsed, or why it cannot be (`Err` is the whole explanation).
 pub fn load(root: &Path, project: &str) -> Result<Value, String> {
     let path = path_of(root, project);
@@ -50,7 +105,7 @@ pub fn load(root: &Path, project: &str) -> Result<Value, String> {
             ROOT_PROJECTS.join(", ")
         )
     })?;
-    serde_json::from_str(&text).map_err(|e| format!("{} is not valid JSON: {e}", repo_path_of(project)))
+    parse(&repo_path_of(project), &text)
 }
 
 /// The commands of `phase` in a parsed contract: the strings of its array (blank lines dropped by the executor, not here).
@@ -120,7 +175,7 @@ pub fn of_workspace(root: &Path, workspace: &str) -> Result<Option<(String, Valu
             continue;
         }
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{dir}/{FILE} cannot be read ({e})"))?;
-        let contract: Value = serde_json::from_str(&text).map_err(|e| format!("{dir}/{FILE} is not valid JSON: {e}"))?;
+        let contract = parse(&format!("{dir}/{FILE}"), &text)?;
         let cargo = match contract.get("cargo").and_then(Value::as_str) {
             None | Some(".") | Some("") => dir.clone(),
             Some(c) => format!("{dir}/{}", c.trim_end_matches('/')),

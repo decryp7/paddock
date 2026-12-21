@@ -101,6 +101,26 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-21, one repository model for all the files of a test (fix/bundle-due-reads-graph-once; nightly 11286)
+
+- **Commit:** base 3f868d8ab4 (origin/main) against the change on that base.
+- **Machine:** the Mac mini that builds here, warm build folder; load 4 to 15 during the runs (nothing else building).
+- **Corpus:** the real tree (16,806 files); the files each test plans: 16 to 21 (bundle_due), 40 (plan_reach, paddock-dev reads), the declared text-audit reads (plan_reach).
+- **Command:** `cargo nextest run bundle_due:: plan_reach::` in tools/paddock-dev through `./dev throttle`.
+- **Runs:** single, before and after.
+- **Numbers (seconds, Mac):**
+
+  | Test | Before | After |
+  |---|---|---|
+  | bundle_due::graph_every_file_an_installer_is_made_from_or_holds_makes_it_due | 75.0 | 6.9 |
+  | bundle_due::graph_the_toolchain_and_the_build_image_make_every_installer_due | 34.7 | 5.7 |
+  | bundle_due::graph_a_conformance_source_and_a_shared_crate_source_make_the_installers_due | 15.7 | 8.6 |
+  | bundle_due::graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due | 12.7 | 8.5 |
+  | plan_reach::graph_every_file_a_text_audit_reads_plans_that_audit | 82.2 | 3.6 |
+  | plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev | 43.4 | 3.5 |
+
+- **Notes:** the cause was `planned_on_graph` (and, in `bundle_due`, `read_graph`) once per file: each call builds the repository model. `planned_each` builds it once. On the Windows runner the two slowest tests took 566 s and 521 s in the nightly 11286 (a first try timed out at 900 s, so FLAKY, red). No limit was raised. A guard (`plan_loops`) finds a plan or graph read inside a `for` loop without a `// per-item:` reason. The Windows time after the change is in the commit that records the run-test.
+
 ### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
 
 - **Commit:** see the branch tip; base f4e776ac54
@@ -5007,6 +5027,45 @@ a full-set push, `has_record` and the base chain read only full records (ER-33).
   32.1 and 40.4 s; run 11093 (060492179e, after) 32.1, 22.0, 19.4 and 24.6 s. All four start together, so each may build the template itself.
 - **Not measured:** the tests' times on the Mac (the load rose to 79 during the runs); Windows under the nightly's load, where the first two took
   775 and 583 s in nightly 11079.
+
+## 2026-12-20: Test results search: one bounded walk of the checkout (`ci test-results write --discover`, perf/test-results-write)
+
+- **Before (measured, CI run 11200, landing 51's ci.yml, Windows runner, job `crate (windows-latest)`, job 81305):** the `job-record` action's
+  "Write the test results" step took 56 s (13:47:20.8 to 13:48:17.2, then the upload): two `find "$root" -maxdepth 6` listings, then
+  `./dev ci test-results write` on 5 nextest files (5347 lines). The same step in `paddock-dev (windows-latest)` (job 81301, 1 file, 1238
+  lines) took 2.8 s in all, and in the Mac and Linux crate jobs the record and results steps together took 2 to 6 s.
+- **Cause: likely, not proven.** The log of job 81305 names the reports as `...\.paddock-ci\src\paddock-checkout-Windows-s3/crates/target/nextest/ci/junit-*.xml`,
+  so `crates/target` lies inside the checkout the two listings of it walk (unless that folder is a link: not checked), and the 20 s between the
+  step's two `bash.exe` warnings (13:47:20.86 and 13:47:40.80) fits them. The third `find`, over `$PADDOCK_BUILD_FOLDER` (the kept build folder, to
+  four levels), is a suspect of equal weight: it is the same folder when the build folder is `crates/target`. The split between the three listings,
+  the start of `./dev` from the wrong folder (the step had no working directory) and the tool's reading of the files is **not measured**: the time
+  lines this change adds show it in the next real run.
+- **Change:** the tool finds the reports itself (`ci_runs/results_find.rs`): `<build folder>/[<folder>/]nextest/ci/junit*.xml`, every
+  `target/nextest/ci/junit*.xml` and one folder below `target` (`llvm-cov-target`), `target` at depth 1 to 4 (a demo's `apps/<demo>/src-tauri/target`
+  is at 4; neither the old nor the new search reached it before this change), and every `.angular/vitest-results/vitest-*.json`; it never enters
+  `node_modules`, `.git`, `target` or `.angular` otherwise and follows no link. Its output names the search (milliseconds, folders read, files
+  found) and each file (bytes, read and parse milliseconds); a folder or a report that exists and cannot be read is a `::warning::` with its path and
+  a `problem` line of that tool. The step also runs from the kept clone (`working-directory`), as the other steps do.
+- **Bound (test, a count and no clock):** a checkout with 0 and with 300 folders in each of `target/debug/deps`, `node_modules` and a build
+  folder beside it reads the same number of folders (exactly 25); a full walk of the larger one reads over 1500.
+- **After:** to come from the real run (the step's own time lines); not measured yet.
+- **A copy of the same mechanism, left as it is:** `conformance/ci/kept-clone.sh:172` (`unlink_caches`) searches the kept clone with
+  `find "$stable" -maxdepth 6 -path '*/.angular/cache' -not -path '*/node_modules/*' -not -path "$stable/.git/*"`; `-not -path` does not prune, so
+  it still walks `node_modules`. It runs only when a clone is created. `ci_host/kept_clone.rs` (`angular_cache_links`) is the Rust copy. Fix it
+  where that script moves to Rust, with the Rust walk as the one implementation.
+
+## 2026-12-20: the merge-check row of the push (fix/push-checks-every-merge)
+
+- **What:** `./dev merge check --no-generators <merge>... ` or `--range <base>..<tip>` (the merges the range holds that `origin/main` lacks), four
+  merges at a time, each its own measurement (`merge_check::check_many`).
+- **Measured** (debug binary of the branch, the first 1, 5 and 20 first-parent merges of origin/main 10296e2649, one run each, Mac mini at a
+  1-minute load of 67): 1 merge 5.8 s (the single-merge form: it also runs the stale-base and reverted-base steps), 5 merges 11.6 s, 20 merges
+  19.0 s (about 1 s a merge once four run at once). The real branches waiting that day: 1 to 22 merges in 1.7 to 14.7 s.
+- **Verdicts on the waiting branches** (`--range origin/main..<branch>`, origin/main 10296e2649): fix/sccache-stuck-probe-2 10 merges, perf/rule54-in-landing-run-2 22,
+  fix/plan-reaches-tree-audits 2, perf/failed-tests-first-list 2, perf/windows-jobs-shorter 1, perf/conformance-and-ui-split 1,
+  fix/publish-credentials 5, fix/lessons-merge-driver 2: 45 merges, all clean, every one measured. The known red one is the case that started
+  it, c2e97c99bd (both sides add `docs/gates.toml`, the merge takes one whole): red in the fixture of `tests/it/merge_check.rs`.
+- **Not measured:** a quiet machine; the push row inside a whole `./dev check --pre-push`.
 
 ## 2026-12-20: the whole-tree test class in the landing run (rule 132)
 
