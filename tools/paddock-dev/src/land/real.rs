@@ -183,8 +183,7 @@ pub fn full_row_verdict(log: &str) -> Option<bool> {
         let at = line.find(word)?;
         line[..at]
             .split(|c: char| !c.is_ascii_digit())
-            .filter(|s| !s.is_empty())
-            .next_back()?
+            .rfind(|s| !s.is_empty())?
             .parse()
             .ok()
     };
