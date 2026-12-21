@@ -51,11 +51,11 @@ again; if it still does, or the `--load 0` row is red, stop and report. A limit 
 `throwaway/stress-control-885586f842`; nothing else is pushed under `throwaway/`, and the user deletes it.
 
 ## Windows control: the scope ends what it started
-In the Windows control, one run is cancelled on purpose (`./dev ci cancel <run>` of that run only, while its stress step runs). The job
-log then has no `stress-load: scope:` line (the command was killed), so the next run on the same runner proves nothing was left: its job log
-starts with the runner's process list taken by the workflow's existing health step, which must hold no `cargo-nextest`, `cargo` or
-test binary of the cancelled run. If that step does not list processes, the cancelled run's own post-job log (the job's cleanup) is read
-instead and the gap is reported. The result goes into the Results section.
+Every run prints `stress-load: host: N nextest process(es) ...` before it starts anything and again after its scope ended (sysinfo's
+process list; names holding `nextest`), and the scope's own `stress-load: scope: ...` line. In the Windows control one run is cancelled on
+purpose (`./dev ci cancel` of that run only, while its stress step runs); the next run's first `host:` line must read 0, which shows from the
+job log that the cancelled run left no `cargo-nextest` behind on the one-job-at-a-time Windows runner. The cancelled run itself prints no
+closing line, since the job is ended. The result goes into the Results section.
 
 ## Cost
 The runner is held for the build plus the longer of the stress iterations and one pass of the rest of the suite (about 3.5 min on macOS,

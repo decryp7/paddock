@@ -448,6 +448,26 @@ fn say(out: &mut dyn Write, line: &str) {
     let _ = writeln!(out, "{PREFIX} {line}");
 }
 
+/// How many processes whose name holds `nextest` the host has now (`cargo-nextest`, `cargo-nextest.exe`); `None` when the host's process
+/// list cannot be read. A line before the run and one after it show that a run that was cancelled or killed left none behind.
+pub fn host_nextest_processes() -> Option<usize> {
+    let mut sys = sysinfo::System::new().ok()?;
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    Some(
+        sys.processes()
+            .values()
+            .filter(|p| p.name().to_string_lossy().to_ascii_lowercase().contains("nextest"))
+            .count(),
+    )
+}
+
+fn say_host(out: &mut dyn Write, when: &str) {
+    match host_nextest_processes() {
+        Some(n) => say(out, &format!("host: {n} nextest process(es) {when}")),
+        None => say(out, &format!("host: the process list could not be read {when}")),
+    }
+}
+
 /// Runs one cargo step to its end as a child of `scope`: its exit code (1 when it was ended by a cancel).
 fn run_cargo(scope: &Scope, p: &Plan, args: &[String]) -> std::io::Result<i32> {
     let mut held = start(scope, p, args, None)?;
@@ -518,6 +538,9 @@ pub fn run(p: &Plan, out: &mut dyn Write) -> Outcome {
             return fail(1);
         }
     };
+    // Before anything starts: what a run that was cancelled or killed before this one left behind shows here (it must be 0 on a runner
+    // that runs one job at a time).
+    say_host(out, "before this run starts anything");
     let began = Instant::now();
     match run_cargo(&scope, p, &build_args(p)) {
         Ok(0) => say(out, &format!("build: ok in {:.1} s", began.elapsed().as_secs_f64())),
@@ -576,6 +599,7 @@ pub fn run(p: &Plan, out: &mut dyn Write) -> Outcome {
             summary.reports.iter().filter(|r| r.guarded).count()
         ),
     );
+    say_host(out, "after the scope ended");
     outcome
 }
 
@@ -865,6 +889,11 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_process_list_can_be_read() {
+        assert!(host_nextest_processes().is_some(), "the list of processes is read on this OS");
+    }
+
+    #[test]
     fn cpu_mean_and_p90_are_read_from_the_samples_and_no_samples_say_so() {
         let c = cpu_of(&[10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0]).unwrap();
         assert_eq!((c.samples, c.mean, c.p90), (10, 55.0, 90.0));
@@ -998,6 +1027,12 @@ mod tests {
             assert!(said.contains("stress-load: load failure: pkg::bin load_test"), "{said}");
             assert!(said.contains("stress-load: cpu busy:"), "{said}");
             assert!(said.contains("stress-load: scope: "), "{said}");
+            assert!(
+                said.contains("stress-load: host: ")
+                    && said.contains("before this run starts anything")
+                    && said.contains("after the scope ended"),
+                "{said}"
+            );
             assert!(said.contains("stress-load: load running: yes"), "{said}");
             assert_eq!(o.code, 0, "{said}");
             let kept = d.path().join("out/load-1-pass-1.log");
