@@ -7,7 +7,6 @@ use paddock_testkit::TestCommand;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
 
 /// A folder with a stand-in `cargo` (a shell script whose body is `body`) and a workspace folder; returns (bin folder, root).
 fn fixture(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
@@ -124,17 +123,13 @@ fn killing_stress_load_ends_the_load_and_the_stress_run_it_started() {
             .filter(|t| !t.is_empty())
     };
     let (load, stress) = (
-        paddock_testkit::poll_for(Duration::from_secs(120), || pid_of("load.pid")).expect("the load started"),
-        paddock_testkit::poll_for(Duration::from_secs(120), || pid_of("stress.pid")).expect("the stress run started"),
+        paddock_testkit::poll_for(paddock_testkit::HANG_GUARD, || pid_of("load.pid")).expect("the load started"),
+        paddock_testkit::poll_for(paddock_testkit::HANG_GUARD, || pid_of("stress.pid")).expect("the stress run started"),
     );
     assert!(!gone(&load) && !gone(&stress), "both run before the kill");
     child.kill().unwrap();
     let _ = child.wait();
     for (what, pid) in [("load", &load), ("stress run", &stress)] {
-        paddock_testkit::wait_until_within(
-            &format!("the {what} of a killed stress-load is gone"),
-            Duration::from_secs(60),
-            || gone(pid),
-        );
+        paddock_testkit::wait_until(&format!("the {what} of a killed stress-load is gone"), || gone(pid));
     }
 }
