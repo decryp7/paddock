@@ -122,6 +122,8 @@ pub struct NotificationCentre {
     revision: AtomicU64,
     /// Writes the app list to its file, debounced, off the centre's locks (none: in memory only).
     writer: Option<Debounced>,
+    /// The app list's file, named when a flush finds a write lost.
+    file: Option<PathBuf>,
     clock: Arc<dyn Clock>,
     pending: Mutex<Option<PendingOpen>>,
 }
@@ -151,13 +153,14 @@ impl NotificationCentre {
             app: Mutex::new(app),
             projects: Mutex::new(HashMap::new()),
             caps,
-            writer: file.map(|path| {
+            writer: file.clone().map(|path| {
                 Debounced::on_clock(clock.clone(), SAVE_DELAY, move |notices: Vec<Notice>| {
                     if let Err(e) = persist::save_file(&path, &notices) {
                         log::warn!(target: "paddock_health", "The notifications could not be saved: {e}");
                     }
                 })
             }),
+            file,
             clock,
             pending: Mutex::new(None),
         }
@@ -190,7 +193,15 @@ impl NotificationCentre {
     /// Writes what is pending now (the app is closing; tests) and waits for the writer to finish. True when everything is
     /// written; false only when the writer never answered within the hang guard.
     pub fn flush(&self) -> bool {
-        self.writer.as_ref().is_none_or(Debounced::flush)
+        let written = self.writer.as_ref().is_none_or(Debounced::flush);
+        if !written {
+            log::warn!(
+                target: "paddock_health",
+                "The notifications writer did not finish within the hang guard; messages since the last save to {} are lost.",
+                self.file.as_deref().map_or_else(|| "its file".into(), |f| f.display().to_string())
+            );
+        }
+        written
     }
 
     /// Posts a message: app-scoped ones to the app list, project-scoped ones to `window`'s (without a window they go to

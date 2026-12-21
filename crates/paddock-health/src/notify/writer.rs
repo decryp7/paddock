@@ -5,9 +5,9 @@
 use super::centre::Notice;
 use paddock_env::hang_guard::HANG_GUARD;
 use paddock_jobs::CancelToken;
-use paddock_jobs::time::Clock;
+use paddock_jobs::time::{Clock, Deadline};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 type Value = Vec<Notice>;
 type Write = Arc<dyn Fn(Value) + Send + Sync>;
@@ -20,8 +20,8 @@ struct State {
     due: Option<Duration>,
     writing: bool,
     closed: bool,
-    /// How many [`Debounced::flush`] calls are waiting now (what a test waits on instead of a delay).
-    flushers: usize,
+    /// Cancelled (and replaced) each time a write ends, so a flush waiting on the clock wakes at once and looks again.
+    settled: CancelToken,
     /// Cancelled (and replaced) on every change, so the writer's wait on the clock ends at once.
     poke: CancelToken,
 }
@@ -77,7 +77,7 @@ impl Debounced {
                 due: None,
                 writing: false,
                 closed: false,
-                flushers: 0,
+                settled: CancelToken::new(),
                 poke: CancelToken::new(),
             }),
             changed: Condvar::new(),
@@ -123,36 +123,32 @@ impl Debounced {
     }
 
     /// Writes what is pending now and waits until the writer has finished it, however long a slow disk takes: the writer's own
-    /// completion ends the wait. [`HANG_GUARD`] only ends a writer that never answers, and then this is false (ER-12).
+    /// completion ends the wait. [`HANG_GUARD`], measured on the writer's clock, only ends a writer that never answers, and
+    /// then this is false (ER-12).
     pub fn flush(&self) -> bool {
-        self.flush_until(Instant::now() + HANG_GUARD)
-    }
-
-    fn flush_until(&self, deadline: Instant) -> bool {
-        let mut g = self.shared.lock();
-        if g.value.is_some() {
-            g.due = Some(Duration::ZERO);
-            g.poke();
-            self.shared.changed.notify_all();
+        let deadline = Deadline::after(self.shared.clock.clone(), HANG_GUARD);
+        {
+            let mut g = self.shared.lock();
+            if g.value.is_some() {
+                g.due = Some(Duration::ZERO);
+                g.poke();
+                self.shared.changed.notify_all();
+            }
         }
-        g.flushers += 1;
-        let settled = loop {
-            if g.value.is_none() && !g.writing {
-                break true;
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                break false;
-            }
-            g = self
-                .shared
-                .changed
-                .wait_timeout(g, deadline - now)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        };
-        g.flushers -= 1;
-        settled
+        loop {
+            let settled = {
+                let g = self.shared.lock();
+                if g.value.is_none() && !g.writing {
+                    return true;
+                }
+                g.settled.clone()
+            };
+            let Some(left) = deadline.remaining().filter(|left| !left.is_zero()) else {
+                return false;
+            };
+            // Ends when a write ends (the token) or the hang guard runs out on the clock.
+            let _ = self.shared.clock.wait(left, &settled);
+        }
     }
 }
 
@@ -178,6 +174,8 @@ fn run(shared: &Shared, write: &Write) {
                 write(value);
                 g = shared.lock();
                 g.writing = false;
+                g.settled.cancel();
+                g.settled = CancelToken::new();
                 shared.changed.notify_all();
             }
             Some(value) => {
@@ -206,7 +204,7 @@ fn run(shared: &Shared, write: &Write) {
 mod tests {
     use super::*;
     use crate::notify::centre::{Centre, NewNotice, NoticeId, NoticeScope, NoticeSeverity};
-    use paddock_jobs::time::SystemClock;
+    use paddock_jobs::time::{FakeClock, SystemClock};
     use std::sync::mpsc;
 
     /// A list of `n` messages.
@@ -292,22 +290,38 @@ mod tests {
         assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(3));
     }
 
-    /// A writer whose write step blocks until the test sends on the returned gate; it reports each write's length.
-    fn gated() -> (Debounced, mpsc::Sender<()>, mpsc::Receiver<usize>) {
+    /// A writer on a fake clock whose write step blocks until the test sends on the returned gate; it reports each write's length.
+    fn gated() -> (
+        Debounced,
+        FakeClock,
+        mpsc::Sender<()>,
+        mpsc::Receiver<usize>,
+    ) {
         let (gate_tx, gate_rx) = mpsc::channel::<()>();
         let gate = Mutex::new(gate_rx);
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let w = Debounced::on_clock(Arc::new(SystemClock), Duration::ZERO, move |v: Value| {
+        let clock = FakeClock::new();
+        let w = Debounced::on_clock(Arc::new(clock.clone()), Duration::ZERO, move |v: Value| {
             let _ = tx.lock().map(|tx| tx.send(v.len()));
             let _ = gate.lock().map(|g| g.recv());
         });
-        (w, gate_tx, rx)
+        (w, clock, gate_tx, rx)
+    }
+
+    /// Starts a flush on its own thread; its result arrives on the returned channel.
+    fn flushing(w: &Arc<Debounced>) -> mpsc::Receiver<bool> {
+        let (done_tx, done) = mpsc::channel();
+        let w = w.clone();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(w.flush());
+        });
+        done
     }
 
     #[test]
     fn a_flush_waits_for_a_slow_writer_that_is_alive() {
-        let (w, gate, rx) = gated();
+        let (w, clock, gate, rx) = gated();
         w.schedule(list(1));
         assert_eq!(
             rx.recv_timeout(paddock_testkit::HANG_GUARD),
@@ -316,37 +330,38 @@ mod tests {
         );
         assert!(w.is_writing(), "still writing, asked without waiting");
         let w = Arc::new(w);
-        let (done_tx, done) = mpsc::channel();
-        let flusher = {
-            let w = w.clone();
-            std::thread::spawn(move || {
-                let _ = done_tx.send(w.flush());
-            })
-        };
-        // The flush is waiting (or, wrongly, already gave up): no delay is involved either way.
-        let mut early = None;
-        let seen = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
-            early = done.try_recv().ok();
-            w.shared.lock().flushers == 1 || early.is_some()
-        });
-        assert!(seen, "the flush neither waits nor ends");
+        let done = flushing(&w);
+        assert!(
+            clock.wait_for_started(1, paddock_testkit::HANG_GUARD),
+            "the flush waits"
+        );
+        // One nanosecond short of the hang guard: the writer is alive, so the flush is still waiting. A bound shorter than the
+        // guard has run out on the clock by now, which `pending` (waits not yet due) shows at once.
+        clock.advance(HANG_GUARD - Duration::from_nanos(1));
         assert_eq!(
-            early, None,
-            "the flush does not give up while the writer is alive"
+            clock.pending(),
+            1,
+            "the flush's wait is not due before the hang guard"
         );
         gate.send(()).unwrap();
         assert_eq!(done.recv_timeout(paddock_testkit::HANG_GUARD), Ok(true));
-        flusher.join().unwrap();
         assert!(!w.is_writing());
     }
 
     #[test]
-    fn a_flush_that_passed_its_hang_guard_says_false() {
-        let (w, gate, rx) = gated();
+    fn a_flush_says_false_only_when_the_writer_never_answers_within_the_hang_guard() {
+        let (w, clock, gate, rx) = gated();
         w.schedule(list(1));
         assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(1));
-        // The writer is blocked by the gate, so a deadline already passed cannot be met whatever the load.
-        assert!(!w.flush_until(Instant::now()), "the writer never answered");
+        let w = Arc::new(w);
+        let done = flushing(&w);
+        assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
+        clock.advance(HANG_GUARD);
+        assert_eq!(
+            done.recv_timeout(paddock_testkit::HANG_GUARD),
+            Ok(false),
+            "the writer never answered"
+        );
         gate.send(()).unwrap();
         assert!(w.flush());
     }

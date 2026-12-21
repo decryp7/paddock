@@ -735,6 +735,22 @@ fn an_exit_request_keeps_a_tray_app_running_and_a_stalled_quit_is_ended() {
 }
 
 #[test]
+fn a_step_added_to_the_built_windows_runs_after_the_apps_own_at_exit() {
+    let steps = calls();
+    let (a, b) = (steps.clone(), steps.clone());
+    let app = app_with(
+        Windows::builder(WindowConfig::new("Debrief"))
+            .teardown("jobs", move |_| a.lock().unwrap().push("jobs".into()))
+            .build()
+            .with_teardown("notifications", move |_| {
+                b.lock().unwrap().push("notifications".into())
+            }),
+    );
+    exit(app.handle());
+    assert_eq!(taken(&steps), ["jobs", "notifications"]);
+}
+
+#[test]
 fn the_normal_exit_tears_down_and_the_watchdog_then_does_nothing() {
     let quits = calls();
     let clock = FakeClock::new();
