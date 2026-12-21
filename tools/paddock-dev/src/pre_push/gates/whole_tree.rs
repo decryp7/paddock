@@ -84,7 +84,6 @@ pub fn without_classes(filter: &str) -> String {
 /// input of theirs, and the line the push prints for it (a narrowed row is never a plain pass, ER-33).
 pub fn narrowed(ws: &str, filter: &str, change: &Change, facts: &Facts) -> Option<(String, String)> {
     if facts.member_gate
-        || (facts.land_set && ws == super::DEV_TOOL_WORKSPACE)
         || !COST_CLASS_WORKSPACES.contains(&ws)
         || reaches_whole_tree(change, &facts.repo_inputs)
     {

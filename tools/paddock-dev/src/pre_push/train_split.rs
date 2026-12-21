@@ -221,7 +221,7 @@ mod tests {
         let (out, left_out) = skip_for_landing(select(plan, RowSet::Land));
         assert_eq!(
             left_out, 3,
-            "tests crates, tests tools/paddock-dev and conformance-tests are left out: the landing runs the dev tool's row beside CI (the ER-53 split)"
+            "tests crates, tests tools/paddock-dev and conformance-tests are left to the landing CI run (decision 861: the counting run runs the dev tool's whole row)"
         );
         let ran: Vec<&str> = out
             .iter()
@@ -239,64 +239,6 @@ mod tests {
             assert_eq!(reason, &SkipReason::NotHere(NotHere::LandingCi));
             assert!(reason.text().starts_with(LANDING_CI_PREFIX), "{}", reason.text());
         }
-    }
-
-    /// The ER-53 split of 2026-12-21: the dev tool's host tests leave the land set (the landing runs them beside CI as `--set slow`). In the
-    /// land set the row is a skip that names the landing, never a pass; in the slow set a planted red row is a Failed row, and the same plan
-    /// with the row passing is green, so the red comes from the row and nothing else (ER-33).
-    #[test]
-    fn the_dev_tools_row_is_a_skip_in_the_land_set_and_red_or_green_in_the_slow_set() {
-        use crate::pre_push::exec::{Done, Ending, Exec, Kind, Limits, run_all, test_subject};
-        use crate::pre_push::gates::{Gate, gate};
-        use crate::pre_push::push_shape::skip_for_landing;
-        struct Scripted {
-            red: &'static str,
-        }
-        impl Exec for Scripted {
-            fn has_tool(&self, _: &str) -> bool {
-                true
-            }
-            fn run(&self, g: &Gate, _: Limits) -> Result<Done, String> {
-                let ok = g.id != self.red;
-                Ok(Done {
-                    success: ok,
-                    how: if ok { "exit 0".into() } else { "exit 101".into() },
-                    tail: if ok {
-                        String::new()
-                    } else {
-                        "test result: FAILED. 1 failed".into()
-                    },
-                    log: None,
-                    timing: None,
-                    ending: Ending::from_how(if ok { "exit 0" } else { "exit 101" }),
-                })
-            }
-        }
-        let plan = || {
-            let run = |id: &str| Planned::Run(gate(id.into(), "", "true", &[], 0, String::new()));
-            vec![run("fmt crates"), run("tests crates"), run("tests tools/paddock-dev")]
-        };
-        let kinds = |planned: Vec<Planned>, red: &'static str| -> Vec<(String, Kind)> {
-            run_all(&planned, &Scripted { red }, &test_subject())
-                .into_iter()
-                .map(|(id, r)| (id, r.kind()))
-                .collect()
-        };
-        let land = kinds(skip_for_landing(select(plan(), RowSet::Land)).0, "tests tools/paddock-dev");
-        assert!(
-            land.contains(&("tests tools/paddock-dev".to_string(), Kind::Skipped)),
-            "the land set shows the dev tool's row as skipped: {land:?}"
-        );
-        let red = kinds(select(plan(), RowSet::Slow), "tests tools/paddock-dev");
-        assert!(
-            red.contains(&("tests tools/paddock-dev".to_string(), Kind::Failed)),
-            "the slow set runs the dev tool's row and it is red: {red:?}"
-        );
-        let green = kinds(select(plan(), RowSet::Slow), "none");
-        assert!(
-            green.iter().all(|(_, k)| matches!(k, Kind::Passed | Kind::Skipped)),
-            "with the row green nothing is red: {green:?}"
-        );
     }
 
     /// `conformance-tests` is skipped only by `--set land`: `--set fast`, `--set slow` and a developer's push treat it as before, and `goldens`

@@ -31,14 +31,9 @@
 //!
 //! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests and `conformance-tests` are shown as
 //! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
-//! **One host-test row runs beside CI (the ER-53 split of 2026-12-21, for decisions 837 and 840).** `tests tools/paddock-dev`
-//! (whole, with its `graph_` and `tree_` classes) is not in the push check, so it is not on the way to the dispatch: when the change touches
-//! `tools/paddock-dev` or a file the planner's declared inputs say reach the tool, [`full_row_beside`] runs it as `check --pre-push --set slow
-//! --only 'tests tools/paddock-dev' --priority train` right after CI is dispatched and before the landing waits on the run (also when the
-//! counting run is reused). A red row cancels its CI run by id (`ci cancel`) and stops the landing; a row that could not run stops it as
-//! not measured (ER-33); main is pushed only after the run and the row are both green, and `ci landing-held` reads the row's slow-row record
-//! on the same commit. Measured on the first landing with the row before the dispatch: the push check went from 102 to 286 s to 744 s and
-//! start to dispatch from 2.4 to 9.5 min to 15 min, at load 125 to 185 ([`crate::pre_push::push_shape::FULL_ROW_BEFORE_LANDING`]).
+//! The dev tool's own host tests are not in the push check either: a landing's counting `ci.yml` run runs the whole `tests tools/paddock-dev`
+//! row (with its `graph_` and `tree_` classes) whenever the plan reaches `tools/paddock-dev`, as the project's `graph.whole` declaration says
+//! (decision 861 of 2026-12-21, which replaces decisions 837 and 840's local row: the one CI verdict, and so the main guard, covers it).
 //!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
 //! queue and touches nothing more. `--dry-run` prints the plan and changes nothing on origin or in a worktree. Every step writes a
@@ -172,10 +167,6 @@ pub enum Step {
     Clean,
     /// The remote refs the branch left.
     Leftovers,
-    /// The dev tool's whole test row, run beside the landing CI run (the ER-53 split).
-    FullRow,
-    /// `ci cancel` of the landing CI run when that row is red.
-    Cancel,
 }
 
 impl Step {
@@ -208,8 +199,6 @@ impl Step {
             Step::FixItems => "fix-items",
             Step::Clean => "clean",
             Step::Leftovers => "leftovers",
-            Step::FullRow => "full-row",
-            Step::Cancel => "cancel",
         }
     }
 }
@@ -218,17 +207,6 @@ impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
     }
-}
-
-/// What the dev tool's whole test row said for the merged commit (decisions 837 and 840 of 2026-12-21).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FullRow {
-    /// The change reaches no such row (planned for a change of the tool or of a file it reads): nothing to wait for. The detail says so.
-    NotDue(String),
-    /// The row ran whole and is green.
-    Passed(String),
-    /// The row ran and is red.
-    Red(String),
 }
 
 /// What CI says about a head, read through the one landing reader ([`crate::ci_runs::verdict::verdict_landing_at`]).
@@ -352,9 +330,10 @@ pub trait Ports {
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String>;
     /// Whether `head` is only a merge of the cleared commit `cleared` (a sha or an abbreviation) with a commit that `main` holds, checked by
     /// content: two parents, one of them the cleared commit, the other an ancestor of `main`, and `head`'s tree equal to the clean merge
-    /// of the two (`git merge-tree --write-tree`). What an earlier `land` run of the branch pushes before it stopped; a head with any other
+    /// of the two (`git merge-tree --write-tree`), and its message the exact one `land`'s own merge writes for `branch` (its subject, no
+    /// `[skip ci]`, no trailer but the merge's own). What an earlier `land` run of the branch pushes before it stopped; a head with any other
     /// content is not the cleared one.
-    fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str) -> Result<bool, String>;
+    fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String>;
     /// Makes (or finds) the landing worktree of `branch` at `head`.
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String>;
     /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
@@ -388,11 +367,6 @@ pub trait Ports {
     /// The merge check of these merges in one call (`./dev merge check <merge>... --no-generators`), whatever the checkout is: the
     /// generator checks read the checkout, which is a merge result only on the merge path.
     fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String>;
-    /// The dev tool's whole test row on `head` (`check --pre-push --set slow --only 'tests tools/paddock-dev'`, train priority), run while the
-    /// landing CI run is going. `Err` when it could not run (not measured, never a pass).
-    fn full_row(&mut self, head: &str) -> Result<FullRow, String>;
-    /// Cancels CI run `run` through its own cancel URL (`ci cancel --run`); a run that already ended is not an error.
-    fn cancel_run(&mut self, run: u64) -> Result<(), String>;
     /// The push check of `head` with main's tool binary (the fast rows; the host tests and `conformance-tests` are left to the landing CI run and said so):
     /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<String, String>;
@@ -760,7 +734,7 @@ fn cleared_head_moved(ports: &mut dyn Ports, ev: &mut Events, branch: &str, clea
             let head = p.head(branch).map_err(not_measured(Step::Head))?;
             if head.starts_with(want.as_str()) {
                 Ok(((), format!("at {}", short(&head))))
-            } else if p.merges_cleared(&head, want, &main).map_err(not_measured(Step::Head))? {
+            } else if p.merges_cleared(&head, want, &main, branch).map_err(not_measured(Step::Head))? {
                 Ok(((), format!("at {}, a merge of main into its cleared head (content checked)", short(&head))))
             } else {
                 Err(stop(
@@ -865,7 +839,7 @@ fn land_inner(
         if let Some(want) = cleared
             && !head.starts_with(want)
             && !mine.contains(&head)
-            && !ports.merges_cleared(&head, want, &main).map_err(not_measured(Step::Head))?
+            && !ports.merges_cleared(&head, want, &main, branch).map_err(not_measured(Step::Head))?
         {
             return Err(stop(
                 Step::Head,
@@ -950,8 +924,7 @@ fn land_inner(
         mine.push(head.clone());
         // The head is final: the branch after this one is prepared on it while this one is in CI.
         ov.start(ports, ev, &head);
-        let mut row_done = false;
-        let run = counting_run(ports, ev, branch, &head, &mut row_done)?;
+        let run = counting_run(ports, ev, branch, &head)?;
         rule54(ports, ev, branch, &head, run)?;
         traced(
             ports,
@@ -1677,7 +1650,7 @@ impl Drop for Overlap {
 }
 
 /// Step 3: the counting run of `head`, reused, waited on or dispatched once, with one rerun of infrastructure faults.
-fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str, row_done: &mut bool) -> Result<u64, Stop> {
+fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<u64, Stop> {
     let mut dispatched: Option<u64> = None;
     let mut reran = false;
     let mut waited: Vec<u64> = Vec::new();
@@ -1702,7 +1675,6 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                         short(head)
                     ));
                 }
-                full_row_beside(ports, ev, branch, head, run, row_done)?;
                 return Ok(run);
             }
             CiState::Running { run } => {
@@ -1714,7 +1686,6 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                         format!("read run {run} by hand"),
                     ));
                 }
-                full_row_beside(ports, ev, branch, head, run, row_done)?;
                 wait(ports, ev, branch, run)?;
                 waited.push(run);
             }
@@ -1746,7 +1717,6 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                     },
                 )?;
                 dispatched = Some(run);
-                full_row_beside(ports, ev, branch, head, run, row_done)?;
                 wait(ports, ev, branch, run)?;
                 waited.push(run);
             }
@@ -1931,58 +1901,6 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
                     format!("read run {round} by hand"),
                 ));
             }
-        }
-    }
-}
-
-/// The dev tool's whole test row, once per head, right after CI is going and before the landing waits on it (the ER-53 split;
-/// 2026-12-21, for decision 837: no landing without that row green on the exact merged commit). The row is not on the critical path
-/// before CI any more: the landing run and the row go together. A red row cancels the landing run by its id and stops the landing, and a
-/// row that could not run stops it too (ER-33); main is pushed only after the run and the row are both green.
-fn full_row_beside(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str, run: u64, done: &mut bool) -> Result<(), Stop> {
-    if std::mem::replace(done, true) {
-        return Ok(());
-    }
-    let said = traced(
-        ports,
-        ev,
-        Step::FullRow,
-        branch,
-        &format!("the dev tool's whole test row on {} beside CI run {run}", short(head)),
-        |p| {
-            let r = p.full_row(head).map_err(|e| {
-                stop(
-                    Step::FullRow,
-                    StopKind::NotMeasured,
-                    e,
-                    format!("the dev tool's test row could not run: read why, then run `./dev land {branch}` again; CI run {run} goes on"),
-                )
-            })?;
-            let detail = match &r {
-                FullRow::NotDue(d) | FullRow::Passed(d) => d.clone(),
-                FullRow::Red(d) => format!("RED: {d}"),
-            };
-            Ok((r, detail))
-        },
-    )?;
-    match said {
-        FullRow::NotDue(_) | FullRow::Passed(_) => Ok(()),
-        FullRow::Red(why) => {
-            let cancelled = traced(ports, ev, Step::Cancel, branch, &format!("ci cancel --run {run}"), |p| {
-                p.cancel_run(run)
-                    .map(|()| ((), format!("run {run} cancelled")))
-                    .map_err(not_measured(Step::Cancel))
-            });
-            let next = match cancelled {
-                Ok(()) => format!(
-                    "the dev tool's test row is red on the merged tree and CI run {run} was cancelled: the branch's author fixes the test; nothing was pushed to main"
-                ),
-                Err(e) => format!(
-                    "the dev tool's test row is red on the merged tree; CI run {run} could not be cancelled ({}): cancel it with `./dev ci cancel --run {run}`; nothing was pushed to main",
-                    e.why
-                ),
-            };
-            Err(stop(Step::FullRow, StopKind::Red, why, next))
         }
     }
 }

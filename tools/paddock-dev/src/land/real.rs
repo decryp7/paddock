@@ -12,7 +12,7 @@
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
 use super::slot;
-use super::{CiState, Due, Faults, FullRow, Gates, Held, Merge, Numbering, Ports, Released, Rule54};
+use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Released, Rule54};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -113,6 +113,28 @@ fn merge_parents<'a>(line: &'a str, head: &str) -> Option<(&'a str, &'a str)> {
     words.next().is_none().then_some((a, b))
 }
 
+/// Whether `message` is the one `land`'s own merge of main writes for `branch` (`merge_main`): the exact subject naming a prefix of main's
+/// commit `main_parent`, no `[skip ci]`, and no trailer but the merge's own (`Paddock-Member: origin/main`, `Paddock-Sync-Sha`, and the
+/// merge check's `Reverted:` answers).
+pub fn is_lands_merge_message(message: &str, branch: &str, main_parent: &str) -> bool {
+    let mut lines = message.lines();
+    let Some(subject) = lines.next() else { return false };
+    let named = subject
+        .strip_prefix("Merge origin/main (")
+        .and_then(|r| r.strip_suffix(&format!(") into {branch}")));
+    if !named.is_some_and(|sha| sha.len() >= 7 && main_parent.starts_with(sha)) || message.contains("[skip ci]") {
+        return false;
+    }
+    lines.all(|l| match l.split_once(':') {
+        Some((key, value)) if key.starts_with("Paddock-") => match key {
+            "Paddock-Member" => value.trim() == "origin/main",
+            "Paddock-Sync-Sha" => main_parent.starts_with(value.trim()) && !value.trim().is_empty(),
+            _ => false,
+        },
+        _ => true,
+    })
+}
+
 /// What a passing slim push check says for its step's end event: the rows it left to the landing CI run (the `skip` lines of its table
 /// whose reason starts with [`crate::pre_push::skip::LANDING_CI_PREFIX`]) and its own summary line. Never "passed" for a left-out row (ER-33).
 pub fn push_check_detail(log: &str) -> String {
@@ -139,56 +161,6 @@ pub fn push_check_detail(log: &str) -> String {
             left.join(", ")
         )
     }
-}
-
-/// The arguments of the dev tool's whole test row beside the landing CI run (the ER-53 split): the slow set, that one row, in the train lane.
-pub fn full_row_args() -> Vec<String> {
-    [
-        "check",
-        "--pre-push",
-        "--set",
-        "slow",
-        "--only",
-        crate::pre_push::push_shape::FULL_ROW_BEFORE_LANDING,
-        "--priority",
-        "train",
-    ]
-    .map(String::from)
-    .into()
-}
-
-/// The arguments that only list the rows `--only tests` would run (`--dry-run`), to learn whether the dev tool's row is planned for this
-/// change at all: a whole row name that nothing plans is an error of `--only`, a bare kind is not.
-pub fn full_row_plan_args() -> Vec<String> {
-    ["check", "--pre-push", "--set", "slow", "--only", "tests", "--dry-run"]
-        .map(String::from)
-        .into()
-}
-
-/// Whether the dry run's table (`run   <id>  <command>` per planned row) plans the dev tool's whole row.
-pub fn full_row_planned(dry_run_log: &str) -> bool {
-    let id = crate::pre_push::push_shape::FULL_ROW_BEFORE_LANDING;
-    dry_run_log.lines().filter_map(|l| l.strip_prefix("run ")).any(|rest| {
-        rest.trim_start()
-            .strip_prefix(id)
-            .is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace))
-    })
-}
-
-/// What the row's run printed, as the verdict: the summary line `pre-push: <n> passed, <m> failed, ...`. `Some(true)` for at least one
-/// passed row and none failed, `Some(false)` for a failed row, `None` when no summary line was printed (nothing was measured).
-pub fn full_row_verdict(log: &str) -> Option<bool> {
-    let line = log.lines().rev().find(|l| l.starts_with("pre-push:") && l.contains(" passed, "))?;
-    let number_before = |word: &str| -> Option<u32> {
-        let at = line.find(word)?;
-        line[..at]
-            .split(|c: char| !c.is_ascii_digit())
-            .rfind(|s| !s.is_empty())?
-            .parse()
-            .ok()
-    };
-    let (passed, failed) = (number_before(" passed")?, number_before(" failed")?);
-    if failed > 0 { Some(false) } else { (passed > 0).then_some(true) }
 }
 
 /// The run a successful `ci dispatch` printed (its last `run <id>` line).
@@ -554,7 +526,7 @@ impl Ports for Real {
         }
     }
 
-    fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str) -> Result<bool, String> {
+    fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String> {
         let root = self.root.clone();
         let line = self.git_list("head-parents", &root, &["rev-list", "--parents", "-n", "1", head])?;
         let Some((p1, p2)) = merge_parents(&line, head) else {
@@ -567,6 +539,10 @@ impl Ports for Real {
         };
         // The other parent is something main already holds (is-ancestor `other` `main`).
         if !self.holds(main, other)? {
+            return Ok(false);
+        }
+        let message = self.git_ok("head-message", &root, &["log", "-1", "--format=%B", head])?;
+        if !is_lands_merge_message(&message, branch, other) {
             return Ok(false);
         }
         let ran = self.git("merge-tree", &root, &["merge-tree", "--write-tree", cleared_parent, other], GIT_MAX)?;
@@ -947,63 +923,6 @@ impl Ports for Real {
         } else {
             Err(ran.why("check --pre-push (main's tool)"))
         }
-    }
-
-    fn full_row(&mut self, head: &str) -> Result<FullRow, String> {
-        let wt = self.wt()?.to_path_buf();
-        let tool = self.main_tool()?;
-        let to_args = |a: &[String]| a.iter().map(String::clone).collect::<Vec<_>>();
-        let plan = full_row_plan_args();
-        let listed = self.child(
-            "full-row-plan",
-            &tool,
-            &plan.iter().map(String::as_str).collect::<Vec<_>>(),
-            &wt,
-            self.max,
-        )?;
-        if listed.code != Some(0) {
-            return Err(listed.why("check --pre-push --dry-run (is the dev tool's row due?)"));
-        }
-        if !full_row_planned(&listed.text()) {
-            return Ok(FullRow::NotDue(format!(
-                "no `{}` row is planned for {}",
-                crate::pre_push::push_shape::FULL_ROW_BEFORE_LANDING,
-                &head[..head.len().min(9)]
-            )));
-        }
-        let args = to_args(&full_row_args());
-        let ran = self.child(
-            "full-row",
-            &tool,
-            &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            &wt,
-            self.max,
-        )?;
-        let text = ran.text();
-        match (ran.code, full_row_verdict(&text)) {
-            (Some(0), Some(true)) => Ok(FullRow::Passed(
-                text.lines()
-                    .rev()
-                    .find(|l| l.starts_with("pre-push:"))
-                    .unwrap_or("passed")
-                    .trim_start_matches("pre-push:")
-                    .trim()
-                    .to_string(),
-            )),
-            (_, Some(false)) => Ok(FullRow::Red(ran.why("check --pre-push --set slow (the dev tool's row)"))),
-            _ => Err(ran.why("check --pre-push --set slow (the dev tool's row): it measured nothing")),
-        }
-    }
-
-    fn cancel_run(&mut self, run: u64) -> Result<(), String> {
-        let wt = self.wt()?.to_path_buf();
-        let ran = self.own(
-            "cancel",
-            &wt,
-            &["ci", "cancel", "--run", &run.to_string()],
-            Duration::from_secs(120),
-        )?;
-        if ran.code == Some(0) { Ok(()) } else { Err(ran.why("ci cancel")) }
     }
 
     fn push_branch(&mut self, branch: &str, _head: &str) -> Result<(), String> {
@@ -1570,33 +1489,70 @@ mod tests {
         let cleared = &x[..10];
         git_in(dir, &["checkout", "-q", "fix/x"]);
         // The pure merge, as `land` makes it.
-        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main", "main"]);
+        git_in(
+            dir,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                &format!("Merge origin/main ({}) into fix/x", &main[..9]),
+                "main",
+            ],
+        );
         let pure = git_in(dir, &["rev-parse", "HEAD"]);
         assert!(
-            p.merges_cleared(&pure, cleared, &main).unwrap(),
+            p.merges_cleared(&pure, cleared, &main, "fix/x").unwrap(),
             "the merge main into the cleared head"
         );
-        assert!(p.merges_cleared(&pure, &x, &main).unwrap(), "a full sha as well");
+        assert!(p.merges_cleared(&pure, &x, &main, "fix/x").unwrap(), "a full sha as well");
         // The cleared commit itself is not a merge, and neither is a commit on top of the merge.
-        assert!(!p.merges_cleared(&x, cleared, &main).unwrap());
+        assert!(!p.merges_cleared(&x, cleared, &main, "fix/x").unwrap());
         std::fs::write(dir.join("c.txt"), "more\n").unwrap();
         git_in(dir, &["add", "-A"]);
         git_in(dir, &["commit", "-qm", "fix: more"]);
         let on_top = git_in(dir, &["rev-parse", "HEAD"]);
-        assert!(!p.merges_cleared(&on_top, cleared, &main).unwrap(), "a plain commit on the merge");
+        assert!(
+            !p.merges_cleared(&on_top, cleared, &main, "fix/x").unwrap(),
+            "a plain commit on the merge"
+        );
+        // The control for the message: the very same merge content under another subject is refused.
+        git_in(dir, &["checkout", "-q", "-B", "worded", &x]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main [skip ci]", "main"]);
+        let worded = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            !p.merges_cleared(&worded, cleared, &main, "fix/x").unwrap(),
+            "another subject, same content"
+        );
         // The same merge with an edit folded in: its tree is not the clean merge of its parents.
         git_in(dir, &["checkout", "-q", "-B", "edited", &x]);
         git_in(dir, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
         std::fs::write(dir.join("smuggled.txt"), "not in either parent\n").unwrap();
         git_in(dir, &["add", "-A"]);
-        git_in(dir, &["commit", "-qm", "Merge main"]);
+        git_in(dir, &["commit", "-qm", &format!("Merge origin/main ({}) into fix/x", &main[..9])]);
         let edited = git_in(dir, &["rev-parse", "HEAD"]);
-        assert!(!p.merges_cleared(&edited, cleared, &main).unwrap(), "an edit folded into the merge");
+        assert!(
+            !p.merges_cleared(&edited, cleared, &main, "fix/x").unwrap(),
+            "an edit folded into the merge"
+        );
         // A merge of a commit main does not hold (a branch of its own).
         git_in(dir, &["checkout", "-q", "-B", "other", &x]);
-        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge fix/y", "fix/y"]);
+        git_in(
+            dir,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                &format!("Merge origin/main ({}) into fix/x", &main[..9]),
+                "fix/y",
+            ],
+        );
         let other = git_in(dir, &["rev-parse", "HEAD"]);
-        assert!(!p.merges_cleared(&other, cleared, &main).unwrap(), "the other parent is not main's");
+        assert!(
+            !p.merges_cleared(&other, cleared, &main, "fix/x").unwrap(),
+            "the other parent is not main's"
+        );
     }
 
     /// The parents of a commit are read from the one line `rev-list --parents` prints; any other count is no merge of two.
@@ -1609,41 +1565,27 @@ mod tests {
         assert_eq!(merge_parents("x a b", "h"), None);
     }
 
-    /// The ER-53 split: the row's command lines and the reading of their output, as pure functions. The plan listing finds the row only when
-    /// it is planned; the verdict is read from the summary line, and a missing or failed-less empty summary is never a pass (ER-33).
+    /// Only the message `land`'s own merge writes counts for a cleared head: its subject names main's commit and the branch, no `[skip ci]`,
+    /// and no trailer but the merge's own.
     #[test]
-    fn the_full_row_commands_and_their_readers_are_exact() {
-        let args = full_row_args();
-        assert_eq!(&args[..5], ["check", "--pre-push", "--set", "slow", "--only"]);
-        assert!(
-            args.contains(&"tests tools/paddock-dev".to_string()) && args.windows(2).any(|w| w == ["--priority", "train"]),
-            "{args:?}"
-        );
-        assert!(full_row_plan_args().contains(&"--dry-run".to_string()));
-        assert!(full_row_planned(
-            "skip  tests crates  x\nrun   tests tools/paddock-dev            cd tools/paddock-dev && cargo nextest\n"
-        ));
-        assert!(
-            !full_row_planned("run   tests tools/paddock-dev-two  x\nrun   tests crates  y\n"),
-            "a longer id is another row"
-        );
-        assert!(
-            !full_row_planned("skip  tests tools/paddock-dev  not planned\n"),
-            "a skip is not a row to run"
-        );
-        assert_eq!(
-            full_row_verdict("pre-push: 1 passed, 0 failed, 0 not measured, 0 accepted, 0 broken, 0 skipped. Safe to push."),
-            Some(true)
-        );
-        assert_eq!(
-            full_row_verdict("pre-push: 0 passed, 1 failed, 0 not measured, 0 accepted, 0 broken, 0 skipped. Not proven."),
-            Some(false)
-        );
-        assert_eq!(
-            full_row_verdict("pre-push: 0 passed, 0 failed, 1 not measured, 0 accepted, 0 broken, 0 skipped."),
-            None
-        );
-        assert_eq!(full_row_verdict("no summary at all"), None);
+    fn only_lands_own_merge_message_is_accepted() {
+        let main = "0123456789abcdef0123456789abcdef01234567";
+        let ok = "Merge origin/main (012345678) into fix/x\n\nPaddock-Member: origin/main\nPaddock-Sync-Sha: 0123456789abcdef0123456789abcdef01234567\nReverted: a.txt: why\n";
+        assert!(is_lands_merge_message(ok, "fix/x", main));
+        assert!(is_lands_merge_message("Merge origin/main (012345678) into fix/x", "fix/x", main));
+        for bad in [
+            "Merge main\n",
+            "Merge origin/main (012345678) into fix/y\n",
+            "Merge origin/main (999999999) into fix/x\n",
+            "Merge origin/main (012345678) into fix/x [skip ci]\n",
+            "Merge origin/main (012345678) into fix/x\n\nbody [skip ci]\n",
+            "Merge origin/main (012345678) into fix/x\n\nPaddock-Reland: r1\n",
+            "Merge origin/main (012345678) into fix/x\n\nPaddock-Trial-Activate: dyno\n",
+            "Merge origin/main (012345678) into fix/x\n\nPaddock-Member: fix/z\n",
+            "Merge origin/main (012345678) into fix/x\n\nPaddock-Sync-Sha: ffffffffffff\n",
+        ] {
+            assert!(!is_lands_merge_message(bad, "fix/x", main), "{bad:?}");
+        }
     }
 
     /// P1-3: the second `prepare` of one landing (round 2, after main moved) reuses the slot this world holds; with one slot a second claim
