@@ -219,9 +219,9 @@ jobs:
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
-      # is forbidden here, C-test ci-actions), so the report is looked for there and in the build folder's `nextest/ci` (where a Linux
-      # job's build folder is the workspace's own target); only one newer than the job's start counts (`ci test-results collect`, which
-      # leaves the artifact without a report, with a warning, when it finds none or two).
+      # is forbidden here, C-test ci-actions), so the report is looked for there and in the build folder's `nextest/ci`;
+      # only one newer than the job's start counts (`ci test-results collect`, which leaves the artifact without a report, with a
+      # warning, when it finds none or two).
       - name: Collect the results
         if: always() && inputs.app == ''
         run: |
