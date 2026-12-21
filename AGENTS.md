@@ -561,10 +561,6 @@ Apply these deliberately. They are not decoration:
   found and when in the ADR or doc comment. Prefer well-maintained, permissively licensed dependencies.
 - Navigate code with Serena's symbol tools (find symbol, references, overview) when they are available instead of
   reading whole files; it saves context and cost.
-- Spawn every subagent by role: scout (lookups and CI logs), implementer (well-specified changes), integrator (merges and
-  landings), designer, reviewer, researcher (unclear causes and ADRs). The role's definition in the engineering playbook
-  (`agents/*.md`) sets its model, so do not name models here; a fix whose cause is unclear uses implementer with a stronger
-  model named in the spawn; do not use a general-purpose agent where a role fits.
 - Share first (rule 42): check Paddock's crates and packages before writing anything an app copy would duplicate.
 - Record every benchmark you quote (rule 48): first as a results block in the app's `docs/performance.md` (shared code:
   `docs/benchmarks.md`), then link it from the ADR, plan, CHANGELOG, commit or PR that quotes the number.
@@ -597,3 +593,7 @@ Apply these deliberately. They are not decoration:
   on Windows; a thread holding a lock that live work waits on is live, or must not hold the lock across slow work; a
   starvable level only for work nobody waits on, with a `conformance: background-qos — <why>` comment (C54).
 - Wait with `./dev wait`; never `pgrep -f` on a string your own command contains. `./dev wait --plock <name> | --pid <pid> | --file <path> --line <regex> | --run <throttle log> | --ci-run <id> --max <duration>` always ends at `--max` with an `::error::` and the next step; **for a command run through `./dev throttle` wait with `--run <the run log throttle printed>` (user decision 422)**: it ends only on throttle's one final record of that log (exit code, seconds, ran or hung), read through `paddock_throttle::capture::read_end`, so the queue's own lines (`summary`, `done rc=`, `timing`) and a nested run's record never end it; `--file --line` stays for other logs (a `pgrep -f` loop matches its own command line and never ends). One wait at a time per worktree (build decision 260, user 2026-12-04; ER-32): a running `./dev wait` holds a kernel lock keyed by the worktree root (`wait_lock::acquire_worktree`, held for the whole wait and freed by the kernel on any exit, a signal included), and a second one never ends it and is never refused (user decision 738, which replaced decision 403's "supersede": it ended three agents' waits on 2026-12-18): for the same target it joins the running wait and ends with its shared result, for another target it waits for the lock first; either says so in one line naming the running waiter (pid, start time, target, `--max`, time left) and is bounded by its own `--max` (`wait_lock::acquire_worktree_waiting`); a wait in another worktree is unaffected, and a holder that is gone is taken over.
+- Spawn every subagent by role: scout (lookups and CI logs), implementer (well-specified changes), integrator (merges and
+  landings), designer, reviewer, researcher (unclear causes and ADRs). The role's definition in the engineering playbook
+  (`agents/*.md`) sets its model, so do not name models here; a fix whose cause is unclear uses implementer with a stronger
+  model named in the spawn; do not use a general-purpose agent where a role fits.
