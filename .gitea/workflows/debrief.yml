@@ -1083,6 +1083,8 @@ jobs:
       - name: No kept node_modules on a tag (Windows)
         if: ${{ runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/') }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: bash apps/debrief/scripts/ci/windows-node-modules.sh unlink
 
       - name: Debug app binary
