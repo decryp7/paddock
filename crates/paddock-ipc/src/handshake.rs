@@ -709,16 +709,17 @@ impl Client {
             pid: std::process::id(),
         };
         let answer = bounded(&mut stream, clock, timeout, None, |s| {
-            frame::write_frame(s, &hello, limit).map_err(|e| IpcError::Closed(e.to_string()))?;
+            if let Err(e) = frame::write_frame(s, &hello, limit) {
+                // A host that refused this connection before it read the hello (a wrong process) has closed its end: the reason
+                // it wrote first is still there to read, and is worth more than "broken pipe".
+                return match frame::read_frame(s, limit) {
+                    Ok(Frame::Fail { error, .. }) => Err(refusal_error(error)),
+                    _ => Err(IpcError::Closed(e.to_string())),
+                };
+            }
             match frame::read_frame(s, limit) {
                 Ok(Frame::Welcome { protocol, .. }) => Ok(protocol),
-                Ok(Frame::Fail { error, .. }) if error.is(codes::VERSION) => {
-                    Err(IpcError::Version(error.message))
-                }
-                Ok(Frame::Fail { error, .. }) if error.is(codes::AUTH) => {
-                    Err(IpcError::Auth(error.message))
-                }
-                Ok(Frame::Fail { error, .. }) => Err(IpcError::Remote(error)),
+                Ok(Frame::Fail { error, .. }) => Err(refusal_error(error)),
                 Ok(other) => Err(IpcError::Protocol(format!(
                     "expected a welcome, got {other:?}"
                 ))),
@@ -736,6 +737,17 @@ impl Client {
             peer_uid: None,
             protocol: answer,
         })
+    }
+}
+
+/// What a host's `Fail` means to the connecting side.
+fn refusal_error(error: RemoteError) -> IpcError {
+    if error.is(codes::VERSION) {
+        IpcError::Version(error.message)
+    } else if error.is(codes::AUTH) {
+        IpcError::Auth(error.message)
+    } else {
+        IpcError::Remote(error)
     }
 }
 
