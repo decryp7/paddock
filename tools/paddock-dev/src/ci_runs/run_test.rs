@@ -38,7 +38,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The workflow file in `.gitea/workflows`.
 pub const WORKFLOW: &str = "run-test.yml";
@@ -53,27 +53,90 @@ pub const ARTIFACT: &str = "run-test-results";
 /// How long a run under load is waited on before the landings are asked again (a poll interval, not a limit).
 pub const YIELD_LOOK: Duration = Duration::from_secs(30);
 
-/// Ends run `run` because a landing holds its runner: its own cancel URL only, and a `not measured` report that says why (decision 851).
-fn yielded(
+/// What watching a run ended with (decision 851).
+#[derive(Debug)]
+pub(super) enum Judged {
+    /// The run finished and was read; a green read without its load is already `not measured` ([`RunReport::require_load`]).
+    Read(Box<RunReport>),
+    /// A landing holds the runner: the run was ended through its own cancel URL (`cancelled` says how) and is not measured.
+    Yielded {
+        /// The landing, in words.
+        who: String,
+        /// How the run's own cancel went.
+        cancelled: String,
+    },
+    /// The run did not finish within the time left.
+    TimedOut(String),
+    /// The wait could not be made, or the run could not be read.
+    Broken(String),
+}
+
+/// What [`watch`] needs to know of the run.
+pub(super) struct Watching<'a> {
+    /// The server, repository and token.
+    pub target: super::dispatch::Target<'a>,
+    /// The run.
+    pub run: u64,
+    /// The `os` input it was sent with (its runner).
+    pub os: &'a str,
+    /// The copies of the suite it runs beside; a run with none is not preempted.
+    pub load: u8,
+    /// The time left of `--max`.
+    pub within: Duration,
+    /// How long the run is waited on before the landings are asked again.
+    pub look: Duration,
+}
+
+/// Waits for the run in pieces of `w.look`, asking the landings between them while a load runs beside the stress selection: a landing that
+/// holds its runner ends this run through its own cancel URL (decision 851). Then reads the run with `reader` and applies
+/// [`RunReport::require_load`], so a green stress run without its load is never green.
+pub(super) fn watch(
     http: &mut dyn crate::http::Http,
-    a: &RunTestArgs,
-    token: &str,
-    run: u64,
-    who: &str,
-    end: &dyn Fn(&str),
-) -> Result<paddock_cli::Report, paddock_cli::CliError> {
-    let cancelled = match super::cancel::cancel_run(http, &a.server, &a.repo, token, run) {
-        Ok(c) => format!("{c:?}"),
-        Err(e) => format!("its cancel failed ({e}); cancel it by hand: ./dev ci cancel {run}"),
-    };
-    eprintln!("::notice::run-test: run {run} yields to {who}; cancelled: {cancelled}");
-    end("not measured");
-    let why = format!("yielded to a landing: {who}; run {run} was cancelled so the landing keeps its runner");
-    Ok(paddock_cli::Report::new(
-        json!({"run": run, "verdict": {"not_measured": why}, "yielded_to": who}),
-        format!("run {run}: not measured: {why}\nverdict: not measured: {why}"),
-    )
-    .with_exit(Verdict::NotMeasured(why).exit()))
+    w: &Watching<'_>,
+    clock: &mut dyn crate::wait::Clock,
+    read_workflow: super::dispatch::ReadWorkflow<'_>,
+    local: &super::dispatch::LocalLanding,
+    reader: &mut dyn FnMut(&mut dyn crate::http::Http) -> Result<RunReport, String>,
+) -> Judged {
+    let t = &w.target;
+    let mut spent = Duration::ZERO;
+    loop {
+        let piece = if w.load > 0 {
+            w.look.min(w.within.saturating_sub(spent))
+        } else {
+            w.within
+        };
+        let mut probe = crate::wait::CiRunProbe::new(http, t.server, t.repo, w.run, t.token.to_string());
+        match crate::wait::wait_for(&mut probe, clock, piece, POLL, &mut std::io::stderr()) {
+            crate::wait::Outcome::Done { .. } | crate::wait::Outcome::Failed { .. } => break,
+            crate::wait::Outcome::TimedOut { last, .. } => {
+                spent += piece;
+                if w.load == 0 || spent >= w.within {
+                    return Judged::TimedOut(last);
+                }
+                match super::dispatch::landing_holds(http, t, WORKFLOW, w.os, read_workflow, local) {
+                    Ok(None) => {}
+                    Ok(Some(who)) => {
+                        let cancelled = match super::cancel::cancel_run(http, t.server, t.repo, t.token, w.run) {
+                            Ok(c) => format!("{c:?}"),
+                            Err(e) => format!("its cancel failed ({e}); cancel it by hand: ./dev ci cancel {}", w.run),
+                        };
+                        return Judged::Yielded { who, cancelled };
+                    }
+                    // A look that failed is not a landing; the next piece asks again.
+                    Err(e) => eprintln!("::warning::run-test: the landings could not be read ({e}); asking again"),
+                }
+            }
+            crate::wait::Outcome::Broken { error, .. } => return Judged::Broken(format!("could not be watched: {error}")),
+        }
+    }
+    match reader(http) {
+        Ok(mut report) => {
+            report.require_load(w.load);
+            Judged::Read(Box::new(report))
+        }
+        Err(e) => Judged::Broken(format!("could not be read: {e}")),
+    }
 }
 
 /// How often the run is looked at while it runs: a poll interval, not a time limit (the one limit is --max).
@@ -1149,44 +1212,46 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         token: &token,
     };
     let mut clock = super::dispatch::system_clock();
-    let until = Instant::now() + within;
-    loop {
-        let piece = if req.load > 0 {
-            YIELD_LOOK.min(until.saturating_duration_since(Instant::now()))
-        } else {
-            within
-        };
-        let mut probe = crate::wait::CiRunProbe::new(&mut http, &a.server, &a.repo, run, token.clone());
-        match crate::wait::wait_for(&mut probe, &mut clock, piece, POLL, &mut std::io::stderr()) {
-            crate::wait::Outcome::Done { .. } | crate::wait::Outcome::Failed { .. } => break,
-            crate::wait::Outcome::TimedOut { last, .. } => {
-                if until <= Instant::now() || req.load == 0 {
-                    end("not measured");
-                    return Err(
-                        CliError::failure(format!("run {run} did not finish within --max: {last}.")).with_hint(format!(
-                            "Wait on it with `./dev wait --ci-run {run} --max <duration>`, then read it on the server."
-                        )),
-                    );
-                }
-                match super::dispatch::landing_holds(&mut http, &target, WORKFLOW, req.os.input(), &read_workflow, &local) {
-                    Ok(None) => {}
-                    Ok(Some(who)) => return yielded(&mut http, a, &token, run, &who, &end),
-                    // A look that failed is not a landing; the next piece asks again.
-                    Err(e) => eprintln!("::warning::run-test: the landings could not be read ({e}); asking again"),
-                }
-            }
-            crate::wait::Outcome::Broken { error, .. } => {
-                end("not measured");
-                return Err(CliError::failure(format!("run {run} could not be watched: {error}."))
-                    .with_hint(format!("Wait on it with `./dev wait --ci-run {run} --max <duration>`.")));
-            }
+    let watching = Watching {
+        target,
+        run,
+        os: req.os.input(),
+        load: req.load,
+        within,
+        look: YIELD_LOOK,
+    };
+    let judged = {
+        let (server, repo, token) = (&a.server, &a.repo, &token);
+        let mut reader = |h: &mut dyn crate::http::Http| read(&mut Client::new(h, server, repo, token), run, req.stress);
+        watch(&mut http, &watching, &mut clock, &read_workflow, &local, &mut reader)
+    };
+    let report = match judged {
+        Judged::Read(r) => *r,
+        Judged::Yielded { who, cancelled } => {
+            eprintln!("::notice::run-test: run {run} yields to {who}; cancelled: {cancelled}");
+            end("not measured");
+            let why = format!("yielded to a landing: {who}; run {run} was cancelled so the landing keeps its runner");
+            return Ok(Report::new(
+                json!({"run": run, "verdict": {"not_measured": why}, "yielded_to": who}),
+                format!("run {run}: not measured: {why}\nverdict: not measured: {why}"),
+            )
+            .with_exit(Verdict::NotMeasured(why).exit()));
         }
-    }
-    let mut report = read(&mut Client::new(&mut http, &a.server, &a.repo, &token), run, req.stress).map_err(|e| {
-        end("not measured");
-        CliError::failure(format!("run {run} could not be read: {e}.")).with_hint("Check the network, then read the run on the server.")
-    })?;
-    report.require_load(req.load);
+        Judged::TimedOut(last) => {
+            end("not measured");
+            return Err(
+                CliError::failure(format!("run {run} did not finish within --max: {last}.")).with_hint(format!(
+                    "Wait on it with `./dev wait --ci-run {run} --max <duration>`, then read it on the server."
+                )),
+            );
+        }
+        Judged::Broken(why) => {
+            end("not measured");
+            return Err(CliError::failure(format!("run {run} {why}.")).with_hint(format!(
+                "Wait on it with `./dev wait --ci-run {run} --max <duration>`, or read it on the server."
+            )));
+        }
+    };
     end(match report.verdict {
         Verdict::Green => "green",
         Verdict::Red => "red",

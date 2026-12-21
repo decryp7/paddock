@@ -126,6 +126,7 @@ mod setup_rust;
 mod slots;
 mod sparse;
 mod state_folders;
+mod stress_load;
 mod svg_drift;
 mod test_features;
 mod test_markers;

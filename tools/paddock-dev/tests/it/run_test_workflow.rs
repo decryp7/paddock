@@ -129,7 +129,7 @@ fn problems(text: &str) -> Vec<String> {
                     "--workspace \"$WORKSPACE\"",
                     "--filter \"$FILTER\"",
                     "--stress \"$STRESS\"",
-                    "--load \"${LOAD:-1}\"",
+                    "--load \"$LOAD\"",
                 ] {
                     if !line.contains(want) {
                         p.push(format!("the nextest line lacks {want}"));
@@ -188,7 +188,7 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
             real.replacen("FILTER: ${{ inputs.filter }}", "FILTER: test(=x)", 1),
             "job env FILTER",
         ),
-        (real.replacen("--load \"${LOAD:-1}\"", "--load 0", 1), "--load"),
+        (real.replacen("--load \"$LOAD\"", "--load 0", 1), "--load"),
         (
             real.replacen("--filter \"$FILTER\"", "--filter \"${{ inputs.filter }}\"", 1),
             "splices an expression",
@@ -507,12 +507,10 @@ fn the_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_remove
         !collect.contains("PADDOCK_BUILD_FOLDER/nextest") && !collect.contains("target/nextest/ci/junit.xml"),
         "{collect}"
     );
+    // The report of an earlier run is removed by the command itself (`stress_load::STALE_REPORT`, its own test), not by shell here.
     let tests = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
-    let (rm, run) = (
-        tests.find("rm -f target/nextest/ci/junit.xml"),
-        tests.find("ci stress-load --workspace"),
-    );
-    assert!(rm.is_some() && run.is_some() && rm < run, "{tests}");
+    assert!(tests.contains("ci stress-load --workspace"), "{tests}");
+    assert!(!tests.contains("rm -f"), "no inline shell removes the report: {tests}");
 }
 
 /// The workflow's own check of its inputs (a run can be started by hand), run as the job runs it, against the tool's: both take and refuse
@@ -534,6 +532,7 @@ fn the_workflows_input_check_takes_and_refuses_the_browser_requests_the_tool_doe
             ("SPEC", spec),
             ("PROJECT", project),
             ("STRESS", count),
+            ("LOAD", "1"),
         ]);
         let out = cmd.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -747,4 +746,23 @@ fn run_test_prepares_what_the_full_run_prepares_before_its_tests() {
             assert!(prepare < test, "{action} comes before `{tests}` in {job}");
         }
     }
+}
+
+/// The one default of the load: the tool's `DEFAULT_LOAD` (the `--load` default, and what a request sends) and the workflow's input default.
+#[test]
+fn the_workflows_load_default_and_its_check_are_the_tools() {
+    let wf = workflow();
+    let default = wf
+        .lines()
+        .skip_while(|l| l.trim() != "load:")
+        .find(|l| l.trim_start().starts_with("default:"))
+        .unwrap();
+    assert_eq!(
+        default.trim().trim_start_matches("default:").trim().trim_matches('"'),
+        paddock_dev::ci_runs::run_test::DEFAULT_LOAD.to_string()
+    );
+    let check = step_script(&wf, Some("run-test"), "Check the inputs").unwrap();
+    assert!(check.contains("case \"$LOAD\" in 0|1|2)"), "the input check reads LOAD: {check}");
+    // The range it allows is the tool's.
+    assert_eq!(paddock_dev::ci_runs::stress_load::MAX_COPIES, 2);
 }

@@ -1,6 +1,9 @@
 //! `paddock-dev`, the developer and CI tool (ADR 0022). `./dev` builds or fetches this binary and runs it.
 fn main() {
-    // First of all, before any file, pipe or process of this one: `ci slot hold` later closes exactly the descriptors it inherited.
+    // The orphan guardian (ADR 0076, C79): `stress-load` and the other commands that start a scope's children rely on it to end them
+    // when this process is killed. In the guardian's own run (started by this binary) it serves and never returns.
+    paddock_proc::guardian::run_if_requested();
+    // Before any file, pipe or process of this one: `ci slot hold` later closes exactly the descriptors it inherited.
     paddock_proc::note_inherited();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Run from the tool cache, the tool holds its own binary until it ends, so its children start a path no prune removes. Unix

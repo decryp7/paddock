@@ -930,3 +930,184 @@ fn load_is_checked_and_sent_with_the_other_inputs() {
     assert!(r.inputs().iter().any(|(k, v)| k == "load" && v == "0"));
     assert!(parse(&RunTestArgs { load: 3, ..ok_args() }).is_err());
 }
+
+// ---- watching a run beside the suite: the yield to a landing (decision 851) ----
+
+mod yield_loop {
+    use super::*;
+    use crate::ci_runs::dispatch::{LocalLanding, Target};
+    use crate::http::Http;
+    use serde_json::Value;
+
+    const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+
+    /// A server with run 77 (ours, in progress) and a list of other runs; it records every post.
+    #[derive(Default)]
+    struct Server {
+        landing: bool,
+        /// Run 77 has finished (success).
+        done: bool,
+        posts: Vec<String>,
+        gets: Vec<String>,
+    }
+
+    impl Http for Server {
+        fn get_json(&mut self, url: &str, _token: &str) -> Result<Value, String> {
+            self.gets.push(url.to_string());
+            if url == format!("{API}/runs/77") {
+                return Ok(
+                    json!({"id": 77, "status": if self.done { "success" } else { "in_progress" }, "path": "run-test.yml@refs/heads/run-test/x",
+                                 "cancel_url": format!("{API}/runs/77/cancel")}),
+                );
+            }
+            if url.contains("/actions/runs?") || url.contains("/runs?") {
+                let mut list = vec![
+                    json!({"id": 77, "path": "run-test.yml@refs/heads/run-test/x", "status": "in_progress", "event": "workflow_dispatch"}),
+                ];
+                if self.landing {
+                    list.push(json!({"id": 90, "path": "planned.yml@refs/heads/train/2026-12-22-a", "status": "queued", "event": "push"}));
+                }
+                return Ok(json!({"total_count": list.len(), "workflow_runs": list}));
+            }
+            Err(format!("HTTP 404 {url}"))
+        }
+        fn post_json(&mut self, url: &str, _token: &str, _body: &Value) -> Result<Value, String> {
+            self.posts.push(url.to_string());
+            Ok(json!({}))
+        }
+    }
+
+    /// A clock that never waits: a sleep only moves its time on.
+    struct Instant(std::time::Duration);
+    impl crate::wait::Clock for Instant {
+        fn elapsed(&self) -> std::time::Duration {
+            self.0
+        }
+        fn sleep(&mut self, d: std::time::Duration) {
+            self.0 += d;
+        }
+    }
+
+    fn read(name: &str) -> Option<String> {
+        match name {
+            "run-test.yml" | "planned.yml" => Some("jobs:\n  t:\n    runs-on: windows-latest\n".into()),
+            _ => None,
+        }
+    }
+
+    fn report(verdict: Verdict, running: Option<bool>) -> RunReport {
+        RunReport {
+            run: 77,
+            job: None,
+            job_url: None,
+            job_error: None,
+            stress: StressLog::default(),
+            artifact: None,
+            asked: 20,
+            head: String::new(),
+            counts: Counts::Results,
+            differences: Vec::new(),
+            ran: Ok(Vec::new()),
+            load: LoadRead {
+                running,
+                ..LoadRead::default()
+            },
+            verdict,
+        }
+    }
+
+    fn judge(http: &mut Server, load: u8, reads: Verdict, running: Option<bool>) -> (Judged, usize) {
+        let w = Watching {
+            target: Target {
+                server: "https://gitea.invalid",
+                repo: "example/paddock",
+                token: "t",
+            },
+            run: 77,
+            os: "windows",
+            load,
+            within: std::time::Duration::from_secs(120),
+            look: std::time::Duration::from_secs(30),
+        };
+        let mut reads_made = 0usize;
+        let mut reader = |_: &mut dyn Http| {
+            reads_made += 1;
+            Ok(report(reads.clone(), running))
+        };
+        let judged = watch(
+            http,
+            &w,
+            &mut Instant(std::time::Duration::ZERO),
+            &read,
+            &LocalLanding::none(),
+            &mut reader,
+        );
+        (judged, reads_made)
+    }
+
+    /// A landing that appears while a run beside the suite runs ends it through its own cancel URL and nothing else, and it is not
+    /// measured; the run is never read as a verdict.
+    #[test]
+    fn a_landing_ends_a_run_under_load_through_its_own_cancel_url_and_is_not_measured() {
+        let mut http = Server {
+            landing: true,
+            ..Server::default()
+        };
+        let (judged, reads) = judge(&mut http, 1, Verdict::Green, Some(true));
+        assert!(
+            matches!(&judged, Judged::Yielded { who, .. } if who.contains("run 90")),
+            "{judged:?}"
+        );
+        assert_eq!(http.posts, [format!("{API}/runs/77/cancel")], "only our own run is cancelled");
+        assert_eq!(reads, 0, "a cancelled run's report is not read for a verdict");
+    }
+
+    /// Controls: no landing means the reader's verdict stands; with no load asked a landing does not preempt the run.
+    #[test]
+    fn without_a_landing_or_without_a_load_the_run_is_waited_for_and_the_readers_verdict_stands() {
+        // The run never finishes in this script, so a run that is waited for to its end is a timeout: the controls end by it.
+        let mut http = Server {
+            landing: false,
+            ..Server::default()
+        };
+        let (judged, _) = judge(&mut http, 1, Verdict::Green, Some(true));
+        assert!(
+            matches!(judged, Judged::TimedOut(_)),
+            "no landing: the run is waited for until --max: {judged:?}"
+        );
+        assert!(http.posts.is_empty());
+        let mut http = Server {
+            landing: true,
+            ..Server::default()
+        };
+        let (judged, _) = judge(&mut http, 0, Verdict::Green, None);
+        assert!(
+            matches!(judged, Judged::TimedOut(_)),
+            "no load asked: a landing does not end it: {judged:?}"
+        );
+        assert!(http.posts.is_empty());
+    }
+
+    /// A finished run is read, and a green read without the load running is not measured; red and a green with the load are kept.
+    #[test]
+    fn a_finished_run_is_read_and_a_green_without_its_load_is_not_measured() {
+        let finished = || Server {
+            done: true,
+            ..Server::default()
+        };
+        let (j, reads) = judge(&mut finished(), 1, Verdict::Green, Some(true));
+        assert!(matches!(&j, Judged::Read(r) if r.verdict == Verdict::Green) && reads == 1, "{j:?}");
+        let (j, _) = judge(&mut finished(), 1, Verdict::Green, None);
+        assert!(
+            matches!(&j, Judged::Read(r) if matches!(r.verdict, Verdict::NotMeasured(_))),
+            "{j:?}"
+        );
+        let (j, _) = judge(&mut finished(), 1, Verdict::Red, None);
+        assert!(matches!(&j, Judged::Read(r) if r.verdict == Verdict::Red), "{j:?}");
+        let (j, _) = judge(&mut finished(), 0, Verdict::Green, None);
+        assert!(
+            matches!(&j, Judged::Read(r) if r.verdict == Verdict::Green),
+            "no load asked: green stays green: {j:?}"
+        );
+    }
+}

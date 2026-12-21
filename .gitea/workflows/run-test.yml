@@ -149,6 +149,7 @@ jobs:
           case "$STRESS" in ''|*[!0-9]*) echo "::error::stress must be a whole number, got '$STRESS'. Next: pass 1 to 1000"; exit 1;; esac
           if [ "$STRESS" -lt 1 ] || [ "$STRESS" -gt 1000 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 1000"; exit 1; fi
           if [ -z "$FILTER" ]; then echo "::error::filter is empty. Next: name the test, e.g. test(=module::tests::name)"; exit 1; fi
+          case "$LOAD" in 0|1|2) ;; *) echo "::error::load must be 0, 1 or 2 copies of the rest of the suite, got '$LOAD'. Next: pass 0 for the selection alone"; exit 1;; esac
 
       # The three steps that make this job's ./dev (download it, or build it) get the download credential, and no other step: `npm ci` runs the
       # install scripts of packages and the tests are the branch's own code (ER-54; tests/it/run_test_workflow.rs).
@@ -218,12 +219,10 @@ jobs:
           # contract> --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count N -E <filter>`
           # (ER-62: run 10955 built crates without --all-features). Its output is nextest's own plus `stress-load:` lines; the logs of the load
           # go to the results folder. The passing tests' output is uploaded, so the tests do not see the job's credentials
-          # (`ci_run::JOB_ENV_DROPPED`; the command drops them for every cargo it starts).
-          echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), beside ${LOAD:-1} copy of the suite"
-          # A report of an earlier run on this host must never be taken for this run's: remove it first.
-          rm -f target/nextest/ci/junit.xml
+          # (`ci_run::JOB_ENV_DROPPED`; the command drops them for every cargo it starts) and a report of an earlier run on this host is removed
+          # by the command before the stress step.
           set -o pipefail
-          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci stress-load --workspace "$WORKSPACE" --filter "$FILTER" --stress "$STRESS" --load "${LOAD:-1}" --output "$RUNNER_TEMP/run-test-results" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci stress-load --workspace "$WORKSPACE" --filter "$FILTER" --stress "$STRESS" --load "$LOAD" --output "$RUNNER_TEMP/run-test-results" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # A browser test: the caches and the install of ci.yml's app legs, then the app's own end-to-end commands with the one test repeated.
       - uses: ./.gitea/actions/node-caches

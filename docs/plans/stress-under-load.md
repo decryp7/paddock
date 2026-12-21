@@ -1,7 +1,6 @@
 # Stress under full-run load (decisions 848, 851): design record
 
-Status: proposed, by builder `stress-load`; accepted in outline by the coordinator on 2026-12-22 ("the suite as load, in a Rust command, no
-new shell"). Reads: `.gitea/workflows/run-test.yml` and `tools/paddock-dev/src/ci_runs/run_test.rs` on origin/main 000be36115.
+Status: Proposed, by builder `stress-load`, decisions 848 and 851. Reads: `.gitea/workflows/run-test.yml` and `tools/paddock-dev/src/ci_runs/run_test.rs` on origin/main 000be36115.
 
 ## Why a stress run passed 20 of 20 on a bug that a full run found
 `cargo nextest run --stress-count N -E <filter>` repeats the selection one iteration after the other. A one-test selection therefore runs
@@ -55,11 +54,40 @@ again; if it still does, or the `--load 0` row is red, stop and report. A limit 
 The runner is held for the build plus the longer of the stress iterations and one pass of the rest of the suite (about 3.5 min on macOS,
 10 min on Windows, 4 min per part on Linux), then the load ends. It is a trial-class run and yields to landings.
 
+## Round 1 review fixes (what the command checks before it calls a load present)
+- A copy counts only once a pass has printed `Starting <n> tests` with n above 0. `Starting 0 tests` (a selection that covers the whole
+  workspace leaves nothing to load) is `not measured: the rest of the suite is empty`, exit 6, and the stress step is not started.
+- A load copy must use CPU time: the CPU time of each copy's process tree (`paddock_proc::tree_cpu_time` on the held child, read every
+  200 ms, growth only) must grow during the stress step. A hung copy stands still and the run is not measured. The host's CPU share
+  (sysinfo) stays a report, not a proof.
+- No CPU sample in a stress step of one interval (2 s) or more is `not measured`, with the reason in the `load running: no (...)` line; a
+  shorter step is allowed no sample and says so.
+- The build, the `nextest list` calls, the load and the stress run are children of one `paddock_proc::scope::Scope` (ADR 0119): the
+  orphan guardian (adopted by `paddock-dev`'s `main`, C79) ends them when the command is killed. `tests/it/stress_load.rs` kills the command
+  with SIGKILL and asserts the load and the stress run are gone, and that none of `JOB_ENV_DROPPED` reaches the build, load or stress.
+- The load runs the `ci` profile's `default-filter` AND not the selection (the parked `queue` and `pr` tests of the dev tool stay out), read
+  from the workspace's nextest config (`stress_load_config`).
+- A test group (`test-group` overrides of the `default` and `ci` profiles) only excludes inside one nextest process, so the load must not
+  run a member of a group the selection also reaches: for each group `nextest list -E '(selection) & (group filter)'` is asked and a group
+  that shares a test (or whose list cannot be read) is left out of the load, with a line saying so.
+- The logs of failing load passes are kept as `load-<k>-pass-<n>.log` (at most 5 a copy, 4 MiB each).
+- `run-test`'s wait is a function (`run_test::watch`) with a scripted-server test: a landing ends the run through its own cancel URL and
+  nothing else; no landing means the reader's verdict; a green read without its load is `not measured`.
+- One default for the load (`run_test::DEFAULT_LOAD`; the workflow's input default is checked against it), the stale JUnit report is
+  removed by the command, and the workflow's input check reads `LOAD`.
+
 ## Common practice and its cost (ER-37)
 - stress-ng or similar beside the test: synthetic, not installed on the Windows runner (a pinned install and an image change, ER-14, ER-26),
   so not one way on every OS (ER-62).
 - The rest of the suite as the load (this): real load with real process, file and port use, no new tool, the same on all three systems.
 - Larger counts of the alone-run (before): cheap, and shown not to work five times in one day.
+- ADR 0041 section 5 (the starved nightly run: a CPU quota, `docker run --cpus=1` on Linux, a job object CPU-rate cap on Windows, none on
+  macOS): it starves the test of CPU, which is another fault than a busy runner (the five failures of 2026-12-22 needed other tests' real
+  disk, process and port use, not less CPU), it needs a container or job per OS (macOS has none), and it is a nightly job, not a stress
+  run of one branch. It stays the tool for the clock-starved class; this record does not replace it.
+- `--stress-count` over the whole workspace (every test repeated N times, so each iteration runs beside the others): it multiplies a full
+  suite by N (a 20-fold full run is hours), repeats the suite's passing tests too, and its parallelism is the selection's own, so a test
+  that needs the load of the other tests would see it only by chance.
 Not researched: other projects' practice beyond nextest's own `--stress-count`. The nightly 10x stress can reuse the same load step (ER-22).
 
 ## What this adds and removes

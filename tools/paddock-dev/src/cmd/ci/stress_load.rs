@@ -22,7 +22,7 @@ pub(crate) struct Args {
     #[arg(long)]
     stress: u32,
     /// How many copies of the rest of the suite run beside it, 0 to 2 (0: the selection alone, as before decision 851).
-    #[arg(long, default_value_t = 1)]
+    #[arg(long, default_value_t = crate::ci_runs::run_test::DEFAULT_LOAD)]
     load: u8,
     /// A folder for the load's logs (they are uploaded with the run's results).
     #[arg(long)]

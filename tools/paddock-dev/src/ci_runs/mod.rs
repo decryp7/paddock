@@ -51,6 +51,7 @@ pub mod schedule_skip;
 pub mod slow_record;
 pub mod step_log;
 pub mod stress_load;
+pub mod stress_load_config;
 #[cfg(test)]
 pub(crate) mod testutil;
 pub mod time;
