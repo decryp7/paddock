@@ -5133,3 +5133,20 @@ the bundle workbench-demo jobs 82106 and 82174 of the same runs. Both pairs were
 after both had ended (23:33, 00:02). Cause: the host's load from two concurrent Cargo test jobs, not a cache miss and not our code (Defender is not told apart from disk and CPU load by these logs).
 **npm on Linux.** The npm download cache (166 MB) is restored by `actions/cache` in 0.4 to 1 s (exact hit, jobs 82080, 82088, 82101), so `npm ci` there is unpack and link only: 8 to 24 s
 (ui 12 s, app shell-demo 8 s, app workbench-demo 24 s). The two Linux bundle jobs use no `node-caches` step (the `bundle-app` action has none): `npm ci` took 53 s and 46 s (run 11293, jobs 82102 and 82105) and 44 s and 43 s (run 11297).
+
+## The plan job's `./dev` handed to the Linux installer legs (2026-12-21, perf/bundle-linux-tool-artifact)
+
+Measured live, once each (ER-20, rule 48). Before: run 11242, the Linux installer legs built their own `./dev` inside `job-record`.
+After: run 11480, a full `ci.yml` dispatch of the branch (head 9a9dd49a45, no base), whose plan job uploads its own tool as the artifact
+`dev-tool-linux` and whose Linux legs receive it (`dev-tool hand-over: <hash> for x86_64-unknown-linux-gnu in place`).
+
+| Linux installer leg | run 11242, `job-record` step | run 11480, `job-record` step | run 11480, "This run's ./dev (Linux)" step |
+|---|---|---|---|
+| shell-demo (ubuntu-latest) | 108 s | 1 s | 3 s |
+| workbench-demo (ubuntu-latest) | 116 s | 2 s | 2 s |
+
+Both legs also stayed green and printed no hash-mismatch warning. Reading: one run each, no repeats, so no spread is claimed; the leg now spends 2 to 3 s
+receiving the file instead of building the tool. Run 11480 was cancelled by its author after the Linux bundle legs finished, because its Windows jobs
+held the single Windows runner and a landing run (11481) queued behind them; the cancelled run proves nothing beyond those two legs (ER-33), and the
+Windows and macOS legs of this change are covered by the landing run. Design: [ADR 0022](adr/0022-rust-developer-and-ci-tool.md), the Linux hand-over
+paragraph.

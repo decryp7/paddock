@@ -1160,7 +1160,7 @@ of the amendment of 2026-12-20.
   the file is the plan job's tool, and the plan job got it from its own tool source (the main store, the CI tier or the Actions cache, the
   same sources a `local` host leg reads), not necessarily one this run built. It is trusted exactly as far as that source and the `local` host
   legs are (see the kept-tool item, `fix/kept-tool-not-writable`); the SHA-256 and the embedded hash only tie the leg's file to the plan job's.
-  The file is never run before its digest matches. Tags still build from source. The container's `bin` is its own and ends with the job, so,
+  The file is never run before its digest matches. Tags still build from source. Measured live: 108 and 116 s down to 1 and 2 s per Linux installer leg ([benchmarks](../benchmarks.md#the-plan-jobs-dev-handed-to-the-linux-installer-legs-2026-12-21-perfbundle-linux-tool-artifact)). The container's `bin` is its own and ends with the job, so,
   unlike on a host, nothing it receives reaches another job. This supersedes "only the macOS and Windows legs use `local`" of the
   amendment of 2026-12-20 for the Linux leg.
 - **Left as they are (not skew, for a later change).** Job-level `RUSTUP_TOOLCHAIN: stable` in garage-image jobs names the image's compiler
