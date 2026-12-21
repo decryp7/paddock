@@ -930,11 +930,7 @@ impl Chromium {
                     json!({}),
                     left().min(Duration::from_secs(2)),
                 );
-                self.close_answered = match &answer {
-                    // It quit on its own once its tabs were closed, before it read the command.
-                    Err(Error::Closed) if tabs != Tabs::Kept => None,
-                    answer => Some(answer.is_ok()),
-                };
+                self.close_answered = close_answered_of(&answer, tabs);
                 if let Err(e) = answer {
                     // Not an error to the caller (a closing browser may drop the connection before it answers), but the
                     // reason a close was slow or forced.
@@ -1081,6 +1077,16 @@ impl Chromium {
 impl Drop for Chromium {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// What [`Chromium::close_answered`] records for the answer to `Browser.close`: `Some(true)` when it came, `Some(false)` when the call
+/// ended without one (an answer that is late is none: the call has only what is left of the grace), and `None` when the browser quit on
+/// its own once its tabs were closed, before it read the command. A pure function, so the mapping is tested without a clock.
+fn close_answered_of<T>(answer: &Result<T>, tabs: Tabs) -> Option<bool> {
+    match answer {
+        Err(Error::Closed) if tabs != Tabs::Kept => None,
+        answer => Some(answer.is_ok()),
     }
 }
 

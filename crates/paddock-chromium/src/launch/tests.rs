@@ -856,10 +856,60 @@ fn a_browser_that_ignores_close_is_ended_after_the_grace() {
         !b.close_gracefully(Duration::from_millis(200)),
         "it had to be ended"
     );
-    // It took the request and did not exit: answered, so the slow part was the exit, not the request.
-    assert_eq!(b.close_answered(), Some(true));
+    // It took the request and did not exit: the fake's own record shows the request arrived (awaited on that condition, never on the
+    // grace: whether its answer got back inside 200 ms depends on the machine's load, run 11309 job 82322 "crate (ubuntu-latest, 2/3)"
+    // read Some(false) on a starved runner). A close was sent, so the answer is some (`close_answered_of` maps it, tested below).
+    wait_until("the fake browser received Browser.close", || {
+        f.fake.calls().iter().any(|c| c == "Browser.close")
+    });
+    assert!(b.close_answered().is_some(), "a close was sent");
     assert!(!b.is_running());
     assert!(!dir.exists());
+}
+
+/// The starved runner of run 11309 (job 82322) made deterministic: a grace that is already used up when `Browser.close` goes out, as when
+/// the thread was not scheduled for the whole grace. The browser then ends by force at once and the fake still receives the request
+/// (awaited on that condition, not on the clock); whether its answer got back inside the grace is not what this checks, and the old
+/// assertion `close_answered() == Some(true)` fails here every time.
+#[test]
+fn a_close_with_no_time_left_still_reaches_the_browser_and_ends_it() {
+    let f = Fixture::new(Mode::IgnoreClose, 1);
+    let mut b = f.launch();
+    let dir = b.profile_dir().to_path_buf();
+    // conformance: expiry-under-test — the grace is zero on purpose: the close has no time to be answered
+    assert!(!b.close_gracefully(Duration::ZERO), "it had to be ended");
+    assert_eq!(
+        b.close_answered(),
+        Some(false),
+        "no time was left to hear the answer"
+    );
+    assert!(!b.is_running());
+    assert!(!dir.exists());
+}
+
+/// What `close_answered` records for each way the `Browser.close` call can end: no clock, no browser.
+#[test]
+fn the_answer_to_a_close_is_recorded_as_answered_unanswered_or_not_sent() {
+    let ok: Result<()> = Ok(());
+    let late: Result<()> = Err(Error::Timeout("Browser.close"));
+    let gone: Result<()> = Err(Error::Closed);
+    assert_eq!(close_answered_of(&ok, Tabs::Kept), Some(true));
+    assert_eq!(
+        close_answered_of(&late, Tabs::Kept),
+        Some(false),
+        "the grace ran out before the answer"
+    );
+    assert_eq!(
+        close_answered_of(&gone, Tabs::Kept),
+        Some(false),
+        "a browser that was gone when the close went out never took it"
+    );
+    assert_eq!(
+        close_answered_of(&gone, Tabs::Closed),
+        None,
+        "it quit on its own with its last tab"
+    );
+    assert_eq!(close_answered_of(&late, Tabs::Open(1)), Some(false));
 }
 
 #[test]
