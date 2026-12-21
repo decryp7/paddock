@@ -1,0 +1,12 @@
+2026-12-20T18:22:29.8370384Z Job: ui
+2026-12-20T18:22:30.3554777Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:24:48.0528346Z error: RPC failed; curl 92 HTTP/2 stream 3 was not closed cleanly: INTERNAL_ERROR (err 2)
+2026-12-20T18:24:49.4325253Z fatal: early EOF
+2026-12-20T18:24:49.4325334Z fatal: could not fetch 243c1aeed5f8c38b7289e0535865758c412bc2d2 from promisor remote
+2026-12-20T18:25:26.0940243Z ::error::The process '/usr/bin/git' failed with exit code 128
+2026-12-20T18:25:26.3651834Z ##[error]Process completed with exit code 1.
+2026-12-20T18:25:26.5370510Z ##[error]can't find 'action.yml', 'action.yaml' or 'Dockerfile' for action "./.gitea/actions/sccache-stats": file does not exist
+2026-12-20T18:25:26.6723705Z ##[error]can't find 'action.yml', 'action.yaml' or 'Dockerfile' for action "./.gitea/actions/job-record": file does not exist
+2026-12-20T18:25:36.8059301Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T18:25:36.8099432Z Cleaning up container for job ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+2026-12-20T18:25:38.4879412Z Job failed

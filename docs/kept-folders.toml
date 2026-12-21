@@ -19,6 +19,17 @@
 # every agent's trial, sync-member and trial-prune, fetched, merged and moved by all of them with no lock). Both are fixed here.
 
 [[entry]]
+id = "recurring-guard"
+path = "<git common dir>/paddock/recurring-guard/<session transcript basename>.json (one small JSON list of line hashes per session)"
+shared_by = "the coordinator's Stop hook of every session of the repository (.claude/hooks/recurring-guard.py); two sessions at once write different files"
+key = "the session: the transcript's basename; the entries are the first 16 hex digits of the sha256 of each flagged `Recurring:` line"
+lock = "none: each write is a temporary file renamed into place, so a reader never sees half a file; a lost update from two stops of one session only repeats one reminder"
+owner = "the hook, .claude/hooks/recurring-guard.py"
+cap = "200 hashes per file (the newest are kept; 200 hashes are about 4 KB)"
+eviction = "after each write the hook removes the state files and leftover `.rg-*` temporary files of other sessions that are 30 days old; the whole folder dies with the clone; without a git common dir it keeps no state"
+sites = []
+
+[[entry]]
 id = "worktrees"
 path = "<dev-targets>/wt/<name>"
 shared_by = "one agent (its own worktree); `merge ready-check` keeps up to four stable lanes `ready-check-lane-<k>` (each held under one lock for its whole use, reset between branches, reused by the next run; removed with `./dev worktree release` and `drop` when unwanted)"
