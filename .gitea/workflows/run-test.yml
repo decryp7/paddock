@@ -224,6 +224,19 @@ jobs:
         if: always() && inputs.app == ''
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
+          ws="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE"
+          cd "$ws"
+          echo "::notice::PROBE cargo $(cargo --version) $(cargo nextest --version)"
+          for v in default targetdir envvar; do
+            rm -rf "$ws/target"
+            rm -rf "$PADDOCK_BUILD_FOLDER/nextest"
+            case $v in
+              default) cargo nextest run --profile ci -E 'none()' --no-tests=pass >/dev/null 2>&1 || true ;;
+              targetdir) cargo nextest run --profile ci --target-dir "$PADDOCK_BUILD_FOLDER" -E 'none()' --no-tests=pass >/dev/null 2>&1 || true ;;
+              envvar) CARGO_TARGET_DIR="$PADDOCK_BUILD_FOLDER" cargo nextest run --profile ci -E 'none()' --no-tests=pass >/dev/null 2>&1 || true ;;
+            esac
+            echo "::notice::PROBE $v: workspace target has nextest: $([ -d "$ws/target/nextest" ] && echo yes || echo no); build folder has nextest/ci: $([ -d "$PADDOCK_BUILD_FOLDER/nextest/ci" ] && echo yes || echo no)"
+          done
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-results collect --discover "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE" \
             ${PADDOCK_BUILD_FOLDER:+--build-folder "$PADDOCK_BUILD_FOLDER"} --to "$RUNNER_TEMP/run-test-results/junit.xml"
 
