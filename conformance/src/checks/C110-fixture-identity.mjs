@@ -2,7 +2,11 @@
 // addresses, avatar links, logins and runner host names; a fixture in git keeps them in history for good. Every JSON file under a
 // `tests/` or `fixtures/` folder is read, and a string under a key such as `full_name`, `email`, `avatar_url`, `login`,
 // `username`, `login_name`, `website`, `location`, `hostname` or `runner_name` must be a placeholder (`user`, `example`, `runner-1`, `*@example.com`...).
-// A recorded run log (a `.txt` under `fixtures/runs/` or `tests/ci-runs/`) is read for URL hosts: each must be a placeholder (`gitea.invalid`, `example.*`) or a public documentation host.
+// A recorded run (a `.txt` or `.log` file, and any string value of a JSON file, under `fixtures/runs/` or `tests/ci-runs/`) is read for URL
+// hosts: each must be a placeholder (`gitea.invalid`, `example.*`, `localhost`); the list of allowed public hosts is empty (ER-41).
+// Known limit: only a host written as a URL (`scheme://host`) is seen. A bare host name (a runner name in a log line, `host:path`, an
+// address in prose) is not, and there is no list of real host names to look for: a recorder that scrubs the names it knows is the
+// defence for those. A fixture outside the two run folders is read for identity keys only.
 // Record with `./dev ci record-fixture`, which scrubs these fields on capture. The finding names the file and the path, never the value.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -15,7 +19,6 @@ export const IDENTITY_KEYS = new Set(['full_name', 'email', 'avatar_url', 'login
 /** Recordings made before this check that still hold CI runner names (infrastructure, not a person). The list may only shrink: re-record a
  * file with `./dev ci record-fixture` and remove it here; never add one. */
 export const BASELINE = [
-  'tools/paddock-dev/tests/ci-runs/run-7880-jobs.json',
   'tools/paddock-dev/tests/ci-runs/timings/jobs-701.json',
   'tools/paddock-dev/tests/ci-runs/timings/jobs-702.json',
   'tools/paddock-dev/tests/ci-runs/timings/jobs-703.json',
@@ -52,6 +55,14 @@ export function isPlaceholder(value) {
   return PLACEHOLDERS.some((re) => re.test(value));
 }
 
+/** Every string value of a parsed JSON value (any key, any depth) that names a URL host that is not a placeholder: the hosts. */
+export function jsonHostHits(value) {
+  if (typeof value === 'string') return logHostHits(value);
+  if (Array.isArray(value)) return value.flatMap(jsonHostHits);
+  if (value && typeof value === 'object') return Object.values(value).flatMap(jsonHostHits);
+  return [];
+}
+
 /** The identity keys of a parsed JSON value that hold a non-placeholder string: `{ path, key }`. */
 export function identityHits(value, path = '') {
   const out = [];
@@ -79,7 +90,8 @@ export function logHostHits(text) {
 }
 
 /** A recorded run log: a `.txt` under a replay folder of CI runs. */
-const isRecordedLog = (p) => p.endsWith('.txt') && /(^|\/)(fixtures\/runs|tests\/ci-runs)\//.test(p);
+const inRunFolder = (p) => /(^|\/)(fixtures\/runs|tests\/ci-runs)\//.test(p);
+const isRecordedLog = (p) => (p.endsWith('.txt') || p.endsWith('.log')) && inRunFolder(p);
 
 const isFixturePath = (p) => p.endsWith('.json') && (/(^|\/)tests\//.test(p) || /(^|\/)fixtures\//.test(p));
 
@@ -109,6 +121,12 @@ export default {
         json = JSON.parse(readFileSync(join(ctx.root, f), 'utf8'));
       } catch {
         continue; // not JSON (a JSON-lines recording, a template): nothing to read
+      }
+      if (inRunFolder(f)) {
+        const hosts = [...new Set(jsonHostHits(json))];
+        if (hosts.length > 0) {
+          findings.push(error('C110', 40, f, 1, `${f} names ${hosts.length} host(s) in string values that are not placeholders`, 'Re-record it with `./dev ci record-fixture`, or replace the host with gitea.invalid.'));
+        }
       }
       const hits = identityHits(json);
       if (hits.length === 0) continue;
