@@ -1,0 +1,69 @@
+# Stress under full-run load (decisions 848, 851): design record
+
+Status: proposed, by builder `stress-load`; accepted in outline by the coordinator on 2026-12-22 ("the suite as load, in a Rust command, no
+new shell"). Reads: `.gitea/workflows/run-test.yml` and `tools/paddock-dev/src/ci_runs/run_test.rs` on origin/main 000be36115.
+
+## Why a stress run passed 20 of 20 on a bug that a full run found
+`cargo nextest run --stress-count N -E <filter>` repeats the selection one iteration after the other. A one-test selection therefore runs
+alone on the runner: no other test competes for CPU, disk, process table or ports. The crate job of `ci.yml` runs the whole suite in
+parallel, and five tests failed only there on 2026-12-22 (for example the ipc slow-start test on Windows, run 11582 job 84839:
+`TRY 1 FAIL [17.885s] paddock-ipc::it child::a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for`).
+
+## What was built
+`./dev ci stress-load --workspace <ws> --filter <f> --stress <n> --load <0..2> --output <dir>` is the test step of `run-test.yml`
+(`tools/paddock-dev/src/ci_runs/stress_load.rs`, `cmd/ci/stress_load.rs`):
+1. builds once (`nextest run --no-run`, with the workspace contract's build flags and config file, `stress_load::flags`);
+2. starts `--load` copies of the rest of the suite (`not (<filter>)`, pass after pass, the workspace's `default` nextest profile: its hang
+   guard, no JUnit file, so the stress run's results file is the only one the results step finds; tool-config profiles cannot inherit `ci`)
+   into `<output>/stress-load/load-<k>.log`;
+3. waits (bounded, 10 min) until every copy is running tests, then runs the stress selection exactly as the workflow did;
+4. ends the load and writes `stress-load:` lines: the plan, the build, the host CPU busy share every 2 s (sysinfo; mean and p90), whether
+   every copy was alive when the selection started and ended and in at least 80% of the samples, the passes started and completed, each test
+   that failed in the load, and `load running: yes|no|none asked`.
+The exit code is the stress run's own; a load that was asked and was not present is exit 6 (`not measured`), never a pass; a build failure
+is the build's. `./dev ci run-test --load N` (default 1; 0 is the old shape; a browser test takes none) sends the input `load`. The reader
+(`run_test::read_load`, `RunReport::require_load`) turns a green read without `load running: yes` into `not measured`, and lists the CPU
+line, the passes and every test that failed in the load ("evidence of a flake") in the report and its JSON.
+
+Yielding: the dispatch is `ci dispatch`'s (runner-busy guard, landing lock probe). While the run runs, `run-test` asks the landings again
+every 30 s (`dispatch::landing_holds`, the same holders a dispatch waits behind). One that appears ends the run through its own cancel URL
+and the report is `not measured: yielded to a landing`.
+
+## Figures of a full crate job, read from run 11587 (full ci.yml run, all green), job logs through the API
+| OS | job | tests | wall time | host at start |
+| --- | --- | --- | --- | --- |
+| macOS | `crate (macos-latest)` job 84889 | 5117 | 3 min 29 s (19:26:19Z to 19:29:48Z) | load 23.2 (1 min), 22.5 (5 min) on 14 cores; limit 20 |
+| Windows | `crate (windows-latest)` job 84903 | 4771 | 9 min 53 s (19:26:22Z to 19:36:15Z) | no load average on this platform |
+| Linux | `crate (ubuntu-latest, 1/3)` job 84900 | 1150 (a third) | about 3.5 min | no figure in the log |
+
+The logs hold no CPU or disk figure, so the reference is measured by the same command: a reference run per OS with
+`--filter 'all()' --stress 1 --load 0` runs the whole selection alone, sampled the same way. The load is accepted when the stress run's own
+`cpu busy:` mean and p90 are within 20% of the reference.
+
+## Positive controls (ER-33, ER-41)
+Same ref and commit for both rows of an OS; only `--load` changes (ER-28, both ways).
+| OS | test | `--load 0` | `--load 1` |
+| --- | --- | --- | --- |
+| macOS | `reap::tests::wait_ends_at_its_bound_while_a_child_runs_and_reports_gone_after_the_end` | green | red |
+| Windows | `child::a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for` (paddock-ipc) | green | red |
+The test code is that of 885586f842, before the fixes. If a control stays green under load, raise the load once (`--load 2`) and measure
+again; if it still does, or the `--load 0` row is red, stop and report. A limit is never lengthened. The ref is
+`throwaway/stress-control-885586f842`; nothing else is pushed under `throwaway/`, and the user deletes it.
+
+## Cost
+The runner is held for the build plus the longer of the stress iterations and one pass of the rest of the suite (about 3.5 min on macOS,
+10 min on Windows, 4 min per part on Linux), then the load ends. It is a trial-class run and yields to landings.
+
+## Common practice and its cost (ER-37)
+- stress-ng or similar beside the test: synthetic, not installed on the Windows runner (a pinned install and an image change, ER-14, ER-26),
+  so not one way on every OS (ER-62).
+- The rest of the suite as the load (this): real load with real process, file and port use, no new tool, the same on all three systems.
+- Larger counts of the alone-run (before): cheap, and shown not to work five times in one day.
+Not researched: other projects' practice beyond nextest's own `--stress-count`. The nightly 10x stress can reuse the same load step (ER-22).
+
+## What this adds and removes
+Adds: one command, one input, two reader fields. Removes: the inline shell of the workflow's test step (now Rust) and the workflow test's
+YAML text check of the nextest flags (the command's own tests, with a fake `cargo`, check them).
+
+## Results
+To be filled in after the reference and control runs.
