@@ -266,20 +266,20 @@ mod tests {
             // What a branch run left: the workspace's Angular cache is a link to a kept folder.
             let kept = d.path().join("kept-angular");
             std::fs::create_dir_all(&kept).unwrap();
-            std::fs::remove_dir_all(d.path().join("ws/ui/.angular/cache")).unwrap();
+            std::fs::create_dir_all(d.path().join("ws/tagged/.angular")).unwrap();
             #[cfg(unix)]
-            std::os::unix::fs::symlink(&kept, d.path().join("ws/ui/.angular/cache")).unwrap();
+            std::os::unix::fs::symlink(&kept, d.path().join("ws/tagged/.angular/cache")).unwrap();
             #[cfg(not(unix))]
-            std::fs::create_dir_all(d.path().join("ws/ui/.angular/cache")).unwrap();
+            std::fs::create_dir_all(d.path().join("ws/tagged/.angular/cache")).unwrap();
             let links = RecordingLinks::default();
-            let (code, out) = go(&env, win, "ui", &links);
+            let (code, out) = go(&env, win, "tagged", &links);
             assert_eq!(code, 0, "{os}: {out}");
             let written = std::fs::read_to_string(d.path().join("github-env")).unwrap();
             assert!(written.contains("npm-cache-tag-77"), "{os}: {written}");
             assert!(!written.contains(".paddock-ci"), "{os}: no slot folder: {written}");
             assert!(d.path().join("tmp/npm-cache-tag-77").is_dir(), "{os}");
             assert!(
-                std::fs::symlink_metadata(d.path().join("ws/ui/.angular/cache")).is_err(),
+                std::fs::symlink_metadata(d.path().join("ws/tagged/.angular/cache")).is_err(),
                 "{os}: the kept link is gone"
             );
             assert!(kept.is_dir(), "{os}: what the link pointed at is never touched");
