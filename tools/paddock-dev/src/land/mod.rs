@@ -31,7 +31,7 @@
 //!
 //! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests and `conformance-tests` are shown as
 //! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
-//! **One host-test row runs beside CI (decision 849 of 2026-12-21, the ER-53 split, for decisions 837 and 840).** `tests tools/paddock-dev`
+//! **One host-test row runs beside CI (the ER-53 split of 2026-12-21, for decisions 837 and 840).** `tests tools/paddock-dev`
 //! (whole, with its `graph_` and `tree_` classes) is not in the push check, so it is not on the way to the dispatch: when the change touches
 //! `tools/paddock-dev` or a file the planner's declared inputs say reach the tool, [`full_row_beside`] runs it as `check --pre-push --set slow
 //! --only 'tests tools/paddock-dev' --priority train` right after CI is dispatched and before the landing waits on the run (also when the
@@ -172,7 +172,7 @@ pub enum Step {
     Clean,
     /// The remote refs the branch left.
     Leftovers,
-    /// The dev tool's whole test row, run beside the landing CI run (decision 849).
+    /// The dev tool's whole test row, run beside the landing CI run (the ER-53 split).
     FullRow,
     /// `ci cancel` of the landing CI run when that row is red.
     Cancel,
@@ -220,7 +220,7 @@ impl fmt::Display for Step {
     }
 }
 
-/// What the dev tool's whole test row said for the merged commit (decisions 837 and 849 of 2026-12-21).
+/// What the dev tool's whole test row said for the merged commit (decisions 837 and 840 of 2026-12-21).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FullRow {
     /// The change reaches no such row (planned for a change of the tool or of a file it reads): nothing to wait for. The detail says so.
@@ -1935,8 +1935,8 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
     }
 }
 
-/// The dev tool's whole test row, once per head, right after CI is going and before the landing waits on it (the ER-53 split; decision 849
-/// of 2026-12-21, for decision 837: no landing without that row green on the exact merged commit). The row is not on the critical path
+/// The dev tool's whole test row, once per head, right after CI is going and before the landing waits on it (the ER-53 split;
+/// 2026-12-21, for decision 837: no landing without that row green on the exact merged commit). The row is not on the critical path
 /// before CI any more: the landing run and the row go together. A red row cancels the landing run by its id and stops the landing, and a
 /// row that could not run stops it too (ER-33); main is pushed only after the run and the row are both green.
 fn full_row_beside(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str, run: u64, done: &mut bool) -> Result<(), Stop> {

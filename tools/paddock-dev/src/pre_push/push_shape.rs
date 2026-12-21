@@ -233,8 +233,8 @@ fn landing_ci_row(id: &str) -> bool {
     detached_row(id) || rows::left_to_landing_ci(id)
 }
 
-/// The row that must be green on the exact merged commit before a landing reaches main: the dev tool's host tests (decisions 837, 840 and
-/// 849 of 2026-12-21). It is planned only for a change of `tools/paddock-dev` or of a file whose declared input reaches the tool
+/// The row that must be green on the exact merged commit before a landing reaches main: the dev tool's host tests (decisions 837 and 840 of 2026-12-21,
+/// and the ER-53 split). It is planned only for a change of `tools/paddock-dev` or of a file whose declared input reaches the tool
 /// (`gates::touched_workspaces`) and runs whole, the `graph_` and `tree_` classes included (`whole_tree::narrowed`, `Facts::land_set`).
 /// `./dev land`'s push check leaves it out (it is one of the slow rows it shows as skipped); `./dev land` runs it as `--set slow --only`
 /// beside the landing CI run it has dispatched, and pushes to main only when both are green (a red row cancels the run, ER-33). It runs

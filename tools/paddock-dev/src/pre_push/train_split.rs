@@ -221,7 +221,7 @@ mod tests {
         let (out, left_out) = skip_for_landing(select(plan, RowSet::Land));
         assert_eq!(
             left_out, 3,
-            "tests crates, tests tools/paddock-dev and conformance-tests are left out: the landing runs the dev tool's row beside CI (decision 849)"
+            "tests crates, tests tools/paddock-dev and conformance-tests are left out: the landing runs the dev tool's row beside CI (the ER-53 split)"
         );
         let ran: Vec<&str> = out
             .iter()
@@ -241,7 +241,7 @@ mod tests {
         }
     }
 
-    /// Decision 849 of 2026-12-21: the dev tool's host tests leave the land set (the landing runs them beside CI as `--set slow`). In the
+    /// The ER-53 split of 2026-12-21: the dev tool's host tests leave the land set (the landing runs them beside CI as `--set slow`). In the
     /// land set the row is a skip that names the landing, never a pass; in the slow set a planted red row is a Failed row, and the same plan
     /// with the row passing is green, so the red comes from the row and nothing else (ER-33).
     #[test]

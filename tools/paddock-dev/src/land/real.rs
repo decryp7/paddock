@@ -141,7 +141,7 @@ pub fn push_check_detail(log: &str) -> String {
     }
 }
 
-/// The arguments of the dev tool's whole test row beside the landing CI run (decision 849): the slow set, that one row, in the train lane.
+/// The arguments of the dev tool's whole test row beside the landing CI run (the ER-53 split): the slow set, that one row, in the train lane.
 pub fn full_row_args() -> Vec<String> {
     [
         "check",
@@ -1610,7 +1610,7 @@ mod tests {
         assert_eq!(merge_parents("x a b", "h"), None);
     }
 
-    /// Decision 849: the row's command lines and the reading of their output, as pure functions. The plan listing finds the row only when
+    /// The ER-53 split: the row's command lines and the reading of their output, as pure functions. The plan listing finds the row only when
     /// it is planned; the verdict is read from the summary line, and a missing or failed-less empty summary is never a pass (ER-33).
     #[test]
     fn the_full_row_commands_and_their_readers_are_exact() {

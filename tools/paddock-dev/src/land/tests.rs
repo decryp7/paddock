@@ -484,7 +484,7 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
     );
 }
 
-/// Decision 849 of 2026-12-21 (the ER-53 split): the dev tool's whole row is not before CI. CI is dispatched first, the row runs beside it,
+/// The ER-53 split of 2026-12-21: the dev tool's whole row is not before CI. CI is dispatched first, the row runs beside it,
 /// the landing waits for the run afterwards, and main is pushed only after both.
 #[test]
 fn the_dev_tools_row_runs_after_the_dispatch_and_before_the_wait_and_main_is_pushed_after_both() {
