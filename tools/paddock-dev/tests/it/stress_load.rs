@@ -22,7 +22,8 @@ fn fixture(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
 }
 
 fn stress_load(bin: &Path, root: &Path, out: &Path, load: &str) -> TestCommand {
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    // The stand-in first, then the system folders its shell script uses (sh, env, sleep, mv): no inherited PATH (ER-14).
+    let path = format!("{}:/usr/bin:/bin", bin.display());
     let mut c = crate::dev_bin::command();
     c.args([
         "ci",
