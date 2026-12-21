@@ -22,6 +22,9 @@ const ALLOW: &str = "per-item:";
 /// The comment on a function that builds the model once and keeps it, with the reason after it.
 const CACHED: &str = "cached:";
 
+/// What a function that keeps the model it built holds in its body: a `// cached:` mark counts only with one of these.
+const CACHE_HOLDERS: [&str; 4] = ["OnceLock", "OnceCell", "LazyLock", "thread_local!"];
+
 /// The calls that build the model or the graph (the readers of `plan.rs` and `repo_model.rs` that cost a model, or a graph, each time).
 const CALLS: [&str; 7] = [
     "planned_on_graph(",
@@ -78,13 +81,21 @@ fn helpers_of(lines: &[&str]) -> Vec<String> {
             let name = rest.split(['(', '<']).next().unwrap_or("").trim().to_string();
             // A function that reads the model once and keeps it (a `OnceLock`, a thread-local cell) says so with `// cached: <why>` on its
             // line or the line above: calling it in a loop is free, and so is calling what only calls it.
-            let cached = line.contains(CACHED) || (i > 0 && lines[i - 1].contains(CACHED));
-            if cached || name.is_empty() || helpers.contains(&name) || CALLS.iter().any(|c| c.trim_end_matches('(') == name) {
+            let said_cached = line.contains(CACHED) || (i > 0 && lines[i - 1].contains(CACHED));
+            if name.is_empty() || helpers.contains(&name) || CALLS.iter().any(|c| c.trim_end_matches('(') == name) {
                 continue;
             }
             let base = indent(line);
-            let body = lines.iter().skip(i + 1).take_while(|b| b.trim().is_empty() || indent(b) > base);
-            if body.into_iter().any(|b| calls(b, &names)) {
+            let body: Vec<&&str> = lines
+                .iter()
+                .skip(i + 1)
+                .take_while(|b| b.trim().is_empty() || indent(b) > base)
+                .collect();
+            // The mark counts only when the body really keeps what it built; a false mark is a finding like any helper.
+            if said_cached && body.iter().any(|b| CACHE_HOLDERS.iter().any(|h| code(b).contains(h))) {
+                continue;
+            }
+            if body.iter().any(|b| calls(b, &names)) {
                 helpers.push(name.clone());
                 names.push(format!("{name}("));
                 grew = true;
@@ -212,9 +223,16 @@ fn the_audit_of_per_file_plans_sees_a_helper_called_in_a_loop() {
         assert_eq!(per_file_plans(&text), [3], "{call}");
     }
     // A helper that keeps the model it built says so and is free in a loop; so is what only calls it.
-    let cached = "// cached: built once per test\nfn world() -> u8 {\n    build_world(&root(), &h, &graph, None)\n}\nfn plan_of(f: &str) -> u8 {\n    world()\n}\n#[test]\nfn t() {\n    for f in files {\n        plan_of(f);\n    }\n}\n";
+    let cached = "// cached: built once per test\nfn world() -> u8 {\n    static W: OnceLock<u8> = OnceLock::new();\n    build_world(&root(), &h, &graph, None)\n}\nfn plan_of(f: &str) -> u8 {\n    world()\n}\n#[test]\nfn t() {\n    for f in files {\n        plan_of(f);\n    }\n}\n";
     assert!(per_file_plans(cached).is_empty());
-    assert_eq!(per_file_plans(&cached.replace("// cached: built once per test\n", "")), [10]);
+    assert_eq!(per_file_plans(&cached.replace("// cached: built once per test\n", "")), [11]);
+    // A false mark (the body keeps nothing) is a finding: the cached helper without a OnceLock is a helper like any other.
+    let false_mark = cached.replace("    static W: OnceLock<u8> = OnceLock::new();\n", "");
+    assert_eq!(
+        per_file_plans(&false_mark),
+        [11],
+        "a `// cached:` on a body that keeps nothing does not count"
+    );
     // One call outside a loop, a helper never called in a loop, a batch reader and a reasoned loop are fine.
     let once = format!("{helper}#[test]\nfn t() {{\n    let plan = plan_of(&root, \"a\");\n}}\n");
     assert!(per_file_plans(&once).is_empty());
