@@ -67,6 +67,18 @@ per_worktree = false
 sites = ["tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
 [[entry]]
+id = "land-slot-builds"
+path = "a landing slot's build folders: <dev-targets>/wt/land-<k> (the checkout), its gen-check workspace folders and its `worktree build-dir` folders (entries gen-check and worktree-build, found by their owner records), for the slots land-1 .. land-<paddock.landSlots> (default 2)"
+shared_by = "one slot: the branches `./dev land` lands in it, one after the other (docs/benchmarks.md, \"land slots\"); they REPLACE the per-branch `land-<slug>` worktrees and `gen-check/land-<slug>-...` folders, which land no longer makes"
+key = "the slot; never shared by the slots, for the reason of ready-check-lane-builds (cargo judges a path crate fresh by mtimes); the path stays in the compile cache's base list, so a build is warm"
+lock = "the slot's lock (`<git common dir>/paddock/land/slot-<k>.lock`, paddock_proc::InstanceLock), held by the landing for the whole use, the switch, the merge, every row, the push and the cap; the kernel drops it with the process, so a killed landing frees it"
+owner = "./dev land (land/slot.rs); the record `slot-<k>.record` beside the lock says what a landing did there, and the owner record of each folder links it to the slot's worktree"
+cap = "20 GiB per build folder of a slot (each gen-check workspace folder and each `worktree build-dir` folder is cut to it on its own, not their sum; slot::BUILD_CAP_BYTES, applied by Slot::finish, or its drop, when a landing ends, green or red, and printed line by line; measured 2026-12-20: one landing's gen-check folder 22.6 GiB and 13.2 GiB, its build folder 2 to 3 GiB, its checkout 12.4 GiB; the disk is at 71%)"
+eviction = "the incremental caches go first when a landing ends above the cap (Slot::finish, scratch::cap_builds_of); the gen-check cap (gen_check::enforce) takes a slot as one unit and never one a landing holds; `./dev worktree drop` removes a slot with its folders when a person wants it gone, and the next landing makes it again"
+per_worktree = false
+sites = []
+
+[[entry]]
 id = "worktree-ready"
 path = "<git dir of the worktree>/paddock-ready/ (ready.lock, and one <prerequisite id>.key stamp: the content key of that prerequisite's last good setup)"
 shared_by = "one worktree: its `worktree add`, `merge sync-member` and `worktree ready` runs (ADR NEW-worktree-ready, user decision 263)"
@@ -222,6 +234,17 @@ lock = "the lane's slot lock under <mount>/lanes, held by the job's slot holder 
 owner = "ci_setup_rust (the Rust command) and the shell twin in .gitea/actions/setup-rust/action.yml"
 cap = "10G a folder (LANE_SCCACHE_SIZE), two folders a lane, so 20G a lane; the mount holds as many lanes as jobs ever ran at once (bound 64: 1280G)"
 eviction = "sccache's own LRU inside a lane; an idle lane is not removed yet (a sweep of a lane unused for 14 days, taken by lock first, is planned)"
+sites = []
+
+[[entry]]
+id = "cargo-downloads"
+path = "<the Linux CI runner's /sccache mount>/cargo-<lane>/registry/{index,cache} (Cargo's own layout; $CARGO_HOME/registry/{index,cache} of the job's container are links to it), beside sccache-<lane>, never below it (ADR 0111)"
+shared_by = "the CI jobs of one runner that take this lane, one job per lane at a time (not shared between concurrent lanes: ADR 0111)"
+key = "the lane (as sccache-lane); inside it Cargo's own layout: the registry's name-hash folder and the crate's name-version file. Cargo does not check an existing file again, so every job holds each kept .crate against the SHA-256 that the Cargo.lock files of its checkout name (ci_cargo_downloads::verify_crates) and removes one that differs or that no lockfile names; the log line counts verified, bad and unnamed"
+lock = "the lane's slot lock under <mount>/lanes, held by the job's slot holder for the whole job; Cargo's own package-cache lock covers its concurrent processes inside the job (https://doc.rust-lang.org/cargo/guide/cargo-home.html)"
+owner = "tools/paddock-dev/src/ci_cargo_downloads.rs, started by ci_setup_rust (the Rust command only: a release or tag run keeps the shell steps and downloads as before)"
+cap = "3 GiB a lane (ci_cargo_downloads::CAP_BYTES), measured at the start of a job"
+eviction = "the whole folder is cleared at the start of a job that finds it over the cap (safe_remove::remove_in_mount, logged as outcome=cleared); an idle lane is not removed yet, as sccache-lane (the same planned sweep)"
 sites = []
 
 [[entry]]

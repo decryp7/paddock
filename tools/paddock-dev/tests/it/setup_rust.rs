@@ -10,6 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_testkit::{Actions, Exec, StandIn, TestCommand};
+use sha2::Digest;
 use std::path::{Path, PathBuf};
 
 fn repo() -> PathBuf {
@@ -86,6 +87,13 @@ impl Runner {
         let mut env: Vec<(String, String)> = [
             ("PATH", format!("{}:/usr/bin:/bin", self.bin.display())),
             ("HOME", self.root.join("home").display().to_string()),
+            // The command keeps Cargo's downloads of $CARGO_HOME in the lane's folder (a link, and a real folder moved away): the job's own
+            // CARGO_HOME in the environment that runs this test (CI's container has /usr/local/cargo) must never be the one it works on
+            // (ER-14; run 11324, job 82430: a dangling link left in /usr/local/cargo made the next step's cargo deny fail).
+            ("CARGO_HOME", self.root.join("cargo-home").display().to_string()),
+            // Nor the kept mount of the machine that runs the test (a Linux CI container has /sccache, with the lanes of the jobs running at the
+            // same time): the default is a folder that does not exist. A test that wants a mount names its own.
+            ("PADDOCK_SCCACHE_MOUNT", self.root.join("no-mount").display().to_string()),
             ("TMPDIR", self.root.join("temp").display().to_string()),
             ("RUNNER_TEMP", self.root.join("temp").display().to_string()),
             ("RUNNER_TOOL_CACHE", self.root.join("tools").display().to_string()),
@@ -450,6 +458,199 @@ fn a_container_job_without_a_slot_takes_a_lane_and_two_jobs_never_share_one() {
     let second = other.rust(&LOCAL, &extra);
     assert_eq!(second.code, 0, "{}", second.out);
     assert!(second.env.contains(&format!("SCCACHE_DIR={mount}/sccache-s2\n")), "{}", second.env);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_container_lane_keeps_cargos_downloads_in_its_own_folder_and_the_next_job_finds_them() {
+    // The Rust command only (a release or tag run keeps the shell steps and downloads as before). ER-33: a job whose link is missing
+    // would show `outcome=` nothing, and the crate written through the link would not be in the lane's folder.
+    let r = Runner::new(Some(Fail::Never));
+    let mount = r.root.join("mount");
+    let kept = mount.join("cargo-s2");
+    let crate_dir = "registry/cache/index.crates.io-1949cf8c6b5b557f";
+    std::fs::create_dir_all(kept.join(crate_dir)).unwrap();
+    std::fs::write(kept.join(crate_dir).join("serde-1.0.0.crate"), b"kept by an earlier job").unwrap();
+    // A crate no lockfile of the checkout names (a build script of a branch run wrote it): removed before any build reads it (ER-51).
+    std::fs::write(kept.join(crate_dir).join("planted-9.9.9.crate"), b"not named by any lockfile").unwrap();
+    // The checkout's lockfile names the first one's hash.
+    let workspace = r.root.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let sum: String = sha2::Sha256::digest(b"kept by an earlier job")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        workspace.join("Cargo.lock"),
+        format!(
+            "version = 4\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{sum}\"\n"
+        ),
+    )
+    .unwrap();
+    let cargo_home = r.root.join("cargo");
+    let (mount, cargo_home, workspace) = (
+        mount.display().to_string(),
+        cargo_home.display().to_string(),
+        workspace.display().to_string(),
+    );
+    let extra = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+        ("PADDOCK_CI_SLOT", "s2"),
+        ("CARGO_HOME", cargo_home.as_str()),
+        ("GITHUB_WORKSPACE", workspace.as_str()),
+    ];
+    let first = r.rust(&LOCAL, &extra);
+    assert_eq!(first.code, 0, "{}", first.out);
+    assert!(first.out.contains(&format!("cap_mb=3221 dir={mount}/cargo-s2")), "{}", first.out);
+    assert!(
+        first
+            .out
+            .contains("cargo-downloads: lane=s2 outcome=hit crates=2 mb=0 adopted=0 verified=1 bad=0 unnamed=1 verify_ms="),
+        "{}",
+        first.out
+    );
+    for name in ["index", "cache"] {
+        let link = std::path::Path::new(&cargo_home).join("registry").join(name);
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            std::path::Path::new(&mount).join("cargo-s2/registry").join(name)
+        );
+    }
+    assert!(
+        !std::path::Path::new(&cargo_home)
+            .join(crate_dir)
+            .join("planted-9.9.9.crate")
+            .exists(),
+        "the crate no lockfile names is gone"
+    );
+    assert!(
+        std::path::Path::new(&cargo_home)
+            .join(crate_dir)
+            .join("serde-1.0.0.crate")
+            .is_file(),
+        "the job reads the kept crate through Cargo's own path"
+    );
+    assert!(
+        !std::path::Path::new(&cargo_home).join("registry/src").exists(),
+        "unpacked sources stay in the job"
+    );
+    // A lane with nothing kept is a miss, and the compile cache's folder is not the cargo folder.
+    let other = Runner::new(Some(Fail::Never));
+    let second = other.rust(&LOCAL, &[extra[0], extra[1], ("PADDOCK_CI_SLOT", "s9"), extra[3], extra[4]]);
+    assert!(
+        second.out.contains("cargo-downloads: lane=s9 outcome=miss crates=0"),
+        "{}",
+        second.out
+    );
+    assert!(second.env.contains(&format!("SCCACHE_DIR={mount}/sccache-s9\n")), "{}", second.env);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_test_run_of_the_command_works_on_its_own_cargo_home_never_the_one_of_the_environment_it_runs_in() {
+    // Run 11324 (job 82430): every other test of this file ran the command with the runner container's CARGO_HOME inherited, so
+    // /usr/local/cargo/registry/{index,cache} became links into a test's folder that was deleted afterwards, and the next step's
+    // `cargo deny` failed with "File exists". The environment the tests build names a CARGO_HOME of their own.
+    let r = Runner::new(Some(Fail::Never));
+    let mount = r.root.join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let mount = mount.display().to_string();
+    // A checkout with a lockfile (an empty one is one): without any, nothing can be checked and nothing is linked.
+    std::fs::create_dir_all(r.root.join("workspace")).unwrap();
+    std::fs::write(r.root.join("workspace/Cargo.lock"), "version = 4\n").unwrap();
+    let workspace = r.root.join("workspace").display().to_string();
+    let extra = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+        ("PADDOCK_CI_SLOT", "s1"),
+        ("GITHUB_WORKSPACE", workspace.as_str()),
+    ];
+    let own = r.base_env(&extra).into_iter().find(|(k, _)| k == "CARGO_HOME").map(|(_, v)| v);
+    assert_eq!(
+        own,
+        Some(r.root.join("cargo-home").display().to_string()),
+        "the tests' environment names its own CARGO_HOME"
+    );
+    let rs = r.rust(&LOCAL, &extra);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(
+        r.root.join("cargo-home/registry/cache").is_symlink(),
+        "the link is made in that folder: {}",
+        rs.out
+    );
+}
+
+#[test]
+fn a_linux_run_with_only_the_tests_environment_names_no_path_outside_the_tests_folder() {
+    // Class guard (run 11324: CARGO_HOME; the review of cc33090778: the kept mount). A Linux CI container has /sccache, with the lanes
+    // of the jobs running beside this test, and /usr/local/cargo: the command measures, links into and may clear what it finds there.
+    // With RUNNER_OS=Linux and only the environment the tests build, every absolute path the command prints or writes to $GITHUB_ENV is
+    // below the test's own root, or one of the few system names it reports about the machine.
+    let r = Runner::new(Some(Fail::Never));
+    // The checkout is the one variable of the job's own that the tests name per test (the real repository would be searched without it).
+    let workspace = r.root.join("workspace").display().to_string();
+    std::fs::create_dir_all(&workspace).unwrap();
+    let extra = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_CI_SLOT", ""),
+        ("GITHUB_WORKSPACE", workspace.as_str()),
+    ];
+    let env = r.base_env(&extra);
+    let named = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+    let root = r.root.display().to_string();
+    for k in ["HOME", "CARGO_HOME", "PADDOCK_SCCACHE_MOUNT", "RUNNER_TEMP"] {
+        assert!(
+            named(k).is_some_and(|v| v.starts_with(&root)),
+            "{k} is {:?}, not below {root}",
+            named(k)
+        );
+    }
+    assert!(
+        !std::path::Path::new(&named("PADDOCK_SCCACHE_MOUNT").unwrap()).exists(),
+        "the default mount does not exist"
+    );
+    let rs = r.rust(&LOCAL, &extra);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    // What the message says about the mount is text, not a path the command works on.
+    let allowed = |t: &str| t.starts_with(&root) || ["/proc/meminfo", "/sccache", "/dev/null"].contains(&t);
+    let tokens: Vec<String> = format!("{}\n{}", rs.out, rs.env)
+        .split(|c: char| c.is_whitespace() || "()\"'=,;:".contains(c))
+        .filter(|t| t.starts_with('/') && t.len() > 1 && !allowed(t))
+        .map(str::to_string)
+        .collect();
+    assert!(tokens.is_empty(), "paths outside the test's folder: {tokens:?}\n{}", rs.out);
+}
+
+#[test]
+#[cfg(unix)]
+fn without_any_lockfile_nothing_is_linked_the_lane_is_left_alone_and_the_warning_names_the_searched_folder() {
+    let r = Runner::new(Some(Fail::Never));
+    let mount = r.root.join("mount");
+    let kept = mount.join("cargo-s1/registry/cache/index.crates.io-x");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("a-1.0.0.crate"), b"kept").unwrap();
+    let mount = mount.display().to_string();
+    let workspace = r.root.join("workspace").display().to_string();
+    std::fs::create_dir_all(&workspace).unwrap();
+    let rs = r.rust(
+        &LOCAL,
+        &[
+            ("RUNNER_OS", "Linux"),
+            ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+            ("PADDOCK_CI_SLOT", "s1"),
+            ("GITHUB_WORKSPACE", workspace.as_str()),
+        ],
+    );
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(
+        rs.out
+            .contains(&format!("::warning::cargo-downloads: no Cargo.lock below {workspace}")),
+        "{}",
+        rs.out
+    );
+    assert!(!r.root.join("cargo-home/registry/cache").exists(), "nothing is linked");
+    assert!(kept.join("a-1.0.0.crate").is_file(), "the lane is not wiped for want of a lockfile");
 }
 
 /// The shell twin's two numbers are the Rust ones: a lane bound and a lane size typed in `action.yml` that drift from `LANE_BOUND` and

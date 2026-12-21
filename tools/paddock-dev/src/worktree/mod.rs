@@ -24,6 +24,7 @@ pub mod note;
 pub mod ops;
 pub mod overlap;
 pub mod owners;
+pub mod pool;
 pub mod procs;
 
 use clap::{Args, Subcommand};
