@@ -46,6 +46,7 @@ Same ref and commit for both rows of an OS; only `--load` changes (ER-28, both w
 | --- | --- | --- | --- |
 | macOS | `reap::tests::wait_ends_at_its_bound_while_a_child_runs_and_reports_gone_after_the_end` | green | red |
 | Windows | `child::a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for` (paddock-ipc) | green | red |
+
 The test code is that of 885586f842, before the fixes. If a control stays green under load, raise the load once (`--load 2`) and measure
 again; if it still does, or the `--load 0` row is red, stop and report. A limit is never lengthened. The ref is
 `throwaway/stress-control-885586f842`; nothing else is pushed under `throwaway/`, and the user deletes it.
