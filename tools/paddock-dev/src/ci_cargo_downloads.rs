@@ -188,11 +188,13 @@ fn measure(registry: &Path) -> (u64, u64) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn put(path: &Path, bytes: usize) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, vec![b'x'; bytes]).unwrap();
     }
 
+    #[cfg(unix)]
     fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let root = paddock_env::winpath::real(d.path()).unwrap();
