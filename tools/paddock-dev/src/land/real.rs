@@ -1487,7 +1487,7 @@ mod tests {
         assert!(!p.merges_cleared(&edited, cleared, &main).unwrap(), "an edit folded into the merge");
         // A merge of a commit main does not hold (a branch of its own).
         git_in(dir, &["checkout", "-q", "-B", "other", &x]);
-        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge fix/y", "fix/y"]).len();
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge fix/y", "fix/y"]);
         let other = git_in(dir, &["rev-parse", "HEAD"]);
         assert!(!p.merges_cleared(&other, cleared, &main).unwrap(), "the other parent is not main's");
     }
