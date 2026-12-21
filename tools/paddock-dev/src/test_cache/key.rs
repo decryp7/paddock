@@ -5,7 +5,7 @@
 use crate::input_hash::digest;
 
 /// Bumped when the key or the record changes: an older record is then never read.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// The runner class of a record: an OS and an architecture, as CI names its runners (`Linux-X64`, `macOS-ARM64`, `Windows-X64`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,10 +78,12 @@ pub struct KeyParts<'a> {
     pub profile: &'a str,
     /// The nextest filterset the run was narrowed to (any spelling: the key normalizes it); empty for a whole-package run.
     pub filter: &'a str,
+    /// The digest of the CI settings the tests run under ([`super::settings::digest_of`]: the job text, the actions, the kit, the tool pins).
+    pub settings: &'a str,
 }
 
 /// The key of `target` whose node hash is `node_hash`. The one definition of what a key is made of, in this order: the cache name, the
-/// [`SCHEMA`], the epoch, the runner class, the nextest profile, the normalized filter, the target id and the node hash. Every field of [`KeyParts`], the target id and the hash, so a record whose key
+/// [`SCHEMA`], the epoch, the runner class, the nextest profile, the normalized filter, the CI settings, the target id and the node hash. Every field of [`KeyParts`], the target id and the hash, so a record whose key
 /// differs in any field is a miss and never a partial match (§6).
 pub fn key(target: &Target, node_hash: &str, p: &KeyParts) -> String {
     digest(&[
@@ -91,6 +93,7 @@ pub fn key(target: &Target, node_hash: &str, p: &KeyParts) -> String {
         p.class.0.clone(),
         p.profile.to_string(),
         normalize_filter(p.filter),
+        p.settings.to_string(),
         target.id.clone(),
         node_hash.to_string(),
     ])

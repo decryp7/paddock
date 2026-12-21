@@ -219,6 +219,8 @@ pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Resul
     let hashes = crate::repo_model::hash::node_hashes(&crate::input_hash::Real, &ctx, root, world, &tree, &nodes)?;
     let covered = super::cover_blind(blind_reads(&w.graph.cargo, world.model.blind()), &world.test_reads);
     let blind = super::spread_blind(&world.model, &covered.open);
+    // The CI settings the tests run under are part of the key; settings that cannot be read leave the targets blind, never keyed without them.
+    let settings = super::settings::digest_of(workspace, &world.files, &text);
     ts.into_iter()
         .map(|t| {
             let h = hashes.get(&t.node).ok_or_else(|| {
@@ -227,15 +229,19 @@ pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Resul
                     t.node, t.node
                 ))
             })?;
-            let blind_here = blind
+            let mut blind_here = blind
                 .get(t.node.strip_prefix("crate:").unwrap_or(&t.node))
                 .cloned()
                 .unwrap_or_default();
+            if let Err(why) = &settings {
+                blind_here.push(format!("its CI settings cannot be keyed: {why}"));
+            }
             Ok(Candidate {
                 target: t,
                 node_hash: h.hash.clone(),
                 dirty: h.dirty,
                 blind: blind_here,
+                settings: settings.clone().unwrap_or_default(),
             })
         })
         .collect()
@@ -1068,28 +1074,12 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
             run.conclusion
         ));
     }
-    let jobs = match client.timed_jobs(id) {
-        Ok(Some(j)) => j,
-        Ok(None) => return not_measured(format!("run {id} has no job list")),
-        Err(e) => return not_measured(format!("the jobs of run {id} could not be read: {e}")),
-    };
-    let mut logs = Vec::new();
-    for j in jobs.iter().filter(|j| j.steps.iter().any(|(n, _)| n == RECORD_STEP)) {
-        match client.log(j.id) {
-            Ok(Some(l)) => logs.push(l),
-            Ok(None) => return not_measured(format!("job {} has no log", j.id)),
-            Err(e) => return not_measured(format!("the log of job {} could not be read: {e}", j.id)),
-        }
-    }
-    let shadow = match super::read_shadow(&logs) {
+    let shadow = match shadow_of_run(&mut client, id) {
         Ok(s) => s,
         Err(why) => return not_measured(format!("run {id}: {why}")),
     };
     let Some((lines, sum)) = shadow else {
-        return not_measured(format!(
-            "none of the {} record job log(s) of run {id} has a `test-cache shadow:` line",
-            logs.len()
-        ));
+        return not_measured(format!("none of the record job logs of run {id} has a `test-cache shadow:` line"));
     };
     let summary = format!(
         "run {id}: {lines} shadow line(s), matched {}, passed {}, findings {}",
@@ -1109,6 +1099,29 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
     if sum.matched == 0 {
         return not_measured(format!("{summary}: nothing matched a record, so nothing was proven"));
     }
+    // ER-41, "no finding in between": every finished landing run of ci.yml after the first recorded green run and before this one is read,
+    // the red ones included, because a matched target that failed shows in a red run, never in a green one.
+    let first = super::config::Config::read(root)
+        .ok()
+        .and_then(|c| c.switch.green_runs.iter().copied().min())
+        .unwrap_or(id)
+        .min(id);
+    match landing_runs_between(&mut client, first, id) {
+        Ok(runs) => match super::findings_between(&runs, &mut |r| shadow_of_run(&mut client, r)) {
+            Ok(bad) if bad.is_empty() => {}
+            Ok(bad) => {
+                return Ok(Report::new(
+                    serde_json::json!({"verdict": "finding", "run": id, "between": bad}),
+                    format!(
+                        "::error::ci test-cache shadow-run: landing run(s) {bad:?} between run {first} and run {id} show a matched target that failed: the key misses an input; the switch stays off."
+                    ),
+                )
+                .with_exit(Exit::Findings));
+            }
+            Err(why) => return not_measured(format!("the landing runs between {first} and {id}: {why}")),
+        },
+        Err(why) => return not_measured(format!("the landing runs between {first} and {id} could not be listed: {why}")),
+    }
     let mut text = format!("test-cache shadow-run: clean: {summary}");
     if a.write {
         let path = root.join(crate::registers::TEST_CACHE);
@@ -1123,4 +1136,51 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
         }
     }
     Ok(Report::new(serde_json::json!({"verdict": "clean", "run": id}), text))
+}
+
+/// The shadow lines of every record job of run `id`, summed (`Ok(None)`: no job printed one).
+fn shadow_of_run(client: &mut crate::ci_runs::client::Client, id: u64) -> Result<Option<(usize, super::Shadow)>, String> {
+    let jobs = client
+        .timed_jobs(id)
+        .map_err(|e| format!("the jobs could not be read: {e}"))?
+        .ok_or_else(|| "it has no job list".to_string())?;
+    let mut logs = Vec::new();
+    // per-item: one log per record job of one run
+    for j in jobs.iter().filter(|j| j.steps.iter().any(|(n, _)| n == RECORD_STEP)) {
+        match client.log(j.id) {
+            Ok(Some(l)) => logs.push(l),
+            Ok(None) => return Err(format!("job {} has no log", j.id)),
+            Err(e) => return Err(format!("the log of job {} could not be read: {e}", j.id)),
+        }
+    }
+    super::read_shadow(&logs)
+}
+
+/// The finished landing runs of `ci.yml` with an id strictly between `first` and `last`, with their conclusions (newest page first; stops
+/// at the page that holds an id at or below `first`). Cancelled and skipped runs ran no record step and are left out.
+fn landing_runs_between(client: &mut crate::ci_runs::client::Client, first: u64, last: u64) -> Result<Vec<(u64, String)>, String> {
+    let mut out = Vec::new();
+    for page in 1..=40u32 {
+        let p = client.runs_page(page)?;
+        if p.runs.is_empty() {
+            break;
+        }
+        let mut reached = false;
+        for r in &p.runs {
+            if r.id <= first {
+                reached = true;
+            } else if r.id < last
+                && r.workflow() == "ci.yml"
+                && r.finished()
+                && !matches!(r.conclusion.as_str(), "cancelled" | "skipped")
+                && crate::ci_runs::role::of_run(r) == crate::ci_runs::role::Role::Landing
+            {
+                out.push((r.id, r.conclusion.clone()));
+            }
+        }
+        if reached {
+            return Ok(out);
+        }
+    }
+    Err(format!("run {first} was not reached in 40 pages of the run list"))
 }

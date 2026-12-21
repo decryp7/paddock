@@ -24,6 +24,7 @@ pub mod probe;
 pub mod reasons;
 pub mod result;
 pub mod s3;
+pub mod settings;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,8 @@ pub struct Candidate {
     /// one line each: its key cannot say what it reads, so it is never reused (ADR 0116 §2), and its pass is not stored either: it is not looked
     /// up, so a record would be written over an unread one, and nothing reads it (user, 2026-11-28).
     pub blind: Vec<String>,
+    /// The digest of the CI settings its tests run under ([`settings::digest_of`]); part of the key.
+    pub settings: String,
 }
 
 /// Why a target runs.
@@ -105,6 +108,7 @@ pub fn key_of(c: &Candidate, cfg: &Config, class: &RunnerClass, filter: &str) ->
             class,
             profile: &cfg.profile,
             filter,
+            settings: &c.settings,
         },
     )
 }
@@ -526,6 +530,32 @@ pub fn read_shadow(logs: &[String]) -> Result<Option<(usize, Shadow)>, String> {
         }
     }
     Ok((lines > 0).then_some((lines, sum)))
+}
+
+/// The landing runs between two recorded green ones that carried a soundness finding (ER-41: "no finding in between"): `runs` are the
+/// finished landing runs of `ci.yml` strictly between the first recorded run and the one being recorded, red ones included (a red run is
+/// where a matched target that failed shows), and `read` gives a run's shadow lines (`Ok(None)`: none printed). A run whose lines cannot be
+/// read, or that printed none although it failed, is an error (not measured, ER-33), never a clean run. Returns the ids with a finding.
+pub fn findings_between(
+    runs: &[(u64, String)],
+    read: &mut dyn FnMut(u64) -> Result<Option<(usize, Shadow)>, String>,
+) -> Result<Vec<u64>, String> {
+    let mut bad = Vec::new();
+    for (id, conclusion) in runs {
+        match read(*id)? {
+            Some((_, sum)) if !sum.findings.is_empty() => bad.push(*id),
+            Some(_) => {}
+            // A green run with a record step and no line is a run whose cache job was skipped by the plan (nothing to measure); a red
+            // one may have failed before its record step: neither is a finding, but a red run with no line cannot be called clean.
+            None if conclusion == "success" => {}
+            None => {
+                return Err(format!(
+                    "landing run {id} ({conclusion}) printed no `test-cache shadow:` line, so its findings are not known"
+                ));
+            }
+        }
+    }
+    Ok(bad)
 }
 
 /// The text of `docs/test-cache.toml` with `run` added to `[switch] green_runs`, once (a second call with the same id changes nothing).

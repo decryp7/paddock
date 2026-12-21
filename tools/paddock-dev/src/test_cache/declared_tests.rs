@@ -65,6 +65,12 @@ fn repo(metadata: &str) -> tempfile::TempDir {
         "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     );
     write(d.path(), "crates/c/src/lib.rs", "pub fn h() {}\n");
+    // The CI settings of the crates tests, which every key carries (settings.rs): a minimal workflow with the job that runs for `crates`.
+    write(
+        d.path(),
+        ".gitea/workflows/ci.yml",
+        "name: ci\njobs:\n  crate:\n    steps:\n      - run: cargo nextest run --profile ci\n",
+    );
     write(d.path(), "data/table.txt", "one\n");
     write(d.path(), "other/x.txt", "one\n");
     git(d.path(), &["init", "-q"]);

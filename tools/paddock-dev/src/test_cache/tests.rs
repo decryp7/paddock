@@ -72,6 +72,7 @@ fn cand(dir: &str, hash: &str) -> Candidate {
         node_hash: hash.into(),
         dirty: false,
         blind: Vec::new(),
+        settings: String::new(),
     }
 }
 
@@ -111,6 +112,7 @@ fn the_key_changes_with_each_part_and_only_with_them() {
                 class,
                 profile,
                 filter: "",
+                settings: "",
             },
         )
     };
@@ -128,7 +130,8 @@ fn the_key_changes_with_each_part_and_only_with_them() {
                 epoch: 1,
                 class: &linux,
                 profile: "ci",
-                filter: ""
+                filter: "",
+                settings: "",
             }
         ),
         "the node hash"
@@ -143,7 +146,8 @@ fn the_key_changes_with_each_part_and_only_with_them() {
                 epoch: 1,
                 class: &linux,
                 profile: "ci",
-                filter: ""
+                filter: "",
+                settings: "",
             }
         ),
         "the target"
@@ -157,6 +161,7 @@ fn the_key_changes_with_each_part_and_only_with_them() {
                 class: &linux,
                 profile: "ci",
                 filter,
+                settings: "",
             },
         )
     };
@@ -711,6 +716,7 @@ fn a_never_cached_paddock_dev_is_not_offered_for_reuse_but_other_targets_still_a
         node_hash: "h".into(),
         dirty: false,
         blind: Vec::new(),
+        settings: String::new(),
     };
     let other = cand("crates/a", "h");
     s.put_many(&[rec(&dev, &class, NOW - 3600), rec(&other, &class, NOW - 3600)])
@@ -2351,9 +2357,151 @@ fn the_repository_switch_follows_its_recorded_runs_and_can_be_rolled_back() {
             real.switch.green_runs.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
         );
         assert!(text.contains(&list), "the file spells its list as `{list}`");
-        Config::parse(&text.replace(&list, &format!("green_runs = [{runs}]"))).unwrap().mode()
+        Config::parse(&text.replace(&list, &format!("green_runs = [{runs}]")))
+            .unwrap()
+            .mode()
     };
     assert_eq!(with("11340"), Mode::Shadow, "one run is not enough");
     assert_eq!(with(""), Mode::Shadow, "an emptied list is the rollback");
     assert_eq!(with("11340, 11379"), Mode::On, "two runs switch it on");
+}
+
+/// ER-41 "no finding in between": a red landing run between the recorded runs whose lines show a matched target that failed blocks the switch,
+/// a red run without findings does not, and a run whose lines are unknown is not measured (never clean).
+#[test]
+fn a_finding_in_a_red_landing_run_between_the_recorded_runs_is_found() {
+    let finding = |n: usize| {
+        Some((
+            1,
+            Shadow {
+                matched: 3,
+                passed: 3 - n,
+                findings: (0..n).map(|i| format!("finding {i}")).collect(),
+            },
+        ))
+    };
+    let runs = vec![
+        (11350, "failure".to_string()),
+        (11360, "failure".to_string()),
+        (11370, "success".to_string()),
+    ];
+    let mut read = |id: u64| -> Result<Option<(usize, Shadow)>, String> { Ok(if id == 11360 { finding(1) } else { finding(0) }) };
+    assert_eq!(super::findings_between(&runs, &mut read).unwrap(), vec![11360]);
+    // Control: the same window with no finding anywhere is clean.
+    let mut quiet = |_: u64| -> Result<Option<(usize, Shadow)>, String> { Ok(finding(0)) };
+    assert!(super::findings_between(&runs, &mut quiet).unwrap().is_empty());
+    // A red run that printed no shadow line cannot be called clean; a green one without a line had no cache job.
+    let mut none = |_: u64| -> Result<Option<(usize, Shadow)>, String> { Ok(None) };
+    assert!(super::findings_between(&runs[..2], &mut none).unwrap_err().contains("11350"));
+    assert!(super::findings_between(&runs[2..], &mut none).unwrap().is_empty());
+    // A run that cannot be read is an error, not a pass.
+    let mut broken = |_: u64| -> Result<Option<(usize, Shadow)>, String> { Err("no log".into()) };
+    assert!(super::findings_between(&runs, &mut broken).is_err());
+}
+
+/// The CI settings are in the key (ADR 0116 §2, review P1): the same node hash under another job text, another action file, another kit
+/// script or another tool pin is another key, so a changed workflow never reuses a pass made under the old one; a job of another project
+/// does not move it (no needless misses), and settings that cannot be read are an error the caller turns into a blind target.
+mod ci_settings {
+    use super::super::settings::digest_of;
+    use std::collections::BTreeMap;
+
+    const CI: &str = "name: ci\njobs:\n  plan:\n    steps:\n      - run: plan\n  crate:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n      - run: cargo nextest run --profile ci\n  ui:\n    steps:\n      - run: npm test\n";
+
+    fn tree(over: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let mut m: BTreeMap<String, String> = [
+            (".gitea/workflows/ci.yml", CI),
+            (
+                ".gitea/actions/setup-rust/action.yml",
+                "runs:\n  steps:\n    - run: bash ${{ github.action_path }}/../../../conformance/ci/kit.sh\n",
+            ),
+            ("conformance/ci/kit.sh", "echo kit\n"),
+            ("rust-toolchain.toml", "channel = \"1.100.0\"\n"),
+            (".nvmrc", "24\n"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        for (k, v) in over {
+            m.insert(k.to_string(), v.to_string());
+        }
+        m
+    }
+
+    fn digest(m: &BTreeMap<String, String>, ws: &str) -> Result<String, String> {
+        let files: Vec<String> = m.keys().cloned().collect();
+        digest_of(ws, &files, &|f| m.get(f).cloned())
+    }
+
+    #[test]
+    fn a_change_to_what_a_jobs_tests_run_under_is_another_digest() {
+        let base = digest(&tree(&[]), "crates").unwrap();
+        assert_eq!(base, digest(&tree(&[]), "crates").unwrap(), "the digest is stable");
+        for (what, over) in [
+            (
+                "the job's own text",
+                (
+                    ".gitea/workflows/ci.yml",
+                    &CI.replace("--profile ci", "--profile ci --retries 3") as &str,
+                ),
+            ),
+            (
+                "an action the job runs",
+                (".gitea/actions/setup-rust/action.yml", "runs:\n  steps:\n    - run: echo other\n"),
+            ),
+            ("the CI kit", ("conformance/ci/kit.sh", "echo other kit\n")),
+            ("the Rust pin", ("rust-toolchain.toml", "channel = \"1.101.0\"\n")),
+            ("the Node pin", (".nvmrc", "26\n")),
+        ] {
+            assert_ne!(digest(&tree(&[over]), "crates").unwrap(), base, "{what} is in the key");
+        }
+        // A job of another project (ui) and the plan job do not move the digest of the crates tests.
+        let ui = CI.replace("npm test", "npm run other");
+        let plan = CI.replace("run: plan", "run: plan again");
+        assert_eq!(digest(&tree(&[(".gitea/workflows/ci.yml", &ui)]), "crates").unwrap(), base);
+        assert_eq!(digest(&tree(&[(".gitea/workflows/ci.yml", &plan)]), "crates").unwrap(), base);
+        // The same change does move the ui job's own settings, so the table is read, not ignored (positive control).
+        assert!(
+            digest(&tree(&[]), "tools/paddock-dev").is_err(),
+            "no paddock-dev job in this ci.yml: not keyable"
+        );
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_are_an_error_never_an_empty_key_part() {
+        let mut m = tree(&[]);
+        m.remove(".gitea/workflows/ci.yml");
+        assert!(digest(&m, "crates").is_err(), "no ci.yml");
+        let anchors = tree(&[(".gitea/workflows/ci.yml", &format!("{CI}\nx: &a 1\ny: *a\n"))]);
+        assert!(digest(&anchors, "crates").is_err(), "a workflow that cannot be split into jobs");
+        let mut gone = tree(&[]);
+        gone.remove(".gitea/actions/setup-rust/action.yml");
+        assert!(
+            digest(&gone, "crates").unwrap_err().contains("setup-rust"),
+            "an action with no files"
+        );
+        assert!(digest(&tree(&[]), "somewhere/else").is_err(), "an unknown workspace");
+    }
+
+    #[test]
+    fn the_key_carries_the_settings() {
+        use super::*;
+        let class = RunnerClass::of("linux", "x86_64");
+        let t = Target::rust("crates/a", "a", "crates");
+        let k = |settings: &str| {
+            key(
+                &t,
+                "h",
+                &KeyParts {
+                    epoch: 1,
+                    class: &class,
+                    profile: "ci",
+                    filter: "",
+                    settings,
+                },
+            )
+        };
+        assert_ne!(k("s1"), k("s2"), "another settings digest is another key");
+        assert_eq!(k("s1"), k("s1"));
+    }
 }
