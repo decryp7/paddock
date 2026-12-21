@@ -60,8 +60,8 @@ fn fingerprint(f: &syn::ItemFn) -> String {
     format!("{} {} {}", attrs.join(" "), f.sig.to_token_stream(), f.block.to_token_stream())
 }
 
-/// A test path, the systems it is for and its body: the tokens of the function's attributes (a doc comment aside) and block, so a
-/// changed body differs and a reformatted or recommented one does not.
+/// A test path, the systems it is for and its fingerprint (`fingerprint`: attributes without doc comments, signature and block), so an
+/// edited test differs and a reformatted or recommented one does not.
 type Placed = (String, Vec<&'static str>, String);
 
 /// The value of a `cfg` predicate on `os`: `None` when it cannot be decided here.
@@ -756,7 +756,7 @@ mod tests {
     /// `main`: a workspace `ws` of the packages `a` (a test `same_name`) and `b` (a test `old`). The branch `fix/x` adds `same_name` to
     /// `b` (the name exists in `a`: it is new), a test to `a`, and moves `old` to another file of `b`.
     fn repo() -> tempfile::TempDir {
-        let t = paddock_testkit::git_fixture::template("run-new-tests-5", include_str!("new.rs"), |build, _| {
+        let t = paddock_testkit::git_fixture::template("run-new-tests-6", include_str!("new.rs"), |build, _| {
             git_in(build, &["init", "-q", "-b", "main"]);
             paddock_testkit::git_fixture::lf_only(build);
             for (k, v) in [("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")] {
@@ -784,6 +784,7 @@ mod tests {
                 "ws/a/src/body.rs",
                 "#[test]\nfn edited() {}\n#[test]\nfn kept() {}\n#[test]\nfn doc_only() {}\n#[test]\n#[ignore]\nfn unignored() {}\n#[test]\nfn panics() {}\n#[cfg(unix)]\n#[test]\nfn widened() {}\n",
             );
+            w("ws/a/src/modcfg.rs", "#[cfg(unix)]\nmod m {\n    #[test]\n    fn t() {}\n}\n");
             w("ws/a/src/mv_from.rs", "#[test]\nfn moved_same() {}\n#[test]\nfn moved_edit() {}\n");
             w("ws/b/src/lib.rs", &tests(&["old"]));
             git_in(build, &["add", "-A"]);
@@ -800,6 +801,8 @@ mod tests {
                 "ws/a/src/body.rs",
                 "#[test]\nfn edited() {\n    assert_eq!(1, 1);\n}\n// note\n#[test]\nfn   kept()   {  }\n/// a doc line alone\n#[test]\nfn doc_only() {}\n#[test]\nfn unignored() {}\n#[test]\n#[should_panic]\nfn panics() {}\n#[test]\nfn widened() {}\n",
             );
+            // the module's `cfg` is removed: the test is for Windows too, and nothing else about it changed
+            w("ws/a/src/modcfg.rs", "mod m {\n    #[test]\n    fn t() {}\n}\n");
             w("ws/a/src/mv_from.rs", "// both tests moved\n");
             w(
                 "ws/a/src/mv_to.rs",
@@ -846,6 +849,7 @@ mod tests {
                 ("ws", "a", "body::widened"),
                 ("ws", "a", "deep::deep_mod"),
                 ("ws", "a", "deep::inner::deep_one"),
+                ("ws", "a", "modcfg::m::t"),
                 ("ws", "a", "mv_to::moved_edit"),
                 ("ws", "a", "tests::extra"),
                 ("ws", "a", "tests::old"),
@@ -855,6 +859,9 @@ mod tests {
                 ("ws", "b::it", "tree::it_one"),
             ]
         );
+        // the widened module `cfg` selects the test on both systems
+        let widened = found.new.iter().find(|t| t.path == "modcfg::m::t").unwrap();
+        assert_eq!(widened.on, ["linux", "windows"]);
         assert!(
             found
                 .left_out
