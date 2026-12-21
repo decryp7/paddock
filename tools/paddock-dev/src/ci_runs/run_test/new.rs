@@ -16,7 +16,7 @@
 //! test), and the report says where each ran, read from the run's results file (JUnit), never the log text. Red anywhere exits 5; a test
 //! that ran on no system, one expected on a system that is not in its results file, or a run that could not be read exits 6 with the
 //! name; a test ruled out on a system is listed as "not for" it, never as missing; otherwise 0. Left out, and printed: every
-//! other test of a changed file (a changed body, a move) and every script test. No test changed at all exits 0; changed test files with
+//! unchanged test of a changed file, a move and every script test. No test changed at all exits 0; changed test files with
 //! nothing new exit 6.
 
 use super::{Os, RunTestArgs, filter};
@@ -47,8 +47,9 @@ pub struct NewTest {
     pub on: Vec<&'static str>,
 }
 
-/// A test path and the systems it is for.
-type Placed = (String, Vec<&'static str>);
+/// A test path, the systems it is for and its body: the tokens of the function's attributes (a doc comment aside) and block, so a
+/// changed body differs and a reformatted or recommented one does not.
+type Placed = (String, Vec<&'static str>, String);
 
 /// The value of a `cfg` predicate on `os`: `None` when it cannot be decided here.
 fn cfg_value(m: &syn::Meta, os: &str) -> Option<bool> {
@@ -148,6 +149,16 @@ fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], test_code: 
                         .collect::<Vec<_>>()
                         .join("::"),
                     narrow(&f.attrs, on),
+                    {
+                        use syn::__private::ToTokens;
+                        let attrs: Vec<String> = f
+                            .attrs
+                            .iter()
+                            .filter(|a| !a.path().is_ident("doc"))
+                            .map(|a| a.to_token_stream().to_string())
+                            .collect();
+                        format!("{} {}", attrs.join(" "), f.block.to_token_stream())
+                    },
                 ));
             }
             syn::Item::Mod(m) => {
@@ -259,7 +270,7 @@ pub fn fork_point(git: &Git, base: &str, head: &str) -> Result<String, String> {
 struct Changed {
     path: String,
     place: (String, String),
-    before: Vec<String>,
+    before: Vec<(String, String)>,
     after: Vec<Placed>,
 }
 
@@ -278,7 +289,7 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
                 })
             };
             let ((before, macros_before), (after, macros_after)) = (tests(base)?, tests(head)?);
-            let before: Vec<String> = before.into_iter().map(|t| t.0).collect();
+            let before: Vec<(String, String)> = before.into_iter().map(|t| (t.0, t.2)).collect();
             for m in macros_after.iter().filter(|m| !macros_before.contains(m)) {
                 let name = m.split_once('!').map_or("", |(n, _)| n);
                 found.unseen.push(format!(
@@ -312,17 +323,18 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
         .map(|f| {
             f.before
                 .iter()
-                .map(|n| bare(n))
+                .map(|n| bare(&n.0))
                 .filter(|n| !f.after.iter().any(|a| bare(&a.0) == *n))
                 .collect()
         })
         .collect();
     for (i, f) in files.iter().enumerate() {
         let mut left = 0;
-        for (path, on) in &f.after {
-            if f.before.contains(path) {
+        for (path, on, body) in &f.after {
+            let earlier = f.before.iter().find(|b| b.0 == *path);
+            if earlier.is_some_and(|b| b.1 == *body) {
                 left += 1;
-            } else if lost
+            } else if earlier.is_none() && lost
                 .iter()
                 .enumerate()
                 .any(|(j, l)| j != i && files[j].place == f.place && l.contains(bare(path)))
@@ -339,7 +351,7 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
         }
         if left > 0 {
             found.left_out.push(format!(
-                "{}: {left} test(s) of a changed file that are not new (a changed body or a move)",
+                "{}: {left} unchanged test(s) of a changed file",
                 f.path
             ));
         }
@@ -760,6 +772,7 @@ mod tests {
             w("ws/b/Cargo.toml", "[package]\nname = \"b\"\n");
             w("ws/a/src/lib.rs", &tests(&["same_name"]));
             w("ws/b/tests/it/limits.rs", "limit_cases! { one => 1 }\n");
+            w("ws/a/src/body.rs", "#[test]\nfn edited() {}\n\n#[test]\nfn kept() {}\n");
             w("ws/b/src/lib.rs", &tests(&["old"]));
             git_in(build, &["add", "-A"]);
             git_in(build, &["commit", "-qm", "chore: base"]);
@@ -770,6 +783,8 @@ mod tests {
             w("ws/b/src/other.rs", &tests(&["old"]));
             let bare = |n: &str| format!("#[test]\nfn {n}() {{}}\n");
             w("ws/a/src/deep/inner.rs", &bare("deep_one"));
+            // only a body changes: `edited` is selected, `kept` (a new comment and spacing only) is not
+            w("ws/a/src/body.rs", "#[test]\nfn edited() {\n    assert_eq!(1, 1);\n}\n\n// note\n#[test]\nfn   kept()   {  }\n");
             w("ws/a/src/deep/mod.rs", &bare("deep_mod"));
             w("ws/a/src/bin/tool.rs", &bare("bin_one"));
             w("ws/b/tests/it/main.rs", &bare("root_it"));
@@ -805,6 +820,7 @@ mod tests {
         assert_eq!(
             ids,
             [
+                ("ws", "a", "body::edited"),
                 ("ws", "a", "deep::deep_mod"),
                 ("ws", "a", "deep::inner::deep_one"),
                 ("ws", "a", "tests::extra"),
