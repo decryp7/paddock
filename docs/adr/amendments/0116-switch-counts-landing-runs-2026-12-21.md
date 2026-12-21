@@ -17,5 +17,6 @@ the switch flips once.
 ## Unchanged
 
 Trust rules: CI reuses only results CI made, keyed by system, toolchain, inputs and settings; an input it cannot key runs the test; the nightly
-and a tag run everything fresh; `no_test_cache` entries stay uncached. After this lands, the next landing's record steps must show cache hits
-(decision 845).
+and a tag run everything fresh; `no_test_cache` entries stay uncached. After this lands, the next landing shows cache hits (decision 845) in the line `test-cache lookup: reused R of N; ran because: ...` of
+its plan job and record steps with R above 0, and in the Tests step's notice `nextest leaves out the packages with a reusable pass`. The
+`test-cache shadow: matched M, passed P` line is no evidence of a hit: with reuse on, a reused target does not run, so P stays below M.
