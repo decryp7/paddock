@@ -1122,11 +1122,14 @@ impl Step<'_> {
             };
             if Path::new(&mount).is_dir() && dir_writable(Path::new(&mount)) {
                 match self.lane(&mount) {
-                    Ok(lane) => (
-                        lane_sccache_dir(&mount, &lane),
-                        LANE_SCCACHE_SIZE.to_string(),
-                        lane_s3_dir(&mount, &lane),
-                    ),
+                    Ok(lane) => {
+                        self.keep_cargo_downloads(&mount, &lane);
+                        (
+                            lane_sccache_dir(&mount, &lane),
+                            LANE_SCCACHE_SIZE.to_string(),
+                            lane_s3_dir(&mount, &lane),
+                        )
+                    }
                     Err(why) => {
                         self.summary_line(&format!("- sccache lane: NOT taken ({why}); job-private folder"));
                         own(self, &format!("no lane of {mount} could be taken ({why})"))
@@ -1157,6 +1160,39 @@ impl Step<'_> {
             (dir, tier)
         };
         Ok((dir, size, tier))
+    }
+
+    /// Keeps Cargo's downloaded crates and index in the lane's folder `<mount>/cargo-<lane>` and links the job's `$CARGO_HOME/registry`
+    /// folders to it ([`crate::ci_cargo_downloads`]), then logs the one `cargo-downloads:` line and the summary line. A failure is a
+    /// warning: the job downloads as it did, it never fails for a cache (ER-33: the line says `not measured`).
+    fn keep_cargo_downloads(&mut self, mount: &str, lane: &str) {
+        let Some(cargo_home) = self
+            .path_var("CARGO_HOME")
+            .or_else(|| self.path_var("HOME").map(|h| format!("{h}/.cargo")))
+        else {
+            self.say("cargo-downloads: not measured (neither CARGO_HOME nor HOME is set); this job downloads into the container.");
+            return;
+        };
+        let dir = crate::ci_cargo_downloads::lane_cargo_dir(mount, lane);
+        let home = self.path_var("HOME").map(PathBuf::from);
+        match crate::ci_cargo_downloads::keep(
+            Path::new(mount),
+            Path::new(&dir),
+            Path::new(&cargo_home),
+            crate::ci_cargo_downloads::CAP_BYTES,
+            home.as_deref(),
+        ) {
+            Ok(report) => {
+                self.say(report.line(lane, &dir));
+                self.summary_line(&report.summary(lane));
+            }
+            Err(why) => {
+                self.say(format!(
+                    "::warning::cargo-downloads: not measured ({why}); this job downloads into the container."
+                ));
+                self.summary_line(&format!("- cargo downloads (lane {lane}): NOT kept ({why})"));
+            }
+        }
     }
 
     /// One line for the job summary (`$GITHUB_STEP_SUMMARY`), where a notice alone would scroll away; a missing file is not an error.

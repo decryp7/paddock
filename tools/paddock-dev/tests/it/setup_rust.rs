@@ -452,6 +452,63 @@ fn a_container_job_without_a_slot_takes_a_lane_and_two_jobs_never_share_one() {
     assert!(second.env.contains(&format!("SCCACHE_DIR={mount}/sccache-s2\n")), "{}", second.env);
 }
 
+#[test]
+#[cfg(unix)]
+fn a_container_lane_keeps_cargos_downloads_in_its_own_folder_and_the_next_job_finds_them() {
+    // The Rust command only (a release or tag run keeps the shell steps and downloads as before). ER-33: a job whose link is missing
+    // would show `outcome=` nothing, and the crate written through the link would not be in the lane's folder.
+    let r = Runner::new(Some(Fail::Never));
+    let mount = r.root.join("mount");
+    let kept = mount.join("cargo-s2");
+    let crate_dir = "registry/cache/index.crates.io-1949cf8c6b5b557f";
+    std::fs::create_dir_all(kept.join(crate_dir)).unwrap();
+    std::fs::write(kept.join(crate_dir).join("serde-1.0.0.crate"), b"kept by an earlier job").unwrap();
+    let cargo_home = r.root.join("cargo");
+    let (mount, cargo_home) = (mount.display().to_string(), cargo_home.display().to_string());
+    let extra = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+        ("PADDOCK_CI_SLOT", "s2"),
+        ("CARGO_HOME", cargo_home.as_str()),
+    ];
+    let first = r.rust(&LOCAL, &extra);
+    assert_eq!(first.code, 0, "{}", first.out);
+    assert!(
+        first.out.contains(&format!(
+            "cargo-downloads: lane=s2 outcome=hit crates=1 mb=0 cap_mb=3221 dir={mount}/cargo-s2"
+        )),
+        "{}",
+        first.out
+    );
+    for name in ["index", "cache"] {
+        let link = std::path::Path::new(&cargo_home).join("registry").join(name);
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            std::path::Path::new(&mount).join("cargo-s2/registry").join(name)
+        );
+    }
+    assert!(
+        std::path::Path::new(&cargo_home)
+            .join(crate_dir)
+            .join("serde-1.0.0.crate")
+            .is_file(),
+        "the job reads the kept crate through Cargo's own path"
+    );
+    assert!(
+        !std::path::Path::new(&cargo_home).join("registry/src").exists(),
+        "unpacked sources stay in the job"
+    );
+    // A lane with nothing kept is a miss, and the compile cache's folder is not the cargo folder.
+    let other = Runner::new(Some(Fail::Never));
+    let second = other.rust(&LOCAL, &[extra[0], extra[1], ("PADDOCK_CI_SLOT", "s9"), extra[3]]);
+    assert!(
+        second.out.contains("cargo-downloads: lane=s9 outcome=miss crates=0"),
+        "{}",
+        second.out
+    );
+    assert!(second.env.contains(&format!("SCCACHE_DIR={mount}/sccache-s9\n")), "{}", second.env);
+}
+
 /// The shell twin's two numbers are the Rust ones: a lane bound and a lane size typed in `action.yml` that drift from `LANE_BOUND` and
 /// `LANE_SCCACHE_SIZE` are what a Linux job would otherwise show as two sizes for one lane (ER-22). The step is read by `step_body`.
 #[test]
