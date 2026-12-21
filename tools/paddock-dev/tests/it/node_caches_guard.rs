@@ -88,7 +88,8 @@ fn no_other_file_keeps_npm_or_angular_caches_through_actions_cache_on_its_own() 
             let text = std::fs::read_to_string(&f).unwrap();
             scanned += 1;
             cache_steps_seen += text.matches("uses: actions/cache").count();
-            let rel = f.strip_prefix(root()).unwrap().to_string_lossy().into_owned();
+            // `/` always: the Windows runner spells a path with `\`.
+            let rel = f.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/");
             if rel.ends_with("actions/node-caches/action.yml") {
                 continue;
             }
