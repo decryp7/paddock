@@ -47,6 +47,19 @@ pub struct NewTest {
     pub on: Vec<&'static str>,
 }
 
+/// What makes a test "unchanged": its attributes (a doc comment aside), signature and block as tokens, so a reformatted or recommented
+/// test is the same and an edited body, a removed `#[ignore]`, an added `#[should_panic]` or another `#[values]` is not.
+fn fingerprint(f: &syn::ItemFn) -> String {
+    use quote::ToTokens;
+    let attrs: Vec<String> = f
+        .attrs
+        .iter()
+        .filter(|a| !a.path().is_ident("doc"))
+        .map(|a| a.to_token_stream().to_string())
+        .collect();
+    format!("{} {} {}", attrs.join(" "), f.sig.to_token_stream(), f.block.to_token_stream())
+}
+
 /// A test path, the systems it is for and its body: the tokens of the function's attributes (a doc comment aside) and block, so a
 /// changed body differs and a reformatted or recommented one does not.
 type Placed = (String, Vec<&'static str>, String);
@@ -149,16 +162,7 @@ fn walk(items: &[syn::Item], prefix: &[String], on: &[&'static str], test_code: 
                         .collect::<Vec<_>>()
                         .join("::"),
                     narrow(&f.attrs, on),
-                    {
-                        use syn::__private::ToTokens;
-                        let attrs: Vec<String> = f
-                            .attrs
-                            .iter()
-                            .filter(|a| !a.path().is_ident("doc"))
-                            .map(|a| a.to_token_stream().to_string())
-                            .collect();
-                        format!("{} {}", attrs.join(" "), f.block.to_token_stream())
-                    },
+                    fingerprint(f),
                 ));
             }
             syn::Item::Mod(m) => {
@@ -270,7 +274,7 @@ pub fn fork_point(git: &Git, base: &str, head: &str) -> Result<String, String> {
 struct Changed {
     path: String,
     place: (String, String),
-    before: Vec<(String, String)>,
+    before: Vec<Placed>,
     after: Vec<Placed>,
 }
 
@@ -289,7 +293,6 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
                 })
             };
             let ((before, macros_before), (after, macros_after)) = (tests(base)?, tests(head)?);
-            let before: Vec<(String, String)> = before.into_iter().map(|t| (t.0, t.2)).collect();
             for m in macros_after.iter().filter(|m| !macros_before.contains(m)) {
                 let name = m.split_once('!').map_or("", |(n, _)| n);
                 found.unseen.push(format!(
@@ -317,14 +320,15 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
             }
         }
     }
-    // The bare names each file lost: a test that appears elsewhere under such a name moved.
-    let lost: Vec<BTreeSet<&str>> = files
+    // What each file lost: a test that appears in another file of the same binary with the same name, systems and fingerprint moved;
+    // one that was edited on the way is a test like any other change.
+    let lost: Vec<Vec<(&str, &Vec<&'static str>, &str)>> = files
         .iter()
         .map(|f| {
             f.before
                 .iter()
-                .map(|n| bare(&n.0))
-                .filter(|n| !f.after.iter().any(|a| bare(&a.0) == *n))
+                .filter(|n| !f.after.iter().any(|a| bare(&a.0) == bare(&n.0)))
+                .map(|n| (bare(&n.0), &n.1, n.2.as_str()))
                 .collect()
         })
         .collect();
@@ -332,13 +336,16 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
         let mut left = 0;
         for (path, on, body) in &f.after {
             let earlier = f.before.iter().find(|b| b.0 == *path);
-            if earlier.is_some_and(|b| b.1 == *body) {
+            // Unchanged: the same fingerprint and no system added (a `cfg` that rules out fewer brings the test to a new system).
+            if earlier.is_some_and(|b| b.2 == *body && on.iter().all(|os| b.1.contains(os))) {
                 left += 1;
             } else if earlier.is_none()
-                && lost
-                    .iter()
-                    .enumerate()
-                    .any(|(j, l)| j != i && files[j].place == f.place && l.contains(bare(path)))
+                && lost.iter().enumerate().any(|(j, l)| {
+                    j != i
+                        && files[j].place == f.place
+                        && l.iter()
+                            .any(|(n, lon, lfp)| *n == bare(path) && *lfp == body.as_str() && on.iter().all(|os| lon.contains(os)))
+                })
             {
                 found.left_out.push(format!("{}: moved test {path} (not new)", f.path));
             } else {
@@ -351,9 +358,10 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
             }
         }
         if left > 0 {
-            found
-                .left_out
-                .push(format!("{}: {left} unchanged test(s) of a changed file", f.path));
+            found.left_out.push(format!(
+                "{}: {left} test(s) with an unchanged body (helpers they call are not compared)",
+                f.path
+            ));
         }
     }
     found.new.sort();
@@ -748,7 +756,7 @@ mod tests {
     /// `main`: a workspace `ws` of the packages `a` (a test `same_name`) and `b` (a test `old`). The branch `fix/x` adds `same_name` to
     /// `b` (the name exists in `a`: it is new), a test to `a`, and moves `old` to another file of `b`.
     fn repo() -> tempfile::TempDir {
-        let t = paddock_testkit::git_fixture::template("run-new-tests-4", include_str!("new.rs"), |build, _| {
+        let t = paddock_testkit::git_fixture::template("run-new-tests-5", include_str!("new.rs"), |build, _| {
             git_in(build, &["init", "-q", "-b", "main"]);
             paddock_testkit::git_fixture::lf_only(build);
             for (k, v) in [("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")] {
@@ -772,7 +780,11 @@ mod tests {
             w("ws/b/Cargo.toml", "[package]\nname = \"b\"\n");
             w("ws/a/src/lib.rs", &tests(&["same_name"]));
             w("ws/b/tests/it/limits.rs", "limit_cases! { one => 1 }\n");
-            w("ws/a/src/body.rs", "#[test]\nfn edited() {}\n\n#[test]\nfn kept() {}\n");
+            w(
+                "ws/a/src/body.rs",
+                "#[test]\nfn edited() {}\n#[test]\nfn kept() {}\n#[test]\nfn doc_only() {}\n#[test]\n#[ignore]\nfn unignored() {}\n#[test]\nfn panics() {}\n#[cfg(unix)]\n#[test]\nfn widened() {}\n",
+            );
+            w("ws/a/src/mv_from.rs", "#[test]\nfn moved_same() {}\n#[test]\nfn moved_edit() {}\n");
             w("ws/b/src/lib.rs", &tests(&["old"]));
             git_in(build, &["add", "-A"]);
             git_in(build, &["commit", "-qm", "chore: base"]);
@@ -786,7 +798,12 @@ mod tests {
             // only a body changes: `edited` is selected, `kept` (a new comment and spacing only) is not
             w(
                 "ws/a/src/body.rs",
-                "#[test]\nfn edited() {\n    assert_eq!(1, 1);\n}\n\n// note\n#[test]\nfn   kept()   {  }\n",
+                "#[test]\nfn edited() {\n    assert_eq!(1, 1);\n}\n// note\n#[test]\nfn   kept()   {  }\n/// a doc line alone\n#[test]\nfn doc_only() {}\n#[test]\nfn unignored() {}\n#[test]\n#[should_panic]\nfn panics() {}\n#[test]\nfn widened() {}\n",
+            );
+            w("ws/a/src/mv_from.rs", "// both tests moved\n");
+            w(
+                "ws/a/src/mv_to.rs",
+                "#[test]\nfn moved_same() {}\n#[test]\nfn moved_edit() {\n    assert!(true);\n}\n",
             );
             w("ws/a/src/deep/mod.rs", &bare("deep_mod"));
             w("ws/a/src/bin/tool.rs", &bare("bin_one"));
@@ -824,8 +841,12 @@ mod tests {
             ids,
             [
                 ("ws", "a", "body::edited"),
+                ("ws", "a", "body::panics"),
+                ("ws", "a", "body::unignored"),
+                ("ws", "a", "body::widened"),
                 ("ws", "a", "deep::deep_mod"),
                 ("ws", "a", "deep::inner::deep_one"),
+                ("ws", "a", "mv_to::moved_edit"),
                 ("ws", "a", "tests::extra"),
                 ("ws", "a", "tests::old"),
                 ("ws", "a::bin/tool", "bin_one"),
@@ -833,6 +854,14 @@ mod tests {
                 ("ws", "b::it", "root_it"),
                 ("ws", "b::it", "tree::it_one"),
             ]
+        );
+        assert!(
+            found
+                .left_out
+                .iter()
+                .any(|l| l.contains("ws/a/src/mv_to.rs") && l.contains("moved test mv_to::moved_same")),
+            "{:?}",
+            found.left_out
         );
         assert!(
             found
