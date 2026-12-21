@@ -83,10 +83,7 @@ pub fn without_classes(filter: &str) -> String {
 /// The filter the `tests <ws>` row runs under: narrowed in a developer's push of a workspace with the classes when the change reaches no
 /// input of theirs, and the line the push prints for it (a narrowed row is never a plain pass, ER-33).
 pub fn narrowed(ws: &str, filter: &str, change: &Change, facts: &Facts) -> Option<(String, String)> {
-    if facts.member_gate
-        || !COST_CLASS_WORKSPACES.contains(&ws)
-        || reaches_whole_tree(change, &facts.repo_inputs)
-    {
+    if facts.member_gate || !COST_CLASS_WORKSPACES.contains(&ws) || reaches_whole_tree(change, &facts.repo_inputs) {
         return None;
     }
     let names: Vec<&str> = crate::test_cost::Class::ALL.iter().map(|c| c.prefix()).collect();
