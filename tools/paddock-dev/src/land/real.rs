@@ -113,26 +113,36 @@ fn merge_parents<'a>(line: &'a str, head: &str) -> Option<(&'a str, &'a str)> {
     words.next().is_none().then_some((a, b))
 }
 
-/// Whether `message` is the one `land`'s own merge of main writes for `branch` (`merge_main`): the exact subject naming a prefix of main's
-/// commit `main_parent`, no `[skip ci]`, and no trailer but the merge's own (`Paddock-Member: origin/main`, `Paddock-Sync-Sha`, and the
-/// merge check's `Reverted:` answers).
+/// The spec of `land`'s own merge of main (`main` is main's full commit) into `branch`: the one place its subject and trailers are
+/// built, read by [`LandWorld::merge_main`] to make the merge and by [`is_lands_merge_message`] to know it again (ER-22).
+fn lands_merge_spec<'a>(branch: &str, main: &'a str) -> crate::merge_check::tool_merge::Spec<'a> {
+    crate::merge_check::tool_merge::Spec {
+        what: "land",
+        subject: format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]),
+        member: "origin/main",
+        member_sha: main,
+        relands: &[],
+        known: Vec::new(),
+        extra: Vec::new(),
+    }
+}
+
+/// Whether `message` is exactly the one `land`'s own merge of main writes for `branch`: the message `merge_main` builds from the same
+/// spec (`main_parent` is main's full commit), byte for byte, followed by nothing but `Reverted: <path>: <reason>` answer lines. Any other
+/// text, trailer (in any letter case), skip marker or `Co-Authored-By` makes it a different message.
 pub fn is_lands_merge_message(message: &str, branch: &str, main_parent: &str) -> bool {
-    let mut lines = message.lines();
-    let Some(subject) = lines.next() else { return false };
-    let named = subject
-        .strip_prefix("Merge origin/main (")
-        .and_then(|r| r.strip_suffix(&format!(") into {branch}")));
-    if !named.is_some_and(|sha| sha.len() >= 7 && main_parent.starts_with(sha)) || message.contains("[skip ci]") {
+    if main_parent.len() < 9 {
         return false;
     }
-    lines.all(|l| match l.split_once(':') {
-        Some((key, value)) if key.starts_with("Paddock-") => match key {
-            "Paddock-Member" => value.trim() == "origin/main",
-            "Paddock-Sync-Sha" => main_parent.starts_with(value.trim()) && !value.trim().is_empty(),
-            _ => false,
-        },
-        _ => true,
-    })
+    let spec = lands_merge_spec(branch, main_parent);
+    let expected = spec.message(&spec.lines());
+    let (message, expected) = (message.trim_end(), expected.trim_end());
+    let Some(rest) = message.strip_prefix(expected) else { return false };
+    rest.lines().skip(usize::from(rest.starts_with('\n'))).all(|l| {
+        l.strip_prefix("Reverted: ")
+            .and_then(|r| r.split_once(": "))
+            .is_some_and(|(path, why)| !path.trim().is_empty() && !why.trim().is_empty())
+    }) && (rest.is_empty() || rest.starts_with('\n'))
 }
 
 /// What a passing slim push check says for its step's end event: the rows it left to the landing CI run (the `skip` lines of its table
@@ -600,19 +610,11 @@ impl Ports for Real {
     }
 
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
-        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan, Spec};
+        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan};
         let wt = self.wt()?.to_path_buf();
         // The one entry for a tool's merge (user decision 337): its message, the branch's own `Reverted:` answers read from the merge as
         // made, and the merge drivers of `.gitattributes`. The member trailer names origin/main, as the subject did for merges by hand.
-        let spec = Spec {
-            what: "land",
-            subject: format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]),
-            member: "origin/main",
-            member_sha: main,
-            relands: &[],
-            known: Vec::new(),
-            extra: Vec::new(),
-        };
+        let spec = lands_merge_spec(branch, main);
         let drivers = crate::merge_drivers::merge_prefix(&wt, crate::git::driver_exe().as_deref())?;
         let max = self.max;
         let log = self.logs.join(format!("{:02}-merge-main.log", self.seq + 1));
@@ -1496,7 +1498,10 @@ mod tests {
                 "-q",
                 "--no-ff",
                 "-m",
-                &format!("Merge origin/main ({}) into fix/x", &main[..9]),
+                &format!(
+                    "Merge origin/main ({}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\nReverted: a.txt: why",
+                    &main[..9]
+                ),
                 "main",
             ],
         );
@@ -1570,20 +1575,37 @@ mod tests {
     #[test]
     fn only_lands_own_merge_message_is_accepted() {
         let main = "0123456789abcdef0123456789abcdef01234567";
-        let ok = "Merge origin/main (012345678) into fix/x\n\nPaddock-Member: origin/main\nPaddock-Sync-Sha: 0123456789abcdef0123456789abcdef01234567\nReverted: a.txt: why\n";
-        assert!(is_lands_merge_message(ok, "fix/x", main));
-        assert!(is_lands_merge_message("Merge origin/main (012345678) into fix/x", "fix/x", main));
-        for bad in [
-            "Merge main\n",
-            "Merge origin/main (012345678) into fix/y\n",
-            "Merge origin/main (999999999) into fix/x\n",
-            "Merge origin/main (012345678) into fix/x [skip ci]\n",
-            "Merge origin/main (012345678) into fix/x\n\nbody [skip ci]\n",
-            "Merge origin/main (012345678) into fix/x\n\nPaddock-Reland: r1\n",
-            "Merge origin/main (012345678) into fix/x\n\nPaddock-Trial-Activate: dyno\n",
-            "Merge origin/main (012345678) into fix/x\n\nPaddock-Member: fix/z\n",
-            "Merge origin/main (012345678) into fix/x\n\nPaddock-Sync-Sha: ffffffffffff\n",
-        ] {
+        let spec_msg = format!("Merge origin/main (012345678) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n");
+        assert!(is_lands_merge_message(&spec_msg, "fix/x", main));
+        assert!(is_lands_merge_message(
+            &format!("{spec_msg}Reverted: a.txt: why\nReverted: b/c.rs: another why\n"),
+            "fix/x",
+            main
+        ));
+        let bad_cases = [
+            "Merge main\n".to_string(),
+            format!("Merge origin/main (012345678) into fix/x\n"),
+            format!("Merge origin/main (012345678) into fix/y\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
+            format!("Merge origin/main (999999999) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
+            spec_msg.replace("fix/x\n", "fix/x [skip ci]\n"),
+            format!("{spec_msg}body [skip ci]\n"),
+            format!("{spec_msg}[ci skip]\n"),
+            format!("{spec_msg}[no ci]\n"),
+            format!("{spec_msg}[skip actions]\n"),
+            format!("{spec_msg}Co-Authored-By: someone <a@b.c>\n"),
+            format!("{spec_msg}Paddock-Reland: r1\n"),
+            format!("{spec_msg}paddock-reland: r1\n"),
+            format!("{spec_msg}paddock-member: fix/z\n"),
+            format!("{spec_msg}Paddock-Trial-Activate: dyno\n"),
+            format!("{spec_msg}Reverted: \n"),
+            format!("{spec_msg}Reverted: a.txt\n"),
+            format!("{spec_msg}reverted: a.txt: why\n"),
+            format!("{spec_msg}\nfree text\n"),
+            spec_msg.replace("Member: main\n", "Member: fix/z\n"),
+            spec_msg.replace(main, "ffffffffffff"),
+            spec_msg.replace("Paddock-Member:", "paddock-member:"),
+        ];
+        for bad in &bad_cases {
             assert!(!is_lands_merge_message(bad, "fix/x", main), "{bad:?}");
         }
     }

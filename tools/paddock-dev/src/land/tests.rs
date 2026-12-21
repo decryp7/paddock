@@ -1437,6 +1437,29 @@ fn a_changed_tool_keeps_the_prepared_merge_and_runs_only_its_push_check_again() 
     let mut g = two_branches();
     let (_, _) = queue(&mut g);
     assert_eq!(g.trace().iter().filter(|c| c.ends_with("push-check")).count(), 2);
+    // A merge-check rule the branch before it just landed binds this merge too: with the new tool the prepared merge is checked again.
+    assert!(
+        f.checked.iter().any(|m| m == &["f".repeat(40)]),
+        "b's prepared merge is checked with the new tool: {:?}",
+        f.checked
+    );
+    assert!(
+        !g.checked.iter().any(|m| m == &["f".repeat(40)]),
+        "control: an unchanged tool checks it once, when it was made: {:?}",
+        g.checked
+    );
+}
+
+/// A merge check that is red with the new tool stops the branch before its push check and before anything is pushed.
+#[test]
+fn a_changed_tool_that_turns_the_merge_check_red_stops_the_branch_before_its_push_check() {
+    let mut f = two_branches();
+    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
+    f.only_check = Err("rule N: a hunk dropped".into());
+    let (out, _) = queue(&mut f);
+    assert!(!matches!(&out[1], Ended::Landed { .. }), "{out:?}");
+    let t = f.trace();
+    assert!(!t.contains(&"main: push-branch b f".to_string()), "{t:#?}");
 }
 
 #[test]

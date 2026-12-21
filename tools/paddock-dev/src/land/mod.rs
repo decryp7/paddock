@@ -931,6 +931,24 @@ fn land_inner(
                     short(&p.head)
                 ));
                 make_ready(ports, ev, branch, &main, &p.head)?;
+                // A merge-check rule the branch before it has just landed binds this merge too: it is checked again with the new tool.
+                traced(
+                    ports,
+                    ev,
+                    Step::MergeCheck,
+                    branch,
+                    &format!("merge check of the prepared merge {} with the tool as changed", short(&p.head)),
+                    |q| {
+                        q.merge_check_only(std::slice::from_ref(&p.head)).map(|()| ((), "clean".into())).map_err(|e| {
+                            stop(
+                                Step::MergeCheck,
+                                StopKind::Red,
+                                e,
+                                "the merge check of the changed tool found a dropped hunk, test or revert in the prepared merge: the branch's author answers it; nothing was pushed",
+                            )
+                        })
+                    },
+                )?;
                 // Never the recorded pass of this head: it is the preparation's own, made with the tool that changed.
                 push_check(ports, ev, branch, &p.head)?;
             }
