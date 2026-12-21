@@ -1094,6 +1094,80 @@ and `expected.json`; the whole-tree answers are a ceiling per check and file, si
 `./dev check shell-baseline`. The other checks, the engine and the helpers they share stay in JavaScript until WP-10 of
 docs/plans/ci-in-rust.md (register entry `conformance-check-host`); C139 is the one check left with a module in both hosts.
 
+## Amendment (2026-12-20, Proposed): `PADDOCK_DEV_DOWNLOAD` has three meanings; `local` separates them
+
+Proposed in the branch `perf/bundle-legs-prebuilt-tool`; it changes nothing until it is accepted by the person who accepts this ADR.
+The ADR's own text asks for a fresh build in release and tag jobs only (section 5, "releases build from source without shared caches";
+Decisions taken, item 2: "release and tag jobs always build fresh"). The variable `PADDOCK_DEV_DOWNLOAD=0` however stands for three
+things at once, and one value cannot say which is meant:
+
+1. **No network:** the wrapper asks no store (`download_enabled`).
+2. **No read token:** a job that has none cannot download (`dev-tool-cache.sh no-download`); setup-rust sets `0` for it.
+3. **The release-trust folder:** the tool lives in `bin-source/<hash>`, which a downloaded binary never reaches.
+
+Run 11206 showed the cost of the conflation. The landing's `bundle` legs (test installers for rule 54, decision 383; not a release) have
+no read credential by design (ER-54), so they got all three: every host leg built `./dev` from source (Windows 313 s and 168 s, Mac 86 s and
+91 s) though the crate and prebuild jobs of the same run had built the same hash into `bin`, and the Linux legs built it again in the
+job-record step (99 s and 105 s).
+
+The new value **`local`** is the first and only the first: the wrapper reads `<home>/bin/<hash>` by content hash with the existing checks
+(the embedded hash, the build lock), builds on a miss into `bin`, and never asks a store or sends a token, whatever the job's environment
+holds. It is not a release: `kit.sh release_reason` stays true only for a tag ref, a tag rehearsal and `0`. Every reader treats a value it
+does not know like `0` (the wrapper, `kit.sh`, `dev-tool-cache.sh`, and `paddock_env::command::RESTRICTING`, whose `loosens` list names
+`1` and `local`). Only the `bundle` job of ci.yml sets it, as `${{ (startsWith(github.ref, 'refs/tags/') || matrix.os == 'ubuntu-latest') && '0' || 'local' }}`:
+a tag run and the Linux leg are exactly as before, and the macOS and Windows legs of every other run take `local`. The Linux leg gains nothing
+from it (the garage image's compiler gives a hash nobody has built), and `local` would give it a new input (the runner store and the
+Actions cache) that could fail it early. The release workflows (`app-release.yml`, `debrief.yml` and the other `*-release.yml`) do not use it, and
+`conformance/test/ci-actions.test.mjs` fails when one does. Nothing of the tool is in an installer: `bundle.sh`,
+`verify-macos.sh` and the sidecar self-test never start `./dev`, and of bundle-app's steps only "Kept build folder (Windows)" does, to ask for a folder name (the same test reads them and names that step).
+
+**Trust.** `local` reads a tool another job put in `bin`, and that is a weaker promise than `0`, so it is allowed only where it is
+safe, and the facts are these. Any dispatched branch's job on that host can write `bin`, and so can a download of the CI tier. The hash
+in the folder name is the binary's own claim: nothing proves where the file came from. A miss builds and publishes into `bin` for
+other jobs, so a poisoned tool would reach them. Therefore `local` is for a job that holds no secret and publishes no output, and only
+the macOS and Windows legs of the `bundle` job use it; a tag ref and a tag rehearsal are strict whatever the variable says (the
+wrapper's one `strict_run` function, the same rule as `kit.sh release_reason`). The remaining exposure: a poisoned tool could alter a
+test installer of a landing run, which is built to prove it builds and is never published.
+
+Not decided here: the Linux bundle legs build the tool with the garage image's `stable` (1.99.1 in run 11206) while the tests use the
+pinned 1.100.0, so their installers are built with another compiler than the tests run with and their tool hash is not the one the plan
+job caches; that is a separate item before the first app release, and it is not changed by this amendment.
+
+## Amendment (2026-12-21, Proposed): the Linux installer legs use the CI image and its pinned Rust
+
+Proposed in the branch `fix/bundle-pinned-compiler`, by the coordinator on 2026-12-21. It answers the item "Not decided here" at the end
+of the amendment of 2026-12-20.
+
+- **What was found.** The Linux legs of ci.yml's `bundle` job and of `shell-demo-release.yml` and `workbench-demo-release.yml` ran in the
+  garage image and chose its `stable` through `RUSTUP_TOOLCHAIN=stable` (bundle-app, from the commit that made garage-image jobs use the
+  image's `stable`, 2026-11-13, when `stable` was the pin). The pin moved to 1.100.0 the same day; `stable` of garage stayed 1.99.1. So the
+  installers were built with 1.99.1 and the tests with 1.100.0, and `./dev` of the legs had a hash (67d7c850) that no other job builds
+  (the tests' is 7fdfe941), so it was built again in the job-record step (run 11242: 108 and 116 s).
+- **The change.** The two demo contracts (`apps/<app>/paddock.ci.json`, `bundle.legs`) and the Linux leg of the two release workflows name
+  `paddock-ci:v<ci-image/VERSION>`, the image of every other Linux job, which holds 1.100.0 as its default (ci-image/Dockerfile) and builds on
+  garage (so Tauri's libraries are there). bundle-app picks no toolchain. `scripts/ci-image.test.mjs` holds the contracts and the release
+  workflows equal to `ci-image/VERSION`.
+- **Trust.** The image has the same rights as garage had, but its tag is easier to change by accident. Garage's tag carries a date and a
+  run (`ubuntu-24.04-20261023-r5`); `paddock-ci:v3` is rebuilt under the same name from any branch (the Dockerfile changed on 2026-11-25,
+  2026-12-13 and 2026-12-20, `ci-image/VERSION` last on 2026-11-13). ADR 0085 D8 (the digest pin) has to be built before the first app release.
+- **Guard.** The first step of bundle-app on Linux stops the job, before any step that starts `./dev`, when the image's default Rust is not the
+  `channel` of rust-toolchain.toml, with one line naming the next step (rebuild the image, bump `ci-image/VERSION`). No toolchain is downloaded.
+- **The hand-over (branch `perf/bundle-linux-tool-artifact`).** With the same image and Rust the Linux legs have the plan job's hash, so the
+  plan job uploads its own `./dev` as the artifact `dev-tool-linux` (retention 1 day) and prints its hash and SHA-256 as job outputs; each leg
+  receives it with `conformance/ci/receive-artifacts.mjs` before bundle-app and sets `PADDOCK_DEV_DOWNLOAD=local`. The leg uses the file only
+  when its SHA-256 is the output's and it reports that hash as its own, and the wrapper then uses it only for a tree whose own hash is the same;
+  every other case is a warning and the leg builds its own tool. Never on a tag (both steps say so) or a release run (the plan step says so, so no hash is output and the leg step is skipped; the leg's own download rule is the tag rule only, decision 383). Trust:
+  the file is the plan job's tool, and the plan job got it from its own tool source (the main store, the CI tier or the Actions cache, the
+  same sources a `local` host leg reads), not necessarily one this run built. It is trusted exactly as far as that source and the `local` host
+  legs are (see the kept-tool item, `fix/kept-tool-not-writable`); the SHA-256 and the embedded hash only tie the leg's file to the plan job's.
+  The file is never run before its digest matches. Tags still build from source. Measured live: 108 and 116 s down to 1 and 2 s per Linux installer leg ([benchmarks](../benchmarks.md#the-plan-jobs-dev-handed-to-the-linux-installer-legs-2026-12-21-perfbundle-linux-tool-artifact)). The container's `bin` is its own and ends with the job, so,
+  unlike on a host, nothing it receives reaches another job. This supersedes "only the macOS and Windows legs use `local`" of the
+  amendment of 2026-12-20 for the Linux leg.
+- **Left as they are (not skew, for a later change).** Job-level `RUSTUP_TOOLCHAIN: stable` in garage-image jobs names the image's compiler
+  until setup-rust settles the pin: `publish.yml` (two jobs), `debrief-corpus.yml`, `debrief-bench.yml` (two), `throttle-release.yml`.
+  The `gates` jobs of `shell-demo-release.yml` and `workbench-demo-release.yml` moved to the CI image with the installers and set no
+  override. `debrief-fuzz.yml` sets a dated nightly on purpose.
+
 ## Sources
 
 - Features research note: [2026-10-dev-tooling-features.md](../research/2026-10-dev-tooling-features.md)

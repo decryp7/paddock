@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { error, warn } from '../finding.mjs';
 import { tomlTables } from '../sync/baseline.mjs';
 import { paddockRoot } from '../sync/paddock-root.mjs';
+import { parseContract } from '../util/fs.mjs';
 
 const LEVELS = { allow: 0, warn: 1, deny: 2, forbid: 3 };
 
@@ -47,7 +48,7 @@ export function workspaceBase(ctx) {
   if (text === null) return { applies: true, base: '' };
   let contract;
   try {
-    contract = JSON.parse(text);
+    contract = parseContract('paddock.ci.json', text);
   } catch {
     return { applies: true, base: '' };
   }

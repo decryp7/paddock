@@ -390,10 +390,7 @@ impl Check for C189 {
             }
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
-            match serde_json::from_str::<serde_json::Value>(&text)
-                .map_err(|e| e.to_string())
-                .and_then(|v| text_audits::parse(app, &v))
-            {
+            match crate::ci_run::contract::parse_text(&text).and_then(|v| text_audits::parse(app, &v)) {
                 Ok(a) => {
                     audits.insert(app.to_string(), a);
                 }

@@ -1,6 +1,36 @@
 2026-12-14T23:12:33.6316840Z Job: rust-test-macos
+2026-12-14T23:12:33.7021460Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:13:05.8754110Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-14T23:13:05.8763270Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:13:05.8825770Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/5c73723be467400b/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-14T23:14:15.2342670Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:14:15.2345600Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/5c73723be467400b/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-14T23:14:16.4203310Z ::group::Run ./.gitea/actions/stable-workspace
+2026-12-14T23:14:16.4214350Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/5c73723be467400b/hostexecutor/.gitea/actions/stable-workspace/../../../conformance/ci/kit.sh" host stable-workspace "$NAME"
+2026-12-14T23:14:17.7826410Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-14T23:14:17.7829020Z ::group::Run set -euo pipefail
+2026-12-14T23:14:24.1818920Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:14:24.1834730Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/Volumes/disk/gitea-runners/runner-1/work/5c73723be467400b/hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-14T23:14:24.1902540Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-14T23:14:24.5957760Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-14T23:14:24.6019370Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-14T23:14:26.4701060Z ::group::Run ./.gitea/actions/host-tools
+2026-12-14T23:14:26.4707060Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/5c73723be467400b/hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-14T23:14:26.7630470Z ::group::Run ./.gitea/actions/build-folder
+2026-12-14T23:14:26.7633360Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/5c73723be467400b/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-14T23:14:27.1944710Z ::group::Run # Outside the checkout, which stable-workspace moves: the job slot's kept folder (the installer stamps the pinned
+2026-12-14T23:14:27.4806730Z ::group::Run bash scripts/ci/libduckdb-env.sh
+2026-12-14T23:14:27.6128850Z ::group::Run ./.gitea/actions/install-test-browser
+2026-12-14T23:14:27.6132140Z ::group::Run set -euo pipefail
+2026-12-14T23:14:28.3973940Z ::group::Run node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --snapshot "$RUNNER_TEMP/temp-leaks.json"
+2026-12-14T23:14:28.4623570Z ::group::Run # A rerun names its failed tests; otherwise only the packages with OS-specific code are built and tested here (hostTests).
 2026-12-14T23:15:36.0182610Z [32;1m    Starting[0m [1m4298[0m tests across [1m103[0m binaries ([1m33[0m tests [33;1mskipped[0m)
 2026-12-14T23:20:47.8556310Z [32;1m     Summary[0m [ 311.838s] [1m4298[0m tests run: [1m4298[0m [32;1mpassed[0m, [1m33[0m [33;1mskipped[0m
+2026-12-14T23:20:47.8998100Z ::group::Run node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --check "$RUNNER_TEMP/temp-leaks.json"
+2026-12-14T23:20:47.9333230Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-14T23:20:47.9336410Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/5c73723be467400b/hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-14T23:20:48.0992510Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:20:48.0995400Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/5c73723be467400b/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
 2026-12-14T23:20:48.6485050Z Success - Post ./.gitea/actions/job-isolation
 2026-12-14T23:20:48.6487650Z Success - Post ./.gitea/actions/sccache-stats
 2026-12-14T23:20:48.6491290Z Success - Post ./.gitea/actions/install-test-browser

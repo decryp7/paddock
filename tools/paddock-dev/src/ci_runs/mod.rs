@@ -42,6 +42,7 @@ mod replay;
 pub mod reservation;
 pub mod results;
 pub mod results_adapt;
+pub mod results_find;
 pub mod reuse;
 pub mod role;
 pub mod rule54;

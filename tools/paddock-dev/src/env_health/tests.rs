@@ -125,6 +125,8 @@ struct Fake {
     /// The n-th read of the disk (1 is the first) fails.
     fail_read: Option<usize>,
     reads: usize,
+    /// Listing the kept folders fails with this.
+    list_error: Option<String>,
 }
 
 impl Fake {
@@ -138,6 +140,7 @@ impl Fake {
             partial: None,
             fail_read: None,
             reads: 0,
+            list_error: None,
         }
     }
     fn gone(&mut self, k: &Kept, what: &'static str, bytes: u64) -> Result<u64, Failed> {
@@ -157,8 +160,11 @@ impl Fake {
 }
 
 impl Ground for Fake {
-    fn kept(&mut self) -> Vec<Kept> {
-        self.kept.clone()
+    fn kept(&mut self) -> Result<Vec<Kept>, String> {
+        match &self.list_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.kept.clone()),
+        }
     }
     fn size_of(&mut self, path: &Path) -> u64 {
         // The folder name's digit is its size in GiB.
@@ -415,7 +421,12 @@ fn sccache_not_listening_and_a_low_open_file_limit_are_not_in_a_jobs_lines() {
         Level::Ok,
         "the wrapper starts the server on the first build"
     );
-    assert!(super::check::lines(&o, false).is_empty(), "{:?}", super::check::lines(&o, false));
+    assert!(super::check::lines(&o, false).is_empty(), "a heavy step prints nothing for ok");
+    let job = super::check::ok_line(&o).unwrap();
+    assert!(
+        job.starts_with("health: ok: disk") && !job.contains("open files") && !job.contains("sccache"),
+        "{job:?}"
+    );
     assert!(
         super::check::lines(&o, true).iter().any(|l| l.contains("open files")),
         "the status still shows it"
@@ -574,7 +585,15 @@ mod real {
     }
 
     fn kept_of(g: &mut RealGround<'_>, dir: &Path) -> Kept {
-        g.kept().into_iter().find(|k| k.path == dir).unwrap()
+        g.kept().unwrap().into_iter().find(|k| k.path == dir).unwrap()
+    }
+
+    #[test]
+    fn a_dev_targets_folder_that_cannot_be_listed_is_an_error_from_the_real_ground() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = HashMap::new();
+        let mut g = ground(&env, &tmp.path().join("no-such-dev-targets"));
+        assert!(g.kept().is_err(), "a folder that is not there is not an empty list");
     }
 
     #[test]
@@ -586,7 +605,7 @@ mod real {
         std::fs::create_dir_all(dt.join("not-a-build/target")).unwrap();
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
-        let mut kept = g.kept();
+        let mut kept = g.kept().unwrap();
         kept.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(kept.iter().map(|k| k.path.clone()).collect::<Vec<_>>(), [old.clone(), recent]);
         assert_eq!(kept.iter().map(|k| k.in_use).collect::<Vec<_>>(), [false, true]);
@@ -643,7 +662,7 @@ mod real {
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         assert!(
-            g.kept().iter().any(|k| k.path == aside),
+            g.kept().unwrap().iter().any(|k| k.path == aside),
             "health lists it too and can finish the job"
         );
     }
@@ -884,7 +903,7 @@ mod real {
     }
 
     impl Ground for Sim<'_> {
-        fn kept(&mut self) -> Vec<Kept> {
+        fn kept(&mut self) -> Result<Vec<Kept>, String> {
             self.inner.kept()
         }
         fn size_of(&mut self, p: &Path) -> u64 {
@@ -1029,4 +1048,170 @@ mod schedule {
             "{end}"
         );
     }
+}
+
+#[test]
+fn only_health_check_prints_the_ok_line_a_heavy_step_prints_none() {
+    let o = run(&reading(40), &Config::default(), &mut Fake::new(40, vec![]), false);
+    assert!(super::check::lines(&o, false).is_empty(), "the lines a heavy step prints");
+    let line = super::check::ok_line(&o).unwrap();
+    assert!(
+        line.starts_with("health: ok: disk") && !line.contains("::warning") && !line.contains('\n'),
+        "{line}"
+    );
+    let report = super::report(&o, false, &[]);
+    assert!(
+        report.text.contains("health: ok: disk"),
+        "`health check` prints it: {}",
+        report.text
+    );
+}
+
+#[test]
+fn a_reading_that_failed_says_not_measured_once() {
+    let mut r = reading(40);
+    r.disk = Err("df failed: no such folder".into());
+    let o = run(&r, &Config::default(), &mut Fake::new(40, vec![]), false);
+    let line = super::check::lines(&o, false).into_iter().find(|l| l.contains("disk")).unwrap();
+    assert_eq!(line.matches("not measured").count(), 1, "{line}");
+    assert!(line.contains("df failed"), "{line}");
+}
+
+#[test]
+fn a_build_folder_not_made_yet_is_measured_on_its_direct_parent_and_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (p, note) = super::build_folder_disk(&tmp.path().join("target"));
+    assert_eq!(p, tmp.path());
+    let note = note.unwrap();
+    assert!(note.contains("measured on") && note.contains("target"), "{note}");
+    let there = tmp.path().join("there");
+    std::fs::create_dir(&there).unwrap();
+    assert_eq!(super::build_folder_disk(&there), (there.clone(), None));
+}
+
+#[test]
+fn a_build_folder_whose_parent_is_missing_too_a_dangling_link_or_an_unreadable_folder_keeps_its_own_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let deep = tmp.path().join("no-such-disk").join("wt").join("target");
+    assert_eq!(
+        super::build_folder_disk(&deep),
+        (deep.clone(), None),
+        "one level only: no climbing to another disk"
+    );
+    #[cfg(unix)]
+    {
+        let link = tmp.path().join("dangling");
+        std::os::unix::fs::symlink(tmp.path().join("gone"), &link).unwrap();
+        assert_eq!(super::build_folder_disk(&link), (link.clone(), None));
+    }
+}
+
+#[test]
+fn health_of_a_missing_build_folder_on_a_missing_disk_is_not_measured_through_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = tmp.path().join("no-such-disk").join("wt").join("target");
+    let env = HashMap::from([(
+        paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name.to_string(),
+        gone.display().to_string(),
+    )]);
+    let s = super::setup(env, tmp.path(), None);
+    assert_eq!(s.disk_path, gone);
+    let o = super::check_here(&s, false, false, None);
+    let disk = o.findings.iter().find(|f| f.item == Item::Disk).unwrap();
+    assert_eq!(disk.level, Level::NotMeasured, "{}", disk.text);
+}
+
+#[test]
+fn a_path_argument_never_climbs_to_a_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("target");
+    let s = super::setup(HashMap::new(), tmp.path(), Some(&missing));
+    assert_eq!(s.disk_path, missing);
+    assert!(s.disk_note.is_none());
+}
+
+#[test]
+fn the_land_summary_has_no_brackets_inside_brackets_for_a_disk_that_was_not_read() {
+    let mut r = reading(40);
+    r.disk = Err("df failed: no such folder".into());
+    let o = run(&r, &Config::default(), &mut Fake::new(40, vec![]), false);
+    let line = super::summary_line(&o);
+    assert!(line.starts_with("health: not measured: disk") && !line.contains("(("), "{line}");
+    assert!(!line.contains("(disk:"), "{line}");
+}
+
+#[test]
+fn a_reading_that_could_not_be_read_is_never_a_figure_the_judge_can_pass() {
+    // Every field of a reading that can fail is a `Result`: the judge has no default to fall back on (ER-33).
+    let mut r = reading(40);
+    r.disk = Err("x".into());
+    r.load = Err("x".into());
+    r.idle_percent = Err("x".into());
+    r.memory = Err("x".into());
+    r.open_files = Err("x".into());
+    let f = super::judge::judge(&r, &Config::default());
+    for item in [Item::Disk, Item::Load, Item::Cpu, Item::Memory, Item::Swap, Item::OpenFiles] {
+        assert_eq!(f.iter().find(|f| f.item == item).unwrap().level, Level::NotMeasured, "{item:?}");
+    }
+}
+
+#[test]
+fn kept_folders_that_cannot_be_listed_are_not_measured_never_none_found_and_an_emergency_prune_says_so() {
+    let mut g = Fake::new(90, vec![kept("a-1", 10, false, false)]);
+    g.list_error = Some("/dt cannot be listed: permission denied".into());
+    let o = run_with(&reading(90), &Config::default(), &mut g, true, Some(Level::Warn));
+    assert!(g.removed.is_empty() && o.removed.is_empty(), "nothing removed on a guess");
+    assert!(o.biggest.is_empty());
+    let notes = o.notes.join("\n");
+    assert!(
+        notes.contains("could not be listed") && notes.contains("not measured") && notes.contains("nothing was pruned"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn the_measured_on_note_reaches_the_printed_line_and_only_for_a_disk_that_was_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("target");
+    let key = paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name.to_string();
+    let env = HashMap::from([(key.clone(), folder.display().to_string())]);
+    let s = super::setup(env, tmp.path(), None);
+    let o = super::check_here(&s, false, false, None);
+    let printed = super::check::ok_line(&o).unwrap_or_default() + &super::check::lines(&o, true).join("\n");
+    assert!(printed.contains("measured on") && printed.contains("is not made yet"), "{printed}");
+    // A reading that failed names nothing it did not measure.
+    let env = HashMap::from([
+        (key, folder.display().to_string()),
+        (
+            paddock_ci_config::settings::PADDOCK_DF.name.to_string(),
+            "/no/such/df-program".to_string(),
+        ),
+    ]);
+    let s = super::setup(env, tmp.path(), None);
+    let o = super::check_here(&s, false, false, None);
+    let disk = o.findings.iter().find(|f| f.item == Item::Disk).unwrap();
+    assert_eq!(disk.level, Level::NotMeasured, "{}", disk.text);
+    assert!(!disk.text.contains("measured on"), "{}", disk.text);
+}
+
+#[test]
+fn a_build_folder_in_an_unreadable_parent_keeps_its_own_path() {
+    // The read error is injected: a real unreadable folder cannot be made by a process that is root (CI's Linux jobs: mode 0o000 does not
+    // stop it, run 11422) or on Windows, so a test on the real file system measured nothing there.
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("locked").join("target");
+    // The parent is there, so a wrong answer (the parent's disk) is possible: only the error kind keeps the folder itself.
+    std::fs::create_dir(tmp.path().join("locked")).unwrap();
+    let denied = |_: &std::path::Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    let got = super::build_folder_disk_with(&folder, &denied);
+    assert_eq!(
+        got,
+        (folder.clone(), None),
+        "PermissionDenied is not NotFound: the folder itself, then `not measured`"
+    );
+    // The control: the same folder, answered NotFound with its parent there, is judged on the parent.
+    let missing = |_: &std::path::Path| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    let (path, note) = super::build_folder_disk_with(&folder, &missing);
+    assert_eq!(path, tmp.path().join("locked"));
+    assert!(note.is_some());
 }

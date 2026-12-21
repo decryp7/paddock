@@ -31,6 +31,8 @@ struct Fake {
     tool_by_rev: Vec<(String, String)>,
     /// The head of each branch named here, before the `heads` queue.
     head_of: Vec<(String, String)>,
+    /// Heads that are only a clean merge of their cleared commit with a commit main holds (what `Ports::merges_cleared` answers true for).
+    pure_merges: Vec<String>,
     /// The merge made for a given main (its sha), before `merge`.
     merge_by_main: Vec<(String, Result<Merge, String>)>,
     /// What the push check says it ran and skipped.
@@ -43,8 +45,12 @@ struct Fake {
     holds: Vec<(String, String)>,
     merge: Result<Merge, String>,
     merge_check: Result<(), String>,
-    /// The merges of main on the head's first-parent line, newest first (empty: there is none).
+    /// The answer of the merge check of the branch's other merges (`merge_check_only`).
+    only_check: Result<(), String>,
+    /// The merges the head adds that main lacks (empty: there is none).
     main_merges: Vec<String>,
+    /// The merges the merge check was asked about, in the order of its calls.
+    checked: Vec<Vec<String>>,
     /// The recorded green pre-push of the head (`None`: no record).
     record: Option<String>,
     tree_tool: Result<(), String>,
@@ -61,6 +67,15 @@ struct Fake {
     /// What releasing the used-up growth approvals answers (`None`: none was used up, the head stays).
     released: Option<Result<Released, String>>,
     ci: VecDeque<CiState>,
+    /// What the next waits fail with, one per call (an empty queue: the wait succeeds).
+    wait_errors: VecDeque<String>,
+    /// The whole waiting time the landing may spend on a run ([`Ports::wait_budget`]) and how long each fake wait takes.
+    wait_total: Duration,
+    wait_takes: Duration,
+    /// The fake time in milliseconds: the waits move it, nothing else does.
+    clock: std::cell::Cell<u64>,
+    /// The budget each wait was given, in order.
+    budgets: Vec<Duration>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
     /// The red run a failed-only round would rerun (decision 759), when one is due.
@@ -94,6 +109,7 @@ impl Default for Fake {
             prep_panics: false,
             tool_by_rev: Vec::new(),
             head_of: Vec::new(),
+            pure_merges: Vec::new(),
             merge_by_main: Vec::new(),
             push_detail: "passed".into(),
             can_fork: false,
@@ -106,7 +122,9 @@ impl Default for Fake {
             ],
             merge: Ok(Merge::Made(MERGED.into())),
             merge_check: Ok(()),
+            only_check: Ok(()),
             main_merges: Vec::new(),
+            checked: Vec::new(),
             record: Some("records/head.json".into()),
             tree_tool: Ok(()),
             prerequisites: Ok(()),
@@ -117,6 +135,11 @@ impl Default for Fake {
             numbering_by_head: Vec::new(),
             released: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
+            wait_errors: VecDeque::new(),
+            wait_total: Duration::from_secs(3 * 3600),
+            wait_takes: Duration::ZERO,
+            clock: std::cell::Cell::new(0),
+            budgets: Vec::new(),
             faults: VecDeque::new(),
             dispatch: Ok(9),
             round_due: None,
@@ -175,6 +198,10 @@ impl Ports for Fake {
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String> {
         Ok(self.holds.iter().any(|(h, m)| h == head && m == main))
     }
+    fn merges_cleared(&mut self, head: &str, cleared: &str, _main: &str, _branch: &str) -> Result<bool, String> {
+        self.log(format!("pure-check {} {}", &head[..1], &cleared[..1]));
+        Ok(self.pure_merges.iter().any(|h| h == head))
+    }
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
         self.log(format!("prepare {branch} {}", &head[..1]));
         Ok(())
@@ -197,13 +224,14 @@ impl Ports for Fake {
         self.log("prerequisites");
         self.prerequisites.clone().map(|()| "worktree ready (eager)".into())
     }
-    fn main_merges(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
+    fn merges_to_check(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
         self.log("main-merge");
         Ok(self.main_merges.clone())
     }
-    fn merge_check_only(&mut self, _: &str) -> Result<(), String> {
+    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String> {
         self.log("merge-check");
-        self.merge_check.clone()
+        self.checked.push(merges.to_vec());
+        self.only_check.clone()
     }
     fn pass_record(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
         self.log("pass-record");
@@ -256,8 +284,19 @@ impl Ports for Fake {
         self.log(format!("dispatch {branch}"));
         self.dispatch.clone()
     }
-    fn wait(&mut self, run: u64) -> Result<(), String> {
+    fn wait_budget(&self) -> Duration {
+        self.wait_total
+    }
+    fn now(&self) -> Duration {
+        Duration::from_millis(self.clock.get())
+    }
+    fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
         self.log(format!("wait {run}"));
+        self.budgets.push(budget);
+        self.clock.set(self.clock.get() + self.wait_takes.as_millis() as u64);
+        if let Some(e) = self.wait_errors.pop_front() {
+            return Err(e);
+        }
         if self.await_prep {
             // The shared hang detector (no clock of its own, ER-12): it ends at once when the other world has run its push check.
             paddock_testkit::wait::wait_until("the preparation's push check", || self.trace().iter().any(|c| c == self.await_call));
@@ -458,6 +497,172 @@ fn a_branch_that_lacks_main_is_merged_checked_with_mains_tool_pushed_and_given_o
     assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1, "one full run");
 }
 
+/// Decision 846 of 2026-12-21: a branch cleared at a head is landed only while origin still has it there. Moved after its review, it
+/// is refused before anything of it starts, the queue stops and the branch after it is not touched (ER-33); at its head it lands as ever.
+#[test]
+fn a_branch_that_moved_after_its_review_is_refused_before_it_starts_and_the_queue_stops() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        head_of: vec![("a".into(), HEAD_B.into()), ("b".into(), HEAD.into())],
+        ..Fake::default()
+    };
+    let cleared = [("a".to_string(), HEAD[..10].to_string()), ("b".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["a".to_string(), "b".to_string()], &cleared, false);
+    assert_eq!(out.len(), 1, "the queue stops at the first branch: {out:?}");
+    assert!(
+        matches!(&out[0], Ended::Stopped { branch, step: Step::Head, kind: StopKind::Refused, why, .. }
+            if branch == "a" && why.contains("not at its cleared head")),
+        "{out:?}"
+    );
+    for c in ["prepare a", "merge", "push-check", "dispatch a", "dispatch b"] {
+        assert!(!f.calls.iter().any(|x| x.starts_with(c)), "{c} must not start: {:?}", f.calls);
+    }
+}
+
+#[test]
+fn a_branch_at_its_cleared_head_lands_and_a_branch_with_no_head_named_starts_as_before() {
+    let (mut ev, _) = events();
+    let mut f = Fake::default();
+    let cleared = [("fix/x".to_string(), HEAD[..7].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(matches!(&out[0], Ended::Landed { branch, .. } if branch == "fix/x"), "{out:?}");
+    let (mut ev, _) = events();
+    let mut g = Fake::default();
+    let out = land_queue_cleared(&mut g, &mut ev, &["fix/x".to_string()], &[], false);
+    assert!(matches!(&out[0], Ended::Landed { .. }), "{out:?}");
+}
+
+/// An earlier `land` run of the branch pushed a merge of main into it and stopped: the branch is now at that merge, not at its cleared
+/// head. When the head is only that merge (checked by content, `Ports::merges_cleared`) it is the cleared head plus main, and it lands; any
+/// other head (the control: the existing refusal test) is still refused. The same holds in a round of the landing, not only at the queue's check.
+#[test]
+fn a_head_that_is_only_a_merge_of_main_into_the_cleared_head_is_accepted_at_the_check_and_in_every_round() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        head_of: vec![("a".into(), HEAD_B.into())],
+        pure_merges: vec![HEAD_B.to_string()],
+        ..Fake::default()
+    };
+    let cleared = [("a".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["a".to_string()], &cleared, false);
+    assert!(matches!(&out[0], Ended::Landed { branch, .. } if branch == "a"), "{out:?}");
+    assert!(
+        f.calls.iter().filter(|c| c.starts_with("pure-check")).count() >= 2,
+        "asked at the queue's check and in round 1: {:?}",
+        f.calls
+    );
+    // A dry run accepts it too.
+    let (mut ev, _) = events();
+    let mut g = Fake {
+        head_of: vec![("a".into(), HEAD_B.into())],
+        pure_merges: vec![HEAD_B.to_string()],
+        ..Fake::default()
+    };
+    let out = land_queue_cleared(&mut g, &mut ev, &["a".to_string()], &cleared, true);
+    assert!(
+        !matches!(
+            &out[0],
+            Ended::Stopped {
+                kind: StopKind::Refused,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+}
+
+/// Rule 53: the head read at the queue's check is not the head that lands. A push in the gap before the first round is read stops it.
+#[test]
+fn a_branch_pushed_between_the_cleared_check_and_its_first_round_is_refused() {
+    let (mut ev, _) = events();
+    // 1st read: the queue's check (at its head); 2nd read: round 1, after somebody pushed.
+    let mut f = Fake {
+        heads: VecDeque::from([HEAD.to_string(), HEAD_B.to_string()]),
+        ..Fake::default()
+    };
+    let cleared = [("fix/x".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(
+        matches!(&out[0], Ended::Stopped { step: Step::Head, kind: StopKind::Refused, why, .. } if why.contains("round 1")),
+        "{out:?}"
+    );
+    for c in ["prepare", "merge", "push-branch", "push-main", "dispatch"] {
+        assert!(!f.calls.iter().any(|x| x.starts_with(c)), "{c} must not start: {:?}", f.calls);
+    }
+}
+
+/// Main moves while the branch is tested, so round 2 reads the head again: a head that is neither the cleared one nor the merge this run
+/// pushed is somebody else's push and is not landed.
+#[test]
+fn a_branch_pushed_after_round_one_is_refused_in_round_two_and_never_reaches_main() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        // fetches: the cleared check, round 1, right before the push (main moved), round 2.
+        mains: VecDeque::from([MAIN.to_string(), MAIN.to_string(), MAIN2.to_string()]),
+        // check, round 1 (at its cleared head), round 2 (neither the cleared head nor the merge this run pushed).
+        heads: VecDeque::from([HEAD.to_string(), HEAD.to_string(), HEAD_B.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 7 }]),
+        ..Fake::default()
+    };
+    let cleared = [("fix/x".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(
+        matches!(&out[0], Ended::Stopped { step: Step::Head, kind: StopKind::Refused, why, .. } if why.contains("round 2")),
+        "{out:?}"
+    );
+    assert!(!f.calls.iter().any(|x| x.starts_with("push-main")), "{:?}", f.calls);
+}
+
+/// The merge this run pushed in round 1 is what round 2 finds on origin: it is not a refusal.
+#[test]
+fn the_merge_this_run_pushed_is_accepted_in_the_next_round() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string(), MAIN2.to_string(), MAIN3.to_string()]),
+        heads: VecDeque::from([HEAD.to_string(), HEAD.to_string(), MERGED.to_string()]),
+        ci: VecDeque::from([
+            CiState::NoRun("none".into()),
+            CiState::Green { run: 7 },
+            CiState::NoRun("n".into()),
+            CiState::Green { run: 9 },
+        ]),
+        ..Fake::default()
+    };
+    let cleared = [("fix/x".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(matches!(&out[0], Ended::Landed { sha, .. } if sha == MERGED), "{out:?}");
+}
+
+#[test]
+fn a_dry_run_checks_the_cleared_heads_too_and_a_branch_listed_twice_is_refused() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        head_of: vec![("a".into(), HEAD_B.into())],
+        ..Fake::default()
+    };
+    let cleared = [("a".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["a".to_string()], &cleared, true);
+    assert!(
+        matches!(
+            &out[0],
+            Ended::Stopped {
+                step: Step::Head,
+                kind: StopKind::Refused,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    let (mut ev, _) = events();
+    let mut g = Fake::default();
+    let out = land_queue(&mut g, &mut ev, &["a".to_string(), "b".to_string(), "a".to_string()], true);
+    assert!(
+        matches!(&out[..], [Ended::Stopped { branch, kind: StopKind::Refused, why, .. }] if branch == "a" && why.contains("twice")),
+        "{out:?}"
+    );
+    assert!(g.calls.is_empty(), "{:?}", g.calls);
+}
+
 #[test]
 fn a_branch_already_in_main_is_reported_and_the_queue_goes_on_without_touching_it() {
     // Main moved to (or past) the branch's head: it landed earlier.
@@ -484,6 +689,94 @@ fn a_run_of_the_head_still_going_is_waited_on_never_dispatched_again() {
     };
     assert!(matches!(land(&mut f), Ended::Landed { run: 5, .. }));
     assert!(has(&f, "wait 5") && !f.calls.iter().any(|c| c.starts_with("dispatch")));
+}
+
+fn outage(for_how_long: &str) -> String {
+    // The text the wait really ends with (`wait::broken_message`), as `land` reads it from the child's output.
+    let failed_for = crate::wait::parse_duration(for_how_long).unwrap();
+    format!(
+        "wait --ci-run ended exit 1: {}",
+        crate::wait::broken_message(
+            "curl (28) timed out",
+            failed_for + std::time::Duration::from_secs(60),
+            failed_for,
+            std::time::Duration::ZERO,
+            40,
+            true
+        )
+    )
+}
+
+/// 2026-12-21, landing 53: a wait ended "not measured" on a server that answered again two minutes later, and the whole landing
+/// needed a hand. The run is still the same one: the landing goes on waiting for it by itself.
+#[test]
+fn a_wait_that_gave_up_on_a_silent_server_is_taken_up_again_by_the_landing() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::Running { run: 5 }, CiState::Green { run: 5 }]),
+        wait_errors: VecDeque::from([outage("30m")]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(matches!(e, Ended::Landed { run: 5, .. }), "{e:?}");
+    assert_eq!(f.calls.iter().filter(|c| *c == "wait 5").count(), 2, "{:?}", f.calls);
+    assert!(
+        !f.calls.iter().any(|c| c.starts_with("dispatch")),
+        "the same run, never a second one: {:?}",
+        f.calls
+    );
+}
+
+#[test]
+fn a_server_that_stays_silent_ends_the_landing_after_a_bounded_number_of_waits_naming_the_commands() {
+    let mut f = Fake {
+        ci: VecDeque::from(vec![CiState::Running { run: 5 }; 12]),
+        wait_errors: VecDeque::from(vec![outage("30m"); 12]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Wait, StopKind::NotMeasured)), "{e:?}");
+    let Ended::Stopped { next, .. } = &e else { unreachable!() };
+    assert!(
+        next.contains("./dev land fix/x") && next.contains("./dev wait --ci-run 5"),
+        "the next step names both commands: {next}"
+    );
+    let waits = f.calls.iter().filter(|c| *c == "wait 5").count();
+    assert!(waits > 1 && waits <= 4, "bounded: {waits}");
+}
+
+#[test]
+fn the_waits_of_one_run_share_one_budget_and_the_last_one_gets_only_what_is_left() {
+    let mut f = Fake {
+        ci: VecDeque::from(vec![CiState::Running { run: 5 }; 12]),
+        wait_errors: VecDeque::from(vec![outage("30m"); 12]),
+        wait_total: Duration::from_secs(2),
+        wait_takes: Duration::from_millis(600),
+        ..Fake::default()
+    };
+    let _ = land(&mut f);
+    assert!(f.budgets.len() >= 2, "{:?}", f.budgets);
+    assert_eq!(f.budgets[0], Duration::from_secs(2), "the first wait gets the whole budget");
+    assert_eq!(
+        f.budgets[1],
+        Duration::from_millis(1400),
+        "the second only what is left: {:?}",
+        f.budgets
+    );
+    assert_eq!(f.budgets[2], Duration::from_millis(800), "and the third: {:?}", f.budgets);
+}
+
+#[test]
+fn a_wait_that_ended_for_another_reason_is_not_repeated_and_names_the_exact_next_command() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::Running { run: 5 }]),
+        wait_errors: VecDeque::from(["wait --ci-run ended exit 1: ::error::wait: gave up after 3h (--max)".to_string()]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Wait, StopKind::NotMeasured)), "{e:?}");
+    let Ended::Stopped { next, .. } = &e else { unreachable!() };
+    assert!(next.contains("./dev land fix/x"), "{next}");
+    assert_eq!(f.calls.iter().filter(|c| *c == "wait 5").count(), 1, "{:?}", f.calls);
 }
 
 #[test]
@@ -1118,6 +1411,57 @@ fn the_next_branch_is_prepared_while_the_one_before_it_is_in_ci_and_its_prepared
     );
 }
 
+/// The branch before it changed the tool, so main's tool is now another one than the preparation's push check ran with. The prepared merge
+/// is still main plus the branch: it is pushed as it is (no second merge, merge check or numbering; before this a second merge of the same
+/// tree was made, c1fff2e47f on 9b2be3ec48's tree in land 20261221101827), and only the push check, an input that changed, runs again.
+#[test]
+fn a_changed_tool_keeps_the_prepared_merge_and_runs_only_its_push_check_again() {
+    let mut f = two_branches();
+    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
+    let (out, ev) = queue(&mut f);
+    assert!(
+        matches!(&out[1], Ended::Landed { branch, sha, .. } if branch == "b" && sha == MERGED_B),
+        "{out:?}"
+    );
+    let t = f.trace();
+    assert!(!t.contains(&"main: merge d".to_string()), "no second merge: {t:#?}");
+    assert_eq!(
+        t.iter().filter(|c| c.ends_with("push-check")).count(),
+        3,
+        "a, b prepared, and b again with the new tool: {t:#?}"
+    );
+    assert!(at(&t, "main: push-main d") < at(&t, "main: push-branch b f"), "{t:#?}");
+    let log = ev.lines().join("\n");
+    assert!(log.contains("only its push check runs again"), "{log}");
+    // Control: the same queue with an unchanged tool checks b once.
+    let mut g = two_branches();
+    let (_, _) = queue(&mut g);
+    assert_eq!(g.trace().iter().filter(|c| c.ends_with("push-check")).count(), 2);
+    // A merge-check rule the branch before it just landed binds this merge too: with the new tool the prepared merge is checked again.
+    assert!(
+        f.checked.iter().any(|m| m == &["f".repeat(40)]),
+        "b's prepared merge is checked with the new tool: {:?}",
+        f.checked
+    );
+    assert!(
+        !g.checked.iter().any(|m| m == &["f".repeat(40)]),
+        "control: an unchanged tool checks it once, when it was made: {:?}",
+        g.checked
+    );
+}
+
+/// A merge check that is red with the new tool stops the branch before its push check and before anything is pushed.
+#[test]
+fn a_changed_tool_that_turns_the_merge_check_red_stops_the_branch_before_its_push_check() {
+    let mut f = two_branches();
+    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
+    f.only_check = Err("rule N: a hunk dropped".into());
+    let (out, _) = queue(&mut f);
+    assert!(!matches!(&out[1], Ended::Landed { .. }), "{out:?}");
+    let t = f.trace();
+    assert!(!t.contains(&"main: push-branch b f".to_string()), "{t:#?}");
+}
+
 #[test]
 fn the_next_branch_is_dispatched_only_after_the_one_before_it_has_landed_and_only_one_branch_is_pushed_to_main_at_a_time() {
     let mut f = two_branches();
@@ -1194,8 +1538,12 @@ fn a_preparation_is_usable_only_for_its_branch_on_exactly_the_main_it_merged_and
         tool_head: "t2".into(),
         ..p.clone()
     };
-    let why = usable(&retooled, "b", MERGED, HEAD_B, &none).unwrap_err();
-    assert!(why.contains("changes the tool"), "{why}");
+    assert_eq!(
+        usable(&retooled, "b", MERGED, HEAD_B, &none),
+        Ok(()),
+        "a changed tool re-runs the check, not the merge"
+    );
+    assert!(tool_changed(&retooled) && !tool_changed(&p));
     let pushed = usable(&p, "b", MERGED, MAIN3, &none).unwrap_err();
     assert!(pushed.contains("pushed again"), "{pushed}");
     // A number it assigned that another branch took meanwhile makes it unusable; one nobody took does not.
@@ -1402,35 +1750,6 @@ fn a_next_branch_that_already_holds_main_has_nothing_to_prepare_and_nothing_to_m
 }
 
 #[test]
-fn a_prepared_push_check_is_refused_when_the_branch_before_it_changes_the_tool() {
-    let mut f = two_branches();
-    // Main's tool is t1 now; at the head of the branch being landed it is t2: the push check ran with the old tool.
-    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
-    let (out, ev) = queue(&mut f);
-    assert!(landed(&out, "b"), "{out:?}");
-    assert!(log_of(&ev).contains("changes the tool"), "{}", log_of(&ev));
-    assert!(
-        f.trace().contains(&"main: merge d".to_string()),
-        "merged and checked again with the new tool"
-    );
-}
-
-#[test]
-fn two_names_that_make_one_worktree_name_are_refused_before_anything_starts() {
-    let mut f = two_branches();
-    let (mut ev, _) = events();
-    let out = land_queue(&mut f, &mut ev, &["fix/a-b".to_string(), "fix-a/b".to_string()], false);
-    assert_eq!(out.len(), 1);
-    assert!(
-        matches!(&out[0], Ended::Stopped { branch, kind: StopKind::Refused, why, .. } if branch == "fix-a/b" && why.contains("(fix-a-b)")),
-        "{out:?}"
-    );
-    assert!(f.trace().is_empty(), "nothing was fetched, forked or merged: {:#?}", f.trace());
-    assert_eq!(slug_clash(&["x/y".to_string(), "x-y".to_string()]), Some(("x/y", "x-y")));
-    assert_eq!(slug_clash(&["a".to_string(), "b".to_string()]), None);
-}
-
-#[test]
 fn a_queue_that_ends_early_never_leaves_the_preparation_running() {
     let mut f = two_branches();
     let (mut ev, _) = events();
@@ -1545,6 +1864,9 @@ fn the_trees_tool_and_prerequisites_are_made_before_the_merge_check_each_as_its_
         "{:?}",
         f.calls
     );
+    // the slot is switched (prepare) before the prerequisites are looked at, so a kept `node_modules` is judged by its content key on the new tree
+    let prepared = f.calls.iter().position(|c| c.starts_with("prepare ")).expect("prepare ran");
+    assert!(prepared < pos("prerequisites"), "{:?}", f.calls);
     assert_eq!(
         f.calls.iter().filter(|c| *c == "tree-tool").count(),
         1,
@@ -1592,7 +1914,7 @@ fn a_branch_that_holds_main_has_the_tool_and_prerequisites_made_before_its_rules
 fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_stops_it() {
     let mut f = Fake {
         main_merges: vec![MERGED.into()],
-        merge_check: Err("Hunks dropped".into()),
+        only_check: Err("Hunks dropped".into()),
         ..Fake::default()
     };
     let e = land(&mut f);
@@ -1610,11 +1932,47 @@ fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_s
     let e = land(&mut f);
     assert!(matches!(&e, Ended::Landed { merged: false, .. }), "{e:?}");
     assert_eq!(
-        f.calls.iter().filter(|c| *c == "merge-check").count(),
-        2,
-        "every merge of main is checked: {:?}",
+        f.checked,
+        [vec![MERGED.to_string(), NUMBERED.to_string()]],
+        "every merge the branch adds is checked, in one call"
+    );
+}
+
+/// A branch behind main has its own new merge checked, and also the older merges it adds (a merge of main it made before, a merged
+/// sub-branch): a red one stops the landing before the push check and the dispatch, not at the push to main after the full CI run.
+#[test]
+fn a_branch_behind_main_has_its_older_merges_checked_too_and_a_red_one_stops_before_the_dispatch() {
+    const OLDER: &str = "abababababababababababababababababababab";
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        main_merges: vec![OLDER.into(), MERGED.into()],
+        only_check: Err("[whole-file] docs/gates.toml".into()),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::MergeCheck, StopKind::Red)), "{e:?}");
+    assert_eq!(
+        f.checked,
+        [vec![OLDER.to_string()]],
+        "the new merge is checked on its own, only the older one here: {:?}",
         f.calls
     );
+    assert!(
+        !f.calls
+            .iter()
+            .any(|c| c == "push-check" || c.starts_with("dispatch") || c.starts_with("push-branch")),
+        "{:?}",
+        f.calls
+    );
+    // the control: the same branch with a clean older merge goes on to the push check
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        main_merges: vec![OLDER.into(), MERGED.into()],
+        ..Fake::default()
+    };
+    land(&mut f);
+    assert_eq!(f.checked, [vec![OLDER.to_string()]]);
+    assert!(has(&f, "push-check"), "{:?}", f.calls);
 }
 
 /// The push check of an unchanged head that holds main: it runs when no recorded green pre-push covers exactly this commit, and is

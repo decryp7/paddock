@@ -315,8 +315,10 @@ fn the_plan_job_uploads_the_record_as_the_runs_artifact_for_the_retention() {
         .unwrap_or_default()
         .iter()
         .filter(|s| s.get_text("uses").is_some_and(|u| u.starts_with(UPLOAD_ACTION)))
+        // the plan job also hands its ./dev to the installer legs (`dev-tool-linux`); this is about the record's upload
+        .filter(|s| s.get("with").and_then(|w| w.get_text("name")) == Some(ARTIFACT_NAME))
         .collect();
-    assert_eq!(uploads.len(), 1, "the plan job has one upload step");
+    assert_eq!(uploads.len(), 1, "the plan job has one upload step of the record");
     let with = uploads[0].get("with").expect("with");
     assert_eq!(with.get_text("name"), Some(ARTIFACT_NAME));
     assert_eq!(with.get_text("retention-days"), Some(RETENTION_DAYS.to_string().as_str()));

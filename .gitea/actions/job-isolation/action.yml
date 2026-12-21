@@ -9,5 +9,6 @@ runs:
   steps:
     - shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         MODE: ${{ inputs.mode }}
       run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" isolation "$MODE"

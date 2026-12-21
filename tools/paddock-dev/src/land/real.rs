@@ -11,6 +11,7 @@
 //! ([`Ports::take_tools`]). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
+use super::slot;
 use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Released, Rule54};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
@@ -55,6 +56,10 @@ pub struct Real {
     tools_used: Vec<String>,
     /// How long a step waits for the repository's remote lock ([`Real::remote_lock`]) before it stops with the holder's file named.
     pub lock_wait: Duration,
+    /// The landing slot this world holds, until it ends (the lock is its field's).
+    slot: Option<slot::Slot>,
+    /// Notices for the events file ([`Ports::take_notes`]).
+    notes: Vec<String>,
     /// The merged tree's own tool: the landing worktree's head it was resolved for, its binary and its embedded hash.
     tree: Option<(String, PathBuf, String)>,
 }
@@ -90,11 +95,65 @@ impl Ran {
 }
 
 /// The arguments of `./dev land`'s push check: the fast rows (`--set land`, decision 788 b) with the merged tree's own tool for the
-/// self-check rows (decision 766 a). A pure function so a test sees the row set.
+/// self-check rows (decision 766 a), in `throttle`'s train lane: it goes before builders' queued heavy steps, though it still waits for a
+/// running step's slot to free (a landing's push check took 525 s at load 228 behind builders' heavy steps, 2026-12-21). A pure function so
+/// a test sees the row set.
 pub fn push_check_args(tree_tool: &str) -> Vec<String> {
-    ["check", "--pre-push", "--set", "land", "--tree-tool", tree_tool]
-        .map(String::from)
-        .into()
+    [
+        "check",
+        "--pre-push",
+        "--set",
+        "land",
+        "--tree-tool",
+        tree_tool,
+        "--priority",
+        "train",
+    ]
+    .map(String::from)
+    .into()
+}
+
+/// The two parents of `head` in the one line `git rev-list --parents -n 1 <head>` prints (`<head> <parent> <parent>`); `None` for a commit
+/// with any other number of parents.
+fn merge_parents<'a>(line: &'a str, head: &str) -> Option<(&'a str, &'a str)> {
+    let mut words = line.split_whitespace();
+    if !words.next().is_some_and(|h| h == head) {
+        return None;
+    }
+    let (a, b) = (words.next()?, words.next()?);
+    words.next().is_none().then_some((a, b))
+}
+
+/// The spec of `land`'s own merge of main (`main` is main's full commit) into `branch`: the one place its subject and trailers are
+/// built, read by [`LandWorld::merge_main`] to make the merge and by [`is_lands_merge_message`] to know it again (ER-22).
+fn lands_merge_spec<'a>(branch: &str, main: &'a str) -> crate::merge_check::tool_merge::Spec<'a> {
+    crate::merge_check::tool_merge::Spec {
+        what: "land",
+        subject: format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]),
+        member: "origin/main",
+        member_sha: main,
+        relands: &[],
+        known: Vec::new(),
+        extra: Vec::new(),
+    }
+}
+
+/// Whether `message` is exactly the one `land`'s own merge of main writes for `branch`: the message `merge_main` builds from the same
+/// spec (`main_parent` is main's full commit), byte for byte, followed by nothing but `Reverted: <path>: <reason>` answer lines. Any other
+/// text, trailer (in any letter case), skip marker or `Co-Authored-By` makes it a different message.
+pub fn is_lands_merge_message(message: &str, branch: &str, main_parent: &str) -> bool {
+    if main_parent.len() < 9 {
+        return false;
+    }
+    let spec = lands_merge_spec(branch, main_parent);
+    let expected = spec.message(&spec.lines());
+    let (message, expected) = (message.trim_end(), expected.trim_end());
+    let Some(rest) = message.strip_prefix(expected) else { return false };
+    rest.lines().skip(usize::from(rest.starts_with('\n'))).all(|l| {
+        l.strip_prefix("Reverted: ")
+            .and_then(|r| r.split_once(": "))
+            .is_some_and(|(path, why)| !path.trim().is_empty() && !why.trim().is_empty())
+    }) && (rest.is_empty() || rest.starts_with('\n'))
 }
 
 /// What a passing slim push check says for its step's end event: the rows it left to the landing CI run (the `skip` lines of its table
@@ -225,6 +284,8 @@ impl Real {
             repo,
             tool,
             worktree: None,
+            slot: None,
+            notes: Vec::new(),
             seq: 0,
             last_log: None,
             tools_used: Vec::new(),
@@ -269,6 +330,13 @@ impl Real {
             started.elapsed().as_millis()
         );
         Ok(held)
+    }
+
+    /// Tells the slot a commit was made in it (the merge of main, the numbering, the growth release), so its next use knows it for land's own.
+    fn note_commit(&mut self) {
+        if let Some(s) = self.slot.as_mut() {
+            s.note_head();
+        }
     }
 
     fn wt(&self) -> Result<&Path, String> {
@@ -479,51 +547,85 @@ impl Ports for Real {
         }
     }
 
-    fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
-        let name = format!("land-{}", slug(branch));
-        let path = self.worktree_root()?.join(&name);
-        if path.join(".git").exists() {
-            // An earlier landing of this branch left it (a stop touches nothing more): used again only when it is clean.
-            let status = self.git_ok("status", &path, &["status", "--porcelain", "--untracked-files=no"])?;
-            if !status.is_empty() {
-                return Err(format!(
-                    "the landing worktree {} has uncommitted changes: read them, then remove it with `./dev worktree drop {}`",
-                    path.display(),
-                    path.display()
-                ));
-            }
-            self.git_ok("checkout", &path, &["checkout", "--quiet", "--detach", head])?;
-        } else {
-            let root = self.root.clone();
-            let owner = format!("integrator:land-{}", slug(branch));
-            let ran = self.own(
-                "worktree-add",
-                &root,
-                &["worktree", "add", &name, "--detach", "--base", head, "--owner", &owner],
-                self.max,
-            )?;
-            if ran.code != Some(0) {
-                return Err(ran.why("worktree add"));
-            }
+    fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String> {
+        let root = self.root.clone();
+        let line = self.git_list("head-parents", &root, &["rev-list", "--parents", "-n", "1", head])?;
+        let Some((p1, p2)) = merge_parents(&line, head) else {
+            return Ok(false);
+        };
+        let (cleared_parent, other) = match (p1.starts_with(cleared), p2.starts_with(cleared)) {
+            (true, false) => (p1, p2),
+            (false, true) => (p2, p1),
+            _ => return Ok(false),
+        };
+        // The other parent is something main already holds (is-ancestor `other` `main`).
+        if !self.holds(main, other)? {
+            return Ok(false);
         }
-        self.worktree = Some(path);
-        Ok(())
+        let message = self.git_ok("head-message", &root, &["log", "-1", "--format=%B", head])?;
+        if !is_lands_merge_message(&message, branch, other) {
+            return Ok(false);
+        }
+        let ran = self.git("merge-tree", &root, &["merge-tree", "--write-tree", cleared_parent, other], GIT_MAX)?;
+        if ran.code != Some(0) {
+            // A conflict (exit 1): the two do not merge cleanly, so `head` is not their merge.
+            return if ran.code == Some(1) {
+                Ok(false)
+            } else {
+                Err(ran.why("git merge-tree --write-tree"))
+            };
+        }
+        let merged = ran.text().lines().next().unwrap_or("").trim().to_string();
+        let tree = self.git_ok("head-tree", &root, &["rev-parse", "--verify", &format!("{head}^{{tree}}")])?;
+        Ok(merged.len() == 40 && merged == tree)
+    }
+
+    fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
+        // A fixed slot (`land-1`, `land-2`), switched to the commit and kept (decision 788 a): its path is in the compile cache's base list and
+        // its build folders stay warm. The lock is held until this world ends.
+        let repo = crate::worktree::git::Repo::discover(&self.root).map_err(|e| format!("the repository cannot be found: {e}"))?;
+        let root = self.worktree_root()?;
+        let run = self
+            .logs
+            .file_name()
+            .map_or_else(|| "land".to_string(), |n| n.to_string_lossy().into_owned());
+        let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+        // A second `prepare` (round 2 of the same landing) reuses the slot this world already holds: claiming another one while the first is
+        // held would take a second slot, or fail with one slot (`paddock.landSlots` 1).
+        if let Some(held) = self.slot.as_mut() {
+            held.reuse(branch, head, &run)
+                .map_err(|e| format!("the landing slot {} could not be switched to {head}: {e}", held.path().display()))?;
+            self.worktree = Some(held.path().to_path_buf());
+            return Ok(());
+        }
+        let known = |p: &Path| crate::local_sccache::started_with_base(&env, p).unwrap_or(true);
+        let processes = || crate::worktree::procs::process_folders();
+        let claim_env = slot::Env {
+            known_to_cache: &known,
+            process_folders: &processes,
+            line_endings: &slot::machine_line_endings,
+            dev_targets: root.parent().map(Path::to_path_buf),
+        };
+        match slot::claim(&repo, &root, branch, head, &run, &claim_env)? {
+            slot::Claimed::Slot(held, notes) => {
+                self.worktree = Some(held.path().to_path_buf());
+                self.notes.extend(notes);
+                self.slot = Some(*held);
+                Ok(())
+            }
+            slot::Claimed::Busy(why) => Err(format!(
+                "no landing slot is free or land's own: {}. Nothing was changed.",
+                why.join("; ")
+            )),
+        }
     }
 
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
-        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan, Spec};
+        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan};
         let wt = self.wt()?.to_path_buf();
         // The one entry for a tool's merge (user decision 337): its message, the branch's own `Reverted:` answers read from the merge as
         // made, and the merge drivers of `.gitattributes`. The member trailer names origin/main, as the subject did for merges by hand.
-        let spec = Spec {
-            what: "land",
-            subject: format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]),
-            member: "origin/main",
-            member_sha: main,
-            relands: &[],
-            known: Vec::new(),
-            extra: Vec::new(),
-        };
+        let spec = lands_merge_spec(branch, main);
         let drivers = crate::merge_drivers::merge_prefix(&wt, crate::git::driver_exe().as_deref())?;
         let max = self.max;
         let log = self.logs.join(format!("{:02}-merge-main.log", self.seq + 1));
@@ -560,7 +662,10 @@ impl Ports for Real {
         );
         let merged = tool_merge::merge(&mut maker, &wt, &spec, &crate::merge_check::answer_lines, &mut |_, _| ())?;
         match merged {
-            Merged::Made { head, .. } | Merged::Unchanged(head) => Ok(Merge::Made(head)),
+            Merged::Made { head, .. } | Merged::Unchanged(head) => {
+                self.note_commit();
+                Ok(Merge::Made(head))
+            }
             Merged::Refused(ran) => {
                 let conflicted = self
                     .git_list("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
@@ -655,36 +760,10 @@ impl Ports for Real {
         ))
     }
 
-    fn main_merges(&mut self, head: &str, main: &str) -> Result<Vec<String>, String> {
+    fn merges_to_check(&mut self, head: &str, main: &str) -> Result<Vec<String>, String> {
         let wt = self.wt()?.to_path_buf();
-        // The merges the branch holds that main does not, newest first, on every line of it (a merged sub-branch's own merge of main too).
-        let lines = self.git_list(
-            "main-merges",
-            &wt,
-            &["rev-list", "--merges", "--parents", head, &format!("^{main}")],
-        )?;
-        let mut candidates: Vec<(String, String)> = Vec::new();
-        for line in lines.lines() {
-            if let [merge, _first, second] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
-                candidates.push((merge.to_string(), second.to_string()));
-            }
-        }
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
-        // One call for all of them: a second parent is main's when it is not among the commits reachable from the second parents but not
-        // from main (it would be listed itself otherwise).
-        let mut args: Vec<String> = vec!["rev-list".into()];
-        args.extend(candidates.iter().map(|(_, second)| second.clone()));
-        args.push(format!("^{main}"));
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let outside: std::collections::HashSet<String> =
-            self.git_list("main-merges-sides", &wt, &args)?.lines().map(String::from).collect();
-        Ok(candidates
-            .into_iter()
-            .filter(|(_, second)| !outside.contains(second))
-            .map(|(merge, _)| merge)
-            .collect())
+        // The one selection of the push row too: the merges of `main..head` that main does not hold, in one `git rev-list`.
+        crate::merge_check::merges_not_in(&crate::git::Git::new(&wt), main, &[format!("{main}..{head}")])
     }
 
     fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String> {
@@ -702,9 +781,12 @@ impl Ports for Real {
         Ok(Some(format!("record {}", reuse.id)))
     }
 
-    fn merge_check_only(&mut self, merge: &str) -> Result<(), String> {
+    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
-        let ran = self.own("merge-check", &wt, &["merge", "check", merge, "--no-generators"], self.max)?;
+        let mut args = vec!["merge", "check"];
+        args.extend(merges.iter().map(String::as_str));
+        args.push("--no-generators");
+        let ran = self.own("merge-check", &wt, &args, self.max)?;
         if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
     }
 
@@ -753,6 +835,7 @@ impl Ports for Real {
             let subject = format!("chore(rules): number the new rules at landing ({list})");
             let subject: String = subject.chars().take(100).collect();
             me.git_ok("number-commit", &wt, &["commit", "-q", "-m", &subject])?;
+            me.note_commit();
             me.git_ok("number-head", &wt, &["rev-parse", "HEAD"])
         };
         match finish(self) {
@@ -812,6 +895,7 @@ impl Ports for Real {
             let body = "main already carries the growth these records approved, so the live audit would call them stale for every later branch. \
                         This removes them and writes no approval.";
             me.git_ok("release-commit", &wt, &["commit", "-q", "-m", &subject, "-m", body])?;
+            me.note_commit();
             me.git_ok("release-head", &wt, &["rev-parse", "HEAD"])
         };
         match finish(self) {
@@ -842,6 +926,11 @@ impl Ports for Real {
             &wt,
             self.max,
         )?;
+        // What the push check made in the slot (generator output) is the landing's own: recorded now, so a file that appears later, while CI
+        // runs, is foreign.
+        if let Some(s) = self.slot.as_mut() {
+            s.record_untracked();
+        }
         if ran.code == Some(0) {
             Ok(push_check_detail(&ran.text()))
         } else {
@@ -892,6 +981,10 @@ impl Ports for Real {
     }
 
     fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, String> {
+        // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
+        if let Some(s) = self.slot.as_mut() {
+            s.record_untracked();
+        }
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, None);
@@ -899,14 +992,24 @@ impl Ports for Real {
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
     }
 
-    fn wait(&mut self, run: u64) -> Result<(), String> {
+    fn wait_budget(&self) -> Duration {
+        self.max
+    }
+
+    fn now(&self) -> Duration {
+        use std::sync::OnceLock;
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed()
+    }
+
+    fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
-        let max = crate::wait::fmt_duration(self.max);
+        let max = crate::wait::fmt_duration(budget);
         let ran = self.own(
             &format!("wait-{run}"),
             &wt,
             &["wait", "--ci-run", &run.to_string(), "--max", &max],
-            self.max + Duration::from_secs(120),
+            budget + Duration::from_secs(120),
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
         if ran.text().contains(&format!("run {run} finished:")) {
@@ -963,6 +1066,10 @@ impl Ports for Real {
     }
 
     fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
+        // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
+        if let Some(s) = self.slot.as_mut() {
+            s.record_untracked();
+        }
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, Some(since));
@@ -1168,8 +1275,15 @@ impl Ports for Real {
     fn clean(&mut self, branch: &str) -> Result<String, String> {
         let root = self.root.clone();
         let mut said = Vec::new();
-        // The landing worktree first: it is this run's own, detached at main's new tip. `worktree add` locked it, and `drop` refuses a
-        // locked worktree: released (by its owner, this run) and then dropped, which still refuses uncommitted or unpushed work.
+        // The landing slot stays (its path is in the compile cache's base list): its build folders are cut to their limit while the lock is
+        // still held, then the lock goes. A worktree that is no slot (an older landing's) is released and dropped as before.
+        if let Some(held) = self.slot.take() {
+            said.push(format!("kept {} for the next landing", held.path().display()));
+            // The end is written (with the untracked files it leaves), each build folder is cut to its limit, the lock goes: `finish` hands
+            // back what the cut removed, one line each.
+            said.extend(held.finish());
+            self.worktree = None;
+        }
         if let Some(wt) = self.worktree.take() {
             let wt_text = wt.display().to_string();
             let released = self.own("worktree-release", &root, &["worktree", "release", &wt_text], GIT_MAX)?;
@@ -1208,6 +1322,10 @@ impl Ports for Real {
         std::mem::take(&mut self.tools_used)
     }
 
+    fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
     fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
         let env = |k: &str| std::env::var(k).ok();
         let vars: Vec<(String, String)> = crate::process_env::vars().collect();
@@ -1217,6 +1335,10 @@ impl Ports for Real {
     }
 
     fn leftover_worktree(&mut self) -> Option<String> {
+        // A held slot is kept by design (the next landing reuses it), never a leftover.
+        if self.slot.is_some() {
+            return None;
+        }
         self.worktree.as_ref().map(|w| w.display().to_string())
     }
 
@@ -1330,6 +1452,243 @@ mod tests {
         );
         r.worktree = Some(dir.to_path_buf());
         r
+    }
+
+    /// The end of a landing through the real `clean`: the slot is kept, the lines of what the cut of its build folders removed come back in
+    /// the report (they were lost when the slot was only dropped), and a file saved while CI ran stays and is named by the next claim.
+    #[cfg(unix)]
+    #[test]
+    fn clean_keeps_the_slot_and_reports_what_the_cut_removed() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let root = tempfile::tempdir().unwrap();
+        git_in(dir, &["config", "paddock.worktreeRoot", root.path().join("wt").to_str().unwrap()]);
+        git_in(dir, &["config", "paddock.landSlots", "1"]);
+        let x = git_in(dir, &["rev-parse", "fix/x"]);
+        // A tool that only succeeds: `clean` also asks main's tool to drop the member worktrees of an earlier landing.
+        let stub = root.path().join("stub-tool");
+        std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut p = Real::new(
+            dir.to_path_buf(),
+            Duration::from_secs(120),
+            logs.path().to_path_buf(),
+            "https://gitea.invalid".into(),
+            "example/paddock".into(),
+            stub.clone(),
+        );
+        p.prepare("fix/x", &x).unwrap();
+        let slot_dir = p.worktree.clone().unwrap();
+        // a build folder far over the (test) cap: a Cargo workspace with a target folder
+        std::fs::create_dir_all(slot_dir.join("crates/target/debug")).unwrap();
+        std::fs::write(slot_dir.join("crates/Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(slot_dir.join("crates/target/debug/big"), vec![7u8; 256 * 1024]).unwrap();
+        p.slot.as_mut().unwrap().with_cap(1024);
+        p.slot.as_mut().unwrap().record_untracked();
+        std::fs::write(slot_dir.join("saved-during-the-wait.txt"), "x").unwrap();
+        let said = p.clean("fix/x").unwrap();
+        assert!(said.contains("kept") && said.contains("for the next landing"), "{said}");
+        assert!(
+            said.contains("prune:") && said.contains("crates/target"),
+            "what the cut removed is in the report: {said}"
+        );
+        assert!(slot_dir.join("saved-during-the-wait.txt").exists());
+        assert!(p.slot.is_none(), "the lock is let go");
+    }
+
+    /// A cleared head the branch no longer has, because an earlier `land` run pushed the merge of main into it, is accepted only by content:
+    /// two parents, one the cleared commit, the other held by main, and the tree equal to their clean merge. Controls: a merge with an edit
+    /// folded in, a merge of a commit main does not hold, and a plain commit on the cleared head are all refused.
+    #[test]
+    fn a_merge_of_main_into_the_cleared_head_is_accepted_by_its_content_and_nothing_else_is() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let mut p = ports_at(dir, logs.path());
+        let main = git_in(dir, &["rev-parse", "main"]);
+        let x = git_in(dir, &["rev-parse", "fix/x"]);
+        let cleared = &x[..10];
+        // The message `land` writes for `branch`: the subject and trailers of its spec, as `merge_main` builds them.
+        let message = |branch: &str| {
+            format!(
+                "Merge origin/main ({}) into {branch}\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n",
+                &main[..9]
+            )
+        };
+        git_in(dir, &["checkout", "-q", "fix/x"]);
+        // The pure merge, as `land` makes it.
+        git_in(
+            dir,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                &format!(
+                    "Merge origin/main ({}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\nReverted: a.txt: why",
+                    &main[..9]
+                ),
+                "main",
+            ],
+        );
+        let pure = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            p.merges_cleared(&pure, cleared, &main, "fix/x").unwrap(),
+            "the merge main into the cleared head"
+        );
+        assert!(p.merges_cleared(&pure, &x, &main, "fix/x").unwrap(), "a full sha as well");
+        // The cleared commit itself is not a merge, and neither is a commit on top of the merge.
+        assert!(!p.merges_cleared(&x, cleared, &main, "fix/x").unwrap());
+        std::fs::write(dir.join("c.txt"), "more\n").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "fix: more"]);
+        let on_top = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            !p.merges_cleared(&on_top, cleared, &main, "fix/x").unwrap(),
+            "a plain commit on the merge"
+        );
+        // The control for the message: the very same merge content under another subject is refused.
+        git_in(dir, &["checkout", "-q", "-B", "worded", &x]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main [skip ci]", "main"]);
+        let worded = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            !p.merges_cleared(&worded, cleared, &main, "fix/x").unwrap(),
+            "another subject, same content"
+        );
+        // The same merge with an edit folded in: its tree is not the clean merge of its parents.
+        git_in(dir, &["checkout", "-q", "-B", "edited", &x]);
+        git_in(dir, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        std::fs::write(dir.join("smuggled.txt"), "not in either parent\n").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", &message("fix/x")]);
+        let edited = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            !p.merges_cleared(&edited, cleared, &main, "fix/x").unwrap(),
+            "an edit folded into the merge"
+        );
+        // The merge made the other way round (main first, the cleared commit second) is the same merge.
+        git_in(dir, &["checkout", "-q", "-B", "reversed", "main"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", &message("fix/x"), &x]);
+        let reversed = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            p.merges_cleared(&reversed, cleared, &main, "fix/x").unwrap(),
+            "the cleared commit as the second parent"
+        );
+        // Two parents that do not merge cleanly (fix/y and main both change a.txt) are no clean merge, and that is an answer, not an error.
+        let y = git_in(dir, &["rev-parse", "fix/y"]);
+        git_in(dir, &["checkout", "-q", "-B", "conflicting", &y]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-s", "ours", "-m", &message("fix/y"), "main"]);
+        let conflicting = git_in(dir, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            p.merges_cleared(&conflicting, &y, &main, "fix/y"),
+            Ok(false),
+            "a merge of parents that conflict"
+        );
+        // A merge of a commit main does not hold (a branch of its own).
+        git_in(dir, &["checkout", "-q", "-B", "other", &x]);
+        git_in(
+            dir,
+            &[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                &format!("Merge origin/main ({}) into fix/x", &main[..9]),
+                "fix/y",
+            ],
+        );
+        let other = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            !p.merges_cleared(&other, cleared, &main, "fix/x").unwrap(),
+            "the other parent is not main's"
+        );
+    }
+
+    /// The parents of a commit are read from the one line `rev-list --parents` prints; any other count is no merge of two.
+    #[test]
+    fn merge_parents_reads_exactly_two() {
+        assert_eq!(merge_parents("h a b", "h"), Some(("a", "b")));
+        assert_eq!(merge_parents("h a", "h"), None);
+        assert_eq!(merge_parents("h", "h"), None);
+        assert_eq!(merge_parents("h a b c", "h"), None);
+        assert_eq!(merge_parents("x a b", "h"), None);
+    }
+
+    /// Only the message `land`'s own merge writes counts for a cleared head: its subject names main's commit and the branch, no `[skip ci]`,
+    /// and no trailer but the merge's own.
+    #[test]
+    fn only_lands_own_merge_message_is_accepted() {
+        let main = "0123456789abcdef0123456789abcdef01234567";
+        let spec_msg = format!("Merge origin/main (012345678) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n");
+        assert!(is_lands_merge_message(&spec_msg, "fix/x", main));
+        assert!(is_lands_merge_message(
+            &format!("{spec_msg}Reverted: a.txt: why\nReverted: b/c.rs: another why\n"),
+            "fix/x",
+            main
+        ));
+        let bad_cases = [
+            "Merge main\n".to_string(),
+            "Merge origin/main (012345678) into fix/x\n".to_string(),
+            format!("Merge origin/main (012345678) into fix/y\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
+            format!("Merge origin/main (999999999) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n"),
+            spec_msg.replace("fix/x\n", "fix/x [skip ci]\n"),
+            format!("{spec_msg}body [skip ci]\n"),
+            format!("{spec_msg}[ci skip]\n"),
+            format!("{spec_msg}[no ci]\n"),
+            format!("{spec_msg}[skip actions]\n"),
+            format!("{spec_msg}Co-Authored-By: someone <a@b.c>\n"),
+            format!("{spec_msg}Paddock-Reland: r1\n"),
+            format!("{spec_msg}paddock-reland: r1\n"),
+            format!("{spec_msg}paddock-member: fix/z\n"),
+            format!("{spec_msg}Paddock-Trial-Activate: dyno\n"),
+            format!("{spec_msg}Reverted: \n"),
+            format!("{spec_msg}Reverted: a.txt\n"),
+            format!("{spec_msg}Reverted:  : why\n"),
+            format!("{spec_msg}Reverted: a.txt:   \nReverted: b.txt: why\n"),
+            format!("{spec_msg}reverted: a.txt: why\n"),
+            format!("{spec_msg}\nfree text\n"),
+            spec_msg.replace("Member: main\n", "Member: fix/z\n"),
+            spec_msg.replace(main, "ffffffffffff"),
+            spec_msg.replace("Paddock-Member:", "paddock-member:"),
+            format!("{}Reverted: a.txt: why\n", spec_msg.trim_end()),
+        ];
+        // A main commit of fewer than nine characters names nothing (the subject carries nine); nine is the shortest that does.
+        let short8 = &main[..8];
+        let short_msg = format!("Merge origin/main ({short8}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {short8}\n");
+        assert!(!is_lands_merge_message(&short_msg, "fix/x", short8), "eight characters");
+        let nine = &main[..9];
+        let nine_msg = format!("Merge origin/main ({nine}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {nine}\n");
+        assert!(is_lands_merge_message(&nine_msg, "fix/x", nine), "nine characters");
+        for bad in &bad_cases {
+            assert!(!is_lands_merge_message(bad, "fix/x", main), "{bad:?}");
+        }
+    }
+
+    /// P1-3: the second `prepare` of one landing (round 2, after main moved) reuses the slot this world holds; with one slot a second claim
+    /// would find it held by this very landing and stop it.
+    #[test]
+    fn a_second_prepare_of_one_landing_reuses_its_slot_with_a_single_slot() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let root = tempfile::tempdir().unwrap();
+        git_in(dir, &["config", "paddock.worktreeRoot", root.path().join("wt").to_str().unwrap()]);
+        git_in(dir, &["config", "paddock.landSlots", "1"]);
+        let (x, y) = (git_in(dir, &["rev-parse", "fix/x"]), git_in(dir, &["rev-parse", "fix/y"]));
+        let mut p = Real::new(
+            dir.to_path_buf(),
+            Duration::from_secs(120),
+            logs.path().to_path_buf(),
+            "https://gitea.invalid".into(),
+            "example/paddock".into(),
+            PathBuf::from("paddock-dev"),
+        );
+        p.prepare("fix/x", &x).unwrap();
+        let first = p.worktree.clone().unwrap();
+        p.prepare("fix/x", &y).expect("round 2 reuses the held slot");
+        assert_eq!(p.worktree.as_deref(), Some(first.as_path()));
+        assert_eq!(git_in(&first, &["rev-parse", "HEAD"]), y, "switched to the new commit");
     }
 
     /// ER-33: the merge of main into a branch, against a real local repository: a merge commit with both parents and the subject
@@ -1556,11 +1915,46 @@ a7\trefs/heads/main
         );
     }
 
+    /// A landing's push check takes `throttle`'s train lane (it took 525 s at load 228 behind builders' heavy steps, 2026-12-21): the command line
+    /// `./dev land` builds is read by the tool's own parser (`Cli`), which must accept it and see `--priority train` and the land set.
+    #[test]
+    fn the_land_push_check_asks_for_the_train_lane_and_the_tools_own_parser_reads_it_so() {
+        use clap::CommandFactory;
+        let argv = std::iter::once("dev".to_string()).chain(push_check_args("/t/bin"));
+        let m = crate::cli::Cli::command()
+            .try_get_matches_from(argv)
+            .unwrap_or_else(|e| panic!("the tool's own parser refuses the land's push check: {e}"));
+        let (check, m) = m.subcommand().expect("a command");
+        assert_eq!(check, "check");
+        let (pre_push, m) = m.subcommand().expect("the pre-push command");
+        assert_eq!(pre_push, "pre-push");
+        let priority = m.get_one::<crate::priority::Priority>("priority").copied();
+        assert_eq!(
+            priority,
+            Some(crate::priority::Priority::Train),
+            "the push check must take the train lane"
+        );
+        let set = m.get_one::<crate::pre_push::train_split::RowSet>("set").copied();
+        assert_eq!(set, Some(crate::pre_push::train_split::RowSet::Land));
+    }
+
     /// Decision 788 b: the push check runs the fast rows only, and what it left to the landing run is said as skipped, never as passed.
     #[test]
     fn the_land_push_check_runs_the_fast_set_and_names_the_rows_it_skipped_never_as_passed() {
         let args = push_check_args("/t/bin");
-        assert_eq!(args, ["check", "--pre-push", "--set", "land", "--tree-tool", "/t/bin"]);
+        assert_eq!(
+            args,
+            [
+                "check",
+                "--pre-push",
+                "--set",
+                "land",
+                "--tree-tool",
+                "/t/bin",
+                "--priority",
+                "train"
+            ]
+        );
         let reason = crate::pre_push::skip::SkipReason::NotHere(crate::pre_push::skip::NotHere::LandingCi).text();
         let log = format!(
             "ok            fmt crates                         1.0 s run\n\
@@ -1680,7 +2074,7 @@ a7\trefs/heads/main
     /// The merges of main in a branch, in a real scratch repository: two on its line, one in a merged sub-branch, a merge of
     /// something that is not main (left out), and a commit after the last merge (the head is not a merge itself).
     #[test]
-    fn the_merges_of_main_are_all_found_newest_first_with_a_commit_after_and_a_merge_of_something_else_left_out() {
+    fn every_merge_the_branch_adds_is_selected_once_and_main_own_merges_are_not() {
         let logs = tempfile::tempdir().unwrap();
         let d = repo();
         let dir = d.path();
@@ -1705,6 +2099,7 @@ a7\trefs/heads/main
         git_in(dir, &["commit", "-q", "-m", "feat: side"]);
         git_in(dir, &["checkout", "-q", "br"]);
         git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+        let merge_side = git_in(dir, &["rev-parse", "HEAD"]);
         main_commit("m2.txt");
         git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main 2", "main"]);
         let merge2 = git_in(dir, &["rev-parse", "HEAD"]);
@@ -1721,6 +2116,18 @@ a7\trefs/heads/main
         git_in(dir, &["add", "br-after.txt"]);
         git_in(dir, &["commit", "-q", "-m", "feat: br after"]);
         git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge sub", "sub"]);
+        let merge_sub = git_in(dir, &["rev-parse", "HEAD"]);
+        // A merge main made itself (a topic branch landed on main), which the branch then takes in with main: not the branch's own.
+        git_in(dir, &["checkout", "-q", "-b", "topic", "main"]);
+        std::fs::write(dir.join("topic.txt"), "t").unwrap();
+        git_in(dir, &["add", "topic.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: topic"]);
+        git_in(dir, &["checkout", "-q", "main"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge topic", "topic"]);
+        let mains_own = git_in(dir, &["rev-parse", "HEAD"]);
+        git_in(dir, &["checkout", "-q", "br"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main 4", "main"]);
+        let merge4 = git_in(dir, &["rev-parse", "HEAD"]);
         std::fs::write(dir.join("after.txt"), "after").unwrap();
         git_in(dir, &["add", "after.txt"]);
         git_in(dir, &["commit", "-q", "-m", "fix: after the merge"]);
@@ -1728,16 +2135,17 @@ a7\trefs/heads/main
         let main = git_in(dir, &["rev-parse", "main"]);
         let mut r = ports_at(dir, logs.path());
         // Order is git's (commit dates, equal inside one test second): the set is what counts.
-        let mut found = r.main_merges(&head, &main).unwrap();
+        let mut found = r.merges_to_check(&head, &main).unwrap();
         found.sort();
-        let mut want = vec![merge1, merge2, merge3];
+        let mut want = vec![merge1, merge2, merge3, merge4, merge_side, merge_sub];
         want.sort();
         assert_eq!(
             found, want,
-            "every merge of main, with a commit after and one off the first-parent line; the side merge is left out"
+            "every merge the branch adds, with a commit after and one off the first-parent line"
         );
-        // the control: a branch that has no merge of main
-        assert_eq!(r.main_merges(&b1, &main).unwrap(), Vec::<String>::new());
+        assert!(!found.contains(&mains_own), "a merge main made itself is not the branch's own");
+        // the control: a branch that has no merge
+        assert_eq!(r.merges_to_check(&b1, &main).unwrap(), Vec::<String>::new());
     }
 
     /// The recorded pass of a head: none, one measured from another base, the landing's own (land set), and a head that changes the tool.
@@ -2027,11 +2435,11 @@ a7\trefs/heads/main
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut r = ports_at(dir, logs.path());
         r.tool = tool;
-        r.merge_check_only("abc123").unwrap();
+        r.merge_check_only(&["abc123".to_string(), "fed987".to_string()]).unwrap();
         r.merge_check("def456").unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
         let lines: Vec<&str> = log.lines().map(str::trim).collect();
-        assert_eq!(lines, ["merge check abc123 --no-generators", "merge check def456"], "{log}");
+        assert_eq!(lines, ["merge check abc123 fed987 --no-generators", "merge check def456"], "{log}");
     }
 
     /// Decision 618: a landing's folder is kept 14 days whatever their number, so 21 folders with the oldest one day old lose none.

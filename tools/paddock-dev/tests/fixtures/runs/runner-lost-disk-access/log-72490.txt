@@ -1,4 +1,24 @@
 2026-12-14T23:12:30.9922106Z Job: licences
+2026-12-14T23:12:31.7086406Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:12:58.7604842Z ::group::Run taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
+2026-12-14T23:12:58.8327042Z ::group::Run bail() {
+2026-12-14T23:12:59.9185221Z ::group::Run ./.gitea/actions/node-caches
+2026-12-14T23:12:59.9257691Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:12:59.9329043Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-14T23:12:59.9872878Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-14T23:13:00.0670707Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-14T23:16:20.8054837Z ::group::Run echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
+2026-12-14T23:16:20.9521900Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-14T23:16:22.2776848Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-14T23:16:22.6983893Z ::group::Run npm ci --ignore-scripts
+2026-12-14T23:17:08.2122806Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-14T23:17:09.6520333Z ::group::Run ./.gitea/actions/cache-report
+2026-12-14T23:17:09.6607955Z ::group::Run r="/workspace/***/paddock/.gitea/actions/cache-report/../../../conformance/ci/cache-report.sh"
+2026-12-14T23:17:09.7611150Z ::group::Run cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
+2026-12-14T23:17:16.5660183Z ::group::Run node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
+2026-12-14T23:18:07.1022104Z ::group::Run actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-14T23:18:09.8020686Z ::group::Run ./.gitea/actions/cache-report
+2026-12-14T23:18:09.8161624Z ::group::Run r="/workspace/***/paddock/.gitea/actions/cache-report/../../../conformance/ci/cache-report.sh"
 2026-12-14T23:18:10.2025467Z Success - Post npm download cache
 2026-12-14T23:18:10.2376925Z Success - Post ./.gitea/actions/node-caches
 2026-12-14T23:18:10.5025623Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
