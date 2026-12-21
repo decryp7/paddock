@@ -53,10 +53,14 @@ fn trim(path: &Path, cap: u64) -> Result<(), String> {
     if meta.len() <= cap {
         return Ok(());
     }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
-    let keep_from = text.len().saturating_sub((cap / 2) as usize);
-    let start = text[keep_from..].find('\n').map_or(text.len(), |i| keep_from + i + 1);
-    paddock_env::write_atomic(path, &text.as_bytes()[start..], false).map_err(|e| format!("{} cannot be cut: {e}", path.display()))
+    // Bytes, not text: the cut is a byte offset and may fall inside a multibyte character (a non-ASCII branch name).
+    let bytes = std::fs::read(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    let keep_from = bytes.len().saturating_sub((cap / 2) as usize);
+    let start = bytes[keep_from..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(bytes.len(), |i| keep_from + i + 1);
+    paddock_env::write_atomic(path, &bytes[start..], false).map_err(|e| format!("{} cannot be cut: {e}", path.display()))
 }
 
 /// Appends `record` as one line to the file at `path`, after cutting the file to its newest half when it is over [`CAP_BYTES`].
@@ -246,5 +250,20 @@ mod tests {
         std::fs::write(&path, &text).unwrap();
         trim(&path, 90).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    /// A cut that falls inside a multibyte character (a non-ASCII branch name) keeps the next whole line and does not panic.
+    #[test]
+    fn a_cut_inside_a_multibyte_character_keeps_the_next_whole_line() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("r.jsonl");
+        let first = format!("{{\"branch\":\"{}\"}}\n", "é".repeat(40));
+        let second = "{\"n\":2}\n";
+        std::fs::write(&path, format!("{first}{second}")).unwrap();
+        // 94 + 8 = 102 bytes; half of 100 keeps from byte 52, inside an accented letter (they start at byte 11, two bytes each).
+        let cap = 100;
+        assert!(!first.is_char_boundary(52));
+        trim(&path, cap).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), second);
     }
 }

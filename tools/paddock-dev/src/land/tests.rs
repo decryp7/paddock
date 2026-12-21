@@ -2328,15 +2328,23 @@ fn a_failed_only_round_and_the_full_run_are_two_ci_runs_in_the_record() {
 /// The preflight is one traced step with a start and an end event (and so a duration), and its failure is `not measured`, never a stop.
 #[test]
 fn the_preflight_is_a_traced_step_that_ends_not_measured_when_it_fails() {
-    let (mut ev, console) = events();
+    let (mut ev, _) = events();
     let mut f = Fake {
         preflight_answer: Some(Err("git merge-tree did not run".into())),
         ..Fake::default()
     };
     land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], true);
-    let text = console.lock().unwrap().join("\n");
-    assert!(text.contains("step preflight") || text.contains("preflight"), "{text}");
-    println!("{text}");
+    let events: Vec<serde_json::Value> = ev.lines().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let of = |kind: &str| events.iter().find(|e| e["Step"] == "preflight" && e["Event"] == kind);
+    let (start, end) = (of("start").expect("a start event"), of("end").expect("an end event"));
+    assert_eq!(start["EventId"], end["EventId"], "one id for both");
+    assert_eq!(end["Outcome"], "not measured", "{end}");
+    assert_eq!(end["DurationMs"], 2000, "{end}");
+    assert!(end["Detail"].as_str().unwrap().contains("git merge-tree did not run"), "{end}");
+    assert!(
+        of("stop").is_none() && events.iter().all(|e| e["Event"] != "stop"),
+        "a failed preflight is no stop"
+    );
 }
 
 /// A dry run plans and records nothing.
