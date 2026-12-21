@@ -296,3 +296,44 @@ pub fn command(repo: &crate::worktree::git::Repo, a: &ReadyArgs) -> Result<Repor
 
 #[cfg(test)]
 mod tests;
+
+/// The paths provided by entries whose content key no longer matches the stamp of their last good setup in the worktree at `root` (or that
+/// have keys and no stamp): files an earlier commit's inputs made. Never runs a setup; a key that cannot be read counts as stale (ER-33).
+/// `land`'s slot switch removes these so `worktree ready` makes them again from the new commit instead of keeping them.
+pub fn stale_provides(root: &Path, reg: &Registry) -> Vec<String> {
+    let Ok(state) = state_dir(root) else {
+        return reg
+            .entries
+            .iter()
+            .filter(|e| !e.keys.is_empty())
+            .flat_map(|e| e.provides.clone())
+            .collect();
+    };
+    let host = Real {
+        root: root.to_path_buf(),
+        state,
+    };
+    reg.entries
+        .iter()
+        .filter(|e| !e.keys.is_empty())
+        .filter(|e| {
+            host.key_of(&e.keys)
+                .ok()
+                .is_none_or(|k| host.stamp(&e.id).as_deref() != Some(k.as_str()))
+        })
+        .flat_map(|e| e.provides.clone())
+        .collect()
+}
+
+/// Test seam: writes the stamp of every keyed entry as the last good setup would have, so a test can show a current and a stale one.
+#[cfg(test)]
+pub(crate) fn write_current_stamps(root: &Path, reg: &Registry, only: &[&str]) -> Result<(), String> {
+    let host = Real {
+        root: root.to_path_buf(),
+        state: state_dir(root)?,
+    };
+    for e in reg.entries.iter().filter(|e| !e.keys.is_empty() && only.contains(&e.id.as_str())) {
+        host.write_stamp(&e.id, &host.key_of(&e.keys)?)?;
+    }
+    Ok(())
+}

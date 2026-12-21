@@ -3,7 +3,8 @@
 here=$(cd "$(dirname "$0")" && pwd)
 H="$here/recurring-guard.sh"
 T=${TMPDIR:-/private/tmp/scratch-guard}/recurring-guard-test.$$
-mkdir -p "$T"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T"; unset CLAUDE_PROJECT_DIR; cd "$T" || exit 1  # not a repository: the hook keeps no state here, so each run reminds
+trap 'rm -rf "$T"' EXIT
 fail=0
 human='{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"do the batch"}}'
 report() { jq -nc --arg c "<agent-message from=\"a1\">
@@ -99,4 +100,53 @@ case "$out" in *additionalContext*) echo "FAIL: too large to scan must allow"; f
 # Advisory only: the output never carries a block decision, and names the class and the next step.
 out=$(jq -nc --arg p "$T/class.jsonl" '{transcript_path:$p}' | "$H")
 if printf '%s' "$out" | jq -e 'has("decision") | not' >/dev/null && printf '%s' "$out" | jq -e '.hookSpecificOutput.hookEventName == "Stop" and (.hookSpecificOutput.additionalContext | test("flaky waits via sleep") and test("ER-21"))' >/dev/null; then echo "ok: advisory notice, no block decision"; else echo "FAIL: notice shape: $out"; fail=1; fi
+# One reminder per report line, kept per session in <git common dir>/paddock/recurring-guard/ of a temporary repository.
+S="$T/state"; mkdir -p "$S"; G="$T/repo"; git init -q "$G"
+run() { jq -nc --arg p "$1" --arg c "$G" '{transcript_path:$p,cwd:$c}' | "$H" 2>/dev/null; }
+n() { case "$1" in *additionalContext*) echo block ;; *) echo allow ;; esac; }
+st() { # want name got
+  if [ "$1" = "$3" ]; then echo "ok: $2"; else echo "FAIL: $2 (want $1, got $3)"; fail=1; fi
+}
+{ echo "$human"; report "stale pid kills again"; say; } >"$S/s1.jsonl"
+st block "same line: first stop reminds" "$(n "$(run "$S/s1.jsonl")")"
+st allow "same line: second stop is silent" "$(n "$(run "$S/s1.jsonl")")"
+st allow "same line: third stop is silent" "$(n "$(run "$S/s1.jsonl")")"
+{ echo "$human"; report "stale pid kills again"; say; report "port clash seen twice"; say; } >"$S/s2.jsonl"
+st block "two lines: first stop reminds" "$(n "$(run "$S/s2.jsonl")")"
+out=$(run "$S/s2.jsonl")
+case "$out" in *"port clash"*) echo "ok: two lines: the second line reminds on its own" ;; *) echo "FAIL: second line not flagged: $out"; fail=1 ;; esac
+st allow "two lines: both flagged, silent" "$(n "$(run "$S/s2.jsonl")")"
+# a new session (another transcript) with the same line reminds again
+cp "$S/s1.jsonl" "$S/s3.jsonl"
+st block "a new session reminds again" "$(n "$(run "$S/s3.jsonl")")"
+# a broken state file counts as empty and is rewritten; an unwritable one still reminds; both exit 0
+{ echo "$human"; report "fresh class seen twice"; say; } >"$S/s4.jsonl"
+printf 'not json{{' >"$G/.git/paddock/recurring-guard/s4.json"
+out=$(run "$S/s4.jsonl"); st block "a broken state file still reminds" "$(n "$out")"
+st allow "a broken state file was rewritten: second stop is silent" "$(n "$(run "$S/s4.jsonl")")"
+jq -nc --arg p "$S/s4.jsonl" --arg c "$G" '{transcript_path:$p,cwd:$c}' | "$H" >/dev/null 2>&1; st 0 "a broken state file exits 0" "$?"
+{ echo "$human"; report "unwritable class seen twice"; say; } >"$S/s5.jsonl"
+mkdir "$G/.git/paddock/recurring-guard/s5.json"
+out=$(run "$S/s5.jsonl"); st block "an unwritable state path still reminds" "$(n "$out")"
+jq -nc --arg p "$S/s5.jsonl" --arg c "$G" '{transcript_path:$p,cwd:$c}' | "$H" >/dev/null 2>&1; st 0 "an unwritable state path exits 0" "$?"
+# the same words in a NEW report remind again (the whole report is hashed); the same report stopped twice does not
+{ echo "$human"; rep $'  Branch a pushed.\n  Recurring: lock leak seen twice'; say; } >"$S/s6.jsonl"
+st block "report one reminds" "$(n "$(run "$S/s6.jsonl")")"
+st allow "report one again is silent" "$(n "$(run "$S/s6.jsonl")")"
+{ echo "$human"; rep $'  Branch a pushed.\n  Recurring: lock leak seen twice'; say; rep $'  Branch b pushed.\n  Recurring: lock leak seen twice'; say; } >"$S/s6.jsonl"
+st block "a second report with identical words reminds" "$(n "$(run "$S/s6.jsonl")")"
+# the repository is CLAUDE_PROJECT_DIR first, then cwd: never another repository's .git
+G2="$T/other"; git init -q "$G2"
+{ echo "$human"; report "project dir class seen twice"; say; } >"$S/s7.jsonl"
+jq -nc --arg p "$S/s7.jsonl" --arg c "$G2" '{transcript_path:$p,cwd:$c}' | CLAUDE_PROJECT_DIR="$G" "$H" >/dev/null 2>&1
+[ -f "$G/.git/paddock/recurring-guard/s7.json" ] && [ ! -e "$G2/.git/paddock/recurring-guard/s7.json" ] && echo "ok: CLAUDE_PROJECT_DIR wins over cwd" || { echo "FAIL: project dir"; fail=1; }
+# stale temporary files of ours are evicted, other files are left
+old="$G/.git/paddock/recurring-guard/.rg-old"; : >"$old"; touch -t 202001010000 "$old"
+{ echo "$human"; report "evict class seen twice"; say; } >"$S/s8.jsonl"; run "$S/s8.jsonl" >/dev/null
+[ ! -e "$old" ] && echo "ok: an old .rg- temporary file is evicted" || { echo "FAIL: .rg- not evicted"; fail=1; }
+# the state lives under the git common dir, not in the transcript's folder or the work tree
+[ -f "$G/.git/paddock/recurring-guard/s1.json" ] && [ -z "$(ls "$S" | grep 'recurring-guard')" ] && [ -z "$(git -C "$G" status --porcelain)" ] && echo "ok: state under the git common dir only" || { echo "FAIL: state location"; fail=1; }
+# no repository: no state, the line reminds every time
+st block "no git common dir: reminds" "$(n "$(jq -nc --arg p "$S/s1.jsonl" --arg c "$T" '{transcript_path:$p,cwd:$c}' | "$H" 2>/dev/null)")"
+st block "no git common dir: reminds again" "$(n "$(jq -nc --arg p "$S/s1.jsonl" --arg c "$T" '{transcript_path:$p,cwd:$c}' | "$H" 2>/dev/null)")"
 exit $fail

@@ -68,16 +68,12 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-      # The step CI's own paddock-dev job runs before its tests (ci.yml, "Fetch the other tools' dependencies"): tests of tools/paddock-dev read
-      # `cargo metadata` of tools/throttle offline. Without it the first live run (10464) failed two tests the Mac passed (an environment
-      # difference, never a verdict on the change). Add a tool here when ci.yml's step lists one (gate_job's test reads both files).
-      - name: Fetch the other tools' dependencies
-        working-directory: tools
-        run: |
-          for t in throttle; do
-            (cd "$t" && cargo fetch --locked) || {
-              echo "::error::cargo fetch --locked failed in tools/$t, so the offline metadata tests cannot read it. Next step: run it on the runner to see why"; exit 1; }
-          done
+      # The step CI's own paddock-dev job runs before its tests (the same action, ER-22): tests of tools/paddock-dev read `cargo metadata` of
+      # tools/throttle offline. Without it the first live run (10464) failed two tests the Mac passed (an environment difference, never a
+      # verdict on the change).
+      - uses: ./.gitea/actions/fetch-tool-deps
+        with:
+          root: ${{ github.workspace }}
       - name: The checkout is the commit asked for
         env:
           WANT: ${{ github.event.inputs.sha }}

@@ -283,6 +283,9 @@ pub struct Shared {
     pub ok: bool,
     /// What the holder's probe saw.
     pub detail: String,
+    /// Where a line wait saw its event: the byte offset just after the matching line (`None`: the event has no place in a file, a
+    /// process that ended or a run that finished). A joined wait takes a `done` only when that place is after its own start.
+    pub position: Option<u64>,
 }
 
 impl WorktreeLock {
@@ -292,7 +295,8 @@ impl WorktreeLock {
         let head = self.mine.lines().next().unwrap_or_default();
         let target = self.mine.lines().nth(2).unwrap_or_default();
         let status = if result.ok { "done" } else { "failed" };
-        let text = format!("{head}\n{target}\n{status}\n{}\n", result.detail.replace('\n', " "));
+        let position = result.position.map_or_else(|| "-".to_string(), |p| p.to_string());
+        let text = format!("{head}\n{target}\n{status}\n{position}\n{}\n", result.detail.replace('\n', " "));
         paddock_env::write_atomic(&self.result, text.as_bytes(), false).map_err(std::io::Error::other)
     }
 }
@@ -309,8 +313,13 @@ fn shared_by(result: &Path, holder: &Holder, target: &str) -> Option<Shared> {
         "failed" => false,
         _ => return None,
     };
+    let position = match lines.next()? {
+        "-" => None,
+        p => Some(p.parse().ok()?),
+    };
     Some(Shared {
         ok,
+        position,
         detail: lines.next().unwrap_or_default().to_string(),
     })
 }
@@ -329,6 +338,8 @@ pub enum Said<'h> {
     Waiting(Option<&'h Holder>),
     /// The joined wait ended with nothing to share: this one looks itself.
     NothingShared(&'h Holder),
+    /// The joined wait ended on an event from before this wait began (the caller's `accepts` refused its result): this one looks itself.
+    OldEvent(&'h Holder),
 }
 
 /// What [`acquire_worktree_waiting`] got.
@@ -368,11 +379,13 @@ pub enum WaitingError {
 /// held, a wait for the same target JOINS the running one (it ends with that one's [`Shared`] result, read at each look) and a wait for
 /// another target waits for the lock. `say` gets one line when the waiting begins, naming the running wait. `pause` sleeps between two
 /// looks and returns `false` once this wait's own `--max` has passed: the waiting then ends as [`WaitingError::GaveUp`], so there is
-/// never an unbounded second wait. A joined wait whose holder ended with nothing to share takes the lock and looks itself.
+/// never an unbounded second wait. A joined wait whose holder ended with nothing to share takes the lock and looks itself, and so does
+/// one whose holder's result `accepts` refuses (an event from before this wait began: it is no answer to this wait).
 pub fn acquire_worktree_waiting(
     l: &WorktreeLocks<'_>,
     target: &str,
     max_secs: u64,
+    accepts: &dyn Fn(&Shared) -> bool,
     pause: &mut dyn FnMut(Duration) -> bool,
     say: &mut dyn FnMut(Said<'_>),
 ) -> Result<Slot, WaitingError> {
@@ -381,30 +394,39 @@ pub fn acquire_worktree_waiting(
     let mut waited_for: Option<Holder> = None;
     let mut joined = false;
     let mut said = false;
+    let mut refused = false;
     loop {
         if joined
+            && !refused
             && let Some(h) = &waited_for
             && let Some(r) = shared_by(&result, h, target)
         {
-            return Ok(Slot::Joined {
-                holder: h.clone(),
-                result: r,
-            });
+            if accepts(&r) {
+                return Ok(Slot::Joined {
+                    holder: h.clone(),
+                    result: r,
+                });
+            }
+            refused = true;
         }
         match acquire_worktree(l, target, max_secs) {
             Ok(lock) => {
                 // The joined wait may have ended between the read above and the claim: its result is read once more.
                 if joined
+                    && !refused
                     && let Some(h) = &waited_for
                     && let Some(r) = shared_by(&result, h, target)
                 {
-                    return Ok(Slot::Joined {
-                        holder: h.clone(),
-                        result: r,
-                    });
+                    if accepts(&r) {
+                        return Ok(Slot::Joined {
+                            holder: h.clone(),
+                            result: r,
+                        });
+                    }
+                    refused = true;
                 }
                 if joined && let Some(h) = &waited_for {
-                    say(Said::NothingShared(h));
+                    say(if refused { Said::OldEvent(h) } else { Said::NothingShared(h) });
                 }
                 return Ok(Slot::Taken { lock, waited_for });
             }
@@ -713,12 +735,22 @@ mod tests {
     }
 
     fn waiting(l: &WorktreeLocks<'_>, target: &str, pause: &mut dyn FnMut(Duration) -> bool) -> (Result<Slot, WaitingError>, Vec<String>) {
+        waiting_accepting(l, target, &|_| true, pause)
+    }
+
+    fn waiting_accepting(
+        l: &WorktreeLocks<'_>,
+        target: &str,
+        accepts: &dyn Fn(&Shared) -> bool,
+        pause: &mut dyn FnMut(Duration) -> bool,
+    ) -> (Result<Slot, WaitingError>, Vec<String>) {
         let mut said = Vec::new();
-        let r = acquire_worktree_waiting(l, target, 60, pause, &mut |s| {
+        let r = acquire_worktree_waiting(l, target, 60, accepts, pause, &mut |s| {
             said.push(match s {
                 Said::Joining(h) => format!("joining pid {}", h.id.pid()),
                 Said::Waiting(h) => format!("waiting for this worktree's running wait: pid {}", h.map_or(0, |h| h.id.pid())),
                 Said::NothingShared(h) => format!("no result to share from pid {}", h.id.pid()),
+                Said::OldEvent(h) => format!("old event from pid {}", h.id.pid()),
             })
         });
         (r, said)
@@ -739,6 +771,7 @@ mod tests {
                 f.share(&Shared {
                     ok: true,
                     detail: "pid 7 exited".into(),
+                    position: None,
                 })
                 .unwrap();
             }
@@ -753,6 +786,37 @@ mod tests {
         assert!(said[0].contains("joining") && said[0].contains("pid 10"), "{said:?}");
     }
 
+    /// A holder's result that the joined wait refuses (an event from before it began) is no answer: it takes the lock and looks itself, and
+    /// says why; the same result accepted ends it as before.
+    #[test]
+    fn a_joined_wait_refuses_a_result_that_is_older_than_itself_and_looks_itself() {
+        for (position, taken) in [(Some(5), true), (Some(50), false), (None, false)] {
+            let d = tempfile::tempdir().unwrap();
+            let running = |_: ProcessId| Presence::Running;
+            let mut first = Some(acquire_worktree(&owned(d.path(), "/w/one", 10, "agent-a", &running), "file:x", 300).unwrap());
+            let mut pause = |_: Duration| {
+                if let Some(f) = first.take() {
+                    f.share(&Shared {
+                        ok: true,
+                        detail: "line matched: ready".into(),
+                        position,
+                    })
+                    .unwrap();
+                }
+                true
+            };
+            // The joined wait began at byte 20: an event ending at byte 5 is old, one ending at 50 is its own.
+            let accepts = |r: &Shared| r.position.is_none_or(|end| end > 20);
+            let (r, said) = waiting_accepting(&owned(d.path(), "/w/one", 11, "agent-b", &running), "file:x", &accepts, &mut pause);
+            if taken {
+                assert!(matches!(r, Ok(Slot::Taken { .. })), "{r:?}");
+                assert!(said.iter().any(|s| s.contains("old event from pid 10")), "{said:?}");
+            } else {
+                assert!(matches!(r, Ok(Slot::Joined { .. })), "{position:?}: {r:?}");
+            }
+        }
+    }
+
     /// A joined wait whose holder ended with nothing to share (its own --max, a stop) takes the slot and looks itself; a result another
     /// holder left (a stale file) is never read as the joined one's.
     #[test]
@@ -764,6 +828,7 @@ mod tests {
             .share(&Shared {
                 ok: false,
                 detail: "old".into(),
+                position: None,
             })
             .unwrap();
         drop(earlier);

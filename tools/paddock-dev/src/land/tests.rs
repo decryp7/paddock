@@ -65,6 +65,15 @@ struct Fake {
     /// What releasing the used-up growth approvals answers (`None`: none was used up, the head stays).
     released: Option<Result<Released, String>>,
     ci: VecDeque<CiState>,
+    /// What the next waits fail with, one per call (an empty queue: the wait succeeds).
+    wait_errors: VecDeque<String>,
+    /// The whole waiting time the landing may spend on a run ([`Ports::wait_budget`]) and how long each fake wait takes.
+    wait_total: Duration,
+    wait_takes: Duration,
+    /// The fake time in milliseconds: the waits move it, nothing else does.
+    clock: std::cell::Cell<u64>,
+    /// The budget each wait was given, in order.
+    budgets: Vec<Duration>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
     /// The red run a failed-only round would rerun (decision 759), when one is due.
@@ -123,6 +132,11 @@ impl Default for Fake {
             numbering_by_head: Vec::new(),
             released: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
+            wait_errors: VecDeque::new(),
+            wait_total: Duration::from_secs(3 * 3600),
+            wait_takes: Duration::ZERO,
+            clock: std::cell::Cell::new(0),
+            budgets: Vec::new(),
             faults: VecDeque::new(),
             dispatch: Ok(9),
             round_due: None,
@@ -263,8 +277,19 @@ impl Ports for Fake {
         self.log(format!("dispatch {branch}"));
         self.dispatch.clone()
     }
-    fn wait(&mut self, run: u64) -> Result<(), String> {
+    fn wait_budget(&self) -> Duration {
+        self.wait_total
+    }
+    fn now(&self) -> Duration {
+        Duration::from_millis(self.clock.get())
+    }
+    fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
         self.log(format!("wait {run}"));
+        self.budgets.push(budget);
+        self.clock.set(self.clock.get() + self.wait_takes.as_millis() as u64);
+        if let Some(e) = self.wait_errors.pop_front() {
+            return Err(e);
+        }
         if self.await_prep {
             // The shared hang detector (no clock of its own, ER-12): it ends at once when the other world has run its push check.
             paddock_testkit::wait::wait_until("the preparation's push check", || self.trace().iter().any(|c| c == self.await_call));
@@ -465,6 +490,133 @@ fn a_branch_that_lacks_main_is_merged_checked_with_mains_tool_pushed_and_given_o
     assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1, "one full run");
 }
 
+/// Decision 846 of 2026-12-21: a branch cleared at a head is landed only while origin still has it there. Moved after its review, it
+/// is refused before anything of it starts, the queue stops and the branch after it is not touched (ER-33); at its head it lands as ever.
+#[test]
+fn a_branch_that_moved_after_its_review_is_refused_before_it_starts_and_the_queue_stops() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        head_of: vec![("a".into(), HEAD_B.into()), ("b".into(), HEAD.into())],
+        ..Fake::default()
+    };
+    let cleared = [("a".to_string(), HEAD[..10].to_string()), ("b".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["a".to_string(), "b".to_string()], &cleared, false);
+    assert_eq!(out.len(), 1, "the queue stops at the first branch: {out:?}");
+    assert!(
+        matches!(&out[0], Ended::Stopped { branch, step: Step::Head, kind: StopKind::Refused, why, .. }
+            if branch == "a" && why.contains("not at its cleared head")),
+        "{out:?}"
+    );
+    for c in ["prepare a", "merge", "push-check", "dispatch a", "dispatch b"] {
+        assert!(!f.calls.iter().any(|x| x.starts_with(c)), "{c} must not start: {:?}", f.calls);
+    }
+}
+
+#[test]
+fn a_branch_at_its_cleared_head_lands_and_a_branch_with_no_head_named_starts_as_before() {
+    let (mut ev, _) = events();
+    let mut f = Fake::default();
+    let cleared = [("fix/x".to_string(), HEAD[..7].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(matches!(&out[0], Ended::Landed { branch, .. } if branch == "fix/x"), "{out:?}");
+    let (mut ev, _) = events();
+    let mut g = Fake::default();
+    let out = land_queue_cleared(&mut g, &mut ev, &["fix/x".to_string()], &[], false);
+    assert!(matches!(&out[0], Ended::Landed { .. }), "{out:?}");
+}
+
+/// Rule 53: the head read at the queue's check is not the head that lands. A push in the gap before the first round is read stops it.
+#[test]
+fn a_branch_pushed_between_the_cleared_check_and_its_first_round_is_refused() {
+    let (mut ev, _) = events();
+    // 1st read: the queue's check (at its head); 2nd read: round 1, after somebody pushed.
+    let mut f = Fake {
+        heads: VecDeque::from([HEAD.to_string(), HEAD_B.to_string()]),
+        ..Fake::default()
+    };
+    let cleared = [("fix/x".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(
+        matches!(&out[0], Ended::Stopped { step: Step::Head, kind: StopKind::Refused, why, .. } if why.contains("round 1")),
+        "{out:?}"
+    );
+    for c in ["prepare", "merge", "push-branch", "push-main", "dispatch"] {
+        assert!(!f.calls.iter().any(|x| x.starts_with(c)), "{c} must not start: {:?}", f.calls);
+    }
+}
+
+/// Main moves while the branch is tested, so round 2 reads the head again: a head that is neither the cleared one nor the merge this run
+/// pushed is somebody else's push and is not landed.
+#[test]
+fn a_branch_pushed_after_round_one_is_refused_in_round_two_and_never_reaches_main() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        // fetches: the cleared check, round 1, right before the push (main moved), round 2.
+        mains: VecDeque::from([MAIN.to_string(), MAIN.to_string(), MAIN2.to_string()]),
+        // check, round 1 (at its cleared head), round 2 (neither the cleared head nor the merge this run pushed).
+        heads: VecDeque::from([HEAD.to_string(), HEAD.to_string(), HEAD_B.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 7 }]),
+        ..Fake::default()
+    };
+    let cleared = [("fix/x".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(
+        matches!(&out[0], Ended::Stopped { step: Step::Head, kind: StopKind::Refused, why, .. } if why.contains("round 2")),
+        "{out:?}"
+    );
+    assert!(!f.calls.iter().any(|x| x.starts_with("push-main")), "{:?}", f.calls);
+}
+
+/// The merge this run pushed in round 1 is what round 2 finds on origin: it is not a refusal.
+#[test]
+fn the_merge_this_run_pushed_is_accepted_in_the_next_round() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string(), MAIN2.to_string(), MAIN3.to_string()]),
+        heads: VecDeque::from([HEAD.to_string(), HEAD.to_string(), MERGED.to_string()]),
+        ci: VecDeque::from([
+            CiState::NoRun("none".into()),
+            CiState::Green { run: 7 },
+            CiState::NoRun("n".into()),
+            CiState::Green { run: 9 },
+        ]),
+        ..Fake::default()
+    };
+    let cleared = [("fix/x".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["fix/x".to_string()], &cleared, false);
+    assert!(matches!(&out[0], Ended::Landed { sha, .. } if sha == MERGED), "{out:?}");
+}
+
+#[test]
+fn a_dry_run_checks_the_cleared_heads_too_and_a_branch_listed_twice_is_refused() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        head_of: vec![("a".into(), HEAD_B.into())],
+        ..Fake::default()
+    };
+    let cleared = [("a".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["a".to_string()], &cleared, true);
+    assert!(
+        matches!(
+            &out[0],
+            Ended::Stopped {
+                step: Step::Head,
+                kind: StopKind::Refused,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    let (mut ev, _) = events();
+    let mut g = Fake::default();
+    let out = land_queue(&mut g, &mut ev, &["a".to_string(), "b".to_string(), "a".to_string()], true);
+    assert!(
+        matches!(&out[..], [Ended::Stopped { branch, kind: StopKind::Refused, why, .. }] if branch == "a" && why.contains("twice")),
+        "{out:?}"
+    );
+    assert!(g.calls.is_empty(), "{:?}", g.calls);
+}
+
 #[test]
 fn a_branch_already_in_main_is_reported_and_the_queue_goes_on_without_touching_it() {
     // Main moved to (or past) the branch's head: it landed earlier.
@@ -491,6 +643,94 @@ fn a_run_of_the_head_still_going_is_waited_on_never_dispatched_again() {
     };
     assert!(matches!(land(&mut f), Ended::Landed { run: 5, .. }));
     assert!(has(&f, "wait 5") && !f.calls.iter().any(|c| c.starts_with("dispatch")));
+}
+
+fn outage(for_how_long: &str) -> String {
+    // The text the wait really ends with (`wait::broken_message`), as `land` reads it from the child's output.
+    let failed_for = crate::wait::parse_duration(for_how_long).unwrap();
+    format!(
+        "wait --ci-run ended exit 1: {}",
+        crate::wait::broken_message(
+            "curl (28) timed out",
+            failed_for + std::time::Duration::from_secs(60),
+            failed_for,
+            std::time::Duration::ZERO,
+            40,
+            true
+        )
+    )
+}
+
+/// 2026-12-21, landing 53: a wait ended "not measured" on a server that answered again two minutes later, and the whole landing
+/// needed a hand. The run is still the same one: the landing goes on waiting for it by itself.
+#[test]
+fn a_wait_that_gave_up_on_a_silent_server_is_taken_up_again_by_the_landing() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::Running { run: 5 }, CiState::Green { run: 5 }]),
+        wait_errors: VecDeque::from([outage("30m")]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(matches!(e, Ended::Landed { run: 5, .. }), "{e:?}");
+    assert_eq!(f.calls.iter().filter(|c| *c == "wait 5").count(), 2, "{:?}", f.calls);
+    assert!(
+        !f.calls.iter().any(|c| c.starts_with("dispatch")),
+        "the same run, never a second one: {:?}",
+        f.calls
+    );
+}
+
+#[test]
+fn a_server_that_stays_silent_ends_the_landing_after_a_bounded_number_of_waits_naming_the_commands() {
+    let mut f = Fake {
+        ci: VecDeque::from(vec![CiState::Running { run: 5 }; 12]),
+        wait_errors: VecDeque::from(vec![outage("30m"); 12]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Wait, StopKind::NotMeasured)), "{e:?}");
+    let Ended::Stopped { next, .. } = &e else { unreachable!() };
+    assert!(
+        next.contains("./dev land fix/x") && next.contains("./dev wait --ci-run 5"),
+        "the next step names both commands: {next}"
+    );
+    let waits = f.calls.iter().filter(|c| *c == "wait 5").count();
+    assert!(waits > 1 && waits <= 4, "bounded: {waits}");
+}
+
+#[test]
+fn the_waits_of_one_run_share_one_budget_and_the_last_one_gets_only_what_is_left() {
+    let mut f = Fake {
+        ci: VecDeque::from(vec![CiState::Running { run: 5 }; 12]),
+        wait_errors: VecDeque::from(vec![outage("30m"); 12]),
+        wait_total: Duration::from_secs(2),
+        wait_takes: Duration::from_millis(600),
+        ..Fake::default()
+    };
+    let _ = land(&mut f);
+    assert!(f.budgets.len() >= 2, "{:?}", f.budgets);
+    assert_eq!(f.budgets[0], Duration::from_secs(2), "the first wait gets the whole budget");
+    assert_eq!(
+        f.budgets[1],
+        Duration::from_millis(1400),
+        "the second only what is left: {:?}",
+        f.budgets
+    );
+    assert_eq!(f.budgets[2], Duration::from_millis(800), "and the third: {:?}", f.budgets);
+}
+
+#[test]
+fn a_wait_that_ended_for_another_reason_is_not_repeated_and_names_the_exact_next_command() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::Running { run: 5 }]),
+        wait_errors: VecDeque::from(["wait --ci-run ended exit 1: ::error::wait: gave up after 3h (--max)".to_string()]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Wait, StopKind::NotMeasured)), "{e:?}");
+    let Ended::Stopped { next, .. } = &e else { unreachable!() };
+    assert!(next.contains("./dev land fix/x"), "{next}");
+    assert_eq!(f.calls.iter().filter(|c| *c == "wait 5").count(), 1, "{:?}", f.calls);
 }
 
 #[test]
@@ -1423,21 +1663,6 @@ fn a_prepared_push_check_is_refused_when_the_branch_before_it_changes_the_tool()
 }
 
 #[test]
-fn two_names_that_make_one_worktree_name_are_refused_before_anything_starts() {
-    let mut f = two_branches();
-    let (mut ev, _) = events();
-    let out = land_queue(&mut f, &mut ev, &["fix/a-b".to_string(), "fix-a/b".to_string()], false);
-    assert_eq!(out.len(), 1);
-    assert!(
-        matches!(&out[0], Ended::Stopped { branch, kind: StopKind::Refused, why, .. } if branch == "fix-a/b" && why.contains("(fix-a-b)")),
-        "{out:?}"
-    );
-    assert!(f.trace().is_empty(), "nothing was fetched, forked or merged: {:#?}", f.trace());
-    assert_eq!(slug_clash(&["x/y".to_string(), "x-y".to_string()]), Some(("x/y", "x-y")));
-    assert_eq!(slug_clash(&["a".to_string(), "b".to_string()]), None);
-}
-
-#[test]
 fn a_queue_that_ends_early_never_leaves_the_preparation_running() {
     let mut f = two_branches();
     let (mut ev, _) = events();
@@ -1552,6 +1777,9 @@ fn the_trees_tool_and_prerequisites_are_made_before_the_merge_check_each_as_its_
         "{:?}",
         f.calls
     );
+    // the slot is switched (prepare) before the prerequisites are looked at, so a kept `node_modules` is judged by its content key on the new tree
+    let prepared = f.calls.iter().position(|c| c.starts_with("prepare ")).expect("prepare ran");
+    assert!(prepared < pos("prerequisites"), "{:?}", f.calls);
     assert_eq!(
         f.calls.iter().filter(|c| *c == "tree-tool").count(),
         1,

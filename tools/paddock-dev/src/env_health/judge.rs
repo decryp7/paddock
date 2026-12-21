@@ -92,7 +92,7 @@ pub fn load_limit(c: &Config, cores: usize) -> f64 {
 pub fn judge(r: &Reading, c: &Config) -> Vec<Finding> {
     let mut out = Vec::new();
     out.push(match &r.disk {
-        Err(why) => f(Item::Disk, Level::NotMeasured, format!("not measured ({why})")),
+        Err(why) => f(Item::Disk, Level::NotMeasured, format!("({why})")),
         Ok(d) => {
             let level = if d.used_percent >= c.disk_emergency_percent {
                 Level::Emergency
@@ -116,7 +116,7 @@ pub fn judge(r: &Reading, c: &Config) -> Vec<Finding> {
         }
     });
     out.push(match &r.load {
-        Err(why) => f(Item::Load, Level::NotMeasured, format!("not measured ({why})")),
+        Err(why) => f(Item::Load, Level::NotMeasured, format!("({why})")),
         Ok((l1, l5)) => {
             let limit = load_limit(c, r.cores);
             let level = if *l5 > limit { Level::Warn } else { Level::Ok };
@@ -128,13 +128,13 @@ pub fn judge(r: &Reading, c: &Config) -> Vec<Finding> {
         }
     });
     out.push(match &r.idle_percent {
-        Err(why) => f(Item::Cpu, Level::NotMeasured, format!("not measured ({why})")),
+        Err(why) => f(Item::Cpu, Level::NotMeasured, format!("({why})")),
         Ok(idle) => f(Item::Cpu, Level::Ok, format!("{idle:.0}% idle")),
     });
     match &r.memory {
         Err(why) => {
-            out.push(f(Item::Memory, Level::NotMeasured, format!("not measured ({why})")));
-            out.push(f(Item::Swap, Level::NotMeasured, format!("not measured ({why})")));
+            out.push(f(Item::Memory, Level::NotMeasured, format!("({why})")));
+            out.push(f(Item::Swap, Level::NotMeasured, format!("({why})")));
         }
         Ok(m) => {
             let low = m.available_mb < c.memory_low_mib;
@@ -163,7 +163,7 @@ pub fn judge(r: &Reading, c: &Config) -> Vec<Finding> {
         }
     }
     out.push(match &r.open_files {
-        Err(why) => f(Item::OpenFiles, Level::NotMeasured, format!("not measured ({why})")),
+        Err(why) => f(Item::OpenFiles, Level::NotMeasured, format!("({why})")),
         Ok(None) => f(Item::OpenFiles, Level::Ok, "no limit".to_string()),
         Ok(Some(n)) => f(
             Item::OpenFiles,

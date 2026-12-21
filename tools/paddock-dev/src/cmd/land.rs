@@ -20,8 +20,10 @@ pub const ORDER: u32 = 245;
 /// Needs GITEA_TOKEN (write scope) in the environment.
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    /// The branches on origin, landed in this order.
-    #[arg(required = true, value_name = "BRANCH")]
+    /// The branches on origin, landed in this order. `BRANCH@SHA` names the head the branch was cleared at (7 to 40 hex digits): just
+    /// before it starts, origin is fetched and the branch must still be at that head, else the queue stops there with nothing of it
+    /// started (decision 846 of 2026-12-21).
+    #[arg(required = true, value_name = "BRANCH[@SHA]")]
     branches: Vec<String>,
     /// The bound of each long step (a wait on a run, a dispatch waiting for a busy runner, rule 54, a push whose hook runs the due rows),
     /// for example 3h. Every wait ends.
@@ -58,7 +60,28 @@ fn check_branch(b: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+/// `BRANCH[@SHA]` as the branch and the head it was cleared at. A suffix after the last `@` counts as a head only when it is 7 to 40 hex
+/// digits; anything else stays part of the branch name (git allows `@` in one).
+pub(crate) fn split_cleared(arg: &str) -> (String, Option<String>) {
+    match arg.rsplit_once('@') {
+        Some((b, sha)) if !b.is_empty() && (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit()) => {
+            (b.to_string(), Some(sha.to_ascii_lowercase()))
+        }
+        _ => (arg.to_string(), None),
+    }
+}
+
 fn execute(a: &Args) -> Result<Report, CliError> {
+    let parsed: Vec<(String, Option<String>)> = a.branches.iter().map(|b| split_cleared(b)).collect();
+    let branches: Vec<String> = parsed.iter().map(|(b, _)| b.clone()).collect();
+    let cleared: Vec<(String, String)> = parsed.iter().filter_map(|(b, s)| s.clone().map(|s| (b.clone(), s))).collect();
+    let a = &Args {
+        branches,
+        max: a.max.clone(),
+        dry_run: a.dry_run,
+        repo: a.repo.clone(),
+        server: a.server.clone(),
+    };
     for b in &a.branches {
         check_branch(b)?;
     }
@@ -107,7 +130,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         folder.display()
     ));
     let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
-    let ended = land::land_queue(&mut ports, &mut ev, &a.branches, a.dry_run);
+    let ended = land::land_queue_cleared(&mut ports, &mut ev, &a.branches, &cleared, a.dry_run);
     let mut r = report(&ended, &a.branches, &id, &folder);
     // One line of the machine's health (decision 805): read-only, it prunes nothing and never changes the exit.
     let s = crate::env_health::setup(paddock_env::vars().collect(), &cwd, None);
@@ -264,5 +287,20 @@ mod tests {
             next: "n".into(),
         };
         assert_eq!(report(&[skipped, red], &asked, "id", dir.path()).exit.code(), 5);
+    }
+
+    #[test]
+    fn a_cleared_head_is_split_off_only_when_it_is_a_sha() {
+        assert_eq!(split_cleared("fix/x"), ("fix/x".into(), None));
+        assert_eq!(split_cleared("fix/x@AbCdEf1"), ("fix/x".into(), Some("abcdef1".into())));
+        assert_eq!(
+            split_cleared(&format!("fix/x@{}", "a".repeat(40))),
+            ("fix/x".into(), Some("a".repeat(40)))
+        );
+        // Too short, too long or not hex: part of the name (git allows an `@`), so check_branch and git judge it.
+        for odd in ["fix/x@abc12", "fix/x@zzzzzzzz", &format!("fix/x@{}", "a".repeat(41)), "@abcdef1"] {
+            assert_eq!(split_cleared(odd), (odd.to_string(), None), "{odd}");
+        }
+        assert_eq!(split_cleared("a@b@abcdef1"), ("a@b".into(), Some("abcdef1".into())));
     }
 }
