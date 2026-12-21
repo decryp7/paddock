@@ -217,27 +217,15 @@ jobs:
           set -o pipefail
           env -u ACTIONS_RUNTIME_TOKEN ./dev ci browser-repeat --app "$APP" --spec "$SPEC" --project "$PROJECT" --repeats "$STRESS" --output "$RUNNER_TEMP/run-test-results/playwright" 2>&1 | tee "$RUNNER_TEMP/run-test-results/playwright.log"
 
-      # The JUnit report of the run (the profile's `junit` path under the build folder), beside the log, for the artifact.
+      # The JUnit report of the run, beside the log, for the artifact. Wherever nextest wrote it: the build folder's `nextest/ci` or the
+      # workspace's own `target/nextest/ci` (run 11391: on Windows the dev tool's report lay in its own `target`); only one newer than the
+      # job's start counts (`ci test-results collect`).
       - name: Collect the results
         if: always() && inputs.app == ''
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
-          junit="${PADDOCK_BUILD_FOLDER:-}/nextest/ci/junit.xml"
-          if [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && [ -f "$junit" ]; then cp "$junit" "$RUNNER_TEMP/run-test-results/junit.xml"
-          else
-            echo "::notice::no JUnit report at '$junit' (the profile writes none, or the tests did not run)"
-            echo "::notice::diagnostic (run 11378, Windows, tools/paddock-dev): junit files under the build folder and the workspace"
-            find "${PADDOCK_BUILD_FOLDER:-/nonexistent}" -maxdepth 5 -name 'junit*.xml' 2>&1 || true
-            find "${PADDOCK_WORKSPACE:-.}" -maxdepth 7 -name 'junit*.xml' -not -path '*/node_modules/*' 2>&1 || true
-            ls -la "${PADDOCK_BUILD_FOLDER:-/nonexistent}" 2>&1 || true
-            echo "::notice::diagnostic: the workspace's .cargo/ci.toml and cargo's target directory"
-            ws="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE"
-            ls -la "$ws/.cargo" "$ws/target" "$ws/target/nextest/ci" 2>&1 || true
-            date
-            cat "$ws/.cargo/ci.toml" 2>&1 || true
-            (cd "$ws" && cargo metadata --no-deps --format-version 1 --locked 2>&1 | grep -o '"target_directory":"[^"]*"') || true
-            env | grep -i '^CARGO\|^PADDOCK_BUILD' | sed 's/TOKEN=.*/TOKEN=hidden/' || true
-          fi
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-results collect --discover "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE" \
+            ${PADDOCK_BUILD_FOLDER:+--build-folder "$PADDOCK_BUILD_FOLDER"} --to "$RUNNER_TEMP/run-test-results/junit.xml"
 
       - id: save-results
         if: always()
