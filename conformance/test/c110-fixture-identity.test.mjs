@@ -36,3 +36,17 @@ test('C110 through the runner: a fixture with a real identity is an error, a pla
   assert.match(f[0].message, /full_name|hostname/);
   assert.ok(!f.some((x) => /Jane/.test(x.message)), 'the finding never repeats the value');
 });
+
+test('C110 reads recorded run logs: a real host in a .txt log is an error, placeholders and public documentation hosts are not', async () => {
+  const root = makeApp({
+    'tools/x/tests/fixtures/runs/bad/log-1.txt': 'fatal: unable to access https://git.corp-box.net/o/r.git/: failed\n',
+    'tools/x/tests/fixtures/runs/bad/log-2.txt': 'clone ssh://git@10.0.0.7:2222/o/r.git\n',
+    'tools/x/tests/fixtures/runs/good/log-3.txt': 'GET https://gitea.invalid/example/r.git ok\nsee https://rust-lang.github.io/x and https://example.invalid/\n',
+    'tools/x/src/notes/log-4.txt': 'https://git.corp-box.net/not-a-recorded-log\n',
+  });
+  git(root, 'init', '-q');
+  git(root, 'add', '.');
+  const f = await findingsOf('C110', root);
+  assert.deepEqual(f.map((x) => x.file).sort(), ['tools/x/tests/fixtures/runs/bad/log-1.txt', 'tools/x/tests/fixtures/runs/bad/log-2.txt']);
+  assert.ok(!f.some((x) => /corp-box|10\.0\.0\.7/.test(x.message)), 'the finding never repeats the host');
+});
