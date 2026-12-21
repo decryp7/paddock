@@ -237,7 +237,7 @@ fn take(c: &Arc<Mutex<Captured>>) -> Captured {
 /// error: look at [`Output::outcome`]. A timeout or the output cap ends the program's whole tree (the child leads its
 /// own process group on Unix) and is reported in the outcome, with what it wrote until then.
 pub fn run_bounded(cmd: Command, limits: Limits) -> Result<Output, RunError> {
-    run_bounded_inner(cmd, limits, None, &|_| {})
+    run_bounded_inner(cmd, limits, None, &|_| {}, Seams::default())
 }
 
 /// [`run_bounded`] that tells `on_start` the program's identity right after it started, before the run waits for anything: a caller
@@ -249,7 +249,7 @@ pub fn run_bounded_noting(
     limits: Limits,
     on_start: &dyn Fn(Option<ProcessId>),
 ) -> Result<Output, RunError> {
-    run_bounded_inner(cmd, limits, None, on_start)
+    run_bounded_inner(cmd, limits, None, on_start, Seams::default())
 }
 
 /// The most bytes [`run_bounded_with_input`] writes to a child.
@@ -292,7 +292,26 @@ pub fn run_bounded_with_input_noting(
             )),
         ));
     }
-    run_bounded_inner(cmd, limits, Some(input), on_start)
+    run_bounded_inner(cmd, limits, Some(input), on_start, Seams::default())
+}
+
+/// What a test sets to reach a timing of the run that a loaded machine only sometimes produces (ER-12): the production values are the
+/// defaults, and only the tests of this file build another.
+#[derive(Clone, Copy)]
+struct Seams {
+    /// How long the waiter thread holds back before it reads the child's status.
+    waiter_delay: Duration,
+    /// How long, after the tree was ended, the run waits for the pipes (a status that is certain to come is waited for apart).
+    pipe_grace: Duration,
+}
+
+impl Default for Seams {
+    fn default() -> Self {
+        Self {
+            waiter_delay: Duration::ZERO,
+            pipe_grace: PIPE_GRACE,
+        }
+    }
 }
 
 fn run_bounded_inner(
@@ -300,6 +319,7 @@ fn run_bounded_inner(
     limits: Limits,
     input: Option<Vec<u8>>,
     on_start: &dyn Fn(Option<ProcessId>),
+    seams: Seams,
 ) -> Result<Output, RunError> {
     let name = program_name(&cmd);
     cmd.stdin(if input.is_some() {
@@ -348,6 +368,9 @@ fn run_bounded_inner(
     });
     let waiter = tx.clone();
     std::thread::spawn(move || {
+        if !seams.waiter_delay.is_zero() {
+            std::thread::sleep(seams.waiter_delay);
+        }
         // silent: the receiver is gone once the run has ended (the tree was killed), and nothing waits for the event then
         #[allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
         let _ = waiter.send(Event::Exit(child.wait()));
@@ -371,10 +394,18 @@ fn run_bounded_inner(
     let mut status: Option<std::io::Result<ExitStatus>> = None;
     let mut stopped: Option<Outcome> = None;
     let mut killed_at: Option<Instant> = None;
+    // The program had ended before the limit was read, only the waiter had not yet read its status: that status is certain to come, so
+    // it is waited for up to the hang guard, not the pipes' grace (a starved waiter thread is not a lost status).
+    let mut ended_unread = false;
     while status.is_none() || pipes > 0 {
         let wait = match killed_at {
             // After the kill the tree is gone; only a helper that left it can still hold a pipe.
-            Some(at) => PIPE_GRACE.saturating_sub(at.elapsed()),
+            Some(at) => if ended_unread && status.is_none() {
+                paddock_env::hang_guard::HANG_GUARD
+            } else {
+                seams.pipe_grace
+            }
+            .saturating_sub(at.elapsed()),
             None => {
                 let guard = limits.timeout.saturating_sub(started.elapsed());
                 watch
@@ -423,9 +454,16 @@ fn run_bounded_inner(
             }
             Err(RecvTimeoutError::Timeout) => {
                 if killed_at.is_none() {
-                    // Even when the program exited and only a helper holds the pipes open, the tree is ended.
+                    // Even when the program exited and only a helper holds the pipes open, the tree is ended. A program that had already
+                    // ended on its own, only not yet read by the waiter (it starts after `on_start`, so under load the limit can win that
+                    // race), is `Exited` with its real status: it ended before this kill, which is read from the OS (a zombie, or the
+                    // signaled handle), never guessed from the exit code. Its pid is still held by the unreaped child.
                     if status.is_none() {
-                        stopped = Some(Outcome::TimedOut);
+                        if root.is_some_and(crate::sys::root_ended) {
+                            ended_unread = true;
+                        } else {
+                            stopped = Some(Outcome::TimedOut);
+                        }
                     }
                     if let Some(r) = root {
                         kill_tree(r);
@@ -610,6 +648,98 @@ mod tests {
 
     fn limits() -> Limits {
         Limits::new(Duration::from_secs(120))
+    }
+
+    /// The gate of a test that starts its timer after the child's first work (`run_bounded_noting`'s callback returns first): waits for
+    /// the ready file, and with `program_ends` also for the child to have ended. A child that ended without the file, or never got there,
+    /// is ended with its tree before the failure is reported, so no process is left behind.
+    fn ready_gate(ready: &std::path::Path, id: Option<crate::ProcessId>, program_ends: bool) {
+        let ended = || id.is_some_and(ended_unreaped);
+        let seen = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+            ready.exists() || ended()
+        });
+        let ok = seen
+            && ready.exists()
+            && (!program_ends
+                || paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, ended));
+        if !ok {
+            if let Some(id) = id {
+                kill_tree(id);
+            }
+            panic!(
+                "the child did not do its first work (ready file {ready:?}, ended: {})",
+                ended()
+            );
+        }
+    }
+
+    /// Whether the child has ended while the run's waiter has not reaped it yet (it is called from `on_start`, before the waiter exists):
+    /// a zombie on Unix (`sys::is_zombie`: macOS `p_stat`, Linux `/proc`; the unreaped pid cannot be handed on), the signaled handle on
+    /// Windows. One look; a caller polls it with the hang guard.
+    fn ended_unreaped(id: crate::ProcessId) -> bool {
+        // conformance: pid-liveness — the child of this test, not yet reaped: its pid cannot have been handed on
+        crate::sys::is_zombie(id.pid()) || crate::statewait::wait_exited(id, Duration::ZERO)
+    }
+
+    /// A program that ended before the limit but whose status the run's waiter had not read when the limit ran out ended on its own: the
+    /// verdict is its own exit, never a timeout (the waiter starts after `on_start`, so under load the limit can win that race). The
+    /// callback returns only after the child is a zombie, and the limit is zero, so the limit always fires first.
+    #[test]
+    fn a_program_that_ended_before_the_limit_is_exited_even_when_the_waiter_had_not_read_it() {
+        for _ in 0..20 {
+            let o = run_bounded_noting(
+                child(Mode::Exit3),
+                // clock: expires — a zero limit: the program has already ended when it is read, whatever the waiter's timing
+                Limits::new(Duration::ZERO),
+                &|id| {
+                    let id = id.expect("the child's identity is readable");
+                    assert!(
+                        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                            ended_unreaped(id)
+                        }),
+                        "the child ended"
+                    );
+                },
+            )
+            .unwrap();
+            assert!(
+                matches!(o.outcome, Outcome::Exited(s) if s.code() == Some(3)),
+                "a program that had ended is Exited with its own status: {:?}",
+                o.outcome
+            );
+        }
+    }
+
+    /// The waiter thread reads the status of a program that had already ended, but is held back past the pipes' grace: the status is
+    /// certain to come, so the run waits for it and reports `Exited`, never "the process status was lost".
+    #[test]
+    fn an_ended_program_whose_waiter_is_held_past_the_grace_is_still_exited() {
+        let o = run_bounded_inner(
+            child(Mode::Exit3),
+            // clock: expires — a zero limit: the program has already ended when it is read, whatever the waiter's timing
+            Limits::new(Duration::ZERO),
+            None,
+            &|id| {
+                let id = id.expect("the child's identity is readable");
+                assert!(
+                    paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                        ended_unreaped(id)
+                    }),
+                    "the child ended"
+                );
+            },
+            Seams {
+                // clock: data — a seam length, not a verdict: the waiter is held back and the grace is nil, so the grace always runs out first
+                waiter_delay: Duration::from_millis(300),
+                pipe_grace: Duration::ZERO,
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(o.outcome, Outcome::Exited(s) if s.code() == Some(3)),
+            "{:?}",
+            o.outcome
+        );
     }
 
     /// Decision 699: with a stall check a silent, idle program is ended long before its guard, and one that keeps writing is never
@@ -910,7 +1040,17 @@ mod tests {
 
     #[test]
     fn a_hung_program_and_its_grandchild_are_ended_at_the_timeout() {
-        let o = run_bounded(child(Mode::Tree), Limits::new(Duration::from_millis(1500))).unwrap();
+        // The timer starts after the child has told its grandchild's pid (the callback returns first), so a slow start of this whole test
+        // binary cannot end the run before there is a pid to look for. The child never ends by itself; only the timeout does.
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let o = run_bounded_noting(
+            crate::testchild::with_ready_file(Mode::Tree, &ready),
+            // clock: expires — a program that never ends; the test asserts nothing of ours before the expiry
+            Limits::new(Duration::from_millis(300)),
+            &|id| ready_gate(&ready, id, false),
+        )
+        .unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut);
         let pid: u32 = lines(&o.stdout_text())
             .iter()
@@ -945,6 +1085,7 @@ mod tests {
         let ready = dir.path().join("ready");
         let o = run_bounded_noting(
             crate::testchild::endless_with_ready_file(&ready),
+            // clock: expires — a writer that never stops; it has written (the ready file) before the timer starts
             Limits::new(Duration::from_millis(800)).max_output(1000),
             &|_| {
                 paddock_testkit::wait_until_within(
@@ -964,7 +1105,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_left_holding_the_pipes_does_not_hang_the_run() {
-        let o = run_bounded(child(Mode::Leave), Limits::new(Duration::from_millis(800))).unwrap();
+        // The subject is the run returning, with the program's own `Exited` outcome, when the limit ends a helper that holds the pipes after
+        // the program is gone. The limit must run out (the helper never lets go), so it is a real expiry; but the program's own exit must
+        // come first, so the callback returns only after the program has ended (the timer starts then) and a slow runner cannot turn
+        // "the program exited" into a timeout. (Reading a normal exit after a timeout kill as `Exited` is the product side of this: P2.)
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let o = run_bounded_noting(
+            crate::testchild::with_ready_file(Mode::Leave, &ready),
+            // clock: expires — a helper that holds the pipes and never lets go; the program has already exited when the timer starts
+            Limits::new(Duration::from_millis(800)),
+            &|id| ready_gate(&ready, id, true),
+        )
+        .unwrap();
         assert!(
             o.success(),
             "the program itself exited cleanly: {:?}",
@@ -979,6 +1132,11 @@ mod tests {
         assert!(
             crate::testchild::is_gone(pid),
             "the helper that held the pipes was ended with the tree"
+        );
+        // The limit really ended the helper (after it is gone: one that ran out its lifetime, nothing ended it, writes this file first).
+        assert!(
+            !crate::testchild::lived_marker(&ready).exists(),
+            "the helper ran to the end of its lifetime: the limit never ended it"
         );
     }
 

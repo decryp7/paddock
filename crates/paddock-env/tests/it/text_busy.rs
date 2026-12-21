@@ -18,6 +18,27 @@ fn a_busy_file_is_tried_again_until_it_is_free() {
     assert_eq!(text_busy::retries_for("busy-then-free"), 3);
 }
 
+/// The seam of the retry: the hook runs once, in the retry of its own label, after the failed try and before the next one.
+#[test]
+fn a_hook_runs_once_between_the_failed_try_and_the_next_one() {
+    let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let o = order.clone();
+    text_busy::before_pause_for("hooked-start", move || o.lock().unwrap().push("hook"));
+    let mut calls = 0;
+    let got = retry("hooked-start", || {
+        calls += 1;
+        order.lock().unwrap().push("try");
+        if calls < 3 { Err(busy()) } else { Ok(calls) }
+    });
+    assert_eq!(got.unwrap(), 3);
+    assert_eq!(*order.lock().unwrap(), ["try", "hook", "try", "try"]);
+    // Another label's retry never runs it.
+    text_busy::before_pause_for("never-refused", || {
+        panic!("a start that is not refused runs no hook")
+    });
+    assert_eq!(retry("other", || Ok::<_, io::Error>(1)).unwrap(), 1);
+}
+
 #[test]
 fn any_other_error_returns_at_once() {
     let mut calls = 0;

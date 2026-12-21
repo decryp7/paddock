@@ -1152,6 +1152,17 @@ of the amendment of 2026-12-20.
   2026-12-13 and 2026-12-20, `ci-image/VERSION` last on 2026-11-13). ADR 0085 D8 (the digest pin) has to be built before the first app release.
 - **Guard.** The first step of bundle-app on Linux stops the job, before any step that starts `./dev`, when the image's default Rust is not the
   `channel` of rust-toolchain.toml, with one line naming the next step (rebuild the image, bump `ci-image/VERSION`). No toolchain is downloaded.
+- **The hand-over (branch `perf/bundle-linux-tool-artifact`).** With the same image and Rust the Linux legs have the plan job's hash, so the
+  plan job uploads its own `./dev` as the artifact `dev-tool-linux` (retention 1 day) and prints its hash and SHA-256 as job outputs; each leg
+  receives it with `conformance/ci/receive-artifacts.mjs` before bundle-app and sets `PADDOCK_DEV_DOWNLOAD=local`. The leg uses the file only
+  when its SHA-256 is the output's and it reports that hash as its own, and the wrapper then uses it only for a tree whose own hash is the same;
+  every other case is a warning and the leg builds its own tool. Never on a tag (both steps say so) or a release run (the plan step says so, so no hash is output and the leg step is skipped; the leg's own download rule is the tag rule only, decision 383). Trust:
+  the file is the plan job's tool, and the plan job got it from its own tool source (the main store, the CI tier or the Actions cache, the
+  same sources a `local` host leg reads), not necessarily one this run built. It is trusted exactly as far as that source and the `local` host
+  legs are (see the kept-tool item, `fix/kept-tool-not-writable`); the SHA-256 and the embedded hash only tie the leg's file to the plan job's.
+  The file is never run before its digest matches. Tags still build from source. Measured live: 108 and 116 s down to 1 and 2 s per Linux installer leg ([benchmarks](../benchmarks.md#the-plan-jobs-dev-handed-to-the-linux-installer-legs-2026-12-21-perfbundle-linux-tool-artifact)). The container's `bin` is its own and ends with the job, so,
+  unlike on a host, nothing it receives reaches another job. This supersedes "only the macOS and Windows legs use `local`" of the
+  amendment of 2026-12-20 for the Linux leg.
 - **Left as they are (not skew, for a later change).** Job-level `RUSTUP_TOOLCHAIN: stable` in garage-image jobs names the image's compiler
   until setup-rust settles the pin: `publish.yml` (two jobs), `debrief-corpus.yml`, `debrief-bench.yml` (two), `throttle-release.yml`.
   The `gates` jobs of `shell-demo-release.yml` and `workbench-demo-release.yml` moved to the CI image with the installers and set no
