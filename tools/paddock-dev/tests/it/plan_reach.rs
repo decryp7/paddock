@@ -138,6 +138,33 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
     );
 }
 
+/// Decision 861 of 2026-12-21 says the dev tool's whole row is the counting run's whenever the plan reaches `tools/paddock-dev` or `.gitea`.
+/// Whether a `.gitea`-only change plans the `paddock-dev` job is the declared input `ci-files-planner` (docs/repo-graph.toml): every
+/// workflow and every action reaches the project (the planner reads them, so its tests and goldens run), a markdown file under `.gitea`
+/// does not. A committed `.gitea` file cannot be planned in files mode, so the test reads the declaration itself; the recorded plans of two
+/// real `.gitea`-only landings (`./dev plan <base> <head>`: the ci.yml edit 4a9413ae75, the two demo release workflows aac0f0c9f2) both
+/// answered `paddockDev: true`. Control: a file the declaration leaves out does not reach it.
+#[test]
+fn graph_a_gitea_only_change_reaches_the_paddock_dev_project() {
+    use paddock_repo_graph::model::inputs::Target;
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let inputs = paddock_dev::repo_inputs::load(&root).unwrap();
+    let reaches_dev = |f: &str| {
+        inputs
+            .inputs_of(f)
+            .iter()
+            .any(|i| i.reaches.iter().any(|t| *t == Target::Project("paddock-dev".into())))
+    };
+    for f in [
+        ".gitea/workflows/ci.yml",
+        ".gitea/workflows/run-test.yml",
+        ".gitea/actions/build-env/action.yml",
+    ] {
+        assert!(reaches_dev(f), "{f} must reach the paddock-dev project (input ci-files-planner)");
+    }
+    assert!(!reaches_dev(".gitea/README.md"), "control: prose under .gitea reaches nothing");
+}
+
 /// Decision 270 (2026-12-05, option B; ER-33, ER-52): every file a declared text audit reads reaches that audit in the plan (`textAudits`),
 /// so an inactive app's test that reads it is named NOT MEASURED in CI and run by the gates. The audits come from the contracts through
 /// the accessor, the files from their `reads` (a glob is planned through a file it matches). Positive control: the list is not empty and

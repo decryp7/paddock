@@ -382,6 +382,7 @@ mod tests {
             ],
             model,
             smoke: Default::default(),
+            whole: Default::default(),
             decls: Default::default(),
             errors: Vec::new(),
             test_reads: Default::default(),

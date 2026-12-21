@@ -240,11 +240,25 @@ pub fn installer_apps(reached: &Reached, _world: &World) -> BTreeSet<String> {
         .collect()
 }
 
+/// A project that declares `graph.whole` runs its whole suite whenever anything but docs reaches it: its smoke set, its affected targets
+/// and its phase list are dropped (decision 861 of 2026-12-21). A project nothing reached stays skipped.
+pub fn apply_whole(sel: &mut BTreeMap<String, Selection>, whole: &BTreeSet<String>) {
+    for id in whole {
+        if let Some(s) = sel.get_mut(id).filter(|s| !s.skip()) {
+            s.full = true;
+            s.smoke = false;
+            s.affected.clear();
+            s.phases.clear();
+        }
+    }
+}
+
 /// The graph's plan in the rule tables' JSON shape (`plan.rs` `affected`): the project flags, the apps and their halves, the reached
 /// packages and the reasons, plus `graph` (each narrowed project's [`narrowed`] record) and `planner: "graph"`; `root` holds the root
 /// projects' contracts. Every field comes from the model: the rule tables' plan is read for nothing.
 pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, lint: &[String]) -> Value {
-    let sel = selection(reached, &world.smoke);
+    let mut sel = selection(reached, &world.smoke);
+    apply_whole(&mut sel, &world.whole);
     let runs = |id: &str| sel.get(id).is_some_and(|s| !s.skip());
     let mut out = Map::new();
     out.insert("all".into(), json!(reached.everything));

@@ -31,6 +31,8 @@ struct Fake {
     tool_by_rev: Vec<(String, String)>,
     /// The head of each branch named here, before the `heads` queue.
     head_of: Vec<(String, String)>,
+    /// Heads that are only a clean merge of their cleared commit with a commit main holds (what `Ports::merges_cleared` answers true for).
+    pure_merges: Vec<String>,
     /// The merge made for a given main (its sha), before `merge`.
     merge_by_main: Vec<(String, Result<Merge, String>)>,
     /// What the push check says it ran and skipped.
@@ -107,6 +109,7 @@ impl Default for Fake {
             prep_panics: false,
             tool_by_rev: Vec::new(),
             head_of: Vec::new(),
+            pure_merges: Vec::new(),
             merge_by_main: Vec::new(),
             push_detail: "passed".into(),
             can_fork: false,
@@ -194,6 +197,10 @@ impl Ports for Fake {
     }
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String> {
         Ok(self.holds.iter().any(|(h, m)| h == head && m == main))
+    }
+    fn merges_cleared(&mut self, head: &str, cleared: &str, _main: &str, _branch: &str) -> Result<bool, String> {
+        self.log(format!("pure-check {} {}", &head[..1], &cleared[..1]));
+        Ok(self.pure_merges.iter().any(|h| h == head))
     }
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
         self.log(format!("prepare {branch} {}", &head[..1]));
@@ -523,6 +530,45 @@ fn a_branch_at_its_cleared_head_lands_and_a_branch_with_no_head_named_starts_as_
     let mut g = Fake::default();
     let out = land_queue_cleared(&mut g, &mut ev, &["fix/x".to_string()], &[], false);
     assert!(matches!(&out[0], Ended::Landed { .. }), "{out:?}");
+}
+
+/// An earlier `land` run of the branch pushed a merge of main into it and stopped: the branch is now at that merge, not at its cleared
+/// head. When the head is only that merge (checked by content, `Ports::merges_cleared`) it is the cleared head plus main, and it lands; any
+/// other head (the control: the existing refusal test) is still refused. The same holds in a round of the landing, not only at the queue's check.
+#[test]
+fn a_head_that_is_only_a_merge_of_main_into_the_cleared_head_is_accepted_at_the_check_and_in_every_round() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        head_of: vec![("a".into(), HEAD_B.into())],
+        pure_merges: vec![HEAD_B.to_string()],
+        ..Fake::default()
+    };
+    let cleared = [("a".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["a".to_string()], &cleared, false);
+    assert!(matches!(&out[0], Ended::Landed { branch, .. } if branch == "a"), "{out:?}");
+    assert!(
+        f.calls.iter().filter(|c| c.starts_with("pure-check")).count() >= 2,
+        "asked at the queue's check and in round 1: {:?}",
+        f.calls
+    );
+    // A dry run accepts it too.
+    let (mut ev, _) = events();
+    let mut g = Fake {
+        head_of: vec![("a".into(), HEAD_B.into())],
+        pure_merges: vec![HEAD_B.to_string()],
+        ..Fake::default()
+    };
+    let out = land_queue_cleared(&mut g, &mut ev, &["a".to_string()], &cleared, true);
+    assert!(
+        !matches!(
+            &out[0],
+            Ended::Stopped {
+                kind: StopKind::Refused,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
 }
 
 /// Rule 53: the head read at the queue's check is not the head that lands. A push in the gap before the first round is read stops it.
@@ -1365,6 +1411,57 @@ fn the_next_branch_is_prepared_while_the_one_before_it_is_in_ci_and_its_prepared
     );
 }
 
+/// The branch before it changed the tool, so main's tool is now another one than the preparation's push check ran with. The prepared merge
+/// is still main plus the branch: it is pushed as it is (no second merge, merge check or numbering; before this a second merge of the same
+/// tree was made, c1fff2e47f on 9b2be3ec48's tree in land 20261221101827), and only the push check, an input that changed, runs again.
+#[test]
+fn a_changed_tool_keeps_the_prepared_merge_and_runs_only_its_push_check_again() {
+    let mut f = two_branches();
+    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
+    let (out, ev) = queue(&mut f);
+    assert!(
+        matches!(&out[1], Ended::Landed { branch, sha, .. } if branch == "b" && sha == MERGED_B),
+        "{out:?}"
+    );
+    let t = f.trace();
+    assert!(!t.contains(&"main: merge d".to_string()), "no second merge: {t:#?}");
+    assert_eq!(
+        t.iter().filter(|c| c.ends_with("push-check")).count(),
+        3,
+        "a, b prepared, and b again with the new tool: {t:#?}"
+    );
+    assert!(at(&t, "main: push-main d") < at(&t, "main: push-branch b f"), "{t:#?}");
+    let log = ev.lines().join("\n");
+    assert!(log.contains("only its push check runs again"), "{log}");
+    // Control: the same queue with an unchanged tool checks b once.
+    let mut g = two_branches();
+    let (_, _) = queue(&mut g);
+    assert_eq!(g.trace().iter().filter(|c| c.ends_with("push-check")).count(), 2);
+    // A merge-check rule the branch before it just landed binds this merge too: with the new tool the prepared merge is checked again.
+    assert!(
+        f.checked.iter().any(|m| m == &["f".repeat(40)]),
+        "b's prepared merge is checked with the new tool: {:?}",
+        f.checked
+    );
+    assert!(
+        !g.checked.iter().any(|m| m == &["f".repeat(40)]),
+        "control: an unchanged tool checks it once, when it was made: {:?}",
+        g.checked
+    );
+}
+
+/// A merge check that is red with the new tool stops the branch before its push check and before anything is pushed.
+#[test]
+fn a_changed_tool_that_turns_the_merge_check_red_stops_the_branch_before_its_push_check() {
+    let mut f = two_branches();
+    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
+    f.only_check = Err("rule N: a hunk dropped".into());
+    let (out, _) = queue(&mut f);
+    assert!(!matches!(&out[1], Ended::Landed { .. }), "{out:?}");
+    let t = f.trace();
+    assert!(!t.contains(&"main: push-branch b f".to_string()), "{t:#?}");
+}
+
 #[test]
 fn the_next_branch_is_dispatched_only_after_the_one_before_it_has_landed_and_only_one_branch_is_pushed_to_main_at_a_time() {
     let mut f = two_branches();
@@ -1441,8 +1538,12 @@ fn a_preparation_is_usable_only_for_its_branch_on_exactly_the_main_it_merged_and
         tool_head: "t2".into(),
         ..p.clone()
     };
-    let why = usable(&retooled, "b", MERGED, HEAD_B, &none).unwrap_err();
-    assert!(why.contains("changes the tool"), "{why}");
+    assert_eq!(
+        usable(&retooled, "b", MERGED, HEAD_B, &none),
+        Ok(()),
+        "a changed tool re-runs the check, not the merge"
+    );
+    assert!(tool_changed(&retooled) && !tool_changed(&p));
     let pushed = usable(&p, "b", MERGED, MAIN3, &none).unwrap_err();
     assert!(pushed.contains("pushed again"), "{pushed}");
     // A number it assigned that another branch took meanwhile makes it unusable; one nobody took does not.
@@ -1645,20 +1746,6 @@ fn a_next_branch_that_already_holds_main_has_nothing_to_prepare_and_nothing_to_m
         !t.iter()
             .any(|c| c.starts_with("prep: merge") || c.starts_with("main: push-branch b")),
         "{t:#?}"
-    );
-}
-
-#[test]
-fn a_prepared_push_check_is_refused_when_the_branch_before_it_changes_the_tool() {
-    let mut f = two_branches();
-    // Main's tool is t1 now; at the head of the branch being landed it is t2: the push check ran with the old tool.
-    f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
-    let (out, ev) = queue(&mut f);
-    assert!(landed(&out, "b"), "{out:?}");
-    assert!(log_of(&ev).contains("changes the tool"), "{}", log_of(&ev));
-    assert!(
-        f.trace().contains(&"main: merge d".to_string()),
-        "merged and checked again with the new tool"
     );
 }
 
