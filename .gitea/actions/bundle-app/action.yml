@@ -95,6 +95,8 @@ runs:
       shell: bash
       env:
         CI: "true"
+        # This step runs package code, which needs no cache token (tools/paddock-dev/tests/it/job_credentials.rs).
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
         BUNDLES: ${{ inputs.bundles }}
       run: |
@@ -106,6 +108,7 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: bash scripts/demo/verify-macos.sh "$APP"
 
