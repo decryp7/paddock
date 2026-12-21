@@ -1955,6 +1955,8 @@ fn window_note(ports: &mut dyn Ports, ev: &mut Events, branch: &str) {
 const MAX_OUTAGE_WAITS: usize = 3;
 
 fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
+    // The run id as a field of its own: `./dev runs open` finds the landing that waited on a run by it.
+    ev.run(branch, run);
     let next = format!(
         "run `./dev land {branch}` again: it finds run {run} and waits on it while it runs, or reuses it when it is green (never a second run); or read it with `./dev wait --ci-run {run} --max <duration>`"
     );
