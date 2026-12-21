@@ -259,6 +259,16 @@ mod tests {
     use super::*;
 
     fn ask(server: &BrokenServer, limit: Duration) -> (Vec<u8>, Option<std::io::ErrorKind>) {
+        ask_until(server, limit, |_| false)
+    }
+
+    /// Sends a request and reads until the stream ends, fails, or `done` says the answer is whole (a server that keeps the
+    /// connection open after its answer would otherwise be read until `limit`).
+    fn ask_until(
+        server: &BrokenServer,
+        limit: Duration,
+        done: impl Fn(&[u8]) -> bool,
+    ) -> (Vec<u8>, Option<std::io::ErrorKind>) {
         let mut c = TcpStream::connect(server.addr()).expect("connects");
         c.set_read_timeout(Some(limit)).unwrap();
         c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
@@ -267,7 +277,12 @@ mod tests {
         loop {
             match c.read(&mut b) {
                 Ok(0) => return (got, None),
-                Ok(n) => got.extend_from_slice(&b[..n]),
+                Ok(n) => {
+                    got.extend_from_slice(&b[..n]);
+                    if done(&got) {
+                        return (got, None);
+                    }
+                }
                 Err(e) => return (got, Some(e.kind())),
             }
         }
@@ -342,7 +357,7 @@ mod tests {
             bytes: 3,
         });
         // Read to the end of the answer: a starved server thread only delays the next byte, a hang bound is all the client needs.
-        let (got, _) = ask(&s, crate::wait::HANG_GUARD);
+        let (got, _) = ask_until(&s, crate::wait::HANG_GUARD, |g| g.ends_with(b"xxx"));
         let text = String::from_utf8_lossy(&got).to_string();
         assert!(
             text.starts_with("HTTP/1.1 200 OK") && text.ends_with("xxx"),
