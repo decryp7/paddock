@@ -103,7 +103,7 @@ fn a_workflow_action_or_contract_that_grows_shell_is_one_unwaivable_growth_findi
         );
     }
     let m = messages(&r).join("\n");
-    assert!(m.contains("a.yml: 3 inline shell line(s)") && m.contains("(merge base"), "{m}");
+    assert!(m.contains("a.yml: 3 inline shell unit(s)") && m.contains("(merge base"), "{m}");
     assert!(m.contains("paddock.ci.json: 2 shell operator(s)"), "{m}");
 }
 
@@ -158,4 +158,58 @@ fn a_contract_that_does_not_parse_is_broken_and_a_missing_base_is_not_measured_i
         local.findings.iter().all(|f| f.severity != Severity::Error),
         "outside CI it only warns"
     );
+}
+
+#[test]
+fn a_line_that_gains_an_operator_is_growth_with_the_same_line_count_and_folding_does_not_shrink() {
+    let d = tree(&[(WF, workflow(&["a", "b"]))], &[(WF, workflow(&["a", "b && c"]))]);
+    let r = run(d.path(), "main", false);
+    assert_eq!(r.findings.len(), 1, "{:?}", messages(&r));
+    assert!(messages(&r)[0].contains("3 inline shell unit(s)"), "{:?}", messages(&r));
+    // ten lines folded into one with `;` are still ten units: no growth, and no credit either
+    let ten: Vec<String> = (0..10).map(|i| format!("c{i}")).collect();
+    let refs: Vec<&str> = ten.iter().map(String::as_str).collect();
+    let d = tree(&[(WF, workflow(&refs))], &[(WF, workflow(&[&ten.join("; ")]))]);
+    assert!(run(d.path(), "main", false).findings.is_empty());
+    let d = tree(
+        &[(WF, workflow(&refs))],
+        &[(WF, workflow(&[&format!("{}; extra", ten.join("; "))]))],
+    );
+    assert_eq!(run(d.path(), "main", false).findings.len(), 1, "one more command is one more unit");
+}
+
+#[test]
+fn a_template_and_a_listed_script_are_counted_and_an_unreadable_base_file_is_not_measured_alone() {
+    let list = r#"{"allow":[{"path":"conformance/ci/x.sh"}]}"#.to_string();
+    let base = [
+        ("conformance/tooling-files.json", list.clone()),
+        ("conformance/ci/x.sh", "set -e\necho a\n".to_string()),
+        (".gitea/templates/t.yml", workflow(&["one"])),
+        (CONTRACT, "{ not json".to_string()),
+        (WF, workflow(&["one"])),
+    ];
+    let now = [
+        ("conformance/tooling-files.json", list),
+        ("conformance/ci/x.sh", "set -e\necho a\necho b\n".to_string()),
+        (".gitea/templates/t.yml", workflow(&["one", "two"])),
+        (CONTRACT, contract(&["a | b"], "p")),
+        (WF, workflow(&["one", "two"])),
+    ];
+    let d = tree(&base, &now);
+    let r = run(d.path(), "main", true);
+    let m = messages(&r).join("\n");
+    // the script, the template and the workflow grew; the contract's base cannot be read as JSON: not measured for that file only
+    assert_eq!(r.findings.len(), 4, "{m}");
+    assert!(
+        m.contains("x.sh: 3 script line unit(s)")
+            && m.contains("t.yml: 2 inline shell unit(s)")
+            && m.contains("a.yml: 2 inline shell unit(s)"),
+        "{m}"
+    );
+    let nm: Vec<_> = r
+        .findings
+        .iter()
+        .filter(|f| f.outcome.map(|o| o.name()) == Some("not-measured"))
+        .collect();
+    assert!(nm.len() == 1 && nm[0].file == CONTRACT, "{m}");
 }
