@@ -48,6 +48,100 @@ fn configs() -> Vec<(String, Value)> {
     out
 }
 
+/// Dyno's contract as it was on main from 2026-11-09 to 2026-12-20: `rustChecks` on lines 22 and 40 (conformance/test/core.test.mjs
+/// holds the JavaScript readers to the same file).
+const KEY_TWICE: &str = "conformance/test/fixtures/contract-key-twice.json";
+
+#[test]
+fn the_readers_refuse_a_contract_that_holds_a_key_twice_with_the_file_the_key_and_the_line() {
+    use paddock_dev::ci_run::contract;
+    let old = read(KEY_TWICE);
+    let says = |why: &str| {
+        ["line 40", "`rustChecks`", "line 22"]
+            .iter()
+            .all(|w| why.replace('"', "`").contains(w))
+    };
+
+    // What runs the commands of a phase.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("apps/dyno")).unwrap();
+    std::fs::write(dir.path().join("apps/dyno/paddock.ci.json"), &old).unwrap();
+    for why in [
+        contract::load(dir.path(), "dyno").unwrap_err(),
+        contract::of_workspace(dir.path(), "apps/dyno").unwrap_err(),
+    ] {
+        assert!(why.starts_with("apps/dyno/paddock.ci.json") && says(&why), "{why}");
+    }
+    // The CI model, which the push and CI read for every contract.
+    let mut src = paddock_dev::gates::ci::Sources::default();
+    src.contracts.insert("dyno".into(), old.clone());
+    src.root_contracts.insert("crates".into(), old);
+    let problems = paddock_dev::gates::ci::build(&src).problems;
+    for file in ["apps/dyno/paddock.ci.json", "crates/paddock.ci.json"] {
+        assert!(problems.iter().any(|(f, why)| f == file && says(why)), "{file}: {problems:?}");
+    }
+}
+
+/// The table `parseContract` is held to as well (conformance/test/core.test.mjs).
+const KEY_CASES: &str = "conformance/contract-key-cases.json";
+
+#[test]
+fn the_shared_case_table_gives_the_same_answers_as_the_javascript_reader() {
+    use paddock_dev::ci_run::contract::parse_text;
+    let table = json(KEY_CASES);
+    let cases = |list: &str| {
+        let cases = table[list].as_array().unwrap_or_else(|| panic!("{KEY_CASES} has no {list}"));
+        assert!(!cases.is_empty(), "{list}");
+        cases.clone()
+    };
+    for case in cases("refused") {
+        let text = case["text"].as_str().unwrap();
+        let says = format!(
+            "line {}: the key {} is already on line {} of the same object",
+            case["line"],
+            case["key"].as_str().unwrap(),
+            case["first"]
+        );
+        let why = parse_text(text).unwrap_err();
+        assert!(why.starts_with(&says), "{text}: {why}");
+    }
+    for case in cases("accepted") {
+        let text = case.as_str().unwrap();
+        assert_eq!(parse_text(text).unwrap(), serde_json::from_str::<Value>(text).unwrap(), "{text}");
+    }
+    for case in cases("invalid") {
+        assert!(
+            parse_text(case.as_str().unwrap()).unwrap_err().starts_with("not valid JSON"),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn live_no_contract_holds_a_key_twice_and_dynos_two_lists_are_one() {
+    let contracts: Vec<String> = tracked().into_iter().filter(|f| f.ends_with("paddock.ci.json")).collect();
+    assert!(contracts.contains(&"apps/dyno/paddock.ci.json".to_string()), "{contracts:?}");
+    for f in contracts {
+        paddock_dev::ci_run::contract::parse(&f, &read(&f)).unwrap_or_else(|why| panic!("{why}"));
+    }
+    // Both lists of the old file, in its order.
+    let old = read(KEY_TWICE);
+    let lists: Vec<Value> = old
+        .split("\"rustChecks\": ")
+        .skip(1)
+        .map(|rest| {
+            serde_json::Deserializer::from_str(rest)
+                .into_iter::<Value>()
+                .next()
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let both: Vec<Value> = lists.iter().flat_map(|l| l.as_array().unwrap().clone()).collect();
+    assert_eq!((lists.len(), both.len()), (2, 4));
+    assert_eq!(json("apps/dyno/paddock.ci.json")["rustChecks"], Value::Array(both));
+}
+
 #[test]
 fn every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_exist() {
     let tracked = tracked();

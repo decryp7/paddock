@@ -1489,6 +1489,21 @@ status = "built"
   delete_by = "v0.5.0"
   note = "The commit-msg hook, `commit-lint --range` and C23 run in Node before any binary is built. One case table, conformance/reland-cases.json, is read by both test suites (the Rust test the_shared_case_table_gives_the_same_answers_as_the_javascript_rule and the c23-commit-lint test 're-land rule'), so a case one side fails is a drift. Goes when commit-lint moves into `./dev` (docs/plans/ci-in-rust.md, WP-9)."
 
+[[mechanism]]
+id = "contract-key-twice"
+title = "Reading a CI contract (paddock.ci.json) of this tree: a key that one object holds twice is refused with both lines"
+canonical = "tools/paddock-dev"
+paths = ["tools/paddock-dev/src/ci_run/contract.rs"]
+symbols = ["item:parse_text", "item:parse"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/util/fs.mjs"]
+  symbols = ["item:parseContract"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The JavaScript checks read the contract in Node. One case table, conformance/contract-key-cases.json, is read by both test suites (tools/paddock-dev/tests/it/contracts.rs and conformance/test/core.test.mjs), so a case one side fails is a drift. Goes when the last JavaScript check that reads a contract is in `./dev` (ADR 0022)."
+
 # =====================================================================================================================
 # The conformance check host (ADR 0022 amendment 2026-11-19, pair P3 of docs/research/2026-11-18-tool-twin-pairs.md)
 # =====================================================================================================================

@@ -127,6 +127,7 @@ pub mod plan_cmd;
 pub mod plan_gitea;
 pub mod plan_repo;
 pub mod plan_since;
+pub mod plan_whole_tree;
 pub mod port;
 pub mod port_retire;
 pub mod pr;

@@ -26,7 +26,7 @@
 //! other way, the branch was pushed again) the next branch is merged again onto the real main, as before. The next branch's push and its
 //! CI dispatch come after, so its counting run is on its exact final merged commit and only one branch is pushed to main at a time (ER-8).
 //!
-//! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests are shown as
+//! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests and `conformance-tests` are shown as
 //! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
 //!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
@@ -344,16 +344,16 @@ pub trait Ports {
     /// The rule numbers taken on `origin/main` and on every open branch of origin now, read live with the one bulk reader
     /// ([`crate::rules_number::taken_numbers`]); `Err` when they cannot be read, so a number is never judged free by a partial read (ER-33).
     fn taken_rule_numbers(&mut self) -> Result<std::collections::BTreeSet<u32>, String>;
-    /// Every merge of main in `head`'s history since the fork point (a merged sub-branch's own merge of main included) (a merge commit whose second parent `main` already holds),
-    /// newest first: what the merge check runs on when the branch already holds main. Empty when there is none.
-    fn main_merges(&mut self, head: &str, main: &str) -> Result<Vec<String>, String>;
+    /// The merges `head` adds that `main` does not hold, oldest first, selected by the one function a push's `merge-check` row shares
+    /// ([`crate::merge_check::merges_not_in`]): what the merge check runs on when the branch already holds main. Empty when there is none.
+    fn merges_to_check(&mut self, head: &str, main: &str) -> Result<Vec<String>, String>;
     /// Whether a recorded green pre-push of exactly `head` stands for the landing push check (`main` is its base; a record of the land set
     /// counts; a head that changes the tool itself never does): a line naming the record, or `None`.
     fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String>;
-    /// The merge check of one merge of main that is not the checkout's head (a commit may follow it), without the generator checks: they
-    /// read the checkout, which is the merge itself only on the merge path.
-    fn merge_check_only(&mut self, merge: &str) -> Result<(), String>;
-    /// The push check of `head` with main's tool binary (the fast rows; the host tests are left to the landing CI run and said so):
+    /// The merge check of these merges in one call (`./dev merge check <merge>... --no-generators`), whatever the checkout is: the
+    /// generator checks read the checkout, which is a merge result only on the merge path.
+    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String>;
+    /// The push check of `head` with main's tool binary (the fast rows; the host tests and `conformance-tests` are left to the landing CI run and said so):
     /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<String, String>;
     /// Pushes `head` to `branch` (a fast-forward, never forced).
@@ -774,7 +774,7 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
             make_ready(ports, ev, branch, &main, &head)?;
             // No merge to make, but the branch's own merge of main is checked all the same (a bad resolution there reaches main as it
             // is), the NEW- rules are numbered, and the push check runs unless a recorded green pre-push covers exactly this commit.
-            holds_merge_check(ports, ev, branch, &main, &head)?;
+            check_added_merges(ports, ev, branch, &main, &head, None)?;
             let numbered = number_rules(ports, ev, branch, &head)?.head;
             let numbered = release_growth(ports, ev, branch, &main, &numbered)?;
             if numbered != head {
@@ -1019,6 +1019,8 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
             })
         },
     )?;
+    // The branch's older merges (a merge of main it made earlier, a merged sub-branch) are read as the push row reads them.
+    check_added_merges(ports, ev, branch, main, &head, Some(&head))?;
     // The NEW- rules are numbered on the merged tree before the push check, so the checked head is the one that lands.
     let numbering = number_rules(ports, ev, branch, &head)?;
     let head = release_growth(ports, ev, branch, main, &numbering.head)?;
@@ -1122,37 +1124,44 @@ fn publish(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> 
     push_branch(ports, ev, branch, head)
 }
 
-/// The merge check of a branch that already holds main: on every merge of main on its first-parent line since the fork point (each is read
-/// against both parents; without the generator checks, which need the checkout to be the merge). A branch with none has no merge to read.
-fn holds_merge_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<(), Stop> {
-    let merges = ports.main_merges(head, main).map_err(not_measured(Step::MergeCheck))?;
+/// The merge check of every merge the branch adds that main does not hold (the push row's own selection), read against both parents in one
+/// call, without the generator checks, which need the checkout to be the merge. `except` is a merge already checked on its own (the one
+/// `land` just made, with generators). A branch with none has no merge to read. Run on both paths: a branch that holds main, and one that
+/// main was merged into, whose older merges would otherwise turn red only at the push to main, after the full CI run.
+fn check_added_merges(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    branch: &str,
+    main: &str,
+    head: &str,
+    except: Option<&str>,
+) -> Result<(), Stop> {
+    let mut merges = ports.merges_to_check(head, main).map_err(not_measured(Step::MergeCheck))?;
+    merges.retain(|m| Some(m.as_str()) != except);
     if merges.is_empty() {
         ev.note(&format!(
-            "{branch} holds main {} with no merge of main since its fork point: no merge to check",
+            "{branch} adds no merge that main {} lacks besides the one checked on its own: no older merge to check",
             short(main)
         ));
         return Ok(());
     }
-    for merge in &merges {
-        traced(
-            ports,
-            ev,
-            Step::MergeCheck,
-            branch,
-            &format!("merge check {} (a merge of main in the branch) against both parents", short(merge)),
-            |p| {
-                p.merge_check_only(merge).map(|()| ((), "clean".into())).map_err(|e| {
-                    stop(
-                        Step::MergeCheck,
-                        StopKind::Red,
-                        e,
-                        "the merge check found a dropped hunk, test or revert in the branch's merge of main: the branch's author answers it; nothing was pushed",
-                    )
-                })
-            },
-        )?;
-    }
-    Ok(())
+    traced(
+        ports,
+        ev,
+        Step::MergeCheck,
+        branch,
+        &format!("merge check of {} merge(s) the branch adds (against both parents)", merges.len()),
+        |p| {
+            p.merge_check_only(&merges).map(|()| ((), "clean".into())).map_err(|e| {
+                stop(
+                    Step::MergeCheck,
+                    StopKind::Red,
+                    e,
+                    "the merge check found a dropped hunk, test or revert in a merge of the branch: the branch's author answers it; nothing was pushed",
+                )
+            })
+        },
+    )
 }
 
 /// The push check of an unchanged head, skipped only when a recorded green pre-push covers exactly this commit (said in the log).
@@ -1169,7 +1178,7 @@ fn recorded_or_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, mai
     }
 }
 
-/// The push check of `head` with main's tool: the fast rows; the host tests are the landing run's (decision 788 b).
+/// The push check of `head` with main's tool: the fast rows; the host tests and `conformance-tests` are the landing run's (decision 788 b).
 fn push_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
     traced(
         ports,
@@ -1177,7 +1186,7 @@ fn push_check(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) 
         Step::PushCheck,
         branch,
         &format!(
-            "push check of {} with main's tool (fast rows; the host tests are the landing run's)",
+            "push check of {} with main's tool (fast rows; the host tests and conformance-tests are the landing run's)",
             short(head)
         ),
         |p| {

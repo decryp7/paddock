@@ -215,6 +215,8 @@ function scriptRepo({ installed, cargoAbout, jsonConfig = false }) {
   mkdirSync(join(root, 'scripts'));
   copyFileSync(join(PADDOCK, 'scripts/notices.sh'), join(root, 'scripts/notices.sh'));
   cpSync(join(PADDOCK, 'conformance/src/notices'), join(root, 'conformance/src/notices'), { recursive: true });
+  mkdirSync(join(root, 'conformance/src/util'), { recursive: true });
+  copyFileSync(join(PADDOCK, 'conformance/src/util/fs.mjs'), join(root, 'conformance/src/util/fs.mjs'));
   mkdirSync(join(root, 'conformance/bin'), { recursive: true });
   copyFileSync(join(PADDOCK, 'conformance/bin/paddock-notices.mjs'), join(root, 'conformance/bin/paddock-notices.mjs'));
   if (installed) {

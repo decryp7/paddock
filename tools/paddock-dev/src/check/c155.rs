@@ -245,6 +245,7 @@ impl C155 {
         }
         let old: std::cell::RefCell<BTreeSet<String>> = Default::default();
         let entries_of = |text: &str| -> Option<Vec<String>> {
+            // An older commit's contract: parsed leniently (`contract::parse_text` says why).
             let v: serde_json::Value = serde_json::from_str(text).ok()?;
             let parsed = Exceptions::parse(&v, w.contract).ok()?;
             let keys = parsed.map(|e| removal_keys(&e)).unwrap_or_default();
@@ -482,7 +483,7 @@ impl Check for C155 {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for (root, contract) in os_placement::workspaces(&files) {
             let Some(text) = ctx.read(&contract) else { continue };
-            let value: serde_json::Value = match serde_json::from_str(&text) {
+            let value: serde_json::Value = match crate::ci_run::contract::parse_text(&text) {
                 Ok(v) => v,
                 Err(e) => {
                     findings.push(Finding::error(
@@ -490,7 +491,7 @@ impl Check for C155 {
                         RULE,
                         &contract,
                         1,
-                        format!("[bad-contract] not valid JSON: {e}"),
+                        format!("[bad-contract] {e}"),
                         "Fix the file.",
                     ));
                     continue;
