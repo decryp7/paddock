@@ -24,8 +24,8 @@ use paddock_jobs::time::{Clock, Deadline, SystemClock};
 use std::cell::Cell;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long a client has for its `Hello` and a host for its `Welcome`.
@@ -91,30 +91,65 @@ impl Connection {
     }
 }
 
+/// What a handshake asks between slices of its wait: the caller's word that the peer is still worth waiting for (a launch's start
+/// judge). An `Err` ends the handshake with that error.
+pub(crate) type Judge<'a> = &'a mut (dyn FnMut() -> Result<(), IpcError> + Send);
+
 /// Runs `f` on `stream` with a watchdog on `clock`: when `limit` passes first, the stream is closed (the blocked read
-/// ends) and the result is [`IpcError::Timeout`].
+/// ends) and the result is [`IpcError::Timeout`]. With a `judge`, the watchdog waits in [`ACCEPT_SLICE`] steps and asks it after
+/// each: its `Err` closes the stream and is the result, so a start that stalls is called so before the limit.
 fn bounded<T>(
     stream: &mut Stream,
     clock: &Arc<dyn Clock>,
     limit: Duration,
+    judge: Option<Judge<'_>>,
     f: impl FnOnce(&mut Stream) -> Result<T, IpcError>,
 ) -> Result<T, IpcError> {
     let closer = stream.closer()?;
     let done = CancelToken::new();
-    let fired = Arc::new(AtomicBool::new(false));
-    let (clock, d, flag) = (clock.clone(), done.clone(), fired.clone());
-    let watchdog = std::thread::Builder::new()
-        .name("paddock-ipc-handshake-watchdog".into())
-        .spawn(move || {
-            if clock.wait(limit, &d).is_ok() {
-                flag.store(true, Ordering::SeqCst);
-                closer.close();
-            }
-        })
-        .map_err(|e| IpcError::Spawn(format!("cannot start a handshake watchdog: {e}")))?;
-    let result = f(stream);
-    done.cancel();
-    paddock_proc::cleanup::join_warn("the handshake watchdog", watchdog);
+    let fired = AtomicBool::new(false);
+    let verdict: Mutex<Option<IpcError>> = Mutex::new(None);
+    let end = Deadline::after(clock.clone(), limit);
+    let result = std::thread::scope(|scope| {
+        let watchdog = std::thread::Builder::new()
+            .name("paddock-ipc-handshake-watchdog".into())
+            .spawn_scoped(scope, || {
+                let mut judge = judge;
+                loop {
+                    let left = end.remaining().unwrap_or(Duration::MAX);
+                    if left.is_zero() {
+                        fired.store(true, Ordering::SeqCst);
+                        closer.close();
+                        return;
+                    }
+                    let step = if judge.is_some() {
+                        left.min(ACCEPT_SLICE)
+                    } else {
+                        left
+                    };
+                    if clock.wait(step, &done).is_err() {
+                        return;
+                    }
+                    if let Some(judge) = judge.as_mut()
+                        && let Err(e) = judge()
+                    {
+                        *verdict.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
+                        closer.close();
+                        return;
+                    }
+                }
+            })
+            .map_err(|e| IpcError::Spawn(format!("cannot start a handshake watchdog: {e}")))?;
+        let result = f(stream);
+        done.cancel();
+        if watchdog.join().is_err() {
+            log::warn!(target: "paddock_ipc", "the handshake watchdog panicked");
+        }
+        Ok::<_, IpcError>(result)
+    })?;
+    if let Some(e) = verdict.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        return Err(e);
+    }
     if fired.load(Ordering::SeqCst) {
         return Err(IpcError::Timeout);
     }
@@ -226,7 +261,21 @@ impl Authenticator {
         pid: Option<u32>,
     ) -> Result<Connection, IpcError> {
         let uid = Stream::peer_uid(&stream);
-        self.authenticate_with_uid(stream, os_pid, pid, uid)
+        self.authenticate_with_uid(stream, os_pid, pid, uid, None)
+    }
+
+    /// [`Authenticator::authenticate`] where `judge` is asked between short slices of the wait for the hello (a launch's start
+    /// judge): its `Err` ends the handshake with that error, so a child that stalls after it connected is called so within
+    /// the limit, not after it.
+    pub(crate) fn authenticate_judged(
+        &self,
+        stream: Stream,
+        os_pid: Option<u32>,
+        pid: Option<u32>,
+        judge: Judge<'_>,
+    ) -> Result<Connection, IpcError> {
+        let uid = Stream::peer_uid(&stream);
+        self.authenticate_with_uid(stream, os_pid, pid, uid, Some(judge))
     }
 
     /// [`Authenticator::authenticate`] with the user id taken from `credentials`. **Test support**: it lets the caller say
@@ -239,7 +288,7 @@ impl Authenticator {
         pid: Option<u32>,
         credentials: &dyn PeerCredentials,
     ) -> Result<Connection, IpcError> {
-        self.authenticate_with_uid(stream, os_pid, pid, credentials.peer_uid())
+        self.authenticate_with_uid(stream, os_pid, pid, credentials.peer_uid(), None)
     }
 
     fn authenticate_with_uid(
@@ -248,11 +297,12 @@ impl Authenticator {
         os_pid: Option<u32>,
         pid: Option<u32>,
         peer_uid: Option<u32>,
+        judge: Option<Judge<'_>>,
     ) -> Result<Connection, IpcError> {
         self.at_act_gate(&stream);
         let started = std::time::Instant::now();
         let sent = Cell::new(ReasonOutcome::Unsent);
-        let result = self.authenticate_inner(stream, os_pid, pid, peer_uid, &sent);
+        let result = self.authenticate_inner(stream, os_pid, pid, peer_uid, judge, &sent);
         // A refused or lost handshake is the end of a connection: its one line (WP-7). An accepted one ends later, in the peer.
         if let Err(e) = &result {
             crate::endlog::log_handshake_end(&self.name, started, e, sent.get());
@@ -266,6 +316,7 @@ impl Authenticator {
         os_pid: Option<u32>,
         pid: Option<u32>,
         peer_uid: Option<u32>,
+        judge: Option<Judge<'_>>,
         sent: &Cell<ReasonOutcome>,
     ) -> Result<Connection, IpcError> {
         // Before anything is read: a client of another account never gets to present a token.
@@ -278,7 +329,16 @@ impl Authenticator {
             );
             return Err(e);
         }
-        let checked = bounded(&mut stream, &self.clock, self.timeout, |s| {
+        // Before the hello wait starts: a connection the OS says is not the process this host started is refused at once.
+        if let (Some(os), Some(expected)) = (os_pid, pid)
+            && os != expected
+        {
+            self.refuse(&mut stream, codes::AUTH, "wrong process", sent);
+            return Err(IpcError::Auth(format!(
+                "expected process {expected}, the OS reports {os}"
+            )));
+        }
+        let checked = bounded(&mut stream, &self.clock, self.timeout, judge, |s| {
             self.check_hello(s, os_pid, pid, sent)
         });
         let (protocol, claimed) = match checked {
@@ -559,22 +619,34 @@ impl Host {
         timeout: Duration,
         alive: &mut dyn FnMut() -> Result<(), IpcError>,
     ) -> Result<Connection, IpcError> {
+        let (stream, os_pid) = self.accept_stream_on(clock, timeout, alive)?;
+        self.auth.authenticate(stream, os_pid, pid)
+    }
+
+    /// The first half of [`Host::accept_while_on`]: waits (on `clock`, calling `alive` between slices) for one client to connect,
+    /// without authenticating it. A launch authenticates it with [`Authenticator::authenticate_judged`], so it knows which phase
+    /// ran out.
+    pub(crate) fn accept_stream_on(
+        &mut self,
+        clock: &Arc<dyn Clock>,
+        timeout: Duration,
+        alive: &mut dyn FnMut() -> Result<(), IpcError>,
+    ) -> Result<(Stream, Option<u32>), IpcError> {
         let deadline = Deadline::after(clock.clone(), timeout);
-        let (stream, os_pid) = loop {
+        loop {
             alive()?;
             if deadline.passed() {
                 return Err(IpcError::Timeout);
             }
             match self.listener.accept(ACCEPT_SLICE) {
-                Ok(accepted) => break accepted,
+                Ok(accepted) => return Ok(accepted),
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
                 Err(e) => {
                     self.turn_away(&e);
                     return Err(e.into());
                 }
             }
-        };
-        self.auth.authenticate(stream, os_pid, pid)
+        }
     }
 }
 
@@ -617,7 +689,7 @@ impl Client {
         clock: &Arc<dyn Clock>,
         timeout: Duration,
     ) -> Result<Connection, IpcError> {
-        let mut stream = Stream::connect(endpoint, HANDSHAKE_TIMEOUT)?;
+        let mut stream = Stream::connect(endpoint, timeout)?;
         // Before the token leaves this process: the one answering must run as this account (rule 53: a discovery file only
         // hints; a listener planted by another account must not receive the token). On Windows the server process's token says whose
         // it is (`GetNamedPipeServerProcessId`), not the pipe's access list.
@@ -635,7 +707,7 @@ impl Client {
             token: *token.as_bytes(),
             pid: std::process::id(),
         };
-        let answer = bounded(&mut stream, clock, timeout, |s| {
+        let answer = bounded(&mut stream, clock, timeout, None, |s| {
             frame::write_frame(s, &hello, limit).map_err(|e| IpcError::Closed(e.to_string()))?;
             match frame::read_frame(s, limit) {
                 Ok(Frame::Welcome { protocol, .. }) => Ok(protocol),

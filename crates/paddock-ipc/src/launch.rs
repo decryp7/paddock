@@ -322,7 +322,9 @@ fn start_host(spec: &ChildSpec) -> Result<Host, IpcError> {
 }
 
 /// Starts the child of `spec`, writes its bootstrap, and waits for it to connect: until it exits, or makes no progress for
-/// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. On any failure the child's tree is ended.
+/// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. The same judge is asked
+/// while the connected child's hello is awaited, so only a child that never answers waits out the hang guard (300 s); a connection from
+/// another process is refused at once. On any failure the child's tree is ended.
 pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcError> {
     let mut host = start_host(spec)?;
     let mut cmd = paddock_proc::command(&spec.program);
@@ -390,9 +392,10 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
         spec.start_spin
             .unwrap_or_else(|| default_spin(spec.start_timeout, cores())),
     );
-    // The accept's own deadline is only the hang guard, on the peer's clock like the rest of the launch: a start ends by the
-    // child's exit or by the judge's word that it is stuck (a paused child waits).
-    let conn = host.accept_while_on(&spec.peer.clock, Some(pid), HANG_GUARD, &mut || {
+    // The deadlines are only the hang guard, on the peer's clock like the rest of the launch: a start ends by the child's exit or
+    // by the judge's word that it is stuck (a paused child waits). The same judge is asked while the child's hello is awaited
+    // after it connected, so a child that stalls there is called so within the limit.
+    let mut judge = || {
         if !process.is_running() {
             return Err(IpcError::Spawn(format!(
                 "{label} exited before it connected"
@@ -400,7 +403,26 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
         }
         let liveness = child_id.map_or(Liveness::Running, |id| liveness_of(id, None));
         look.look(liveness, || cpu_of(child_id))
-    })?;
+    };
+    let (stream, os_pid) = host
+        .accept_stream_on(&spec.peer.clock, HANG_GUARD, &mut judge)
+        .map_err(|e| match e {
+            IpcError::Timeout => IpcError::Spawn(format!(
+                "{label} did not connect within {} s",
+                HANG_GUARD.as_secs()
+            )),
+            e => e,
+        })?;
+    let conn = host
+        .authenticator()
+        .authenticate_judged(stream, os_pid, Some(pid), &mut judge)
+        .map_err(|e| match e {
+            IpcError::Timeout => IpcError::Spawn(format!(
+                "{label} connected but sent no hello within {} s",
+                HANG_GUARD.as_secs()
+            )),
+            e => e,
+        })?;
     let peer = Peer::start(conn, handler, spec.peer.clone())?;
     Ok(Child {
         process: Mutex::new(process),
@@ -534,36 +556,121 @@ mod tests {
         assert!(!m.contains("exited"), "{m}");
     }
 
-    /// A child that connected and is slow to say hello (a loaded machine) is not timed out at the general handshake limit.
-    #[test]
-    fn a_connected_child_is_not_timed_out_at_the_general_handshake_limit() {
+    /// What the launch's handshake tests share: a host on a fake clock, a client that connected and says nothing, and the
+    /// authenticator that waits for its hello.
+    struct Silent {
+        clock: paddock_jobs::time::FakeClock,
+        auth: crate::handshake::Authenticator,
+        stream: Option<crate::endpoint::Stream>,
+        held: Option<crate::endpoint::Stream>,
+    }
+
+    fn silent_child() -> Silent {
         use crate::endpoint::Stream;
-        use crate::handshake::HANDSHAKE_TIMEOUT;
-        use paddock_jobs::time::FakeClock;
-        let clock = FakeClock::new();
+        let clock = paddock_jobs::time::FakeClock::new();
         let mut spec = ChildSpec::new("unused", "the test child");
         spec.peer.clock = Arc::new(clock.clone());
         let mut host = start_host(&spec).unwrap();
-        // The child has connected and has not said hello yet.
-        let silent = Stream::connect(host.endpoint(), HANG_GUARD).unwrap();
-        let on: Arc<dyn Clock> = Arc::new(clock.clone());
-        let accepting = std::thread::spawn(move || {
-            host.accept_while_on(&on, None, HANG_GUARD, &mut || Ok(()))
-                .map(drop)
+        let client = Stream::connect(host.endpoint(), HANG_GUARD).unwrap();
+        let (accepted, _) = host.accept_raw(HANG_GUARD).unwrap();
+        Silent {
+            clock,
+            auth: host.authenticator(),
+            stream: Some(accepted),
+            held: Some(client),
+        }
+    }
+
+    /// A short real-time guard for a precondition only (the handshake's wait has started), so code that never waits fails at once.
+    // conformance: expiry-under-test — a precondition guard, not a verdict
+    const PRECONDITION: Duration = Duration::from_secs(10);
+
+    /// A child that connected and is slow to say hello (a loaded machine) is not timed out at the general handshake limit.
+    #[test]
+    fn a_connected_child_is_not_timed_out_at_the_general_handshake_limit() {
+        use crate::handshake::HANDSHAKE_TIMEOUT;
+        let mut c = silent_child();
+        let (looked_tx, looked) = std::sync::mpsc::channel();
+        let (auth, stream) = (c.auth.clone(), c.stream.take().unwrap());
+        let ended = std::thread::spawn(move || {
+            auth.authenticate_judged(stream, None, None, &mut move || {
+                let _ = looked_tx.send(());
+                Ok(())
+            })
+            .map(drop)
         });
         assert!(
-            clock.wait_for_started(1, HANG_GUARD),
-            "the handshake is being waited for"
+            c.clock.wait_for_started(1, PRECONDITION),
+            "the hello wait started"
         );
-        clock.advance(HANDSHAKE_TIMEOUT * 3);
-        // Read from the clock's state, not from a thread's timing: the handshake's wait is not due.
+        c.clock.advance(HANDSHAKE_TIMEOUT * 3);
+        // The first slice ended and was judged; the wait goes on in the next slice, due at 50 ms past now, not at 10 s.
+        looked.recv_timeout(PRECONDITION).unwrap();
+        assert!(c.clock.wait_for_started(2, PRECONDITION), "it waits on");
         assert_eq!(
-            clock.pending(),
+            c.clock.pending(),
             1,
-            "the handshake limit is the hang guard, not the general one"
+            "the hello wait is not due at the general limit"
         );
-        drop(silent);
-        let ended = accepting.join().unwrap();
+        drop(c.held.take());
+        let ended = ended.join().unwrap();
         assert!(!matches!(ended, Err(IpcError::Timeout)), "{ended:?}");
+    }
+
+    /// A child that stalls after it connected is called so within the limit, by the same judge, between slices of the hello wait.
+    #[test]
+    fn a_stall_while_the_hello_is_awaited_ends_the_handshake_with_the_judges_word() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut c = silent_child();
+        let stalled = Arc::new(AtomicBool::new(false));
+        let (looked_tx, looked) = std::sync::mpsc::channel();
+        let (auth, stream, flag) = (c.auth.clone(), c.stream.take().unwrap(), stalled.clone());
+        let ended = std::thread::spawn(move || {
+            auth.authenticate_judged(stream, None, None, &mut move || {
+                let stall = flag.load(Ordering::SeqCst);
+                let _ = looked_tx.send(());
+                if stall {
+                    Err(IpcError::Spawn("stalled".into()))
+                } else {
+                    Ok(())
+                }
+            })
+            .map(drop)
+        });
+        assert!(c.clock.wait_for_started(1, PRECONDITION));
+        c.clock.advance(ACCEPT_SLICE);
+        looked.recv_timeout(PRECONDITION).unwrap();
+        stalled.store(true, Ordering::SeqCst);
+        assert!(c.clock.wait_for_started(2, PRECONDITION));
+        c.clock.advance(ACCEPT_SLICE);
+        assert_eq!(
+            ended.join().unwrap(),
+            Err(IpcError::Spawn("stalled".into()))
+        );
+        assert_eq!(
+            c.clock.pending(),
+            0,
+            "ended at the judge's word, far from any limit"
+        );
+    }
+
+    /// A connection the OS says is not the started process is refused before the hello wait starts.
+    #[test]
+    fn a_connection_from_another_process_is_refused_before_the_hello_wait() {
+        let mut c = silent_child();
+        let (auth, stream) = (c.auth.clone(), c.stream.take().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = auth
+                .authenticate_judged(stream, Some(1), Some(2), &mut || Ok(()))
+                .map(drop);
+            let _ = tx.send(r);
+        });
+        // A refusal needs no clock: it comes at once, or (code that waits for the hello first) not at all.
+        let r = rx
+            .recv_timeout(PRECONDITION)
+            .expect("refused before any hello wait");
+        assert!(matches!(r, Err(IpcError::Auth(_))), "{r:?}");
+        assert_eq!(c.clock.waits_started(), 0, "no wait was started");
     }
 }
