@@ -55,6 +55,7 @@ app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the cr
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: cargo --version
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: curl -fsSL -o $dl/$NAME.$EXT https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT
+app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: nproc
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: powershell -NoProfile -Command Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustc --version
@@ -62,7 +63,6 @@ app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the cr
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup default $TOOLCHAIN
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup toolchain list
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --show-stats
-app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --start-server
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --stop-server
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --version
 app-release.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sh $PADDOCK_DEV_SCRIPT --install-toolchain $TOOLCHAIN $COMPONENTS $TARGETS
@@ -111,6 +111,7 @@ app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code bes
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: cargo --version
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: curl -fsSL -o $dl/$NAME.$EXT https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT
+app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: nproc
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: powershell -NoProfile -Command Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustc --version
@@ -118,7 +119,6 @@ app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code bes
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustup default $TOOLCHAIN
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustup toolchain list
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sccache --show-stats
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sccache --start-server
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sccache --stop-server
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sccache --version
 app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sh $PADDOCK_DEV_SCRIPT --install-toolchain $TOOLCHAIN $COMPONENTS $TARGETS
@@ -176,6 +176,7 @@ debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the creden
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: cargo --version
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: curl -fsSL -o $dl/$NAME.$EXT https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT
+debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: nproc
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: powershell -NoProfile -Command Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustc --version
@@ -183,7 +184,6 @@ debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the creden
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup default $TOOLCHAIN
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: rustup toolchain list
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --show-stats
-debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --start-server
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --stop-server
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sccache --version
 debrief.yml bundle: ./.gitea/actions/setup-rust > foreign code beside the credential: sh $PADDOCK_DEV_SCRIPT --install-toolchain $TOOLCHAIN $COMPONENTS $TARGETS

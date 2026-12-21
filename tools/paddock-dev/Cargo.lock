@@ -2288,6 +2288,7 @@ dependencies = [
  "paddock-testkit-start",
  "paddock-throttle",
  "proc-macro2",
+ "quote",
  "ra-ap-rustc_lexer",
  "regex",
  "roxmltree",

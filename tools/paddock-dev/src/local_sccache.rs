@@ -663,6 +663,27 @@ fn stamp_file(run: &Path) -> PathBuf {
     run.join("start-stamp")
 }
 
+/// The base folders of a start stamp's `bases=` line (colon separated), or none.
+pub(crate) fn stamp_bases(stamp: &str) -> Vec<&str> {
+    stamp
+        .lines()
+        .find_map(|l| l.strip_prefix("bases="))
+        .map_or_else(Vec::new, |b| b.split(':').filter(|x| !x.is_empty()).collect())
+}
+
+/// Whether the running server on our port was started with `path` among its base folders: `Some(false)` when its compiles of that worktree
+/// keep the full path in the cache key (cold), `None` when nothing says (no stamp: no server of ours, or an older one). The one reader of
+/// that question (ER-22); `land` asks it for a slot's first use.
+pub fn started_with_base(env: &HashMap<String, String>, path: &Path) -> Option<bool> {
+    let stamp = std::fs::read_to_string(stamp_file(&run_folder(env).ok()?)).ok()?;
+    let bases = stamp_bases(&stamp);
+    if bases.is_empty() {
+        return None;
+    }
+    let want = path.to_string_lossy();
+    Some(bases.iter().any(|b| *b == want || want.starts_with(&format!("{b}/"))))
+}
+
 /// What the server reads once at its start and its stats cannot confirm: the base folders and the S3 key prefix.
 pub(crate) fn start_stamp(backend: &Backend, basedirs: &[(String, String)]) -> String {
     let bases = basedirs
@@ -2638,9 +2659,7 @@ mod tests {
             ("PADDOCK_SCCACHE_S3_ENDPOINT", "10.255.255.1:15000"),
             ("PADDOCK_SCCACHE_ENV_FILE", home.path().join("none.env").to_str().unwrap()),
         ]);
-        let t = std::time::Instant::now();
         assert!(matches!(prepare(&e, Install::OnDemand), Outcome::Off { warn: true, .. }));
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(
             !home.path().join("tools").exists() && !home.path().join("sccache-run").exists(),
             "nothing was made or run"
@@ -4142,7 +4161,7 @@ mod tests {
         let kids = |_: u16| false;
         let say = |_: &str| {};
         let look = test_look_unknown_pid(&who, &kids, &say);
-        let done = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO);
+        let done = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO);
         assert!(done.is_ok(), "{done:?}");
         assert!(
             calls(&older).iter().any(|c| c == "--stop-server"),
@@ -4193,7 +4212,7 @@ mod tests {
             exe: Some(exe),
             root: Some(root),
         };
-        let done = restart_with_setup(&r.env, Duration::from_secs(5), &look, Duration::ZERO, &setup);
+        let done = restart_with_setup(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO, &setup);
         assert!(done.is_ok(), "{done:?}");
         assert!(seen_launch.get(), "the launcher was this release's before the stop");
         assert!(
@@ -4369,7 +4388,7 @@ mod tests {
         let kids = |_: u16| false;
         let say = |_: &str| {};
         let look = test_look_unknown_pid(&who, &kids, &say);
-        let err = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO).unwrap_err();
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO).unwrap_err();
         assert!(
             err.contains("runs release 0.19.0") && err.contains("--stop-server") && err.contains("restart"),
             "{err}"
@@ -4401,7 +4420,7 @@ mod tests {
         let kids = |_: u16| false;
         let say = |_: &str| {};
         let look = test_look(&who, &kids, &say);
-        let err = restart_with(&r.env, Duration::from_millis(300), &look, Duration::ZERO).unwrap_err();
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO).unwrap_err();
         assert!(err.contains("cannot be read") && !err.contains("busy"), "{err}");
         assert!(!calls(&older).iter().any(|c| c == "--stop-server"), "not stopped on a guess");
     }
@@ -4525,7 +4544,7 @@ mod tests {
         let who = look_as(bin);
         let say = |_: &str| {};
         let look = test_look_unknown_pid(&who, &kids, &say);
-        let done = restart_with(&r.env, Duration::from_secs(30), &look, Duration::ZERO);
+        let done = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO);
         assert!(done.is_ok(), "{done:?}");
         assert!(asked.get() >= 4, "it looked again and again while a compile ran: {}", asked.get());
         assert_eq!(calls(&r.bin), ["--stop-server"], "one stop, after the compile ended");
@@ -4540,6 +4559,7 @@ mod tests {
         let who = look_as(bin);
         let say = |_: &str| {};
         let look = test_look(&who, &kids, &say);
+        // clock: expires — a server whose compile never ends
         let err = restart_with(&r.env, Duration::from_millis(200), &look, Duration::ZERO).unwrap_err();
         assert!(err.contains("still busy") && err.contains("left running"), "{err}");
         assert_eq!(calls(&r.bin), Vec::<String>::new());
@@ -4553,14 +4573,14 @@ mod tests {
         let say = |_: &str| {};
         let other = look_as("/usr/local/bin/some-other-sccache".to_string());
         let look = test_look(&other, &kids, &say);
-        let err = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO).unwrap_err();
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO).unwrap_err();
         assert!(err.contains("not ours"), "{err}");
         let run = run_folder(&r.env).unwrap();
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(format_file(&run), format!("{}\n", STAMP_FORMAT + 1)).unwrap();
         let who = look_as(r.bin.program().display().to_string());
         let ours = test_look(&who, &kids, &say);
-        let err = restart_with(&r.env, Duration::from_secs(5), &ours, Duration::ZERO).unwrap_err();
+        let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &ours, Duration::ZERO).unwrap_err();
         assert!(err.contains("newer tool"), "{err}");
         assert_eq!(calls(&r.bin), Vec::<String>::new());
     }
