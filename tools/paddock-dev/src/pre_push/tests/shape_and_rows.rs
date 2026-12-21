@@ -297,6 +297,60 @@ fn a_docs_only_change_plans_no_per_workspace_test_clippy_or_fmt_row_in_the_membe
     );
 }
 
+/// Decision 837 of 2026-12-21: a change under `.gitea/` is a change of the dev tool's tests (they read the workflows and actions, input
+/// `ci-files-planner`), so the dev tool's test row is planned for it, though no file of the workspace changed. A note beside it is not code,
+/// and a plan without the workspace plans nothing for it.
+#[test]
+fn a_change_under_gitea_plans_the_dev_tools_test_row() {
+    let mut with = plan();
+    with["packages"]["tools/paddock-dev"] = json!(["paddock-dev"]);
+    let tests = |plan: &serde_json::Value, files: &[&str]| -> bool {
+        ids(&plan_gates(plan, &change(files), &facts()))
+            .iter()
+            .any(|id| id == "tests tools/paddock-dev")
+    };
+    assert!(tests(&with, &[".gitea/workflows/ci.yml"]));
+    assert!(tests(&with, &[".gitea/actions/job-record/action.yml"]));
+    assert!(
+        tests(&with, &["apps/debrief/paddock.ci.json"]),
+        "an app's CI contract is a declared input that reaches the tool, outside .gitea/"
+    );
+    assert!(
+        !tests(&with, &[".gitea/ISSUE_TEMPLATE/bug.yml"]),
+        "a file under .gitea/ that no declared input reaches the tool with plans nothing"
+    );
+    assert!(!tests(&with, &[".gitea/actions/README.md"]), "a note is not code");
+    assert!(
+        !tests(&with, &["crates/paddock-proc/src/lib.rs"]),
+        "a change elsewhere does not plan it"
+    );
+    assert!(
+        !tests(&plan(), &[".gitea/workflows/ci.yml"]),
+        "no dev tool workspace in the plan, no row"
+    );
+}
+
+/// Fail closed (ER-33): when the declared inputs of `docs/repo-graph.toml` cannot be read, whether a changed file reaches the dev tool is
+/// unknown, so the row is planned for any code change of a plan that has the workspace, an app-only one included. With the declarations
+/// readable the same app-only change plans nothing for the tool.
+#[test]
+fn unreadable_declared_inputs_plan_the_dev_tools_row_for_an_app_only_change() {
+    let mut with = plan();
+    with["packages"]["tools/paddock-dev"] = json!(["paddock-dev"]);
+    let tests = |facts: &Facts| -> bool {
+        ids(&plan_gates(&with, &change(&["apps/x/app/src/main.rs"]), facts))
+            .iter()
+            .any(|id| id == "tests tools/paddock-dev")
+    };
+    let mut unreadable = facts();
+    unreadable.repo_inputs = Err("docs/repo-graph.toml cannot be read".into());
+    assert!(tests(&unreadable), "unknown reach: the row is planned");
+    assert!(
+        !tests(&facts()),
+        "control: with the declarations readable an app-only change plans no dev tool row"
+    );
+}
+
 /// One changed line in each app's AGENTS.md cost 20 minutes of Clippy (train bw): documentation next to code cannot change what Clippy or
 /// rustfmt say, as the test rows already knew (`touched_workspaces`), so the lint rows read the same "own" workspaces. The controls: an
 /// app `.rs` change plans the app's Clippy, fmt and Windows Clippy, and a doc beside a `.rs` change does not hide it.
