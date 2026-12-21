@@ -59,7 +59,8 @@ env:
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The OS is in the group so two systems of one branch run side by side (`ci run-test --new`).
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}
   cancel-in-progress: false
 
 jobs:
@@ -203,6 +204,8 @@ jobs:
           args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$WORKSPACE" --with-config) || exit 1
           read -ra nextest_args <<< "$args"
           echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
+          # A report of an earlier run on this host must never be taken for this run's: remove it first.
+          rm -f target/nextest/ci/junit.xml
           set -o pipefail
           # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
@@ -232,15 +235,17 @@ jobs:
           set -o pipefail
           ./dev ci browser-repeat --app "$APP" --spec "$SPEC" --project "$PROJECT" --repeats "$STRESS" --output "$RUNNER_TEMP/run-test-results/playwright" 2>&1 | tee "$RUNNER_TEMP/run-test-results/playwright.log"
 
-      # The JUnit report of the run (the profile's `junit` path under the build folder), beside the log, for the artifact.
+      # The JUnit report of the run (the profile's `junit` path under the workspace's target folder), beside the log, for the artifact.
       - name: Collect the results
         if: always() && inputs.app == ''
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
-          junit="${PADDOCK_BUILD_FOLDER:-}/nextest/ci/junit.xml"
-          if [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && [ -f "$junit" ]; then cp "$junit" "$RUNNER_TEMP/run-test-results/junit.xml"
+          # nextest writes its store under <workspace>/target/nextest whatever `build.target-dir` says (docs/lessons.md), so the path is the
+          # workspace's, not the build folder's (four green Windows runs logged "no JUnit report" from the build folder).
+          junit="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE/target/nextest/ci/junit.xml"
+          if [ -f "$junit" ]; then cp "$junit" "$RUNNER_TEMP/run-test-results/junit.xml"
           else echo "::notice::no JUnit report at '$junit' (the profile writes none, or the tests did not run)"; fi
 
       - id: save-results
