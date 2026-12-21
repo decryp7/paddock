@@ -158,6 +158,7 @@ mod socket_dir_tests {
 
     #[test]
     fn a_long_system_temporary_folder_gives_a_folder_that_still_holds_a_socket() {
+        // conformance: abs-path — Unix only: a long base under the folder every Unix has
         let long = std::path::PathBuf::from("/tmp").join("a".repeat(90));
         let dir = socket_dir_under(long, "/s.sock".len());
         assert!(
@@ -169,6 +170,7 @@ mod socket_dir_tests {
 
     #[test]
     fn a_short_system_temporary_folder_is_used_as_it_is() {
+        // conformance: abs-path — Unix only: a short base under the folder every Unix has
         let base = std::path::PathBuf::from("/tmp");
         let dir = socket_dir_under(base.clone(), "/s.sock".len());
         assert_eq!(dir.path().parent(), Some(base.as_path()));
