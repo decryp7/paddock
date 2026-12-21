@@ -606,6 +606,19 @@ const SHAPES: &[Shape] = &[
         why: "a train's full run whose `app spotter (windows-latest)` job lost its runner mid-run (user decision 393): the log stops inside the test step, every later step is `failure`, no result record was uploaded, and the server lists the runner as offline; the red names the runner (`runners.json` is the fake runners API)",
     },
     Shape {
+        name: "checkout-lost-server",
+        workflow: "ci.yml",
+        run: 11269,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 11269"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Green(11269),
+        reuse: None,
+        trial: None,
+        why: "a train's full run, in place rerun: the `ui` job's first attempt failed in `actions/checkout` after 2m14s (git's lazy fetch of the missing blobs lost the server: `RPC failed`, `early EOF`, `could not fetch ... from promisor remote`), no step of ours ran, and the rerun's attempt passed: the one table of infra shapes a passed rerun settles (`infra::rerun_accepts`), read by `land` (`classify`) and by the verdict readers",
+    },
+    Shape {
         name: "gitea-state-log-succeeded",
         workflow: "ci.yml",
         run: 10149,
@@ -1010,7 +1023,16 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
-        .chain([RUN_TEST_SHAPE, RUN_TEST_BROWSER_SHAPE, RUN_TEST_NEW_SHAPE, RUN_TEST_COUNTS_SHAPE].map(str::to_string))
+        .chain(
+            [
+                RUN_TEST_SHAPE,
+                RUN_TEST_BROWSER_SHAPE,
+                RUN_TEST_NEW_SHAPE,
+                RUN_TEST_COUNTS_SHAPE,
+                RUN_TEST_NEW_STRESS20_SHAPE,
+            ]
+            .map(str::to_string),
+        )
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
         .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
@@ -1287,6 +1309,30 @@ fn the_ran_reader_reads_the_names_of_a_recorded_windows_new_run_from_its_junit()
                 .any(|n| n.ends_with(&format!(" {test}")) && n.starts_with(binary.as_str())),
             "{binary} {test} is not in {ran:?}"
         );
+    }
+}
+
+/// The live shape of `ci run-test --new` at its default of 20 (runs 11407 on Linux and 11406 on Windows, one new test each, `x20`): both
+/// are green, the results file names the one test once per iteration, in the form without a stress suffix, and the log counts 20 passes of it.
+const RUN_TEST_NEW_STRESS20_SHAPE: &str = "run-test-new-stress20";
+
+#[test]
+fn a_recorded_new_run_at_twenty_iterations_reads_one_test_with_twenty_passes_on_both_systems() {
+    for run in [11407, 11406] {
+        let mut f = Fake::from_dir(&dir_of(RUN_TEST_NEW_STRESS20_SHAPE), "example/paddock");
+        let r = super::run_test::read(&mut client(&mut f), run, 20).unwrap();
+        assert_eq!(r.verdict, super::run_test::Verdict::Green, "run {run}: {}", r.text());
+        let ran = r
+            .ran
+            .clone()
+            .unwrap_or_else(|e| panic!("run {run}: the results file was not read: {e}"));
+        // the results file lists the test once per iteration, all under the one name: 20 entries, one distinct name (no stress suffix)
+        let distinct: std::collections::BTreeSet<&String> = ran.iter().collect();
+        assert_eq!((ran.len(), distinct.len()), (20, 1), "run {run}: {ran:?}");
+        assert!(!ran[0].contains("@stress"), "run {run}: {ran:?}");
+        assert_eq!(r.stress.tests.len(), 1, "run {run}");
+        let t = r.stress.tests.values().next().unwrap();
+        assert_eq!((t.passed, t.failed()), (20, 0), "run {run}");
     }
 }
 
@@ -1601,6 +1647,39 @@ fn the_flake_history_does_not_count_the_real_plan_only_runs() {
         assert_eq!((r.plan_only, r.runs), (1, 0), "{name}: run {run} is not a run of the app");
         let lists = f.requested().iter().filter(|u| u.contains("/jobs?")).count();
         assert_eq!(lists, 1, "{name}: one job list for the one run, {:?}", f.requested());
+    }
+}
+
+#[test]
+fn a_checkout_that_lost_the_server_is_settled_by_its_passed_rerun_and_a_red_test_is_not() {
+    let s = SHAPES.iter().find(|s| s.name == "checkout-lost-server").unwrap();
+    let sha = run_json(s.name, s.run)["head_sha"].as_str().unwrap().to_string();
+    let landing = |f: &mut Fake| verdict::landing_verdict_with(&mut client(f), s.workflow, &sha, None, true, &mut |_, _| None).0;
+    assert!(
+        matches!(landing(&mut serve(s.name)), verdict::Verdict::Green { run: 11269 }),
+        "held as recorded"
+    );
+    // The same recording with the failed first-attempt step a step of ours (a test), whose log has the same text: refused.
+    let mut f = serve(s.name);
+    let url = "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11269/attempts/1/jobs?limit=50&page=1";
+    let mut jobs: Value = serde_json::from_slice(&std::fs::read(dir_of(s.name).join("attempt-11269-1.json")).unwrap()).unwrap();
+    let mut renamed = 0;
+    for step in jobs["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .flat_map(|j| j["steps"].as_array_mut().unwrap())
+    {
+        if step["conclusion"] == "failure" && step["name"].as_str().is_some_and(|n| n.contains("actions/checkout@")) {
+            step["name"] = json!("Run ./dev ci run tests");
+            renamed += 1;
+        }
+    }
+    assert_eq!(renamed, 1, "one failed checkout step in the recording");
+    f.json(url, jobs);
+    match landing(&mut f) {
+        verdict::Verdict::Red { reason, .. } => assert!(reason.contains("after a rerun of failed jobs"), "{reason}"),
+        other => panic!("a red test must refuse the landing: {other:?}"),
     }
 }
 

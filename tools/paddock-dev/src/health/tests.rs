@@ -62,6 +62,9 @@ impl Clock for FakeClock {
 /// The inner probe of a wait: counts its polls.
 struct Inner(u32);
 impl Probe for Inner {
+    fn policy(&self) -> crate::wait::Policy {
+        crate::wait::Policy::count()
+    }
     fn describe(&self) -> String {
         "the thing".into()
     }
@@ -71,6 +74,9 @@ impl Probe for Inner {
     }
     fn next_step(&self) -> String {
         "inner next step".into()
+    }
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
     }
 }
 
