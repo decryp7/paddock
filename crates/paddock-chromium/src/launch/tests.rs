@@ -406,6 +406,15 @@ fn helper_starts_come_from_the_browser_or_say_nothing() {
     );
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
     assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    // The answer through the real call path: the browser obeyed, and the call had the whole guard to hear it.
+    wait_until("the fake browser received Browser.close", || {
+        f.fake.calls().iter().any(|c| c == "Browser.close")
+    });
+    assert_eq!(
+        b.close_answered(),
+        Some(true),
+        "an obeying browser answers the close"
+    );
     assert!(
         matches!(b.helper_starts(), Err(Error::Closed)),
         "a closed browser is an error"
@@ -856,8 +865,33 @@ fn a_browser_that_ignores_close_is_ended_after_the_grace() {
         !b.close_gracefully(Duration::from_millis(200)),
         "it had to be ended"
     );
-    // It took the request and did not exit: answered, so the slow part was the exit, not the request.
-    assert_eq!(b.close_answered(), Some(true));
+    // It took the request and did not exit: the fake's own record shows the request arrived (awaited on that condition, never on the
+    // grace: whether its answer got back inside 200 ms depends on the machine's load, run 11309 job 82322 "crate (ubuntu-latest, 2/3)"
+    // read Some(false) on a starved runner). A close was sent, so the answer is some (`close_answered_of` maps it, tested below).
+    wait_until("the fake browser received Browser.close", || {
+        f.fake.calls().iter().any(|c| c == "Browser.close")
+    });
+    assert!(b.close_answered().is_some(), "a close was sent");
+    assert!(!b.is_running());
+    assert!(!dir.exists());
+}
+
+/// The starved runner of run 11309 (job 82322) made deterministic: a grace that is already used up when `Browser.close` goes out, as when
+/// the thread was not scheduled for the whole grace. The close then has no time to be answered (`Some(false)`: no answer within the time
+/// left, which says nothing about whether the browser took the request) and the browser is ended by force at once. The old assertion
+/// `close_answered() == Some(true)` fails here every time, with the symptom of the run.
+#[test]
+fn a_close_with_no_time_left_is_unanswered_and_ends_the_browser() {
+    let f = Fixture::new(Mode::IgnoreClose, 1);
+    let mut b = f.launch();
+    let dir = b.profile_dir().to_path_buf();
+    // conformance: expiry-under-test — the grace is zero on purpose: the close has no time to be answered
+    assert!(!b.close_gracefully(Duration::ZERO), "it had to be ended");
+    assert_eq!(
+        b.close_answered(),
+        Some(false),
+        "no time was left to hear the answer"
+    );
     assert!(!b.is_running());
     assert!(!dir.exists());
 }
