@@ -535,8 +535,7 @@ pub fn trial_run(client: &mut Client, workflow: &str, branch: &str, member_sha: 
 /// The workflow that carries an app's whole CI when it is not a leg of ci.yml: `workflow` of `apps/<app>/paddock.ci.json` read from `root`
 /// (Debrief's `debrief.yml`; ADR 0014's last amendment). `None` for an app that is a leg of ci.yml, or whose contract cannot be read.
 pub fn own_workflow(root: &std::path::Path, app: &str) -> Option<String> {
-    let text = std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json"))).ok()?;
-    let contract: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let contract = crate::ci_run::contract::load(root, app).ok()?;
     contract["workflow"]
         .as_str()
         .filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/'))

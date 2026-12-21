@@ -5867,6 +5867,27 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `await import('./dock-commands')` line, not the wait that follows it.
 - **Other apps, full unit suites with the kit and the check (one run each).** Dyno 168 files, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1 and Debrief 474: all green, no file named, no spec changed. Not found in one run each; the throwaway specs above show the check was live in each run's setup. Re-run on the final commit with the final ui/dist (setup of Debrief and the four apps reduced to what the kit does not cover): Debrief 474 files, Dyno 168, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1, all green (logs in the agent's scratch folder).
 
+## 2026-12-20: install scripts could read the download token of `./dev` (fix/ci-app-legs-token)
+
+- **What.** Eleven jobs gave the read token of the build-inputs store to the whole job, so the install scripts of every npm package could read it. `npm ci`
+  also saw `ACTIONS_RUNTIME_TOKEN`, which the runner puts into every step. Found by review of `run-test.yml`, which had copied ci.yml.
+- **The rule (ER-54, decision 820 of 2026-12-20).** A secret goes only to a step that runs no foreign code and leaves no process behind. In a job that
+  runs package code, only the steps that make `./dev`, all before the first package step, get the download token, and from that step on every `run:`
+  step has `ACTIONS_RUNTIME_TOKEN: ''` in its `env:`, those inside shared actions too. `tools/paddock-dev/tests/it/job_credentials.rs` checks it in every
+  workflow; its header says what it does not see.
+- **Judge by position, not by what a step runs.** The check first knew package code by its words (`npm ci`, `npx`). Two reviews found 78 steps it passed:
+  `npm run`, `./dev ci run ui`, a list of commands that looked harmless. A process a package leaves behind reads the environment of any later step, so
+  what a later step runs does not matter, only that it is later. `npm ci --ignore-scripts` counts as well: its packages are imported later.
+- **`unset` and `env -u` are not enough.** They clean the child. The step's shell keeps the runner's value in its starting environment, and an install
+  script can read its parent's (`/proc/<pid>/environ`). The first version of this fix used them in 20 places; review found it.
+- **A step that loses the token does not fail, it gets slow:** it builds the tool from source. The first step with the token records the job's answer
+  (`PADDOCK_DEV_JOB_DOWNLOAD`), and later steps run the tool it fetched. A step that did not find it prints `dev: building paddock-dev <hash>`.
+- **Open:** the two lines of `job_credentials_open.txt` (the signing job); the git token a checkout leaves on disk (branch `ci/job-permissions`); actions
+  of others after the packages, which keep the runner's cache token; the kept `./dev` tool, which any job of a host can replace (branch
+  `fix/kept-tool-not-writable`, after the signing job and before the first release:
+  [amendment to ADR 0085](adr/amendments/0085-2026-12-21-before-the-first-release.md)); and Rust build scripts, which are foreign code
+  too and which the check does not count.
+
 - **A helper that outlives its step keeps that step's credentials (2026-12-20).** CI's slot holder and the guard in front of the compile
   cache were started from steps that have the download token, the runner's token or the store's keys. Both inherited all of it and ran until
   the job ended, so any later step of the job, an install script included, could have read them from `/proc/<pid>/environ`. Scoping a secret
@@ -5968,3 +5989,22 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   fetch of the blobs inside `git checkout` is one request that `actions/checkout` does not retry; the rerun table of `ci_runs/infra.rs` now settles
   it for the rerun and for the landing (one job's rerun, not a second full run). A shared action would live in the repository it fetches, so it
   does not exist before the checkout, and the measured gain of the other options is small (docs/benchmarks.md, "Checkout split of run 11271").
+
+- **A merge check that only the landing ran (2026-12-20, ER-21, third instance).** Three branches had a green pre-push and a red merge check at
+  the landing (docs/gates.toml, an old base, c2e97c99bd): no row of the push check read the branch's merges, so a merge that took one side of a
+  file whole was found last. The push now has the `merge-check` row: `./dev merge check --no-generators --range <base>..<tip>`, the merges of the
+  range that `origin/main` lacks, through the one selection (`merge_check::merges_not_in`) that `./dev land` uses too. A reason line
+  (`Hunks-dropped:`, `Reverted:`, `Tests-removed:`) counts only in the merge commit's own message, so the red text says the merge is made again with
+  the line in it; a line in a later commit answers nothing.
+
+## A list of Dyno's contract never ran: its key was in the file twice (2026-12-20, fix/ci-contract-duplicate-keys, ER-21, ER-33)
+
+- **What happened:** `apps/dyno/paddock.ci.json` held `rustChecks` twice. Two branches had each added the key, d6b913a770 (a line that prints the
+  open-file limit) and 3a3345a7b4 (three Cargo checks); the merge 604b70997e of 2026-11-09 kept both without a conflict. JSON takes the last one,
+  so the first list did not run for six weeks, and nothing said so.
+- **Fix:** one list, in the file's order. The readers of a contract of the checked-out tree refuse a key that one object holds twice, at any depth,
+  with the file, the key and both lines: `ci_run::contract::parse` in Rust, `parseContract` in JavaScript, held to the same old file and the same
+  cases (`conformance/contract-key-cases.json`). The CI model is one of them, so the push and CI are red on it.
+- **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
+  such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
+  a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.

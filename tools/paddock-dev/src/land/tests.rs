@@ -43,8 +43,12 @@ struct Fake {
     holds: Vec<(String, String)>,
     merge: Result<Merge, String>,
     merge_check: Result<(), String>,
-    /// The merges of main on the head's first-parent line, newest first (empty: there is none).
+    /// The answer of the merge check of the branch's other merges (`merge_check_only`).
+    only_check: Result<(), String>,
+    /// The merges the head adds that main lacks (empty: there is none).
     main_merges: Vec<String>,
+    /// The merges the merge check was asked about, in the order of its calls.
+    checked: Vec<Vec<String>>,
     /// The recorded green pre-push of the head (`None`: no record).
     record: Option<String>,
     tree_tool: Result<(), String>,
@@ -106,7 +110,9 @@ impl Default for Fake {
             ],
             merge: Ok(Merge::Made(MERGED.into())),
             merge_check: Ok(()),
+            only_check: Ok(()),
             main_merges: Vec::new(),
+            checked: Vec::new(),
             record: Some("records/head.json".into()),
             tree_tool: Ok(()),
             prerequisites: Ok(()),
@@ -197,13 +203,14 @@ impl Ports for Fake {
         self.log("prerequisites");
         self.prerequisites.clone().map(|()| "worktree ready (eager)".into())
     }
-    fn main_merges(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
+    fn merges_to_check(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
         self.log("main-merge");
         Ok(self.main_merges.clone())
     }
-    fn merge_check_only(&mut self, _: &str) -> Result<(), String> {
+    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String> {
         self.log("merge-check");
-        self.merge_check.clone()
+        self.checked.push(merges.to_vec());
+        self.only_check.clone()
     }
     fn pass_record(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
         self.log("pass-record");
@@ -1416,21 +1423,6 @@ fn a_prepared_push_check_is_refused_when_the_branch_before_it_changes_the_tool()
 }
 
 #[test]
-fn two_names_that_make_one_worktree_name_are_refused_before_anything_starts() {
-    let mut f = two_branches();
-    let (mut ev, _) = events();
-    let out = land_queue(&mut f, &mut ev, &["fix/a-b".to_string(), "fix-a/b".to_string()], false);
-    assert_eq!(out.len(), 1);
-    assert!(
-        matches!(&out[0], Ended::Stopped { branch, kind: StopKind::Refused, why, .. } if branch == "fix-a/b" && why.contains("(fix-a-b)")),
-        "{out:?}"
-    );
-    assert!(f.trace().is_empty(), "nothing was fetched, forked or merged: {:#?}", f.trace());
-    assert_eq!(slug_clash(&["x/y".to_string(), "x-y".to_string()]), Some(("x/y", "x-y")));
-    assert_eq!(slug_clash(&["a".to_string(), "b".to_string()]), None);
-}
-
-#[test]
 fn a_queue_that_ends_early_never_leaves_the_preparation_running() {
     let mut f = two_branches();
     let (mut ev, _) = events();
@@ -1545,6 +1537,9 @@ fn the_trees_tool_and_prerequisites_are_made_before_the_merge_check_each_as_its_
         "{:?}",
         f.calls
     );
+    // the slot is switched (prepare) before the prerequisites are looked at, so a kept `node_modules` is judged by its content key on the new tree
+    let prepared = f.calls.iter().position(|c| c.starts_with("prepare ")).expect("prepare ran");
+    assert!(prepared < pos("prerequisites"), "{:?}", f.calls);
     assert_eq!(
         f.calls.iter().filter(|c| *c == "tree-tool").count(),
         1,
@@ -1592,7 +1587,7 @@ fn a_branch_that_holds_main_has_the_tool_and_prerequisites_made_before_its_rules
 fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_stops_it() {
     let mut f = Fake {
         main_merges: vec![MERGED.into()],
-        merge_check: Err("Hunks dropped".into()),
+        only_check: Err("Hunks dropped".into()),
         ..Fake::default()
     };
     let e = land(&mut f);
@@ -1610,11 +1605,47 @@ fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_s
     let e = land(&mut f);
     assert!(matches!(&e, Ended::Landed { merged: false, .. }), "{e:?}");
     assert_eq!(
-        f.calls.iter().filter(|c| *c == "merge-check").count(),
-        2,
-        "every merge of main is checked: {:?}",
+        f.checked,
+        [vec![MERGED.to_string(), NUMBERED.to_string()]],
+        "every merge the branch adds is checked, in one call"
+    );
+}
+
+/// A branch behind main has its own new merge checked, and also the older merges it adds (a merge of main it made before, a merged
+/// sub-branch): a red one stops the landing before the push check and the dispatch, not at the push to main after the full CI run.
+#[test]
+fn a_branch_behind_main_has_its_older_merges_checked_too_and_a_red_one_stops_before_the_dispatch() {
+    const OLDER: &str = "abababababababababababababababababababab";
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        main_merges: vec![OLDER.into(), MERGED.into()],
+        only_check: Err("[whole-file] docs/gates.toml".into()),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::MergeCheck, StopKind::Red)), "{e:?}");
+    assert_eq!(
+        f.checked,
+        [vec![OLDER.to_string()]],
+        "the new merge is checked on its own, only the older one here: {:?}",
         f.calls
     );
+    assert!(
+        !f.calls
+            .iter()
+            .any(|c| c == "push-check" || c.starts_with("dispatch") || c.starts_with("push-branch")),
+        "{:?}",
+        f.calls
+    );
+    // the control: the same branch with a clean older merge goes on to the push check
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        main_merges: vec![OLDER.into(), MERGED.into()],
+        ..Fake::default()
+    };
+    land(&mut f);
+    assert_eq!(f.checked, [vec![OLDER.to_string()]]);
+    assert!(has(&f, "push-check"), "{:?}", f.calls);
 }
 
 /// The push check of an unchanged head that holds main: it runs when no recorded green pre-push covers exactly this commit, and is

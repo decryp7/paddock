@@ -260,6 +260,7 @@ fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
         let expected: Value =
             serde_json::from_str(&std::fs::read_to_string(golden_dir().join("expected").join(format!("{name}.json"))).unwrap()).unwrap();
         let touched = Touched::new(&root, &req.files);
+        // per-item: each recorded case is its own request (a base range, a dirty tree, an error), the golden answers are per case
         let got = planned(&root, &history, &req);
         drop(touched);
         if bless() {

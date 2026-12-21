@@ -133,9 +133,10 @@ fn placeholder_url_hosts(line: &str) -> String {
 /// message, the next line that is not empty), scrubbed as the
 /// API answers are: the server and owner names ([`rename`]), runner and disk names, and the user folder of a home path.
 pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
-    let keep = regex::Regex::new(
-        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+\[\d+/\d+\]|repeat error: |.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
-    );
+    let keep = regex::Regex::new(&format!(
+        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+{iteration}|repeat error: |.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
+        iteration = crate::nextest_log::ITERATION
+    ));
     let Ok(keep) = keep else { return String::new() };
     // (pattern, replacement), in order. Runner work folders name the runner and the disk: `/Volumes/<disk>/gitea-runners/<runner>`;
     // any other folder on a named disk (the CI home `/Volumes/<disk>/ci/home/...`) names the disk too. Home folders name the user:
@@ -590,8 +591,7 @@ mod tests {
         assert!(!kept.contains("rustup"), "{kept}");
     }
 
-    /// A repository path with a `home/<name>` folder is not a home folder: its name is kept (`runner-lost-disk-access`, log 72491), so the
-    /// vitest reader matches the recorded line as it matched the real one. A real one at the start of a path or after a space is scrubbed.
+    /// A recorded log names no real host: a URL host that is not a placeholder is rewritten, a placeholder is kept (C110 reads the logs).
     #[test]
     fn a_recorded_log_names_no_real_host_but_keeps_placeholders() {
         let kept = trim_log(
@@ -613,6 +613,8 @@ mod tests {
         );
     }
 
+    /// A repository path with a `home/<name>` folder is not a home folder: its name is kept (`runner-lost-disk-access`, log 72491), so the
+    /// vitest reader matches the recorded line as it matched the real one. A real one at the start of a path or after a space is scrubbed.
     #[test]
     fn a_repository_folder_named_home_is_not_a_home_folder() {
         let log = "2026-01-01T00:00:00.0Z  \u{2713} app src/app/home/user-card.spec.ts (3 tests) 5ms\n";
@@ -621,6 +623,26 @@ mod tests {
         assert_eq!(trim_log(&kept, "", ""), kept, "idempotent");
         let home = trim_log("::error::failed in /home/jdoe/src and (/Users/jane/x)\n", "", "");
         assert!(home.contains("/home/user/src") && home.contains("(/Users/user/x)"), "{home}");
+    }
+
+    /// Run 11224: nextest pads its counters (`[ 1/20]`, `( 1/10)`), the recorder kept only `[10/20]` and above, and the fixture held 11 of 20
+    /// iterations. The recorder keeps what the reader reads (`nextest_log::ITERATION`, one definition).
+    #[test]
+    fn a_stress_status_line_with_a_padded_counter_is_kept() {
+        let log = "2026-01-01T00:00:00.0Z         PASS [   0.070s] [ 1/20] ( 1/10) paddock-dev::it a::b\n\
+                   2026-01-01T00:00:01.0Z         PASS [   0.070s] [10/20] (10/10) paddock-dev::it a::c\n\
+                   2026-01-01T00:00:02.0Z         PASS [   0.004s] [1/1] ( 9/13) bin d\n";
+        let kept = trim_log(log, "real.example.net", "jdoe");
+        assert_eq!(kept.lines().count(), 3, "{kept}");
+        // What the recorder keeps, the stress reader counts (one pattern, ER-22).
+        assert_eq!(
+            super::super::run_test::read_stress(&kept)
+                .tests
+                .values()
+                .map(|t| t.passed)
+                .sum::<u32>(),
+            3
+        );
     }
 
     #[test]
