@@ -1010,7 +1010,16 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
-        .chain([RUN_TEST_SHAPE, RUN_TEST_BROWSER_SHAPE, RUN_TEST_NEW_SHAPE, RUN_TEST_COUNTS_SHAPE].map(str::to_string))
+        .chain(
+            [
+                RUN_TEST_SHAPE,
+                RUN_TEST_BROWSER_SHAPE,
+                RUN_TEST_NEW_SHAPE,
+                RUN_TEST_COUNTS_SHAPE,
+                RUN_TEST_NEW_STRESS20_SHAPE,
+            ]
+            .map(str::to_string),
+        )
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
         .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
@@ -1287,6 +1296,30 @@ fn the_ran_reader_reads_the_names_of_a_recorded_windows_new_run_from_its_junit()
                 .any(|n| n.ends_with(&format!(" {test}")) && n.starts_with(binary.as_str())),
             "{binary} {test} is not in {ran:?}"
         );
+    }
+}
+
+/// The live shape of `ci run-test --new` at its default of 20 (runs 11407 on Linux and 11406 on Windows, one new test each, `x20`): both
+/// are green, the results file names the one test once per iteration, in the form without a stress suffix, and the log counts 20 passes of it.
+const RUN_TEST_NEW_STRESS20_SHAPE: &str = "run-test-new-stress20";
+
+#[test]
+fn a_recorded_new_run_at_twenty_iterations_reads_one_test_with_twenty_passes_on_both_systems() {
+    for run in [11407, 11406] {
+        let mut f = Fake::from_dir(&dir_of(RUN_TEST_NEW_STRESS20_SHAPE), "example/paddock");
+        let r = super::run_test::read(&mut client(&mut f), run, 20).unwrap();
+        assert_eq!(r.verdict, super::run_test::Verdict::Green, "run {run}: {}", r.text());
+        let ran = r
+            .ran
+            .clone()
+            .unwrap_or_else(|e| panic!("run {run}: the results file was not read: {e}"));
+        // the results file lists the test once per iteration, all under the one name: 20 entries, one distinct name (no stress suffix)
+        let distinct: std::collections::BTreeSet<&String> = ran.iter().collect();
+        assert_eq!((ran.len(), distinct.len()), (20, 1), "run {run}: {ran:?}");
+        assert!(!ran[0].contains("@stress"), "run {run}: {ran:?}");
+        assert_eq!(r.stress.tests.len(), 1, "run {run}");
+        let t = r.stress.tests.values().next().unwrap();
+        assert_eq!((t.passed, t.failed()), (20, 0), "run {run}");
     }
 }
 

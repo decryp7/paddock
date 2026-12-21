@@ -567,13 +567,7 @@ fn not_measured(what: String, next: &str) -> CliError {
 pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
     let started = Instant::now();
     let max = crate::wait::parse_duration(&a.max).map_err(CliError::usage)?;
-    let stress = a.stress.unwrap_or(super::NEW_STRESS_DEFAULT);
-    if stress == 0 || stress > super::MAX_STRESS {
-        return Err(CliError::usage(format!(
-            "--stress {stress} is out of range: use 1 to {}",
-            super::MAX_STRESS
-        )));
-    }
+    let stress = super::new_stress(a).map_err(CliError::usage)?;
     let root = a
         .root
         .clone()
@@ -644,7 +638,7 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
                         sc.spawn(move || match (filter_for(here, ws), left) {
                             (Err(e), _) => Outcome::NotMeasured(e),
                             (_, None) => Outcome::NotMeasured("--max passed before this run could start".to_string()),
-                            (Ok(f), Some(time_left)) => run_one(a, os, ws, &f, time_left, head),
+                            (Ok(f), Some(time_left)) => run_one(a, os, ws, &f, stress, time_left, head),
                         })
                     })
                 })
@@ -701,15 +695,16 @@ fn unlisted_failures(tests: &[Value]) -> Vec<String> {
 }
 
 /// One ordinary run-test of the workspace on `os`, with the time that is left of `--max`.
-fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &str) -> Outcome {
-    let sub = RunTestArgs {
+/// The ordinary `run-test` of one workspace on one system that `--new` makes, repeating the tests `stress` times.
+pub(super) fn sub_args(a: &RunTestArgs, os: Os, ws: &str, f: &str, stress: u32, left: Duration) -> RunTestArgs {
+    RunTestArgs {
         os: Some(os),
         workspace: Some(ws.to_string()),
         filter: Some(f.to_string()),
         app: None,
         spec: None,
         project: None,
-        stress: Some(a.stress.unwrap_or(super::NEW_STRESS_DEFAULT)),
+        stress: Some(stress),
         new: false,
         base: None,
         git_ref: a.git_ref.clone(),
@@ -717,7 +712,11 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
         repo: a.repo.clone(),
         server: a.server.clone(),
         root: a.root.clone(),
-    };
+    }
+}
+
+fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, stress: u32, left: Duration, head: &str) -> Outcome {
+    let sub = sub_args(a, os, ws, f, stress, left);
     let r = match super::command(&sub) {
         Ok(r) => r,
         Err(e) => return Outcome::NotMeasured(e.text()),

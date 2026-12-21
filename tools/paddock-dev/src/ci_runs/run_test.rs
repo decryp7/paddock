@@ -223,6 +223,19 @@ pub fn filter(f: &str) -> Result<String, String> {
     Ok(f.to_string())
 }
 
+/// `--stress` is 1 to `most` (the one range check of `run-test` and `run-test --new`).
+pub fn check_stress(stress: u32, most: u32) -> Result<u32, String> {
+    if stress == 0 || stress > most {
+        return Err(format!("--stress {stress} is out of range: use 1 to {most}"));
+    }
+    Ok(stress)
+}
+
+/// How often `run-test --new` repeats each test: `--stress` when given, else [`NEW_STRESS_DEFAULT`]; checked the same way as `parse`.
+pub fn new_stress(a: &RunTestArgs) -> Result<u32, String> {
+    check_stress(a.stress.unwrap_or(NEW_STRESS_DEFAULT), MAX_STRESS)
+}
+
 /// Checks the command line (nothing is read or sent).
 pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     let given = |v: &Option<String>| v.clone().unwrap_or_default();
@@ -232,9 +245,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
     };
     let most = if browser.is_some() { browser::MAX_REPEATS } else { MAX_STRESS };
     let (os, stress) = (a.os.ok_or("--os is required")?, a.stress.ok_or("--stress is required")?);
-    if stress == 0 || stress > most {
-        return Err(format!("--stress {stress} is out of range: use 1 to {most}"));
-    }
+    check_stress(stress, most)?;
     if browser.is_some() && os != Os::Linux {
         return Err(format!(
             "--os {} has no Playwright browsers: a browser test runs with --os linux (the CI image holds them)",
