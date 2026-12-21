@@ -183,53 +183,59 @@ impl Reaper {
     }
 
     /// Says why `id`, a process the caller knows is running and below one of this reaper's children, is not among
-    /// [`Reaper::candidates`] (ER-27): one block on stderr with its row and its parent's row in this crate's own table look, what
-    /// the reaper's last two views say of it (below, group, token) and the reaper's roots. Does nothing when it is a candidate.
-    /// For a test to call right before it lets the parent end, so a failure names the step that lost the process.
-    pub fn explain_miss(&self, id: ProcessId) {
+    /// [`Reaper::candidates`] (ER-27): one block on stderr from fresh looks taken now, not the reaper's earlier ones. It holds
+    /// the process's row and its parent's row in the table look, the `own::look` row, the reaper's own record (its start bound,
+    /// whether `id` is in its recorded descendants, its roots and group leaders) and the one candidate list it judged by. Does
+    /// nothing when `id` is a candidate. For a test to call just before `reap`, so a failure names the step that lost the process.
+    #[cfg(test)]
+    pub(crate) fn explain_miss(&self, id: ProcessId) {
         if let Some(report) = self.miss_report(id) {
             eprintln!("{report}");
         }
     }
 
     /// The text [`Reaper::explain_miss`] prints, or `None` when `id` is a candidate.
-    pub fn miss_report(&self, id: ProcessId) -> Option<String> {
-        if self.candidates().iter().any(|e| e.id == id) {
+    #[cfg(test)]
+    pub(crate) fn miss_report(&self, id: ProcessId) -> Option<String> {
+        let candidates = self.candidates();
+        if candidates.iter().any(|e| e.id == id) {
             return None;
         }
         let table = paddock_proc::snapshot();
         let row = table.get(&id.pid());
         let parent = row.and_then(|r| r.parent);
-        let roots = self
-            .unit
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .roots()
-            .to_vec();
+        let (since, recorded, roots, groups) = {
+            let unit = self.unit.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                unit.since(),
+                unit.below().contains(&id),
+                unit.roots().to_vec(),
+                unit.groups().iter().map(|g| g.pid()).collect::<Vec<_>>(),
+            )
+        };
         let seen = own::look(Some((TOKEN_VAR, &self.token)), &[]);
         let mine = seen.iter().find(|s| s.id == id);
-        let in_below: Vec<u32> = roots
+        let below_by_table = roots
             .iter()
             .flat_map(|r| paddock_proc::descendants(&table, *r))
-            .map(|d| d.pid())
-            .collect();
+            .any(|d| d == id);
         Some(format!(
             "reaper ({}): MISS: pid {} (started {:?}) is running but is not a candidate\n  \
-             table row: {row:?}\n  parent row: {:?}\n  parent_of: {:?}; below a root by the table: {}\n  \
+             table row: {row:?}\n  parent row: {:?}\n  parent_of: {:?}; below a root by the table: {below_by_table}\n  \
              own::look row: {mine:?}\n  group_of: {:?}; confirmed_running: {}; table rows: {}, own::look rows: {}\n  \
-             roots: {:?}; candidates: {:?}",
+             reaper record: since {since:?}; id in recorded descendants: {recorded}; roots: {:?}; group leaders: {groups:?}\n  \
+             candidates: {:?}",
             self.what,
             id.pid(),
             id.started(),
             parent.and_then(|p| table.get(&p)),
             paddock_proc::parent_of(&table, id.pid()),
-            in_below.contains(&id.pid()),
             own::group_of(id.pid()),
             id.confirmed_running(),
             table.len(),
             seen.len(),
             roots.iter().map(|r| r.pid()).collect::<Vec<_>>(),
-            self.candidates()
+            candidates
                 .iter()
                 .map(|e| (e.id.pid(), e.how))
                 .collect::<Vec<_>>(),
@@ -544,7 +550,6 @@ mod tests {
         let g = grandchild(&mut child);
         let c = ProcessId::of(child.id()).expect("the child runs");
         reaper.observe();
-        reaper.explain_miss(g);
         drop(child);
         assert!(
             own::has_ended(c),
@@ -555,13 +560,15 @@ mod tests {
             g.confirmed_running(),
             "the grandchild outlives the child (the leak this guards)"
         );
+        let miss = reaper.miss_report(g);
+        reaper.explain_miss(g);
         let ended = reaper.reap();
         assert!(
             own::has_ended(g),
-            "the grandchild {} outlived the reaper",
+            "the grandchild {} outlived the reaper: {miss:?}",
             g.pid()
         );
-        assert!(ended.iter().any(|e| e.id == g), "{ended:?}");
+        assert!(ended.iter().any(|e| e.id == g), "{ended:?} {miss:?}");
     }
 
     #[test]
@@ -572,19 +579,20 @@ mod tests {
             .unwrap();
         let g = grandchild(&mut child);
         reaper.observe();
-        reaper.explain_miss(g);
         let_parent_end(&mut child);
         assert!(
             g.confirmed_running(),
             "the grandchild outlives its parent (the leak this guards)"
         );
+        let miss = reaper.miss_report(g);
+        reaper.explain_miss(g);
         let ended = reaper.reap();
         assert!(
             own::has_ended(g),
-            "the detached grandchild {} outlived the reaper",
+            "the detached grandchild {} outlived the reaper: {miss:?}",
             g.pid()
         );
-        assert!(ended.iter().any(|e| e.id == g), "{ended:?}");
+        assert!(ended.iter().any(|e| e.id == g), "{ended:?} {miss:?}");
     }
 
     // Linux only: macOS 27 shows no process's environment, not even this user's (sysinfo's environ() and `ps -E` both come back
@@ -789,10 +797,14 @@ mod tests {
                     .stdin(Stdio::null()),
             )
             .unwrap();
-        let mut outside = paddock_proc::command("sleep")
-            .arg("20")
-            .stdin(Stdio::null())
-            .spawn()
+        // A stranger to `reaper`, held by a reaper of its own so a failing test leaves nothing behind.
+        let other = Reaper::new("the stranger");
+        let mut outside = other
+            .spawn(
+                paddock_proc::command("sleep")
+                    .arg("20")
+                    .stdin(Stdio::null()),
+            )
             .unwrap();
         let (m, o) = (
             ProcessId::of(mine.id()).unwrap(),
@@ -814,7 +826,7 @@ mod tests {
             report.contains("table row: Some("),
             "the table look sees it: {report}"
         );
-        let _ = outside.kill();
+        let _ = other.reap();
         let _ = outside.wait();
         let _ = reaper.reap();
         let _ = mine.wait();
