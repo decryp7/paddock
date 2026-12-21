@@ -6,6 +6,7 @@
 //! - `exit`: exits at once with code 3, without connecting
 //! - `plain-lifeline`: connects, starts the plain `child::lifeline()` (no peer to close) and waits: it exits when stdin closes
 //! - `silent`: never connects
+//! - `slow-start <ms>`: computes (uses CPU) for that long before it connects, then `echo`: a slow start that is working
 //! - `wrong-token`: connects with a token of its own; exits 0 when refused
 //! - `stubborn`: `echo` without a lifeline, and keeps running after the connection closes
 //! - `companion <discovery file> <build>`: a link server for that build until a client calls `stop`; prints `ready` once
@@ -175,6 +176,22 @@ fn main() {
             }
         }
         "silent" => park_forever(),
+        "slow-start" => {
+            // clock: data — the length of the child's own work, not a verdict
+            let work = std::time::Duration::from_millis(arg(2).parse().unwrap_or(0));
+            let until = std::time::Instant::now() + work;
+            let mut x = 0u64;
+            while std::time::Instant::now() < until {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+            let r = child::serve(
+                "host",
+                ProtocolVersion::UNVERSIONED,
+                |_| Arc::new(echo) as Arc<dyn Handler>,
+                |_, _| {},
+            );
+            std::process::exit(if r.is_ok() { 0 } else { 2 });
+        }
         "plain-lifeline" => {
             let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
             let _conn = child::connect(&b, ProtocolVersion::UNVERSIONED).unwrap();

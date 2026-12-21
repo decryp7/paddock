@@ -17,6 +17,7 @@ use crate::frame::{FrameLimit, ProtocolVersion};
 use crate::handshake::Host;
 use crate::peer::{Handler, Peer, PeerOptions};
 use crate::wire::Json;
+use paddock_env::hang_guard::HANG_GUARD;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Clock, Deadline};
 use paddock_proc::{KEPT_ENV, MemoryCap, Supervised};
@@ -73,7 +74,8 @@ pub struct ChildSpec {
     pub protocol: ProtocolVersion,
     /// Names this host in version refusals ("Debrief").
     pub host_name: String,
-    /// How long the child has to connect.
+    /// How long the child may make no progress (no CPU, no I/O) before it has connected: a stall limit, never a wall clock over a
+    /// busy machine (a child that is working is waited for, up to the hang guard).
     pub start_timeout: Duration,
     /// Passed in the bootstrap.
     pub role: String,
@@ -232,8 +234,24 @@ fn bootstrap_failure(label: &str, e: &io::Error) -> IpcError {
     }
 }
 
-/// Starts the child of `spec`, writes its bootstrap, and waits up to `spec.start_timeout` for it to connect (giving up
-/// at once if it exits). On any failure the child's tree is ended.
+/// The detector of a start: no progress of the child's tree for `limit` is a stalled start.
+fn start_watch(limit: Duration) -> paddock_proc::hang::HangWatch {
+    paddock_proc::hang::HangWatch::new(limit, 0)
+}
+
+/// What one look at a starting child means: a stall ends the start with [`IpcError::Timeout`], anything else goes on (not measured
+/// is never a stall).
+fn start_verdict(v: paddock_proc::hang::Verdict) -> Result<(), IpcError> {
+    match v {
+        paddock_proc::hang::Verdict::Hung(_) | paddock_proc::hang::Verdict::Spinning(_) => {
+            Err(IpcError::Timeout)
+        }
+        paddock_proc::hang::Verdict::Alive | paddock_proc::hang::Verdict::NotMeasured => Ok(()),
+    }
+}
+
+/// Starts the child of `spec`, writes its bootstrap, and waits for it to connect: until it exits, or makes no progress for
+/// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. On any failure the child's tree is ended.
 pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcError> {
     let mut host = Host::listen(spec.limit, spec.protocol)?
         .named(spec.host_name.clone())
@@ -296,14 +314,21 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
     });
     // On failure `process` is dropped, which ends its tree.
     written.map_err(|e| bootstrap_failure(&label, &e))?;
-    let conn = host.accept_while(Some(pid), spec.start_timeout, &mut || {
-        if process.is_running() {
-            Ok(())
-        } else {
-            Err(IpcError::Spawn(format!(
+    let child_id = paddock_proc::ProcessId::of(pid);
+    let mut watch = start_watch(spec.start_timeout);
+    let clock = spec.peer.clock.clone();
+    let began = clock.monotonic();
+    // The accept's own deadline is only the hang guard: a start ends by the child's exit or by its stall.
+    let conn = host.accept_while(Some(pid), HANG_GUARD, &mut || {
+        if !process.is_running() {
+            return Err(IpcError::Spawn(format!(
                 "{label} exited before it connected"
-            )))
+            )));
         }
+        let now_us =
+            u64::try_from(clock.monotonic().saturating_sub(began).as_micros()).unwrap_or(u64::MAX);
+        let verdict = watch.observe(now_us, 0, || child_id.and_then(paddock_proc::tree_progress));
+        start_verdict(verdict)
     })?;
     let peer = Peer::start(conn, handler, spec.peer.clone())?;
     Ok(Child {
@@ -326,6 +351,55 @@ mod tests {
             IpcError::Spawn(m) => m,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The first look of a start's watch is its baseline; `look` then gives the child's progress at each second of the start.
+    fn first_stall_s(
+        limit_s: u64,
+        until_s: u64,
+        progress: impl Fn(u64) -> Option<paddock_proc::Progress>,
+    ) -> Option<u64> {
+        let mut w = start_watch(Duration::from_secs(limit_s));
+        (0..=until_s).find(|&s| start_verdict(w.observe(s * 1_000_000, 0, || progress(s))).is_err())
+    }
+
+    #[test]
+    fn a_start_that_works_is_never_a_stall_and_one_that_is_still_is_a_stall_at_the_limit() {
+        let cpu = |s: u64| {
+            Some(paddock_proc::Progress {
+                cpu_micros: s * 1000,
+                io_bytes: 0,
+            })
+        };
+        assert_eq!(
+            first_stall_s(5, 600, cpu),
+            None,
+            "CPU moving for ten minutes is a slow start, not a stall"
+        );
+        let io = |s: u64| {
+            Some(paddock_proc::Progress {
+                cpu_micros: 7,
+                io_bytes: s,
+            })
+        };
+        assert_eq!(
+            first_stall_s(5, 600, io),
+            None,
+            "I/O moving is progress too"
+        );
+        let still = |_: u64| {
+            Some(paddock_proc::Progress {
+                cpu_micros: 7,
+                io_bytes: 0,
+            })
+        };
+        let at = first_stall_s(5, 60, still).expect("a child that does nothing is a stall");
+        assert!((5..=7).contains(&at), "{at}");
+        assert_eq!(
+            first_stall_s(5, 600, |_| None),
+            None,
+            "not measured is never a stall (ER-33)"
+        );
     }
 
     #[test]

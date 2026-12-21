@@ -81,6 +81,20 @@ fn stop_ends_a_child_that_ignores_its_lifeline() {
     assert!(gone(id));
 }
 
+/// A child that is slow to start but working (it computes for longer than the start limit before it connects) is waited for: the
+/// start limit is a stall limit, judged by the child's progress, never a wall clock over a busy machine (decision 852; the same rule
+/// as a command after the start, user decision 763).
+#[test]
+fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
+    // The first start of a fresh binary can sit in the OS's scan with no CPU: run it once so that the start under test is warm.
+    drop(launch(&spec(&["exit"]), Arc::new(NoCalls)));
+    // clock: expires — the limit is the subject: it is shorter than the child's work, and only a stall may end the start
+    let mut s = spec(&["slow-start", "1500"]);
+    s.start_timeout = Duration::from_millis(200);
+    let child = launch(&s, Arc::new(NoCalls)).expect("a working child is not a stalled one");
+    assert_eq!(child.peer().call(b"hi".to_vec(), T).unwrap(), b"hi");
+}
+
 #[test]
 fn children_that_exit_or_never_connect_fail_the_launch() {
     match launch(&spec(&["exit"]), Arc::new(NoCalls)) {
