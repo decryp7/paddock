@@ -221,9 +221,9 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
     for app in &apps {
         let path = format!("apps/{app}/paddock.ci.json");
         let text = disk.read_to_string(&path)?;
-        let mut config: Value = serde_json::from_str(&text).map_err(|e| GraphError::Read {
+        let mut config = crate::ci_run::contract::parse_text(&text).map_err(|reason| GraphError::Read {
             path: path.clone(),
-            reason: format!("not valid JSON: {e}"),
+            reason,
         })?;
         if let Some(map) = config.as_object_mut() {
             map.insert("dir".into(), json!(format!("apps/{app}")));
@@ -238,9 +238,16 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
     for (ws, contract) in crate::os_placement::workspaces(&files) {
         let declared = match ws.strip_prefix("apps/") {
             Some(app) => configs.get(app).is_some_and(|c: &Value| c.get("hostTests").is_some()),
-            None => disk
-                .read_to_string(&contract)
-                .is_ok_and(|t| serde_json::from_str::<Value>(&t).is_ok_and(|c| c.get("hostTests").is_some())),
+            None => match disk.read_to_string(&contract) {
+                Ok(text) => crate::ci_run::contract::parse_text(&text)
+                    .map_err(|reason| GraphError::Read {
+                        path: contract.clone(),
+                        reason,
+                    })?
+                    .get("hostTests")
+                    .is_some(),
+                Err(_) => false,
+            },
         };
         if declared {
             host.of.insert(ws, (contract, OnceLock::new()));
@@ -698,6 +705,25 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, GraphError::Read { .. }) && err.to_string().contains("ui/package.json"));
+    }
+
+    #[test]
+    fn the_planner_refuses_a_contract_that_holds_a_key_twice_with_its_path_and_both_lines() {
+        // Dyno's contract as it was on main until 2026-12-20, for an app and for a project of the root.
+        let old = include_str!("../../../conformance/test/fixtures/contract-key-twice.json");
+        for contract in ["apps/dyno/paddock.ci.json", "crates/paddock.ci.json"] {
+            let d = tempfile::tempdir().unwrap();
+            let at = d.path().join(contract);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, old).unwrap();
+            match read_graph(d.path(), &Tracked(vec![contract.into()])).err() {
+                Some(GraphError::Read { path, reason }) => assert!(
+                    path == contract && reason.starts_with("line 40: ") && reason.contains("already on line 22"),
+                    "{path}: {reason}"
+                ),
+                other => panic!("{contract}: {other:?}"),
+            }
+        }
     }
 
     /// A repository whose HEAD commits `.gitea/workflows/ci.yml`.

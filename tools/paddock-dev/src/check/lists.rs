@@ -77,7 +77,7 @@ pub fn rust_only<'a>(registry: &'a [Box<dyn Check>], js: &BTreeSet<String>) -> V
 /// (`js`) and `conformance.strict` only the ids that run on a host (a module that is not skipped, or a Rust check in `ids`); every other
 /// key and its order stay. An error names what is wrong with the file.
 pub fn contract_text(text: &str, ids: &[&str], js: &BTreeSet<String>) -> Result<String, String> {
-    let mut json: Value = serde_json::from_str(text).map_err(|e| format!("{CONTRACT} is not JSON: {e}"))?;
+    let mut json = crate::ci_run::contract::parse(CONTRACT, text)?;
     let conformance = json
         .get_mut("conformance")
         .and_then(Value::as_object_mut)
