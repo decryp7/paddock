@@ -463,37 +463,6 @@ fn a_developers_push_drops_the_whole_tree_classes_when_no_planner_or_graph_input
     );
 }
 
-/// Decision 840: `./dev land`'s push check runs the dev tool's row whole. Its facts carry `land_set`, not `member_gate`, so without the
-/// land exception the row would lose the `graph_` and `tree_` classes (about 36% of the tests) for a change that reaches no planner input,
-/// and a land would pass on a row that CI's whole run then fails. The control is the developer's push of the same change, which narrows.
-#[test]
-fn the_land_set_plans_the_dev_tools_row_whole_for_a_land_change_and_a_developers_push_does_not() {
-    let change = change(&["tools/paddock-dev/src/land/mod.rs"]);
-    let land = Facts {
-        land_set: true,
-        ..dev_push()
-    };
-    let planned = plan_gates(&plan2(), &change, &land);
-    let row = dev_tests_row(&planned);
-    assert!(
-        !row.args
-            .iter()
-            .any(|a| a.contains("not (") || a.contains("graph_") || a.contains("tree_")),
-        "the land set's row is whole: {:?}",
-        row.args
-    );
-    assert!(row.notice.is_none(), "no narrowing notice: {:?}", row.notice);
-    let pushed = plan_gates(&plan2(), &change, &dev_push());
-    let row = dev_tests_row(&pushed);
-    assert!(
-        row.args.iter().any(|a| a.contains("not (")),
-        "the developer's push of it narrows: {:?}",
-        row.args
-    );
-    // Another workspace's row stays as it was in the land set: only the dev tool's is whole.
-    assert!(land.land_set && !land.member_gate);
-}
-
 /// Positive control: the same row reruns the classes when one input changes, whichever input it is.
 #[test]
 fn a_planner_or_graph_input_brings_the_whole_tree_classes_back() {

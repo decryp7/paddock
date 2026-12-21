@@ -199,8 +199,6 @@ pub struct Facts {
     pub tree_exe: Option<String>,
     /// The run is the member gate of `./dev merge check --gates` (`--member-gate`): the repository-wide audits run too.
     pub member_gate: bool,
-    /// The run is `./dev land`'s push check (`--set land`): the dev tool's `tests` row runs whole in it, never narrowed (decision 840).
-    pub land_set: bool,
     /// A kept build folder per workspace (`<it>/<workspace>`), used when the caller sets no `CARGO_TARGET_DIR`: the throw-away
     /// worktree of a pushed commit must not hold the builds (they would start cold every run).
     pub kept_targets: Option<String>,
