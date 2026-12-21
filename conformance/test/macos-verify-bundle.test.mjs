@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeTempDir, testLimitClass } from './helpers.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, '..', 'release', 'macos-verify-bundle.sh');
@@ -147,9 +147,10 @@ test('the main executable is the one Info.plist names, even when a sidecar sorts
 });
 
 test('a sidecar that hangs is stopped after SIDECAR_TIMEOUT and fails the bundle', { skip }, () => {
-  // The limit is the register's class "hung-step-only" (decision 392): it bounds only the sidecar the test makes hang. The test asserts no elapsed time (ER-12): the message that names the
+  // The limit bounds only the sidecar the test makes hang. The test asserts no elapsed time (ER-12): the message that names the
   // sidecar proves the run ended by its limit, because the 60-second sleep would otherwise never end it.
-  const limit = testLimitClass('hung-step-only').ms / 1000;
+  // clock: expires — the one fake sidecar that sleeps 60 s; the test checks that this limit ends it, so it is no hang guard and not a register class
+  const limit = 2;
   const r = verify(bundle({ hang: true }), { env: { SIDECAR_TIMEOUT: String(limit) } });
   assert.notEqual(r.status, 0, r.out);
   assert.match(r.out, /sidecar fake-sidecar of .* does not start/);

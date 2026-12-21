@@ -7,7 +7,10 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readF
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { parseSteps } from '../src/util/workflows.mjs';
-import { makeTempDir, PADDOCK, testLimitClass } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
+
+// clock: expires — the fake git hangs on `fetch`; the test checks that this limit ends it, so it is no hang guard and not a register class (ER-12)
+const HUNG_FETCH_LIMIT_S = 2;
 
 const read = (p) => readFileSync(p, 'utf8');
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'kept-clone.sh');
@@ -370,8 +373,8 @@ test('kept-clone: a phase that hangs does not fail the job (the doc says it neve
   const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) exec sleep 30;; esac\nexec '${real}' "$@"\n`);
   chmodSync(join(bin, 'git'), 0o755);
-  const limit = testLimitClass('hung-step-only').ms / 1000;
-  const r = await job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: String(limit) } }); // only the hanging phase has this limit; it is the register's class "hung-step-only" (decision 392)
+  const limit = HUNG_FETCH_LIMIT_S;
+  const r = await job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: String(limit) } }); // only the hanging phase has this limit
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, new RegExp(`::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within ${limit} s`));
   assert.match(r.out, /::warning::kept-clone: [^\n]*building from the work folder/);

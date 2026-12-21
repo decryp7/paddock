@@ -275,11 +275,11 @@ uses it, results in
 
 ### 2026-12-21, hang-detector limits of two conformance tests (perf/conformance-tests-fast)
 
-- **`hung-step-only`:** `kept-clone`'s hung-fetch test took 42.4 s (the fetch is tried twice at the 20 s of `script-phase`)
+- **An expiry under test, not a class (`HUNG_FETCH_LIMIT_S` of kept-clone, the 2 s of macos-verify-bundle):** `kept-clone`'s hung-fetch test took 42.4 s (the fetch is tried twice at the 20 s of `script-phase`)
   and macos-verify-bundle's hung-sidecar test 20.3 s; one `node --test` run of all 110 conformance files took 96 s, the time of its longest file
   (`ci-actions` 95 s, `kept-clone` 75 s; the files run in parallel, the tests of a file one after another). Both limits bound only the step the test
   makes hang (kept-clone's `PADDOCK_KEPT_CLONE_TIMEOUT_FETCH` is the fetch phase's own limit; `SIDECAR_TIMEOUT` bounds the one fake sidecar), so no
-  healthy phase runs under them and they need no margin over one: 2 s. The tests assert no elapsed time (ER-12); the message that names the hung
+  healthy phase runs under them and they need no margin over one: 2 s, a named constant beside the test with a `// clock: expires` marker, not a register class (the test checks that the limit fires). The tests assert no elapsed time (ER-12); the message that names the hung
   step proves it ended by its limit. `stable-workspace` keeps `script-phase`: its one limit bounds every phase.
 
 Times after the change (2026-12-21, the same Mac, 1-minute load 28 to 83, `node --test`): `kept-clone.test.mjs` 12.6 s (was 75 s summed per-test and 82 s alone, wall)
