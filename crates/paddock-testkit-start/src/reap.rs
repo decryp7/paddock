@@ -187,7 +187,7 @@ impl Reaper {
     /// the process's row and its parent's row in the table look, the `own::look` row, the reaper's own record (its start bound,
     /// whether `id` is in its recorded descendants, its roots and group leaders) and the one candidate list it judged by. Does
     /// nothing when `id` is a candidate. For a test to call just before `reap`, so a failure names the step that lost the process.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn explain_miss(&self, id: ProcessId) {
         if let Some(report) = self.miss_report(id) {
             eprintln!("{report}");
@@ -195,7 +195,7 @@ impl Reaper {
     }
 
     /// The text [`Reaper::explain_miss`] prints, or `None` when `id` is a candidate.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn miss_report(&self, id: ProcessId) -> Option<String> {
         let candidates = self.candidates();
         if candidates.iter().any(|e| e.id == id) {
