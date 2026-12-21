@@ -95,11 +95,21 @@ impl Ran {
 }
 
 /// The arguments of `./dev land`'s push check: the fast rows (`--set land`, decision 788 b) with the merged tree's own tool for the
-/// self-check rows (decision 766 a). A pure function so a test sees the row set.
+/// self-check rows (decision 766 a), in `throttle`'s train lane so a landing's check never waits behind builders' tests (decision of
+/// 2026-12-21: load 228, stuck behind them). A pure function so a test sees the row set.
 pub fn push_check_args(tree_tool: &str) -> Vec<String> {
-    ["check", "--pre-push", "--set", "land", "--tree-tool", tree_tool]
-        .map(String::from)
-        .into()
+    [
+        "check",
+        "--pre-push",
+        "--set",
+        "land",
+        "--tree-tool",
+        tree_tool,
+        "--priority",
+        "train",
+    ]
+    .map(String::from)
+    .into()
 }
 
 /// What a passing slim push check says for its step's end event: the rows it left to the landing CI run (the `skip` lines of its table
@@ -1649,11 +1659,42 @@ a7\trefs/heads/main
         );
     }
 
+    /// A landing's push check takes `throttle`'s train lane (decision of 2026-12-21; load 228 left it stuck behind builders' tests): the command line
+    /// `./dev land` builds is read by the real parser of `check`, which must see `--priority train` and the land set, never a flag it ignores.
+    #[test]
+    fn the_land_push_check_asks_for_the_train_lane_and_the_real_parser_reads_it_so() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            a: crate::pre_push::PrePushArgs,
+        }
+        let args = push_check_args("/t/bin");
+        assert_eq!(args[0], "check");
+        let parsed = W::try_parse_from(std::iter::once("check".to_string()).chain(args.into_iter().skip(1).filter(|a| a != "--pre-push")))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .a;
+        assert!(parsed.priority.is_train(), "the push check must take the train lane");
+        assert_eq!(parsed.set, crate::pre_push::train_split::RowSet::Land);
+    }
+
     /// Decision 788 b: the push check runs the fast rows only, and what it left to the landing run is said as skipped, never as passed.
     #[test]
     fn the_land_push_check_runs_the_fast_set_and_names_the_rows_it_skipped_never_as_passed() {
         let args = push_check_args("/t/bin");
-        assert_eq!(args, ["check", "--pre-push", "--set", "land", "--tree-tool", "/t/bin"]);
+        assert_eq!(
+            args,
+            [
+                "check",
+                "--pre-push",
+                "--set",
+                "land",
+                "--tree-tool",
+                "/t/bin",
+                "--priority",
+                "train"
+            ]
+        );
         let reason = crate::pre_push::skip::SkipReason::NotHere(crate::pre_push::skip::NotHere::LandingCi).text();
         let log = format!(
             "ok            fmt crates                         1.0 s run\n\
