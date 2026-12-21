@@ -19,7 +19,7 @@ max_age_hours = 48
 profile = \"ci\"
 no_test_cache = []
 
-# The switch (ER-41): reuse is report-only (shadow) until two green train runs are recorded here by run id.
+# The switch (ER-41): reuse is report-only (shadow) until two green counting landing runs are recorded here by run id.
 [switch]
 green_runs = []
 ";
@@ -2330,30 +2330,30 @@ fn the_test_cache_steps_have_no_continue_on_error_and_each_has_its_not_held_step
     }
 }
 
-/// The switch of the real `docs/test-cache.toml` counts what exists now (decision 736 B2): two recorded green counting landing runs turn
-/// reuse on, and one does not. Trains no longer exist, so a list that only a train run could fill would never switch.
+/// The switch of the real `docs/test-cache.toml` is the one the recorded runs say (decision 736 B2): two distinct recorded green counting
+/// landing runs are on, fewer are shadow, and clearing the list is a rollback this test allows (it asserts the rule, not the state). Trains
+/// no longer exist, so a list that only a train run could fill would never switch.
 #[test]
-fn the_repository_switch_is_on_and_one_recorded_run_is_not_enough() {
+fn the_repository_switch_follows_its_recorded_runs_and_can_be_rolled_back() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let real = Config::read(&root).expect("docs/test-cache.toml reads");
+    let distinct = real.switch.green_runs.iter().collect::<std::collections::BTreeSet<_>>().len();
     assert_eq!(
-        real.mode(),
-        Mode::On,
+        real.mode() == Mode::On,
+        distinct >= super::config::GREEN_RUNS_TO_SWITCH,
         "green_runs of docs/test-cache.toml: {:?}",
         real.switch.green_runs
     );
-    assert!(
-        real.switch.green_runs.iter().collect::<std::collections::BTreeSet<_>>().len() >= super::config::GREEN_RUNS_TO_SWITCH,
-        "{:?}",
-        real.switch.green_runs
-    );
     let text = std::fs::read_to_string(root.join(crate::registers::TEST_CACHE)).unwrap();
-    let one = text.replace(
-        &format!(
+    let with = |runs: &str| {
+        let list = format!(
             "green_runs = [{}]",
             real.switch.green_runs.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
-        ),
-        "green_runs = [11340]",
-    );
-    assert_eq!(Config::parse(&one).unwrap().mode(), Mode::Shadow);
+        );
+        assert!(text.contains(&list), "the file spells its list as `{list}`");
+        Config::parse(&text.replace(&list, &format!("green_runs = [{runs}]"))).unwrap().mode()
+    };
+    assert_eq!(with("11340"), Mode::Shadow, "one run is not enough");
+    assert_eq!(with(""), Mode::Shadow, "an emptied list is the rollback");
+    assert_eq!(with("11340, 11379"), Mode::On, "two runs switch it on");
 }
