@@ -1432,6 +1432,17 @@ mod launch_env {
     }
 
     #[test]
+    fn the_process_digest_is_the_digest_of_the_process_variables() {
+        let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+        assert_eq!(super::super::launch_env::of_process(), digest_of(&vars));
+        assert_ne!(
+            super::super::launch_env::of_process(),
+            digest_of(&[]),
+            "a process has an environment"
+        );
+    }
+
+    #[test]
     fn the_variables_that_differ_in_every_run_are_not_in_the_digest() {
         let d = digest_of(&vars(&[("A", "1")]));
         for name in [
@@ -2756,16 +2767,11 @@ fn a_record_launched_under_another_environment_is_not_reused() {
     r.launch_env = "e1".into();
     assert_eq!(launch_env_check(&r, "e1"), Ok(()));
     assert!(matches!(launch_env_check(&r, "e2"), Err(Distrust::Refused(_))));
-    assert!(matches!(launch_env_check(&r, ""), Err(Distrust::Refused(_))), "the reader has none");
+    let says_not_recorded = |got: Result<(), Distrust>| matches!(got, Err(Distrust::Refused(w)) if w.contains("not recorded"));
+    assert!(says_not_recorded(launch_env_check(&r, "")), "the reader has none");
     r.launch_env = String::new();
-    assert!(
-        matches!(launch_env_check(&r, "e1"), Err(Distrust::Refused(_))),
-        "the record has none"
-    );
-    assert!(
-        matches!(launch_env_check(&r, ""), Err(Distrust::Refused(_))),
-        "neither has one: still not a match"
-    );
+    assert!(says_not_recorded(launch_env_check(&r, "e1")), "the record has none");
+    assert!(says_not_recorded(launch_env_check(&r, "")), "neither has one: still not a match");
 }
 
 /// The record carries the launch environment the step handed it, through the one place that makes records.

@@ -50,18 +50,18 @@ pub fn digest_of(workspace: &str, files: &[String], text: &dyn Fn(&str) -> Optio
     // which runs there are.
     let mut parts: Vec<String> = vec!["paddock-ci-settings".into(), project.into(), format!("header\n{}", workflow.header)];
     let mut scanned: Vec<String> = Vec::new();
-    let mut found = 0;
+    let mut found = false;
     for (name, body) in &workflow.jobs {
         let runs_for = crate::plan_gitea::CI_JOBS
             .iter()
             .any(|(job, projects)| job == name && *job != "plan" && projects.contains(&project));
         if runs_for {
-            found += 1;
+            found = true;
             parts.push(format!("job {name}\n{body}"));
             scanned.push(body.clone());
         }
     }
-    if found == 0 {
+    if !found {
         return Err(format!("`ci.yml` has no job that runs for `{project}`"));
     }
     if let Some(f) = &own_workflow {
