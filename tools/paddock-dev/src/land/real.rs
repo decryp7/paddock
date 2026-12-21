@@ -1624,6 +1624,8 @@ mod tests {
             format!("{spec_msg}Paddock-Trial-Activate: dyno\n"),
             format!("{spec_msg}Reverted: \n"),
             format!("{spec_msg}Reverted: a.txt\n"),
+            format!("{spec_msg}Reverted:  : why\n"),
+            format!("{spec_msg}Reverted: a.txt:   \nReverted: b.txt: why\n"),
             format!("{spec_msg}reverted: a.txt: why\n"),
             format!("{spec_msg}\nfree text\n"),
             spec_msg.replace("Member: main\n", "Member: fix/z\n"),
