@@ -230,10 +230,13 @@ fn has_word(line: &str, word: &str) -> bool {
     false
 }
 
+/// Byte ranges of the masked text.
+type Regions = Vec<(usize, usize)>;
+
 /// The byte ranges of the masked text inside macro calls: `(printing, asserting)`. Printing: every argument of a print, format, panic
 /// or log call, and the message arguments of an assertion (after its condition, or after its two compared values). Asserting: the whole
 /// call of an assertion.
-fn macro_regions(masked: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+fn macro_regions(masked: &str) -> (Regions, Regions) {
     let b = masked.as_bytes();
     let (mut printing, mut asserting) = (Vec::new(), Vec::new());
     for c in MACRO.captures_iter(masked) {
