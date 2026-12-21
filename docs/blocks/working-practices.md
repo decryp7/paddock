@@ -1,5 +1,6 @@
 ## Working practices
 
+- A claim about how a CI runner behaves, in a test or a code comment, names the CI run and job it was read from (rule NEW-runner-claims-name-run, decision 841 of 2026-12-21); a review checks the line against that run.
 - Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
 - A fix branch starts by reading the FLAKY note a landing left, `<git common dir>/paddock-pre-push/fix-notes/fix-items.md` (run, test, job and log of each fix item; `./dev land` prints its path): fix each with a failing reproduction first, copy the bullets into docs/lessons.md in that branch and remove the file.
 - Research official sources before choosing libraries or relying on another program's behaviour, and record what you
