@@ -213,8 +213,8 @@ fn accept_and_reads_time_out_and_the_listener_still_works() {
     let client = std::thread::spawn(move || Stream::connect(&name, HANG_GUARD).unwrap());
     let (mut s, _) = l.accept(HANG_GUARD).unwrap();
     let _c = client.join().unwrap();
-    // clock: expires — nothing comes: the read must end with TimedOut or WouldBlock
-    s.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+    // conformance: expiry-under-test — nothing comes: the read must end with TimedOut or WouldBlock
+    s.set_read_timeout(Some(Duration::from_millis(1))).unwrap(); // clock: expires — nothing comes
     let err = s.read(&mut [0u8; 1]).unwrap_err();
     assert!(
         matches!(

@@ -95,8 +95,8 @@ fn serve(
     requests: &std::sync::Mutex<Vec<String>>,
     stop: &std::sync::atomic::AtomicBool,
 ) {
-    // clock: data — the serve loop wakes to look at its stop flag
-    s.set_read_timeout(Some(std::time::Duration::from_millis(100)))
+    // conformance: tick — the serve loop wakes to look at its stop flag
+    s.set_read_timeout(Some(std::time::Duration::from_millis(100))) // clock: data — a wake-up tick, not a limit
         .unwrap();
     let mut w = s.try_clone().unwrap();
     let mut r = BufReader::new(s);
