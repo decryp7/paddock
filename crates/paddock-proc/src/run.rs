@@ -612,6 +612,30 @@ mod tests {
         Limits::new(Duration::from_secs(120))
     }
 
+    /// The gate of a test that starts its timer after the child's first work (`run_bounded_noting`'s callback returns first): waits for
+    /// the ready file, and with `program_ends` also (except on macOS, see below) for the child to have ended. A child that ended without the file, or never got there,
+    /// is ended with its tree before the failure is reported, so no process is left behind.
+    fn ready_gate(ready: &std::path::Path, id: Option<crate::ProcessId>, program_ends: bool) {
+        let ended = |max| id.is_some_and(|id| crate::statewait::wait_exited(id, max));
+        let seen = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+            ready.exists() || ended(Duration::ZERO)
+        });
+        // macOS reads an ended but unreaped process (the run's waiter reaps it after this callback) as `Unknown`, never `Exited`, so there
+        // the wait for its end cannot be made: the Leave child writes the ready file as its last act, which is the nearest signal.
+        let ended_too =
+            !program_ends || cfg!(target_os = "macos") || ended(paddock_testkit::HANG_GUARD);
+        let ok = seen && ready.exists() && ended_too;
+        if !ok {
+            if let Some(id) = id {
+                kill_tree(id);
+            }
+            panic!(
+                "the child did not do its first work (ready file {ready:?}, ended: {})",
+                ended(Duration::ZERO)
+            );
+        }
+    }
+
     /// Decision 699: with a stall check a silent, idle program is ended long before its guard, and one that keeps writing is never
     /// ended by the stall check, only by the guard. Lower bounds only: a busy machine makes neither fail (ER-12).
     #[test]
@@ -918,13 +942,7 @@ mod tests {
             crate::testchild::with_ready_file(Mode::Tree, &ready),
             // clock: expires — a program that never ends; the test asserts nothing of ours before the expiry
             Limits::new(Duration::from_millis(300)),
-            &|_| {
-                paddock_testkit::wait_until_within(
-                    "the child's pid line",
-                    paddock_testkit::HANG_GUARD,
-                    || ready.exists(),
-                );
-            },
+            &|id| ready_gate(&ready, id, false),
         )
         .unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut);
@@ -982,21 +1000,16 @@ mod tests {
     #[test]
     fn a_helper_left_holding_the_pipes_does_not_hang_the_run() {
         // The subject is the run returning, with the program's own `Exited` outcome, when the limit ends a helper that holds the pipes after
-        // the program is gone. The limit must run out (the helper never lets go), so it is a real expiry: the timer starts after the child
-        // has started its helper and told its pid (the callback returns first), and the program exits at once after that.
+        // the program is gone. The limit must run out (the helper never lets go), so it is a real expiry; but the program's own exit must
+        // come first, so the callback returns only after the program has ended (the timer starts then) and a slow runner cannot turn
+        // "the program exited" into a timeout. (Reading a normal exit after a timeout kill as `Exited` is the product side of this: P2.)
         let dir = tempfile::tempdir().unwrap();
         let ready = dir.path().join("ready");
         let o = run_bounded_noting(
             crate::testchild::with_ready_file(Mode::Leave, &ready),
-            // clock: expires — a helper that holds the pipes and never lets go; nothing of ours is asserted before the expiry
+            // clock: expires — a helper that holds the pipes and never lets go; the program has already exited when the timer starts
             Limits::new(Duration::from_millis(800)),
-            &|_| {
-                paddock_testkit::wait_until_within(
-                    "the child's helper and pid line",
-                    paddock_testkit::HANG_GUARD,
-                    || ready.exists(),
-                );
-            },
+            &|id| ready_gate(&ready, id, true),
         )
         .unwrap();
         assert!(
@@ -1013,6 +1026,11 @@ mod tests {
         assert!(
             crate::testchild::is_gone(pid),
             "the helper that held the pipes was ended with the tree"
+        );
+        // The limit really ended the helper (after it is gone: one that ran out its lifetime, nothing ended it, writes this file first).
+        assert!(
+            !crate::testchild::lived_marker(&ready).exists(),
+            "the helper ran to the end of its lifetime: the limit never ended it"
         );
     }
 
