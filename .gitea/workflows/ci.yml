@@ -121,6 +121,10 @@ jobs:
       # (tools/paddock-dev/src/plan_ci.rs `bundle_legs`; an app's `bundle` block), and whether there is any. A run that builds none says why in its scope line.
       bundle_legs: ${{ steps.plan.outputs.bundle_legs }}
       any_bundle: ${{ steps.plan.outputs.any_bundle }}
+      # The plan job's own ./dev, handed to the Linux installer legs as the artifact `dev-tool-linux` (never on a tag or a release run): its input hash
+      # and the SHA-256 of the file, which each leg compares before it uses the file. Empty when nothing was handed over, or when the upload did not succeed (the legs then build).
+      dev_tool_hash: ${{ steps.hand-over-dev.outcome == 'success' && steps.devtool.outputs.hash || '' }}
+      dev_tool_sha256: ${{ steps.hand-over-dev.outcome == 'success' && steps.devtool.outputs.sha256 || '' }}
       # A rerun of a run's failures (the since_run input): the jobs that rerun (empty otherwise; each job's `if` reads an empty
       # list as its own name, so a normal run gates on the projects alone). The crate and paddock-dev legs: in a rerun of their
       # failures the failed ones, each with the nextest filter of its failed tests (empty: the whole leg); otherwise every OS.
@@ -274,6 +278,47 @@ jobs:
           echo "::warning::selection record not uploaded (the artifact service failed or timed out, see the step above); if this job's log is lost too, the run's scope cannot be read and is not measured."
           # The evidence for the server-side fix (nightly cause 1): this job's address, routes and whether it reaches the results server.
           bash conformance/ci/dev-tool-cache.sh diagnose || true
+
+      # The Linux installer legs run in this job's image with the pinned Rust, so their ./dev has this job's hash: they take this job's binary
+      # instead of compiling it again (run 11242: 108 and 116 s in each leg's job-record step). Not on a tag or a release run, which build
+      # from source (ADR 0022). It never fails the job: a missing binary is one warning and the legs build their own. Inline, not a script
+      # file (the repository's tooling is Rust, conformance C173).
+      - name: Keep this run's ./dev for the Linux installer legs
+        id: devtool
+        if: ${{ steps.plan.outputs.any_bundle == 'true' && !startsWith(github.ref, 'refs/tags/') && inputs.release != true }}
+        continue-on-error: true
+        run: |
+          # `./dev --wrapper-hash` prints the hash, then `clean` or `dirty`, on stdout (and its explanation on stderr): take the first line only
+          out=$(./dev --wrapper-hash) || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash failed; the legs build their own."; exit 0; }
+          hash=${out%%$'\n'*}
+          [[ $hash =~ ^[0-9a-f]{40}$ ]] || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash printed no hash; the legs build their own."; exit 0; }
+          host=$(rustc -vV | sed -n 's/^host: //p') || { echo "::warning::dev-tool hand-over: rustc did not report its host; the legs build their own."; exit 0; }
+          src="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$hash/paddock-dev-$host"
+          got=""
+          if [ -x "$src" ]; then got=$("$src" self hash 2>&1) || got=""; fi
+          if grep -qx "embedded $hash" <<<"$got"; then
+            mkdir -p "$RUNNER_TEMP/dev-tool" && cp "$src" "$RUNNER_TEMP/dev-tool/paddock-dev" || { echo "::warning::dev-tool hand-over: the tool could not be copied; the legs build their own."; exit 0; }
+            echo "hash=$hash" >> "$GITHUB_OUTPUT"
+            echo "sha256=$(sha256sum "$RUNNER_TEMP/dev-tool/paddock-dev" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            echo "dev-tool hand-over: $hash for $host, $(wc -c < "$RUNNER_TEMP/dev-tool/paddock-dev") bytes"
+          else
+            echo "::warning::dev-tool hand-over: no tool for hash $hash at $src; the legs build their own."
+          fi
+      - name: Hand over this run's ./dev
+        id: hand-over-dev
+        if: ${{ steps.devtool.outputs.hash != '' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: dev-tool-linux
+          path: ${{ runner.temp }}/dev-tool/paddock-dev
+          retention-days: 1
+          if-no-files-found: warn
+      - name: Say that the ./dev hand-over was not uploaded
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.hand-over-dev.outcome == 'failure' }}
+        run: |
+          echo "::warning::dev-tool hand-over: record not uploaded (the artifact service failed or timed out); the Linux installer legs build their own ./dev."
 
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
@@ -1685,7 +1730,7 @@ jobs:
   # (an app's release path reached, or the plan is everything) and writes one leg per app and runner into `bundle_legs`; the nightly's whole-tree
   # plan builds every wanted app. Nothing is published and nothing is uploaded: a red leg is a red landing run, a skipped, cancelled or missing
   # leg of a due app is not held (`landing-held` reads the scope line's `bundles` record). The steps are the `bundle-app` action's, the ones an app's
-  # own release workflow runs for a tag. No secret reaches it (ER-54): PADDOCK_DEV_DOWNLOAD=local on the macOS and Windows legs (0 on a tag and on Linux) means no tool is downloaded and no read credential is needed. The macOS and Windows legs start the host's tool for their slot (`job-isolation acquire` runs `./dev ci slot acquire`), the bundle-app step "Kept build folder (Windows)" starts it to ask for a folder name, and every leg's job-record step starts it once more; with `local` a leg takes the tool from the host's `bin` when the crate or prebuild job already built it, else it builds it under the host's one lock (run 11206: 313 s Windows, 86 s Mac, and the same again in job-record). The Linux leg keeps `0` for now: it takes no slot, so only job-record starts the tool there, and it builds it in the job (run 11242: 108 and 116 s) because the leg has no way to receive the plan job's binary yet.
+  # own release workflow runs for a tag. No secret reaches it (ER-54): PADDOCK_DEV_DOWNLOAD=local (0 on a tag) means no tool is downloaded and no read credential is needed. The macOS and Windows legs start the host's tool for their slot (`job-isolation acquire` runs `./dev ci slot acquire`), the bundle-app step "Kept build folder (Windows)" starts it to ask for a folder name, and every leg's job-record step starts it once more; with `local` a leg takes the tool from the host's `bin` when the crate or prebuild job already built it, else it builds it under the host's one lock (run 11206: 313 s Windows, 86 s Mac, and the same again in job-record). The Linux leg takes the plan job's binary as an artifact (the pinned Rust of the CI image gives it the same hash) and builds its own only when that fails.
   bundle:
     name: bundle ${{ matrix.app }} (${{ matrix.os }})
     needs: [plan]
@@ -1698,14 +1743,15 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.bundle_legs) }}
     env:
-      # A tag run and the Linux leg: 0, the shell route and a tool built from source in `bin-source` (ADR 0022: release and tag jobs build
-      # fresh; the Linux leg runs in the CI image, so its tool has the hash the plan job built, but the leg is a container with no shared
-      # `bin` and no way yet to receive that tool from the plan job: it builds its own in the job-record step, in the strict mode). The macOS and Windows legs of a landing's test installers (rule 54,
-      # decision 383) take `local`: the host's `bin` cache by content hash, so the tool the crate and prebuild jobs built is not built
-      # again, and a build on a miss. It asks no store and sends no token, whatever the job's environment holds (the job has no read
-      # credential: ER-54). `./dev` is started by `job-isolation` on the hosts (the slot) and by the job-record step on every runner;
-      # bundle.sh, the sidecar test and the verify scripts start none, so nothing of the tool is in an installer (ci-actions.test.mjs).
-      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os == 'ubuntu-latest') && '0' || 'local' }}
+      # A tag run: 0, the shell route and a tool built from source in `bin-source` (ADR 0022: release and tag jobs build fresh). Every other
+      # run takes `local` (a landing's test installers, rule 54, decision 383): the tool is read from the shared `bin` by content hash and
+      # a miss builds into it, never asking a store or sending a token, whatever the job's environment holds (the job has no read
+      # credential: ER-54). On macOS and Windows that is the host's `bin`, where the crate and prebuild jobs built it; on Linux it is the
+      # plan job's binary, received as an artifact before bundle-app (the step "This run's ./dev (Linux)"; the container's `bin` is its own
+      # and ends with the job). `./dev` is started by `job-isolation` on the hosts (the slot), by the bundle-app step "Kept build folder
+      # (Windows)" and by the job-record step on every runner; bundle.sh, the sidecar test and the verify scripts start none, so nothing of
+      # the tool is in an installer (ci-actions.test.mjs).
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}
       CARGO_TERM_COLOR: always
     defaults:
       run:
@@ -1722,6 +1768,36 @@ jobs:
         run: |
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      # The Linux leg's ./dev is the plan job's binary (the same image and Rust, so the same hash), received as the run's artifact
+      # `dev-tool-linux` through the one script that unpacks a foreign archive (the receiver reads the run's artifact token, ACTIONS_RUNTIME_TOKEN, and nothing else: ER-54). The file is used
+      # only when its SHA-256 is the one the plan job output and it reports that hash as its own; the wrapper then uses it only if its own
+      # hash for this tree is the same (a file for another hash is ignored); any failure is a warning and the leg builds its own tool. Never on a tag or a release run. It comes before bundle-app, whose
+      # first step starts ./dev.
+      - name: This run's ./dev (Linux)
+        if: ${{ runner.os == 'Linux' && !startsWith(github.ref, 'refs/tags/') && needs.plan.outputs.dev_tool_hash != '' }}
+        continue-on-error: true
+        env:
+          WANT_HASH: ${{ needs.plan.outputs.dev_tool_hash }}
+          WANT_SHA256: ${{ needs.plan.outputs.dev_tool_sha256 }}
+        run: |
+          recv="$RUNNER_TEMP/dev-tool-recv"
+          skip() { echo "::warning::dev-tool hand-over: $1; this leg builds its own ./dev."; rm -rf "$recv"; exit 0; }
+          # The receiver writes only below its working folder (an absolute entry is refused), so it runs in the job's temp folder.
+          (cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/conformance/ci/receive-artifacts.mjs" --max-bytes 300000000 --artifact dev-tool-linux --entry "paddock-dev=dev-tool-recv/paddock-dev") || skip "the artifact was not received"
+          [ "$(sha256sum "$recv/paddock-dev" | cut -d' ' -f1)" = "$WANT_SHA256" ] || skip "its SHA-256 is not the plan job's"
+          chmod +x "$recv/paddock-dev"
+          got=$("$recv/paddock-dev" self hash 2>&1) || skip "it did not run: $got"
+          grep -qx "embedded $WANT_HASH" <<<"$got" || skip "it is not built for hash $WANT_HASH"
+          host=$(rustc -vV | sed -n 's/^host: //p') || skip "rustc did not report its host"
+          dest="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$WANT_HASH"
+          mkdir -p "$dest" || skip "$dest cannot be made"
+          mv "$recv/paddock-dev" "$dest/paddock-dev-$host" || skip "the file could not be moved to $dest"
+          echo "dev-tool hand-over: $WANT_HASH for $host in place"
+          [[ $WANT_HASH =~ ^[0-9a-f]{40}$ ]] || skip "the plan job's hash is not a hash"
+          out=$(./dev --wrapper-hash) || out=
+          mine=${out%%$'\n'*}
+          [ "$mine" = "$WANT_HASH" ] || echo "::warning::dev-tool hand-over: this leg's ./dev --wrapper-hash is ${mine:-unreadable} but the plan job's is $WANT_HASH; the wrapper will ignore the file."
 
       - uses: ./.gitea/actions/bundle-app
         with:
