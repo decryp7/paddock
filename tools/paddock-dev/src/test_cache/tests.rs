@@ -2329,3 +2329,31 @@ fn the_test_cache_steps_have_no_continue_on_error_and_each_has_its_not_held_step
         assert!(shown, "{job}/{name}: a `{}` step reads {held}", super::held::SENTINEL_STEP);
     }
 }
+
+/// The switch of the real `docs/test-cache.toml` counts what exists now (decision 736 B2): two recorded green counting landing runs turn
+/// reuse on, and one does not. Trains no longer exist, so a list that only a train run could fill would never switch.
+#[test]
+fn the_repository_switch_is_on_and_one_recorded_run_is_not_enough() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let real = Config::read(&root).expect("docs/test-cache.toml reads");
+    assert_eq!(
+        real.mode(),
+        Mode::On,
+        "green_runs of docs/test-cache.toml: {:?}",
+        real.switch.green_runs
+    );
+    assert!(
+        real.switch.green_runs.iter().collect::<std::collections::BTreeSet<_>>().len() >= super::config::GREEN_RUNS_TO_SWITCH,
+        "{:?}",
+        real.switch.green_runs
+    );
+    let text = std::fs::read_to_string(root.join(crate::registers::TEST_CACHE)).unwrap();
+    let one = text.replace(
+        &format!(
+            "green_runs = [{}]",
+            real.switch.green_runs.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
+        ),
+        "green_runs = [11340]",
+    );
+    assert_eq!(Config::parse(&one).unwrap().mode(), Mode::Shadow);
+}

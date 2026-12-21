@@ -24,8 +24,10 @@ profile = "ci"
 # (a weakening: it needs the user's approval in that change).
 no_test_cache = ["crate:tools/paddock-dev"]
 
-# The switch (ER-41): reuse is report-only (shadow) until the first two green train runs with zero soundness findings are recorded
-# here by run id. In shadow mode every target still runs, and a target whose key matched a record and then failed is a soundness
-# finding that blocks the switch.
+# The switch (ER-41): reuse is report-only (shadow) until two green counting landing runs of `ci.yml` (`./dev land`, the exact merged
+# commit, never a trial, a rerun round or a narrowed run) with zero soundness findings and matched targets are recorded here by run id
+# (`./dev ci test-cache shadow-run --run <id> --write`). In shadow mode every target still runs, and a target whose key matched a
+# record and then failed is a soundness finding that blocks the switch. Recorded: landing runs 11340 and 11379 (matched 151, passed 151,
+# findings 0 each; decision 736 B2). The earlier entry 9180 came from a train run, and trains no longer exist, so it is not counted.
 [switch]
-green_runs = [9180]
+green_runs = [11340, 11379]
