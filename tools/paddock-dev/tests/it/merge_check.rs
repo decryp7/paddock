@@ -652,6 +652,181 @@ fn an_unknown_revision_is_not_measured() {
     assert!(out.contains("NOT MEASURED"), "{out}");
 }
 
+// ---- `merge check --range` and several merges: every merge a push adds (ER-21, 2026-12-20: three merge checks red only at the landing) ----
+
+/// The case of c2e97c99bd: both sides add the same new file with different content and the merge takes one whole, with no `Hunks-dropped`
+/// line. Returns the repository (checked out at the merge, on `main`), the commit before both sides (the range's base) and the merge.
+/// `origin/main` is set to the commit the merge was made on, as a fetch would have.
+fn add_add_merge(message: &str) -> (Repo, String, String) {
+    let r = Repo::new();
+    r.write("README.md", "start\n");
+    let base = r.commit("initial");
+    r.git(&["checkout", "-q", "-b", "feature"]);
+    r.write("docs/gates.toml", "[gate]\nbranch = \"feature\"\n");
+    r.commit("feat: the branch adds the register");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("docs/gates.toml", "[gate]\nmain = \"main\"\n[other]\nx = 1\n");
+    let main_tip = r.commit("feat: main adds the register too");
+    r.git(&["update-ref", "refs/remotes/origin/main", &main_tip]);
+    r.git(&["merge", "-q", "-s", "ours", "-m", message, "feature"]);
+    let merge = r.git(&["rev-parse", "HEAD"]);
+    (r, base, merge)
+}
+
+#[test]
+fn a_range_with_a_whole_file_take_is_red_and_says_the_next_step_in_full() {
+    let (r, base, merge) = add_add_merge("Merge feature");
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("[whole-file] docs/gates.toml"), "{out}");
+    assert!(out.contains("Hunks-dropped: <path>: <reason>"), "{out}");
+    assert!(
+        out.contains("a later reason line or a later restoring commit does not count"),
+        "{out}"
+    );
+    assert!(
+        out.contains("git switch -c <new-name> <merge>^1") && out.contains("push under a new name and land that name"),
+        "{out}"
+    );
+    // the steps are on the `::error::` line, the only one a caller shows
+    let error_line = out.lines().find(|l| l.starts_with("::error::")).unwrap_or_default();
+    assert!(
+        error_line.contains("Next step:") && error_line.contains("Hunks-dropped: <path>: <reason>"),
+        "{out}"
+    );
+    // the control (ER-33): the reason in the merge's own message answers it, and the single-merge form agrees
+    let (r, base, merge2) = add_add_merge("Merge feature\n\nHunks-dropped: docs/gates.toml: main's register is the whole truth");
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = r.check(&[&merge2, "--no-generators"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!merge.is_empty());
+}
+
+/// The commands of the red text, run as written: a red merge, the branch's own commits, a later merge of main and one more commit. The
+/// commands are read back from the `::error::` line (the text and the commands come from one source, `many::REMAKE`), with the placeholders
+/// filled in; the person's part, the reason line in the merge message, is done where the text says. Afterwards the range is green.
+#[test]
+fn the_commands_of_the_next_step_remake_a_red_merge_and_the_range_goes_green() {
+    let r = Repo::new();
+    r.write("README.md", "start\n");
+    let base = r.commit("initial");
+    r.git(&["checkout", "-q", "-b", "br"]);
+    r.write("docs/gates.toml", "[gate]\nbranch = \"br\"\n");
+    r.commit("feat: the branch adds the register");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("docs/gates.toml", "[gate]\nmain = \"main\"\n");
+    let m1 = r.commit("feat: main adds the register");
+    r.git(&["checkout", "-q", "br"]);
+    r.git(&["merge", "-q", "-s", "ours", "-m", "Merge main", &m1]);
+    let red = r.git(&["rev-parse", "HEAD"]);
+    r.write("own.txt", "own 1\n");
+    r.commit("feat: own 1");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("later.txt", "later\n");
+    let m2 = r.commit("chore: main later");
+    r.git(&["update-ref", "refs/remotes/origin/main", &m2]);
+    r.git(&["checkout", "-q", "br"]);
+    r.git(&["merge", "-q", "--no-ff", "-m", "Merge main again", &m2]);
+    r.write("own2.txt", "own 2\n");
+    let old_tip = r.commit("feat: own 2");
+    let (code, out) = r.check(&["--range", &format!("{base}..{old_tip}")]);
+    assert_eq!(code, 5, "red before: {out}");
+    let error_line = out.lines().find(|l| l.starts_with("::error::")).expect("an error line").to_string();
+    let commands: Vec<String> = error_line
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|c| c.starts_with("git "))
+        .map(|c| {
+            c.replace("<new-name>", "fixed")
+                .replace("<merge>", &red)
+                .replace("<the merged commit>", &m1)
+                .replace("<old tip>", &old_tip)
+        })
+        .collect();
+    assert_eq!(commands.len(), 5, "the five commands of the text: {error_line}");
+    // Starts git like `Repo::git` but lets a conflict through: the add/add merge of step (2) stops for its resolution.
+    #[allow(clippy::disallowed_methods)]
+    let run = |command: &str| {
+        let args: Vec<&str> = command.split_whitespace().skip(1).collect();
+        r.cmd("git")
+            .arg("-c")
+            .arg("commit.gpgsign=false")
+            .env("GIT_MERGE_AUTOEDIT", "no")
+            .args(&args)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&commands[0]).status.success(), "{}", commands[0]);
+    // (2) conflicts on the register both sides added; the person keeps the branch's and says why in the merge message
+    let merged = run(&commands[1]);
+    assert!(
+        !merged.status.success(),
+        "the add/add merge stops for a resolution: {}",
+        commands[1]
+    );
+    r.git(&["checkout", "--ours", "docs/gates.toml"]);
+    r.git(&["add", "docs/gates.toml"]);
+    r.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Merge main",
+        "-m",
+        "Hunks-dropped: docs/gates.toml: the branch's register is the whole truth",
+    ]);
+    for command in &commands[2..4] {
+        let ran = run(command);
+        assert!(ran.status.success(), "{command}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+    let diff = run(&commands[4]);
+    assert!(
+        diff.status.success() && diff.stdout.is_empty(),
+        "nothing differs from the old tip: {}",
+        String::from_utf8_lossy(&diff.stdout)
+    );
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 0, "green after: {out}");
+}
+
+#[test]
+fn a_range_without_a_merge_says_so_and_passes_and_a_merge_main_holds_is_not_the_branchs() {
+    let (r, base, merge) = add_add_merge("Merge feature");
+    // no merge in the range: said, not silent
+    let (code, out) = r.check(&["--range", &format!("{merge}..HEAD")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no merge in") && out.contains("generators not run"), "{out}");
+    // main holds the (red) merge now: the range that holds it still passes, it is main's own old merge
+    r.git(&["update-ref", "refs/remotes/origin/main", &merge]);
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 0, "main's own merge is not re-checked: {out}");
+    assert!(out.contains("no merge in"), "{out}");
+}
+
+#[test]
+fn a_range_is_not_measured_when_origin_main_cannot_be_read_and_several_merges_each_get_their_verdict() {
+    let (r, base, merge) = add_add_merge("Merge feature");
+    r.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD")]);
+    assert_eq!(code, 6, "never a pass: {out}");
+    assert!(out.contains("NOT MEASURED") && out.contains("origin/main"), "{out}");
+    // several merges named on the command line: the red one makes it red, with its own label
+    let (code, out) = r.check(&[&merge, "HEAD", "--no-generators"]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("[whole-file] docs/gates.toml"), "{out}");
+    // a range cannot be combined with the member gate, and several merges refuse the options of the single form with a usage error
+    let (code, out) = r.check(&["--range", &format!("{base}..HEAD"), "--gates"]);
+    assert_ne!(code, 0, "{out}");
+    let (code, out) = r.check(&[&merge, "HEAD", "--gates", "--old-base-anyway", "why"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        out.contains("--gates") && out.contains("--old-base-anyway") && out.contains("not read for several merges"),
+        "{out}"
+    );
+    assert!(!out.contains("[whole-file]"), "nothing was checked: {out}");
+}
+
 /// A repository where main adds `added` to `file` after the base, the branch edits another line of it, and the merge result is
 /// `result` (a text that keeps the branch's edit). `others` are files written in the base, so both parents have them.
 fn evil_file_merge(file: &str, base: &str, added_by_main: &str, branch: &str, result: &str, message: &str) -> Repo {

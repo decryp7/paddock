@@ -655,36 +655,10 @@ impl Ports for Real {
         ))
     }
 
-    fn main_merges(&mut self, head: &str, main: &str) -> Result<Vec<String>, String> {
+    fn merges_to_check(&mut self, head: &str, main: &str) -> Result<Vec<String>, String> {
         let wt = self.wt()?.to_path_buf();
-        // The merges the branch holds that main does not, newest first, on every line of it (a merged sub-branch's own merge of main too).
-        let lines = self.git_list(
-            "main-merges",
-            &wt,
-            &["rev-list", "--merges", "--parents", head, &format!("^{main}")],
-        )?;
-        let mut candidates: Vec<(String, String)> = Vec::new();
-        for line in lines.lines() {
-            if let [merge, _first, second] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
-                candidates.push((merge.to_string(), second.to_string()));
-            }
-        }
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
-        // One call for all of them: a second parent is main's when it is not among the commits reachable from the second parents but not
-        // from main (it would be listed itself otherwise).
-        let mut args: Vec<String> = vec!["rev-list".into()];
-        args.extend(candidates.iter().map(|(_, second)| second.clone()));
-        args.push(format!("^{main}"));
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let outside: std::collections::HashSet<String> =
-            self.git_list("main-merges-sides", &wt, &args)?.lines().map(String::from).collect();
-        Ok(candidates
-            .into_iter()
-            .filter(|(_, second)| !outside.contains(second))
-            .map(|(merge, _)| merge)
-            .collect())
+        // The one selection of the push row too: the merges of `main..head` that main does not hold, in one `git rev-list`.
+        crate::merge_check::merges_not_in(&crate::git::Git::new(&wt), main, &[format!("{main}..{head}")])
     }
 
     fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String> {
@@ -702,9 +676,12 @@ impl Ports for Real {
         Ok(Some(format!("record {}", reuse.id)))
     }
 
-    fn merge_check_only(&mut self, merge: &str) -> Result<(), String> {
+    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
-        let ran = self.own("merge-check", &wt, &["merge", "check", merge, "--no-generators"], self.max)?;
+        let mut args = vec!["merge", "check"];
+        args.extend(merges.iter().map(String::as_str));
+        args.push("--no-generators");
+        let ran = self.own("merge-check", &wt, &args, self.max)?;
         if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
     }
 
@@ -1671,7 +1648,7 @@ a7\trefs/heads/main
     /// The merges of main in a branch, in a real scratch repository: two on its line, one in a merged sub-branch, a merge of
     /// something that is not main (left out), and a commit after the last merge (the head is not a merge itself).
     #[test]
-    fn the_merges_of_main_are_all_found_newest_first_with_a_commit_after_and_a_merge_of_something_else_left_out() {
+    fn every_merge_the_branch_adds_is_selected_once_and_main_own_merges_are_not() {
         let logs = tempfile::tempdir().unwrap();
         let d = repo();
         let dir = d.path();
@@ -1696,6 +1673,7 @@ a7\trefs/heads/main
         git_in(dir, &["commit", "-q", "-m", "feat: side"]);
         git_in(dir, &["checkout", "-q", "br"]);
         git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+        let merge_side = git_in(dir, &["rev-parse", "HEAD"]);
         main_commit("m2.txt");
         git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main 2", "main"]);
         let merge2 = git_in(dir, &["rev-parse", "HEAD"]);
@@ -1712,6 +1690,18 @@ a7\trefs/heads/main
         git_in(dir, &["add", "br-after.txt"]);
         git_in(dir, &["commit", "-q", "-m", "feat: br after"]);
         git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge sub", "sub"]);
+        let merge_sub = git_in(dir, &["rev-parse", "HEAD"]);
+        // A merge main made itself (a topic branch landed on main), which the branch then takes in with main: not the branch's own.
+        git_in(dir, &["checkout", "-q", "-b", "topic", "main"]);
+        std::fs::write(dir.join("topic.txt"), "t").unwrap();
+        git_in(dir, &["add", "topic.txt"]);
+        git_in(dir, &["commit", "-q", "-m", "feat: topic"]);
+        git_in(dir, &["checkout", "-q", "main"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge topic", "topic"]);
+        let mains_own = git_in(dir, &["rev-parse", "HEAD"]);
+        git_in(dir, &["checkout", "-q", "br"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main 4", "main"]);
+        let merge4 = git_in(dir, &["rev-parse", "HEAD"]);
         std::fs::write(dir.join("after.txt"), "after").unwrap();
         git_in(dir, &["add", "after.txt"]);
         git_in(dir, &["commit", "-q", "-m", "fix: after the merge"]);
@@ -1719,16 +1709,17 @@ a7\trefs/heads/main
         let main = git_in(dir, &["rev-parse", "main"]);
         let mut r = ports_at(dir, logs.path());
         // Order is git's (commit dates, equal inside one test second): the set is what counts.
-        let mut found = r.main_merges(&head, &main).unwrap();
+        let mut found = r.merges_to_check(&head, &main).unwrap();
         found.sort();
-        let mut want = vec![merge1, merge2, merge3];
+        let mut want = vec![merge1, merge2, merge3, merge4, merge_side, merge_sub];
         want.sort();
         assert_eq!(
             found, want,
-            "every merge of main, with a commit after and one off the first-parent line; the side merge is left out"
+            "every merge the branch adds, with a commit after and one off the first-parent line"
         );
-        // the control: a branch that has no merge of main
-        assert_eq!(r.main_merges(&b1, &main).unwrap(), Vec::<String>::new());
+        assert!(!found.contains(&mains_own), "a merge main made itself is not the branch's own");
+        // the control: a branch that has no merge
+        assert_eq!(r.merges_to_check(&b1, &main).unwrap(), Vec::<String>::new());
     }
 
     /// The recorded pass of a head: none, one measured from another base, the landing's own (land set), and a head that changes the tool.
@@ -2018,10 +2009,10 @@ a7\trefs/heads/main
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut r = ports_at(dir, logs.path());
         r.tool = tool;
-        r.merge_check_only("abc123").unwrap();
+        r.merge_check_only(&["abc123".to_string(), "fed987".to_string()]).unwrap();
         r.merge_check("def456").unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
         let lines: Vec<&str> = log.lines().map(str::trim).collect();
-        assert_eq!(lines, ["merge check abc123 --no-generators", "merge check def456"], "{log}");
+        assert_eq!(lines, ["merge check abc123 fed987 --no-generators", "merge check def456"], "{log}");
     }
 }
