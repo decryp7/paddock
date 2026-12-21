@@ -61,11 +61,11 @@ pub fn digest_of(workspace: &str, files: &[String], text: &dyn Fn(&str) -> Optio
     if found == 0 {
         return Err(format!("`ci.yml` has no job that runs for `{project}`"));
     }
-    if let Some(f) = &own_workflow {
-        if let Some(t) = text(f) {
-            parts.push(format!("workflow {f}\n{t}"));
-            scanned.push(t);
-        }
+    if let Some(f) = &own_workflow
+        && let Some(t) = text(f)
+    {
+        parts.push(format!("workflow {f}\n{t}"));
+        scanned.push(t);
     }
     // The actions the jobs run, and the ones those run: every file of each action folder.
     let mut actions: BTreeSet<String> = scanned.iter().flat_map(|t| actions_in(t)).collect();

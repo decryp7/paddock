@@ -2544,7 +2544,7 @@ fn a_record_made_on_another_os_build_is_not_reused() {
     stored.os_build = "Linux 6.8".into();
     s.put_many(&[stored]).unwrap();
     let check = |observed: &'static str| {
-        let (d, _) = decide(&[c.clone()], &cfg(), &here, "", &s, NOW, &|r: &Record| {
+        let (d, _) = decide(std::slice::from_ref(&c), &cfg(), &here, "", &s, NOW, &|r: &Record| {
             os_build_check(r, &here, observed, &none)
         });
         d
