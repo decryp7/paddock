@@ -211,6 +211,15 @@ pub trait Probe {
     fn describe(&self) -> String;
     /// Look once. `Err` is a failed look, tolerated up to [`MAX_CONSECUTIVE_ERRORS`] times in a row.
     fn poll(&mut self) -> Result<Poll, String>;
+    /// Where in its file a line wait read its event: the byte offset just after the matching line (`None` for every other probe, and
+    /// before the event). Shared with waits that join this one ([`crate::wait_lock::Shared::position`]).
+    fn matched_end(&self) -> Option<u64> {
+        None
+    }
+    /// Where in its file a line wait began reading: an event that ended before it is no answer to this wait (`None` for every other probe).
+    fn started_at(&self) -> Option<u64> {
+        None
+    }
     /// What to try when the limit passes, for the `::error::` line.
     fn next_step(&self) -> String;
     /// How long a run of failed looks must last before the wait gives up, on top of [`MAX_CONSECUTIVE_ERRORS`] of them: `None` (the
@@ -414,6 +423,10 @@ pub struct LineProbe<'a> {
     /// A partial last line, kept until its newline arrives.
     carry: Vec<u8>,
     lines_seen: u64,
+    /// Where this probe began reading (0 again after a rotation: every byte of the new file is new).
+    began: u64,
+    /// The offset just after the line that matched.
+    matched_end: Option<u64>,
 }
 
 impl<'a> LineProbe<'a> {
@@ -435,6 +448,8 @@ impl<'a> LineProbe<'a> {
             offset,
             carry: Vec::new(),
             lines_seen: 0,
+            began: offset,
+            matched_end: None,
         })
     }
 }
@@ -450,6 +465,8 @@ impl<'a> LineProbe<'a> {
             offset,
             carry: Vec::new(),
             lines_seen: 0,
+            began: offset,
+            matched_end: None,
         }
     }
 }
@@ -457,14 +474,15 @@ impl<'a> LineProbe<'a> {
 /// Feeds `chunk` after `carry` and calls `f` with every complete line (without its line end), in order, until `f` returns `true`; the
 /// unfinished rest stays in `carry`. One pass over the bytes: a long chunk costs its length, never its line count times its length.
 /// Returns whether `f` stopped it.
-fn each_line(carry: &mut Vec<u8>, chunk: &[u8], mut f: impl FnMut(&str) -> bool) -> bool {
+fn each_line(carry: &mut Vec<u8>, chunk: &[u8], mut f: impl FnMut(&str, usize) -> bool) -> bool {
     carry.extend_from_slice(chunk);
     let mut start = 0;
     let mut stopped = false;
     while let Some(i) = carry[start..].iter().position(|b| *b == b'\n') {
         let line = String::from_utf8_lossy(&carry[start..start + i]);
         start += i + 1;
-        if f(line.trim_end_matches('\r')) {
+        // `start` is now the index just after this line's end, in `carry` followed by `chunk`.
+        if f(line.trim_end_matches('\r'), start) {
             stopped = true;
             break;
         }
@@ -520,7 +538,7 @@ fn read_start(files: &dyn Files, path: &Path, pattern: &Regex, include_past: boo
             }
         }
         let before = carry.len();
-        each_line(&mut carry, chunk, |line| {
+        each_line(&mut carry, chunk, |line, _| {
             if pattern.is_match(line) {
                 past = Some(truncate(line, 80));
             }
@@ -580,6 +598,7 @@ impl Probe for LineProbe<'_> {
         if len < self.offset {
             // Truncated or rotated: start again from its beginning.
             self.offset = 0;
+            self.began = 0;
             self.carry.clear();
         }
         while self.offset < len {
@@ -590,21 +609,32 @@ impl Probe for LineProbe<'_> {
             if bytes.is_empty() {
                 break;
             }
+            // The offset of the first byte of `carry` (an unfinished line kept from the last look) in the file.
+            let base = self.offset - self.carry.len() as u64;
             self.offset += bytes.len() as u64;
             let (pattern, lines_seen) = (&self.pattern, &mut self.lines_seen);
             let mut found = None;
-            each_line(&mut self.carry, &bytes, |line| {
+            each_line(&mut self.carry, &bytes, |line, end| {
                 *lines_seen += 1;
                 if pattern.is_match(line) {
-                    found = Some(truncate(line, 200));
+                    found = Some((truncate(line, 200), base + end as u64));
                 }
                 found.is_some()
             });
-            if let Some(line) = found {
+            if let Some((line, end)) = found {
+                self.matched_end = Some(end);
                 return Ok(Poll::Done(format!("line matched: {line}")));
             }
         }
         Ok(Poll::Pending(format!("{} new lines read, none matches yet", self.lines_seen)))
+    }
+
+    fn matched_end(&self) -> Option<u64> {
+        self.matched_end
+    }
+
+    fn started_at(&self) -> Option<u64> {
+        Some(self.began)
     }
 
     fn next_step(&self) -> String {
@@ -1451,6 +1481,13 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     }
     // The signal that comes while this wait queues ends it as done (looked at in every pause of the queue, bounded by --max).
     let mut seen_while_queued: Option<String> = None;
+    // Where a line wait began reading: a joined wait's holder may have seen its event before this wait began (a service that said "ready"
+    // and was restarted since); such a result is no answer to this wait, which then looks itself.
+    let began_at = early.as_ref().and_then(|p| p.started_at());
+    let accepts = move |r: &crate::wait_lock::Shared| match (r.position, began_at) {
+        (Some(end), Some(began)) => end > began,
+        _ => true,
+    };
     // One waiter per worktree (ER-32): held for the whole wait, released on every way out (`_worktree` drops, the kernel frees it on a signal).
     // A second wait never ends the running one and is never refused (user decision 738): for the same target it joins it and shares its
     // result; for another target it waits for the lock first. Either is bounded by this wait's own --max.
@@ -1470,7 +1507,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             true
         };
         // Said at once: the line is the start event of the waiting (ER-27), read while it goes on.
-        crate::wait_lock::acquire_worktree_waiting(l, &target, max.as_secs(), &mut pause, &mut |s| {
+        crate::wait_lock::acquire_worktree_waiting(l, &target, max.as_secs(), &accepts, &mut pause, &mut |s| {
             let line = match s {
                 crate::wait_lock::Said::Joining(h) => format!(
                     "wait: joining this worktree's running wait: {}; this wait shares its result (ER-32: one look at the event)",
@@ -1482,6 +1519,10 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                         || "another wait that has just started (its description is not readable yet)".to_string(),
                         |h| describe_holder(h, l.now_unix)
                     )
+                ),
+                crate::wait_lock::Said::OldEvent(h) => format!(
+                    "wait: the joined wait (pid {}) ended on an event from before this wait began, so it is no answer to this wait; this wait looks itself",
+                    h.id.pid()
                 ),
                 crate::wait_lock::Said::NothingShared(h) => format!(
                     "wait: the joined wait (pid {}) ended with no result to share (its own --max, or it was stopped); this wait looks itself",
@@ -1495,19 +1536,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         let elapsed = clock.elapsed();
         let detail = format!("{found} (seen while queued for this worktree's running wait)");
         let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
-        return finish(
-            if args.plock.is_some() {
-                "plock"
-            } else if args.pid.is_some() {
-                "pid"
-            } else if args.run.is_some() {
-                "run"
-            } else {
-                "file"
-            },
-            (Outcome::Done { detail, elapsed }, String::new()),
-            log,
-        );
+        return finish(kind_of(args), (Outcome::Done { detail, elapsed }, String::new()), log);
     }
     let _worktree = match slot {
         Some(Err(crate::wait_lock::WaitingError::GaveUp { holder, path })) => {
@@ -1539,7 +1568,9 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 let _ = writeln!(log, "wait: ended after {}, not well: {detail}", fmt_duration(elapsed));
                 Outcome::Failed { detail, elapsed }
             };
-            return finish("joined", (outcome, "read the joined wait's log".into()), log);
+            // The kind is the wait's own, as for a line seen while queued: how it ended (shared, seen while queued, looked itself) is in the
+            // detail, and a reader of the report asks what was waited for, not who looked.
+            return finish(kind_of(args), (outcome, "read the joined wait's log".into()), log);
         }
         Some(Ok(crate::wait_lock::Slot::Taken { lock, .. })) => Some(lock),
         None => None,
@@ -1572,6 +1603,8 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     };
     let mut health = env.health;
     let kind;
+    // Where the line wait saw its event, for the waits that joined it.
+    let mut matched_end: Option<u64> = None;
     let outcome = if args.plock.is_some() {
         kind = "plock";
         let Some(mut probe) = early.take() else {
@@ -1579,7 +1612,9 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 "the plock probe was not made at the start (a bug of this command).",
             ));
         };
-        run_probe(&mut *probe, &mut health, clock, max, interval, log)
+        let o = run_probe(&mut *probe, &mut health, clock, max, interval, log);
+        matched_end = probe.matched_end();
+        o
     } else if args.pid.is_some() {
         kind = "pid";
         let Some(mut probe) = early.take() else {
@@ -1599,7 +1634,9 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
                 "the file probe was not made at the start (a bug of this command).",
             ));
         };
-        run_probe(&mut *probe, &mut health, clock, max, interval, log)
+        let o = run_probe(&mut *probe, &mut health, clock, max, interval, log);
+        matched_end = probe.matched_end();
+        o
     } else if args.run.is_some() {
         kind = "run";
         let Some(mut probe) = early.take() else {
@@ -1637,10 +1674,12 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             Outcome::Done { detail, .. } => Some(crate::wait_lock::Shared {
                 ok: true,
                 detail: detail.clone(),
+                position: matched_end,
             }),
             Outcome::Failed { detail, .. } => Some(crate::wait_lock::Shared {
                 ok: false,
                 detail: detail.clone(),
+                position: None,
             }),
             Outcome::TimedOut { .. } | Outcome::Broken { .. } => None,
         };
@@ -1665,6 +1704,23 @@ fn run_probe(
     // A service that is down at the end names its own next step; otherwise the probe's.
     let next = health.as_ref().and_then(Health::next_step).unwrap_or_else(|| probe.next_step());
     Ok((outcome, next))
+}
+
+/// What a wait waits for, as the report names it (`kind`): the same for every way it ends.
+fn kind_of(args: &WaitArgs) -> &'static str {
+    if args.plock.is_some() {
+        "plock"
+    } else if args.pid.is_some() {
+        "pid"
+    } else if args.file.is_some() {
+        "file"
+    } else if args.run.is_some() {
+        "run"
+    } else if args.ci_run.is_some() {
+        "ci-run"
+    } else {
+        "until"
+    }
 }
 
 fn finish(kind: &str, (outcome, next): (Outcome, String), log: &mut dyn Write) -> Result<Report, CliError> {
@@ -3449,6 +3505,68 @@ mod tests {
         assert_eq!(truncate("a\u{1b}[31mb\n", 80), "a [31mb ");
     }
 
+    /// The running wait of this worktree for the file wait `line` in `file` (the target `--file <file> --line <line>` gives).
+    fn running_file_wait(dir: &Path, root: &str, file: &str, line: &str) -> crate::wait_lock::WorktreeLock {
+        use paddock_proc::StartTime;
+        let running = |_: ProcessId| Presence::Running;
+        crate::wait_lock::acquire_worktree(
+            &crate::wait_lock::WorktreeLocks {
+                dir: dir.into(),
+                root: PathBuf::from(root),
+                me: ProcessId::new(4242, StartTime::from_micros(7)),
+                now_unix: 1_000,
+                owner: "agent-first".into(),
+                presence: &running,
+            },
+            &format!("file:{} line:{line}", absolute(Path::new(file))),
+            300,
+        )
+        .unwrap()
+    }
+
+    /// A joined line wait must not end on a line that was written before it began: wait A waits for `^ready`, the service writes "ready", B
+    /// restarts the service and joins A (B's start is after that line), and A shares `done` at its end. B's answer is the next "ready".
+    #[test]
+    fn a_joined_line_wait_does_not_end_on_a_line_written_before_it_began() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let files = FakeFiles::default();
+        files.put("l", "old\nready\n");
+        let first = RefCell::new(Some(running_file_wait(dir.path(), &one, "l", "^ready")));
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2
+                && let Some(f) = first.borrow_mut().take()
+            {
+                // A saw the old "ready" (it ends at byte 10) and shares it; B began at byte 10.
+                f.share(&crate::wait_lock::Shared {
+                    ok: true,
+                    detail: "line matched: ready".into(),
+                    position: Some(10),
+                })
+                .unwrap();
+            }
+            if looks == 4 {
+                files.append("l", "ready\n");
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let argv = ["--file", "l", "--line", "^ready", "--max", "1h"];
+        let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut clock);
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert_eq!(done.data["result"], "done", "{log}");
+        let detail = done.data["detail"].as_str().unwrap();
+        assert!(
+            !detail.contains("shared by the joined wait"),
+            "ended on the old line: {detail}\n{log}"
+        );
+        assert!(log.contains("before this wait began"), "{log}");
+    }
+
     /// User decision 738: a second wait for the running wait's target joins it and ends with its result, done or failed, without a look
     /// of its own (the joiner's `--pid 99` here could not even be identified).
     #[test]
@@ -3466,6 +3584,7 @@ mod tests {
                     f.share(&crate::wait_lock::Shared {
                         ok,
                         detail: "pid 99 exited".into(),
+                        position: None,
                     })
                     .unwrap();
                 }
