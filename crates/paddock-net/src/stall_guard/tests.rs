@@ -2,28 +2,50 @@
 //! because the healthy server in the same test shows that the check can tell a working store from a broken one.
 
 use super::*;
+use paddock_env::clock::{Clock, ManualClock};
 use paddock_testkit::net::{Mode, broken_server};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// Short limits: a stall is 300 ms and the breaker stays open 600 ms.
-fn short() -> Limits {
+/// The limits of a guard whose clock a test advances: the stall, the cooldown and the idle limit are read on that clock, so their
+/// lengths are only names. The connect limit is the sockets' own (real time), a hang bound only.
+fn on_manual() -> Limits {
     Limits {
-        stall: Duration::from_millis(300),
-        cooldown: Duration::from_millis(600),
-        connect: Duration::from_millis(500),
-        idle_exit: Duration::from_secs(60),
+        stall: Duration::from_secs(10),
+        cooldown: Duration::from_secs(1_000_000),
+        connect: paddock_testkit::HANG_GUARD,
+        // Far off: a test that moves the clock by whole stalls must not end the guard meanwhile.
+        idle_exit: Duration::from_secs(100_000_000),
     }
 }
 
-/// A guard in front of `upstream`: its port, its log lines and the thread that serves.
+/// The limits of a guard on the real clock where nothing may be cut: every limit is the hang bound, so no load makes one run out.
+fn uncut() -> Limits {
+    Limits {
+        stall: paddock_testkit::HANG_GUARD,
+        cooldown: paddock_testkit::HANG_GUARD,
+        connect: paddock_testkit::HANG_GUARD,
+        idle_exit: paddock_testkit::HANG_GUARD,
+    }
+}
+
+/// A guard on the real clock in front of `upstream`: its port, its log lines and the thread that serves.
 fn start(
     upstream: String,
     limits: Limits,
 ) -> (u16, Arc<Mutex<Vec<String>>>, std::thread::JoinHandle<()>) {
-    let guard = Guard::bind(upstream, limits).expect("a loopback port");
+    start_on(upstream, limits, Arc::new(paddock_env::clock::SystemClock))
+}
+
+/// A guard on `clock`.
+fn start_on(
+    upstream: String,
+    limits: Limits,
+    clock: Arc<dyn Clock>,
+) -> (u16, Arc<Mutex<Vec<String>>>, std::thread::JoinHandle<()>) {
+    let guard = Guard::bind_with_clock(upstream, limits, clock).expect("a loopback port");
     let port = guard.port();
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink = lines.clone();
@@ -41,11 +63,10 @@ fn logged(lines: &Arc<Mutex<Vec<String>>>, what: &str) -> bool {
         .is_ok_and(|v| v.iter().any(|l| l.contains(what)))
 }
 
-/// What came back from one request, and how long it took.
+/// What came back from one request.
 struct Reply {
     body: Vec<u8>,
-    took: Duration,
-    /// The guard closed the connection (or reset it) rather than the wait running out.
+    /// The guard closed the connection (or reset it) rather than the wait giving up.
     closed: bool,
 }
 
@@ -63,7 +84,6 @@ fn is_hello(body: &[u8]) -> bool {
 /// detector passes (never what a test measures, user decision 711): a test that waits for the whole answer does not depend on how
 /// much of it arrives in a short window (ER-12).
 fn ask_until(port: u16, request: &[u8], done: impl Fn(&[u8]) -> bool) -> Reply {
-    let started = Instant::now();
     let mut c = TcpStream::connect(("127.0.0.1", port)).expect("the guard listens");
     c.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
         .expect("a read timeout");
@@ -90,11 +110,49 @@ fn ask_until(port: u16, request: &[u8], done: impl Fn(&[u8]) -> bool) -> Reply {
             Err(_) => break true,
         }
     };
-    Reply {
-        body,
-        took: started.elapsed(),
-        closed,
-    }
+    Reply { body, closed }
+}
+
+/// Sends `request`, waits until `at_store` says the request reached the store, then moves `clock` forward by `step` until the guard
+/// closes the connection (every look of the guard at a moved clock can cut; moving it again after a cut changes nothing).
+fn ask_and_advance(
+    port: u16,
+    request: &[u8],
+    clock: &ManualClock,
+    step: Duration,
+    at_store: impl Fn() -> bool,
+) -> Reply {
+    let mut c = TcpStream::connect(("127.0.0.1", port)).expect("the guard listens");
+    c.write_all(request).expect("sends");
+    paddock_testkit::wait::wait_until("the request is at the store", at_store);
+    c.set_nonblocking(true).expect("non-blocking");
+    let mut body = Vec::new();
+    let mut buf = [0u8; 256];
+    let mut closed = false;
+    assert!(
+        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+            match c.read(&mut buf) {
+                Ok(0) => {
+                    closed = true;
+                    true
+                }
+                Ok(n) => {
+                    body.extend_from_slice(&buf[..n]);
+                    false
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    clock.advance(step);
+                    false
+                }
+                Err(_) => {
+                    closed = true;
+                    true
+                }
+            }
+        }),
+        "the guard closed the connection"
+    );
+    Reply { body, closed }
 }
 
 const REQUEST: &[u8] = b"GET /bucket/key HTTP/1.1\r\n\r\n";
@@ -107,7 +165,7 @@ fn end(port: u16, g: std::thread::JoinHandle<()>) {
 #[test]
 fn a_store_that_answers_is_forwarded_unchanged() {
     let store = broken_server(Mode::Answer(b"hello".to_vec()));
-    let (port, _log, g) = start(store.addr().to_string(), short());
+    let (port, _log, g) = start(store.addr().to_string(), uncut());
     let r = ask_until(port, REQUEST, is_hello);
     let text = String::from_utf8_lossy(&r.body).to_string();
     assert!(
@@ -117,18 +175,14 @@ fn a_store_that_answers_is_forwarded_unchanged() {
     end(port, g);
 }
 
-/// An answer later than a short read window but well inside the stall is forwarded whole: the client waits for the end of the answer.
+/// An answer that comes after the request is forwarded whole: the client waits for the end of the answer, the guard's stall is far off.
 #[test]
 fn a_store_that_answers_slowly_but_within_the_stall_is_forwarded_unchanged() {
     let store = broken_server(Mode::AnswerAfter {
         delay: Duration::from_millis(400),
         body: b"hello".to_vec(),
     });
-    let limits = Limits {
-        stall: Duration::from_secs(5),
-        ..short()
-    };
-    let (port, log, g) = start(store.addr().to_string(), limits);
+    let (port, log, g) = start(store.addr().to_string(), uncut());
     let r = ask_until(port, REQUEST, is_hello);
     let text = String::from_utf8_lossy(&r.body).to_string();
     assert!(
@@ -139,25 +193,21 @@ fn a_store_that_answers_slowly_but_within_the_stall_is_forwarded_unchanged() {
     end(port, g);
 }
 
-/// The user's case: a store that accepts and never answers. The request ends after about one stall, and the next one at once.
+/// The user's case: a store that accepts and never answers. The request ends once a stall has passed on the guard's clock, and the next
+/// one at once, while the breaker is open (the cooldown is far off on that clock).
 #[test]
 fn a_store_that_never_answers_is_cut_after_one_stall_and_then_refused_at_once() {
     let store = broken_server(Mode::BlackHole);
-    let (port, log, g) = start(store.addr().to_string(), short());
-    let r = ask(port, REQUEST, 1);
+    let clock = Arc::new(ManualClock::at_unix(1_000));
+    let (port, log, g) = start_on(store.addr().to_string(), on_manual(), clock.clone());
+    let r = ask_and_advance(port, REQUEST, &clock, Duration::from_secs(11), || {
+        store.requested() == 1
+    });
     assert!(
         r.closed && r.body.is_empty(),
         "the request fails: closed={} body={:?}",
         r.closed,
         r.body
-    );
-    // The guard never cuts before the stall (300 ms), whatever the load: a lower bound it guarantees, not a speed. That the request
-    // ended is `r.closed` above, within the shared hang detector of `ask`.
-    assert!(
-        // conformance: clock — a lower bound the guard guarantees (stall 300 ms), never an upper bound
-        r.took >= Duration::from_millis(250),
-        "not before the stall: {:?}",
-        r.took
     );
     assert!(
         logged(&log, "did not answer within"),
@@ -166,7 +216,7 @@ fn a_store_that_never_answers_is_cut_after_one_stall_and_then_refused_at_once() 
     );
     let before = store.accepted();
     let r = ask(port, b"GET /bucket/other HTTP/1.1\r\n\r\n", 1);
-    // Refused without asking the store: the store's accept count below is the proof; how fast it was is not asserted (ER-12).
+    // Refused without asking the store: the store's accept count below is the proof (the clock has not moved on since the cut).
     assert!(r.closed && r.body.is_empty(), "refused");
     assert_eq!(
         store.accepted(),
@@ -179,51 +229,35 @@ fn a_store_that_never_answers_is_cut_after_one_stall_and_then_refused_at_once() 
 #[test]
 fn after_the_cooldown_the_store_is_tried_again() {
     let store = broken_server(Mode::BlackHole);
-    let (port, _log, g) = start(store.addr().to_string(), short());
-    let _ = ask(port, REQUEST, 1);
-    // Each try is refused at once while the breaker is open; the first one that reaches the store is the end of the cooldown.
-    let before = store.accepted();
-    let mut last = None;
-    assert!(
-        paddock_testkit::wait::retry_within(
-            paddock_testkit::HANG_GUARD,
-            Duration::from_millis(50),
-            || {
-                let r = ask(port, REQUEST, 1);
-                let reached = store.accepted() > before;
-                last = Some(r);
-                reached
-            }
-        ),
-        "the store got a new connection after the cooldown"
-    );
-    let r = last.expect("one try ran");
-    assert!(
-        // conformance: clock — a lower bound the guard guarantees (stall 300 ms), never an upper bound
-        r.closed && r.took >= Duration::from_millis(250),
-        "and it was cut after a stall again: {:?}",
-        r.took
-    );
+    let clock = Arc::new(ManualClock::at_unix(1_000));
+    let limits = on_manual();
+    let (port, _log, g) = start_on(store.addr().to_string(), limits, clock.clone());
+    let r = ask_and_advance(port, REQUEST, &clock, Duration::from_secs(11), || {
+        store.requested() == 1
+    });
+    assert!(r.closed, "the first request was cut");
+    assert_eq!(store.accepted(), 1);
+    // The cooldown runs out on the guard's clock, nothing else: the next connection reaches the store, and is cut after a stall again.
+    clock.advance(limits.cooldown + Duration::from_secs(1));
+    let r = ask_and_advance(port, REQUEST, &clock, Duration::from_secs(11), || {
+        store.requested() == 2
+    });
+    assert_eq!(store.accepted(), 2, "the store got a new connection");
+    assert!(r.closed, "and it was cut after a stall again");
     end(port, g);
 }
 
-/// A store that drips one byte at a time keeps the stream alive: bytes keep passing, so nothing is cut.
+/// A store that drips one byte at a time keeps the stream alive: bytes keep passing, so nothing is cut (the stall is the hang bound).
 #[test]
 fn a_slow_store_that_keeps_sending_is_not_cut() {
     let store = broken_server(Mode::Drip {
         gap: Duration::from_millis(100),
         bytes: 8,
     });
-    let (port, log, g) = start(store.addr().to_string(), short());
+    let (port, log, g) = start(store.addr().to_string(), uncut());
     let header = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n".len();
     let r = ask(port, REQUEST, header + 8);
     assert_eq!(r.body.len(), header + 8, "every byte came through");
-    assert!(
-        // conformance: clock — a lower bound: the store itself sleeps 7 gaps of 100 ms, so it cannot be faster than that
-        r.took > Duration::from_millis(600),
-        "it was slower than the stall allows without bytes: {:?}",
-        r.took
-    );
     assert!(!logged(&log, "did not answer"), "nothing was cut");
     end(port, g);
 }
@@ -232,7 +266,7 @@ fn a_slow_store_that_keeps_sending_is_not_cut() {
 #[test]
 fn a_cut_in_the_middle_of_an_answer_reaches_the_client() {
     let store = broken_server(Mode::CutMidResponse { sent: 4 });
-    let (port, log, g) = start(store.addr().to_string(), short());
+    let (port, log, g) = start(store.addr().to_string(), uncut());
     let r = ask(port, REQUEST, 10_000);
     assert!(r.closed, "the connection ends");
     assert!(
@@ -249,7 +283,7 @@ fn a_cut_in_the_middle_of_an_answer_reaches_the_client() {
 #[test]
 fn a_store_that_does_not_accept_a_connection_opens_the_breaker() {
     let store = broken_server(Mode::Refuse);
-    let (port, log, g) = start(store.addr().to_string(), short());
+    let (port, log, g) = start(store.addr().to_string(), uncut());
     let r = ask(port, REQUEST, 1);
     assert!(r.closed && r.body.is_empty());
     assert!(
@@ -264,7 +298,8 @@ fn a_store_that_does_not_accept_a_connection_opens_the_breaker() {
 #[test]
 fn a_quiet_connection_is_closed_without_opening_the_breaker() {
     let store = broken_server(Mode::Answer(b"hello".to_vec()));
-    let (port, log, g) = start(store.addr().to_string(), short());
+    let clock = Arc::new(ManualClock::at_unix(1_000));
+    let (port, log, g) = start_on(store.addr().to_string(), on_manual(), clock.clone());
     let mut c = TcpStream::connect(("127.0.0.1", port)).expect("connects");
     c.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
         .expect("a read timeout");
@@ -281,7 +316,20 @@ fn a_quiet_connection_is_closed_without_opening_the_breaker() {
         );
         got.extend_from_slice(&b[..n]);
     }
-    assert_eq!(c.read(&mut b).unwrap_or(0), 0, "closed after the stall");
+    // The answer is whole: from here the connection is quiet, and a stall passing on the guard's clock closes it.
+    c.set_nonblocking(true).expect("non-blocking");
+    assert!(
+        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || match c.read(&mut b) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                clock.advance(Duration::from_secs(11));
+                false
+            }
+            Err(_) => true,
+        }),
+        "closed after the stall"
+    );
     assert!(
         logged(&log, "was quiet"),
         "{:?}",
@@ -297,16 +345,24 @@ fn a_quiet_connection_is_closed_without_opening_the_breaker() {
 
 #[test]
 fn the_stop_request_and_the_idle_limit_end_the_guard() {
-    let (port, _log, g) = start("127.0.0.1:9".to_string(), short());
+    let (port, _log, g) = start("127.0.0.1:9".to_string(), uncut());
     assert!(stop(port));
     g.join().expect("ends on the stop request");
+    let clock = Arc::new(ManualClock::at_unix(1_000));
     let limits = Limits {
-        idle_exit: Duration::from_millis(200),
-        ..short()
+        idle_exit: Duration::from_secs(60),
+        ..on_manual()
     };
-    let (_, log, g) = start("127.0.0.1:9".to_string(), limits);
+    let (_, log, g) = start_on("127.0.0.1:9".to_string(), limits, clock.clone());
+    // No connection: the idle limit runs out on the guard's clock.
+    assert!(
+        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+            clock.advance(limits.idle_exit + Duration::from_secs(1));
+            logged(&log, "the guard ends")
+        }),
+        "the guard ended when idle"
+    );
     g.join().expect("ends when idle");
-    assert!(logged(&log, "the guard ends"));
 }
 
 #[test]
@@ -317,7 +373,12 @@ fn a_stop_request_with_no_guard_is_not_delivered_and_not_an_error() {
 
 #[test]
 fn a_connection_that_never_speaks_is_dropped_and_the_errors_say_what_failed() {
-    let (port, _log, g) = start("127.0.0.1:9".to_string(), short());
+    // clock: expires — a client that never speaks: the guard's socket read limit (300 ms, real time) is the whole subject
+    let limits = Limits {
+        stall: Duration::from_millis(300),
+        ..uncut()
+    };
+    let (port, _log, g) = start("127.0.0.1:9".to_string(), limits);
     let mut c = TcpStream::connect(("127.0.0.1", port)).expect("connects");
     // A hang detector: the guard closes the connection (a read of 0 bytes); a read that times out instead is a failure.
     c.set_read_timeout(Some(paddock_testkit::HANG_GUARD))

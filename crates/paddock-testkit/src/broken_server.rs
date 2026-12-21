@@ -64,6 +64,7 @@ pub enum Mode {
 pub struct BrokenServer {
     addr: SocketAddr,
     accepted: Arc<AtomicUsize>,
+    requested: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     acceptor: Option<JoinHandle<()>>,
     handlers: Arc<Mutex<Vec<JoinHandle<()>>>>,
@@ -79,6 +80,7 @@ pub fn broken_server(mode: Mode) -> BrokenServer {
 impl BrokenServer {
     fn start(mode: Mode) -> BrokenServer {
         let accepted = Arc::new(AtomicUsize::new(0));
+        let requested = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let handlers = Arc::new(Mutex::new(Vec::new()));
         if mode == Mode::Refuse {
@@ -86,6 +88,7 @@ impl BrokenServer {
             return BrokenServer {
                 addr: held.addr(),
                 accepted,
+                requested,
                 stop,
                 acceptor: None,
                 handlers,
@@ -95,7 +98,12 @@ impl BrokenServer {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind a loopback port");
         let addr = listener.local_addr().expect("the bound address");
         let acceptor = {
-            let (accepted, stop, handlers) = (accepted.clone(), stop.clone(), handlers.clone());
+            let (accepted, requested, stop, handlers) = (
+                accepted.clone(),
+                requested.clone(),
+                stop.clone(),
+                handlers.clone(),
+            );
             std::thread::spawn(move || {
                 for conn in listener.incoming() {
                     if stop.load(Ordering::SeqCst) {
@@ -105,8 +113,8 @@ impl BrokenServer {
                     if accepted.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                         continue;
                     }
-                    let (mode, stop) = (mode.clone(), stop.clone());
-                    let handle = std::thread::spawn(move || serve(conn, &mode, &stop));
+                    let (mode, stop, requested) = (mode.clone(), stop.clone(), requested.clone());
+                    let handle = std::thread::spawn(move || serve(conn, &mode, &stop, &requested));
                     if let Ok(mut h) = handlers.lock() {
                         h.push(handle);
                     }
@@ -116,6 +124,7 @@ impl BrokenServer {
         BrokenServer {
             addr,
             accepted,
+            requested,
             stop,
             acceptor: Some(acceptor),
             handlers,
@@ -136,6 +145,12 @@ impl BrokenServer {
     /// How many connections the server has accepted so far (a test shows that a client did, or did not, reach it).
     pub fn accepted(&self) -> usize {
         self.accepted.load(Ordering::SeqCst)
+    }
+
+    /// How many times a client's bytes have reached the server (one read that got data counts once): a test that must act only once
+    /// the request is at the server waits for this, not for a window of time.
+    pub fn requested(&self) -> usize {
+        self.requested.load(Ordering::SeqCst)
     }
 }
 
@@ -159,13 +174,14 @@ impl Drop for BrokenServer {
 }
 
 /// One connection: waits for the client's first bytes, then fails as `mode` says until the client leaves or the server stops.
-fn serve(mut conn: TcpStream, mode: &Mode, stop: &AtomicBool) {
+fn serve(mut conn: TcpStream, mode: &Mode, stop: &AtomicBool, requested: &AtomicUsize) {
     let _ = conn.set_read_timeout(Some(TICK));
     let mut buf = [0u8; 4096];
     while !stop.load(Ordering::SeqCst) {
         match conn.read(&mut buf) {
             Ok(0) => return,
             Ok(_) => {
+                requested.fetch_add(1, Ordering::SeqCst);
                 if !respond(&mut conn, mode, stop) {
                     return;
                 }
@@ -272,6 +288,7 @@ mod tests {
         );
         // The acceptor thread counts the connection when it runs, which a loaded machine may do after the client's window.
         crate::wait::wait_until("the server accepted the connection", || s.accepted() == 1);
+        crate::wait::wait_until("the server read the request", || s.requested() == 1);
     }
 
     #[test]
