@@ -619,32 +619,31 @@ mod tests {
     /// the ready file, and with `program_ends` also (except on macOS, see below) for the child to have ended. A child that ended without the file, or never got there,
     /// is ended with its tree before the failure is reported, so no process is left behind.
     fn ready_gate(ready: &std::path::Path, id: Option<crate::ProcessId>, program_ends: bool) {
-        let ended = |max| id.is_some_and(|id| ended_unreaped(id, max));
+        let ended = || id.is_some_and(ended_unreaped);
         let seen = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
-            ready.exists() || ended(Duration::ZERO)
+            ready.exists() || ended()
         });
-        let ok = seen && ready.exists() && (!program_ends || ended(paddock_testkit::HANG_GUARD));
+        let ok = seen
+            && ready.exists()
+            && (!program_ends
+                || paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, ended));
         if !ok {
             if let Some(id) = id {
                 kill_tree(id);
             }
             panic!(
                 "the child did not do its first work (ready file {ready:?}, ended: {})",
-                ended(Duration::ZERO)
+                ended()
             );
         }
     }
 
     /// Whether the child has ended while the run's waiter has not reaped it yet (it is called from `on_start`, before the waiter exists):
     /// a zombie on Unix (`sys::is_zombie`: macOS `p_stat`, Linux `/proc`; the unreaped pid cannot be handed on), the signaled handle on
-    /// Windows. Polled for at most `max`.
-    fn ended_unreaped(id: crate::ProcessId, max: Duration) -> bool {
-        paddock_testkit::wait::poll_for(max.max(Duration::from_micros(1)), || {
-            // conformance: pid-liveness — the child of this test, not yet reaped: its pid cannot have been handed on
-            (crate::sys::is_zombie(id.pid()) || crate::statewait::wait_exited(id, Duration::ZERO))
-                .then_some(())
-        })
-        .is_some()
+    /// Windows. One look; a caller polls it with the hang guard.
+    fn ended_unreaped(id: crate::ProcessId) -> bool {
+        // conformance: pid-liveness — the child of this test, not yet reaped: its pid cannot have been handed on
+        crate::sys::is_zombie(id.pid()) || crate::statewait::wait_exited(id, Duration::ZERO)
     }
 
     /// A program that ended before the limit but whose status the run's waiter had not read when the limit ran out ended on its own: the
@@ -660,7 +659,9 @@ mod tests {
                 &|id| {
                     let id = id.expect("the child's identity is readable");
                     assert!(
-                        ended_unreaped(id, paddock_testkit::HANG_GUARD),
+                        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                            ended_unreaped(id)
+                        }),
                         "the child ended"
                     );
                 },
