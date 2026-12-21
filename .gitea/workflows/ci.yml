@@ -291,7 +291,9 @@ jobs:
           hash=$(./dev --wrapper-hash) || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash failed; the legs build their own."; exit 0; }
           host=$(rustc -vV | sed -n 's/^host: //p')
           src="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$hash/paddock-dev-$host"
-          if [ -x "$src" ] && "$src" self hash 2>/dev/null | grep -qx "embedded $hash"; then
+          got=""
+          if [ -x "$src" ]; then got=$("$src" self hash 2>&1) || got=""; fi
+          if grep -qx "embedded $hash" <<<"$got"; then
             mkdir -p "$RUNNER_TEMP/dev-tool"
             cp "$src" "$RUNNER_TEMP/dev-tool/paddock-dev"
             echo "hash=$hash" >> "$GITHUB_OUTPUT"
@@ -1754,7 +1756,8 @@ jobs:
           node conformance/ci/receive-artifacts.mjs --max-bytes 300000000 --artifact dev-tool-linux --entry "paddock-dev=$recv/paddock-dev" || skip "the artifact was not received"
           [ "$(sha256sum "$recv/paddock-dev" | cut -d' ' -f1)" = "$WANT_SHA256" ] || skip "its SHA-256 is not the plan job's"
           chmod +x "$recv/paddock-dev"
-          "$recv/paddock-dev" self hash 2>/dev/null | grep -qx "embedded $WANT_HASH" || skip "it is not built for hash $WANT_HASH"
+          got=$("$recv/paddock-dev" self hash 2>&1) || skip "it did not run: $got"
+          grep -qx "embedded $WANT_HASH" <<<"$got" || skip "it is not built for hash $WANT_HASH"
           host=$(rustc -vV | sed -n 's/^host: //p')
           dest="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$WANT_HASH"
           mkdir -p "$dest"
