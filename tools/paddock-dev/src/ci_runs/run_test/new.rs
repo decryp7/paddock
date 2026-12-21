@@ -334,10 +334,11 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
             let earlier = f.before.iter().find(|b| b.0 == *path);
             if earlier.is_some_and(|b| b.1 == *body) {
                 left += 1;
-            } else if earlier.is_none() && lost
-                .iter()
-                .enumerate()
-                .any(|(j, l)| j != i && files[j].place == f.place && l.contains(bare(path)))
+            } else if earlier.is_none()
+                && lost
+                    .iter()
+                    .enumerate()
+                    .any(|(j, l)| j != i && files[j].place == f.place && l.contains(bare(path)))
             {
                 found.left_out.push(format!("{}: moved test {path} (not new)", f.path));
             } else {
@@ -350,10 +351,9 @@ pub fn added_tests(git: &Git, base: &str, head: &str) -> Result<Found, String> {
             }
         }
         if left > 0 {
-            found.left_out.push(format!(
-                "{}: {left} unchanged test(s) of a changed file",
-                f.path
-            ));
+            found
+                .left_out
+                .push(format!("{}: {left} unchanged test(s) of a changed file", f.path));
         }
     }
     found.new.sort();
@@ -784,7 +784,10 @@ mod tests {
             let bare = |n: &str| format!("#[test]\nfn {n}() {{}}\n");
             w("ws/a/src/deep/inner.rs", &bare("deep_one"));
             // only a body changes: `edited` is selected, `kept` (a new comment and spacing only) is not
-            w("ws/a/src/body.rs", "#[test]\nfn edited() {\n    assert_eq!(1, 1);\n}\n\n// note\n#[test]\nfn   kept()   {  }\n");
+            w(
+                "ws/a/src/body.rs",
+                "#[test]\nfn edited() {\n    assert_eq!(1, 1);\n}\n\n// note\n#[test]\nfn   kept()   {  }\n",
+            );
             w("ws/a/src/deep/mod.rs", &bare("deep_mod"));
             w("ws/a/src/bin/tool.rs", &bare("bin_one"));
             w("ws/b/tests/it/main.rs", &bare("root_it"));
@@ -912,10 +915,16 @@ mod tests {
     fn a_file_attribute_rules_out_every_test_in_the_file_and_a_macro_with_a_test_is_reported() {
         let unix = "#![cfg(unix)]\n#[test] fn a() {}\nmod m { #[test] fn b() {} }\n";
         let (tests, macros) = rust_tests(unix, "", false).unwrap();
+        let tests: Vec<_> = tests.into_iter().map(|t| (t.0, t.1)).collect();
         assert_eq!(tests, [("a".to_string(), vec!["linux"]), ("m::b".to_string(), vec!["linux"])]);
         assert!(macros.is_empty());
         // control: without the file attribute both systems keep them.
-        let plain = rust_tests("#[test] fn a() {}\n", "", false).unwrap().0;
+        let plain: Vec<_> = rust_tests("#[test] fn a() {}\n", "", false)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|t| (t.0, t.1))
+            .collect();
         assert_eq!(plain, [("a".to_string(), vec!["linux", "windows"])]);
         // a test inside a macro is not a test the reader can name: it is reported, a macro without one is not.
         let (tests, macros) = rust_tests(
