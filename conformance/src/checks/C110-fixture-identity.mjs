@@ -33,9 +33,9 @@ export const BASELINE = [
   'tools/paddock-dev/tests/ci-runs/timings/jobs-715.json',
 ];
 
-/** Public hosts that recorded logs name on their own (a compiler's documentation links): not an identity. This list may only shrink;
- * growth needs the user (ER-41). A recorded log's other hosts must be placeholders (`gitea.invalid`, `example.*`). */
-export const PUBLIC_HOSTS = ['rust-lang.github.io', 'rust-lang.zulipchat.com', 'github.com', 'crates.io', 'docs.rs'];
+/** Public hosts a recorded log may name. Empty: a fixture that names one is re-recorded with the host as a placeholder, never allowed here.
+ * Growth needs the user (ER-41). A recorded log's hosts must be placeholders (`gitea.invalid`, `example.*`). */
+export const PUBLIC_HOSTS = [];
 
 const PLACEHOLDERS = [
   /^$/,

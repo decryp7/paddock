@@ -23,7 +23,7 @@
 2026-12-20T18:29:05.6340384Z ::group::Run if [ -z "${CARGO_INCREMENTAL+set}" ]; then
 2026-12-20T18:29:05.7678034Z ::group::Run if [ -z "${CARGO_TERM_COLOR+set}" ]; then
 2026-12-20T18:29:06.0760442Z ::group::Run # implemented in 1.66, stabilized in 1.68, made default in 1.70
-2026-12-20T18:29:07.5868707Z ::group::Run # https://rust-lang.zulipchat.com/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
+2026-12-20T18:29:07.5868707Z ::group::Run # https://gitea.invalid/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
 2026-12-20T18:29:08.5551369Z ::group::Run rustc +"$toolchain" --version --verbose
 2026-12-20T18:29:10.1662330Z ::group::Run rustc --version && cargo --version && node --version
 2026-12-20T18:29:11.8734828Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"

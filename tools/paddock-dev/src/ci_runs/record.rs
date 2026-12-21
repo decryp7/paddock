@@ -105,6 +105,29 @@ fn identity(key: &str, value: &str, runners: &mut BTreeMap<String, usize>) -> Op
     })
 }
 
+/// Every URL's host in `line` that is not already a placeholder (`*.invalid`, `example.*`, `localhost`) becomes [`PLACEHOLDER_HOST`]: a
+/// recorded log names no real host, a documentation link included (conformance C110 reads the recorded logs for it).
+fn placeholder_url_hosts(line: &str) -> String {
+    use std::sync::OnceLock;
+    static URL: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    let Some(re) = URL
+        .get_or_init(|| regex::Regex::new(r"\b([a-z][a-z0-9+.-]*://(?:[^\s/@]*@)?)([A-Za-z0-9._-]+)").ok())
+        .as_ref()
+    else {
+        return line.to_string();
+    };
+    re.replace_all(line, |c: &regex::Captures| {
+        let host = c[2].to_ascii_lowercase();
+        let placeholder = host == "localhost"
+            || host.ends_with(".invalid")
+            || host == "example"
+            || host.starts_with("example.")
+            || host.contains(".example.");
+        format!("{}{}", &c[1], if placeholder { &c[2] } else { PLACEHOLDER_HOST })
+    })
+    .into_owned()
+}
+
 /// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors, the line before a runner exit line), and the
 /// stress reader of `ci run-test` ([`super::run_test::read_stress`]: a test's pass in a stress iteration, `PASS [..] [i/N]`, and a panic with its
 /// message, the next line that is not empty), scrubbed as the
@@ -166,6 +189,7 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
             for (re, with) in &rules {
                 l = re.replace_all(&l, *with).into_owned();
             }
+            let l = placeholder_url_hosts(&l);
             out.push_str(&l);
             out.push('\n');
         }
@@ -537,6 +561,27 @@ mod tests {
 
     /// A repository path with a `home/<name>` folder is not a home folder: its name is kept (`runner-lost-disk-access`, log 72491), so the
     /// vitest reader matches the recorded line as it matched the real one. A real one at the start of a path or after a space is scrubbed.
+    #[test]
+    fn a_recorded_log_names_no_real_host_but_keeps_placeholders() {
+        let kept = trim_log(
+            "::group::Run # https://rust-lang.zulipchat.com/#narrow/x\nPASS [ 0.1s] a::b\n",
+            "",
+            "",
+        );
+        assert!(
+            kept.contains("https://gitea.invalid/#narrow/x") && !kept.contains("zulipchat"),
+            "{kept}"
+        );
+        assert_eq!(trim_log(&kept, "", ""), kept, "idempotent");
+        let l = placeholder_url_hosts(
+            "clone ssh://git@10.0.0.7:2222/o/r.git https://gitea.invalid/a http://localhost:3000/b https://example.invalid/c",
+        );
+        assert_eq!(
+            l,
+            "clone ssh://git@gitea.invalid:2222/o/r.git https://gitea.invalid/a http://localhost:3000/b https://example.invalid/c"
+        );
+    }
+
     #[test]
     fn a_repository_folder_named_home_is_not_a_home_folder() {
         let log = "2026-01-01T00:00:00.0Z  \u{2713} app src/app/home/user-card.spec.ts (3 tests) 5ms\n";
