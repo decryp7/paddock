@@ -18,6 +18,7 @@ runs:
   steps:
     - shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP_ID: ${{ inputs.app-id }}
         PATTERNS: ${{ inputs.process-patterns }}
         TEMP_PREFIX: ${{ inputs.temp-prefix }}

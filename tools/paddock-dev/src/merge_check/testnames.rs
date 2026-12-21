@@ -30,7 +30,7 @@ fn rust(path: &str, text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn is_test(attrs: &[syn::Attribute]) -> bool {
+pub(crate) fn is_test(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path()
             .segments

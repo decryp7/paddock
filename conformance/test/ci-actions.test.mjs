@@ -1487,7 +1487,7 @@ test('ci.yml runs the icon tests and `install.mjs --check` in steps of the ui jo
   const job = ci.slice(at + 1, ci.indexOf('\n  # ', at + 1) > 0 ? ci.indexOf('\n  # ', at + 1) : undefined);
   assert.doesNotMatch(job.match(/^    if: (.*)$/m)?.[1] ?? '', /outputs\.(ui|eslint|icons)/, 'the job asks no project: each check step asks its own (C100)');
   for (const phase of ['tests', 'installed']) {
-    assert.match(job, new RegExp(`if: needs\\.plan\\.outputs\\.icons == 'true'\\n        run: \\./dev ci run icons ${phase}`), `the icons ${phase} step runs when the plan says icons`);
+    assert.match(job, new RegExp(`if: needs\\.plan\\.outputs\\.icons == 'true'\\n        env:\\n          ACTIONS_RUNTIME_TOKEN: ''\\n        run: \\./dev ci run icons ${phase}`), `the icons ${phase} step runs when the plan says icons`);
   }
   const contract = JSON.parse(read(join(PADDOCK, 'icons', 'paddock.ci.json')));
   assert.deepEqual(contract.tests, ['cd icons', 'npm test'], 'the contract holds the icon tests');
@@ -2478,7 +2478,7 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
     assert.match(job.text, TAG_ONLY, `ci.yml:${job.id}: only a run for a tag builds the tool from source`);
     tagJobs += 1;
   }
-  assert.equal(tagJobs, 6, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: the three that take a host slot, conformance, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) set it on their ./dev steps only (WP-3 review)');
+  assert.equal(tagJobs, 4, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: two that take a host slot, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) and conformance set it on their ./dev steps only (WP-3 review), the app legs on the steps that make ./dev');
   // The landing run's installer job (rule 54, decision 784 e) is the one job of ci.yml that holds no read credential, and this is why:
   // its steps run `tauri build` of the commit's own code (build scripts, proc macros), so no secret may be in its environment (ER-54).
   // On a tag and on its Linux leg PADDOCK_DEV_DOWNLOAD is 0 (the kit takes its shell route, kit.sh release_reason); on the macOS and Windows
@@ -3010,4 +3010,16 @@ test('nothing that makes an installer starts ./dev: the prebuilt tool cannot end
   assert.ok(startsDev('./dev ci job-record write'), './dev');
   assert.ok(startsDev('bash dev ci x'), 'bash dev');
   assert.ok(!startsDev('bash scripts/demo/bundle.sh "$APP" "$BUNDLES"'), 'bundle.sh');
+});
+
+test('bundle-app gives a tag run a fresh npm cache, after the job temp folder is set and before anything installs', () => {
+  const steps = parseYamlPackage(read(join(ACTIONS, 'bundle-app', 'action.yml'))).runs.steps;
+  const at = steps.findIndex((s) => s.name === 'Fresh npm cache (tag)');
+  assert.ok(at > 0, 'the step exists');
+  assert.equal(steps[at].if, "startsWith(github.ref, 'refs/tags/')", 'a tag only');
+  assert.equal(steps[at].run.trim(), 'bash conformance/ci/tag-node-caches.sh');
+  const isolation = steps.findIndex((s) => s.uses === './.gitea/actions/job-isolation');
+  assert.ok(isolation >= 0 && isolation < at, 'after job-isolation, which sets the job temp folder (so it needs no entry on the early-steps list)');
+  const build = steps.findIndex((s) => typeof s.run === 'string' && /scripts\/demo\/bundle\.sh/.test(s.run));
+  assert.ok(build > at, 'before bundle.sh runs npm ci');
 });

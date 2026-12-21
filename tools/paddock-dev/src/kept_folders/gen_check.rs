@@ -120,7 +120,8 @@ pub fn enforce(roots: &[PathBuf], cap: u64, dry_run: bool, processes: &ProcessFo
         // A lane is held for the whole removal (`_lane`), so no run starts in it meanwhile; one a run holds is kept whole.
         let _lane = match lanes::hold(&f.worktree) {
             Ok(Hold::Held) => {
-                out.kept.push((f.path.clone(), "a `merge ready-check` run holds its lane".into()));
+                out.kept
+                    .push((f.path.clone(), "a `merge ready-check` or `land` run holds its lane".into()));
                 continue;
             }
             Err(why) => {

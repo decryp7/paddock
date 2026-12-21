@@ -126,6 +126,13 @@ fn a_second_wait_for_the_same_target_joins_the_running_one_and_both_end_with_its
     let mut text = String::new();
     std::io::Read::read_to_string(&mut second_err, &mut text).unwrap();
     assert!(joined.success(), "{text}");
-    assert!(text.contains(&format!("shared by the joined wait, pid {}", first.id())), "{text}");
+    // The joined wait also reads the line itself while it queues (fix/wait-reads-from-start), so which of two correct endings it has
+    // depends on who sees the line first (run 11339): the result of the running wait, or the line seen while queued. Both end done
+    // on the line and say how; the unit tests in wait.rs pin each order without a race.
+    let shared = format!("shared by the joined wait, pid {}", first.id());
+    assert!(
+        text.contains("line matched: go") && (text.contains(&shared) || text.contains("seen while queued")),
+        "{text}"
+    );
     assert!(!rest.contains("superseded") && !text.contains("superseded"), "{rest}{text}");
 }

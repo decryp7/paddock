@@ -11,6 +11,7 @@
 //! ([`Ports::take_tools`]). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
+use super::slot;
 use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Released, Rule54};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
@@ -55,6 +56,10 @@ pub struct Real {
     tools_used: Vec<String>,
     /// How long a step waits for the repository's remote lock ([`Real::remote_lock`]) before it stops with the holder's file named.
     pub lock_wait: Duration,
+    /// The landing slot this world holds, until it ends (the lock is its field's).
+    slot: Option<slot::Slot>,
+    /// Notices for the events file ([`Ports::take_notes`]).
+    notes: Vec<String>,
     /// The merged tree's own tool: the landing worktree's head it was resolved for, its binary and its embedded hash.
     tree: Option<(String, PathBuf, String)>,
 }
@@ -225,6 +230,8 @@ impl Real {
             repo,
             tool,
             worktree: None,
+            slot: None,
+            notes: Vec::new(),
             seq: 0,
             last_log: None,
             tools_used: Vec::new(),
@@ -269,6 +276,13 @@ impl Real {
             started.elapsed().as_millis()
         );
         Ok(held)
+    }
+
+    /// Tells the slot a commit was made in it (the merge of main, the numbering, the growth release), so its next use knows it for land's own.
+    fn note_commit(&mut self) {
+        if let Some(s) = self.slot.as_mut() {
+            s.note_head();
+        }
     }
 
     fn wt(&self) -> Result<&Path, String> {
@@ -480,34 +494,43 @@ impl Ports for Real {
     }
 
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
-        let name = format!("land-{}", slug(branch));
-        let path = self.worktree_root()?.join(&name);
-        if path.join(".git").exists() {
-            // An earlier landing of this branch left it (a stop touches nothing more): used again only when it is clean.
-            let status = self.git_ok("status", &path, &["status", "--porcelain", "--untracked-files=no"])?;
-            if !status.is_empty() {
-                return Err(format!(
-                    "the landing worktree {} has uncommitted changes: read them, then remove it with `./dev worktree drop {}`",
-                    path.display(),
-                    path.display()
-                ));
-            }
-            self.git_ok("checkout", &path, &["checkout", "--quiet", "--detach", head])?;
-        } else {
-            let root = self.root.clone();
-            let owner = format!("integrator:land-{}", slug(branch));
-            let ran = self.own(
-                "worktree-add",
-                &root,
-                &["worktree", "add", &name, "--detach", "--base", head, "--owner", &owner],
-                self.max,
-            )?;
-            if ran.code != Some(0) {
-                return Err(ran.why("worktree add"));
-            }
+        // A fixed slot (`land-1`, `land-2`), switched to the commit and kept (decision 788 a): its path is in the compile cache's base list and
+        // its build folders stay warm. The lock is held until this world ends.
+        let repo = crate::worktree::git::Repo::discover(&self.root).map_err(|e| format!("the repository cannot be found: {e}"))?;
+        let root = self.worktree_root()?;
+        let run = self
+            .logs
+            .file_name()
+            .map_or_else(|| "land".to_string(), |n| n.to_string_lossy().into_owned());
+        let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+        // A second `prepare` (round 2 of the same landing) reuses the slot this world already holds: claiming another one while the first is
+        // held would take a second slot, or fail with one slot (`paddock.landSlots` 1).
+        if let Some(held) = self.slot.as_mut() {
+            held.reuse(branch, head, &run)
+                .map_err(|e| format!("the landing slot {} could not be switched to {head}: {e}", held.path().display()))?;
+            self.worktree = Some(held.path().to_path_buf());
+            return Ok(());
         }
-        self.worktree = Some(path);
-        Ok(())
+        let known = |p: &Path| crate::local_sccache::started_with_base(&env, p).unwrap_or(true);
+        let processes = || crate::worktree::procs::process_folders();
+        let claim_env = slot::Env {
+            known_to_cache: &known,
+            process_folders: &processes,
+            line_endings: &slot::machine_line_endings,
+            dev_targets: root.parent().map(Path::to_path_buf),
+        };
+        match slot::claim(&repo, &root, branch, head, &run, &claim_env)? {
+            slot::Claimed::Slot(held, notes) => {
+                self.worktree = Some(held.path().to_path_buf());
+                self.notes.extend(notes);
+                self.slot = Some(*held);
+                Ok(())
+            }
+            slot::Claimed::Busy(why) => Err(format!(
+                "no landing slot is free or land's own: {}. Nothing was changed.",
+                why.join("; ")
+            )),
+        }
     }
 
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
@@ -560,7 +583,10 @@ impl Ports for Real {
         );
         let merged = tool_merge::merge(&mut maker, &wt, &spec, &crate::merge_check::answer_lines, &mut |_, _| ())?;
         match merged {
-            Merged::Made { head, .. } | Merged::Unchanged(head) => Ok(Merge::Made(head)),
+            Merged::Made { head, .. } | Merged::Unchanged(head) => {
+                self.note_commit();
+                Ok(Merge::Made(head))
+            }
             Merged::Refused(ran) => {
                 let conflicted = self
                     .git_list("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
@@ -730,6 +756,7 @@ impl Ports for Real {
             let subject = format!("chore(rules): number the new rules at landing ({list})");
             let subject: String = subject.chars().take(100).collect();
             me.git_ok("number-commit", &wt, &["commit", "-q", "-m", &subject])?;
+            me.note_commit();
             me.git_ok("number-head", &wt, &["rev-parse", "HEAD"])
         };
         match finish(self) {
@@ -789,6 +816,7 @@ impl Ports for Real {
             let body = "main already carries the growth these records approved, so the live audit would call them stale for every later branch. \
                         This removes them and writes no approval.";
             me.git_ok("release-commit", &wt, &["commit", "-q", "-m", &subject, "-m", body])?;
+            me.note_commit();
             me.git_ok("release-head", &wt, &["rev-parse", "HEAD"])
         };
         match finish(self) {
@@ -819,6 +847,11 @@ impl Ports for Real {
             &wt,
             self.max,
         )?;
+        // What the push check made in the slot (generator output) is the landing's own: recorded now, so a file that appears later, while CI
+        // runs, is foreign.
+        if let Some(s) = self.slot.as_mut() {
+            s.record_untracked();
+        }
         if ran.code == Some(0) {
             Ok(push_check_detail(&ran.text()))
         } else {
@@ -869,6 +902,10 @@ impl Ports for Real {
     }
 
     fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, String> {
+        // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
+        if let Some(s) = self.slot.as_mut() {
+            s.record_untracked();
+        }
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, None);
@@ -950,6 +987,10 @@ impl Ports for Real {
     }
 
     fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
+        // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
+        if let Some(s) = self.slot.as_mut() {
+            s.record_untracked();
+        }
         let wt = self.wt()?.to_path_buf();
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, Some(since));
@@ -1155,8 +1196,15 @@ impl Ports for Real {
     fn clean(&mut self, branch: &str) -> Result<String, String> {
         let root = self.root.clone();
         let mut said = Vec::new();
-        // The landing worktree first: it is this run's own, detached at main's new tip. `worktree add` locked it, and `drop` refuses a
-        // locked worktree: released (by its owner, this run) and then dropped, which still refuses uncommitted or unpushed work.
+        // The landing slot stays (its path is in the compile cache's base list): its build folders are cut to their limit while the lock is
+        // still held, then the lock goes. A worktree that is no slot (an older landing's) is released and dropped as before.
+        if let Some(held) = self.slot.take() {
+            said.push(format!("kept {} for the next landing", held.path().display()));
+            // The end is written (with the untracked files it leaves), each build folder is cut to its limit, the lock goes: `finish` hands
+            // back what the cut removed, one line each.
+            said.extend(held.finish());
+            self.worktree = None;
+        }
         if let Some(wt) = self.worktree.take() {
             let wt_text = wt.display().to_string();
             let released = self.own("worktree-release", &root, &["worktree", "release", &wt_text], GIT_MAX)?;
@@ -1195,6 +1243,10 @@ impl Ports for Real {
         std::mem::take(&mut self.tools_used)
     }
 
+    fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
     fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
         let env = |k: &str| std::env::var(k).ok();
         let vars: Vec<(String, String)> = crate::process_env::vars().collect();
@@ -1204,6 +1256,10 @@ impl Ports for Real {
     }
 
     fn leftover_worktree(&mut self) -> Option<String> {
+        // A held slot is kept by design (the next landing reuses it), never a leftover.
+        if self.slot.is_some() {
+            return None;
+        }
         self.worktree.as_ref().map(|w| w.display().to_string())
     }
 
@@ -1308,6 +1364,75 @@ mod tests {
         );
         r.worktree = Some(dir.to_path_buf());
         r
+    }
+
+    /// The end of a landing through the real `clean`: the slot is kept, the lines of what the cut of its build folders removed come back in
+    /// the report (they were lost when the slot was only dropped), and a file saved while CI ran stays and is named by the next claim.
+    #[cfg(unix)]
+    #[test]
+    fn clean_keeps_the_slot_and_reports_what_the_cut_removed() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let root = tempfile::tempdir().unwrap();
+        git_in(dir, &["config", "paddock.worktreeRoot", root.path().join("wt").to_str().unwrap()]);
+        git_in(dir, &["config", "paddock.landSlots", "1"]);
+        let x = git_in(dir, &["rev-parse", "fix/x"]);
+        // A tool that only succeeds: `clean` also asks main's tool to drop the member worktrees of an earlier landing.
+        let stub = root.path().join("stub-tool");
+        std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut p = Real::new(
+            dir.to_path_buf(),
+            Duration::from_secs(120),
+            logs.path().to_path_buf(),
+            "https://gitea.invalid".into(),
+            "example/paddock".into(),
+            stub.clone(),
+        );
+        p.prepare("fix/x", &x).unwrap();
+        let slot_dir = p.worktree.clone().unwrap();
+        // a build folder far over the (test) cap: a Cargo workspace with a target folder
+        std::fs::create_dir_all(slot_dir.join("crates/target/debug")).unwrap();
+        std::fs::write(slot_dir.join("crates/Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(slot_dir.join("crates/target/debug/big"), vec![7u8; 256 * 1024]).unwrap();
+        p.slot.as_mut().unwrap().with_cap(1024);
+        p.slot.as_mut().unwrap().record_untracked();
+        std::fs::write(slot_dir.join("saved-during-the-wait.txt"), "x").unwrap();
+        let said = p.clean("fix/x").unwrap();
+        assert!(said.contains("kept") && said.contains("for the next landing"), "{said}");
+        assert!(
+            said.contains("prune:") && said.contains("crates/target"),
+            "what the cut removed is in the report: {said}"
+        );
+        assert!(slot_dir.join("saved-during-the-wait.txt").exists());
+        assert!(p.slot.is_none(), "the lock is let go");
+    }
+
+    /// P1-3: the second `prepare` of one landing (round 2, after main moved) reuses the slot this world holds; with one slot a second claim
+    /// would find it held by this very landing and stop it.
+    #[test]
+    fn a_second_prepare_of_one_landing_reuses_its_slot_with_a_single_slot() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let root = tempfile::tempdir().unwrap();
+        git_in(dir, &["config", "paddock.worktreeRoot", root.path().join("wt").to_str().unwrap()]);
+        git_in(dir, &["config", "paddock.landSlots", "1"]);
+        let (x, y) = (git_in(dir, &["rev-parse", "fix/x"]), git_in(dir, &["rev-parse", "fix/y"]));
+        let mut p = Real::new(
+            dir.to_path_buf(),
+            Duration::from_secs(120),
+            logs.path().to_path_buf(),
+            "https://gitea.invalid".into(),
+            "example/paddock".into(),
+            PathBuf::from("paddock-dev"),
+        );
+        p.prepare("fix/x", &x).unwrap();
+        let first = p.worktree.clone().unwrap();
+        p.prepare("fix/x", &y).expect("round 2 reuses the held slot");
+        assert_eq!(p.worktree.as_deref(), Some(first.as_path()));
+        assert_eq!(git_in(&first, &["rev-parse", "HEAD"]), y, "switched to the new commit");
     }
 
     /// ER-33: the merge of main into a branch, against a real local repository: a merge commit with both parents and the subject

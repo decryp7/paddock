@@ -10,10 +10,22 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-fn quick() -> Limits {
+/// The limits of a test world by what its server does (ER-12: a limit is never the verdict of a request that is answered). A request that
+/// the fake never answers (a compile of a silent, queued or holding server, the statistics of a silent one) ends at a short limit: a
+/// slower machine reaches the same verdict later. Every other request is answered or refused at once, and its limit is long: it only
+/// ends a hang, so a loaded machine that starts the fake client late (run 11348: 300 ms, os error 49) never turns an answer into
+/// "did not answer".
+fn limits_for(mode: Mode) -> Limits {
+    // clock: expires — a fake server that never answers a compile (silent, queued or holding) or never answers statistics (silent)
+    const NEVER_ANSWERED: Duration = Duration::from_millis(300);
+    const ONLY_A_HANG: Duration = paddock_testkit::wait::HANG_GUARD;
     Limits {
-        probe: Duration::from_millis(1500),
-        stats: Duration::from_millis(1500),
+        probe: if matches!(mode, Mode::Silent | Mode::Queue | Mode::Holds) {
+            NEVER_ANSWERED
+        } else {
+            ONLY_A_HANG
+        },
+        stats: if mode == Mode::Silent { NEVER_ANSWERED } else { ONLY_A_HANG },
         window: Duration::from_millis(100),
         reuse: Duration::ZERO,
     }
@@ -131,6 +143,8 @@ struct World {
     env: HashMap<String, String>,
     server: FakeServer,
     program: String,
+    /// What the fake server does ([`limits_for`] reads it).
+    mode: Mode,
 }
 
 /// The fake `sccache`: it records start and stop in `calls`, and sends the other requests to the server's port and prints the answer.
@@ -139,14 +153,31 @@ here="$(dirname "$0")"
 ask() { exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT" || exit 7; printf '%s\n' "$1" >&3; out=$(cat <&3); [ -n "$out" ] || exit 8; printf '%s\n' "$out"; }
 case "$1" in
   --version) echo "sccache 0.22.0" ;;
-  # Like the real one, it returns once the server listens (a condition, bounded at about 5 s), or at once when nothing will ever listen.
-  --start-server) echo start >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null && break; [ -e "$here/nolisten" ] && break; sleep 0.05; done ;;
-  # Like the real one, it returns once the server no longer listens (bounded at about 5 s).
-  --stop-server) echo stop >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null || break; [ -e "$here/nostop" ] && break; sleep 0.05; done ;;
+  # Like the real one, it returns once the server listens (a condition, bounded by the hang guard `@HANG_LOOPS@` looks of 50 ms, never by a speed), or at once when nothing will ever listen.
+  --start-server) echo start >>"$here/calls"; for _ in $(seq @HANG_LOOPS@); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null && break; [ -e "$here/nolisten" ] && break; sleep 0.05; done ;;
+  # Like the real one, it returns once the server no longer listens (bounded by the hang guard `@HANG_LOOPS@` looks of 50 ms).
+  --stop-server) echo stop >>"$here/calls"; for _ in $(seq @HANG_LOOPS@); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null || break; [ -e "$here/nostop" ] && break; sleep 0.05; done ;;
   --show-adv-stats) [ -e "$here/failstats" ] && exit 5; ask stats ;;
   *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}|${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >>"$here/envs"; if [ -e "$here/failcompile" ]; then echo "sccache: error: Can't assign requested address (os error 49)" >&2; exit 2; fi; ask compile ;;
 esac
 "#;
+
+/// The fake sccache as written to disk: its waits for a server to start or stop (a condition, never a speed) last as long as the hang guard,
+/// written into the text because the tool starts it with a clean environment.
+fn script() -> String {
+    let looks = paddock_testkit::wait::HANG_GUARD.as_secs() * 20;
+    SCRIPT.replace("@HANG_LOOPS@", &looks.to_string())
+}
+
+#[test]
+fn the_fake_sccache_as_written_holds_no_unreplaced_placeholder_and_waits_as_long_as_the_hang_guard() {
+    let text = script();
+    assert!(!text.contains('@'), "an unreplaced placeholder: {text}");
+    assert!(
+        text.contains(&format!("seq {}", paddock_testkit::wait::HANG_GUARD.as_secs() * 20)),
+        "{text}"
+    );
+}
 
 fn world(mode: Mode) -> World {
     use std::os::unix::fs::PermissionsExt;
@@ -165,7 +196,7 @@ fn world(mode: Mode) -> World {
     env.insert("SCCACHE_SERVER_PORT".into(), server.port.to_string());
     let bin = install_path(&env).unwrap();
     std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-    std::fs::write(&bin, SCRIPT).unwrap();
+    std::fs::write(&bin, script()).unwrap();
     for p in [&bin, &rustc] {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -177,6 +208,7 @@ fn world(mode: Mode) -> World {
         env,
         server,
         program,
+        mode,
     }
 }
 
@@ -242,7 +274,7 @@ fn prepare_with_kids(
 }
 
 fn prepare(w: &World) -> (Outcome, Vec<String>) {
-    prepare_with(w, Some(w.program.clone()), quick(), &|_| me())
+    prepare_with(w, Some(w.program.clone()), limits_for(w.mode), &|_| me())
 }
 
 fn off_reason(out: &Outcome) -> &str {
@@ -326,7 +358,7 @@ fn restart_look<'a>(who: &'a dyn Fn(u16) -> Option<String>, kids: &'a dyn Fn(u16
         say,
         idle_window: Duration::ZERO,
         listener_id: &|_| me(),
-        limits: quick(),
+        limits: limits_for(Mode::Healthy),
     }
 }
 
@@ -345,6 +377,7 @@ fn restart_with_a_fresh_bypass(listening: bool) {
         env,
         server,
         program,
+        mode: _,
     } = w;
     let server = if listening {
         Some(server)
@@ -371,7 +404,7 @@ fn restart_with_a_fresh_bypass(listening: bool) {
     let who = |_: u16| Some(program.clone());
     let (kids, say) = (|_: u16| false, |_: &str| {});
     let look = restart_look(&who, &kids, &say);
-    let done = crate::local_sccache::restart_with(&env, Duration::from_secs(5), &look, Duration::from_millis(200));
+    let done = crate::local_sccache::restart_with(&env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO);
     // The restart is over: a thread still waiting for a start that never came ends (a red run is quick, never a hang).
     cancel.store(true, Ordering::SeqCst);
     let _server = thread.join().unwrap();
@@ -408,8 +441,13 @@ fn a_stop_that_does_not_end_the_server(bypass: bool) {
     }
     let who = |_: u16| Some(w.program.clone());
     let (kids, say) = (|_: u16| false, |_: &str| {});
-    let err =
-        crate::local_sccache::restart_with(&w.env, Duration::from_secs(5), &restart_look(&who, &kids, &say), Duration::ZERO).unwrap_err();
+    let err = crate::local_sccache::restart_with(
+        &w.env,
+        paddock_testkit::wait::HANG_GUARD,
+        &restart_look(&who, &kids, &say),
+        Duration::ZERO,
+    )
+    .unwrap_err();
     assert!(
         err.contains("did not end after its stop") && err.contains("its --stop-server answered"),
         "{err}"
@@ -477,6 +515,7 @@ fn a_restart_that_does_not_happen_keeps_the_bypass_and_one_that_cannot_ask_names
     let say = |_: &str| {};
     // Busy for longer than it waits: nothing was restarted, so the bypass about the server stays.
     let busy = |_: u16| true;
+    // clock: expires — a server whose compile never ends
     let err = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &restart_look(&who, &busy, &say), Duration::ZERO)
         .unwrap_err();
     assert!(err.contains("still busy"), "{err}");
@@ -484,8 +523,13 @@ fn a_restart_that_does_not_happen_keeps_the_bypass_and_one_that_cannot_ask_names
     // Statistics that cannot be read while a bypass is fresh: the server is stuck, a person ends its process (this tool never does).
     std::fs::write(install_path(&w.env).unwrap().with_file_name("failstats"), "").unwrap();
     let idle = |_: u16| false;
-    let err = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &restart_look(&who, &idle, &say), Duration::ZERO)
-        .unwrap_err();
+    let err = crate::local_sccache::restart_with(
+        &w.env,
+        paddock_testkit::wait::HANG_GUARD,
+        &restart_look(&who, &idle, &say),
+        Duration::ZERO,
+    )
+    .unwrap_err();
     assert!(
         err.contains("end its process") && err.contains(&format!("{:?}", me().unwrap())),
         "the process is named: {err}"
@@ -514,11 +558,9 @@ fn while_a_bypass_is_fresh_the_next_start_goes_straight_to_uncached_without_aski
     let w = world(Mode::Silent);
     let _ = prepare(&w);
     let asked = w.server.requests.load(Ordering::SeqCst);
-    let started = std::time::Instant::now();
     let (out, _) = prepare(&w);
     assert!(off_reason(&out).contains("s ago"), "{out:?}");
     assert_eq!(w.server.requests.load(Ordering::SeqCst), asked, "no request reached the server");
-    assert!(started.elapsed() < Duration::from_millis(500));
     assert!(w.events().contains(&"bypass-kept".to_string()));
 }
 
@@ -557,7 +599,7 @@ fn a_healthy_answer_ends_an_old_bypass_after_the_age_passed() {
 #[test]
 fn a_foreign_server_that_answers_nothing_is_never_touched() {
     let w = world(Mode::Silent);
-    let (out, _) = prepare_with(&w, Some("/usr/local/bin/other-sccache".into()), quick(), &|_| me());
+    let (out, _) = prepare_with(&w, Some("/usr/local/bin/other-sccache".into()), limits_for(w.mode), &|_| me());
     assert!(matches!(out, Outcome::Off { .. }), "{out:?}");
     assert!(w.calls().is_empty());
 }
@@ -568,7 +610,7 @@ fn a_probe_whose_listener_changed_meanwhile_is_not_measured_and_changes_nothing(
     let n = AtomicU64::new(0);
     let other = ProcessId::of(1);
     let flip = |_: u16| if n.fetch_add(1, Ordering::SeqCst) < 1 { me() } else { other };
-    let (out, _) = prepare_with(&w, Some(w.program.clone()), quick(), &flip);
+    let (out, _) = prepare_with(&w, Some(w.program.clone()), limits_for(w.mode), &flip);
     assert!(matches!(out, Outcome::Ready(_)), "no verdict, no bypass: {out:?}");
     assert!(!w.bypass());
     assert!(w.events().contains(&"probe-not-measured".to_string()), "{:?}", w.events());
@@ -588,8 +630,8 @@ fn a_probe_that_cannot_look_is_not_measured_and_changes_nothing() {
 fn a_probe_answered_a_moment_ago_by_the_same_server_is_not_asked_again() {
     let w = world(Mode::Healthy);
     let limits = Limits {
-        reuse: Duration::from_secs(60),
-        ..quick()
+        reuse: paddock_testkit::wait::HANG_GUARD,
+        ..limits_for(w.mode)
     };
     for _ in 0..2 {
         let (out, _) = prepare_with(&w, Some(w.program.clone()), limits, &|_| me());
@@ -787,15 +829,16 @@ fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
             Prep::OlderRelease => {
                 let old = tools.parent().unwrap().parent().unwrap().join("0.20.1").join("sccache");
                 std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-                std::fs::write(&old, SCRIPT.replace("  *) echo \"", "  *) echo x >>\"$here/oldcompiles\"; echo \"")).unwrap();
+                std::fs::write(
+                    &old,
+                    script().replace("  *) echo \"", "  *) echo x >>\"$here/oldcompiles\"; echo \""),
+                )
+                .unwrap();
                 std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
                 program = Some(old.display().to_string());
             }
         }
-        let limits = Limits {
-            probe: Duration::from_millis(300),
-            ..quick()
-        };
+        let limits = limits_for(r.mode);
         let (out, said) = prepare_with_kids(&w, program, limits, &|_| me(), r.children);
         let seen_text = format!("{s:?}: {out:?} said {said:?}");
         match (&out, r.off) {
@@ -810,11 +853,14 @@ fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
         }
         assert_eq!(w.bypass(), r.bypass, "bypass file: {seen_text}");
         assert_eq!(w.events(), r.events, "events: {seen_text}");
-        assert_eq!(
-            w.server.seen_compiles.load(Ordering::SeqCst),
-            r.compiles,
-            "compiles that reached the server: {seen_text}"
-        );
+        let reached = w.server.seen_compiles.load(Ordering::SeqCst);
+        if matches!(r.mode, Mode::Queue | Mode::Holds) {
+            // The limit that runs out also covers the fake client's own start: a client killed before it connected never reached the
+            // server, and the verdict is the same (what the test asserts is nothing our side does before the expiry).
+            assert!(reached <= r.compiles, "compiles that reached the server: {seen_text}");
+        } else {
+            assert_eq!(reached, r.compiles, "compiles that reached the server: {seen_text}");
+        }
         assert_eq!(w.calls(), r.calls, "the tool only starts, never stops: {seen_text}");
         if matches!(r.prep, Prep::OlderRelease) {
             let old = tools.parent().unwrap().parent().unwrap().join("0.20.1").join("oldcompiles");
@@ -866,7 +912,7 @@ fn shim_says_with(setup: impl FnOnce(&Path, u16), off: bool, args: &[&str]) -> (
     if off {
         cmd.env("PADDOCK_SCCACHE", "off");
     }
-    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(30))).unwrap();
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(paddock_testkit::wait::HANG_GUARD)).unwrap();
     (out.stdout_text().trim().to_string(), out.stderr_text())
 }
 
@@ -1016,7 +1062,7 @@ fn the_shim_gives_a_c_compile_the_client_variables_too() {
         .env("PATH", "/usr/bin:/bin")
         .env_remove("PADDOCK_SCCACHE")
         .env_remove("SCCACHE_IGNORE_SERVER_IO_ERROR");
-    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(30))).unwrap();
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(paddock_testkit::wait::HANG_GUARD)).unwrap();
     let text = out.stdout_text();
     assert!(!paddock_ci_config::settings::sccache::CLIENT_ENV.is_empty());
     for (k, v) in paddock_ci_config::settings::sccache::CLIENT_ENV {

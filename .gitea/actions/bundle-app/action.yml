@@ -37,6 +37,14 @@ runs:
     # A slot of the host (job isolation; after Git bash on Windows); on Windows the build folder is the slot's kept one.
     - uses: ./.gitea/actions/job-isolation
 
+    # A tag run reads no npm cache that a branch run could have written (ADR 0085 §4 item 1): a new folder of this run under the job's temp
+    # folder, so every package is downloaded and checked against the lockfile's integrity (the other apps' release jobs do the same).
+    # After job-isolation, which sets the job's temp folder; it starts no ./dev.
+    - name: Fresh npm cache (tag)
+      if: startsWith(github.ref, 'refs/tags/')
+      shell: bash
+      run: bash conformance/ci/tag-node-caches.sh
+
     - name: Kept build folder (Windows)
       if: runner.os == 'Windows'
       shell: bash
@@ -75,6 +83,8 @@ runs:
       shell: bash
       env:
         CI: "true"
+        # This step runs package code, which needs no cache token (tools/paddock-dev/tests/it/job_credentials.rs).
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
         BUNDLES: ${{ inputs.bundles }}
       run: |
@@ -86,6 +96,7 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: bash scripts/demo/verify-macos.sh "$APP"
 
