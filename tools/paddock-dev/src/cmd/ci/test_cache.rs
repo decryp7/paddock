@@ -5,7 +5,7 @@ use crate::test_cache;
 pub const ORDER: u32 = 420;
 
 /// The test-result cache (ADR 0116): `run` the nextest of a Cargo workspace with each unchanged package's pass reused, `lookup` what
-/// would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green train runs.
+/// would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green counting landing runs (`ci test-cache shadow-run`).
 #[derive(clap::Args)]
 pub(crate) struct Args {
     #[command(flatten)]
