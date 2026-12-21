@@ -153,10 +153,10 @@ here="$(dirname "$0")"
 ask() { exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT" || exit 7; printf '%s\n' "$1" >&3; out=$(cat <&3); [ -n "$out" ] || exit 8; printf '%s\n' "$out"; }
 case "$1" in
   --version) echo "sccache 0.22.0" ;;
-  # Like the real one, it returns once the server listens (a condition, bounded at about 5 s), or at once when nothing will ever listen.
-  --start-server) echo start >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null && break; [ -e "$here/nolisten" ] && break; sleep 0.05; done ;;
-  # Like the real one, it returns once the server no longer listens (bounded at about 5 s).
-  --stop-server) echo stop >>"$here/calls"; for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null || break; [ -e "$here/nostop" ] && break; sleep 0.05; done ;;
+  # Like the real one, it returns once the server listens (a condition, bounded by the hang guard `FAKE_HANG_SECS`, never by a speed), or at once when nothing will ever listen.
+  --start-server) echo start >>"$here/calls"; for _ in $(seq $((FAKE_HANG_SECS * 20))); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null && break; [ -e "$here/nolisten" ] && break; sleep 0.05; done ;;
+  # Like the real one, it returns once the server no longer listens (bounded by the hang guard `FAKE_HANG_SECS`).
+  --stop-server) echo stop >>"$here/calls"; for _ in $(seq $((FAKE_HANG_SECS * 20))); do (exec 3<>/dev/tcp/127.0.0.1/"$SCCACHE_SERVER_PORT") 2>/dev/null || break; [ -e "$here/nostop" ] && break; sleep 0.05; done ;;
   --show-adv-stats) [ -e "$here/failstats" ] && exit 5; ask stats ;;
   *) echo "${SCCACHE_DIR:-unset}|${SCCACHE_ERROR_LOG:-unset}|${SCCACHE_IGNORE_SERVER_IO_ERROR:-unset}" >>"$here/envs"; if [ -e "$here/failcompile" ]; then echo "sccache: error: Can't assign requested address (os error 49)" >&2; exit 2; fi; ask compile ;;
 esac
@@ -177,6 +177,7 @@ fn world(mode: Mode) -> World {
     env.insert("SCCACHE_DIR".into(), cache);
     env.insert("PATH".into(), format!("{}:/usr/bin:/bin", tools.display()));
     env.insert("SCCACHE_SERVER_PORT".into(), server.port.to_string());
+    env.insert("FAKE_HANG_SECS".into(), paddock_testkit::wait::HANG_GUARD.as_secs().to_string());
     let bin = install_path(&env).unwrap();
     std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
     std::fs::write(&bin, SCRIPT).unwrap();
@@ -613,7 +614,7 @@ fn a_probe_that_cannot_look_is_not_measured_and_changes_nothing() {
 fn a_probe_answered_a_moment_ago_by_the_same_server_is_not_asked_again() {
     let w = world(Mode::Healthy);
     let limits = Limits {
-        reuse: Duration::from_secs(60),
+        reuse: paddock_testkit::wait::HANG_GUARD,
         ..limits_for(w.mode)
     };
     for _ in 0..2 {
@@ -832,11 +833,14 @@ fn every_state_of_a_server_gives_its_verdict_its_bypass_and_its_words() {
         }
         assert_eq!(w.bypass(), r.bypass, "bypass file: {seen_text}");
         assert_eq!(w.events(), r.events, "events: {seen_text}");
-        assert_eq!(
-            w.server.seen_compiles.load(Ordering::SeqCst),
-            r.compiles,
-            "compiles that reached the server: {seen_text}"
-        );
+        let reached = w.server.seen_compiles.load(Ordering::SeqCst);
+        if matches!(r.mode, Mode::Queue | Mode::Holds) {
+            // The limit that runs out also covers the fake client's own start: a client killed before it connected never reached the
+            // server, and the verdict is the same (what the test asserts is nothing our side does before the expiry).
+            assert!(reached <= r.compiles, "compiles that reached the server: {seen_text}");
+        } else {
+            assert_eq!(reached, r.compiles, "compiles that reached the server: {seen_text}");
+        }
         assert_eq!(w.calls(), r.calls, "the tool only starts, never stops: {seen_text}");
         if matches!(r.prep, Prep::OlderRelease) {
             let old = tools.parent().unwrap().parent().unwrap().join("0.20.1").join("oldcompiles");
