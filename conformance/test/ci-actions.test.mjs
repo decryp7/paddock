@@ -2920,6 +2920,37 @@ test('the unreported-step finder sees a cache step with no report after it (posi
 });
 
 
+// `./dev` takes its tree from the current folder. A step that calls the tool through PADDOCK_WORKSPACE (the job's kept clone) but names no
+// working directory runs it from the runner's start-up folder: on Windows another, small clone, so that clone's tool runs (its own hash and
+// perhaps its own download) instead of the kept clone's (job-record's two steps did, until this test).
+/** The script's lines that are not comments. */
+const scriptCode = (run) => String(run ?? '').split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
+/** True when the script runs the tool through the job's kept clone (`"${PADDOCK_WORKSPACE:-...}/dev"` or `"$root/dev"`). */
+const callsDevThroughWorkspace = (step) => /PADDOCK_WORKSPACE/.test(scriptCode(step?.run)) && /(\}|\$root)\/dev["']/.test(scriptCode(step?.run));
+/** True for a step whose script runs `dev` from the folder PADDOCK_WORKSPACE names and whose working directory is not that folder. */
+function devWithoutWorkspaceFolder(step) {
+  // Named as the working directory, or entered by the script before it calls dev (a composite action gets no `env.` context, C184).
+  const entered = /^\s*cd\s+"(\$root|\$\{PADDOCK_WORKSPACE[^}]*\})"\s*$/m.test(scriptCode(step?.run));
+  return callsDevThroughWorkspace(step) && !entered && !/PADDOCK_WORKSPACE/.test(String(step['working-directory'] ?? ''));
+}
+test('every composite-action step that runs dev through PADDOCK_WORKSPACE names that folder as its working directory', () => {
+  const bad = [];
+  let seen = 0;
+  for (const name of names) {
+    for (const [i, st] of stepsOf(loadAction(name)).entries()) {
+      if (callsDevThroughWorkspace(st)) seen++;
+      if (devWithoutWorkspaceFolder(st)) bad.push(`${name}: step ${i + 1} (${st.name ?? st.id ?? 'unnamed'})`);
+    }
+  }
+  assert.deepEqual(bad, []);
+  assert.ok(seen >= 2, `the test saw ${seen} such steps: the reader is broken`);
+  // Positive control: the step as it stood is found, and naming the folder clears it.
+  const step = { run: '"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write' };
+  assert.equal(devWithoutWorkspaceFolder(step), true);
+  assert.equal(devWithoutWorkspaceFolder({ ...step, 'working-directory': '${{ env.PADDOCK_WORKSPACE || github.workspace }}' }), false);
+  assert.equal(devWithoutWorkspaceFolder({ run: `cd "\${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"\n${step.run}` }), false);
+});
+
 // The landing's bundle legs and the prebuilt `./dev` (ADR 0022 amendment "local"; run 11206: five of six legs compiled ./dev from source,
 // 86 to 313 s each). The mode is read from the YAML and the scripts as data.
 const BUNDLE_DOWNLOAD = "${{ (startsWith(github.ref, 'refs/tags/') || matrix.os == 'ubuntu-latest') && '0' || 'local' }}";
@@ -2979,4 +3010,16 @@ test('nothing that makes an installer starts ./dev: the prebuilt tool cannot end
   assert.ok(startsDev('./dev ci job-record write'), './dev');
   assert.ok(startsDev('bash dev ci x'), 'bash dev');
   assert.ok(!startsDev('bash scripts/demo/bundle.sh "$APP" "$BUNDLES"'), 'bundle.sh');
+});
+
+test('bundle-app gives a tag run a fresh npm cache, after the job temp folder is set and before anything installs', () => {
+  const steps = parseYamlPackage(read(join(ACTIONS, 'bundle-app', 'action.yml'))).runs.steps;
+  const at = steps.findIndex((s) => s.name === 'Fresh npm cache (tag)');
+  assert.ok(at > 0, 'the step exists');
+  assert.equal(steps[at].if, "startsWith(github.ref, 'refs/tags/')", 'a tag only');
+  assert.equal(steps[at].run.trim(), 'bash conformance/ci/tag-node-caches.sh');
+  const isolation = steps.findIndex((s) => s.uses === './.gitea/actions/job-isolation');
+  assert.ok(isolation >= 0 && isolation < at, 'after job-isolation, which sets the job temp folder (so it needs no entry on the early-steps list)');
+  const build = steps.findIndex((s) => typeof s.run === 'string' && /scripts\/demo\/bundle\.sh/.test(s.run));
+  assert.ok(build > at, 'before bundle.sh runs npm ci');
 });

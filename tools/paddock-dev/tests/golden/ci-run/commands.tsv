@@ -86,7 +86,7 @@ app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo n
 app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo version
 app	workbench-demo	ubuntu-latest		npm run workbench-demo:build -w ui
 job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	conformance			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "conformance (checks, release scripts)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	conformance			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "conformance (checks, release scripts)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	conformance			"${DEVCMD[@]}" start-check --needs "own-network"
 job	conformance			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	conformance			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "conformance (checks, release scripts)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
@@ -121,7 +121,6 @@ job	conformance			EXT=tar.gz
 job	conformance			EXT=zip
 job	conformance			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
 job	conformance			GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	conformance			IFS= read -r f
 job	conformance			LANE=""
 job	conformance			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	conformance			LANE="${PADDOCK_CI_SLOT:-}"
@@ -169,8 +168,7 @@ job	conformance			UP=""
 job	conformance			UP=1
 job	conformance			USED="$(cg memory.current)"
 job	conformance			VERSION=0.22.0
-job	conformance			args+=(--nextest "$f"
-job	conformance			args+=(--vitest "$f"
+job	conformance			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	conformance			args=(
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" key
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" no-download
@@ -201,8 +199,6 @@ job	conformance			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/scc
 job	conformance			dl=$(mktemp -d
 job	conformance			do
 job	conformance			done < /proc/meminfo
-job	conformance			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	conformance			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	conformance			echo "$DEST" >> "$GITHUB_PATH"
 job	conformance			echo "$ENDPOINT"
 job	conformance			echo "$kv"
@@ -306,7 +302,7 @@ job	conformance			{
 job	conformance			} >> "$GITHUB_ENV"
 job	conformance		conformance	npm test
 job	crates			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	crates			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	crates			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	crates			"${DEVCMD[@]}" start-check --needs "own-network"
 job	crates			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	crates			*) continue
@@ -338,7 +334,6 @@ job	crates			EXT=tar.gz
 job	crates			EXT=zip
 job	crates			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
 job	crates			GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	crates			IFS= read -r f
 job	crates			LANE=""
 job	crates			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	crates			LANE="${PADDOCK_CI_SLOT:-}"
@@ -386,8 +381,7 @@ job	crates			UP=""
 job	crates			UP=1
 job	crates			USED="$(cg memory.current)"
 job	crates			VERSION=0.22.0
-job	crates			args+=(--nextest "$f"
-job	crates			args+=(--vitest "$f"
+job	crates			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	crates			args=(
 job	crates			base="${RUNNER_TEMP:-$("$dev" worktree build-dir crates)}"
 job	crates			bash "conformance/ci/dev-tool-cache.sh" key
@@ -423,8 +417,6 @@ job	crates			dev="${PADDOCK_DEV:-./dev}"
 job	crates			dl=$(mktemp -d
 job	crates			do
 job	crates			done < /proc/meminfo
-job	crates			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	crates			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	crates			echo "$DEST" >> "$GITHUB_PATH"
 job	crates			echo "$ENDPOINT"
 job	crates			echo "$kv"
@@ -540,8 +532,8 @@ job	crates		crates	cargo hakari verify
 job	crates		crates	cargo llvm-cov nextest --profile ci --workspace --all-features --ignore-filename-regex '(paddock-window/src/tauri|paddock-panels/src/tauri|paddock-updater/src/tauri|paddock-secrets/src/os|paddock-diag/src/tauri|paddock-files/src/tauri|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-health/src/tauri|paddock-siblings/src|paddock-power/src)/native\.rs$|paddock-proc/src/testchild\.rs$|paddock-setup/src/(main\.rs|native/.*)$|paddock-chromium/src/fake\.rs$|paddock-ipc/src/bin/test_child\.rs$|paddock-ipc/src/testing/.*\.rs$|paddock-dialogs/src/probe\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\.rs$|paddock-plugin-api/src/entry\.rs$|paddock-plugin-test/src/process\.rs$|cargo-paddock-plugin/src/main\.rs$|paddock-ipc/src/endpoint/(unix|windows)\.rs$|paddock-service/src/privileged/trust_real/windows\.rs$' --lcov --output-path lcov.info
 job	crates		crates	cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$'
 job	e2e			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	e2e			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "reference apps (shard 1/2)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
-job	e2e			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "reference apps (shard 2/2)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	e2e			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "reference apps (shard 1/2)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	e2e			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "reference apps (shard 2/2)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	e2e			"${DEVCMD[@]}" start-check --needs "own-network"
 job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "reference apps (shard 1/2)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "reference apps (shard 2/2)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
@@ -573,7 +565,6 @@ job	e2e			EXT=tar.gz
 job	e2e			EXT=zip
 job	e2e			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
 job	e2e			GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	e2e			IFS= read -r f
 job	e2e			LANE=""
 job	e2e			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	e2e			LANE="${PADDOCK_CI_SLOT:-}"
@@ -621,8 +612,7 @@ job	e2e			UP=""
 job	e2e			UP=1
 job	e2e			USED="$(cg memory.current)"
 job	e2e			VERSION=0.22.0
-job	e2e			args+=(--nextest "$f"
-job	e2e			args+=(--vitest "$f"
+job	e2e			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	e2e			args=(
 job	e2e			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
 job	e2e			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
@@ -656,8 +646,6 @@ job	e2e			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/rel
 job	e2e			dl=$(mktemp -d
 job	e2e			do
 job	e2e			done < /proc/meminfo
-job	e2e			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	e2e			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	e2e			echo "$DEST" >> "$GITHUB_PATH"
 job	e2e			echo "$ENDPOINT"
 job	e2e			echo "$kv"
@@ -768,7 +756,7 @@ job	e2e		ui	npx playwright test --shard=2/2
 job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=chromium --shard=1/2
 job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=chromium --shard=2/2
 job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	tools			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "tools and shared scripts" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	tools			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "tools and shared scripts" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	tools			"${DEVCMD[@]}" start-check --needs "own-network"
 job	tools			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	tools			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "tools and shared scripts" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
@@ -801,7 +789,6 @@ job	tools			EXT=tar.gz
 job	tools			EXT=zip
 job	tools			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
 job	tools			GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	tools			IFS= read -r f
 job	tools			LANE=""
 job	tools			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	tools			LANE="${PADDOCK_CI_SLOT:-}"
@@ -849,8 +836,7 @@ job	tools			UP=""
 job	tools			UP=1
 job	tools			USED="$(cg memory.current)"
 job	tools			VERSION=0.22.0
-job	tools			args+=(--nextest "$f"
-job	tools			args+=(--vitest "$f"
+job	tools			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	tools			args=(
 job	tools			bash "conformance/ci/dev-tool-cache.sh" key
 job	tools			bash "conformance/ci/dev-tool-cache.sh" no-download
@@ -882,8 +868,6 @@ job	tools			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/r
 job	tools			dl=$(mktemp -d
 job	tools			do
 job	tools			done < /proc/meminfo
-job	tools			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	tools			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	tools			dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio"
 job	tools			echo "$DEST" >> "$GITHUB_PATH"
 job	tools			echo "$ENDPOINT"
@@ -995,7 +979,7 @@ job	tools			v=${v%%$'\n'*
 job	tools			{
 job	tools			} >> "$GITHUB_ENV"
 job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	ui			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	ui			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	ui			"${DEVCMD[@]}" start-check --needs "own-network"
 job	ui			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
@@ -1027,7 +1011,6 @@ job	ui			EXT=tar.gz
 job	ui			EXT=zip
 job	ui			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
 job	ui			GOT=$(shasum -a 256 "$dl/$NAME.$EXT" | cut -d' ' -f1
-job	ui			IFS= read -r f
 job	ui			LANE=""
 job	ui			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	ui			LANE="${PADDOCK_CI_SLOT:-}"
@@ -1075,8 +1058,7 @@ job	ui			UP=""
 job	ui			UP=1
 job	ui			USED="$(cg memory.current)"
 job	ui			VERSION=0.22.0
-job	ui			args+=(--nextest "$f"
-job	ui			args+=(--vitest "$f"
+job	ui			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	ui			args=(
 job	ui			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
 job	ui			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
@@ -1109,8 +1091,6 @@ job	ui			curl -fsSL -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/rele
 job	ui			dl=$(mktemp -d
 job	ui			do
 job	ui			done < /proc/meminfo
-job	ui			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	ui			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	ui			echo "$DEST" >> "$GITHUB_PATH"
 job	ui			echo "$ENDPOINT"
 job	ui			echo "$kv"
