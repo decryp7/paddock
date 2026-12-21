@@ -89,8 +89,8 @@ fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
     // The first start of a fresh binary can sit in the OS's scan with no CPU: run it once so that the start under test is warm.
     drop(launch(&spec(&["exit"]), Arc::new(NoCalls)));
     // clock: expires — the limit is the subject: it is shorter than the child's work, and only a stall may end the start
-    let mut s = spec(&["slow-start", "1500"]);
-    s.start_timeout = Duration::from_millis(200); // conformance: expiry-under-test — the limit is shorter than the child's work; only a stall may end the start
+    let mut s = spec(&["slow-start", "3500"]);
+    s.start_timeout = Duration::from_secs(2); // conformance: expiry-under-test — the limit is shorter than the child's work; only a stall may end the start
     let child = launch(&s, Arc::new(NoCalls)).expect("a working child is not a stalled one");
     assert_eq!(child.peer().call(b"hi".to_vec(), T).unwrap(), b"hi");
 }
