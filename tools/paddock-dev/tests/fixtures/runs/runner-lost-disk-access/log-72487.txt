@@ -1,8 +1,38 @@
 2026-12-14T23:12:30.7268887Z Job: rust-test
+2026-12-14T23:12:31.6072269Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:12:50.4516754Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-14T23:12:50.4577991Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-14T23:12:50.5353655Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-14T23:12:50.5420552Z ::group::Run set -euo pipefail
+2026-12-14T23:12:50.6375160Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:12:50.6464670Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-14T23:12:50.7018893Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-14T23:12:51.0158555Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "2764b5657c953b987921b3d4600ed864db267610"
+2026-12-14T23:12:51.0641822Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-14T23:12:51.2394145Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "" ""
+2026-12-14T23:14:01.1469722Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "miss" "true" "" "" ""
+2026-12-14T23:14:01.3376058Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-14T23:14:01.8176903Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-14T23:14:02.1212270Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-14T23:14:02.5113898Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-14T23:14:03.6982570Z ::group::Run ./.gitea/actions/host-tools
+2026-12-14T23:14:03.7212949Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-14T23:14:04.3985143Z ::group::Run bash scripts/ci/libduckdb-env.sh
+2026-12-14T23:14:05.6782173Z ::group::Run # `[&]` and the quoted case pattern below keep this file free of YAML-anchor look-alikes, so the planner can split it
+2026-12-14T23:14:05.9103247Z ::group::Run node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --snapshot "$RUNNER_TEMP/temp-leaks.json"
+2026-12-14T23:14:06.0357753Z ::group::Run # Each failed test the rerun names must still select a test (./dev ci rerun-check): a renamed one fails here, never a warning.
 2026-12-14T23:16:06.6954927Z [32;1m    Starting[0m [1m4307[0m tests across [1m103[0m binaries ([1m30[0m tests [33;1mskipped[0m)
 2026-12-14T23:20:44.9976930Z [32;1m     Summary[0m [ 278.302s] [1m4307[0m tests run: [1m4307[0m [32;1mpassed[0m, [1m30[0m [33;1mskipped[0m
+2026-12-14T23:20:45.0637280Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-14T23:20:45.7610509Z ::group::Run node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --check "$RUNNER_TEMP/temp-leaks.json"
+2026-12-14T23:20:45.9720810Z ::group::Run code=0
 2026-12-14T23:20:59.4994427Z [32;1m    Starting[0m [1m1[0m test across [1m1[0m binary
 2026-12-14T23:21:34.2409422Z [32;1m     Summary[0m [  34.742s] [1m1[0m test run: [1m1[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-14T23:21:34.4151126Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-14T23:21:34.4276409Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-14T23:21:34.6732388Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-14T23:21:34.8954671Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-14T23:21:34.9062247Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
 2026-12-14T23:21:35.2711067Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 2026-12-14T23:21:35.2712250Z Cleaning up container for job rust tests
 2026-12-14T23:21:36.9951500Z Job succeeded

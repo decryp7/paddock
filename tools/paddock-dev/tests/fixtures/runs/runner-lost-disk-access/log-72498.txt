@@ -1,4 +1,35 @@
 2026-12-14T23:15:41.1079873Z Job: bundle
+2026-12-14T23:15:41.1392498Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:16:32.7520723Z ::group::Run whoami
+2026-12-14T23:16:32.8861071Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-14T23:16:32.8906312Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:16:32.9145798Z ::group::Run bash "C:\gitea-runner\work\949a01f0a448989d\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-14T23:16:34.8604924Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:16:34.8623908Z ::group::Run bash "C:\gitea-runner\work\949a01f0a448989d\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-14T23:20:36.6007066Z ::group::Run dir="$(bash conformance/ci/kit.sh isolation path npm)"
+2026-12-14T23:20:38.4175029Z ::group::Run ./.gitea/actions/stable-workspace
+2026-12-14T23:20:38.4213420Z ::group::Run bash "C:\gitea-runner\work\949a01f0a448989d\hostexecutor/.gitea/actions/stable-workspace/../../../conformance/ci/kit.sh" host stable-workspace "$NAME"
+2026-12-14T23:21:48.0017982Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-14T23:21:48.0045444Z ::group::Run set -euo pipefail
+2026-12-14T23:21:56.3588493Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:21:56.3738676Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "C:\gitea-runner\work\949a01f0a448989d\hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-14T23:21:56.4631842Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-14T23:21:58.3294940Z ::group::Run set -euo pipefail
+2026-12-14T23:22:00.5415455Z ::group::Run set -euo pipefail
+2026-12-14T23:22:04.5167890Z ::group::Run ./.gitea/actions/build-folder
+2026-12-14T23:22:04.5202977Z ::group::Run bash "C:\gitea-runner\work\949a01f0a448989d\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-14T23:22:06.4588062Z ::group::Run want=$(tr -d ' v\r\n' < app/.nvmrc | cut -d. -f1)
+2026-12-14T23:22:06.8911113Z ::group::Run bash scripts/ci/libduckdb-env.sh
+2026-12-14T23:22:08.3116025Z ::group::Run bash apps/debrief/scripts/ci/windows-node-modules.sh link
+2026-12-14T23:23:55.7044143Z ::group::Run # The key leaves the environment before npm ci (its install scripts are branch code); updater-key.sh strips both
+2026-12-14T23:43:33.2644570Z ::group::Run # Node on Windows reads C:/... paths, not Git Bash's /c/...
+2026-12-14T23:43:33.5790624Z ::group::Run mkdir -p dist
+2026-12-14T23:43:34.1703012Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-14T23:43:37.2813823Z ::group::Run bash apps/debrief/scripts/ci/windows-node-modules.sh unlink
+2026-12-14T23:43:37.5055507Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-14T23:43:37.5074016Z ::group::Run bash "C:\gitea-runner\work\949a01f0a448989d\hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-14T23:43:38.4911847Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:43:38.4930190Z ::group::Run bash "C:\gitea-runner\work\949a01f0a448989d\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
 2026-12-14T23:43:50.0271376Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 2026-12-14T23:43:50.0271376Z Cleaning up container for job bundle (windows-latest)
 2026-12-14T23:43:56.5424139Z Job succeeded

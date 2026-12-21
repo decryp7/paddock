@@ -1,5 +1,35 @@
 2026-12-14T23:43:59.0073940Z Job: tauri-smoke
-2026-12-14T23:46:24.1133940Z ::error::job-isolation: cannot read /Volumes/disk/ci/home/user/debrief-tauri-smoke-macOS-s1/conformance/ci/kept-folders.txt: Operation not permitted (os error 1). Pass --tables <folder with kept-folders.txt and ports.txt>.
+2026-12-14T23:43:59.0762880Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:44:26.8564660Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-14T23:44:26.8568230Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:44:26.8623610Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-14T23:44:27.8411870Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:44:27.8414070Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-14T23:44:29.0804780Z ::group::Run ./.gitea/actions/stable-workspace
+2026-12-14T23:44:29.0807330Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/hostexecutor/.gitea/actions/stable-workspace/../../../conformance/ci/kit.sh" host stable-workspace "$NAME"
+2026-12-14T23:44:34.1390190Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-14T23:44:34.1393010Z ::group::Run set -euo pipefail
+2026-12-14T23:44:40.3772000Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:44:40.3789900Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-14T23:44:40.3825860Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-14T23:44:40.5867400Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-14T23:44:40.5901820Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-14T23:44:42.3844990Z ::group::Run ./.gitea/actions/build-folder
+2026-12-14T23:44:42.3851370Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-14T23:44:42.6158330Z ::group::Run ext=; if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+2026-12-14T23:44:42.6197990Z ::group::Run want=$(tr -d ' v\r\n' < app/.nvmrc | cut -d. -f1)
+2026-12-14T23:44:42.6793690Z ::group::Run ./.gitea/actions/node-caches
+2026-12-14T23:44:42.6797620Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:44:42.6808430Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/hostexecutor/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-14T23:44:42.9184010Z ::group::Run bash scripts/ci/libduckdb-env.sh
+2026-12-14T23:44:42.9813880Z ::group::Run (cd ../../.. && npm ci)
+2026-12-14T23:46:13.2693710Z ::group::Run app=$(find "$PADDOCK_BUILD_FOLDER/debug/bundle/macos" -maxdepth 1 -name '*.app'); app=${app%25%25$'\n'*}
+2026-12-14T23:46:23.1524510Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-14T23:46:23.2590150Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-14T23:46:23.2592870Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-14T23:46:23.4414610Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:46:23.4419700Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/b58a9d9f1a86eed7/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-14T23:46:24.1133940Z ::error::job-isolation: cannot read /Volumes/disk/ci/home/src/debrief-tauri-smoke-macOS-s1/conformance/ci/kept-folders.txt: Operation not permitted (os error 1). Pass --tables <folder with kept-folders.txt and ports.txt>.
 2026-12-14T23:46:24.1159920Z ##[error]Process completed with exit code 1.
 2026-12-14T23:46:24.1162510Z ##[error]Process completed with exit code 1.
 2026-12-14T23:46:24.1165980Z Failure - Post ./.gitea/actions/job-isolation

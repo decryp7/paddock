@@ -44,6 +44,16 @@ fn reaches_dev(i: &Input) -> bool {
         .any(|t| matches!(t, Target::All | Target::Cargo) || *t == Target::Project("paddock-dev".into()))
 }
 
+/// True when `file` is a declared input that reaches the project `paddock-dev` itself (not merely every project), or when the declarations
+/// cannot be read (fail closed).
+pub fn reaches_dev_project(file: &str, declared: &Result<Inputs, String>) -> bool {
+    let Ok(declared) = declared else { return true };
+    declared
+        .inputs_of(file)
+        .into_iter()
+        .any(|i| i.reaches.iter().any(|t| *t == Target::Project("paddock-dev".into())))
+}
+
 /// True when the change may alter what the whole-tree tests judge, or when nothing is known about it (no base, no files, a rename or a
 /// delete, declarations that cannot be read): then the classes run (ER-33, fail closed). A file counts when it is one of
 /// [`WHOLE_TREE_INPUTS`], a manifest, or a file of a declared input of `docs/repo-graph.toml` that reaches paddock-dev, Cargo or all.
@@ -73,7 +83,11 @@ pub fn without_classes(filter: &str) -> String {
 /// The filter the `tests <ws>` row runs under: narrowed in a developer's push of a workspace with the classes when the change reaches no
 /// input of theirs, and the line the push prints for it (a narrowed row is never a plain pass, ER-33).
 pub fn narrowed(ws: &str, filter: &str, change: &Change, facts: &Facts) -> Option<(String, String)> {
-    if facts.member_gate || !COST_CLASS_WORKSPACES.contains(&ws) || reaches_whole_tree(change, &facts.repo_inputs) {
+    if facts.member_gate
+        || (facts.land_set && ws == super::DEV_TOOL_WORKSPACE)
+        || !COST_CLASS_WORKSPACES.contains(&ws)
+        || reaches_whole_tree(change, &facts.repo_inputs)
+    {
         return None;
     }
     let names: Vec<&str> = crate::test_cost::Class::ALL.iter().map(|c| c.prefix()).collect();
