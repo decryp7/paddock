@@ -1040,6 +1040,16 @@ fn working_until_cleared() -> (CpuSampler, Arc<AtomicBool>) {
     (sampler, working)
 }
 
+/// The watch of a launched browser carries the shared limits, never nil ones (the wiring `cdp` tests cannot see).
+#[test]
+fn a_launched_browsers_watch_has_the_shared_stall_and_spin_limits() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let clock = FakeClock::new();
+    let w = watch_of(None, &opts_on(&f, &clock));
+    assert_eq!(w.stall, paddock_proc::STALL);
+    assert_eq!(w.spin, paddock_proc::SPIN);
+}
+
 /// Moves `clock` on by `step` again and again until the watched wait has ended: each move is a look's chance to judge a later
 /// time, and the test never releases the answer before the call has ended, so the answer cannot race the judgement. The hang guard
 /// bounds a product that never ends it.
@@ -1091,9 +1101,11 @@ fn page_count_held(
 /// User decision 763 (CI run 10188, Windows: `every_helper_process_starts_on_the_first_try` and `a_new_tab_loads_a_page_at_once`
 /// ended with `Timeout("a command")`): a command after the start had a fixed 5 s or 10 s deadline, so a loaded machine's
 /// slow answer failed a browser that was working. It is now waited for while the browser makes progress: a minute on the
-/// clock without the answer still waits, and the answer that comes then is taken.
+/// clock without the answer still waits, and the answer that comes then is taken. Here: a held answer, once released after the clock
+/// moved a minute, is taken; that a working browser is left alone up to its limits (and no longer) is the pure case of
+/// `cdp::tests::the_default_watch_ends_a_silent_idle_browser_at_the_stall_and_a_spinning_one_at_the_spin`, with the limits pinned below.
 #[test]
-fn after_the_start_a_page_list_the_browser_answers_late_is_taken_while_it_works() {
+fn a_held_answer_released_after_a_minute_on_the_clock_is_taken() {
     let f = Fixture::new(Mode::Obey, 1);
     let clock = FakeClock::new();
     let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
