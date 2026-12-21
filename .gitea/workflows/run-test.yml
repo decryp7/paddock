@@ -217,25 +217,15 @@ jobs:
           set -o pipefail
           env -u ACTIONS_RUNTIME_TOKEN ./dev ci browser-repeat --app "$APP" --spec "$SPEC" --project "$PROJECT" --repeats "$STRESS" --output "$RUNNER_TEMP/run-test-results/playwright" 2>&1 | tee "$RUNNER_TEMP/run-test-results/playwright.log"
 
-      # The JUnit report of the run, beside the log, for the artifact. Wherever nextest wrote it: the build folder's `nextest/ci` or the
-      # workspace's own `target/nextest/ci` (run 11391: on Windows the dev tool's report lay in its own `target`); only one newer than the
-      # job's start counts (`ci test-results collect`).
+      # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
+      # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
+      # is forbidden here, C-test ci-actions), so the report is looked for there and in the build folder's `nextest/ci` (where a Linux
+      # job's build folder is the workspace's own target); only one newer than the job's start counts (`ci test-results collect`, which
+      # leaves the artifact without a report, with a warning, when it finds none or two).
       - name: Collect the results
         if: always() && inputs.app == ''
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
-          ws="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE"
-          cd "$ws"
-          echo "::notice::PROBE cargo $(cargo --version) $(cargo nextest --version)"
-          for v in default targetdir; do
-            rm -rf "$ws/target"
-            rm -rf "$PADDOCK_BUILD_FOLDER/nextest"
-            case $v in
-              default) cargo nextest run --profile ci -E 'none()' --no-tests=pass >/dev/null 2>&1 || true ;;
-              targetdir) cargo nextest run --profile ci --target-dir "$PADDOCK_BUILD_FOLDER" -E 'none()' --no-tests=pass >/dev/null 2>&1 || true ;;
-            esac
-            echo "::notice::PROBE $v: workspace target has nextest: $([ -d "$ws/target/nextest" ] && echo yes || echo no); build folder has nextest/ci: $([ -d "$PADDOCK_BUILD_FOLDER/nextest/ci" ] && echo yes || echo no)"
-          done
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-results collect --discover "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE" \
             ${PADDOCK_BUILD_FOLDER:+--build-folder "$PADDOCK_BUILD_FOLDER"} --to "$RUNNER_TEMP/run-test-results/junit.xml"
 
