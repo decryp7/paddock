@@ -79,12 +79,15 @@ fn the_guard_check_goes_red_on_a_step_a_tag_could_reach() {
 #[test]
 fn no_other_file_keeps_npm_or_angular_caches_through_actions_cache_on_its_own() {
     let mut bad = Vec::new();
+    let (mut scanned, mut cache_steps_seen) = (0, 0);
     for dir in [".gitea/workflows", ".gitea/actions"] {
         let base = root().join(dir);
         let mut files = Vec::new();
         collect(&base, &mut files);
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
+            scanned += 1;
+            cache_steps_seen += text.matches("uses: actions/cache").count();
             let rel = f.strip_prefix(root()).unwrap().to_string_lossy().into_owned();
             if rel.ends_with("actions/node-caches/action.yml") {
                 continue;
@@ -97,6 +100,12 @@ fn no_other_file_keeps_npm_or_angular_caches_through_actions_cache_on_its_own() 
     assert!(
         bad.is_empty(),
         "use ./.gitea/actions/node-caches (it holds the tag guard) instead of actions/cache for npm or Angular: {bad:?}"
+    );
+    // Read-count control: a moved folder must not turn the scan into a pass over nothing.
+    assert!(scanned >= 30, "the scan read only {scanned} files below .gitea: it is broken");
+    assert!(
+        cache_steps_seen >= 5,
+        "the scan saw only {cache_steps_seen} actions/cache steps: it is broken"
     );
 }
 
@@ -181,17 +190,23 @@ fn undeclared(text: &str, jobs_or_runs: &str) -> Vec<(String, String)> {
 #[test]
 fn every_input_a_workflow_or_action_passes_to_a_local_action_is_declared_by_it() {
     let mut bad = Vec::new();
+    let (mut files_read, mut passes) = (0, 0);
     for (dir, kind) in [(".gitea/workflows", "jobs"), (".gitea/actions", "runs")] {
         let mut files = Vec::new();
         collect(&root().join(dir), &mut files);
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
+            files_read += 1;
+            passes += text.matches("uses: ./.gitea/actions/").count();
             for (a, k) in undeclared(&text, kind) {
                 bad.push(format!("{}: {a} has no input `{k}`", f.strip_prefix(root()).unwrap().display()));
             }
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+    // Read-count control: the scan must have looked at files and at steps that pass inputs.
+    assert!(files_read >= 30, "the scan read only {files_read} files: it is broken");
+    assert!(passes >= 50, "the scan saw only {passes} local-action uses: it is broken");
 }
 
 #[test]
@@ -222,4 +237,51 @@ fn the_bundle_job_asks_for_the_caches_and_bundle_app_keeps_its_own_npm_key() {
         "a bundle job installs a subset: it must not save under the shared key"
     );
     assert!(declared("node-caches").iter().any(|d| d == "key-scope"));
+}
+
+/// The real command, on a tag and on a branch, over a workspace whose Angular cache is a link a branch run left.
+#[cfg(unix)]
+fn run_node_caches(git_ref: &str) -> (std::process::Output, PathBuf, PathBuf, String, impl Sized) {
+    let guard = paddock_testkit::canonical_tempdir();
+    let d = guard.path().to_path_buf();
+    let (ws, kept, temp, env_file) = (d.join("ws"), d.join("kept-angular"), d.join("tmp"), d.join("github-env"));
+    std::fs::create_dir_all(ws.join("ui/.angular")).unwrap();
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    std::os::unix::fs::symlink(&kept, ws.join("ui/.angular/cache")).unwrap();
+    let out = crate::dev_bin::command()
+        .args(["ci", "node-caches", "--angular-dir", "ui", "--name", "x"])
+        .env("RUNNER_OS", "Linux")
+        .env("GITHUB_REF", git_ref)
+        .env("GITHUB_WORKSPACE", &ws)
+        .env("RUNNER_TEMP", &temp)
+        .env("GITHUB_ENV", &env_file)
+        .env("GITHUB_RUN_ID", "5")
+        .output()
+        .unwrap();
+    let written = std::fs::read_to_string(&env_file).unwrap_or_default();
+    (out, ws, kept, written, guard)
+}
+
+#[test]
+#[cfg(unix)]
+fn on_a_tag_the_kit_step_reads_no_kept_cache_whatever_the_os_and_a_branch_does() {
+    let (out, ws, kept, written, _d) = run_node_caches("refs/tags/debrief-v1.0.0");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(written.contains("npm-cache-tag-5"), "{written}");
+    assert!(
+        std::fs::symlink_metadata(ws.join("ui/.angular/cache")).is_err(),
+        "the kept link is removed"
+    );
+    assert!(kept.is_dir(), "what the link pointed at is never touched");
+    // Red proof: the same command on a branch keeps the slot's folders and (re)links the Angular cache, so this test sees the difference.
+    let (out, ws, _, written, _e) = run_node_caches("refs/heads/topic");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!written.contains("npm-cache-tag"), "{written}");
+    assert!(
+        std::fs::symlink_metadata(ws.join("ui/.angular/cache"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 }

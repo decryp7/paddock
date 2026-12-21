@@ -13,8 +13,9 @@ inputs:
 runs:
   using: composite
   steps:
-    # One guard for every caller (ER-22): a tag restores and saves nothing from or to the Actions cache. A host leg's kept folders are the
-    # runner user's own (not a branch cache of this action); a tag's host job starts its fresh npm folder after this action (tag-node-caches.sh).
+    # One guard for every caller (ER-22): a tag restores and saves nothing from or to the Actions cache (the steps below), and the kit step
+    # (`kit.sh host node-caches`, `dev ci node-caches`) gives a tag a fresh npm folder and no kept Angular link on every OS, so a host leg
+    # never reads the slot folders that branch runs fill.
     - name: Cache guard (tag)
       id: guard
       shell: bash
