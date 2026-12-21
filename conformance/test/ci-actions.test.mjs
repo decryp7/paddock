@@ -3052,6 +3052,13 @@ test('bundle-app on Linux fails before any kit step when the image default Rust 
   mkdirSync(bare);
   failsClosed('no rust-toolchain.toml', bare, `${bin}:/usr/bin:/bin`, /pins nothing: rebuild the CI image/);
   // "Toolchain present" compares the repository's own compiler with the pin the same way, rustup's auto-install off
+  // the host legs install the pin themselves, so "Toolchain present" holds on macOS and Windows too
+  const rustStep = steps.find((s) => s.name === 'Rust version of the family (host legs)');
+  assert.equal(rustStep?.if, "runner.os != 'Linux'");
+  const dtolnay = steps.find((s) => /^dtolnay\/rust-toolchain@/.test(s.uses ?? ''));
+  assert.equal(dtolnay?.if, "runner.os != 'Linux'");
+  assert.equal(dtolnay.with.toolchain, '${{ steps.rust.outputs.toolchain }}');
+  assert.equal(steps.find((s) => s.name === 'Toolchain present').if, undefined, 'it runs on every OS');
   const present = steps.find((s) => s.name === 'Toolchain present');
   assert.match(present.run, /RUSTUP_AUTO_INSTALL=0 rustc --version/);
   const runPresent = (have) => {
