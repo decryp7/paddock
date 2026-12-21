@@ -446,6 +446,31 @@ mod tests {
         ProcessId::of(line.trim().parse().unwrap()).expect("the grandchild runs")
     }
 
+    /// Whether the reaper's published state (what it would end now) names `id`.
+    fn lists(candidates: &[Ended], id: ProcessId) -> bool {
+        candidates.iter().any(|e| e.id == id)
+    }
+
+    /// Looks until the reaper itself lists `g` (its sampler reads the process table one look at a time, and one look can miss a
+    /// process that has only just started, run 11552 job 84496), bounded by the hang guard; the test goes on only when the state it
+    /// tests is there, never after a fixed wait.
+    fn observed(reaper: &Reaper, g: ProcessId) {
+        let seen = paddock_testkit::wait::retry_within(
+            paddock_testkit::HANG_GUARD,
+            Duration::from_millis(20),
+            || {
+                reaper.observe();
+                lists(&reaper.candidates(), g)
+            },
+        );
+        assert!(
+            seen,
+            "the reaper never listed the grandchild {} below its child: {:?}",
+            g.pid(),
+            reaper.candidates()
+        );
+    }
+
     fn let_parent_end(child: &mut Child) {
         child.stdin.take().unwrap().write_all(b"\n").unwrap();
         assert!(child.wait().unwrap().success());
@@ -489,7 +514,7 @@ mod tests {
         let mut child = reaper.spawn_test(cmd).unwrap();
         let g = grandchild(&mut child);
         let c = ProcessId::of(child.id()).expect("the child runs");
-        reaper.observe();
+        observed(&reaper, g);
         drop(child);
         assert!(
             own::has_ended(c),
@@ -510,13 +535,34 @@ mod tests {
     }
 
     #[test]
+    fn the_reaper_lists_a_process_only_when_it_names_it_by_identity() {
+        let me = ProcessId::of(std::process::id()).expect("this process runs");
+        let other = ProcessId::new(me.pid().wrapping_add(1), me.started());
+        let same_pid_newer = ProcessId::new(
+            me.pid(),
+            StartTime::from_micros(me.started().as_micros().wrapping_add(1)),
+        );
+        let named = |id| Ended {
+            id,
+            how: "below a child",
+        };
+        assert!(lists(&[named(me)], me));
+        assert!(!lists(&[], me));
+        assert!(!lists(&[named(other)], me), "another pid is not it");
+        assert!(
+            !lists(&[named(same_pid_newer)], me),
+            "the same pid with another start time is not it"
+        );
+    }
+
+    #[test]
     fn a_detached_grandchild_whose_parent_ended_is_ended_with_the_test() {
         let reaper = Reaper::new("the grandchild test");
         let mut child = reaper
             .spawn(&mut parent_of_a_detached_grandchild("x"))
             .unwrap();
         let g = grandchild(&mut child);
-        reaper.observe();
+        observed(&reaper, g);
         let_parent_end(&mut child);
         assert!(
             g.confirmed_running(),
