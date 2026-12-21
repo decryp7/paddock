@@ -4,7 +4,7 @@
 //! - the guard step exists, comes first, and reads `github.ref`;
 //! - no other workflow or action keeps npm or Angular caches through `actions/cache` on its own (it would need its own guard);
 //! - every input a workflow passes to a local action is one the action declares (a typo'd `node-caches:` would silently do nothing), and
-//!   the ci.yml `bundle` job passes `node-caches` to `bundle-app`, which passes `save: "false"` on to `node-caches`.
+//!   the ci.yml `bundle` job passes `node-caches` to `bundle-app`, which passes `key-scope: bundle` on to `node-caches`.
 //!
 //! Each check has a red proof: the same function run on a planted text that breaks it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -55,14 +55,14 @@ fn every_actions_cache_step_of_node_caches_is_behind_the_tag_guard() {
         .iter()
         .filter(|s| s["uses"].as_str().is_some_and(|u| u.starts_with("actions/cache")))
         .count();
-    assert!(cache_steps >= 4, "the scan saw {cache_steps} cache steps: it is broken");
+    assert!(cache_steps >= 2, "the scan saw {cache_steps} cache steps: it is broken");
 }
 
 #[test]
 fn the_guard_check_goes_red_on_a_step_a_tag_could_reach() {
     let planted = action("node-caches").replacen(
-        " && steps.guard.outputs.tag != 'true' && inputs.save == 'true'",
-        " && inputs.save == 'true'",
+        "env.PADDOCK_ACTIONS_CACHE_DOWN != '1' && steps.guard.outputs.tag != 'true'",
+        "env.PADDOCK_ACTIONS_CACHE_DOWN != '1'",
         1,
     );
     assert_ne!(
@@ -201,7 +201,7 @@ fn the_check_for_a_mistyped_input_goes_red_on_a_planted_one() {
 }
 
 #[test]
-fn the_bundle_job_asks_for_the_caches_and_bundle_app_restores_without_saving() {
+fn the_bundle_job_asks_for_the_caches_and_bundle_app_keeps_its_own_npm_key() {
     let ci = std::fs::read_to_string(root().join(".gitea/workflows/ci.yml")).unwrap();
     let doc = &YamlLoader::load_from_str(&ci).unwrap()[0];
     let bundle = doc["jobs"]["bundle"]["steps"].as_vec().unwrap();
@@ -217,9 +217,9 @@ fn the_bundle_job_asks_for_the_caches_and_bundle_app_restores_without_saving() {
         .find(|s| s["uses"].as_str() == Some("./.gitea/actions/node-caches"))
         .expect("bundle-app uses node-caches");
     assert_eq!(
-        call["with"]["save"].as_str(),
-        Some("false"),
-        "a bundle job installs a subset: it must not save the shared key"
+        call["with"]["key-scope"].as_str(),
+        Some("bundle"),
+        "a bundle job installs a subset: it must not save under the shared key"
     );
-    assert!(declared("node-caches").iter().any(|d| d == "save"));
+    assert!(declared("node-caches").iter().any(|d| d == "key-scope"));
 }

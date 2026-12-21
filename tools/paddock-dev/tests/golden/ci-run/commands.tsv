@@ -614,8 +614,8 @@ job	e2e			USED="$(cg memory.current)"
 job	e2e			VERSION=0.22.0
 job	e2e			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	e2e			args=(
-job	e2e			bash "$r" line Angular "${{ steps.angular-cache.outputs.cache-primary-key || steps.angular-restore.outputs.cache-primary-key }}" "${{ steps.angular-cache.outputs.cache-hit || steps.angular-restore.outputs.cache-hit }}" "${{ steps.angular-cache.outputs.cache-matched-key || steps.angular-restore.outputs.cache-matched-key }}" "pending"
-job	e2e			bash "$r" line npm "${{ steps.npm-cache.outputs.cache-primary-key || steps.npm-restore.outputs.cache-primary-key }}" "${{ steps.npm-cache.outputs.cache-hit || steps.npm-restore.outputs.cache-hit }}" "${{ steps.npm-cache.outputs.cache-matched-key || steps.npm-restore.outputs.cache-matched-key }}" "pending"
+job	e2e			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
+job	e2e			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
 job	e2e			bash "conformance/ci/dev-tool-cache.sh" key
 job	e2e			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	e2e			bash "conformance/ci/dev-tool-cache.sh" probe
@@ -1068,8 +1068,8 @@ job	ui			USED="$(cg memory.current)"
 job	ui			VERSION=0.22.0
 job	ui			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	ui			args=(
-job	ui			bash "$r" line Angular "${{ steps.angular-cache.outputs.cache-primary-key || steps.angular-restore.outputs.cache-primary-key }}" "${{ steps.angular-cache.outputs.cache-hit || steps.angular-restore.outputs.cache-hit }}" "${{ steps.angular-cache.outputs.cache-matched-key || steps.angular-restore.outputs.cache-matched-key }}" "pending"
-job	ui			bash "$r" line npm "${{ steps.npm-cache.outputs.cache-primary-key || steps.npm-restore.outputs.cache-primary-key }}" "${{ steps.npm-cache.outputs.cache-hit || steps.npm-restore.outputs.cache-hit }}" "${{ steps.npm-cache.outputs.cache-matched-key || steps.npm-restore.outputs.cache-matched-key }}" "pending"
+job	ui			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
+job	ui			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
 job	ui			bash "conformance/ci/dev-tool-cache.sh" key
 job	ui			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	ui			bash "conformance/ci/dev-tool-cache.sh" probe

@@ -5101,6 +5101,6 @@ jobs that restore the npm cache (the 166 MB cache restores in 0.4 to 1 s, so `np
 After: **not measured yet.** A trial is a member run and plans no installers, so the `bundle` job cannot run in a trial (a known limit,
 decision 845); the first real run is the branch's landing run. Read it there, in both Linux bundle jobs: the `Cache summary` lines
 (`- npm cache ...: restored: exact hit | partial hit | miss; saved: not by this job`, and the Angular one) and the `added N packages,
-and audited N packages in Ns` line of `bundle.sh`'s `npm ci`. The bundle jobs restore only (`save: false`), so they hit the key the
-full-install jobs saved; the garage image may lack curl or zstd, or reach to the cache service, in which case
+and audited N packages in Ns` line of `bundle.sh`'s `npm ci`. The bundle jobs install a subset, so they keep their own npm key (`key-scope: bundle`): the first run of the branch can only miss it,
+the second hits. The garage image may lack curl or zstd, or reach to the cache service, in which case
 `PADDOCK_ACTIONS_CACHE_DOWN` skips the steps and the summary says so.
