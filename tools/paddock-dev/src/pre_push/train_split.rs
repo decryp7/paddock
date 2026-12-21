@@ -220,15 +220,15 @@ mod tests {
         ];
         let (out, left_out) = skip_for_landing(select(plan, RowSet::Land));
         assert_eq!(
-            left_out, 3,
-            "tests crates, tests tools/paddock-dev and conformance-tests are left to the landing CI run (decision 861: the counting run runs the dev tool's whole row)"
+            left_out, 2,
+            "tests crates and conformance-tests (left to the landing CI run); tests tools/paddock-dev runs whole (decision 840)"
         );
         let ran: Vec<&str> = out
             .iter()
             .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.as_str()) } else { None })
             .collect();
-        assert_eq!(ran, ["fmt crates", "clippy crates", "member-audits"]);
-        for id in ["tests crates", "tests tools/paddock-dev", "conformance-tests"] {
+        assert_eq!(ran, ["fmt crates", "tests tools/paddock-dev", "clippy crates", "member-audits"]);
+        for id in ["tests crates", "conformance-tests"] {
             let p = out
                 .iter()
                 .find(|p| id_of(p) == id)
@@ -239,6 +239,64 @@ mod tests {
             assert_eq!(reason, &SkipReason::NotHere(NotHere::LandingCi));
             assert!(reason.text().starts_with(LANDING_CI_PREFIX), "{}", reason.text());
         }
+    }
+
+    /// Decision 840 of 2026-12-21: a planted red row. The dev tool's host tests stay in the land set whole, and when they fail the land
+    /// set's verdict is red (a Failed row, never a skip or a pass); the same plan with the row passing is green, so the red comes from the
+    /// row and nothing else (ER-33). `tests crates` stays a skip that names the landing CI run.
+    #[test]
+    fn a_red_dev_tool_row_makes_the_land_set_red_and_a_green_one_does_not() {
+        use crate::pre_push::exec::{Done, Ending, Exec, Kind, Limits, run_all, test_subject};
+        use crate::pre_push::gates::{Gate, gate};
+        use crate::pre_push::push_shape::skip_for_landing;
+        struct Scripted {
+            red: &'static str,
+        }
+        impl Exec for Scripted {
+            fn has_tool(&self, _: &str) -> bool {
+                true
+            }
+            fn run(&self, g: &Gate, _: Limits) -> Result<Done, String> {
+                let ok = g.id != self.red;
+                Ok(Done {
+                    success: ok,
+                    how: if ok { "exit 0".into() } else { "exit 101".into() },
+                    tail: if ok {
+                        String::new()
+                    } else {
+                        "test result: FAILED. 1 failed".into()
+                    },
+                    log: None,
+                    timing: None,
+                    ending: Ending::from_how(if ok { "exit 0" } else { "exit 101" }),
+                })
+            }
+        }
+        let planned = || {
+            let run = |id: &str| Planned::Run(gate(id.into(), "", "true", &[], 0, String::new()));
+            skip_for_landing(select(
+                vec![run("fmt crates"), run("tests crates"), run("tests tools/paddock-dev")],
+                RowSet::Land,
+            ))
+            .0
+        };
+        let kinds = |red: &'static str| -> Vec<(String, Kind)> {
+            run_all(&planned(), &Scripted { red }, &test_subject())
+                .into_iter()
+                .map(|(id, r)| (id, r.kind()))
+                .collect()
+        };
+        let red = kinds("tests tools/paddock-dev");
+        assert!(
+            red.contains(&("tests tools/paddock-dev".to_string(), Kind::Failed)),
+            "the dev tool's row ran and is red: {red:?}"
+        );
+        assert!(red.contains(&("tests crates".to_string(), Kind::Skipped)), "{red:?}");
+        let green = kinds("none");
+        assert!(
+            green.iter().all(|(_, k)| matches!(k, Kind::Passed | Kind::Skipped)),
+            "with the row green nothing is red: {green:?}"
+        );
     }
 
     /// `conformance-tests` is skipped only by `--set land`: `--set fast`, `--set slow` and a developer's push treat it as before, and `goldens`
