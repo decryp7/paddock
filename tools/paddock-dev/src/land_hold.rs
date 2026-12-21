@@ -34,11 +34,23 @@ pub enum Taken {
     Other(String),
     /// The lock could not be taken (why): this landing is not visible to the guard, so it is said.
     Unavailable(String),
+    /// A dry run: it changes nothing, so it holds nothing and makes no file.
+    DryRun,
 }
 
-/// Takes the landing lock for a landing of `branches`, writing who holds it beside the lock.
-pub fn hold(root: &Path, branches: &[String]) -> Taken {
-    let path = lock_path(root);
+/// Takes the landing lock of the repository at `root` for a landing of `branches` (a dry run takes none), as [`take_at`].
+pub fn take(root: &Path, branches: &[String], dry_run: bool) -> Taken {
+    take_at(&lock_path(root), branches, dry_run)
+}
+
+/// The one choice of whether a run holds the lock: a dry run does not (it writes nothing, and a dispatch need not wait for it); any
+/// other run takes the lock at `path` and writes who holds it beside it.
+pub fn take_at(path: &Path, branches: &[String], dry_run: bool) -> Taken {
+    if dry_run { Taken::DryRun } else { hold_at(path, branches) }
+}
+
+fn hold_at(path: &Path, branches: &[String]) -> Taken {
+    let path = path.to_path_buf();
     match InstanceLock::claim(&path) {
         Ok(Claim::Acquired(lock)) => {
             let who = format!("{}\n", describe(branches));
@@ -70,7 +82,13 @@ pub enum Landing {
 
 /// Looks at the lock without waiting for it: it is taken and let go at once when free.
 pub fn probe(root: &Path) -> Landing {
-    let path = lock_path(root);
+    probe_at(&lock_path(root))
+}
+
+/// [`probe`] of the lock file at `path`: a lock that cannot be opened or locked there (a file where its folder should be, a read-only
+/// folder) is [`Landing::Unreadable`], never "no landing".
+pub fn probe_at(path: &Path) -> Landing {
+    let path = path.to_path_buf();
     match InstanceLock::claim(&path) {
         Ok(Claim::Acquired(_free)) => Landing::None,
         Ok(Claim::Held) => Landing::Running(holder_name(&path)),
@@ -113,7 +131,7 @@ mod tests {
     fn a_free_repository_has_no_landing_and_a_held_one_names_its_branches() {
         let d = repo();
         assert_eq!(probe(d.path()), Landing::None);
-        let Taken::Held(hold) = hold(d.path(), &["fix/a".to_string(), "feat/b".to_string()]) else {
+        let Taken::Held(hold) = take(d.path(), &["fix/a".to_string(), "feat/b".to_string()], false) else {
             panic!("the lock was free");
         };
         paddock_testkit::lock::await_held("the landing lock", || matches!(probe(d.path()), Landing::Running(_)));
@@ -125,14 +143,37 @@ mod tests {
     #[test]
     fn a_second_landing_is_told_who_holds_it_and_the_probe_never_takes_the_lock_for_good() {
         let d = repo();
-        let Taken::Held(first) = hold(d.path(), &["fix/a".to_string()]) else {
+        let Taken::Held(first) = take(d.path(), &["fix/a".to_string()], false) else {
             panic!("free")
         };
         paddock_testkit::lock::await_held("the landing lock", || matches!(probe(d.path()), Landing::Running(_)));
-        assert!(matches!(hold(d.path(), &["fix/b".to_string()]), Taken::Other(who) if who == "fix/a"));
+        assert!(matches!(take(d.path(), &["fix/b".to_string()], false), Taken::Other(who) if who == "fix/a"));
         drop(first);
         paddock_testkit::lock::await_free("the landing lock", || probe(d.path()) != Landing::None);
         // A probe that found it free let go again: a landing can still take it.
-        assert!(matches!(hold(d.path(), &["fix/b".to_string()]), Taken::Held(_)));
+        assert!(matches!(take(d.path(), &["fix/b".to_string()], false), Taken::Held(_)));
+    }
+
+    /// A lock that cannot be opened is "unreadable", not "no landing": a file stands where the state folder should be.
+    #[test]
+    fn a_probe_that_cannot_open_the_lock_is_unreadable_never_no_landing() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("state"), "a file, not a folder").unwrap();
+        let lock = d.path().join("state").join("land.lock");
+        assert!(matches!(probe_at(&lock), Landing::Unreadable(why) if why.contains("land.lock")));
+        // The same cause when taking it: said, not hidden, and the landing goes on without the lock.
+        assert!(matches!(take_at(&lock, &["fix/a".to_string()], false), Taken::Unavailable(why) if why.contains("land.lock")));
+    }
+
+    /// A dry run holds nothing and makes no file; a real run holds (the control: the same call with `dry_run` false does).
+    #[test]
+    fn a_dry_run_holds_nothing_and_makes_no_file() {
+        let d = tempfile::tempdir().unwrap();
+        let lock = d.path().join("land.lock");
+        assert!(matches!(take_at(&lock, &["fix/a".to_string()], true), Taken::DryRun));
+        assert!(!lock.exists() && !d.path().join("land.lock.info").exists());
+        assert_eq!(probe_at(&lock), Landing::None);
+        let held = take_at(&lock, &["fix/a".to_string()], false);
+        assert!(matches!(held, Taken::Held(_)) && lock.exists());
     }
 }

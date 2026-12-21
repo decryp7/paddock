@@ -198,8 +198,8 @@ struct TrainFirstProbe<'a, 'b> {
     /// The single-machine classes this dispatch uses ([`request_classes`]); a run that goes first on one of them holds it too.
     wanted: BTreeSet<RunnerClass>,
     read: ReadWorkflow<'a>,
-    /// Whether a landing on this machine is coming ([`crate::land_hold`]); `None` for a dispatch that does not ask.
-    local: Option<&'a LocalLanding>,
+    /// Whether a landing on this machine is coming ([`crate::land_hold`]).
+    local: &'a LocalLanding,
     /// The first and the last thing the dispatch waited behind (for the wait's log line).
     behind: Option<String>,
     behind_last: Option<String>,
@@ -240,8 +240,8 @@ impl Probe for TrainFirstProbe<'_, '_> {
     }
     fn poll(&mut self) -> Result<Poll, String> {
         // A dispatch that shares no single-machine class with a landing (a Linux-only stress run) has nothing to take from it locally.
-        if let (Some(local), false) = (self.local, self.wanted.is_empty()) {
-            match local.look() {
+        if !self.wanted.is_empty() {
+            match self.local.look() {
                 Landing::None => {}
                 Landing::Running(who) => return Ok(self.pending(format!("landing {who} (local)"))),
                 Landing::Unreadable(why) => {
@@ -286,6 +286,11 @@ impl LocalLanding {
         LocalLanding(Box::new(look))
     }
 
+    /// No landing is ever running (tests, and replays that read no machine).
+    pub fn none() -> LocalLanding {
+        LocalLanding::new(|| Landing::None)
+    }
+
     /// The landing lock of the repository at `root`.
     pub fn of_repo(root: std::path::PathBuf) -> LocalLanding {
         LocalLanding::new(move || crate::land_hold::probe(&root))
@@ -323,12 +328,22 @@ pub struct Request {
     /// first. Only `./dev land` sets it.
     pub landing: bool,
     /// Asks whether a landing is running on this machine, so a dispatch that is not a landing's waits for it from the landing's first
-    /// second ([`crate::land_hold`]). `None`: not asked (a landing's own dispatch, a test that has none).
-    pub local_landing: Option<LocalLanding>,
+    /// second ([`crate::land_hold`]). A landing's own dispatch and a rule 54 run go first and never ask it.
+    pub local_landing: LocalLanding,
 }
 
 /// Parses `--max` and `--input k=v`.
-pub fn parse_request(workflow: &str, git_ref: &str, inputs: &[String], max: &str, interval: Option<&str>) -> Result<Request, String> {
+///
+/// `local` is how this dispatch asks whether a landing is running on this machine ([`LocalLanding::of_repo`] for a real one); it has no
+/// default, so no caller can forget it (a stress run sent by `run-test` once never looked at the landing lock).
+pub fn parse_request(
+    workflow: &str,
+    git_ref: &str,
+    inputs: &[String],
+    max: &str,
+    interval: Option<&str>,
+    local: LocalLanding,
+) -> Result<Request, String> {
     let max = parse_duration(max)?;
     if max.is_zero() || max > MAX_LIMIT {
         return Err(format!("--max {} is out of range: use 1s to 24h.", fmt_duration(max)));
@@ -358,7 +373,7 @@ pub fn parse_request(workflow: &str, git_ref: &str, inputs: &[String], max: &str
         interval,
         quiet: None,
         landing: false,
-        local_landing: None,
+        local_landing: local,
     })
 }
 
@@ -522,7 +537,7 @@ pub fn yield_to_trains(
         workflow: req.workflow.clone(),
         wanted: wanted.clone(),
         read,
-        local: req.local_landing.as_ref(),
+        local: &req.local_landing,
         behind: None,
         behind_last: None,
     };
@@ -1039,7 +1054,7 @@ mod tests {
     }
 
     fn request(wf: &str, max: &str) -> Request {
-        parse_request(wf, "main", &["gates=on".to_string()], max, Some("15s")).unwrap()
+        parse_request(wf, "main", &["gates=on".to_string()], max, Some("15s"), LocalLanding::none()).unwrap()
     }
 
     fn go(http: &mut Script, wf: &str, max: &str) -> (Result<Dispatched, String>, String, Duration) {
@@ -1228,7 +1243,7 @@ mod tests {
 
     fn go_ref(http: &mut Script, wf: &str, git_ref: &str) -> (Result<Dispatched, String>, String) {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-        let req = parse_request(wf, git_ref, &[], "10m", Some("15s")).unwrap();
+        let req = parse_request(wf, git_ref, &[], "10m", Some("15s"), LocalLanding::none()).unwrap();
         #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(
             http,
@@ -1256,7 +1271,7 @@ mod tests {
             repo: REPO,
             token: "secret-token",
         };
-        let mut req = parse_request("mac.yml", "train/2026-11-15-12", &[], "10m", Some("15s")).unwrap();
+        let mut req = parse_request("mac.yml", "train/2026-11-15-12", &[], "10m", Some("15s"), LocalLanding::none()).unwrap();
         req.quiet = Some(crate::ci_runs::rule54::window::Quiet {
             expected: 24 * 60,
             now: || 21 * 60 + 8,
@@ -1302,7 +1317,7 @@ mod tests {
         WALL.with(|w| w.set(start));
         let mut clock = WallClock(Duration::ZERO, start);
         let mut log = Vec::new();
-        let mut req = parse_request("mac.yml", "train/2026-11-15-12", &[], "1m", Some("15s")).unwrap();
+        let mut req = parse_request("mac.yml", "train/2026-11-15-12", &[], "1m", Some("15s"), LocalLanding::none()).unwrap();
         req.quiet = Some(crate::ci_runs::rule54::window::Quiet {
             expected: 60,
             now: || WALL.with(std::cell::Cell::get),
@@ -1357,7 +1372,7 @@ mod tests {
 
     #[test]
     fn the_train_wait_alone_sends_nothing_so_a_trial_can_wait_before_it_pushes_its_ref() {
-        let req = parse_request("linux.yml", "trial/fix/x", &[], "1m", Some("15s")).unwrap();
+        let req = parse_request("linux.yml", "trial/fix/x", &[], "1m", Some("15s"), LocalLanding::none()).unwrap();
         let target = Target {
             server: SERVER,
             repo: REPO,
@@ -1464,7 +1479,15 @@ mod tests {
         let landing = || Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
         let go_os = |http: &mut Script, wf: &str, os: &str| {
             let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-            let req = parse_request(wf, "refs/heads/run-test/x", &[format!("os={os}")], "1m", Some("15s")).unwrap();
+            let req = parse_request(
+                wf,
+                "refs/heads/run-test/x",
+                &[format!("os={os}")],
+                "1m",
+                Some("15s"),
+                LocalLanding::none(),
+            )
+            .unwrap();
             let target = Target {
                 server: SERVER,
                 repo: REPO,
@@ -1504,8 +1527,8 @@ mod tests {
     ) -> (Result<Result<Duration, Dispatched>, String>, String) {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
         let inputs: Vec<String> = os.iter().map(|o| format!("os={o}")).collect();
-        let mut req = parse_request(wf, "refs/heads/run-test/x", &inputs, "1m", Some("15s")).unwrap();
-        req.local_landing = Some(LocalLanding::new(move || local.clone()));
+        let mut req = parse_request(wf, "refs/heads/run-test/x", &inputs, "1m", Some("15s"), LocalLanding::none()).unwrap();
+        req.local_landing = LocalLanding::new(move || local.clone());
         let target = Target {
             server: SERVER,
             repo: REPO,
@@ -1570,15 +1593,15 @@ mod tests {
     fn the_wait_for_the_local_landing_ends_with_it_and_names_it() {
         let polls = std::cell::Cell::new(0);
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-        let mut req = parse_request("matrix.yml", "refs/heads/run-test/x", &[], "5m", Some("15s")).unwrap();
-        req.local_landing = Some(LocalLanding::new(move || {
+        let mut req = parse_request("matrix.yml", "refs/heads/run-test/x", &[], "5m", Some("15s"), LocalLanding::none()).unwrap();
+        req.local_landing = LocalLanding::new(move || {
             polls.set(polls.get() + 1);
             if polls.get() < 4 {
                 Landing::Running("fix/a".into())
             } else {
                 Landing::None
             }
-        }));
+        });
         let target = Target {
             server: SERVER,
             repo: REPO,
@@ -1663,6 +1686,45 @@ mod tests {
         );
     }
 
+    /// Land's own dispatches go first and never wait for land's own lock: a `--landing` dispatch on a branch, and the rule 54 throwaway.
+    #[test]
+    fn a_landings_own_dispatch_and_rule_54_never_wait_for_the_landing_lock() {
+        for (git_ref, landing) in [("refs/heads/feat/x", true), ("throwaway/rule54-train-abc", false)] {
+            let mut http = Script::new(vec![runs(&[])]);
+            let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
+            let local = LocalLanding::new(|| Landing::Running("fix/a".into()));
+            let mut req = parse_request("matrix.yml", git_ref, &[], "1m", Some("15s"), local).unwrap();
+            req.landing = landing;
+            let target = Target {
+                server: SERVER,
+                repo: REPO,
+                token: "secret-token",
+            };
+            #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+            let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+            let log = String::from_utf8(log).unwrap();
+            assert!(
+                matches!(r, Ok(Dispatched::Yes { waited }) if waited.is_zero()),
+                "{git_ref}: {r:?}\n{log}"
+            );
+            assert_eq!(http.posts.len(), 1, "{git_ref}: {log}");
+        }
+        // Control: the same dispatch from a stress run's ref does wait for that lock.
+        let mut http = Script::new(vec![runs(&[])]);
+        let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
+        let local = LocalLanding::new(|| Landing::Running("fix/a".into()));
+        let req = parse_request("matrix.yml", "refs/heads/run-test/x", &[], "1m", Some("15s"), local).unwrap();
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+        assert!(matches!(r, Ok(Dispatched::StillBusy { .. })), "{r:?}");
+        assert!(http.posts.is_empty());
+    }
+
     #[test]
     fn classes_follow_matrices_calls_and_ignore_comments() {
         let c = |w| classes_of(w, &files).unwrap();
@@ -1706,12 +1768,12 @@ mod tests {
     #[test]
     fn a_bad_request_is_refused_with_the_fix() {
         assert!(
-            parse_request("a.yml", "main", &["novalue".into()], "1m", None)
+            parse_request("a.yml", "main", &["novalue".into()], "1m", None, LocalLanding::none())
                 .unwrap_err()
                 .contains("key=value")
         );
-        assert!(parse_request("a.yml", "main", &[], "0s", None).is_err());
-        assert!(parse_request("../a.yml", "main", &[], "1m", None).is_err());
+        assert!(parse_request("a.yml", "main", &[], "0s", None, LocalLanding::none()).is_err());
+        assert!(parse_request("../a.yml", "main", &[], "1m", None, LocalLanding::none()).is_err());
     }
 
     fn titled(list: &[(u64, &str, &str)]) -> Value {

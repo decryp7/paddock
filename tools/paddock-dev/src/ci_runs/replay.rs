@@ -1109,7 +1109,7 @@ fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch:
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows");
     let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
-    let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s")).unwrap();
+    let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s"), super::dispatch::LocalLanding::none()).unwrap();
     let target = super::dispatch::Target {
         server: "https://gitea.invalid",
         repo: "example/paddock",
