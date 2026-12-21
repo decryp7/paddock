@@ -603,6 +603,17 @@ pub fn run(p: &Plan, out: &mut dyn Write) -> Outcome {
     outcome
 }
 
+/// The load is warm when every copy printed `Starting N tests` and has finished at least one test: the stress selection starts then, so
+/// the build, the list and the first test binaries of the load are never part of the step (decision 851).
+fn warm(state: &LoadState, copies: u8) -> bool {
+    state.running_tests.load(Ordering::Relaxed) >= usize::from(copies)
+        && state
+            .finished
+            .iter()
+            .take(usize::from(copies))
+            .all(|f| f.load(Ordering::Relaxed) > 0)
+}
+
 /// The stress step beside the load, once the load is started: wait until each copy runs tests, run the selection, sample, report.
 fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &mut dyn Write) -> Outcome {
     let fail = |code: i32| Outcome {
@@ -614,7 +625,7 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
     };
     if p.copies > 0 {
         let started = Instant::now();
-        while state.running_tests.load(Ordering::Relaxed) < usize::from(p.copies) {
+        while !warm(state, p.copies) {
             let error = state.error();
             if error.is_some() || started.elapsed() >= LOAD_START_MAX || scope.is_cancelled() {
                 let why = error.unwrap_or_else(|| format!("the load did not start in {} s", LOAD_START_MAX.as_secs()));
@@ -630,7 +641,7 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
         say(
             out,
             &format!(
-                "load: {} copy/copies running tests after {:.1} s",
+                "load: {} copy/copies running and each has finished tests after {:.1} s",
                 p.copies,
                 started.elapsed().as_secs_f64()
             ),
@@ -768,6 +779,14 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
                     "load copy {} finished {done} tests and used {} ms of CPU time during the stress step",
                     k + 1,
                     grew / 1000
+                ),
+            );
+            say(
+                out,
+                &format!(
+                    "load copy {} finished tests in {} of {intervals} sample intervals of the stress step",
+                    k + 1,
+                    progress[k]
                 ),
             );
             // Progress is a test result, never CPU time: a hung nextest still uses a few ms of CPU every few seconds.
@@ -1075,7 +1094,7 @@ mod tests {
             let o = run(&plan_in(d.path(), prog, 1), &mut out);
             let said = lines(out).join("\n");
             assert_eq!(o.code, 6, "{said}");
-            assert!(said.contains("sample intervals of the stress step"), "{said}");
+            assert!(said.contains("finished tests in only"), "{said}");
             // The control: the same step with a load that keeps finishing tests.
             let d = tempfile::tempdir().unwrap();
             let prog = fake(d.path(), "exit 0", "sleep 5; exit 0", WORKING_LOAD);
@@ -1083,7 +1102,7 @@ mod tests {
             let o = run(&plan_in(d.path(), prog, 1), &mut out);
             let said = lines(out).join("\n");
             assert_eq!(o.code, 0, "{said}");
-            assert!(!said.contains("sample intervals"), "{said}");
+            assert!(!said.contains("finished tests in only"), "{said}");
         }
 
         /// A selection that covers the workspace leaves a load of 0 tests: `Starting 0 tests` is not measured, and the stress run never starts.

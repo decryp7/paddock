@@ -693,6 +693,10 @@ pub struct LoadRead {
     pub cpu: Option<String>,
     /// The passes line (`load passes: started .., completed .., failing tests ..`), as written.
     pub passes: Option<String>,
+    /// `load copy k finished N tests ...` for each copy, in the order written: N. A load that finished no test is no load (ER-33).
+    pub finished: Vec<u64>,
+    /// The lines `load copy k finished ... during the stress step` and `load copy k finished tests in X of Y ...`, as written.
+    pub copy_lines: Vec<String>,
     /// Each test that failed in the load: `<binary> <test> (load copy k, pass n)`. Evidence of a flake (ER-12).
     pub failures: Vec<String>,
 }
@@ -712,6 +716,15 @@ pub fn read_load(log: &str) -> LoadRead {
             out.cpu = Some(rest.to_string());
         } else if rest.starts_with("load passes:") {
             out.passes = Some(rest.to_string());
+        } else if let Some(c) = rest.strip_prefix("load copy ") {
+            // `load copy 1 finished 2897 tests and used ...` and `load copy 1 finished tests in 8 of 9 sample intervals`.
+            out.copy_lines.push(rest.to_string());
+            let mut w = c.split_whitespace().skip(1);
+            if w.next() == Some("finished") {
+                if let Some(n) = w.next().and_then(|n| n.parse::<u64>().ok()) {
+                    out.finished.push(n);
+                }
+            }
         } else if let Some(f) = rest.strip_prefix("load failure:") {
             out.failures.push(f.trim().to_string());
         }
@@ -925,6 +938,13 @@ impl RunReport {
                 "the run was to repeat the test beside {copies} copy/copies of the suite and its log does not say the load ran (`stress-load: load running: yes`)"
             ));
         }
+        // The tool's own verdict is not taken alone: every copy must also show tests it finished during the step (the same rule, read again here).
+        let quiet = self.load.finished.len() < usize::from(copies) || self.load.finished.iter().any(|n| *n == 0);
+        if copies > 0 && self.verdict == Verdict::Green && quiet {
+            self.verdict = Verdict::NotMeasured(format!(
+                "the run was to repeat the test beside {copies} copy/copies of the suite and its log does not show each copy finishing tests during the step (`stress-load: load copy k finished N tests`, N > 0)"
+            ));
+        }
     }
 }
 
@@ -1024,6 +1044,9 @@ impl RunReport {
         if let Some(c) = &self.load.cpu {
             t.push_str(&format!("load: {c}\n"));
         }
+        for c in &self.load.copy_lines {
+            t.push_str(&format!("load: {c}\n"));
+        }
         if let Some(p) = &self.load.passes {
             t.push_str(&format!("load: {p}\n"));
         }
@@ -1076,7 +1099,7 @@ impl RunReport {
             "ran": match &self.ran { Ok(n) => json!(n), Err(e) => json!({"unreadable": e}) },
             "iterations": self.stress.summary.map(|s| json!({"done": s.done, "total": s.total, "passed": s.passed, "failed": s.failed})),
             "artifact": self.artifact.map(|a| if a { ARTIFACT } else { "" }),
-            "load": json!({"running": self.load.running, "cpu": self.load.cpu, "passes": self.load.passes, "failures": self.load.failures}),
+            "load": json!({"running": self.load.running, "cpu": self.load.cpu, "passes": self.load.passes, "finished": self.load.finished, "failures": self.load.failures}),
             "verdict": match &self.verdict {
                 Verdict::Green => json!("green"),
                 Verdict::Red => json!("red"),

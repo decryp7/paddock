@@ -876,6 +876,15 @@ fn the_stress_load_lines_of_a_job_log_are_read_with_their_runner_timestamps() {
     assert!(l.passes.as_deref().is_some_and(|c| c.contains("completed 1")));
     assert_eq!(l.failures, ["paddock-ipc::it x::y (load copy 1, pass 1)"]);
     assert_eq!(read_load("nothing here\n"), LoadRead::default());
+    // The lines of run 11606's job 85106 (a macOS control at load 1), as the runner wrote them.
+    let l = read_load(
+        "2026-12-21T22:42:18.5962850Z stress-load: cpu busy: mean 92.4% p90 100.0% over 9 samples (every 2 s); load alive in 9 of them\n\
+         2026-12-21T22:42:18.5962970Z stress-load: load copy 1 finished 2897 tests and used 22138 ms of CPU time during the stress step\n\
+         2026-12-21T22:42:18.5962990Z stress-load: load passes: started 1, completed 0, failing tests 0\n\
+         2026-12-21T22:42:18.5963010Z stress-load: load running: yes\n",
+    );
+    assert_eq!(l.finished, [2897]);
+    assert_eq!(l.copy_lines.len(), 1);
     assert_eq!(read_load("stress-load: load running: no\n").running, Some(false));
     assert_eq!(read_load("stress-load: load running: none asked\n").running, Some(false));
 }
@@ -897,6 +906,7 @@ fn a_green_stress_run_without_its_load_is_not_measured_and_the_other_verdicts_ar
         ran: Ok(Vec::new()),
         load: LoadRead {
             running,
+            finished: if running == Some(true) { vec![5, 5] } else { Vec::new() },
             ..LoadRead::default()
         },
         verdict: v,
@@ -910,6 +920,15 @@ fn a_green_stress_run_without_its_load_is_not_measured_and_the_other_verdicts_ar
     let mut r = base(Verdict::Green, Some(true));
     r.require_load(1);
     assert_eq!(r.verdict, Verdict::Green);
+    // Run 11606's lines read as written, with `running: yes` but no finished load test: not measured, never green.
+    let mut r = base(Verdict::Green, Some(true));
+    r.load.finished = vec![0];
+    r.require_load(1);
+    assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "a copy that finished no test");
+    let mut r = base(Verdict::Green, Some(true));
+    r.load.finished = vec![2897];
+    r.require_load(2);
+    assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "2 copies asked, 1 copy shown");
     let mut r = base(Verdict::Green, None);
     r.require_load(0);
     assert_eq!(r.verdict, Verdict::Green, "no load asked");
@@ -1010,6 +1029,7 @@ mod yield_loop {
             ran: Ok(Vec::new()),
             load: LoadRead {
                 running,
+                finished: if running == Some(true) { vec![5, 5] } else { Vec::new() },
                 ..LoadRead::default()
             },
             verdict,
