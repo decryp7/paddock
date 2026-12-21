@@ -153,3 +153,39 @@ impl From<&str> for Distrust {
         Distrust::Refused(w.to_string())
     }
 }
+
+/// The OS build check of a record (ADR 0116 decision D5, review P1: the host OS build is compared, not only reported). A record counts only
+/// when the build it ran on is the build the reader's runner of that class has: this machine's own build (`here` and `observed`) when the
+/// record is of this machine's class, else the one `declared` for the class in `docs/test-cache.toml`. A class that is neither (no
+/// observation, no declaration), or a record that names no build, cannot be compared: [`Distrust::Unknown`], never reused and never replaced.
+pub fn os_build_check(
+    r: &Record,
+    here: &super::key::RunnerClass,
+    observed: &str,
+    declared: &std::collections::BTreeMap<String, String>,
+) -> Result<(), Distrust> {
+    let expected = if &r.class == here && !observed.is_empty() {
+        observed
+    } else {
+        declared.get(&r.class.0).map_or("", String::as_str)
+    };
+    if expected.is_empty() {
+        return Err(Distrust::Unknown(format!(
+            "the OS build of the {} runner is neither observed here nor declared in `runner_builds`",
+            r.class.0
+        )));
+    }
+    if r.os_build.is_empty() {
+        return Err(Distrust::Unknown(format!(
+            "the record names no OS build (the {} runner has `{expected}`)",
+            r.class.0
+        )));
+    }
+    if r.os_build != expected {
+        return Err(Distrust::Refused(format!(
+            "the record was made on OS build `{}`, the {} runner has `{expected}`",
+            r.os_build, r.class.0
+        )));
+    }
+    Ok(())
+}

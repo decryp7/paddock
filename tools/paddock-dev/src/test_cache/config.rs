@@ -31,6 +31,9 @@ pub struct Config {
     pub no_test_cache: Vec<String>,
     /// The switch.
     pub switch: Switch,
+    /// The OS build each runner class is declared to run (`uname -sr` of Linux and macOS, the version of Windows), by class name. A
+    /// class whose machine is not the reading one is compared against this; one with no entry cannot be compared and is never reused.
+    pub runner_builds: std::collections::BTreeMap<String, String>,
 }
 
 /// Whether a would-be reuse skips the target.
@@ -48,7 +51,17 @@ impl Config {
         let bad = |m: String| format!("{TEST_CACHE} cannot be read: {m}");
         let t: toml::Table = text.parse().map_err(|e: toml::de::Error| bad(e.to_string()))?;
         for k in t.keys() {
-            if !["epoch", "nightly_paused", "max_age_hours", "profile", "no_test_cache", "switch"].contains(&k.as_str()) {
+            if ![
+                "epoch",
+                "nightly_paused",
+                "max_age_hours",
+                "profile",
+                "no_test_cache",
+                "switch",
+                "runner_builds",
+            ]
+            .contains(&k.as_str())
+            {
                 return Err(bad(format!("unknown key `{k}`")));
             }
         }
@@ -83,6 +96,17 @@ impl Config {
                 }
             }
         };
+        let runner_builds = match t.get("runner_builds") {
+            None => std::collections::BTreeMap::new(),
+            Some(v) => v
+                .as_table()
+                .and_then(|t| {
+                    t.iter()
+                        .map(|(k, v)| v.as_str().filter(|s| !s.is_empty()).map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .ok_or_else(|| bad("`runner_builds` must be a table of runner classes to non-empty strings".into()))?,
+        };
         let c = Config {
             epoch: u32::try_from(int("epoch")?).map_err(|_| bad("`epoch` is too large".into()))?,
             nightly_paused: t
@@ -98,6 +122,7 @@ impl Config {
                 .to_string(),
             no_test_cache: strings(t.get("no_test_cache"), "no_test_cache")?,
             switch: Switch { green_runs },
+            runner_builds,
         };
         if c.nightly_paused && c.max_age_hours == 0 {
             return Err(bad(

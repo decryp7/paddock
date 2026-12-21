@@ -20,3 +20,16 @@ Trust rules: CI reuses only results CI made, keyed by system, toolchain, inputs 
 and a tag run everything fresh; `no_test_cache` entries stay uncached. After this lands, the next landing shows cache hits (decision 845) in the line `test-cache lookup: reused R of N; ran because: ...` of
 its plan job and record steps with R above 0, and in the Tests step's notice `nextest leaves out the packages with a reusable pass`. The
 `test-cache shadow: matched M, passed P` line is no evidence of a hit: with reuse on, a reused target does not run, so P stays below M.
+
+## Added with the review of the switch (2026-12-21)
+
+- **The key carries the CI settings** (schema 3): the text of the `ci.yml` jobs that run for the workspace's project, the local actions they
+  run and their files, the CI kit (`conformance/ci`) and the tool pins (`rust-toolchain.toml`, `.nvmrc`), by one function
+  (`test_cache/settings.rs`) that the plan and the record side both call. Settings that cannot be read leave a target blind.
+- **The host OS build is compared** (amends D5): a record counts only on the build of the runner that reads it. A runner reading its own class
+  compares with its own `uname -sr`; a plan job reading another class compares with `runner_builds` of `docs/test-cache.toml`, and a class
+  with no entry is undecided and runs. Until the macOS and Windows entries are declared from a record step's log line, only the Linux class is
+  reused by the plan.
+- **`shadow-run` reads red landing runs.** Recording a run lists the finished landing runs of `ci.yml` between the first recorded run and this
+  one, red ones included, and refuses the switch when any shows a matched target that failed (ER-41, "no finding in between"). A red run with no
+  shadow line is not measured.

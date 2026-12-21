@@ -31,3 +31,10 @@ no_test_cache = ["crate:tools/paddock-dev"]
 # findings 0 each; decision 736 B2). The earlier entry 9180 came from a train run, and trains no longer exist, so it is not counted.
 [switch]
 green_runs = [11340, 11379]
+
+# The OS build of each runner class (ADR 0116 D5, amended 2026-12-21: the build is compared, not only reported). A record counts only when the
+# build it was made on is the build of the runner that reads it: a runner reading its own class compares with what it observes (`uname -sr`);
+# a plan job reading another class compares with the entry here, and a class with no entry is never reused (undecided, ER-33). The record
+# step prints `this <class> runner's OS build is ...` for the value to declare. Declare an entry only from that line of a CI run's log.
+# [runner_builds]
+# "macOS-ARM64" = "..."

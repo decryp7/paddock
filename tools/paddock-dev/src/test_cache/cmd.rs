@@ -318,7 +318,7 @@ fn command_of(a: &TestCacheArgs) -> Result<Report, CliError> {
                 return record(a, &root, &cfg, &cands, store, &class);
             }
             let ask = |asked: &[String], whole: bool, reused_any: bool| nextest(a, &root, &cfg, asked, whole, reused_any);
-            run_with(a, &root, &cfg, &cands, store, &class, &env_get, &trust_check(), &ask)
+            run_with(a, &root, &cfg, &cands, store, &class, &env_get, &trust_check(&cfg), &ask)
         }
         other => Err(fail(format!(
             "::error::ci test-cache: unknown action `{other}`. Next step: use `run`, `lookup` or `audit`."
@@ -784,7 +784,18 @@ pub(super) type Trust = Box<dyn Fn(&Record) -> Result<(), super::trust::Distrust
 
 /// The reader-side trust check (§7): in CI every record's run is asked of the Gitea API; a local run reads its own store as is. With no
 /// token nothing can be verified: every record is undecided (never trusted, and never replaced).
-fn trust_check() -> Trust {
+fn trust_check(cfg: &Config) -> Trust {
+    let provenance = provenance_check();
+    let (here, observed, declared) = (RunnerClass::here(), os_build(), cfg.runner_builds.clone());
+    // The record's run and job first (who made it), then the OS build it ran on (what it ran on): both must hold.
+    Box::new(move |r| {
+        provenance(r)?;
+        super::trust::os_build_check(r, &here, &observed, &declared)
+    })
+}
+
+/// The provenance half of [`trust_check`].
+fn provenance_check() -> Trust {
     let ci = env_get("GITHUB_ACTIONS").is_some_and(|v| !v.is_empty()) || env_get("GITEA_ACTIONS").is_some_and(|v| !v.is_empty());
     if !ci {
         return Box::new(|_| Ok(()));
@@ -846,7 +857,12 @@ fn record(
         os_build: os_build(),
     };
     let filter = filter_of(a);
-    let (lines, stored) = record_with(&log, cands, cfg, class, &filter, &meta, store, &trust_check());
+    let (mut lines, stored) = record_with(&log, cands, cfg, class, &filter, &meta, store, &trust_check(cfg));
+    // The build this runner reports, so `runner_builds` of docs/test-cache.toml can be declared for the classes a plan reads from elsewhere.
+    lines.insert(
+        0,
+        format!("::notice::test-cache: this {} runner's OS build is `{}`", class.0, meta.os_build),
+    );
     Ok(Report::new(serde_json::json!({"stored": stored}), lines.join("\n")))
 }
 
@@ -953,7 +969,7 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
     if let Err(w) = &allowed {
         text.push(format!("::notice::test-cache: reuse is off for this run: {w}. Every target runs."));
     }
-    let trust = trust_check();
+    let trust = trust_check(&cfg);
     let mut would = 0;
     let w = if allowed.is_ok() { Some(world(root)?) } else { None };
     if let Some(w) = &w {

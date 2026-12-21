@@ -2505,3 +2505,57 @@ mod ci_settings {
         assert_eq!(k("s1"), k("s1"));
     }
 }
+
+/// The host OS build is compared (ADR 0116 D5, review P1): a record made on another build of the same runner class is refused, a record of a
+/// class this machine cannot see is compared with the class's declared build, and with no declaration it is undecided, never reused.
+#[test]
+fn a_record_made_on_another_os_build_is_not_reused() {
+    use super::trust::{Distrust, os_build_check};
+    let here = RunnerClass::of("linux", "x86_64");
+    let mac = RunnerClass::of("macos", "aarch64");
+    let mut r = rec(&cand("crates/a", "h"), &here, NOW);
+    let none = std::collections::BTreeMap::new();
+    r.os_build = "Linux 6.8".into();
+    assert_eq!(os_build_check(&r, &here, "Linux 6.8", &none), Ok(()), "the same build");
+    assert!(matches!(os_build_check(&r, &here, "Linux 6.9", &none), Err(Distrust::Refused(w)) if w.contains("6.8") && w.contains("6.9")));
+    r.os_build = String::new();
+    assert!(
+        matches!(os_build_check(&r, &here, "Linux 6.9", &none), Err(Distrust::Unknown(_))),
+        "a record that names no build"
+    );
+    // A class of another machine: the declaration is the only reference.
+    let mut m = rec(&cand("crates/a", "h"), &mac, NOW);
+    m.os_build = "Darwin 25.1".into();
+    assert!(
+        matches!(os_build_check(&m, &here, "Linux 6.8", &none), Err(Distrust::Unknown(_))),
+        "not seen, not declared"
+    );
+    let declared = std::collections::BTreeMap::from([("macOS-ARM64".to_string(), "Darwin 25.1".to_string())]);
+    assert_eq!(os_build_check(&m, &here, "Linux 6.8", &declared), Ok(()));
+    let newer = std::collections::BTreeMap::from([("macOS-ARM64".to_string(), "Darwin 25.2".to_string())]);
+    assert!(
+        matches!(os_build_check(&m, &here, "Linux 6.8", &newer), Err(Distrust::Refused(_))),
+        "declared build moved on"
+    );
+    // Through the decision: a refused record is a run with its reason, never a reuse.
+    let (_d, s) = scratch();
+    let c = cand("crates/a", "h");
+    let mut stored = rec(&c, &here, NOW - 60);
+    stored.os_build = "Linux 6.8".into();
+    s.put_many(&[stored]).unwrap();
+    let check = |observed: &'static str| {
+        let (d, _) = decide(&[c.clone()], &cfg(), &here, "", &s, NOW, &|r: &Record| {
+            os_build_check(r, &here, observed, &none)
+        });
+        d
+    };
+    assert!(matches!(check("Linux 6.8")[0], Decision::Reuse(_)));
+    assert!(matches!(&check("Linux 7.0")[0], Decision::Run(Why::Untrusted(w)) if w.contains("OS build")));
+    // The declared table parses and rejects a wrong shape.
+    let with = |t: &str| Config::parse(&format!("{}\n{t}", cfg_text()));
+    assert_eq!(
+        with("[runner_builds]\n\"Linux-X64\" = \"Linux 6.8\"\n").unwrap().runner_builds["Linux-X64"],
+        "Linux 6.8"
+    );
+    assert!(with("[runner_builds]\n\"Linux-X64\" = 3\n").is_err());
+}
