@@ -1157,8 +1157,11 @@ of the amendment of 2026-12-20.
   receives it with `conformance/ci/receive-artifacts.mjs` before bundle-app and sets `PADDOCK_DEV_DOWNLOAD=local`. The leg uses the file only
   when its SHA-256 is the output's and it reports that hash as its own, and the wrapper then uses it only for a tree whose own hash is the same;
   every other case is a warning and the leg builds its own tool. Never on a tag (both steps say so) or a release run (the plan step says so, so no hash is output and the leg step is skipped; the leg's own download rule is the tag rule only, decision 383). Trust:
-  the artifact comes from a job of the same run and tree that the leg trusts to build the tree; the container's `bin` is its own and ends with the
-  job, so, unlike on a host, nothing it receives reaches another job. This supersedes "only the macOS and Windows legs use `local`" of the
+  the file is the plan job's tool, and the plan job got it from its own tool source (the main store, the CI tier or the Actions cache, the
+  same sources a `local` host leg reads), not necessarily one this run built. It is trusted exactly as far as that source and the `local` host
+  legs are (see the kept-tool item, `fix/kept-tool-not-writable`); the SHA-256 and the embedded hash only tie the leg's file to the plan job's.
+  The file is never run before its digest matches. Tags still build from source. The container's `bin` is its own and ends with the job, so,
+  unlike on a host, nothing it receives reaches another job. This supersedes "only the macOS and Windows legs use `local`" of the
   amendment of 2026-12-20 for the Linux leg.
 - **Left as they are (not skew, for a later change).** Job-level `RUSTUP_TOOLCHAIN: stable` in garage-image jobs names the image's compiler
   until setup-rust settles the pin: `publish.yml` (two jobs), `debrief-corpus.yml`, `debrief-bench.yml` (two), `throttle-release.yml`.
