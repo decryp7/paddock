@@ -2559,6 +2559,13 @@ mod tests {
         assert!(http.urls.len() >= 2 + MAX_CONSECUTIVE_ERRORS as usize - 1, "{log}");
     }
 
+    /// A wait until a time has no notes of its own (the mutant `vec![String::new()]` wrote an empty "wait: " line).
+    #[test]
+    fn a_wait_until_a_time_writes_no_notes_of_its_own() {
+        let mut p = UntilProbe { text: "10:00".into() };
+        assert!(p.take_notes().is_empty());
+    }
+
     /// E: an ending by count says how many looks, never "0ms in a row".
     #[test]
     fn an_ending_by_count_says_how_many_looks_failed() {
