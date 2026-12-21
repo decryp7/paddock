@@ -1045,13 +1045,17 @@ fn working_until_cleared() -> (CpuSampler, Arc<AtomicBool>) {
 /// bounds a product that never ends it.
 fn advance_until_ended(clock: &FakeClock, step: Duration, ended: &dyn Fn() -> bool) {
     assert!(
-        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
-            if ended() {
-                return true;
+        paddock_testkit::wait::retry_within(
+            paddock_testkit::HANG_GUARD,
+            Duration::from_millis(20),
+            || {
+                if ended() {
+                    return true;
+                }
+                clock.advance(step);
+                false
             }
-            clock.advance(step);
-            false
-        }),
+        ),
         "the watched wait ended on its clock"
     );
 }

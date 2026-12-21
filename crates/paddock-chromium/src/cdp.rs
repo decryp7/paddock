@@ -120,6 +120,13 @@ impl Default for Watch {
     }
 }
 
+impl Watch {
+    /// The detector of one wait: its stall and spin limits are this watch's, from time 0 (the wait's start).
+    fn hang_watch(&self) -> HangWatch {
+        HangWatch::new(self.stall, 0).spinning(self.spin)
+    }
+}
+
 impl std::fmt::Debug for Watch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Watch")
@@ -284,7 +291,7 @@ impl Connection {
             watch.stall.as_secs(),
             watch.spin.as_secs()
         );
-        let mut hang = HangWatch::new(watch.stall, 0).spinning(watch.spin);
+        let mut hang = watch.hang_watch();
         let mut not_measured = 0u64;
         let mut note_at = NOTE_AFTER;
         let mut last_progress: Option<Progress> = None;
@@ -769,6 +776,75 @@ fn mark_gone(inner: &Inner, params: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first look (one per second of the wait) at which `watch`'s detector says something other than alive, for a browser whose
+    /// DevTools stay silent and whose progress is `progress(second)`; `None` when it never does within `until_s`.
+    fn first_verdict_s(
+        watch: &Watch,
+        until_s: u64,
+        progress: impl Fn(u64) -> Progress,
+    ) -> Option<(u64, Verdict)> {
+        let mut hang = watch.hang_watch();
+        (0..=until_s).find_map(
+            |s| match hang.observe(s * 1_000_000, 0, || Some(progress(s))) {
+                Verdict::Alive | Verdict::NotMeasured => None,
+                v => Some((s, v)),
+            },
+        )
+    }
+
+    const STILL: Progress = Progress {
+        cpu_micros: 9,
+        io_bytes: 4,
+    };
+
+    /// A working browser is left alone until its limits, and ended at them: the limits are the watch's (browser_watch's default is
+    /// [`paddock_proc::STALL`] and [`paddock_proc::SPIN`]), never nil.
+    #[test]
+    fn the_default_watch_ends_a_silent_idle_browser_at_the_stall_and_a_spinning_one_at_the_spin() {
+        let w = Watch::default();
+        let stall = paddock_proc::STALL.as_secs();
+        let (at, v) =
+            first_verdict_s(&w, stall * 2, |_| STILL).expect("a silent idle browser is hung");
+        assert!(
+            matches!(v, Verdict::Hung(_)) && (stall..=stall + 2).contains(&at),
+            "{at} {v:?}"
+        );
+        let spin = paddock_proc::SPIN.as_secs();
+        let (at, v) = first_verdict_s(&w, spin * 2, |s| Progress {
+            cpu_micros: s,
+            io_bytes: 4,
+        })
+        .expect("a spinning browser is ended");
+        assert!(
+            matches!(v, Verdict::Spinning(_)) && (spin..=spin + 2).contains(&at),
+            "{at} {v:?}"
+        );
+    }
+
+    /// A watch built with its own limits uses them (the stall and the spin are not fixed in the wait).
+    #[test]
+    fn a_watch_passes_its_own_limits_to_the_detector() {
+        let w = Watch {
+            stall: Duration::from_secs(10),
+            spin: Duration::from_secs(20),
+            ..Watch::default()
+        };
+        let (at, v) = first_verdict_s(&w, 100, |_| STILL).expect("hung");
+        assert!(
+            matches!(v, Verdict::Hung(_)) && (10..=12).contains(&at),
+            "{at} {v:?}"
+        );
+        let (at, v) = first_verdict_s(&w, 100, |s| Progress {
+            cpu_micros: s,
+            io_bytes: 4,
+        })
+        .expect("spinning");
+        assert!(
+            matches!(v, Verdict::Spinning(_)) && (20..=22).contains(&at),
+            "{at} {v:?}"
+        );
+    }
 
     /// A DevTools-like WebSocket server on loopback: accepts one client and hands its socket to `serve`.
     fn serve_one(
