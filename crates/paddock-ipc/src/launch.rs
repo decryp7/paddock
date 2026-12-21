@@ -78,9 +78,9 @@ pub struct ChildSpec {
     /// Names this host in version refusals ("Debrief").
     pub host_name: String,
     /// How long the child may use no CPU before it has connected (the start judge's idle limit, counted in looks, never a wall
-    /// clock over a busy machine): a child that is working, or only slow, is waited for.
+    /// clock over a busy machine): a child that is working, or only slow, is waited for. Its CPU is read from the tree.
     pub start_timeout: Duration,
-    /// How much CPU time the child's tree may use without connecting before it is called spinning. `None`: twice `start_timeout`.
+    /// How much CPU time the child's tree may use without connecting before it is called spinning. `None`: `start_timeout` times the cores of this machine (what the old wall limit allowed a healthy multi-threaded start; a busy loop still ends in seconds).
     pub start_spin: Option<Duration>,
     /// Passed in the bootstrap.
     pub role: String,
@@ -92,7 +92,7 @@ pub struct ChildSpec {
 
 impl ChildSpec {
     /// `program` with no arguments, a clean environment, the default frame limit, an unversioned protocol and a start
-    /// judged by [`paddock_proc::StartJudge`]: 30 s idle, and twice that in CPU time (spinning), before it is called stuck.
+    /// judged by [`paddock_proc::StartJudge`]: 30 s without CPU, or 30 s of CPU on every core without connecting, before it is called stuck.
     pub fn new(program: impl Into<PathBuf>, label: impl Into<String>) -> ChildSpec {
         ChildSpec {
             program: program.into(),
@@ -294,6 +294,16 @@ fn cpu_of(child: Option<paddock_proc::ProcessId>) -> Cpu {
     child.map_or(Cpu::Unavailable, tree_cpu)
 }
 
+/// The default spin limit: the CPU the old wall limit allowed, `idle` on every core (the judge sums CPU over the tree's threads).
+fn default_spin(idle: Duration, cores: u32) -> Duration {
+    idle.saturating_mul(cores.max(1))
+}
+
+/// The cores this machine runs at once (1 when the OS does not say).
+fn cores() -> u32 {
+    std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+}
+
 /// The CPU time is read every this many looks (a look is one accept slice).
 const START_CPU_EVERY: u32 = 5;
 
@@ -366,7 +376,7 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
         &label,
         spec.start_timeout,
         spec.start_spin
-            .unwrap_or_else(|| spec.start_timeout.saturating_mul(2)),
+            .unwrap_or_else(|| default_spin(spec.start_timeout, cores())),
     );
     // The accept's own deadline is only the hang guard, on the peer's clock like the rest of the launch: a start ends by the
     // child's exit or by the judge's word that it is stuck (a paused child waits).
@@ -412,6 +422,14 @@ mod tests {
             cpu_of(me)
         );
         assert_eq!(cpu_of(None), Cpu::Unavailable);
+    }
+
+    #[test]
+    fn the_default_spin_is_the_idle_limit_on_every_core() {
+        assert_eq!(default_spin(S(15), 8), S(120));
+        assert_eq!(default_spin(S(15), 1), S(15));
+        assert_eq!(default_spin(S(15), 0), S(15), "no core count is one core");
+        assert!(cores() >= 1);
     }
 
     const S: fn(u64) -> Duration = Duration::from_secs;

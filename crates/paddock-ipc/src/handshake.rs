@@ -550,7 +550,8 @@ impl Host {
     }
 
     /// [`Host::accept_while`] with the deadline on `clock` (the launcher passes the clock of its peer, so the accept and the start
-    /// judgement run on one clock).
+    /// judgement run on one clock). A deadline on a manual clock that is never advanced never passes: a caller that freezes the clock
+    /// bounds the wait itself (a paused child under a frozen manual clock is bounded only by the caller).
     pub fn accept_while_on(
         &mut self,
         clock: &Arc<dyn Clock>,
