@@ -179,14 +179,14 @@ pub fn lock_checksums(workspace: &Path) -> (Checksums, usize) {
                 if depth < LOCK_DEPTH && !SKIPPED.iter().any(|s| name == *s) {
                     stack.push((e.path(), depth + 1));
                 }
-            } else if kind.is_file() && name == "Cargo.lock" {
-                if std::fs::read_to_string(e.path())
+            } else if kind.is_file()
+                && name == "Cargo.lock"
+                && std::fs::read_to_string(e.path())
                     .ok()
                     .and_then(|t| parse_lock(&t, &mut out))
                     .is_some()
-                {
-                    files += 1;
-                }
+            {
+                files += 1;
             }
         }
     }
@@ -355,8 +355,10 @@ fn measure(registry: &Path) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use sha2::{Digest, Sha256};
 
+    #[cfg(unix)]
     /// The checksums a lockfile would name for crates made by `put` with these sizes: file name and byte count.
     fn named(items: &[(&str, usize)]) -> Checksums {
         let mut out = Checksums::new();
