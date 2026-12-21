@@ -1416,7 +1416,8 @@ jobs:
       - name: Tests with the optional features off
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
-        # Each nextest run writes the same <build folder>/nextest/ci/junit.xml: the report of the run before is kept under its own name first
+        # Each nextest run writes the same <workspace>/target/nextest/ci/junit.xml (nextest keeps its store under the workspace's own target
+        # whatever the build folder is: docs/lessons.md:420; `keep` looks in both): the report of the run before is kept under its own name first
         # (`ci test-results keep`, run 10803: only the last run's report reached the results, and the main run's flaky test was lost). Every
         # run goes on after a red one, so each report is kept; the step fails if any run failed.
         run: |

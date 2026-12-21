@@ -399,6 +399,7 @@ Options:
       --json                         Write exactly one JSON object to standard output (errors included)
       --build-folder <BUILD_FOLDER>  The job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well
       --to <TO>                      The file the report is copied to
+      --expect-report                The tests step ran, so a report must exist: finding none is a `::warning::` (the artifact lacks its counts), not a notice
   -h, --help                         Print help
 
 === ci dyno-linux-units

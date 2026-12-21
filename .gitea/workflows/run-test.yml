@@ -121,6 +121,7 @@ jobs:
 
       # The same checks as the tool's (run_test::parse), before anything uses an input: a run started by hand from the web page too.
       - name: Check the inputs
+        id: inputs
         env:
           OS: ${{ inputs.os }}
         run: |
@@ -182,6 +183,7 @@ jobs:
 
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests (stress)
+        id: tests
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
         run: |
@@ -223,11 +225,15 @@ jobs:
       # only one newer than the job's start counts (`ci test-results collect`, which leaves the artifact without a report, with a
       # warning, when it finds none or two).
       - name: Collect the results
-        if: always() && inputs.app == ''
+        # Only after the input check passed (a bad `workspace` must not reach a path outside the checkout); a missing report is a warning
+        # when the tests step ran (`--expect-report`), never a quiet notice.
+        if: always() && steps.inputs.outcome == 'success' && inputs.app == ''
+        env:
+          TESTS_RAN: ${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-results collect --discover "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE" \
-            ${PADDOCK_BUILD_FOLDER:+--build-folder "$PADDOCK_BUILD_FOLDER"} --to "$RUNNER_TEMP/run-test-results/junit.xml"
+            ${PADDOCK_BUILD_FOLDER:+--build-folder "$PADDOCK_BUILD_FOLDER"} ${TESTS_RAN:+--expect-report} --to "$RUNNER_TEMP/run-test-results/junit.xml"
 
       - id: save-results
         if: always()

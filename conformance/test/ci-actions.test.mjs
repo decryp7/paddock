@@ -718,6 +718,28 @@ test('every job that builds Rust on a host sets its build folder with the build-
   assert.equal(copies.stdout.trim(), '', 'no app keeps its own copy of the build-folder script (rule 43)');
 });
 
+// nextest writes its store (and its junit.xml) under the workspace's own target/nextest whatever the build folder is (docs/lessons.md:420; runs
+// 11291, 11378, 11415 on Windows), so no workflow reads `$PADDOCK_BUILD_FOLDER/nextest`: every reader of a report goes through `ci test-results`
+// (results_find knows both places). Seen twice (run-test's artifact step, ci.yml's keep comment).
+const buildFolderNextest = (text) =>
+  text
+    .split('\n')
+    .filter((l) => !/^\s*#/.test(l))
+    .filter((l) => /(?:BUILD_FOLDER|build[- ]folder)[^\s/]*\/nextest\b/.test(l));
+
+test('no workflow reads a nextest report from the build folder by path: ci test-results is the one reader', () => {
+  // Positive control: the step run-test.yml had before run 11378 is found.
+  assert.equal(buildFolderNextest('junit="${PADDOCK_BUILD_FOLDER:-}/nextest/ci/junit.xml"').length, 1);
+  assert.equal(buildFolderNextest('# <build folder>/nextest/ci/junit.xml is a comment').length, 0);
+  const files = readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x)).map((x) => join(WORKFLOWS, x));
+  const actions = join(PADDOCK, '.gitea', 'actions');
+  for (const a of readdirSync(actions, { withFileTypes: true })) if (a.isDirectory()) files.push(join(actions, a.name, 'action.yml'));
+  for (const f of files) {
+    const text = read(f);
+    assert.deepEqual(buildFolderNextest(text), [], `${f}: a nextest path under the build folder; read reports through \`./dev ci test-results\``);
+  }
+});
+
 // Run 6365: after stable-workspace linked the macOS work folder, `node <work folder>/.../install-test-browser.mjs` exited 0 and
 // printed nothing. Node gives the main module's import.meta.url its real path, so `import.meta.url === pathToFileURL(argv[1])`
 // was false and main() never ran; the real-browser test then failed with "CHROMIUM_TEST_PATH names no Chrome for Testing".

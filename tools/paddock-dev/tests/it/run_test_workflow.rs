@@ -587,3 +587,50 @@ fn the_workflows_input_check_takes_and_refuses_the_browser_requests_the_tool_doe
     assert!(!taken("macos", "", good.0, good.1, good.2, "3"), "no Playwright browser there");
     assert!(!taken("linux", "crates", good.0, good.1, good.2, "3"), "both kinds at once");
 }
+
+/// What is wrong with the step that collects the nextest report for the artifact: it must go through `ci test-results collect --discover` (the one
+/// reader of where reports lie, `results_find`; nextest writes under the workspace's own `target/nextest` whatever the build folder is, run 11378),
+/// ask for a warning when the tests ran, and run only after the input check passed.
+fn collect_problems(text: &str) -> Vec<String> {
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let Some(step) = steps.iter().find(|s| s["name"].as_str() == Some("Collect the results")) else {
+        return vec!["no step `Collect the results`".into()];
+    };
+    let (run, cond) = (step["run"].as_str().unwrap_or(""), step["if"].as_str().unwrap_or(""));
+    let mut out = Vec::new();
+    if !run.contains("ci test-results collect --discover") {
+        out.push("the step does not call `ci test-results collect --discover`".into());
+    }
+    if !run.contains("--expect-report") {
+        out.push("the step does not ask for a warning when the tests ran and no report is found".into());
+    }
+    if !cond.contains("steps.inputs.outcome == 'success'") {
+        out.push("the step may run after a failed input check".into());
+    }
+    if run.contains("nextest/ci/junit.xml") {
+        out.push("the step names a nextest report path itself".into());
+    }
+    if !steps
+        .iter()
+        .any(|s| s["id"].as_str() == Some("inputs") && s["name"].as_str() == Some("Check the inputs"))
+    {
+        out.push("`Check the inputs` has no `id: inputs`".into());
+    }
+    out
+}
+
+#[test]
+fn the_collect_step_goes_through_the_one_reader_after_the_input_check() {
+    assert_eq!(collect_problems(&workflow()), Vec::<String>::new());
+    // Positive control: the build-folder-only copy the step had before run 11378, ungated.
+    let old = workflow()
+        .replace(
+            "ci test-results collect --discover",
+            "cp \"$PADDOCK_BUILD_FOLDER/nextest/ci/junit.xml\" --discover",
+        )
+        .replace("--expect-report", "")
+        .replace("steps.inputs.outcome == 'success' && ", "");
+    let found = collect_problems(&old);
+    assert_eq!(found.len(), 4, "{found:?}");
+}
