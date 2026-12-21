@@ -1,6 +1,8 @@
 //! `./dev ci stress-load` as a real process with a stand-in `cargo` on its PATH (decision 851, ADR 0119): the job's credentials reach
 //! none of the commands it starts, and ending the command by SIGKILL ends the load and the stress run it started.
-// windows-twin: none: the stand-in cargo is a shell script; the scope's kill-on-close job is paddock-proc's own test on Windows
+// windows-twin: none: the stand-in cargo is a shell script. On Windows the scope's kill-on-close job is paddock-proc's own test, and every
+// run of the command prints `stress-load: scope: ...` (processes started, ended by the scope, guarded), so the Windows control run's job log
+// shows the scope ending there.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_testkit::TestCommand;
@@ -56,7 +58,7 @@ fn recording(dir: &Path) -> String {
          *\" list \"*) exit 0;;\n\
          *\" --stress-count \"*) env > {d}/env-stress; i=0; while [ ! -f {d}/env-load ] && [ $i -lt 300 ]; do i=$((i+1)); sleep 0.1; done; sleep 0.7; exit 0;;\n\
          *) env > {d}/env-load.tmp; mv {d}/env-load.tmp {d}/env-load; echo '     Starting 4 tests across 1 binary'; \
-            i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; sleep 60;;\n\
+            n=0; while [ $n -lt 300 ]; do n=$((n+1)); echo \"        PASS [   0.001s] ($n/300) pkg::bin t$n\"; sleep 0.1; done; sleep 60;;\n\
          esac",
         d = dir.display()
     )

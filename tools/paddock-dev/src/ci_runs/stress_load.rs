@@ -16,7 +16,7 @@
 
 use super::stress_load_config::{self as config, Group};
 use paddock_proc::own::Owned;
-use paddock_proc::scope::{Held, Scope};
+use paddock_proc::scope::{Held, HowEnded, Scope};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Write;
@@ -161,6 +161,8 @@ struct LoadState {
     alive: AtomicUsize,
     /// CPU time (microseconds) the trees of each copy's passes have used, as far as they were seen.
     cpu: [AtomicU64; MAX_COPIES as usize],
+    /// Tests each copy has finished (a `PASS`/`FAIL`/... result line of its output), over all its passes.
+    finished: [AtomicU64; MAX_COPIES as usize],
     failed: Mutex<BTreeSet<String>>,
     error: Mutex<Option<String>>,
 }
@@ -185,9 +187,83 @@ pub fn starting_count(log: &str) -> Option<u64> {
     })
 }
 
+/// Whether a line of a nextest run is the result of one test: `PASS [   0.006s] (1/3) nxp c`, `FAIL ...`, and the other ends
+/// (`TIMEOUT`, `SIGABRT`, `LEAK`, ...). A test that is still running has no such line, so a hung copy stops adding them.
+pub fn is_result_line(line: &str) -> bool {
+    let t = crate::log_text::plain(line);
+    let mut words = t.split_whitespace();
+    let (Some(kind), Some(bracket)) = (words.next(), words.next()) else {
+        return false;
+    };
+    bracket.starts_with('[')
+        && matches!(
+            kind,
+            "PASS"
+                | "FAIL"
+                | "TIMEOUT"
+                | "SIGABRT"
+                | "SIGSEGV"
+                | "SIGKILL"
+                | "SIGTERM"
+                | "SIGBUS"
+                | "SIGILL"
+                | "SIGFPE"
+                | "SIGPIPE"
+                | "LEAK"
+                | "ABORT"
+                | "EXECFAIL"
+                | "EXEC-FAIL"
+        )
+}
+
+/// The tests a `nextest list --message-format oneline` printed on its standard output: lines of exactly `<binary-id> <test>`. Anything
+/// else (cargo's `Finished ...` line, a warning) is not a test, and the list's standard error is kept out of this text.
+pub fn listed_tests(stdout: &str) -> usize {
+    stdout
+        .lines()
+        .filter(|l| {
+            let mut w = l.split_whitespace();
+            matches!((w.next(), w.next(), w.next()), (Some(_), Some(_), None))
+        })
+        .count()
+}
+
+/// Reads a log that another process appends to, line by line, from where the last read ended.
+#[derive(Default)]
+struct LogReader {
+    pos: u64,
+    partial: String,
+}
+
+impl LogReader {
+    /// The lines finished since the last read; with `flush`, an unfinished last line too (the writer has ended).
+    fn new_lines(&mut self, path: &Path, flush: bool) -> Vec<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = File::open(path) else { return Vec::new() };
+        if f.seek(SeekFrom::Start(self.pos)).is_err() {
+            return Vec::new();
+        }
+        let mut bytes = Vec::new();
+        if f.read_to_end(&mut bytes).is_err() {
+            return Vec::new();
+        }
+        self.pos += bytes.len() as u64;
+        self.partial.push_str(&String::from_utf8_lossy(&bytes));
+        let mut lines: Vec<String> = Vec::new();
+        while let Some(i) = self.partial.find('\n') {
+            lines.push(self.partial[..i].to_string());
+            self.partial.drain(..=i);
+        }
+        if flush && !self.partial.is_empty() {
+            lines.push(std::mem::take(&mut self.partial));
+        }
+        lines
+    }
+}
+
 /// Starts `args` of the plan's program as a child of `scope` (ADR 0119: the one way a process is started and ended), with the job's
 /// credentials removed from its environment and, when given, its output in the files.
-fn start(scope: &Scope, p: &Plan, args: &[String], to: Option<(File, File)>) -> std::io::Result<Held> {
+fn start(scope: &Scope, p: &Plan, args: &[String], to: Option<(Stdio, Stdio)>) -> std::io::Result<Held> {
     let mut cmd = paddock_proc::command(&p.program);
     cmd.args(args).current_dir(&p.dir).stdin(Stdio::null());
     if let Some((out, err)) = to {
@@ -236,16 +312,22 @@ fn load_loop(scope: &Scope, k: u8, p: &Plan, filter: &str, stop: &AtomicBool, st
             Ok(pair) => pair,
             Err(e) => return st.fail(format!("{} cannot be opened for the load: {e}", log.display())),
         };
-        let mut held = match start(scope, p, &load_args(p, filter), Some((file, err))) {
+        let mut held = match start(scope, p, &load_args(p, filter), Some((file.into(), err.into()))) {
             Ok(h) => h,
             Err(e) => return st.fail(format!("{} cannot start: {e}", p.program.display())),
         };
         st.started.fetch_add(1, Ordering::Relaxed);
         st.alive.fetch_add(1, Ordering::Relaxed);
-        let (mut starting, mut last_cpu) = (None::<u64>, 0u64);
-        let note_start = |starting: &mut Option<u64>, copy_counted: &mut bool| -> bool {
-            if starting.is_none() {
-                *starting = std::fs::read_to_string(&log).ok().and_then(|t| starting_count(&t));
+        let (mut starting, mut last_cpu, mut reader) = (None::<u64>, 0u64, LogReader::default());
+        // Reads what the pass printed since the last look: its start line, and one result line for each test it finished (the proof of
+        // progress). True when the suite turns out to be empty.
+        let read_new = |starting: &mut Option<u64>, copy_counted: &mut bool, reader: &mut LogReader, flush: bool| -> bool {
+            for line in reader.new_lines(&log, flush) {
+                if starting.is_none() {
+                    *starting = starting_count(&line);
+                } else if is_result_line(&line) {
+                    st.finished[usize::from(k) - 1].fetch_add(1, Ordering::Relaxed);
+                }
             }
             match *starting {
                 Some(0) => {
@@ -263,7 +345,7 @@ fn load_loop(scope: &Scope, k: u8, p: &Plan, filter: &str, stop: &AtomicBool, st
             }
         };
         let code = wait_exit(scope, &mut held, stop, |h| {
-            // The tree's own CPU time is what proves the copy works (a hung one stands still); only growth is added.
+            // The tree's CPU time is only reported (a hung nextest still uses a little): progress is the test results above.
             if let Some(d) = h.process().and_then(paddock_proc::tree_cpu_time) {
                 let us = u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
                 if us > last_cpu {
@@ -271,7 +353,7 @@ fn load_loop(scope: &Scope, k: u8, p: &Plan, filter: &str, stop: &AtomicBool, st
                 }
                 last_cpu = us;
             }
-            note_start(&mut starting, &mut copy_counted)
+            read_new(&mut starting, &mut copy_counted, &mut reader, false)
         });
         st.alive.fetch_sub(1, Ordering::Relaxed);
         let Some(_code) = code else {
@@ -282,7 +364,7 @@ fn load_loop(scope: &Scope, k: u8, p: &Plan, filter: &str, stop: &AtomicBool, st
             break;
         };
         // A pass can end between two looks: its log still says whether it ran tests.
-        if note_start(&mut starting, &mut copy_counted) {
+        if read_new(&mut starting, &mut copy_counted, &mut reader, true) {
             return;
         }
         if starting.is_none() {
@@ -350,14 +432,14 @@ fn shared_groups<'a>(scope: &Scope, p: &Plan, groups: &'a [Group], out: &mut dyn
         let file = p.out.join(format!("list-{i}.txt"));
         let both = format!("({}) & ({})", p.filter, g.filter);
         // per-item: one `nextest list` for each test group the config names (a handful), to see whether the selection reaches it
-        let listed = File::create(&file).and_then(|f| f.try_clone().map(|c| (f, c)));
-        let code = match listed {
-            Ok(pair) => start(scope, p, &list_args(p, &both), Some(pair))
+        // Standard output only: cargo's `Finished ...` line is on standard error, and only lines of the shape `<binary-id> <test>` count.
+        let code = match File::create(&file) {
+            Ok(f) => start(scope, p, &list_args(p, &both), Some((f.into(), Stdio::null())))
                 .ok()
                 .and_then(|mut h| wait_exit(scope, &mut h, &AtomicBool::new(false), |_| false)),
             Err(_) => None,
         };
-        let any = std::fs::read_to_string(&file).is_ok_and(|t| t.lines().any(|l| !l.trim().is_empty()));
+        let any = std::fs::read_to_string(&file).is_ok_and(|t| listed_tests(&t) > 0);
         if code != Some(0) || any {
             say(
                 out,
@@ -441,7 +523,7 @@ pub fn run(p: &Plan, out: &mut dyn Write) -> Outcome {
         filter = config::load_filter(&p.filter, cfg.default_filter.as_deref(), &left_out);
         say(out, &format!("load: runs `{filter}`"));
     }
-    std::thread::scope(|ts| {
+    let outcome = std::thread::scope(|ts| {
         for k in 1..=p.copies {
             let (scope, filter, stop, state) = (&scope, &filter, &stop, &state);
             ts.spawn(move || load_loop(scope, k, p, filter, stop, state));
@@ -449,7 +531,22 @@ pub fn run(p: &Plan, out: &mut dyn Write) -> Outcome {
         let outcome = measure(&scope, p, &state, &stop, out);
         stop.store(true, Ordering::Relaxed);
         outcome
-    })
+    });
+    // How the scope ended its members, on this OS (the job log shows it: on Windows the kill-on-close job, on Unix the guardian).
+    let summary = scope.finish();
+    let count = |f: &dyn Fn(HowEnded) -> bool| summary.reports.iter().filter(|r| f(r.how)).count();
+    say(
+        out,
+        &format!(
+            "scope: {} processes started; {} had exited, {} were ended by the scope, {} could not be ended; {} guarded against this process dying",
+            summary.reports.len(),
+            count(&|h| matches!(h, HowEnded::Exited(_))),
+            count(&|h| matches!(h, HowEnded::Asked | HowEnded::Ended | HowEnded::Escaped)),
+            count(&|h| matches!(h, HowEnded::Remains)),
+            summary.reports.iter().filter(|r| r.guarded).count()
+        ),
+    );
+    outcome
 }
 
 /// The stress step beside the load, once the load is started: wait until each copy runs tests, run the selection, sample, report.
@@ -490,6 +587,7 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
     // Sampling beside the stress step.
     let sampling = AtomicBool::new(true);
     let cpu_at_start: Vec<u64> = state.cpu.iter().map(|c| c.load(Ordering::Relaxed)).collect();
+    let finished_at_start: Vec<u64> = state.finished.iter().map(|c| c.load(Ordering::Relaxed)).collect();
     let step = Instant::now();
     let (busy, alive_samples, code, alive_at_start, alive_at_end) = std::thread::scope(|ts| {
         let copies = usize::from(p.copies);
@@ -544,6 +642,10 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
         (busy, alive_samples, code, alive_at_start, alive_at_end)
     });
     let step_secs = step.elapsed();
+    if p.copies > 0 {
+        // One more look of the load's readers (they read every 200 ms) before the results seen during the step are counted.
+        std::thread::sleep(Duration::from_millis(450));
+    }
     stop.store(true, Ordering::Relaxed);
     let cpu = cpu_of(&busy);
     match cpu {
@@ -591,13 +693,19 @@ fn measure(scope: &Scope, p: &Plan, state: &LoadState, stop: &AtomicBool, out: &
         }
         for (k, before) in cpu_at_start.iter().enumerate().take(usize::from(p.copies)) {
             let grew = state.cpu[k].load(Ordering::Relaxed).saturating_sub(*before);
+            let done = state.finished[k].load(Ordering::Relaxed).saturating_sub(finished_at_start[k]);
             say(
                 out,
-                &format!("load copy {} used {} ms of CPU time during the stress step", k + 1, grew / 1000),
+                &format!(
+                    "load copy {} finished {done} tests and used {} ms of CPU time during the stress step",
+                    k + 1,
+                    grew / 1000
+                ),
             );
-            if grew == 0 {
+            // Progress is a test result, never CPU time: a hung nextest still uses a few ms of CPU every few seconds.
+            if done == 0 {
                 why.push(format!(
-                    "load copy {} used no CPU time during the stress step (hung or idle)",
+                    "load copy {} finished no test during the stress step (hung or idle)",
                     k + 1
                 ));
             }
@@ -720,6 +828,52 @@ mod tests {
         assert!(!present(0, 0), "no sample, no proof");
     }
 
+    /// Recorded output of the real tool (cargo-nextest 0.9.154, a probe project with the tests `a`, `b` (fails) and `c`; ER-33): the readers
+    /// of this module are fed the real shapes, not only the stand-ins' ones. `list` is `--message-format oneline`; the run is `nextest run`,
+    /// whose whole output is on standard error.
+    mod recorded {
+        use super::*;
+
+        const LIST_STDOUT: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-list.stdout");
+        const LIST_STDERR: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-list.stderr");
+        const LIST_NONE_STDOUT: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-list-none.stdout");
+        const LIST_NONE_STDERR: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-list-none.stderr");
+        const RUN: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-run.stderr");
+        const RUN_EMPTY: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-run-empty.stderr");
+
+        #[test]
+        fn a_real_list_counts_its_tests_and_cargos_finished_line_is_not_one() {
+            assert_eq!(listed_tests(LIST_STDOUT), 2);
+            assert_eq!(listed_tests(LIST_NONE_STDOUT), 0);
+            // The line the first version counted as a test: it is on standard error, and has the wrong shape even if it were not.
+            assert!(LIST_STDERR.contains("Finished") && LIST_NONE_STDERR.contains("Finished"));
+            assert_eq!(listed_tests(LIST_STDERR), 0, "{LIST_STDERR}");
+            assert_eq!(listed_tests(LIST_NONE_STDERR), 0);
+        }
+
+        #[test]
+        fn a_real_run_gives_its_start_its_results_and_an_empty_one_starts_zero() {
+            assert_eq!(starting_count(RUN), Some(3));
+            assert_eq!(starting_count(RUN_EMPTY), Some(0), "{RUN_EMPTY}");
+            // Three tests finished (PASS, PASS, FAIL); the summary repeats the FAIL line once more.
+            let results: Vec<&str> = RUN.lines().filter(|l| is_result_line(l)).collect();
+            assert_eq!(results.len(), 4, "{results:?}");
+            assert_eq!(RUN.lines().filter(|l| is_result_line(l) && l.contains("PASS")).count(), 2);
+            assert!(RUN_EMPTY.lines().all(|l| !is_result_line(l)));
+            // Lines that are not results.
+            for l in [
+                "    Starting 3 tests across 1 binary",
+                "  stdout ───",
+                "     Summary [   0.010s] 3 tests run: 2 passed, 1 failed, 0 skipped",
+            ] {
+                assert!(!is_result_line(l), "{l}");
+            }
+            // The failing test of a real run is found by the reader that lists a pass's failures.
+            let seen = crate::nextest_log::seen(RUN).unwrap();
+            assert_eq!(seen.failed.into_iter().collect::<Vec<_>>(), ["nxp b"]);
+        }
+    }
+
     #[cfg(unix)]
     mod run {
         use super::*;
@@ -727,9 +881,14 @@ mod tests {
 
         /// A stand-in `cargo` that is a shell script: `build`, `stress` and `load` are the bodies for the three kinds of call.
         fn fake(dir: &Path, build: &str, stress: &str, load: &str) -> PathBuf {
+            fake_with_list(dir, build, stress, load, "exit 0")
+        }
+
+        /// [`fake`] with a body for the `nextest list` calls too.
+        fn fake_with_list(dir: &Path, build: &str, stress: &str, load: &str, list: &str) -> PathBuf {
             let path = dir.join("fake-cargo");
             let text = format!(
-                "#!/bin/sh\ncase \" $* \" in\n*\" --no-run \"*) {build};;\n*\" list \"*) exit 0;;\n*\" --stress-count \"*) {stress};;\n*) {load};;\nesac\n"
+                "#!/bin/sh\ncase \" $* \" in\n*\" --no-run \"*) {build};;\n*\" list \"*) {list};;\n*\" --stress-count \"*) {stress};;\n*) {load};;\nesac\n"
             );
             std::fs::write(&path, text).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -745,30 +904,34 @@ mod tests {
             }
         }
 
+        fn lines_of(said: &str, prefix: &str) -> String {
+            said.lines().filter(|l| l.starts_with(prefix)).collect::<Vec<_>>().join("\n")
+        }
+
         fn lines(out: Vec<u8>) -> Vec<String> {
             String::from_utf8(out).unwrap().lines().map(String::from).collect()
         }
 
-        /// A shell loop that uses CPU time for a while (the proof a load copy works is its tree's own CPU time).
-        const BURN: &str = "i=0; while [ $i -lt 120000 ]; do i=$((i+1)); done";
+        /// A load that works: a started suite and one finished test every 100 ms (the progress the command looks for).
+        const WORKING_LOAD: &str = "echo '     Starting 3 tests across 1 binary'; n=0; while [ $n -lt 600 ]; do n=$((n+1)); \
+             echo \"        PASS [   0.001s] ($n/600) pkg::bin t$n\"; sleep 0.1; done";
 
-        /// The load runs passes of the rest of the suite while the stress step waits for the third one to start and burn; a test that
+        /// The load runs passes of the rest of the suite while the stress step waits for the third one to start and work; a test that
         /// failed in a pass that completed is listed with its copy and pass and its log is kept; the stress run's exit code is the command's.
         #[test]
         fn a_load_that_runs_passes_beside_the_stress_run_names_what_failed_in_it() {
             let d = tempfile::tempdir().unwrap();
-            let (count, burned) = (d.path().join("count"), d.path().join("burned"));
+            let (count, marker) = (d.path().join("count"), d.path().join("marker"));
             let load = format!(
                 "echo x >> {c}; echo '     Starting 3 tests across 1 binary'; echo '        FAIL [   0.100s] (1/3) pkg::bin load_test'; \
-                 if [ \"$(wc -l < {c})\" -ge 3 ]; then {BURN}; touch {b}; sleep 60; fi",
+                 if [ \"$(wc -l < {c})\" -ge 3 ]; then touch {m}; {WORKING_LOAD}; fi",
                 c = count.display(),
-                b = burned.display()
+                m = marker.display()
             );
-            // Hang guard of the test's own wait: 600 looks of 100 ms, not a verdict on speed. The pause after the marker lets the load's
-            // CPU time be read once more before the stress step ends.
+            // Hang guard of the test's own wait: 600 looks of 100 ms, not a verdict on speed. The pause lets the load finish tests.
             let stress = format!(
-                "echo 'STRESS OUTPUT'; i=0; while [ ! -f {b} ] && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.1; done; sleep 0.7; exit 0",
-                b = burned.display()
+                "echo 'STRESS OUTPUT'; i=0; while [ ! -f {m} ] && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.1; done; sleep 1; exit 0",
+                m = marker.display()
             );
             let prog = fake(d.path(), "exit 0", &stress, &load);
             let mut out = Vec::new();
@@ -783,6 +946,7 @@ mod tests {
             );
             assert!(said.contains("stress-load: load failure: pkg::bin load_test"), "{said}");
             assert!(said.contains("stress-load: cpu busy:"), "{said}");
+            assert!(said.contains("stress-load: scope: "), "{said}");
             assert!(said.contains("stress-load: load running: yes"), "{said}");
             assert_eq!(o.code, 0, "{said}");
             let kept = d.path().join("out/load-1-pass-1.log");
@@ -792,18 +956,25 @@ mod tests {
             );
         }
 
-        /// The load's own tree must use CPU time during the stress step: a copy that printed `Starting` and then hangs gives a stress run
-        /// that is not measured (the control of the test above, which differs only in the burn).
+        /// Progress is a finished test, not CPU time: a real nextest whose one test hangs still uses a little CPU every few seconds. The
+        /// stand-in does the same, so a CPU floor would count it; it finished no test during the step, so the run is not measured. The
+        /// control is the test above, which differs only in the finished tests.
         #[test]
-        fn a_load_that_hangs_without_using_cpu_is_not_measured() {
+        fn a_load_whose_test_hangs_but_burns_a_little_cpu_is_not_measured() {
             let d = tempfile::tempdir().unwrap();
-            let load = "echo '     Starting 3 tests across 1 binary'; sleep 60";
-            let prog = fake(d.path(), "exit 0", "sleep 0.5; exit 0", load);
+            let load = "echo '     Starting 3 tests across 1 binary'; echo '        PASS [   0.001s] (1/3) pkg::bin first'; \
+                        while true; do i=0; while [ $i -lt 3000 ]; do i=$((i+1)); done; sleep 0.2; done";
+            let prog = fake(d.path(), "exit 0", "sleep 1; exit 0", load);
             let mut out = Vec::new();
             let o = run(&plan_in(d.path(), prog, 1), &mut out);
             let said = lines(out).join("\n");
             assert_eq!(o.code, 6, "{said}");
-            assert!(said.contains("load running: no (") && said.contains("used no CPU time"), "{said}");
+            assert!(
+                said.contains("load running: no (") && said.contains("finished no test during the stress step"),
+                "{said}"
+            );
+            // It did use CPU: the report says how much, and the verdict does not rest on it.
+            assert!(said.contains("finished 0 tests and used "), "{said}");
         }
 
         /// A selection that covers the workspace leaves a load of 0 tests: `Starting 0 tests` is not measured, and the stress run never starts.
@@ -829,6 +1000,50 @@ mod tests {
             assert!(!started.exists(), "the stress run must not start without a load");
         }
 
+        /// A stress step shorter than one interval has no CPU sample and is still measured; the stand-in load works throughout.
+        #[test]
+        fn a_step_shorter_than_one_interval_needs_no_cpu_sample() {
+            let d = tempfile::tempdir().unwrap();
+            let prog = fake(d.path(), "exit 0", "sleep 1; exit 0", WORKING_LOAD);
+            let mut out = Vec::new();
+            let o = run(&plan_in(d.path(), prog, 1), &mut out);
+            let said = lines(out).join("\n");
+            assert_eq!(o.code, 0, "{said}");
+        }
+
+        /// A test group the selection shares a test with is left out of the load; one it does not reach stays in. The stand-in `list` prints
+        /// cargo's `Finished` line on standard error for every call (as the real one does), so a group is never dropped because of it.
+        #[test]
+        fn a_group_the_selection_reaches_is_left_out_of_the_load_and_one_it_does_not_reach_stays() {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join(".config")).unwrap();
+            std::fs::write(
+                d.path().join(".config/nextest.toml"),
+                "[[profile.default.overrides]]\nfilter = \"test(/^shared::/)\"\ntest-group = \"g-shared\"\n\
+                 [[profile.default.overrides]]\nfilter = \"test(/^other::/)\"\ntest-group = \"g-other\"\n\
+                 [profile.ci]\ndefault-filter = \"not (test(/^queue::/))\"\n",
+            )
+            .unwrap();
+            let list = "case \" $* \" in *shared::*) echo 'pkg::bin shared::t';; esac; \
+                        echo '    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.1s' >&2; exit 0";
+            let prog = fake_with_list(d.path(), "exit 0", "sleep 1; exit 0", WORKING_LOAD, list);
+            let mut out = Vec::new();
+            let o = run(&plan_in(d.path(), prog, 1), &mut out);
+            let said = lines(out).join("\n");
+            assert_eq!(o.code, 0, "{said}");
+            assert!(said.contains("test group g-shared is left out of the load"), "{said}");
+            assert!(
+                !said.contains("test group g-other is left out"),
+                "a group the selection does not reach stays: {said}"
+            );
+            let runs = lines_of(&said, "stress-load: load: runs ");
+            assert!(runs.contains("not (test(/^shared::/))") && !runs.contains("other::"), "{runs}");
+            assert!(
+                runs.contains("(not (test(/^queue::/)))"),
+                "the ci default filter is applied: {runs}"
+            );
+        }
+
         #[test]
         fn starting_counts_are_read_from_a_nextest_log() {
             assert_eq!(starting_count("   Compiling x\n     Starting 1 test across 1 binary\n"), Some(1));
@@ -838,26 +1053,6 @@ mod tests {
             );
             assert_eq!(starting_count("     Starting 0 tests across 0 binaries"), Some(0));
             assert_eq!(starting_count("Starting the build\nno tests"), None);
-        }
-
-        /// A stress step shorter than one interval has no CPU sample and is still measured; the stand-in load works throughout.
-        #[test]
-        fn a_step_shorter_than_one_interval_needs_no_cpu_sample() {
-            let d = tempfile::tempdir().unwrap();
-            let burned = d.path().join("burned");
-            let load = format!(
-                "echo '     Starting 3 tests across 1 binary'; {BURN}; touch {}; sleep 60",
-                burned.display()
-            );
-            let stress = format!(
-                "i=0; while [ ! -f {b} ] && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.1; done; sleep 0.7; exit 0",
-                b = burned.display()
-            );
-            let prog = fake(d.path(), "exit 0", &stress, &load);
-            let mut out = Vec::new();
-            let o = run(&plan_in(d.path(), prog, 1), &mut out);
-            let said = lines(out).join("\n");
-            assert_eq!(o.code, 0, "{said}");
         }
 
         /// A load that ends without running a test (a broken build or config) is not measured: exit 6, "load running: no", and the stress

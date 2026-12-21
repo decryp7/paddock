@@ -57,9 +57,9 @@ The runner is held for the build plus the longer of the stress iterations and on
 ## Round 1 review fixes (what the command checks before it calls a load present)
 - A copy counts only once a pass has printed `Starting <n> tests` with n above 0. `Starting 0 tests` (a selection that covers the whole
   workspace leaves nothing to load) is `not measured: the rest of the suite is empty`, exit 6, and the stress step is not started.
-- A load copy must use CPU time: the CPU time of each copy's process tree (`paddock_proc::tree_cpu_time` on the held child, read every
-  200 ms, growth only) must grow during the stress step. A hung copy stands still and the run is not measured. The host's CPU share
-  (sysinfo) stays a report, not a proof.
+- A load copy counts only if it finishes tests during the stress step: its own output must show result lines (`PASS`, `FAIL`, ...)
+  between the step's start and end. Progress is a result, not CPU time: the real nextest uses a few ms of CPU every few seconds while a
+  test hangs, so a CPU floor would count a hung copy (round 2 review). The tree's CPU time (`paddock_proc::tree_cpu_time`) is only reported.
 - No CPU sample in a stress step of one interval (2 s) or more is `not measured`, with the reason in the `load running: no (...)` line; a
   shorter step is allowed no sample and says so.
 - The build, the `nextest list` calls, the load and the stress run are children of one `paddock_proc::scope::Scope` (ADR 0119): the
@@ -69,7 +69,12 @@ The runner is held for the build plus the longer of the stress iterations and on
   from the workspace's nextest config (`stress_load_config`).
 - A test group (`test-group` overrides of the `default` and `ci` profiles) only excludes inside one nextest process, so the load must not
   run a member of a group the selection also reaches: for each group `nextest list -E '(selection) & (group filter)'` is asked and a group
-  that shares a test (or whose list cannot be read) is left out of the load, with a line saying so.
+  that shares a test (or whose list cannot be read) is left out of the load, with a line saying so. Only the list's standard output is read
+  (cargo's `Finished` line is on standard error) and only lines of the shape `<binary-id> <test>` count.
+- Each output reader is fed recorded real output of cargo-nextest 0.9.154 (`tests/fixtures/stress_load/`: list, run start, PASS/FAIL lines,
+  an empty run), not only stand-in text (ER-33).
+- Every run ends with `stress-load: scope: N processes started; ... ended by the scope ...; ... guarded`, so the job log of the Windows control
+  run shows the scope (kill-on-close job) ending there; the SIGKILL test is Unix only.
 - The logs of failing load passes are kept as `load-<k>-pass-<n>.log` (at most 5 a copy, 4 MiB each).
 - `run-test`'s wait is a function (`run_test::watch`) with a scripted-server test: a landing ends the run through its own cancel URL and
   nothing else; no landing means the reader's verdict; a green read without its load is `not measured`.
