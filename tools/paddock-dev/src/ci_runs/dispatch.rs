@@ -434,7 +434,7 @@ pub fn yield_to_trains(
     let before = clock.elapsed();
     let mut client = Client::new(http, target.server, target.repo, target.token);
     // A workflow file that cannot be classified waits for runs of its own workflow only, as before.
-    let wanted = classes_of(&req.workflow, read).unwrap_or_default();
+    let wanted = narrowed_by_os_input(classes_of(&req.workflow, read).unwrap_or_default(), req, read);
     let mut probe = TrainFirstProbe {
         client: &mut client,
         workflow: req.workflow.clone(),
@@ -468,6 +468,21 @@ pub fn yield_to_trains(
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
         Outcome::Failed { detail, .. } => Err(detail),
     }
+}
+
+/// The classes a dispatch needs when its workflow picks the runner from its own `os` input (`runs-on` over `inputs.os`, as `run-test.yml`
+/// does): the class of the value sent, so a Linux stress run shares no single-machine class and never waits for a landing. A workflow
+/// that does not read `inputs.os`, or a request with no `os`, keeps every class the workflow can use (fail closed).
+fn narrowed_by_os_input(all: BTreeSet<RunnerClass>, req: &Request, read: ReadWorkflow<'_>) -> BTreeSet<RunnerClass> {
+    let Some((_, os)) = req.inputs.iter().find(|(k, _)| k == "os") else {
+        return all;
+    };
+    if !read(&req.workflow).is_some_and(|t| t.contains("inputs.os")) {
+        return all;
+    }
+    let mut only = BTreeSet::new();
+    classify_all(std::slice::from_ref(os), &mut only);
+    all.intersection(&only).copied().collect()
 }
 
 /// A dispatch that asked for the nightly's quiet window ([`Request::quiet`]) and falls in it waits until it ends (user decision 390), on
@@ -901,6 +916,10 @@ mod tests {
             "mac.yml" => Some("jobs:\n  t:\n    runs-on: macos-latest\n".into()),
             "mac2.yml" => Some("jobs:\n  t:\n    runs-on: [self-hosted, macos]\n".into()),
             "linux.yml" => Some("jobs:\n  t:\n    runs-on: ubuntu-latest\n".into()),
+            "osinput.yml" => Some(
+                "jobs:\n  t:\n    strategy:\n      matrix:\n        os: [\"${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'macos' && 'macos-latest' || 'ubuntu-latest' }}\"]\n    runs-on: ${{ matrix.os }}\n"
+                    .into(),
+            ),
             "matrix.yml" => Some(
                 "jobs:\n  t:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    runs-on: ${{ matrix.os }}\n"
                     .into(),
@@ -1329,6 +1348,33 @@ mod tests {
         let mut http = Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
         let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/run-test/x");
         assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+    }
+
+    /// A `run-test` dispatch picks its runner from its `os` input: a Linux one shares no class with a landing and goes at once; a Windows
+    /// one waits; a workflow that does not read `inputs.os` keeps all its classes even when an `os` is sent.
+    #[test]
+    fn a_stress_runs_classes_come_from_its_os_input() {
+        let landing = || Script::new(vec![run_of(11400, "planned.yml", "refs/heads/train/2026-12-22-a", "queued")]);
+        let go_os = |http: &mut Script, wf: &str, os: &str| {
+            let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
+            let req = parse_request(wf, "refs/heads/run-test/x", &[format!("os={os}")], "1m", Some("15s")).unwrap();
+            let target = Target {
+                server: SERVER,
+                repo: REPO,
+                token: "secret-token",
+            };
+            let r = yield_to_trains(http, &target, &req, &files, &mut clock, &mut log, None);
+            (r, String::from_utf8(log).unwrap())
+        };
+        let (r, log) = go_os(&mut landing(), "osinput.yml", "linux");
+        assert!(matches!(r, Ok(Ok(d)) if d.is_zero()), "a Linux stress run does not wait: {log}");
+        let (r, log) = go_os(&mut landing(), "osinput.yml", "windows");
+        assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "a Windows one does: {log}");
+        let (r, log) = go_os(&mut landing(), "matrix.yml", "linux");
+        assert!(
+            matches!(r, Ok(Err(Dispatched::StillBusy { .. }))),
+            "a workflow that ignores inputs.os keeps its classes: {log}"
+        );
     }
 
     #[test]
