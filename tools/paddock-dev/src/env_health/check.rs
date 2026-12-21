@@ -42,7 +42,8 @@ pub struct Kept {
 /// What pruning needs from the machine, so a test can give it a fake.
 pub trait Ground {
     /// The kept build folders this machine can name, without sizes.
-    fn kept(&mut self) -> Vec<Kept>;
+    /// An error when they cannot be listed: "none found" and "could not look" are not the same answer (ER-33).
+    fn kept(&mut self) -> Result<Vec<Kept>, String>;
     /// The bytes in a folder (the larger of allocated and apparent size).
     fn size_of(&mut self, path: &Path) -> u64;
     /// How full the disk is now, percent.
@@ -117,14 +118,17 @@ pub fn run(reading: &Reading, c: &Config, ground: &mut dyn Ground, prune: bool, 
     };
     if name_from.is_some_and(|from| disk_level >= from) {
         // Sizes only now: walking a 22 GiB folder is not free, and an ok disk needs none.
-        let mut sized: Vec<(PathBuf, u64)> = ground
-            .kept()
-            .into_iter()
-            .map(|k| (k.path.clone(), ground.size_of(&k.path)))
-            .collect();
-        sized.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        sized.truncate(NAMED);
-        out.biggest = sized;
+        match ground.kept() {
+            Ok(kept) => {
+                let mut sized: Vec<(PathBuf, u64)> = kept.into_iter().map(|k| (k.path.clone(), ground.size_of(&k.path))).collect();
+                sized.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                sized.truncate(NAMED);
+                out.biggest = sized;
+            }
+            Err(e) => out.notes.push(format!(
+                "the kept build folders could not be listed ({e}): not measured, so none are named"
+            )),
+        }
     }
     if disk_level == Level::Emergency && prune {
         emergency_prune(c, ground, &mut out);
@@ -139,7 +143,15 @@ enum Step {
 }
 
 fn emergency_prune(c: &Config, ground: &mut dyn Ground, out: &mut Outcome) {
-    let mut kept = ground.kept();
+    let mut kept = match ground.kept() {
+        Ok(k) => k,
+        Err(e) => {
+            out.notes.push(format!(
+                "the kept build folders could not be listed ({e}): not measured, so nothing was pruned"
+            ));
+            return;
+        }
+    };
     kept.sort_by(|a, b| a.last_used.cmp(&b.last_used).then_with(|| a.path.cmp(&b.path)));
     let others = || kept.iter().filter(|k| !k.own && !k.in_use);
     let own = || kept.iter().filter(|k| k.own);
@@ -206,6 +218,18 @@ pub fn check_machine(
 ) -> Outcome {
     let reading = machine.read(disk_path);
     run(&reading, c, ground, prune, name_from)
+}
+
+/// One short line for what was read and is fine, so a reader of a job's log can tell `ok` from `not looked at` (`health check` prints it;
+/// a heavy step does not).
+pub fn ok_line(o: &Outcome) -> Option<String> {
+    let ok: Vec<String> = o
+        .findings
+        .iter()
+        .filter(|f| f.item.in_a_job_line() && f.level == Level::Ok)
+        .map(|f| format!("{} {}", f.item.name(), f.text))
+        .collect();
+    (!ok.is_empty()).then(|| format!("health: ok: {}", ok.join("; ")))
 }
 
 /// The lines of an outcome: warnings as `::warning::` annotations (CI shows them), the rest plain. Only what needs a person is

@@ -5985,6 +5985,11 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
   test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
 
+- **A checkout that lost the server is infra, and a shared checkout action is not built (run 11269, 2026-12-20; decisions of the coordinator):** git's lazy
+  fetch of the blobs inside `git checkout` is one request that `actions/checkout` does not retry; the rerun table of `ci_runs/infra.rs` now settles
+  it for the rerun and for the landing (one job's rerun, not a second full run). A shared action would live in the repository it fetches, so it
+  does not exist before the checkout, and the measured gain of the other options is small (docs/benchmarks.md, "Checkout split of run 11271").
+
 ## A wait ended on five failed looks while the server was only slow (2026-12-21, fix/wait-survives-slow-server, ER-12, ER-21, ER-27)
 - **What happened.** Landing 53's `wait --ci-run 11228` ended "not measured" after five looks that each timed out after 20 s (about 2m55s of failed looks, 17m57s into
   the wait); Gitea's healthz and version answered at once while every read of the repository took up to 28 s (00:01 to 00:10), and the reads worked again about two minutes later.
