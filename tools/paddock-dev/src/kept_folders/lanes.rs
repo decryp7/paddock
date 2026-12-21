@@ -18,6 +18,29 @@ pub fn lane_name(k: usize) -> String {
     format!("{LANE_PREFIX}{k}")
 }
 
+/// The prefix of a landing slot's folder name (`land-1`, `land-2`; `./dev land`, `land::slot`): a number after it, so `land-main` is none.
+const LAND_PREFIX: &str = "land-";
+
+/// The folder name of landing slot `k`.
+pub fn land_slot_name(k: usize) -> String {
+    format!("{LAND_PREFIX}{k}")
+}
+
+/// The slot index of a worktree folder named [`land_slot_name`], else `None`.
+pub fn land_slot_index(dir: &Path) -> Option<usize> {
+    dir.file_name()?.to_str()?.strip_prefix(LAND_PREFIX)?.parse().ok()
+}
+
+/// The lock file of landing slot `k`: beside the lanes', under the git folder every worktree shares.
+pub fn land_lock_path(repo: &Repo, k: usize) -> PathBuf {
+    repo.common_dir.join("paddock").join("land").join(format!("slot-{k}.lock"))
+}
+
+/// The record of landing slot `k` (`slot-<k>.record`): what its last user did there, read only by `land::slot`; the lock decides, never this file.
+pub fn land_record_path(repo: &Repo, k: usize) -> PathBuf {
+    land_lock_path(repo, k).with_extension("record")
+}
+
 /// The lane index of a worktree folder named [`lane_name`], else `None` (any other worktree).
 pub fn lane_index(dir: &Path) -> Option<usize> {
     dir.file_name()?.to_str()?.strip_prefix(LANE_PREFIX)?.parse().ok()
@@ -66,7 +89,7 @@ pub fn kept_builds(lane: &Path, dev_targets: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Whether a `merge ready-check` run holds a worktree's lane.
+/// Whether a run holds a worktree's lane or landing slot (`merge ready-check`, `land`).
 pub enum Hold {
     /// The worktree is not a lane (or is gone).
     NotALane,
@@ -79,11 +102,18 @@ pub enum Hold {
 /// Takes the lane lock of the worktree at `dir` when it is a lane, without waiting. An error says why it could not be told (a caller
 /// counts that as held, ER-33).
 pub fn hold(dir: &Path) -> Result<Hold, String> {
-    let Some(k) = lane_index(dir).filter(|_| dir.exists()) else {
+    // The name first: only a lane or a slot needs the repository (no git start for any other folder).
+    let (lane, slot) = (lane_index(dir), land_slot_index(dir));
+    if (lane.is_none() && slot.is_none()) || !dir.exists() {
         return Ok(Hold::NotALane);
-    };
+    }
     let repo = Repo::discover(dir).map_err(|e| e.to_string())?;
-    match InstanceLock::claim(&lock_path(&repo, k)) {
+    let lock = match (lane, slot) {
+        (Some(k), _) => lock_path(&repo, k),
+        (None, Some(k)) => land_lock_path(&repo, k),
+        (None, None) => return Ok(Hold::NotALane),
+    };
+    match InstanceLock::claim(&lock) {
         Ok(Claim::Acquired(l)) => Ok(Hold::Taken(l)),
         Ok(Claim::Held) => Ok(Hold::Held),
         Ok(Claim::Unsupported) => Err("the lane's lock cannot be taken on this file system".into()),

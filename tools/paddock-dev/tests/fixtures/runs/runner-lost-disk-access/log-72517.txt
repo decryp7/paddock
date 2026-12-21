@@ -1,4 +1,25 @@
 2026-12-14T23:16:07.2597387Z Job: e2e
+2026-12-14T23:16:08.2171307Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:16:17.6959797Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-14T23:16:17.7085413Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:16:17.7198228Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-14T23:16:17.8030069Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-14T23:16:18.3811249Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "2764b5657c953b987921b3d4600ed864db267610"
+2026-12-14T23:16:18.4359897Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-14T23:16:18.6408561Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "" ""
+2026-12-14T23:16:30.3306133Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "miss" "true" "" "" ""
+2026-12-14T23:16:30.4398988Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-14T23:16:30.7632746Z ::group::Run ./.gitea/actions/node-caches
+2026-12-14T23:16:30.7730385Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:16:30.8096622Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-14T23:16:31.0591038Z ::group::Run echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
+2026-12-14T23:16:31.2019654Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-14T23:16:33.3148796Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-14T23:16:33.5344884Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-14T23:16:33.6568906Z ::group::Run (cd ../../.. && npm ci)
+2026-12-14T23:17:18.2281067Z ::group::Run (cd ../../.. && npm run build -w ui)
+2026-12-14T23:17:50.4685558Z ::group::Run npx ng build
+2026-12-14T23:18:20.4954185Z ::group::Run npx playwright test --shard=2/4 
 2026-12-14T23:18:24.0252178Z Running 356 tests using 2 workers, shard 2 of 4
 2026-12-14T23:31:12.1420436Z   8 skipped
 2026-12-14T23:31:12.1420682Z   348 passed (12.8m)
