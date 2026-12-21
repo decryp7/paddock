@@ -1489,6 +1489,13 @@ mod tests {
         let main = git_in(dir, &["rev-parse", "main"]);
         let x = git_in(dir, &["rev-parse", "fix/x"]);
         let cleared = &x[..10];
+        // The message `land` writes for `branch`: the subject and trailers of its spec, as `merge_main` builds them.
+        let message = |branch: &str| {
+            format!(
+                "Merge origin/main ({}) into {branch}\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}\n",
+                &main[..9]
+            )
+        };
         git_in(dir, &["checkout", "-q", "fix/x"]);
         // The pure merge, as `land` makes it.
         git_in(
@@ -1534,11 +1541,29 @@ mod tests {
         git_in(dir, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
         std::fs::write(dir.join("smuggled.txt"), "not in either parent\n").unwrap();
         git_in(dir, &["add", "-A"]);
-        git_in(dir, &["commit", "-qm", &format!("Merge origin/main ({}) into fix/x", &main[..9])]);
+        git_in(dir, &["commit", "-qm", &message("fix/x")]);
         let edited = git_in(dir, &["rev-parse", "HEAD"]);
         assert!(
             !p.merges_cleared(&edited, cleared, &main, "fix/x").unwrap(),
             "an edit folded into the merge"
+        );
+        // The merge made the other way round (main first, the cleared commit second) is the same merge.
+        git_in(dir, &["checkout", "-q", "-B", "reversed", "main"]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", &message("fix/x"), &x]);
+        let reversed = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            p.merges_cleared(&reversed, cleared, &main, "fix/x").unwrap(),
+            "the cleared commit as the second parent"
+        );
+        // Two parents that do not merge cleanly (fix/y and main both change a.txt) are no clean merge, and that is an answer, not an error.
+        let y = git_in(dir, &["rev-parse", "fix/y"]);
+        git_in(dir, &["checkout", "-q", "-B", "conflicting", &y]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-s", "ours", "-m", &message("fix/y"), "main"]);
+        let conflicting = git_in(dir, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            p.merges_cleared(&conflicting, &y, &main, "fix/y"),
+            Ok(false),
+            "a merge of parents that conflict"
         );
         // A merge of a commit main does not hold (a branch of its own).
         git_in(dir, &["checkout", "-q", "-B", "other", &x]);
@@ -1604,7 +1629,15 @@ mod tests {
             spec_msg.replace("Member: main\n", "Member: fix/z\n"),
             spec_msg.replace(main, "ffffffffffff"),
             spec_msg.replace("Paddock-Member:", "paddock-member:"),
+            format!("{}Reverted: a.txt: why\n", spec_msg.trim_end()),
         ];
+        // A main commit of fewer than nine characters names nothing (the subject carries nine); nine is the shortest that does.
+        let short8 = &main[..8];
+        let short_msg = format!("Merge origin/main ({short8}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {short8}\n");
+        assert!(!is_lands_merge_message(&short_msg, "fix/x", short8), "eight characters");
+        let nine = &main[..9];
+        let nine_msg = format!("Merge origin/main ({nine}) into fix/x\n\nPaddock-Member: main\nPaddock-Sync-Sha: {nine}\n");
+        assert!(is_lands_merge_message(&nine_msg, "fix/x", nine), "nine characters");
         for bad in &bad_cases {
             assert!(!is_lands_merge_message(bad, "fix/x", main), "{bad:?}");
         }
