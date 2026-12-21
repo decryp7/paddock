@@ -495,11 +495,11 @@ mod tests {
         let name = dir.path().join("s.sock").to_string_lossy().into_owned();
         let mut listener =
             Listener::bind_fixed(&name, &crate::endpoint::Access::system_for_all_users()).unwrap();
-        let ok = Stream::connect_expecting(&name, Duration::from_secs(5), me).unwrap();
+        let ok = Stream::connect_expecting(&name, paddock_testkit::HANG_GUARD, me).unwrap();
         drop(ok);
-        assert!(listener.accept(Duration::from_secs(5)).is_ok());
+        assert!(listener.accept(paddock_testkit::HANG_GUARD).is_ok());
         // The same server, expected to be another account: refused after the folder check, naming the owner.
-        let e = Stream::connect_expecting(&name, Duration::from_secs(5), me.wrapping_add(1))
+        let e = Stream::connect_expecting(&name, paddock_testkit::HANG_GUARD, me.wrapping_add(1))
             .err()
             .unwrap();
         assert!(

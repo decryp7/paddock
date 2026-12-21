@@ -57,17 +57,17 @@ fn connect_loopback_does_the_handshake_and_the_connection_lists_and_calls_tools(
         .call_tool(
             "echo",
             json!({"text": "hello"}),
-            Some(Duration::from_secs(10)),
+            Some(paddock_testkit::HANG_GUARD),
         )
         .unwrap();
     assert_eq!(out.text(), "hello");
     // A tool that fails is a result with is_error, not a client error.
     let boom = conn
-        .call_tool("boom", json!({}), Some(Duration::from_secs(10)))
+        .call_tool("boom", json!({}), Some(paddock_testkit::HANG_GUARD))
         .unwrap();
     assert!(boom.is_error, "{boom:?}");
     // An unknown tool is the server's protocol error, with its message.
-    match conn.call_tool("nope", json!({}), Some(Duration::from_secs(10))) {
+    match conn.call_tool("nope", json!({}), Some(paddock_testkit::HANG_GUARD)) {
         Err(ClientError::Rpc { code, .. }) => assert_eq!(code, -32602),
         other => panic!("{other:?}"),
     }
@@ -186,6 +186,7 @@ fn a_listener_that_accepts_and_never_answers_ends_at_the_answer_limit() {
         let _ = hold.recv();
     });
     let limits = ConnectLimits {
+        // clock: expires — a peer that holds the connection and never answers: the answer limit is the whole subject
         answer: Duration::from_millis(50),
         ..ConnectLimits::default()
     };
@@ -292,11 +293,11 @@ fn owned_listener(dir: &std::path::Path, owner: &std::process::Child) -> std::ne
     listener
 }
 
-/// Limits far above any wait a test should reach: only the owner's end can finish the handshake early, so a client that does not
-/// look at its owner takes the whole of it.
+/// Limits at the hang bound: only the owner's end can finish the handshake early, so a client that does not look at its owner
+/// ends with `NoAnswer` (the limit spent), never with `NotOpen`, which is what the tests below assert.
 const LONG: ConnectLimits = ConnectLimits {
-    connect: Duration::from_secs(30),
-    answer: Duration::from_secs(30),
+    connect: paddock_testkit::HANG_GUARD,
+    answer: paddock_testkit::HANG_GUARD,
 };
 
 /// The owner is killed while its port holds the connection and has not answered the key. `close_socket` says whether the dying
@@ -327,20 +328,13 @@ fn killed_while_the_key_is_unanswered(close_socket: bool) {
         .unwrap();
     owner.kill().unwrap();
     owner.wait().unwrap();
-    let killed = std::time::Instant::now();
     if close_socket {
         end.send(()).unwrap();
     }
     let err = client.join().unwrap();
-    let waited = killed.elapsed();
     let _ = end.send(());
     peer.join().unwrap();
     assert_eq!(err, Some(ConnectError::NotOpen { app: "Demo".into() }));
-    // conformance: hang-guard (the limits are 30 s; the client looks at its owner every 100 ms)
-    assert!(
-        waited < Duration::from_secs(10),
-        "the client waited {waited:?} for an app that was gone"
-    );
 }
 
 #[test]
@@ -362,7 +356,6 @@ fn a_stale_file_of_a_killed_owner_answers_without_touching_its_port() {
     let listener = owned_listener(dir.path(), &owner);
     owner.kill().unwrap();
     owner.wait().unwrap();
-    let started = std::time::Instant::now();
     let err = connect_loopback_with(&discovery_path(dir.path()), "pmk_x", LONG).unwrap_err();
     assert_eq!(
         err,
@@ -370,11 +363,11 @@ fn a_stale_file_of_a_killed_owner_answers_without_touching_its_port() {
             app: "The app".into()
         }
     );
-    // conformance: hang-guard (nothing is contacted: the 30 s limits would be spent otherwise)
+    // Nothing was contacted: a connection to the port would sit in its backlog, where a look at the listener finds it.
+    listener.set_nonblocking(true).unwrap();
     assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the port was contacted"
     );
     drop(listener);
 }
@@ -394,7 +387,6 @@ fn a_killed_owner_that_is_not_collected_yet_reads_as_not_open_at_once() {
     while !id.has_ended() {
         std::thread::yield_now();
     }
-    let started = std::time::Instant::now();
     let err = connect_loopback_with(&discovery_path(dir.path()), "pmk_x", LONG).unwrap_err();
     assert_eq!(
         err,
@@ -402,11 +394,11 @@ fn a_killed_owner_that_is_not_collected_yet_reads_as_not_open_at_once() {
             app: "The app".into()
         }
     );
-    // conformance: hang-guard (nothing is contacted: the 30 s limits would be spent otherwise)
+    // Nothing was contacted: a connection to the port would sit in its backlog, where a look at the listener finds it.
+    listener.set_nonblocking(true).unwrap();
     assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the port was contacted"
     );
     owner.wait().unwrap();
     drop(listener);
