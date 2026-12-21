@@ -12,7 +12,7 @@
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
 use super::slot;
-use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Released, Rule54};
+use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, RecordStart, Released, Rule54, preflight};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -645,6 +645,29 @@ impl Ports for Real {
                 why.join("; ")
             )),
         }
+    }
+
+    fn preflight(&mut self, branches: &[String]) -> Result<Vec<preflight::Line>, String> {
+        let main = self.fetch()?;
+        let mut queue = Vec::new();
+        for b in branches {
+            queue.push((b.clone(), self.head(b)?));
+        }
+        let root = self.root.clone();
+        let git = crate::git::Git::new(&root);
+        let mut merge = |a: &str, b: &str| preflight::git_merge(&git, a, b);
+        Ok(preflight::pairwise(&main, &queue, &mut merge))
+    }
+
+    fn record_start(&mut self, branch: &str) -> Result<RecordStart, String> {
+        let head = self.head(branch)?;
+        let root = self.root.clone();
+        let range = format!("refs/remotes/origin/main..{head}");
+        let log = self.git_list("first-commit", &root, &["log", "--reverse", "--format=%aI", &range])?;
+        Ok(RecordStart {
+            head,
+            first_commit_at: log.lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()),
+        })
     }
 
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {

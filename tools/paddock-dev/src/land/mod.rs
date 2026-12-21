@@ -39,7 +39,9 @@
 //! start and an end event with one id and UTC times ([`events`], ER-27).
 
 pub mod events;
+pub mod preflight;
 pub mod real;
+pub mod records;
 pub mod slot;
 #[cfg(test)]
 mod tests;
@@ -292,6 +294,15 @@ pub struct Due {
     pub head: String,
 }
 
+/// What a landing record keeps from before the landing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordStart {
+    /// The branch's head on origin.
+    pub head: String,
+    /// When its first commit that main lacks was made (RFC 3339); `None` when it has none.
+    pub first_commit_at: Option<String>,
+}
+
 /// What the merge of main into a branch made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Merge {
@@ -335,6 +346,18 @@ pub trait Ports {
     fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String>;
     /// Makes (or finds) the landing worktree of `branch` at `head`.
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String>;
+    /// The preflight of the queue ([`preflight::pairwise`]): every branch test-merged onto main and onto the branches queued before it,
+    /// one line each. Reads and writes no ref; a world with no repository answers no lines.
+    fn preflight(&mut self, branches: &[String]) -> Result<Vec<preflight::Line>, String> {
+        let _ = branches;
+        Ok(Vec::new())
+    }
+    /// What the landing record of `branch` needs from before the landing, read from the refs of the last fetch (after the landing main
+    /// holds the branch and the range is empty). A world with no repository answers nothing.
+    fn record_start(&mut self, branch: &str) -> Result<RecordStart, String> {
+        let _ = branch;
+        Ok(RecordStart::default())
+    }
     /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
     /// could not run or the worktree could not be left clean.
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
@@ -618,6 +641,7 @@ pub fn land_queue_cleared(
         branches.join(", "),
         if dry_run { " (dry run: nothing is written)" } else { "" }
     ));
+    run_preflight(ports, ev, branches);
     // The next branch, made ready while the one before it was in CI (decision 788 a), handed on only when that one landed.
     let mut prepared: Option<Prepared> = None;
     for (i, branch) in branches.iter().enumerate() {
@@ -675,8 +699,16 @@ pub fn land_queue_cleared(
                     None => {
                         let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
                         let want = cleared.iter().find(|(b, _)| b == branch).map(|(_, h)| h.as_str());
+                        // Read before the landing: after it, main holds the branch and the range is empty.
+                        let start = ports.record_start(branch).unwrap_or_else(|e| {
+                            ev.note(&format!(
+                                "the start of {branch} could not be read for its record ({e}); the record has no hours"
+                            ));
+                            RecordStart::default()
+                        });
                         let ended = land_one_cleared(ports, ev, branch, prepared.take(), &mut ov, want);
                         prepared = ov.finish(ev, &ended);
+                        records::write_end(ev, branch, &start.head, start.first_commit_at.as_deref(), &ended);
                         ended
                     }
                 },
@@ -710,6 +742,28 @@ pub fn land_queue_cleared(
         }
     }
     out
+}
+
+/// The preflight of a queue of two or more (decision 796): one line per branch in the log and on the console. It only informs; a failure
+/// to run it is one note, and the queue goes on.
+fn run_preflight(ports: &mut dyn Ports, ev: &mut Events, branches: &[String]) {
+    if branches.len() < 2 {
+        return;
+    }
+    match ports.preflight(branches) {
+        Ok(lines) => {
+            for l in &lines {
+                ev.note(&format!("preflight: {l}"));
+            }
+            let conflicts = lines.iter().filter(|l| l.is_conflict()).count();
+            ev.note(&format!(
+                "preflight: {} of {} branch(es) conflict; nothing was pushed or dispatched",
+                conflicts,
+                branches.len()
+            ));
+        }
+        Err(e) => ev.note(&format!("preflight: not measured: {e}; the queue goes on")),
+    }
 }
 
 /// The note for a preparation the queue drops because it stops before its branch.
@@ -816,6 +870,7 @@ fn land_inner(
     // Only the first round may use a preparation: a round after a moved main merges the newest main again.
     let mut prepared = prepared;
     for round in 1..=MAX_ROUNDS {
+        ev.round(branch);
         let main = traced(ports, ev, Step::Fetch, branch, "git fetch origin (bounded, prompts off)", |p| {
             p.fetch()
                 .map(|m| (m.clone(), format!("origin/main {}", short(&m))))
@@ -1748,6 +1803,7 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                             .map_err(not_measured(Step::Dispatch))
                     },
                 )?;
+                ev.ci_run(branch);
                 dispatched = Some(run);
                 wait(ports, ev, branch, run)?;
                 waited.push(run);
@@ -1883,6 +1939,7 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
                 .map_err(not_measured(Step::Round))
         },
     )?;
+    ev.ci_run(branch);
     let mut reran = false;
     loop {
         wait(ports, ev, branch, round)?;

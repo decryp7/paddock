@@ -121,7 +121,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Box::new(now_us),
         (!a.dry_run).then(|| folder.join("events.clef")),
         Box::new(|l: &str| eprintln!("{l}")),
-    );
+    )
+    .with_records(crate::git::state_dir(&root).join("land-records.jsonl"));
     ev.note(&format!(
         "run {id} from {} with {} (max {} per long step); logs in {}",
         root.display(),
