@@ -311,12 +311,20 @@ fn cores() -> u32 {
 /// The CPU time is read every this many looks (a look is one accept slice).
 const START_CPU_EVERY: u32 = 5;
 
+/// The host a launch listens on. The handshake of the connected child is bounded by the hang guard on the peer's clock, never by
+/// the 10 s of a general host: a child that is busy or starved by a loaded machine is slow, not stalled, and its start is judged by
+/// its progress ([`StartJudge`], in the accept loop), so a wall clock must not call it a timeout (ER-12).
+fn start_host(spec: &ChildSpec) -> Result<Host, IpcError> {
+    Ok(Host::listen(spec.limit, spec.protocol)?
+        .named(spec.host_name.clone())
+        .same_account_only()
+        .clocked(spec.peer.clock.clone(), HANG_GUARD))
+}
+
 /// Starts the child of `spec`, writes its bootstrap, and waits for it to connect: until it exits, or makes no progress for
 /// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. On any failure the child's tree is ended.
 pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcError> {
-    let mut host = Host::listen(spec.limit, spec.protocol)?
-        .named(spec.host_name.clone())
-        .same_account_only();
+    let mut host = start_host(spec)?;
     let mut cmd = paddock_proc::command(&spec.program);
     if spec.clean_env {
         paddock_proc::clean_env(&mut cmd, KEPT_ENV);
@@ -524,5 +532,38 @@ mod tests {
         let m = message(bootstrap_failure("p", &denied));
         assert!(m.contains("did not take its bootstrap"), "{m}");
         assert!(!m.contains("exited"), "{m}");
+    }
+
+    /// A child that connected and is slow to say hello (a loaded machine) is not timed out at the general handshake limit.
+    #[test]
+    fn a_connected_child_is_not_timed_out_at_the_general_handshake_limit() {
+        use crate::endpoint::Stream;
+        use crate::handshake::HANDSHAKE_TIMEOUT;
+        use paddock_jobs::time::FakeClock;
+        let clock = FakeClock::new();
+        let mut spec = ChildSpec::new("unused", "the test child");
+        spec.peer.clock = Arc::new(clock.clone());
+        let mut host = start_host(&spec).unwrap();
+        // The child has connected and has not said hello yet.
+        let silent = Stream::connect(host.endpoint(), HANG_GUARD).unwrap();
+        let on: Arc<dyn Clock> = Arc::new(clock.clone());
+        let accepting = std::thread::spawn(move || {
+            host.accept_while_on(&on, None, HANG_GUARD, &mut || Ok(()))
+                .map(drop)
+        });
+        assert!(
+            clock.wait_for_started(1, HANG_GUARD),
+            "the handshake is being waited for"
+        );
+        clock.advance(HANDSHAKE_TIMEOUT * 3);
+        // Read from the clock's state, not from a thread's timing: the handshake's wait is not due.
+        assert_eq!(
+            clock.pending(),
+            1,
+            "the handshake limit is the hang guard, not the general one"
+        );
+        drop(silent);
+        let ended = accepting.join().unwrap();
+        assert!(!matches!(ended, Err(IpcError::Timeout)), "{ended:?}");
     }
 }
