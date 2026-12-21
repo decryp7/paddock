@@ -651,7 +651,7 @@ mod tests {
         let (_d, mount, kept, cargo_home) = setup();
         let outside = mount.parent().unwrap().join("target-of-link");
         put(&outside.join("registry/cache/index.crates.io-x/big-1.0.0.crate"), 100);
-        std::fs::remove_dir_all(&kept).ok();
+        let kept = mount.join("cargo-planted");
         std::os::unix::fs::symlink(&outside, &kept).unwrap();
         let r = keep(&mount, &kept, &cargo_home, 10, None, &Checksums::new()).unwrap();
         assert_eq!(r.crates, 0, "{r:?}");
