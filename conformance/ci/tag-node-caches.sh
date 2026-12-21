@@ -18,20 +18,21 @@ echo "tag-node-caches: npm $cache (new, this run only)"
 [ -n "$angular" ] || exit 0
 link="$angular/.angular/cache"
 # A Windows junction is a directory to git bash (`-L` is false for it), and `rm -rf` through it would delete the kept cache it points to:
-# ask the file system whether the path is a reparse point first, and remove only the link itself. It fails closed: `fsutil` that answers
-# "not a reparse point" means a real folder; any other `fsutil` failure (it cannot run, an access error, another language's message) stops
-# the step, never an `rm -rf` on a path that might be a junction.
+# ask the file system whether the path is a reparse point first, and remove only the link itself. The question is locale-free (PowerShell
+# prints True or False) and fails closed: any other answer stops the step, never an `rm -rf` on a path that might be a junction. It is
+# asked only for a path that exists (a host with no kept cache has nothing to remove).
 is_reparse_point() {
   command -v cygpath >/dev/null || return 1
   local answer
-  if answer="$(cmd //c fsutil reparsepoint query "$(cygpath -w "$1")" 2>&1)"; then return 0; fi
+  answer="$(powershell -NoProfile -NonInteractive -Command "[bool]((Get-Item -LiteralPath '$(cygpath -w "$1")' -Force).Attributes -band 'ReparsePoint')" 2>&1 | tr -d '\r' || true)"
   case "$answer" in
-    *"not a reparse point"*) return 1 ;;
-    *) echo "::error::cannot tell whether $1 is a link or a junction (fsutil said: ${answer:-nothing}). Next step: remove $1 by hand on this runner; a tag must not read a kept Angular cache." >&2; exit 1 ;;
+    True) return 0 ;;
+    False) return 1 ;;
+    *) echo "::error::cannot tell whether $1 is a link or a junction (PowerShell said: ${answer:-nothing}). Next step: remove $1 by hand on this runner; a tag must not read a kept Angular cache." >&2; exit 1 ;;
   esac
 }
-if [ -L "$link" ] || is_reparse_point "$link"; then
-  if command -v cygpath >/dev/null; then cmd //c rmdir "$(cygpath -w "$link")" >/dev/null 2>&1 || rm -f "$link"; else rm -f "$link"; fi
+if [ -L "$link" ] || { [ -e "$link" ] && is_reparse_point "$link"; }; then
+  if command -v cygpath >/dev/null; then cmd //c rmdir "$(cygpath -w "$link")" >/dev/null 2>&1 || rm -f "$link" || true; else rm -f "$link" || true; fi
   echo "tag-node-caches: removed the link $link (the kept Angular cache is not read)"
 elif [ -e "$link" ]; then
   rm -rf "$link"

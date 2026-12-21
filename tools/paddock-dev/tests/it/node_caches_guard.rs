@@ -339,7 +339,7 @@ fn no_step_of_a_workflow_a_tag_can_run_names_a_kept_node_cache_folder_unguarded(
     }
     assert!(
         bad.is_empty(),
-        "a tag reads a kept slot folder a branch run fills (rule 78); add `!startsWith(github.ref, 'refs/tags/')`: {bad:#?}"
+        "a tag reads a kept node cache folder a branch run fills (rule 78); add `!startsWith(github.ref, 'refs/tags/')`: {bad:#?}"
     );
     // Read-count control: a renamed folder or a moved workflow must not turn the scan into a pass over nothing.
     assert!(
