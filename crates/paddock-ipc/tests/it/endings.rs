@@ -456,7 +456,6 @@ mod launcher {
     use paddock_ipc::testing::endings::raw::{RawEnd, RawEndKind};
     use paddock_ipc::{ChildSpec, FrameLimit, NoCalls, launch};
     use std::sync::Arc;
-    use std::time::Duration;
 
     pub fn scenario(s: Scenario) -> Result<(endings::Observed, endings::Expect), String> {
         if s != Scenario::StopWithOpenConnection {
