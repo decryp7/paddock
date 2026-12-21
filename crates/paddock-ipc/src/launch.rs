@@ -80,7 +80,7 @@ pub struct ChildSpec {
     /// How long the child may use no CPU before it has connected (the start judge's idle limit, counted in looks, never a wall
     /// clock over a busy machine): a child that is working, or only slow, is waited for. Its CPU is read from the tree.
     pub start_timeout: Duration,
-    /// How much CPU time the child's tree may use without connecting before it is called spinning. `None`: `start_timeout` times the cores of this machine (what the old wall limit allowed a healthy multi-threaded start; a busy loop still ends in seconds).
+    /// How much CPU time the child's tree may use without connecting before it is called spinning. `None`: `min(start_timeout x cores, max(2 x start_timeout, 60 s))`, see `default_spin`.
     pub start_spin: Option<Duration>,
     /// Passed in the bootstrap.
     pub role: String,
@@ -92,7 +92,7 @@ pub struct ChildSpec {
 
 impl ChildSpec {
     /// `program` with no arguments, a clean environment, the default frame limit, an unversioned protocol and a start
-    /// judged by [`paddock_proc::StartJudge`]: 30 s without CPU, or 30 s of CPU on every core without connecting, before it is called stuck.
+    /// judged by [`paddock_proc::StartJudge`]: 30 s without CPU, or the CPU of `default_spin` without connecting, before it is called stuck.
     pub fn new(program: impl Into<PathBuf>, label: impl Into<String>) -> ChildSpec {
         ChildSpec {
             program: program.into(),
@@ -294,9 +294,13 @@ fn cpu_of(child: Option<paddock_proc::ProcessId>) -> Cpu {
     child.map_or(Cpu::Unavailable, tree_cpu)
 }
 
-/// The default spin limit: the CPU the old wall limit allowed, `idle` on every core (the judge sums CPU over the tree's threads).
+/// The default spin limit: `min(idle x cores, max(2 x idle, 60 s))`. The judge sums CPU over the tree's threads, so a healthy
+/// multi-threaded start may use up to `idle` on every core (the CPU the old wall limit allowed); but a single-thread busy loop would
+/// then run `idle x cores` (210 s at 15 s on 14 cores) before it is called stuck, so the allowance stops at 60 s (or twice `idle`
+/// when that is longer).
 fn default_spin(idle: Duration, cores: u32) -> Duration {
-    idle.saturating_mul(cores.max(1))
+    let ceiling = idle.saturating_mul(2).max(Duration::from_secs(60));
+    idle.saturating_mul(cores.max(1)).min(ceiling)
 }
 
 /// The cores this machine runs at once (1 when the OS does not say).
@@ -426,8 +430,17 @@ mod tests {
 
     #[test]
     fn the_default_spin_is_the_idle_limit_on_every_core() {
-        assert_eq!(default_spin(S(15), 8), S(120));
         assert_eq!(default_spin(S(15), 1), S(15));
+        assert_eq!(default_spin(S(15), 2), S(30));
+        assert_eq!(default_spin(S(15), 8), S(60), "capped at 60 s");
+        assert_eq!(default_spin(S(15), 14), S(60));
+        assert_eq!(default_spin(S(5), 14), S(60), "70 s of cores, capped");
+        assert_eq!(default_spin(S(5), 4), S(20));
+        assert_eq!(
+            default_spin(S(100), 14),
+            S(200),
+            "twice a long idle limit when that is longer"
+        );
         assert_eq!(default_spin(S(15), 0), S(15), "no core count is one core");
         assert!(cores() >= 1);
     }

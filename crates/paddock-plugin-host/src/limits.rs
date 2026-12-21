@@ -49,7 +49,7 @@ pub const HANG_GRACE: LimitRow = row(
     Quantity::Millis(1),
     Quantity::Millis(u64::MAX),
 );
-/// How long a starting plugin may use no CPU before it connects (15 s by default; the start judge's idle limit, not a wall clock).
+/// How long a starting plugin may use no CPU before it connects (15 s by default; the start judge's idle limit, not a wall clock) and the deadline of its first Describe answer.
 /// No maximum, like the call deadline.
 pub const START: LimitRow = row(
     "plugin.start",
