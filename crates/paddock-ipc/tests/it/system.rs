@@ -158,6 +158,7 @@ fn a_socket_in_a_folder_the_service_does_not_own_is_not_trusted() {
         );
         assert!(e.to_string().contains("not by the service's account"));
     }
+    // clock: expires — no client ever connects to the listener
     assert!(
         listener.accept(Duration::from_millis(20)).is_err(),
         "nothing connected"

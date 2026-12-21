@@ -195,6 +195,49 @@ fn marked(raw: &[&str], i: usize) -> bool {
     false
 }
 
+/// Whether line `i` is covered by a marker: its own marker (`marked`), or a marker on the statement it belongs to, or on a statement
+/// that encloses it (a closure body inside a call under a marker): the marker above the first line of the statement covers it up to its
+/// closing `;`. `depth[j]` is the bracket depth at the start of line `j` of the masked text.
+fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize) -> bool {
+    if marked(raw, i) {
+        return true;
+    }
+    let boundary = |j: usize| {
+        // The line before `j` that holds code ends a statement, opens a block, closes one or is an attribute.
+        match (0..j).rev().find(|&k| !m[k].trim().is_empty()) {
+            None => true,
+            Some(k) => {
+                let t = m[k].trim_end();
+                t.ends_with(';') || t.ends_with('{') || t.ends_with('}') || (t.trim_start().starts_with("#[") && t.ends_with(']'))
+            }
+        }
+    };
+    let mut cur = i;
+    loop {
+        // The first line of the statement `cur` is in: the nearest line at or above it that starts one at the lowest depth seen.
+        let mut low = depth[cur];
+        let mut start = cur;
+        for j in (0..=cur).rev() {
+            low = low.min(depth[j]);
+            if depth[j] <= low && boundary(j) && !m[j].trim().is_empty() {
+                start = j;
+                break;
+            }
+        }
+        if marked(raw, start) {
+            return true;
+        }
+        if depth[start] == 0 || start == 0 {
+            return false;
+        }
+        // The enclosing statement: step to the nearest line above with a lower depth.
+        match (0..start).rev().find(|&j| depth[j] < depth[start] && !m[j].trim().is_empty()) {
+            Some(j) => cur = j,
+            None => return false,
+        }
+    }
+}
+
 /// A function carries a marker on its own signature line or on the attribute and comment lines directly above it.
 fn fn_marked(raw: &[&str], start: usize) -> bool {
     if MARKER.is_match(raw[start]) {
@@ -215,6 +258,12 @@ fn fn_marked(raw: &[&str], start: usize) -> bool {
     false
 }
 
+/// Whether `word` at byte `at` of `line` is a whole word.
+fn word_at(line: &str, at: usize, word: &str) -> bool {
+    let id = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    !id(line[..at].chars().next_back()) && !id(line[at + word.len()..].chars().next())
+}
+
 fn has_word(line: &str, word: &str) -> bool {
     let mut from = 0;
     while let Some(p) = line[from..].find(word) {
@@ -233,10 +282,13 @@ fn has_word(line: &str, word: &str) -> bool {
 /// Byte ranges of the masked text.
 type Regions = Vec<(usize, usize)>;
 
+/// The call of an assertion: where its arguments start and end, and whether it compares two values (`assert_eq!`, `assert_ne!`).
+type Assert = (usize, usize, bool);
+
 /// The byte ranges of the masked text inside macro calls: `(printing, asserting)`. Printing: every argument of a print, format, panic
 /// or log call, and the message arguments of an assertion (after its condition, or after its two compared values). Asserting: the whole
 /// call of an assertion.
-fn macro_regions(masked: &str) -> (Regions, Regions) {
+fn macro_regions(masked: &str) -> (Regions, Vec<Assert>) {
     let b = masked.as_bytes();
     let (mut printing, mut asserting) = (Vec::new(), Vec::new());
     for c in MACRO.captures_iter(masked) {
@@ -259,8 +311,9 @@ fn macro_regions(masked: &str) -> (Regions, Regions) {
         }
         let Some(end) = end else { continue };
         if name.contains("assert") {
-            asserting.push((whole, end));
-            let skip = if name.ends_with("_eq") || name.ends_with("_ne") { 2 } else { 1 };
+            let compares = name.ends_with("_eq") || name.ends_with("_ne");
+            asserting.push((whole, end, compares));
+            let skip = if compares { 2 } else { 1 };
             if let Some(&at) = commas.get(skip - 1) {
                 printing.push((at, end));
             }
@@ -269,6 +322,63 @@ fn macro_regions(masked: &str) -> (Regions, Regions) {
         }
     }
     (printing, asserting)
+}
+
+fn in_assert(asserts: &[Assert], at: usize) -> bool {
+    asserts.iter().any(|&(a, b, _)| at >= a && at < b)
+}
+
+/// Whether the value that starts at byte `pos` of the masked text is a compared value, not a limit given to a call: it follows a
+/// comparison operator (`==`, `!=`, `<`, `>`, `<=`, `>=`), or it is a top-level argument of `assert_eq!` / `assert_ne!` (wrapped at most
+/// in `Some(`, `Ok(`, `Err(` or a tuple). `assert!(rx.recv_timeout(Duration::from_millis(300)).is_ok())` is a call's argument: not compared.
+fn compared(masked: &str, asserts: &[Assert], pos: usize) -> bool {
+    let b = masked.as_bytes();
+    let mut k = pos;
+    while k > 0 && b[k - 1].is_ascii_whitespace() {
+        k -= 1;
+    }
+    let before = |n: usize| if k >= n { &b[k - n..k] } else { &b[0..0] };
+    if before(2) == b"==" || before(2) == b"!=" || before(2) == b"<=" || before(2) == b">=" {
+        return true;
+    }
+    if k > 0 && (b[k - 1] == b'<' || b[k - 1] == b'>') && !(k > 1 && (b[k - 2] == b'-' || b[k - 2] == b'=')) {
+        return true;
+    }
+    // The innermost `assert_eq!` / `assert_ne!` around the value.
+    let Some(&(start, _, _)) = asserts
+        .iter()
+        .filter(|&&(a, e, eq)| eq && pos >= a && pos < e)
+        .max_by_key(|&&(a, _, _)| a)
+    else {
+        return false;
+    };
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, &c) in b.iter().enumerate().take(pos).skip(start) {
+        match c {
+            b'(' | b'[' | b'{' => stack.push(i),
+            b')' | b']' | b'}' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    stack.iter().all(|&open| {
+        if b[open] != b'(' {
+            return false;
+        }
+        let mut j = open;
+        while j > start && b[j - 1].is_ascii_whitespace() {
+            j -= 1;
+        }
+        if j == start || b[j - 1] == b',' || b[j - 1] == b'(' {
+            return true; // a tuple or a group
+        }
+        let word_end = j;
+        while j > start && (b[j - 1].is_ascii_alphanumeric() || b[j - 1] == b'_') {
+            j -= 1;
+        }
+        matches!(&masked[j..word_end], "Some" | "Ok" | "Err")
+    })
 }
 
 fn within(regions: &[(usize, usize)], at: usize) -> bool {
@@ -344,16 +454,26 @@ pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rul
     let test_line = |i: usize| test_file || (!m[i].trim().is_empty() && production[i].trim().is_empty());
     let (printing, asserting) = macro_regions(&masked);
     let mut starts = Vec::with_capacity(n);
-    let mut at = 0;
+    let mut depth: Vec<usize> = Vec::with_capacity(m.len());
+    let (mut at, mut d) = (0, 0usize);
     for l in &m {
         starts.push(at);
+        depth.push(d);
         at += l.len() + 1;
+        for c in l.chars() {
+            match c {
+                '(' | '[' | '{' => d += 1,
+                ')' | ']' | '}' => d = d.saturating_sub(1),
+                _ => {}
+            }
+        }
     }
+    let marked = |i: usize| covered(&raw, &m, &depth, i);
     // The names a literal Duration is bound to in test code of this file.
     let mut names: Vec<(String, usize)> = Vec::new();
     for (i, line) in m.iter().enumerate().take(n) {
         if test_line(i)
-            && !marked(&raw, i)
+            && !marked(i)
             && let Some(c) = BINDING.captures(line)
             && !hang.iter().any(|h| line.contains(h.as_str()))
         {
@@ -427,7 +547,7 @@ pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rul
             continue;
         }
         for i in start..=end {
-            if !test_line(i) || m[i].trim().is_empty() || marked(&raw, i) {
+            if !test_line(i) || m[i].trim().is_empty() || marked(i) {
                 continue;
             }
             let l = m[i];
@@ -450,11 +570,17 @@ pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rul
                 let clean = l
                     .replace("Duration::ZERO", "Duration::ZER0")
                     .replace("Duration::MAX", "Duration::MA_");
-                let literal = LITERAL.find_iter(&clean).any(|f| !within(&asserting, starts[i] + f.start()));
-                let through_name = !within(&asserting, first) && names.iter().any(|(nm, at)| *at != i && has_word(l, nm));
+                let literal = LITERAL
+                    .find_iter(&clean)
+                    .any(|f| !compared(&masked, &asserting, starts[i] + f.start()));
+                let through_name = names.iter().any(|(nm, at)| {
+                    *at != i
+                        && l.match_indices(nm.as_str())
+                            .any(|(p, _)| word_at(l, p, nm) && !compared(&masked, &asserting, starts[i] + p))
+                });
                 if literal || through_name {
                     out.push((i + 1, Rule::R1));
-                } else if !in_print && !within(&asserting, first) && DURATION_STRING.is_match(raw[i]) {
+                } else if !in_print && !in_assert(&asserting, first) && DURATION_STRING.is_match(raw[i]) {
                     out.push((i + 1, Rule::R2));
                 }
             }
@@ -624,6 +750,20 @@ mod tests {
         assert!(hits(t).is_empty(), "{:?}", hits(t));
         let gap = "fn t() {\n    // clock: expires — the peer never answers\n    let x = 1;\n    run(Duration::from_millis(50));\n}\n";
         assert_eq!(hits(gap), vec![(4, Rule::R1)]);
+    }
+
+    #[test]
+    fn a_call_argument_inside_an_assertion_is_read_but_a_compared_value_is_not() {
+        let t = "fn t() {\n    assert!(rx.recv_timeout(Duration::from_millis(300)).is_ok());\n    assert_eq!(l.accept(Duration::from_millis(1)).err().map(|e| e.kind()), Some(TimedOut));\n    assert_eq!(d, Duration::from_secs(1));\n    assert_eq!(d, Some(Duration::from_secs(1)));\n    assert_ne!((a, Duration::from_secs(2)), x);\n    assert!(t < Duration::from_secs(1));\n    assert!(matches!(s, S { after } if after >= Duration::from_secs(2)));\n}\n";
+        assert_eq!(hits(t), vec![(2, Rule::R1), (3, Rule::R1)]);
+        let named = "fn t() {\n    const W: Duration = Duration::from_secs(2);\n    assert!(rx.recv_timeout(W).is_ok());\n    assert_eq!(d, W);\n}\n";
+        assert_eq!(hits(named), vec![(3, Rule::R1)]);
+    }
+
+    #[test]
+    fn a_marker_covers_the_whole_statement_below_it() {
+        let t = "fn t() {\n    // clock: expires — the peer never answers\n    let r = client\n        .call(\n            a,\n            Duration::from_millis(5),\n        );\n    run(Duration::from_millis(5));\n}\n";
+        assert_eq!(hits(t), vec![(8, Rule::R1)]);
     }
 
     #[test]

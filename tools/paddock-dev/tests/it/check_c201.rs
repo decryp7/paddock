@@ -91,26 +91,20 @@ fn c201_without_a_rust_file_is_not_measured() {
     );
 }
 
-/// The live control (ER-33): the sccache probe's tests as they were when a 300 ms real limit decided their verdict (the commit that
-/// the research note names) are findings at the lines of the limit. A clone too shallow to hold the commit is not measured.
+/// The live control (ER-33): the sccache probe's tests as they were when a 300 ms real limit decided their verdict, stored as a
+/// fixture (`tests/fixtures/c201/probe_tests_2f169af60a.rs.txt`, copied from commit 2f169af60a with a 3-line header), so it runs in a
+/// shallow clone too. The known lines 15, 16, 521 and 796 of the original are lines 18, 19, 524 and 799 here.
 #[test]
 fn live_c201_sees_the_probe_tests_that_flaked() {
-    let root = super::check::repo_root();
-    let mut cmd = paddock_proc::command("git");
-    cmd.args([
-        "-C",
-        &root.display().to_string(),
-        "show",
-        "2f169af60a:tools/paddock-dev/src/local_sccache/probe/tests.rs",
-    ]);
-    let blob = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(paddock_testkit::HANG_GUARD));
-    let Some(text) = blob.ok().filter(|o| o.success()).map(|o| o.stdout_text().to_string()) else {
-        paddock_testkit::not_measured!("the commit 2f169af60a is not in this clone", "fetch the full history");
-    };
-    let tree = tree_of(&[("tools/x/src/probe/tests.rs", &text)]);
+    const HEADER: usize = 3;
+    let text = include_str!("../fixtures/c201/probe_tests_2f169af60a.rs.txt");
+    let tree = tree_of(&[("tools/x/src/probe/tests.rs", text)]);
     let r = run_checks(&options(tree.path()), &registry()).unwrap();
     let lines: Vec<usize> = r.findings.iter().map(|f| f.line).collect();
     for want in [15, 16, 521, 796] {
-        assert!(lines.contains(&want), "line {want} is a finding: {lines:?}");
+        assert!(
+            lines.contains(&(want + HEADER)),
+            "line {want} of the original is a finding: {lines:?}"
+        );
     }
 }

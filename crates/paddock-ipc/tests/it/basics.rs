@@ -178,6 +178,7 @@ fn an_endpoint_goes_in_the_runtime_folder_when_the_path_fits() {
     );
     let name = l.name().to_string();
     drop(l);
+    // clock: expires — nobody listens on the dropped listener's name
     assert!(Stream::connect(&name, Duration::from_millis(10)).is_err());
     // A folder too deep for a socket path falls back to the temporary folder.
     let deep = dir.path().join("d".repeat(120));
