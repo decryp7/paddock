@@ -3027,7 +3027,7 @@ test('bundle-app on Linux fails before any kit step when the image default Rust 
   const run = (have) => {
     writeFileSync(join(bin, 'rustc'), `#!/bin/sh\necho "rustc ${have} (abc 2026-01-01)"\n`);
     chmodSync(join(bin, 'rustc'), 0o755);
-    return spawnSync('bash', ['-c', steps[idx].run], { cwd: root, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
+    return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', steps[idx].run], { cwd: root, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
   };
   const same = run('1.100.0');
   assert.equal(same.status, 0, same.stdout + same.stderr);
@@ -3036,6 +3036,34 @@ test('bundle-app on Linux fails before any kit step when the image default Rust 
   const lines = (other.stdout + other.stderr).split('\n').filter((l) => l.startsWith('::error::'));
   assert.equal(lines.length, 1, 'one error line');
   assert.match(lines[0], /default Rust is 1\.99\.1 but rust-toolchain\.toml pins 1\.100\.0: rebuild the CI image .* bump ci-image\/VERSION/);
+  // fail closed, as Gitea runs a bash step (-e -o pipefail): no rustc on PATH and no rust-toolchain.toml each end non-zero with one error line
+  const failsClosed = (what, dir, path, pattern) => {
+    const r = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', steps[idx].run], { cwd: dir, encoding: 'utf8', env: { PATH: path } });
+    assert.notEqual(r.status, 0, `${what}: ${r.stdout}${r.stderr}`);
+    const errs = (r.stdout + r.stderr).split('\n').filter((l) => l.startsWith('::error::'));
+    assert.equal(errs.length, 1, `${what}: one error line`);
+    assert.match(errs[0], pattern, what);
+  };
+  const emptyBin = join(root, 'empty-bin');
+  mkdirSync(emptyBin);
+  failsClosed('no rustc', root, `${emptyBin}:/usr/bin:/bin`, /default Rust is missing but rust-toolchain\.toml pins 1\.100\.0: rebuild the CI image/);
+  const bare = join(root, 'bare');
+  mkdirSync(bare);
+  failsClosed('no rust-toolchain.toml', bare, `${bin}:/usr/bin:/bin`, /pins nothing: rebuild the CI image/);
+  // "Toolchain present" compares the repository's own compiler with the pin the same way, rustup's auto-install off
+  const present = steps.find((s) => s.name === 'Toolchain present');
+  assert.match(present.run, /RUSTUP_AUTO_INSTALL=0 rustc --version/);
+  const runPresent = (have) => {
+    writeFileSync(join(bin, 'rustc'), `#!/bin/sh\necho "rustc ${have} (abc 2026-01-01)"\n`);
+    writeFileSync(join(bin, 'cargo'), '#!/bin/sh\necho "cargo x"\n');
+    writeFileSync(join(bin, 'node'), '#!/bin/sh\necho "v24"\n');
+    for (const b of ['rustc', 'cargo', 'node']) chmodSync(join(bin, b), 0o755);
+    return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', present.run], { cwd: root, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
+  };
+  assert.equal(runPresent('1.100.0').status, 0);
+  const wrong = runPresent('1.99.1');
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stdout + wrong.stderr, /::error::rustc in the repository is 1\.99\.1 but rust-toolchain\.toml pins 1\.100\.0/);
 });
 
 // The hand-over of the plan job's ./dev to the Linux installer legs (the two inline steps of ci.yml), run with stand-ins: the leg uses the

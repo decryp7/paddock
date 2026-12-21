@@ -1161,8 +1161,9 @@ of the amendment of 2026-12-20.
   job, so, unlike on a host, nothing it receives reaches another job. This supersedes "only the macOS and Windows legs use `local`" of the
   amendment of 2026-12-20 for the Linux leg.
 - **Left as they are (not skew, for a later change).** Job-level `RUSTUP_TOOLCHAIN: stable` in garage-image jobs names the image's compiler
-  until setup-rust settles the pin: `publish.yml` (two jobs), `shell-demo-release.yml` and `workbench-demo-release.yml` (the first job of
-  each), `debrief-corpus.yml`, `debrief-bench.yml` (two), `throttle-release.yml`. `debrief-fuzz.yml` sets a dated nightly on purpose.
+  until setup-rust settles the pin: `publish.yml` (two jobs), `debrief-corpus.yml`, `debrief-bench.yml` (two), `throttle-release.yml`.
+  The `gates` jobs of `shell-demo-release.yml` and `workbench-demo-release.yml` moved to the CI image with the installers and set no
+  override. `debrief-fuzz.yml` sets a dated nightly on purpose.
 
 ## Sources
 

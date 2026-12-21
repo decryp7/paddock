@@ -27,8 +27,8 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: |
-        want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)
-        have=$(cd / && rustc --version | awk '{print $2}')
+        want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml) || want=
+        have=$(cd / && rustc --version | awk '{print $2}') || have=
         if [ -z "$want" ] || [ "$have" != "$want" ]; then
           echo "::error::the image's default Rust is ${have:-missing} but rust-toolchain.toml pins ${want:-nothing}: rebuild the CI image (ci-image/Dockerfile RUST_VERSION) and bump ci-image/VERSION. No toolchain is downloaded here."
           exit 1
@@ -87,9 +87,18 @@ runs:
       with:
         toolchain: ${{ steps.rust.outputs.toolchain }}
 
+    # The compiler the repository itself gets (rustup reads rust-toolchain.toml here) is the pinned one, with rustup's auto-install off so a
+    # missing toolchain is an error line, never a download.
     - name: Toolchain present
       shell: bash
-      run: rustc --version && cargo --version && node --version
+      run: |
+        want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml) || want=
+        have=$(RUSTUP_AUTO_INSTALL=0 rustc --version | awk '{print $2}') || have=
+        if [ -z "$want" ] || [ "$have" != "$want" ]; then
+          echo "::error::rustc in the repository is ${have:-missing} but rust-toolchain.toml pins ${want:-nothing}: fix the toolchain step before this one (the CI image on Linux)."
+          exit 1
+        fi
+        rustc --version && cargo --version && node --version
 
     - name: Build the installers
       shell: bash
