@@ -1,4 +1,22 @@
 2026-12-16T21:23:18.9204795Z Job: rows
+2026-12-16T21:23:19.4273856Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-16T21:23:38.7935225Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-16T21:23:38.7991569Z ::group::Run set -euo pipefail
+2026-12-16T21:23:38.8991579Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-16T21:23:38.9043814Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-16T21:23:38.9544815Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-16T21:23:39.4863174Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "b64c82fa51eedcd2338bf289b99bc92d8fe3f54d"
+2026-12-16T21:23:39.5284138Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-16T21:23:39.6788734Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "" ""
+2026-12-16T21:23:46.4137827Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "miss" "true" "" "" ""
+2026-12-16T21:23:46.4750326Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-16T21:23:46.6255664Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-16T21:23:46.7325879Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-16T21:23:46.8472012Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-16T21:23:48.0630984Z ::group::Run for t in throttle; do
+2026-12-16T21:23:49.0855087Z ::group::Run have=$(git rev-parse HEAD)
+2026-12-16T21:23:49.1370042Z ::group::Run set +e
+2026-12-16T21:23:49.8010394Z ::group::Run if [ -n "$YIELDED" ]; then ./dev ci gate-run --rows "$ROWS" --yielded "a train, a landing or the nightly (gate-yield step)"; exit 0; fi
 2026-12-16T21:24:31.2363141Z gate-row-verdict	7e1b3a8bd8c176f0.part	tests crates	passed	
 2026-12-16T21:24:31.4265260Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 2026-12-16T21:24:31.4266013Z Cleaning up container for job rows
