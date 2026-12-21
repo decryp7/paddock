@@ -395,11 +395,15 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
     // The deadlines are only the hang guard, on the peer's clock like the rest of the launch: a start ends by the child's exit or
     // by the judge's word that it is stuck (a paused child waits). The same judge is asked while the child's hello is awaited
     // after it connected, so a child that stalls there is called so within the limit.
+    let connected = std::sync::atomic::AtomicBool::new(false);
     let mut judge = || {
         if !process.is_running() {
-            return Err(IpcError::Spawn(format!(
-                "{label} exited before it connected"
-            )));
+            let phase = if connected.load(std::sync::atomic::Ordering::SeqCst) {
+                "its hello"
+            } else {
+                "it connected"
+            };
+            return Err(IpcError::Spawn(format!("{label} exited before {phase}")));
         }
         let liveness = child_id.map_or(Liveness::Running, |id| liveness_of(id, None));
         look.look(liveness, || cpu_of(child_id))
@@ -413,6 +417,7 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
             )),
             e => e,
         })?;
+    connected.store(true, std::sync::atomic::Ordering::SeqCst);
     let conn = host
         .authenticator()
         .authenticate_judged(stream, os_pid, Some(pid), &mut judge)
@@ -581,10 +586,6 @@ mod tests {
         }
     }
 
-    /// A short real-time guard for a precondition only (the handshake's wait has started), so code that never waits fails at once.
-    // conformance: expiry-under-test — a precondition guard, not a verdict
-    const PRECONDITION: Duration = Duration::from_secs(10);
-
     /// A child that connected and is slow to say hello (a loaded machine) is not timed out at the general handshake limit.
     #[test]
     fn a_connected_child_is_not_timed_out_at_the_general_handshake_limit() {
@@ -600,13 +601,16 @@ mod tests {
             .map(drop)
         });
         assert!(
-            c.clock.wait_for_started(1, PRECONDITION),
+            c.clock.wait_for_started(1, HANG_GUARD),
             "the hello wait started"
         );
         c.clock.advance(HANDSHAKE_TIMEOUT * 3);
         // The first slice ended and was judged; the wait goes on in the next slice, due at 50 ms past now, not at 10 s.
-        looked.recv_timeout(PRECONDITION).unwrap();
-        assert!(c.clock.wait_for_started(2, PRECONDITION), "it waits on");
+        looked.recv_timeout(HANG_GUARD).unwrap();
+        // Waits on in its next slice, or (the old limit) is already over: read from state, so the old code is red at the assertion.
+        assert!(paddock_testkit::poll_until_within(HANG_GUARD, || {
+            c.clock.waits_started() >= 2 || ended.is_finished()
+        }));
         assert_eq!(
             c.clock.pending(),
             1,
@@ -637,11 +641,11 @@ mod tests {
             })
             .map(drop)
         });
-        assert!(c.clock.wait_for_started(1, PRECONDITION));
+        assert!(c.clock.wait_for_started(1, HANG_GUARD));
         c.clock.advance(ACCEPT_SLICE);
-        looked.recv_timeout(PRECONDITION).unwrap();
+        looked.recv_timeout(HANG_GUARD).unwrap();
         stalled.store(true, Ordering::SeqCst);
-        assert!(c.clock.wait_for_started(2, PRECONDITION));
+        assert!(c.clock.wait_for_started(2, HANG_GUARD));
         c.clock.advance(ACCEPT_SLICE);
         assert_eq!(
             ended.join().unwrap(),
@@ -666,11 +670,14 @@ mod tests {
                 .map(drop);
             let _ = tx.send(r);
         });
-        // A refusal needs no clock: it comes at once, or (code that waits for the hello first) not at all.
-        let r = rx
-            .recv_timeout(PRECONDITION)
-            .expect("refused before any hello wait");
-        assert!(matches!(r, Err(IpcError::Auth(_))), "{r:?}");
+        // A refusal needs no clock: it comes at once. Code that waits for the hello first starts a wait instead.
+        let mut result = None;
+        assert!(paddock_testkit::poll_until_within(HANG_GUARD, || {
+            result = rx.try_recv().ok();
+            result.is_some() || c.clock.waits_started() >= 1
+        }));
         assert_eq!(c.clock.waits_started(), 0, "no wait was started");
+        let r = result.expect("refused before any hello wait");
+        assert!(matches!(r, Err(IpcError::Auth(_))), "{r:?}");
     }
 }

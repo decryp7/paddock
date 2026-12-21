@@ -266,7 +266,8 @@ impl Authenticator {
 
     /// [`Authenticator::authenticate`] where `judge` is asked between short slices of the wait for the hello (a launch's start
     /// judge): its `Err` ends the handshake with that error, so a child that stalls after it connected is called so within
-    /// the limit, not after it.
+    /// the limit, not after it. The judge runs on the watchdog thread: a verdict that comes as the hello completes wins over the
+    /// welcome, and a judge that panics is logged and leaves the wait to the limit.
     pub(crate) fn authenticate_judged(
         &self,
         stream: Stream,

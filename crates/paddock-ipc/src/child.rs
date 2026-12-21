@@ -394,7 +394,6 @@ mod tests {
     fn a_child_waits_for_a_starved_host_past_the_general_handshake_limit() {
         use crate::handshake::{HANDSHAKE_TIMEOUT, Host};
         use paddock_jobs::time::FakeClock;
-        use std::time::Duration;
         let mut host = Host::listen(FrameLimit::default(), ProtocolVersion::UNVERSIONED).unwrap();
         let bootstrap = Bootstrap {
             endpoint: host.endpoint().to_string(),
@@ -410,9 +409,8 @@ mod tests {
         });
         // The host has accepted and is starved: it answers nothing.
         let (held, _) = host.accept_raw(HANG_GUARD).unwrap();
-        // The one precondition with a real-time guard: the child's welcome wait has started on the clock.
-        // conformance: expiry-under-test — a short guard so an old code path that never waits fails at once
-        assert!(clock.wait_for_started(1, Duration::from_secs(10)));
+        // The precondition: the child's welcome wait has started on the clock.
+        assert!(clock.wait_for_started(1, HANG_GUARD));
         clock.advance(HANDSHAKE_TIMEOUT * 3);
         assert_eq!(
             clock.pending(),
