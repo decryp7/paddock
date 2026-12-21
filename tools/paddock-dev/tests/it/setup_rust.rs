@@ -86,6 +86,10 @@ impl Runner {
         let mut env: Vec<(String, String)> = [
             ("PATH", format!("{}:/usr/bin:/bin", self.bin.display())),
             ("HOME", self.root.join("home").display().to_string()),
+            // The command keeps Cargo's downloads of $CARGO_HOME in the lane's folder (a link, and a real folder moved away): the job's own
+            // CARGO_HOME in the environment that runs this test (CI's container has /usr/local/cargo) must never be the one it works on
+            // (ER-14; run 11324, job 82430: a dangling link left in /usr/local/cargo made the next step's cargo deny fail).
+            ("CARGO_HOME", self.root.join("cargo-home").display().to_string()),
             ("TMPDIR", self.root.join("temp").display().to_string()),
             ("RUNNER_TEMP", self.root.join("temp").display().to_string()),
             ("RUNNER_TOOL_CACHE", self.root.join("tools").display().to_string()),
@@ -507,6 +511,36 @@ fn a_container_lane_keeps_cargos_downloads_in_its_own_folder_and_the_next_job_fi
         second.out
     );
     assert!(second.env.contains(&format!("SCCACHE_DIR={mount}/sccache-s9\n")), "{}", second.env);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_test_run_of_the_command_works_on_its_own_cargo_home_never_the_one_of_the_environment_it_runs_in() {
+    // Run 11324 (job 82430): every other test of this file ran the command with the runner container's CARGO_HOME inherited, so
+    // /usr/local/cargo/registry/{index,cache} became links into a test's folder that was deleted afterwards, and the next step's
+    // `cargo deny` failed with "File exists". The environment the tests build names a CARGO_HOME of their own.
+    let r = Runner::new(Some(Fail::Never));
+    let mount = r.root.join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let mount = mount.display().to_string();
+    let extra = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+        ("PADDOCK_CI_SLOT", "s1"),
+    ];
+    let own = r.base_env(&extra).into_iter().find(|(k, _)| k == "CARGO_HOME").map(|(_, v)| v);
+    assert_eq!(
+        own,
+        Some(r.root.join("cargo-home").display().to_string()),
+        "the tests' environment names its own CARGO_HOME"
+    );
+    let rs = r.rust(&LOCAL, &extra);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(
+        r.root.join("cargo-home/registry/cache").is_symlink(),
+        "the link is made in that folder: {}",
+        rs.out
+    );
 }
 
 /// The shell twin's two numbers are the Rust ones: a lane bound and a lane size typed in `action.yml` that drift from `LANE_BOUND` and
