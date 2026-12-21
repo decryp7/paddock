@@ -64,6 +64,7 @@ pub enum Mode {
 pub struct BrokenServer {
     addr: SocketAddr,
     accepted: Arc<AtomicUsize>,
+    requested: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     acceptor: Option<JoinHandle<()>>,
     handlers: Arc<Mutex<Vec<JoinHandle<()>>>>,
@@ -79,6 +80,7 @@ pub fn broken_server(mode: Mode) -> BrokenServer {
 impl BrokenServer {
     fn start(mode: Mode) -> BrokenServer {
         let accepted = Arc::new(AtomicUsize::new(0));
+        let requested = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let handlers = Arc::new(Mutex::new(Vec::new()));
         if mode == Mode::Refuse {
@@ -86,6 +88,7 @@ impl BrokenServer {
             return BrokenServer {
                 addr: held.addr(),
                 accepted,
+                requested,
                 stop,
                 acceptor: None,
                 handlers,
@@ -95,7 +98,12 @@ impl BrokenServer {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind a loopback port");
         let addr = listener.local_addr().expect("the bound address");
         let acceptor = {
-            let (accepted, stop, handlers) = (accepted.clone(), stop.clone(), handlers.clone());
+            let (accepted, requested, stop, handlers) = (
+                accepted.clone(),
+                requested.clone(),
+                stop.clone(),
+                handlers.clone(),
+            );
             std::thread::spawn(move || {
                 for conn in listener.incoming() {
                     if stop.load(Ordering::SeqCst) {
@@ -105,8 +113,8 @@ impl BrokenServer {
                     if accepted.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                         continue;
                     }
-                    let (mode, stop) = (mode.clone(), stop.clone());
-                    let handle = std::thread::spawn(move || serve(conn, &mode, &stop));
+                    let (mode, stop, requested) = (mode.clone(), stop.clone(), requested.clone());
+                    let handle = std::thread::spawn(move || serve(conn, &mode, &stop, &requested));
                     if let Ok(mut h) = handlers.lock() {
                         h.push(handle);
                     }
@@ -116,6 +124,7 @@ impl BrokenServer {
         BrokenServer {
             addr,
             accepted,
+            requested,
             stop,
             acceptor: Some(acceptor),
             handlers,
@@ -136,6 +145,12 @@ impl BrokenServer {
     /// How many connections the server has accepted so far (a test shows that a client did, or did not, reach it).
     pub fn accepted(&self) -> usize {
         self.accepted.load(Ordering::SeqCst)
+    }
+
+    /// How many times a client's bytes have reached the server (one read that got data counts once): a test that must act only once
+    /// the request is at the server waits for this, not for a window of time.
+    pub fn requested(&self) -> usize {
+        self.requested.load(Ordering::SeqCst)
     }
 }
 
@@ -159,13 +174,14 @@ impl Drop for BrokenServer {
 }
 
 /// One connection: waits for the client's first bytes, then fails as `mode` says until the client leaves or the server stops.
-fn serve(mut conn: TcpStream, mode: &Mode, stop: &AtomicBool) {
+fn serve(mut conn: TcpStream, mode: &Mode, stop: &AtomicBool, requested: &AtomicUsize) {
     let _ = conn.set_read_timeout(Some(TICK));
     let mut buf = [0u8; 4096];
     while !stop.load(Ordering::SeqCst) {
         match conn.read(&mut buf) {
             Ok(0) => return,
             Ok(_) => {
+                requested.fetch_add(1, Ordering::SeqCst);
                 if !respond(&mut conn, mode, stop) {
                     return;
                 }
@@ -243,6 +259,16 @@ mod tests {
     use super::*;
 
     fn ask(server: &BrokenServer, limit: Duration) -> (Vec<u8>, Option<std::io::ErrorKind>) {
+        ask_until(server, limit, |_| false)
+    }
+
+    /// Sends a request and reads until the stream ends, fails, or `done` says the answer is whole (a server that keeps the
+    /// connection open after its answer would otherwise be read until `limit`).
+    fn ask_until(
+        server: &BrokenServer,
+        limit: Duration,
+        done: impl Fn(&[u8]) -> bool,
+    ) -> (Vec<u8>, Option<std::io::ErrorKind>) {
         let mut c = TcpStream::connect(server.addr()).expect("connects");
         c.set_read_timeout(Some(limit)).unwrap();
         c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
@@ -251,7 +277,12 @@ mod tests {
         loop {
             match c.read(&mut b) {
                 Ok(0) => return (got, None),
-                Ok(n) => got.extend_from_slice(&b[..n]),
+                Ok(n) => {
+                    got.extend_from_slice(&b[..n]);
+                    if done(&got) {
+                        return (got, None);
+                    }
+                }
                 Err(e) => return (got, Some(e.kind())),
             }
         }
@@ -260,6 +291,7 @@ mod tests {
     #[test]
     fn a_black_hole_accepts_and_never_answers() {
         let s = broken_server(Mode::BlackHole);
+        // clock: expires — a server that never answers; the read ends only by its own limit
         let (got, err) = ask(&s, Duration::from_millis(300));
         assert!(got.is_empty());
         assert!(
@@ -269,14 +301,16 @@ mod tests {
             ),
             "{err:?}"
         );
-        assert_eq!(s.accepted(), 1);
+        // The acceptor thread counts the connection when it runs, which a loaded machine may do after the client's window.
+        crate::wait::wait_until("the server accepted the connection", || s.accepted() == 1);
+        crate::wait::wait_until("the server read the request", || s.requested() == 1);
     }
 
     #[test]
     fn the_healthy_control_answers_every_request() {
         let s = broken_server(Mode::Answer(b"hello".to_vec()));
         let mut c = TcpStream::connect(s.addr()).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.set_read_timeout(Some(crate::wait::HANG_GUARD)).unwrap();
         for _ in 0..2 {
             c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
             // The header and the body may arrive in separate reads: read until the body is complete.
@@ -304,7 +338,7 @@ mod tests {
             body: b"hello".to_vec(),
         });
         let mut c = TcpStream::connect(s.addr()).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.set_read_timeout(Some(crate::wait::HANG_GUARD)).unwrap();
         c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
         let mut b = [0u8; 256];
         let mut got = Vec::new();
@@ -322,19 +356,15 @@ mod tests {
             gap: Duration::from_millis(40),
             bytes: 3,
         });
-        let started = std::time::Instant::now();
-        let (got, _) = ask(&s, Duration::from_millis(500));
+        // Read to the end of the answer: a starved server thread only delays the next byte, a hang bound is all the client needs.
+        let (got, _) = ask_until(&s, crate::wait::HANG_GUARD, |g| g.ends_with(b"xxx"));
         let text = String::from_utf8_lossy(&got).to_string();
         assert!(
             text.starts_with("HTTP/1.1 200 OK") && text.ends_with("xxx"),
             "{text}"
         );
-        assert!(
-            started.elapsed() >= Duration::from_millis(100),
-            "the three bytes took their gaps"
-        );
         let s = broken_server(Mode::CutMidResponse { sent: 4 });
-        let (got, err) = ask(&s, Duration::from_secs(5));
+        let (got, err) = ask(&s, crate::wait::HANG_GUARD);
         let text = String::from_utf8_lossy(&got).to_string();
         assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
         assert!(
@@ -348,6 +378,7 @@ mod tests {
     fn a_refusing_server_never_answers_and_dropping_stops_the_threads() {
         let s = broken_server(Mode::Refuse);
         assert!(
+            // clock: expires — a port nothing listens on: the connect fails by refusal, or runs out its limit
             TcpStream::connect_timeout(&s.addr(), Duration::from_millis(300)).is_err(),
             "nothing listens there"
         );

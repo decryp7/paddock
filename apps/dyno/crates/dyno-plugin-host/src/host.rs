@@ -443,6 +443,8 @@ fn describe_failure(err: &IpcError, status: Option<String>, what: &str, timeout:
             ErrorKind::Timeout,
             format!("did not answer within {} ms and was stopped", timeout.as_millis()),
         ),
+        // A start the start judge called stuck (it spun, did nothing, or could not be observed): the cause is in the text.
+        IpcError::Stalled(report) => (ErrorKind::Timeout, format!("{what}: {}", report.message)),
         IpcError::Remote(r) => (ErrorKind::Crashed, format!("panicked: {}", r.message)),
         IpcError::Protocol(m) => (ErrorKind::Protocol, format!("sent an invalid message ({m}) and was stopped")),
         // Our own request over the frame limit, or the plugin's answer over ours (`paddock-ipc` IP1): a Dyno plugin is only
