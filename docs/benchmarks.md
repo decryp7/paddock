@@ -5091,3 +5091,35 @@ landing like 50 (205 to 220 s) falls to about 90 s with `goldens` (71 s) as the 
 `conformance-tests` as skipped ("left to the landing CI run") and the check's total. **Not covered by CI's Linux job:** a few conformance tests run on macOS
 only (`c99-clippy-fixture:70`, `ci-scripts:171` and `:532`, `dyno-helper-sign:197`, `macos-verify-bundle`); they run in a builder's push only when the change reaches conformance, on the
 branch as pushed. On a merge made by `land` they don't run.
+
+## Kept Cargo downloads on a Linux lane (2026-12-21, perf/keep-package-downloads)
+
+**Question.** How much of a Linux job's time is Cargo downloading crates into a fresh container, and what does keeping `registry/index` and `registry/cache` in the
+lane's folder (`<mount>/cargo-<lane>`, `ci_cargo_downloads`) save? **Baseline (read only).** CI runs 11293 and 11297, the jobs' own logs read with the runs API: each Linux Rust
+job downloaded 303 to 536 crates (`Downloaded <crate> vX` lines: conformance 303, app shell-demo 411, bundle shell-demo 410, bundle workbench-demo 362, paddock-dev shards 391, 380, 380,
+crate shards 536). The span from the first to the last such line is 1.9 to 8.4 s in all but three jobs (an earlier summary counted the time from "Updating crates.io index"
+to the last line: 128 to 147 s a run). **Correction of that figure:** the 58 to 70 s of `paddock-dev (ubuntu-latest, 1/3)` (job 82161) is two download batches of about 3 s and
+5 s with 54 s of compiling between them (23:55:45 to 23:56:39), not 58 s of downloading; the two bundle shell-demo jobs' 34 to 40 s were not read the same way.
+**After (trial of this branch, ci.yml run 11324 and its failed-only round 11334; run-test runs 11321 and 11323 for the first and second use of one lane).** The line
+`cargo-downloads: lane=<l> outcome=<hit|miss|cleared> crates=<n> mb=<n> adopted=<n>` is in each job's log:
+
+| job | lane | outcome at the start | kept at the start | crates downloaded in the job | download span |
+|---|---|---|---|---|---|
+| run-test 11321 (job 82372) | s1 | miss | 0 crates | (the self-built `./dev` downloaded 303 first; 303 `adopted` into the lane) | not read |
+| run-test 11323 (job 82374) | s1 | hit | 303 crates, 58 MB | 0 | 0 s |
+| conformance (82382) | s3 | miss | 0 | 303 | 1.3 s |
+| paddock-dev 3/3 (82432) | s4 | miss | 0 | 380 | 7.0 s |
+| paddock-dev 2/3 (82431) | s2 | hit | 1144 crates, 249 MB | 0 | 0 s |
+| paddock-dev 1/3, failed-only round (82469) | s1 | hit | 391 crates, 106 MB | 0 | 0 s |
+
+**Result.** A hit job downloads nothing (0 of 391, 0 of 380, 0 of 303 crates); a miss job downloads exactly what it did before (303 to 380 crates in 1.3 to 7 s) and leaves the
+lane warm. The saving is therefore the download span of the baseline per Linux Rust job, 2 to 8 s, about 40 to 60 s summed over a run once its lanes are warm, not the 128 to 147 s
+first estimated. **Folder size.** About 0.2 MB a crate (58 MB for 303, 106 MB for 391); a lane that has seen several lockfiles held 1144 crates, 249 MB. The cap of 3 GiB
+(`CAP_BYTES`) is 12 times that. **Not measured:** the index update time (`Updating crates.io index`, 0.3 to 2.6 s in the jobs read) is kept too but its saving was not separated; the first
+run of every lane is a miss, so a landing right after a runner restart saves nothing; a full-run before/after on the same commit was not made (the trial's jobs landed on lanes with different histories).
+**Windows bundle npm (not changed here).** `npm ci` took 300 s in job 82103 (run 11293) and 240 s in job 82171 (run 11297) for bundle shell-demo on Windows, and 48 to 53 s in
+the bundle workbench-demo jobs 82106 and 82174 of the same runs. Both pairs were cold (`slot-affinity: ... its kept folders and compile cache are cold`) and ran the same 956 packages. The slow job's `npm ci` ran from 23:26 to
+23:31 (run 11293) and 23:57 to 00:01 (run 11297) beside `paddock-dev (windows-latest)` and `crate (windows-latest)` of the same run on the same runner (`decryp7ology-dev`); the fast job's started
+after both had ended (23:33, 00:02). Cause: the host's load from two concurrent Cargo test jobs, not a cache miss and not our code (Defender is not told apart from disk and CPU load by these logs).
+**npm on Linux.** The npm download cache (166 MB) is restored by `actions/cache` in 0.4 to 1 s (exact hit, jobs 82080, 82088, 82101), so `npm ci` there is unpack and link only: 8 to 24 s
+(ui 12 s, app shell-demo 8 s, app workbench-demo 24 s). The two Linux bundle jobs use no `node-caches` step (the `bundle-app` action has none): `npm ci` took 53 s and 46 s (run 11293, jobs 82102 and 82105) and 44 s and 43 s (run 11297).
