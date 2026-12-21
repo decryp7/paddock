@@ -393,6 +393,40 @@ reaches = ["app:{1}"]
 adds = true
 
 [[input]]
+# What an app's installers are made from besides its code (rule 54 narrowed, user decision 2026-11-23; the counting run builds them when
+# one of these changes, user decision 784 (e)): the Tauri configurations, the icons, the bundler crate's manifest, lockfile and build script,
+# the sidecar (`agent/`, its `binaries/` and the `externalBin` it feeds) and the installer hooks of macOS and Windows. The app is the
+# second path segment, as in `icon-sources`; `release` makes it its installers. The app's own code, a shared crate and a UI package reach the
+# app itself, and the planner builds the installers of an app so reached too (rule 54 (a0), (a6)): this list names what reaches the INSTALLERS
+# without reaching the app's suite. A change the planner cannot place is everything, which makes every installer due.
+name = "app-installers"
+files = ["apps/*/src-tauri/tauri.conf.json", "apps/*/src-tauri/tauri.*.conf.json", "apps/*/src-tauri/Cargo.toml", "apps/*/src-tauri/Cargo.lock", "apps/*/src-tauri/build.rs", "apps/*/src-tauri/icons/**", "apps/*/src-tauri/binaries/**", "apps/*/src-tauri/agent/**", "apps/*/src-tauri/macos/**", "apps/*/src-tauri/windows/**", "apps/*/app/src-tauri/tauri.conf.json", "apps/*/app/src-tauri/tauri.*.conf.json", "apps/*/app/src-tauri/Cargo.toml", "apps/*/app/src-tauri/Cargo.lock", "apps/*/app/src-tauri/build.rs", "apps/*/app/src-tauri/icons/**", "apps/*/app/src-tauri/binaries/**", "apps/*/app/src-tauri/windows/**"]
+reaches = ["app:{1}"]
+reach = "release"
+adds = true
+except = ["apps/*/src-tauri/agent/tests/**", "apps/*/src-tauri/agent/target/**"]
+
+[[input]]
+# The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they bring @tauri-apps/cli, the program that makes the bundles, and
+# the front end the bundles hold, so a change can break a bundle. Measured on main 2026-12-20: 0 changes to either file in the last 30 days
+# (585 first-parent commits), so every one is rare and worth the Windows and macOS builds. If Renovate brings more of them, narrow this to the
+# lock lines of @tauri-apps/* (the `npm-lock` extractor) then, not now.
+name = "installer-npm-tree"
+files = ["/package.json", "/package-lock.json"]
+reaches = ["apps"]
+reach = "release"
+adds = true
+
+[[input]]
+# The image the installers are built in (rule 54, decision 784 (e)): a change to it can change what every app's installer holds, so it
+# makes the installers of every app that declares them due. The pinned Rust version (/rust-toolchain.toml) already marks everything.
+name = "installer-build-image"
+files = ["ci-image/**"]
+reaches = ["apps"]
+reach = "release"
+adds = true
+
+[[input]]
 name = "icon-tools"
 files = ["icons/tools/**", "icons/package.json"]
 reaches = ["apps"]
@@ -439,7 +473,7 @@ node = "none"
 
 [ci]
 setup_only = ["setup-rust", "build-jobs", "node-caches", "dev-tool-cache", "sccache-stats", "cache-report"]
-release_actions = ["tauri-bundle", "publish-release", "macos-verify", "keychain", "strip-signing-keys"]
+release_actions = ["tauri-bundle", "bundle-app", "publish-release", "macos-verify", "keychain", "strip-signing-keys"]
 # A check a release job runs (a `run:` step: the release preflight, a conformance check) is a gate of the release: the app's smoke
 # set and these contract phases, never the installers; the steps that use a release action build them (rule 54 narrowed, user
 # decision 2026-11-23).
@@ -450,7 +484,7 @@ release_gate_phases = ["checks"]
 # is declared; adding a glob needs the user (ER-46). An app's own workflows (`debrief*.yml`, `<app>-release.yml`, `dyno-screenshots.yml`)
 # are not listed: the rule tables never classified them as plumbing (the app's workflow marks the app), and listing them is a deliberate
 # later step, not part of making the graph answer what the rule tables did (decision 178 (a)).
-plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", ".gitea/workflows/test-cache-probe.yml", ".gitea/workflows/throttle-release.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
+plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", ".gitea/workflows/throttle-release.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
 
 # [ci.jobs]: the projects a ci.yml job runs for by choice, which no `if:` shows (ADR 0123 §2; read by
 # tools/paddock-dev/src/repo_inputs.rs `ci_jobs`, ER-42). The job model (crates/paddock-ci-config) derives every other project from the

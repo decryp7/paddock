@@ -225,6 +225,22 @@ fn merge_check_is_not_measured_when_the_checkout_is_not_the_merge_result() {
     assert!(out.contains("the checkout is not the merge result"), "{out}");
 }
 
+/// `land` checks a merge of main that a commit follows (the checkout is the head, not the merge): with `--no-generators` the merge check
+/// reads the merge's own commits and ends 0; without it the generator step is NOT MEASURED, exit 6 (the control, ER-33).
+#[test]
+fn merge_check_of_a_merge_with_a_commit_after_it_ends_0_without_generators_and_6_with_them() {
+    let r = Repo::new(&registry(PASSES, ""));
+    r.merge_touching("gen/input.txt");
+    let merge = r.git(&["rev-parse", "HEAD"]);
+    r.write("after.txt", "a commit after the merge\n");
+    r.commit("fix: after the merge");
+    let (code, out) = r.dev(&["merge", "check", &merge, "--no-generators"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = r.dev(&["merge", "check", &merge]);
+    assert_eq!(code, 6, "{out}");
+    assert!(out.contains("the checkout is not the merge result"), "{out}");
+}
+
 #[test]
 fn merge_check_without_a_registry_runs_as_before() {
     let r = Repo::new(&registry(FAILS, ""));

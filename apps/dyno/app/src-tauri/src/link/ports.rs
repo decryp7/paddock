@@ -147,7 +147,10 @@ impl Launcher for ProcessLauncher {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        let child = paddock_proc::spawn_detached(&mut cmd).map_err(|e| match e {
+        // The agent is the user's own session program and expands the variables named in start-up entries, so it gets them, less those
+        // that name themselves a credential.
+        let env = paddock_proc::DetachedEnv::Session("the agent reads the user's variables to expand start-up entries");
+        let child = paddock_proc::spawn_detached(&mut cmd, env).map_err(|e| match e {
             paddock_proc::DetachError::Spawn { source, .. } => format!("The Dyno agent ({}) could not be started: {source}", exe.display()),
             other => format!("The Dyno agent ({}) was not started: {other}", exe.display()),
         })?;

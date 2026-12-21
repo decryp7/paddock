@@ -175,6 +175,28 @@ fn the_process_launcher_keeps_the_launcher_contract() {
     assert_eq!(ProcessLauncher::new(|| Err("x".into())).via(), "child");
 }
 
+/// The agent lives on after the app: it gets the session's variables and no credential. A stand-in is started, with Windows' real creation
+/// flags there.
+#[test]
+fn the_process_launcher_gives_the_agent_the_session_and_no_credential() {
+    let dir = paddock_testkit::private_tempdir().unwrap();
+    let agent = paddock_testkit::StandIn::new(dir.path(), "env-agent")
+        .records_env(&["DYNO_TEST_PLANTED_TOKEN", "DYNO_TEST_SETTING"])
+        .install()
+        .unwrap();
+    let mut env = paddock_testkit::env_lock();
+    env.set("DYNO_TEST_PLANTED_TOKEN", "planted-dummy");
+    env.set("DYNO_TEST_SETTING", "1");
+    let exe = agent.program().to_path_buf();
+    let l = ProcessLauncher::new(move || Ok(exe.clone()));
+    l.launch().unwrap();
+    let call = paddock_testkit::wait::wait_for("the stand-in agent's record", || agent.invocations().ok()?.into_iter().next());
+    l.finish(std::time::Duration::from_secs(30));
+    assert_eq!(call.args, ["run"]);
+    let seen: Vec<_> = call.env.iter().map(|(k, v)| (k.as_str(), v.as_deref())).collect();
+    assert_eq!(seen, [("DYNO_TEST_PLANTED_TOKEN", None), ("DYNO_TEST_SETTING", Some("1"))]);
+}
+
 #[test]
 fn the_launchd_launcher_keeps_the_launcher_contract() {
     let exe = std::path::PathBuf::from("/Applications/Dyno.app/Contents/MacOS/dyno-agent");

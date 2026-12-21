@@ -7,7 +7,7 @@
 # Environment: PADDOCK_DEV_TARGET_DIR (build folder, default tools/paddock-dev/target, which is ignored by git),
 # PADDOCK_DEV_HOME (cache, default ~/.paddock-dev),
 # PADDOCK_DEV_FRESH=1 (build from source in a fresh folder without a compiler wrapper, as release jobs do).
-# Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
+# Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off, `local` off but the shared cache is read; any other value counts as 0; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
 # package base, default https://dev.decryptology.net/api/packages/paddock-build-inputs/generic), PADDOCK_DEV_TOKEN (read token, else the job's
 # GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_TIMEOUT (seconds per file, default 60),
 # PADDOCK_DEV_CI_PACKAGES (the CI tier, ADR 0126: the same kind of package under another owner, written only by
@@ -279,8 +279,17 @@ is_for_hash() { [ -x "$1" ] && "$1" self hash 2>/dev/null | grep -q "^embedded $
 home="${PADDOCK_DEV_HOME:-${HOME:-/nonexistent}/.paddock-dev}"
 # A run that never downloads (PADDOCK_DEV_DOWNLOAD=0: release and tag jobs) keeps its tools in its own folder, bin-source, which the
 # download path never writes: what it runs was built from source by a run that also did not download.
+# strict_run: a tag ref or a rehearsal is always a release run, whatever PADDOCK_DEV_DOWNLOAD says (the same rule as conformance/ci/kit.sh
+# release_reason); otherwise only '', 1 and local are not strict, and 0 and every unknown value are.
+strict_run() {
+  case "${GITHUB_REF:-}" in refs/tags/*) return 0 ;; esac
+  [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
+  case "${PADDOCK_DEV_DOWNLOAD:-}" in '' | 1 | local) return 1 ;; *) return 0 ;; esac
+}
 binroot=bin
-[ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ] && binroot=bin-source
+# `PADDOCK_DEV_DOWNLOAD`: unset or 1 may download (unset: only in CI), `local` reads the shared cache and never downloads (a landing's
+# bundle job: no store, no token), and 0 and every other value are strict: bin-source, no download (ADR 0022, amendment "local").
+if strict_run; then binroot=bin-source; fi
 exe=
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=.exe ;; esac
 
@@ -444,7 +453,7 @@ compiler_now() {
   (cd "$tool" && "${rustc_cmd:-rustc}" -vV 2>/dev/null | tr -d '\r' | grep -E '^(commit-hash|release):') || true
 }
 
-# only_build_folder <file>: the config sets nothing but the build folder (`target-dir` in `[build]`, or a top-level
+# only_build_folder <file>: the config sets nothing but the build folder or the compile wrapper (`target-dir` or `rustc-wrapper` in `[build]`, or a top-level
 # `build.target-dir`, and the path remap of that folder that CI's build-folder action writes next to it: the one line
 # `rustflags = ['--remap-path-prefix=<folder>=/paddock-target']` under `[target.'cfg(all())']`), besides blank lines and comments.
 # The build folder never changes the binary (CARGO_TARGET_DIR is not hashed either; the remap only renames the folder in the paths
@@ -458,7 +467,7 @@ only_build_folder() {
     { line = $0; gsub(/\r/, "", line); sub(/^[ \t]+/, "", line) }
     line == "" || line ~ /^#/ { next }
     line ~ /^\[/ { sec = line; gsub(/[ \t]/, "", sec); if (sec != "[build]" && sec != remap_sec) bad = 1; next }
-    (sec == "[build]" && line ~ /^target-dir[ \t]*=/) || (sec == "" && line ~ /^build\.target-dir[ \t]*=/) { next }
+    (sec == "[build]" && line ~ /^(target-dir|rustc-wrapper)[ \t]*=/) || (sec == "" && line ~ /^build\.(target-dir|rustc-wrapper)[ \t]*=/) { next }
     sec == remap_sec && line ~ remap_re { next }
     { bad = 1 }
     END { exit bad ? 1 : 0 }' "$1"
@@ -563,9 +572,7 @@ selfbuild_cache() {
   [ "${GITHUB_ACTIONS:-}" = true ] || return 0
   [ "${PADDOCK_DEV_SELFBUILD_CACHE:-}" = off ] && return 0
   [ -z "${RUSTC_WRAPPER:-}" ] || return 0
-  case "${GITHUB_REF:-}" in refs/tags/*) return 0 ;; esac
-  [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
-  [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ] && return 0
+  ! strict_run || return 0
   command -v sccache >/dev/null 2>&1 || return 0
   _m=${PADDOCK_SCCACHE_MOUNT:-/sccache}
   { [ -d "$_m" ] && [ -w "$_m" ]; } || return 0
@@ -596,7 +603,7 @@ selfbuild_cached() {
     export SCCACHE_DIR=$sb_dir SCCACHE_CACHE_SIZE=5G SCCACHE_SERVER_PORT=4229 SCCACHE_IGNORE_SERVER_IO_ERROR=1
     export SCCACHE_BASEDIRS="$root" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
     sccache --stop-server >/dev/null 2>&1 9>&- || true
-    if ! sccache --start-server >/dev/null 2>&1 9>&-; then
+    if ! env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server >/dev/null 2>&1 9>&-; then
       echo "::notice::./dev builds paddock-dev without the compile cache: the sccache server did not start." >&2
       exit 99
     fi
@@ -620,7 +627,22 @@ selfbuild_cached() {
   )
 }
 
+# A compile runs other people's code (build scripts, proc macros), which reads the environment of the step: never beside a secret that can
+# publish (ER-54). These are the names CI gives such secrets; tools/paddock-dev/tests/it/write_jobs.rs reads this line and holds every workflow
+# to it. Only whether one is set is read, never its value, so a shell trace shows nothing.
+publishing_secrets='RELEASE_TOKEN RELEASE_BOT_TOKEN DOCKER_PASSWORD PACKAGE_AUTH PACKAGE_TOKEN CARGO_REGISTRIES_DECRYP7_TOKEN PUBLISH_TOKEN CI_PUBLISH_TOKEN TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD'
+refuse_beside_secret() {
+  for _s in $publishing_secrets; do
+    eval "_set=\${$_s:+set}"
+    [ -z "$_set" ] || {
+      echo "::error::./dev does not build paddock-dev beside $_s: the build scripts of its dependencies could read it. Nothing was compiled. Next step: run './dev --print-binary' in an earlier step without any secret, and start the file it names in this one (publish.yml does)." >&2
+      exit 1
+    }
+  done
+}
+
 build() {
+  refuse_beside_secret
   refuse_build_target
   selfbuild_cache
   code=0
@@ -669,11 +691,12 @@ built_check() {
 # was built for, then publishes it into the cache with an atomic rename. Returns 1 (after a ::notice:: or ::warning::) on any miss
 # or doubt, and the caller builds: a binary that was not checked is never run.
 download_enabled() {
+  ! strict_run || return 1 # a tag ref and a rehearsal never download, whatever the variable says
   case "${PADDOCK_DEV_DOWNLOAD:-}" in
     1) return 0 ;;
-    0) return 1 ;;
+    '') [ "${GITHUB_ACTIONS:-}" = true ] ;;
+    *) return 1 ;; # local, 0 and every unknown value: no store is asked and no token is sent
   esac
-  [ "${GITHUB_ACTIONS:-}" = true ]
 }
 # download_prebuilt <package base> <tier name> [more]: one tier. `more` says another tier is tried next (the notices say so).
 download_prebuilt() {
@@ -805,6 +828,7 @@ prune_cache() {
 }
 
 if [ "${PADDOCK_DEV_FRESH:-}" = 1 ]; then
+  refuse_beside_secret
   refuse_build_target
   fresh=$(mktemp -d)
   trap 'rm -rf "$fresh"' EXIT

@@ -58,6 +58,7 @@ modules = [
     "audit",
     "ci_build_env",
     "ci_build_jobs",
+    "ci_cargo_downloads",
     "ci_dev_tool_store",
     "ci_dyno_linux_units",
     "ci_setup_windows_tests",
@@ -123,6 +124,7 @@ modules = [
     "plan_gitea",
     "plan_graph",
     "plan_repo",
+    "plan_whole_tree",
     "registers",
     "rules_number",
     "plan_since",
@@ -131,6 +133,7 @@ modules = [
     "subject",
     "test_features",
     "text_audits",
+    "unresolved_new",
 ]
 
 [[layer]]

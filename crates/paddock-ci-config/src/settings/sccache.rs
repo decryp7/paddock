@@ -301,9 +301,18 @@ pub fn basedir_vars(roots: &[String], windows: bool) -> Vec<(String, String)> {
     ]
 }
 
-/// The `CARGO_*` variables CI's jobs have that sccache hashes into every Rust key (sccache 0.20.1 `generate_hash_key`: all of them but a
-/// few): `CARGO_INCREMENTAL=0` and `CARGO_TERM_COLOR=always`, which setup-rust exports to `$GITHUB_ENV` for every job that has the cache.
+/// The `CARGO_*` variables CI's jobs have that sccache hashes into every Rust key (sccache `generate_hash_key`: all of them but a
+/// few; measured on 0.22.0, which also leaves `CARGO_TRIM_PATHS_*` out (#3114), while `CARGO_INCREMENTAL`, `CARGO_TERM_COLOR` and `CARGO_PKG_NAME` stay in): `CARGO_INCREMENTAL=0` and `CARGO_TERM_COLOR=always`, which setup-rust exports to `$GITHUB_ENV` for every job that has the cache.
 /// The agents' shim exports them for a rustc compile, so a local key equals CI's and the two share entries; cargo's own environment is
 /// left alone (no colour codes in piped output, incremental builds stay). docs/benchmarks.md, "Local keys against CI's".
 pub const CI_KEY_ENV: [(&str, &str); 2] =
     [("CARGO_INCREMENTAL", "0"), ("CARGO_TERM_COLOR", "always")];
+
+/// What every sccache CLIENT gets, in CI (setup-rust), in `./dev sccache env`, for the server's own calls and in the agents' shim: the
+/// one list (ER-22), so the two can no longer drift apart (a test reads the shim's exports against it). `SCCACHE_IGNORE_SERVER_IO_ERROR=1`
+/// (sccache 0.21.0, #2756) makes a client that cannot connect to or start the server (for example `Can't assign requested address`, errno 49,
+/// when a burst of compiles has used the Mac's ephemeral ports) run the compiler itself instead of failing the build. Cost: that compile
+/// runs plainly and is NOT cached, silently, so a dead server hides as slow builds. What stays visible: the probe's bypass line of the
+/// shim ("sccache shim: the cache server on port N did not answer a test compile ...", once per bypass window) and the `::warning::`
+/// lines of `./dev sccache env`; sccache 0.20.1 ignores the variable.
+pub const CLIENT_ENV: [(&str, &str); 1] = [("SCCACHE_IGNORE_SERVER_IO_ERROR", "1")];

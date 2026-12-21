@@ -47,3 +47,8 @@ Cause (ER-12), measured on 2026-11-28 against the real RustFS on a spinning disk
 
 Half the PUTs at 16 in parallel took more than 5 s, which is run 9350's timeout. The numbers are for the spinning disk; the probe
 (`.gitea/workflows/test-cache-probe.yml`, by hand on every OS) is run again after RustFS moves to NVMe, and the constants are revisited then.
+
+## Amendment (Proposed, decision 549 of 2026-12-17)
+
+`test-cache-probe.yml` is deleted with the other unused workflows. If the store's constants are measured again after RustFS moves to NVMe, the
+workflow comes back from git history (the last commit that has it is the parent of the one that deleted it; the tool command `./dev ci test-cache probe` stays).

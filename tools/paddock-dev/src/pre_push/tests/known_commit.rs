@@ -129,7 +129,7 @@ fn a_pass_record_of_the_exact_sha_and_tree_is_the_evidence() {
     let (found, trail) = known::find(&r, &state(&r), None, std::slice::from_ref(&two), &["origin/main"], &l);
     let found = found.unwrap();
     assert!(
-        matches!(&found[..], [Evidence::Record { id, outcome: paddock_cli::Outcome::KnownCommit(_) }] if *id == format!("{}@1700000000", &two[..12])),
+        matches!(&found[..], [Evidence::Record { id, outcome: paddock_cli::Outcome::KnownCommit(_), .. }] if *id == format!("{}@1700000000", &two[..12])),
         "{found:?}"
     );
     assert!(trail[0].contains("pass record"), "{trail:?}");
@@ -896,8 +896,167 @@ fn a_land_record_gives_a_push_to_main_the_rows_it_passed_and_only_those() {
         "no record"
     );
     known::write_record_scoped(&r, &state(&r), &two, "origin/main", &rows, 9, &pass_for(&r, &two), Scope::Land).unwrap();
-    let (id, got) = known::reusable_rows(&r, &state(&r), &two, "origin/main", Scope::Land).unwrap();
-    assert_eq!((id.as_str(), got.as_slice()), (format!("{}@9", &two[..12]).as_str(), &rows[..]));
+    let got = known::reusable_rows(&r, &state(&r), &two, "origin/main", Scope::Land).unwrap();
+    assert_eq!(
+        (got.id.as_str(), got.rows.as_slice()),
+        (format!("{}@9", &two[..12]).as_str(), &rows[..])
+    );
+    // `goldens` stands only for generators the record names (this one names none): the other rows are reused, it runs.
+    assert_eq!(got.rows_for(&Ok(vec!["g1".into()])), ["member-audits"]);
     // Another commit has none.
     assert!(known::reusable_rows(&r, &state(&r), &"b".repeat(40), "origin/main", Scope::Land).is_none());
+}
+
+/// A registry of one generator (`g1`, marked by `docs/g1/**`), the active-apps register the run reads and the installed-packages file the
+/// conformance rows look for, so that a landing check of this fixture can end clean and leave a record (a documentation-only change
+/// reaches no Cargo workspace).
+fn clean_fixture(r: &Path) -> String {
+    // returns "<old tip of main> <head>"
+    std::fs::write(
+        r.join("docs/generators.toml"),
+        "version = 1\n\n[[generator]]\nid = \"g1\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g1/**\"]\ncost = \"fast\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        r.join("docs/ci-active-apps.toml"),
+        "decided = \"2026-11-24\"\nby = \"user\"\nreason = \"fixture\"\nactive = []\nnext = []\n",
+    )
+    .unwrap();
+    std::fs::write(r.join(".gitignore"), "node_modules\n").unwrap();
+    std::fs::create_dir_all(r.join("node_modules")).unwrap();
+    std::fs::write(r.join("node_modules/.package-lock.json"), "{}\n").unwrap();
+    // What the conformance rows look for.
+    std::fs::write(r.join("package-lock.json"), "{}\n").unwrap();
+    std::fs::create_dir_all(r.join("conformance")).unwrap();
+    std::fs::write(r.join("conformance/package.json"), "{}\n").unwrap();
+    std::fs::write(
+        r.join("conformance/paddock.ci.json"),
+        include_str!("../../../../../conformance/paddock.ci.json"),
+    )
+    .unwrap();
+    git_text(r, &["add", "-A"]).unwrap();
+    git_text(r, &["commit", "-q", "-m", "chore: the registers the checks read"]).unwrap();
+    let setup = git_text(r, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    // The old tip of main; the change under test is one documentation file that only the generator reads.
+    git_text(r, &["update-ref", "refs/remotes/origin/main", &setup]).unwrap();
+    std::fs::create_dir_all(r.join("docs/g1")).unwrap();
+    std::fs::write(r.join("docs/g1/x.md"), "1\n").unwrap();
+    git_text(r, &["add", "-A"]).unwrap();
+    git_text(r, &["commit", "-q", "-m", "docs: the generator's input"]).unwrap();
+    let head = git_text(r, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    format!("{setup} {head}")
+}
+
+fn row_verdict(rep: &paddock_cli::Report, id: &str) -> Option<serde_json::Value> {
+    rep.data["gates"]
+        .as_array()?
+        .iter()
+        .find(|g| g["id"] == id)
+        .map(|g| g["verdict"].clone())
+}
+
+fn record_of(r: &Path, sha: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(state(r).join("records").join(format!("{sha}.json"))).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// A landing check and the push to main of the same commit, through the real path and nothing written by hand (landing 39 itself, a push
+/// check measured from an earlier head, is NOT covered: the push to main needs everything since main's old tip, and no base record names that): the landing's push check (`--set land`,
+/// run by `command_in`) leaves the record, and the push of that commit to main, whose own measure from main's old tip finds `g1` due,
+/// skips `goldens` because the record says it checked `g1`. The record is read back for the generator ids, so a `command_in` that no
+/// longer writes them fails here at the push to main (the row would run), and the control says what a record without them does.
+#[test]
+fn the_landing_check_records_the_generators_goldens_checked_and_the_push_to_main_skips_the_row_for_them() {
+    let (_d, r, _one, _two) = repo();
+    let both = clean_fixture(&r);
+    let (one, head) = both.split_once(' ').unwrap();
+    let (one, head) = (one.to_string(), head.to_string());
+    let gates = standin_dev();
+    let l = fake(None, Err("no run"));
+    let land = PrePushArgs {
+        root: Some(r.clone()),
+        refs_from_stdin: false,
+        set: crate::pre_push::train_split::RowSet::Land,
+        ..args()
+    };
+    let first = command_in(&land, &r, "", &l, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
+    assert_eq!(row_verdict(&first, "goldens"), Some(serde_json::json!("passed")), "{}", first.text);
+    assert_eq!(first.exit, Exit::Ok, "the landing check is clean here: {}", first.text);
+    let rec = record_of(&r, &head);
+    assert_eq!(rec["goldens_ids"], serde_json::json!(["g1"]), "the run wrote the ids: {rec}");
+    assert!(rec["gates"].as_array().unwrap().iter().any(|g| g == "goldens"));
+    // The push to main of the same commit.
+    let mut landable = fake(None, Err("no run"));
+    landable.landing = Landing::Landable;
+    let to_main = format!("refs/heads/x {head} refs/heads/main {one}\n");
+    let push = PrePushArgs {
+        root: Some(r.clone()),
+        ..args()
+    };
+    let started = standin_dev();
+    let main = command_in(&push, &r, &to_main, &landable, crate::local_sccache::Lazy::off(), Some(&started)).unwrap();
+    assert_eq!(row_verdict(&main, "goldens"), Some(serde_json::json!("skipped")), "{}", main.text);
+    assert!(
+        !started.ran.lock().unwrap().contains(&"goldens".to_string()),
+        "the row was not started"
+    );
+    // The control: the same record without the ids (what a run that forgot to write them leaves) runs the row at the push to main.
+    let mut stripped = rec.clone();
+    stripped.as_object_mut().unwrap().remove("goldens_ids");
+    std::fs::write(state(&r).join("records").join(format!("{head}.json")), stripped.to_string()).unwrap();
+    let again_started = standin_dev();
+    let again = command_in(
+        &push,
+        &r,
+        &to_main,
+        &landable,
+        crate::local_sccache::Lazy::off(),
+        Some(&again_started),
+    )
+    .unwrap();
+    assert_ne!(row_verdict(&again, "goldens"), Some(serde_json::json!("skipped")), "{}", again.text);
+    // The second control: the record names another generator than the one due here (`g1`), so the row runs.
+    let mut other = rec.clone();
+    other["goldens_ids"] = serde_json::json!(["other"]);
+    std::fs::write(state(&r).join("records").join(format!("{head}.json")), other.to_string()).unwrap();
+    let third_started = standin_dev();
+    let third = command_in(
+        &push,
+        &r,
+        &to_main,
+        &landable,
+        crate::local_sccache::Lazy::off(),
+        Some(&third_started),
+    )
+    .unwrap();
+    assert_ne!(
+        row_verdict(&third, "goldens"),
+        Some(serde_json::json!("skipped")),
+        "a record that checked another generator does not stand for g1: {}",
+        third.text
+    );
+    assert!(
+        third_started.ran.lock().unwrap().contains(&"goldens".to_string()),
+        "the row was started"
+    );
+}
+
+/// A generator main finds due that the record did not check is run, one the record checked is skipped, and a due list that could not be
+/// told is run (ER-33).
+#[test]
+fn goldens_stands_only_for_the_generators_the_record_checked() {
+    let reuse = known::Reusable {
+        id: "x@1".into(),
+        rows: vec!["goldens".into(), "member-audits".into()],
+        generators: Some(vec!["g1".into()]),
+    };
+    assert!(reuse.rows_for(&Ok(vec!["g1".into()])).contains(&"goldens".to_string()));
+    assert!(!reuse.rows_for(&Ok(vec!["g1".into(), "g2".into()])).contains(&"goldens".to_string()));
+    assert!(!reuse.rows_for(&Err("not told".into())).contains(&"goldens".to_string()));
+    assert!(reuse.rows_for(&Err("not told".into())).contains(&"member-audits".to_string()));
+    let none = known::Reusable { generators: None, ..reuse };
+    assert!(
+        !none.rows_for(&Ok(vec![])).contains(&"goldens".to_string()),
+        "a record that names none stands for none"
+    );
 }

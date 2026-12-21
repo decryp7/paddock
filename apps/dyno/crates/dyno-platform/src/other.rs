@@ -27,6 +27,7 @@ pub fn platform(secrets_dir: &std::path::Path) -> Platform {
         hardware: crate::HardwareReaders::os(),
         power: crate::PowerPorts::os(),
         wol: crate::wol::WolPorts::os(secrets_dir),
+        memory: Box::new(crate::inventory::OsMemory),
     }
 }
 

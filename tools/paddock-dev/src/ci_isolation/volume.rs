@@ -11,7 +11,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 /// The one error line, in the same words as the shell twin.
-fn lost(what: &str, why: &str) -> Stop {
+pub(super) fn lost(what: &str, why: &str) -> Stop {
     Stop::line(
         1,
         format!(

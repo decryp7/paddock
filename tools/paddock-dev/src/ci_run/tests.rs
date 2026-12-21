@@ -236,6 +236,24 @@ fn the_job_environment_reaches_the_lines_and_nothing_is_cleared() {
 }
 
 #[test]
+fn a_contract_line_sees_no_credential_of_the_job() {
+    let r = Repo::new("ui", &json(&["env | grep -c 'secret-of-the-job' > seen || true"]));
+    let given: Vec<(&str, &str)> = ["PADDOCK_DEV_TOKEN", "BUILD_INPUTS_TOKEN", "ACTIONS_RUNTIME_TOKEN"]
+        .map(|k| (k, "secret-of-the-job"))
+        .to_vec();
+    let seen = |env: &[(&str, &str)]| {
+        assert_eq!(r.run("ui", "checks", |_| {}, env).0, 0);
+        std::fs::read_to_string(r.root().join("seen")).unwrap().trim().to_string()
+    };
+    assert_eq!(seen(&given), "0");
+    assert_eq!(
+        seen(&[("A_SETTING", "secret-of-the-job")]),
+        "1",
+        "control: the line sees what the job does give it"
+    );
+}
+
+#[test]
 fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
     let r = Repo::new("ui", &json(&["touch one", "touch two"]));
     let mut args = RunArgs {

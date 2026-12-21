@@ -15,12 +15,14 @@ fn root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
 }
 
+// cached: the graph is read once per process (a OnceLock), whatever the number of calls
 fn graph() -> &'static RepoGraph {
     static GRAPH: OnceLock<RepoGraph> = OnceLock::new();
     GRAPH.get_or_init(|| read_graph(&root(), &GitHistory::new(root(), Duration::from_secs(120))).unwrap())
 }
 
 /// The repository model of the working tree, built once per test (the model does not depend on what changed).
+// cached: the model is built once per test thread (a thread-local cell), whatever the number of calls
 fn world() -> &'static World {
     thread_local! {
         static WORLD: std::cell::OnceCell<&'static World> = const { std::cell::OnceCell::new() };
@@ -390,7 +392,7 @@ fn since_outputs() -> Vec<String> {
         full_ran: false,
         expected: Default::default(),
     };
-    plan.ci_outputs(&[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
+    plan.ci_outputs(&[], &[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
 }
 
 /// The longest Linux job starts first and the short checks share one job (user, 2026-11-25): Gitea gives a runner the waiting job
@@ -1234,4 +1236,200 @@ fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only_and_a_ui_only_ch
     assert_eq!(ui.len(), 1);
     assert_eq!(ui[0]["angular_dir"], "apps/pitcrew/app");
     assert!(ui[0]["ui_checks"].as_str().unwrap().contains("ng build"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The whole-tree test class (132) runs in the landing run that gates main (`plan_whole_tree`). The case behind
+// it: landing run 11113 (2026-12-20) was red on four `graph_` tests and did run them, because a computed import in a spec widened its
+// plan to everything (docs/lessons.md); it was caught by that accident only. These tests close the case without the accident; it was
+// found by reading, not by a landing that escaped.
+
+/// The nextest filterset of the whole-tree class: one clause per declared cost class (`test_cost::Class`, the one definition).
+fn whole_tree_class_clauses() -> Vec<String> {
+    paddock_dev::test_cost::Class::ALL.iter().map(|c| c.filter()).collect()
+}
+
+#[test]
+fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_scss_file_and_an_app_file() {
+    // (a) one line in docs/, (b) one .scss in ui/, (c) one app's .ts (shapes like run 11113's change): none reaches paddock-dev itself.
+    for f in [
+        "docs/rules.md",
+        "ui/projects/paddock-ui/scss/_tokens.scss",
+        "apps/spotter/app/src/test-setup.ts",
+    ] {
+        let mut r = run(&[f]);
+        assert!(
+            !r["paddockDev"].as_bool().unwrap_or(false),
+            "{f} reaches no paddock-dev file by itself"
+        );
+        let mut trial = r.clone();
+        assert!(paddock_dev::plan_whole_tree::add_to_landing_plan(&mut trial, &[f.to_string()], false).is_none());
+        assert_eq!(trial["paddockDev"], r["paddockDev"], "{f}: a trial or branch run adds nothing");
+        assert!(paddock_dev::plan_whole_tree::add_to_landing_plan(&mut r, &[f.to_string()], true).is_some());
+        assert_eq!(r["paddockDev"], true, "{f}");
+        let nextest = r["graph"]["paddock-dev"]["nextest"].as_str().unwrap_or("");
+        for clause in whole_tree_class_clauses() {
+            assert!(nextest.contains(&clause), "{f}: {nextest:?}");
+        }
+        let leg = legs(&r, MatrixOpts::default());
+        assert!(leg.iter().all(|l| l["app"].is_null() || l["app"] != "paddock-dev"), "{f}: {leg:?}");
+    }
+    // (d) only prose no audit reads: nothing is added.
+    let mut p = run(&["docs/adr/0014-monorepo-under-paddock.md"]);
+    let before = p.clone();
+    assert!(paddock_dev::plan_whole_tree::add_to_landing_plan(&mut p, &["docs/adr/0014-monorepo-under-paddock.md".into()], true).is_some());
+    assert_eq!(p, before);
+}
+
+/// `live_` is not in the class on purpose: those tests judge a conformance check over the tree, and the conformance job runs the same
+/// checks in every plan (the conformance project is always planned, `plan_graph::plan`), so a red there shows in a job that always runs. Measured in run 11170: 11 to 17
+/// tests, 85 to 122 s a Linux leg.
+const NOT_IN_THE_CLASS: &str = "live_";
+
+/// A function found by [`functions`]: its name, whether `#[test]` stands on it and its body.
+struct Func {
+    name: String,
+    test: bool,
+    body: String,
+}
+
+/// The functions of a Rust file's text. LEXICAL (a blind spot, named): braces inside a string, a char or a comment unbalance the body,
+/// a macro that generates tests is not seen, and a helper in another file or behind two calls is not followed.
+fn functions(text: &str) -> Vec<Func> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("fn ") {
+        let before = &rest[..at];
+        let boundary = before.chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        let attrs = before.rsplit('\n').take(3).collect::<Vec<_>>().join("\n");
+        let test_next = boundary && attrs.contains("#[test]");
+        let after = &rest[at + 3..];
+        let name: String = after.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let Some(open) = after.find('{').filter(|_| boundary && !name.is_empty()) else {
+            rest = after;
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut end = after.len();
+        for (i, c) in after[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(Func {
+            name,
+            test: test_next,
+            body: after[open..end].to_string(),
+        });
+        rest = &after[end..];
+    }
+    out
+}
+
+/// Whether `body` calls the free function `name` (`name(` not preceded by an identifier character, `::` or `.`: `Command::new(` is not a
+/// call of a helper called `new`).
+fn calls(body: &str, name: &str) -> bool {
+    let needle = format!("{name}(");
+    body.match_indices(&needle).any(|(i, _)| {
+        body[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':' || c == '.'))
+    })
+}
+
+/// The tests of one file's text that read the real tree's model and are named for no class: a test whose body (or the body of a helper
+/// of the same file it calls) both builds the model (`read_graph(`, `build_world(`) and names the real tree's root.
+fn unclassed_whole_tree_tests(text: &str) -> Vec<String> {
+    const READERS: [&str; 2] = ["read_graph(", "build_world("];
+    const ROOTS: [&str; 3] = ["root()", "repo_root()", "full_tree("];
+    let reads = |body: &str| READERS.iter().any(|r| body.contains(r)) && ROOTS.iter().any(|r| body.contains(r));
+    let fns = functions(text);
+    let helpers: Vec<&str> = fns.iter().filter(|f| !f.test && reads(&f.body)).map(|f| f.name.as_str()).collect();
+    fns.iter()
+        .filter(|f| f.test && paddock_dev::test_cost::declared(&f.name).is_none() && !f.name.starts_with(NOT_IN_THE_CLASS))
+        .filter(|f| reads(&f.body) || helpers.iter().any(|h| calls(&f.body, h)))
+        .map(|f| f.name.clone())
+        .collect()
+}
+
+#[test]
+fn tree_a_test_that_reads_the_real_tree_model_is_named_for_the_whole_tree_class() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["src", "tests/it"] {
+        let mut stack = vec![manifest.join(dir)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for f in &files {
+        for name in unclassed_whole_tree_tests(&std::fs::read_to_string(f).unwrap()) {
+            found.push((f.strip_prefix(manifest).unwrap().display().to_string(), name));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a test that builds the repository model of the real tree must start with `graph_` or `tree_` (src/test_cost.rs), because the \
+         whole-tree class runs in the landing run that gates main (132); no exception list exists: {found:?}"
+    );
+}
+
+#[test]
+fn tree_the_whole_tree_audit_sees_a_planted_test_and_a_helper_of_one_level_and_ignores_the_class() {
+    // The positive control (ER-33): the signal is hidden by a class name and found without it.
+    let planted = "#[test]\nfn plan_reads_everything() {\n    let g = read_graph(&root(), &h).unwrap();\n}\n";
+    assert_eq!(unclassed_whole_tree_tests(planted), ["plan_reads_everything"]);
+    assert!(unclassed_whole_tree_tests(&planted.replace("plan_reads_everything", "graph_plan_reads_everything")).is_empty());
+    assert!(unclassed_whole_tree_tests(&planted.replace("plan_reads_everything", "tree_plan_reads_everything")).is_empty());
+    let helper = "fn world() {\n    build_world(&repo_root(), &h);\n}\n#[test]\nfn uses_it() {\n    world();\n}\n";
+    assert_eq!(unclassed_whole_tree_tests(helper), ["uses_it"]);
+    let method = "fn new() {\n    read_graph(&root(), &h);\n}\n#[test]\nfn builds_a_command() {\n    Command::new(\"git\");\n}\n";
+    assert!(
+        unclassed_whole_tree_tests(method).is_empty(),
+        "a path call of another `new` is not the helper"
+    );
+    let fixture = "#[test]\nfn reads_a_fixture() {\n    let g = read_graph(d.path(), &h).unwrap();\n}\n";
+    assert!(
+        unclassed_whole_tree_tests(fixture).is_empty(),
+        "a fixture repository is not the real tree"
+    );
+    assert!(unclassed_whole_tree_tests(&planted.replace("plan_reads_everything", "live_plan")).is_empty());
+}
+
+#[test]
+fn tree_every_named_whole_tree_walker_is_a_test_that_exists() {
+    // A renamed or deleted walker would leave a `test(=name)` clause that selects nothing (the class filter then says nothing, ER-33).
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for name in paddock_dev::plan_whole_tree::WALKERS {
+        let parts: Vec<&str> = name.split("::").collect();
+        assert_eq!(
+            parts.len(),
+            2,
+            "{name}: a walker is `<tests/it file>::<test fn>`; a deeper path would be only half checked"
+        );
+        let (module, test) = (parts[0], parts[1]);
+        let text = std::fs::read_to_string(manifest.join("tests/it").join(format!("{module}.rs"))).unwrap();
+        let found = functions(&text).iter().any(|f| f.test && f.name == test);
+        assert!(
+            found,
+            "{name}: no #[test] fn {test} in tests/it/{module}.rs; fix WALKERS (plan_whole_tree)"
+        );
+    }
 }
