@@ -31,13 +31,8 @@
 //!
 //! **Slim push check (decision 788 b).** The push check is `check --pre-push --set land`: the fast rows run; the host tests and `conformance-tests` are shown as
 //! skipped for the landing CI run, which runs them once on the exact commit (ER-8, ER-33).
-//! One host-test row stays whole: `tests tools/paddock-dev` runs, with its `graph_` and `tree_` classes, when the change touches
-//! `tools/paddock-dev` or a file the planner's declared inputs say reach the tool (the workflows, actions and app contracts; decisions 837 and
-//! 840 of 2026-12-21, [`crate::pre_push::push_shape::FULL_ROW_BEFORE_LANDING`]); red or not measured, the landing stops (ER-33). It runs every
-//! time (the tool is one package in `no_test_cache`: no pass record narrows or reuses it) and costs about 271 s alone, up to 450 s under load
-//! (`docs/benchmarks.md`, "Host tests in a developer's push").
-//! Decision 861 of 2026-12-21 moves this row to the counting CI run (the planner reads `graph.whole` since this change); the push check keeps
-//! it until the contract declares it, in the change after this one (expand, then contract: main's tool refuses an unknown field).
+//! The dev tool's own host tests are not in the push check either: a landing's counting `ci.yml` run runs the whole `tests tools/paddock-dev`
+//! row (with its `graph_` and `tree_` classes) whenever the plan reaches `tools/paddock-dev`, as the project's `graph.whole` declaration says (decision 861 of 2026-12-21, which replaces decisions 837 and 840's local row: the one CI verdict, and so the main guard, covers it).
 //!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
 //! queue and touches nothing more. `--dry-run` prints the plan and changes nothing on origin or in a worktree. Every step writes a
