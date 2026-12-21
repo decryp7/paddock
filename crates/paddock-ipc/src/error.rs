@@ -80,6 +80,9 @@ pub enum IpcError {
     Closed(String),
     /// No answer within the deadline, or the callee ignored the cancel (a hang).
     Timeout,
+    /// A child that was starting was judged stuck by the one start judge (ADR 0031): it spun without connecting, did nothing, or
+    /// could not be observed for the hang guard. The report carries the cause and the wording.
+    Stalled(paddock_proc::StallReport),
     /// The other side sent something that is not valid protocol here (garbage, a frame out of order, a repeated handshake).
     Protocol(String),
     /// One frame (this call's request or answer) is larger than the connection allows; only this call failed.
@@ -182,6 +185,7 @@ impl fmt::Display for IpcError {
             IpcError::Spawn(m) | IpcError::Denied(m) | IpcError::Version(m) => f.write_str(m),
             IpcError::Closed(m) => write!(f, "the connection ended ({m})"),
             IpcError::Timeout => f.write_str("it stopped responding"),
+            IpcError::Stalled(r) => f.write_str(&r.message),
             IpcError::Protocol(m) => write!(f, "it sent an invalid message ({m})"),
             IpcError::TooLarge { len, max } => write!(
                 f,

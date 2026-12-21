@@ -499,8 +499,8 @@ mod tests {
             let _ = BufReader::new(stream).read_line(&mut line);
         });
         let limits = ConnectLimits {
-            connect: Duration::from_secs(30),
-            answer: Duration::from_secs(30),
+            connect: paddock_testkit::HANG_GUARD,
+            answer: paddock_testkit::HANG_GUARD,
         };
         let link = connect_checked(&file, "pmk_x", limits, alive).unwrap();
         assert_eq!(link.app(), "Demo");

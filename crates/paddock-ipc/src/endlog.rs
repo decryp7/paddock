@@ -100,6 +100,7 @@ impl EndCode {
             IpcError::Version(_) => EndCode::Version,
             IpcError::Auth(_) | IpcError::Denied(_) => EndCode::Auth,
             IpcError::Timeout => EndCode::Timeout,
+            IpcError::Stalled(_) => EndCode::Stalled,
             IpcError::Protocol(_) | IpcError::TooLarge { .. } | IpcError::ReplyTooLarge { .. } => {
                 EndCode::Protocol
             }
