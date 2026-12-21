@@ -1,4 +1,25 @@
 2026-12-14T23:12:30.5049891Z Job: rust-lint
+2026-12-14T23:12:31.5427778Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:12:47.8217983Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-14T23:12:47.8278750Z ::group::Run set -euo pipefail
+2026-12-14T23:12:47.9220086Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:12:47.9283155Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-14T23:12:47.9824335Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-14T23:12:48.6464352Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "2764b5657c953b987921b3d4600ed864db267610"
+2026-12-14T23:12:48.6977593Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-14T23:12:48.8845081Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "" ""
+2026-12-14T23:13:31.7195704Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "miss" "true" "" "" ""
+2026-12-14T23:13:31.7954409Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-14T23:13:31.9579989Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-14T23:13:32.0769223Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-14T23:13:32.1967282Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-14T23:13:33.2624336Z ::group::Run cargo fmt --all --check
+2026-12-14T23:13:41.3734569Z ::group::Run node conformance/bin/paddock-conformance.mjs --app debrief --root apps/debrief --only C13 --paddock .
+2026-12-14T23:13:41.5340366Z ::group::Run bash scripts/ci/libduckdb-env.sh
+2026-12-14T23:13:43.6228192Z ::group::Run cargo clippy --workspace --all-targets -- -D warnings
+2026-12-14T23:15:34.7807961Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-14T23:15:34.7913559Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-14T23:15:35.0048067Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
 2026-12-14T23:15:35.5125115Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 2026-12-14T23:15:35.5126508Z Cleaning up container for job rust format + clippy
 2026-12-14T23:15:37.3776711Z Job succeeded

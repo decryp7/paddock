@@ -1,4 +1,35 @@
 2026-12-14T23:15:43.1024310Z Job: bundle
+2026-12-14T23:15:43.1550050Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:16:13.6434130Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-14T23:16:13.6437700Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:16:13.6463740Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6ce88ac41489f39c/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-14T23:16:13.8640840Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:16:13.8643190Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6ce88ac41489f39c/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-14T23:17:38.0942530Z ::group::Run ./.gitea/actions/stable-workspace
+2026-12-14T23:17:38.0945110Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6ce88ac41489f39c/hostexecutor/.gitea/actions/stable-workspace/../../../conformance/ci/kit.sh" host stable-workspace "$NAME"
+2026-12-14T23:17:45.7177820Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-14T23:17:45.7180840Z ::group::Run set -euo pipefail
+2026-12-14T23:17:51.8941830Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:17:51.8961370Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/Volumes/disk/gitea-runners/runner-1/work/6ce88ac41489f39c/hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-14T23:17:51.9001460Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-14T23:17:52.0299680Z ::group::Run set -euo pipefail
+2026-12-14T23:17:53.3042200Z ::group::Run set -euo pipefail
+2026-12-14T23:17:53.9032510Z ::group::Run ./.gitea/actions/build-folder
+2026-12-14T23:17:53.9035840Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6ce88ac41489f39c/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-14T23:17:54.0435100Z ::group::Run want=$(tr -d ' v\r\n' < app/.nvmrc | cut -d. -f1)
+2026-12-14T23:17:54.1008760Z ::group::Run ./.gitea/actions/node-caches
+2026-12-14T23:17:54.1013570Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-14T23:17:54.1024470Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6ce88ac41489f39c/hostexecutor/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-14T23:17:54.4379160Z ::group::Run bash scripts/ci/libduckdb-env.sh
+2026-12-14T23:17:54.5721160Z ::group::Run # The key leaves the environment before npm ci (its install scripts are branch code); updater-key.sh strips both
+2026-12-14T23:24:25.6787190Z ::group::Run bundle="$PADDOCK_BUILD_FOLDER/dist/bundle"
+2026-12-14T23:24:25.7147000Z ::group::Run bash scripts/ci/macos-verify-bundle.sh
+2026-12-14T23:24:30.7000010Z ::group::Run mkdir -p dist
+2026-12-14T23:24:30.8221960Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-14T23:24:34.0315560Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-14T23:24:34.0322200Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6ce88ac41489f39c/hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-14T23:24:34.2489570Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-14T23:24:34.2493040Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6ce88ac41489f39c/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
 2026-12-14T23:24:36.3358830Z Success - Post ./.gitea/actions/job-isolation
 2026-12-14T23:24:36.3366540Z Success - Post ./.gitea/actions/sccache-stats
 2026-12-14T23:24:36.3387340Z Success - Post ./dev tool cache

@@ -1,4 +1,7 @@
 2026-12-14T23:15:38.9817515Z Job: keychain
+2026-12-14T23:15:40.1941780Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:15:50.4680645Z ::group::Run ./.gitea/actions/keychain
+2026-12-14T23:15:50.4788322Z ::group::Run set -euo pipefail
 2026-12-14T23:16:03.8145032Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 2026-12-14T23:16:03.8146244Z Cleaning up container for job C99 (no Keychain in a macOS build)
 2026-12-14T23:16:05.4695342Z Job succeeded
