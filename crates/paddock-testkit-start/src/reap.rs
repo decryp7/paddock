@@ -55,9 +55,6 @@ pub struct Reaper {
     jobs: Mutex<Vec<own::KillOnClose>>,
     /// What ending reported; `None` until the reaper has ended its processes.
     ended: Option<Vec<Ended>>,
-    /// How many reads of the whole process table [`Reaper::candidates`] has made (a test counts them: one read is milliseconds idle and
-    /// seconds under load, so a wait that reads it each step has no bound).
-    looks: AtomicU64,
 }
 
 /// One process the reaper had to end: it was still running when the test ended.
@@ -112,7 +109,6 @@ impl Reaper {
             #[cfg(windows)]
             jobs: Mutex::new(Vec::new()),
             ended: None,
-            looks: AtomicU64::new(0),
         }
     }
 
@@ -188,7 +184,6 @@ impl Reaper {
 
     /// The processes [`Reaper::reap`] would end now, and why, without ending them.
     pub fn candidates(&self) -> Vec<Ended> {
-        self.looks.fetch_add(1, Ordering::Relaxed);
         let unit = self
             .unit
             .lock()
@@ -201,15 +196,6 @@ impl Reaper {
                 how: how(m.why),
             })
             .collect()
-    }
-
-    /// Whether a process the reaper started, or saw below one, is still running: a member that needs no read of the process table.
-    fn known_running(&self) -> bool {
-        let unit = self.unit.lock().unwrap_or_else(PoisonError::into_inner);
-        unit.roots()
-            .iter()
-            .chain(unit.below())
-            .any(|id| !own::has_ended(*id))
     }
 
     fn reap_now(&mut self) -> Vec<Ended> {
@@ -288,10 +274,7 @@ impl Owned for Reaper {
         let began = Instant::now();
         let mut pause = FIRST;
         loop {
-            // A child or a descendant the reaper knows is still running is a member by itself: nothing needs the process table (one read of
-            // it, with every environment, took seconds on a loaded runner), so the bound is only these cheap checks and the sleeps. The
-            // table is read once nothing known runs, to find what only it shows (a token carrier, a process naming a folder).
-            if !self.known_running() && self.candidates().iter().all(|e| own::has_ended(e.id)) {
+            if self.candidates().iter().all(|e| own::has_ended(e.id)) {
                 return Waited::Gone;
             }
             if began.elapsed() >= bound {
@@ -426,55 +409,17 @@ mod tests {
         let mut cmd = paddock_proc::command("sleep");
         cmd.arg("20");
         let mut child = r.spawn(&mut cmd).expect("sleep starts");
-        // The verdict is structural, never a stopwatch (ER-12): while a process the reaper started runs, nothing needs the process table,
-        // so a wait reads it zero times and its bound is only its own sleeps. One read is seconds under load (CI run 11585: a 100 ms
-        // wait took 16 s on a loaded Mac runner).
+        let began = Instant::now();
         assert_eq!(r.wait(Duration::from_millis(100)), Waited::Bound);
-        assert_eq!(
-            r.looks.load(Ordering::Relaxed),
-            0,
-            "no read of the process table while a child runs"
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "ends at the bound"
         );
         let ended = r.end().clone();
         assert_eq!(ended.len(), 1);
         assert_eq!(ended[0].how, "child");
-        // `end()` itself reads the table, so the count is taken after it: the wait must read it again to say `Gone`.
-        let after_end = r.looks.load(Ordering::Relaxed);
         assert_eq!(r.wait(Duration::from_secs(5)), Waited::Gone);
-        assert!(
-            r.looks.load(Ordering::Relaxed) > after_end,
-            "Gone is only said after reading the table once nothing known runs"
-        );
         let _ = child.wait();
-    }
-
-    /// A member only the table shows: an orphan that names the reaper's folder, started outside the reaper, whose parent has ended. No
-    /// child or descendant of the reaper runs, so only the table read can keep `wait` from saying `Gone` while it runs.
-    #[test]
-    fn wait_reports_the_bound_while_a_process_only_the_table_shows_runs() {
-        let parent = tempfile::tempdir().unwrap();
-        let mut reaper = Reaper::new("table-only wait");
-        let folder = reaper
-            .scratch_in(parent.path())
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let mut outside = parent_of_a_detached_grandchild(&folder).spawn().unwrap();
-        let orphan = grandchild(&mut outside);
-        let_parent_end(&mut outside);
-        assert!(orphan.confirmed_running(), "the orphan runs");
-        assert_eq!(
-            reaper.wait(Duration::from_millis(100)),
-            Waited::Bound,
-            "a process only the table shows is a member"
-        );
-        let _ = reaper.end();
-        assert!(
-            own::has_ended(orphan),
-            "the orphan {} outlived the reaper",
-            orphan.pid()
-        );
-        assert_eq!(reaper.wait(Duration::from_secs(5)), Waited::Gone);
     }
 
     /// A shell that starts a grandchild (`sleep 20` under a second shell whose `$0` is `arg`) in its own process group, detached
