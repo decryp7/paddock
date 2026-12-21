@@ -65,7 +65,7 @@ fn a_start_refused_because_the_file_is_held_open_for_writing_succeeds_after_it_i
     );
     let label = format!("run {}", path.display());
     let releaser = std::thread::spawn(move || {
-        let guard = Instant::now() + Duration::from_secs(20);
+        let guard = Instant::now() + paddock_testkit::HANG_GUARD;
         while retries_for(&label) == 0 && Instant::now() < guard {
             std::thread::yield_now();
         }

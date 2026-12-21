@@ -261,6 +261,7 @@ fn mcp_loopback_ends_every_connection_right_or_is_in_the_ratchet() {
 fn the_act_gate_sees_a_busy_client_that_wrote_nothing_and_one_that_wrote_its_key_line() {
     use paddock_ipc::testing::endings::{Evidence, PreconditionVerdict, conclude};
     for writes_first in [false, true] {
+        // clock: expires — the busy client writes nothing, so the gate gives up
         let rig = start_with_gate(1, Duration::from_millis(200));
         let held = pair(&rig).expect("the first client is paired");
         rig.gate.arm(0);

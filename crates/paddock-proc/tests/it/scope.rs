@@ -85,6 +85,7 @@ fn live() {
     let never = std::sync::Condvar::new();
     let held = std::sync::Mutex::new(());
     let guard = held.lock().unwrap();
+    // clock: data — a stand-in's life bound; nothing reads the result
     let _ = never.wait_timeout_while(guard, STAND_IN_LIFE, |()| true);
 }
 
@@ -196,11 +197,10 @@ fn a_cancel_ends_a_wait_and_the_end_then_ends_the_child() {
         waiter.join().unwrap()
     });
     assert_eq!(waited, Waited::Cancelled);
-    // conformance: hang-guard — the kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the wait fails it
+    // The kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the wait fails it.
     assert!(
         began.elapsed() < HANG_GUARD,
-        "the wait ran {:?} after the cancel",
-        began.elapsed()
+        "the wait ran past the hang guard after the cancel"
     );
     assert!(
         !has_ended(id),
@@ -230,11 +230,10 @@ fn a_cancel_ends_a_run_in_progress_and_nothing_starts_after_it() {
     });
     let out = out.expect("the run started");
     assert!(!out.success(), "a cancelled run did not succeed: {out:?}");
-    // conformance: hang-guard — the kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the run fails it
+    // The kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the run fails it.
     assert!(
         began.elapsed() < HANG_GUARD,
-        "the run ran {:?} after the cancel",
-        began.elapsed()
+        "the run ran past the hang guard after the cancel"
     );
     assert!(
         scope.start(self_as("sleep")).is_err(),
@@ -324,7 +323,7 @@ fn ending_a_held_child_reports_how_and_ending_twice_reports_the_first_ending() {
 #[test]
 fn a_polite_child_is_asked_and_one_that_ignores_the_request_is_ended_after_the_grace() {
     let dir = tempfile::tempdir().unwrap();
-    let grace = Duration::from_millis(500);
+    let grace = Duration::from_millis(500); // clock: expires — the deaf child ignores the ask
     let scope = Scope::new("grace", dir.path()).unwrap().with_grace(grace);
     let polite = scope.start(self_as("sleep")).unwrap().process().unwrap();
     let mut deaf = command("/bin/sh");
@@ -460,6 +459,7 @@ fn measure_grace() {
                 .lines()
                 .find_map(|l| l.strip_prefix("first-start ").map(str::to_owned))
                 .unwrap();
+            // clock: data — a time the child printed
             Duration::from_micros(us.trim().parse().unwrap())
         })
         .collect();
@@ -506,6 +506,7 @@ fn measure_grace() {
                 kill_tree(id);
                 panic!("{name}: no exit within {HANG_GUARD:?} of the ask");
             };
+            // clock: data — measured and printed, never compared
             let exited = exited_at.saturating_duration_since(asked);
             kill_tree(id);
             waiter.join().unwrap();

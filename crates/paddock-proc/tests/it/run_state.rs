@@ -7,7 +7,7 @@ use paddock_proc::{
     Watched, command, liveness_of, run_state,
 };
 use std::process::Child;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The one read in this file: it tests `run_state` itself, so the reads are the thing under test.
 #[expect(
@@ -45,13 +45,9 @@ impl Drop for Sleeper {
     }
 }
 
-/// Waits for the condition (the signal is delivered asynchronously); fails after a generous bound.
-fn until(what: &str, mut ok: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
-    while !ok() {
-        assert!(Instant::now() < end, "never: {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+/// Waits for the condition (the signal is delivered asynchronously), bounded by the hang guard.
+fn until(what: &str, ok: impl FnMut() -> bool) {
+    paddock_testkit::wait_until(what, ok);
 }
 
 #[test]
@@ -114,8 +110,9 @@ fn a_watch_over_a_stopped_child_says_paused_once_and_never_calls_it_stuck() {
     child.signal(libc::SIGSTOP);
     until("stopped", || state(id) == RunState::Stopped);
     let patience = Patience {
-        idle: Duration::from_millis(5),
-        tick: Duration::from_millis(1),
+        idle: Duration::from_millis(5), // clock: expires — a child that does nothing
+        tick: Duration::from_millis(1), // clock: data — the watch's poll interval
+
         cpu_every: 1,
         ..Patience::default()
     };
@@ -138,8 +135,8 @@ fn a_watch_over_a_stopped_child_says_paused_once_and_never_calls_it_stuck() {
 fn the_same_watch_over_a_running_idle_child_does_call_it_idle() {
     let child = Sleeper::new();
     let patience = Patience {
-        idle: Duration::from_millis(5),
-        tick: Duration::from_millis(1),
+        idle: Duration::from_millis(5), // clock: expires — a child that does nothing
+        tick: Duration::from_millis(1), // clock: data — the watch's poll interval
         cpu_every: 1,
         ..Patience::default()
     };

@@ -1,6 +1,6 @@
-# C201 (no real clock decides a Rust test's verdict): report-only. `areas` are the path prefixes the check reads. It starts on the test
-# folders of the crates the clock branches (decision 852) already cleaned by hand; an area is added when its fix branch lands, and the
-# check blocks (Mode::Gate) once every listed area is at zero findings (ER-41). There is no baseline.
+# C201 (no real clock decides a Rust test's verdict). `areas` are the path prefixes the check reads. `fake_clock` is the ONE list of
+# clock-port types and methods (a function on one of them has no wall clock: the verdict goes through the port, never the machine).
+# There is no baseline and no report-only entry (ER-41): an area is listed only at zero findings.
 areas = [
   "crates/paddock-net/tests/",
   "crates/paddock-ipc/tests/",
@@ -10,3 +10,6 @@ areas = [
   "crates/paddock-plugin-host/tests/",
   "crates/paddock-chromium/tests/",
 ]
+fake_clock = ["Clock", "ManualClock", "FakeClock", "ManualPace", "TestSeams", ".advance(", ".wait_for_waiters("]
+# Names that start the real world in this repository's tests, besides the built-in std ones (threads, sockets, processes, real clocks).
+real_world_also = ["Chromium::launch"]

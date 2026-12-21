@@ -205,6 +205,7 @@ fn reading_and_writing_on_two_threads_do_not_block_each_other() {
 fn accept_and_reads_time_out_and_the_listener_still_works() {
     let mut l = Listener::bind().unwrap();
     assert_eq!(
+        // clock: expires — no client ever connects
         l.accept(Duration::from_millis(1)).err().map(|e| e.kind()),
         Some(io::ErrorKind::TimedOut)
     );
@@ -212,7 +213,7 @@ fn accept_and_reads_time_out_and_the_listener_still_works() {
     let client = std::thread::spawn(move || Stream::connect(&name, HANG_GUARD).unwrap());
     let (mut s, _) = l.accept(HANG_GUARD).unwrap();
     let _c = client.join().unwrap();
-    // conformance: expiry-under-test — nothing comes: the read must end with TimedOut or WouldBlock
+    // clock: expires — nothing comes: the read must end with TimedOut or WouldBlock
     s.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
     let err = s.read(&mut [0u8; 1]).unwrap_err();
     assert!(
@@ -226,6 +227,7 @@ fn accept_and_reads_time_out_and_the_listener_still_works() {
     assert!(
         Stream::connect(
             &format!("{}-gone", Listener::bind().unwrap().name()),
+            // clock: expires — nobody listens on the name
             Duration::from_millis(1)
         )
         .is_err()

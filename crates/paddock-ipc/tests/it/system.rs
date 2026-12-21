@@ -241,6 +241,7 @@ fn a_pipe_not_owned_by_system_is_refused_before_anything_is_sent() {
     let name = squatter.name().to_string();
     let t = std::thread::spawn(move || {
         squatter
+            // clock: data — the squatter waits only so its thread ends; the result is discarded
             .accept(Duration::from_secs(2))
             .err()
             .map(|e| e.kind())

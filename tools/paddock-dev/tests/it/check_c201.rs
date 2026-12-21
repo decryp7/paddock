@@ -30,14 +30,14 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 
 const PROBE: &str = "#[test]\nfn probe() {\n    let l = Limits { probe: Duration::from_millis(300), ..quick() };\n    restart_with(&env, Duration::from_secs(5), &look, Duration::ZERO);\n    assert!(t.elapsed() < Duration::from_secs(5));\n    let _ = cv.wait_timeout(g, w);\n}\n";
 
-/// The probe's shapes are findings at their lines, as warnings: report-only.
+/// The probe's shapes are findings at their lines, as errors: the check blocks.
 #[test]
-fn c201_reports_the_probe_shapes_as_warnings() {
+fn c201_reports_the_probe_shapes_as_errors() {
     let tree = tree_of(&[("pkg/tests/it/a.rs", PROBE)]);
     let r = run_checks(&options(tree.path()), &registry()).unwrap();
     let got: Vec<usize> = r.findings.iter().map(|f| f.line).collect();
     assert_eq!(got, vec![3, 4, 5, 6], "{:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 4));
+    assert_eq!((r.errors(), r.warnings()), (4, 0));
 }
 
 /// The same test with a hang guard and a marker is clean.
@@ -57,13 +57,13 @@ fn c201_reads_only_the_configured_areas_and_words() {
         ("conformance/c201.toml", cfg),
         (
             "cleared/tests/a.rs",
-            "fn t() {\n    run(BOUND);\n    run(Duration::from_secs(1));\n}\n",
+            "fn t() {\n    let s = TcpStream::connect(a);\n    run(BOUND);\n    run(Duration::from_secs(1));\n}\n",
         ),
         ("elsewhere/tests/a.rs", PROBE),
     ]);
     let r = run_checks(&options(tree.path()), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
-    assert_eq!(got, vec![("cleared/tests/a.rs", 3)], "{:?}", r.findings);
+    assert_eq!(got, vec![("cleared/tests/a.rs", 4)], "{:?}", r.findings);
 }
 
 /// The positive control (ER-33): the host ran the check over its planted tree and saw the probe shapes.
@@ -107,7 +107,6 @@ fn live_c201_sees_the_probe_tests_that_flaked() {
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     else {
         paddock_testkit::not_measured!("the commit 2f169af60a is not in this clone", "fetch the full history");
-        return;
     };
     let tree = tree_of(&[("tools/x/src/probe/tests.rs", &text)]);
     let r = run_checks(&options(tree.path()), &registry()).unwrap();

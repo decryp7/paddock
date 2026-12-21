@@ -240,6 +240,7 @@ fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
         },
     );
     let mut quick = PeerOptions::new("caller");
+    // clock: expires — the callee holds at its gate and ignores the cancel
     quick.cancel_grace = Duration::from_millis(1);
     let (a, _b) = pair_with(
         Arc::new(NoCalls),
@@ -250,6 +251,7 @@ fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
     );
     // The rude callee is held at its gate until after the call gave up: the outcome cannot depend on timing.
     assert_eq!(
+        // clock: expires — the rude callee is held at its gate
         a.call(b"rude".to_vec(), Some(Duration::from_millis(1)))
             .unwrap_err(),
         IpcError::Timeout
@@ -257,6 +259,7 @@ fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
     rude_gate.open();
     // One that ends the call on the cancel is still a timeout for the caller.
     assert_eq!(
+        // clock: expires — the polite callee ends only on the cancel
         a.call(b"polite".to_vec(), Some(Duration::from_millis(1)))
             .unwrap_err(),
         IpcError::Timeout
@@ -290,6 +293,7 @@ fn a_late_answer_within_the_grace_still_counts() {
         FrameLimit::default(),
     );
     assert_eq!(
+        // clock: expires — the callee answers only after the cancel
         a.call(Vec::new(), Some(Duration::from_millis(1))).unwrap(),
         b"late"
     );
