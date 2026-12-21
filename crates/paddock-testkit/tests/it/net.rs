@@ -1,7 +1,6 @@
 use paddock_testkit::net::HeldPort;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
 
 /// Writes a request and reads until the stream ends or fails.
 fn exchange(port: &HeldPort) -> std::io::Result<Vec<u8>> {
@@ -14,7 +13,7 @@ fn exchange(port: &HeldPort) -> std::io::Result<Vec<u8>> {
 fn talk(mut s: TcpStream) -> std::io::Result<Vec<u8>> {
     // A hang guard only: the held port answers at once. Setting it fails (EINVAL on macOS) on a socket that was already
     // reset, which a read cannot hang on, so that failure is not the result: the write or the read reports the reset.
-    let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = s.set_read_timeout(Some(paddock_testkit::HANG_GUARD));
     s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")?;
     let mut got = Vec::new();
     s.read_to_end(&mut got)?;
@@ -94,7 +93,7 @@ fn a_refusing_port_stays_taken_and_refuses_where_the_os_does() {
     assert!(TcpListener::bind(held.addr()).is_err(), "the port is held");
     #[cfg(target_os = "linux")]
     {
-        let e = TcpStream::connect_timeout(&held.addr(), Duration::from_secs(5)).unwrap_err();
+        let e = TcpStream::connect_timeout(&held.addr(), paddock_testkit::HANG_GUARD).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::ConnectionRefused, "{e}");
     }
 }

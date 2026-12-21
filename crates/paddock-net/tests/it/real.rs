@@ -27,7 +27,7 @@ fn local() -> (Arc<Egress>, Arc<UreqWire>) {
     egress_with(
         Policy::default()
             .reach(Reach::Loopback)
-            .timeout(Duration::from_secs(10)),
+            .timeout(paddock_testkit::HANG_GUARD),
         Arc::new(SystemLookup),
     )
 }
@@ -169,7 +169,10 @@ fn the_address_the_socket_connects_to_is_checked_even_when_the_name_looked_publi
     // The pre-check is told "public"; the socket resolves the real "localhost": the wire's guard refuses it (DNS rebinding).
     let s = hello();
     let lying = Arc::new(StaticLookup::new().with("localhost", &["93.184.216.34"]));
-    let (egress, _) = egress_with(Policy::default().timeout(Duration::from_secs(5)), lying);
+    let (egress, _) = egress_with(
+        Policy::default().timeout(paddock_testkit::HANG_GUARD),
+        lying,
+    );
     let e = egress
         .send(
             &Request::get(&format!("https://localhost:{}/", s.port)),
@@ -206,6 +209,7 @@ fn a_reset_connection_is_a_connect_error_and_a_silent_server_ends_at_the_time_li
     let (slow, _) = egress_with(
         Policy::default()
             .reach(Reach::Loopback)
+            // clock: expires — `/slow` never answers; the request's own limit is the whole subject
             .timeout(Duration::from_millis(300)),
         Arc::new(SystemLookup),
     );
@@ -221,7 +225,7 @@ fn https_to_a_server_that_does_not_speak_tls_fails_without_a_panic() {
     let (egress, _) = egress_with(
         Policy::default()
             .reach(Reach::Loopback)
-            .timeout(Duration::from_secs(3)),
+            .timeout(paddock_testkit::HANG_GUARD),
         Arc::new(SystemLookup),
     );
     let e = egress
@@ -231,10 +235,7 @@ fn https_to_a_server_that_does_not_speak_tls_fails_without_a_panic() {
         )
         .unwrap_err();
     assert!(
-        matches!(
-            e,
-            NetError::Tls(_) | NetError::Connect(_) | NetError::Timeout(_)
-        ),
+        matches!(e, NetError::Tls(_) | NetError::Connect(_)),
         "{e:?}"
     );
 }
@@ -253,7 +254,7 @@ fn the_download_transport_streams_a_range() {
                 end: Some(3),
             }),
             if_range: Some("\"e\""),
-            body_timeout: Some(Duration::from_secs(5)),
+            body_timeout: Some(paddock_testkit::HANG_GUARD),
             headers: &[],
         })
         .unwrap();
@@ -279,7 +280,7 @@ fn a_proxy_that_resets_the_connection_is_reported_and_proxy_settings_reload() {
     let proxy = ProxyServer::parse(&format!("http://127.0.0.1:{port}"))
         .unwrap()
         .with_credentials("user", "s3cret");
-    let policy = Policy::default().timeout(Duration::from_secs(3));
+    let policy = Policy::default().timeout(paddock_testkit::HANG_GUARD);
     let wire = Arc::new(UreqWire::new(&policy, ProxyMode::Rules(ProxyRules::all(proxy))).unwrap());
     let lookup = Arc::new(StaticLookup::new().with("api.example.org", &["93.184.216.34"]));
     let egress = Egress::new(policy, wire.clone(), lookup, Arc::new(SystemClock));
