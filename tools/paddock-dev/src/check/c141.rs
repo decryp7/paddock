@@ -9,7 +9,8 @@
 //!
 //! - every `uses: ./.gitea/actions/setup-rust` (or `./.paddock/.gitea/actions/setup-rust`) step has `sccache-s3-access-key-id` and
 //!   `sccache-s3-secret-access-key` in its `with:`, each `${{ secrets.<name> }}`, and the store's `sccache-s3-endpoint` and
-//!   `sccache-s3-bucket`, each `${{ vars.<name> }}` ([`VARS`]: a composite action cannot read `vars` either, run 9416);
+//!   `sccache-s3-bucket`, each `${{ vars.<name> }}` ([`VARS`]: a composite action cannot read `vars` either, run 9416); a step with
+//!   `sccache-backend: local` never reads the store and passes none of them (a key there is a finding);
 //! - every job that calls the reusable `./.gitea/workflows/app-fuzz.yml` or `app-release.yml` passes both secrets in its `secrets:`
 //!   (`secrets: inherit` counts);
 //! - those two reusable workflows declare both under `on.workflow_call.secrets`;
@@ -91,6 +92,15 @@ pub const NO_SECRET: [&str; 6] = [
 
 fn no_secret(workflow: &str, job: &str) -> bool {
     NO_SECRET.iter().any(|e| *e == workflow || *e == format!("{workflow}:{job}"))
+}
+
+/// Whether a setup-rust step says `sccache-backend: local`, the plain word: it never reads the store, so it passes no key, and a key
+/// beside it is a stray line ([`stray_lines`]). Any other value, an expression included, can end as S3 and needs the lines.
+fn local_cache_only(step: &Node) -> bool {
+    step.get("with")
+        .and_then(|w| w.get("sccache-backend"))
+        .and_then(Node::text)
+        .is_some_and(|v| v == "local")
 }
 
 /// One spot that lacks lines.
@@ -233,6 +243,9 @@ pub fn plan(name: &str, text: &str) -> Result<(Vec<Edit>, BTreeSet<usize>), Stri
         for step in job.get("steps").map(Node::items).unwrap_or_default() {
             let Some(uses) = step.get("uses") else { continue };
             if !uses.text().is_some_and(|u| SETUP_USES.contains(&u.trim())) {
+                continue;
+            }
+            if local_cache_only(step) {
                 continue;
             }
             let anchor = key_at(&lines, uses.line, "uses")
@@ -727,6 +740,23 @@ mod tests {
         let Edit::Insert(at, new) = &edits[0] else { panic!("{edits:?}") };
         assert_eq!((*at, new.len()), (7, 4));
         assert_eq!(new[0], format!("          {PAIR}"));
+    }
+
+    #[test]
+    fn a_step_on_the_local_disk_cache_passes_no_key_and_one_there_is_a_stray_line() {
+        let local = STEP_WITH_WITH.replace("tauri-linux-deps: \"true\"", "sccache-backend: local");
+        assert!(plan("x.yml", &local).unwrap().0.is_empty(), "nothing to paste");
+        // The four lines beside `local` are an exposure for nothing: each secret line is a stray one.
+        let keys: String = KEYS.iter().map(|(i, s)| format!("          {i}: {}\n", secret_value(s))).collect();
+        let both = local.replace("sccache-backend: local\n", &format!("sccache-backend: local\n{keys}"));
+        let (edits, owned) = plan("x.yml", &both).unwrap();
+        assert!(edits.is_empty());
+        assert_eq!(stray_lines(&both, &owned).len(), KEYS.len());
+        // Only the plain word counts: any other value, an expression included, can end as S3 and is asked for the lines.
+        for other in ["s3", "auto", "${{ inputs.app && 'local' }}"] {
+            let text = local.replace("sccache-backend: local", &format!("sccache-backend: {other}"));
+            assert!(!plan("x.yml", &text).unwrap().0.is_empty(), "{other}");
+        }
     }
 
     #[test]

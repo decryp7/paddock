@@ -1,0 +1,17 @@
+2026-12-20T16:23:17.9488811Z Job: run-test
+2026-12-20T16:29:33.1987570Z [32;1m    Starting[0m [1m11[0m tests across [1m2[0m binaries ([1m3989[0m tests and [1m1[0m binary [33;1mskipped[0m)
+2026-12-20T16:29:33.2777658Z [32;1m        PASS[0m [   0.075s] [[1m1[0m/[1m1[0m] ( 1/11) [35;1mpaddock-dev[0m [36mci_runs::run_test::new::tests[0m[36m::[0m[34;1ma_macro_that_may_make_tests_is_never_better_than_not_measured[0m
+2026-12-20T16:29:33.2937479Z [32;1m        PASS[0m [   0.092s] [[1m1[0m/[1m1[0m] ( 2/11) [35;1mpaddock-dev[0m [36mci_runs::run_test::new::tests[0m[36m::[0m[34;1ma_file_attribute_rules_out_every_test_in_the_file_and_a_macro_with_a_test_is_reported[0m
+2026-12-20T16:29:33.2937479Z [32;1m        PASS[0m [   0.092s] [[1m1[0m/[1m1[0m] ( 3/11) [35;1mpaddock-dev[0m [36mci_runs::run_test::new::tests[0m[36m::[0m[34;1mevery_item_level_macro_call_in_test_code_is_reported_and_one_in_a_body_or_a_definition_is_not[0m
+2026-12-20T16:29:33.3097574Z [32;1m        PASS[0m [   0.100s] [[1m1[0m/[1m1[0m] ( 4/11) [35;1mpaddock-dev[0m [36mci_runs::run_test::new::tests[0m[36m::[0m[34;1ma_windows_test_missing_from_the_windows_results_is_not_measured_and_absent_on_linux_is_not_for_it[0m
+2026-12-20T16:29:33.3097574Z [32;1m        PASS[0m [   0.103s] [[1m1[0m/[1m1[0m] ( 5/11) [35;1mpaddock-dev[0m [36mci_runs::run_test::new::tests[0m[36m::[0m[34;1mred_wins_a_test_that_ran_nowhere_is_not_measured_and_one_missing_on_a_system_is_a_line[0m
+2026-12-20T16:29:33.3102138Z [32;1m        PASS[0m [   0.105s] [[1m1[0m/[1m1[0m] ( 6/11) [35;1mpaddock-dev::it[0m [36mrun_test_workflow[0m[36m::[0m[34;1mthe_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_removes_the_old_report[0m
+2026-12-20T16:29:33.3102138Z [32;1m        PASS[0m [   0.107s] [[1m1[0m/[1m1[0m] ( 7/11) [35;1mpaddock-dev[0m [36mci_runs::run_test::new::tests[0m[36m::[0m[34;1ma_filter_names_the_binary_and_the_exact_path[0m
+2026-12-20T16:29:33.3102138Z [32;1m        PASS[0m [   0.106s] [[1m1[0m/[1m1[0m] ( 8/11) [35;1mpaddock-dev[0m [36mci_runs::run_test::new::tests[0m[36m::[0m[34;1ma_cfg_rules_out_only_the_systems_it_names_and_an_undecided_one_rules_out_nothing[0m
+2026-12-20T16:29:33.3417752Z [32;1m        PASS[0m [   0.143s] [[1m1[0m/[1m1[0m] ( 9/11) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1ma_counter_padded_to_the_width_of_the_total_loses_no_test[0m
+2026-12-20T16:29:33.3734812Z [32;1m        PASS[0m [   0.171s] [[1m1[0m/[1m1[0m] (10/11) [35;1mpaddock-dev[0m [36mci_runs::replay[0m[36m::[0m[34;1mthe_ran_reader_says_so_when_a_recorded_windows_run_has_no_junit_and_reads_the_names_when_it_has_one[0m
+2026-12-20T16:29:34.7591066Z [32;1m        PASS[0m [   1.556s] [[1m1[0m/[1m1[0m] (11/11) [35;1mpaddock-dev[0m [36mci_runs::run_test::new::tests[0m[36m::[0m[34;1ma_namesake_in_another_package_is_new_and_a_move_is_not[0m
+2026-12-20T16:29:34.7591066Z [32;1m     Summary[0m [   1.565s] [1m1[0m/[1m1[0m stress run iteration: [1m1[0m [32;1mpassed[0m
+2026-12-20T16:29:48.6393744Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-20T16:29:48.6393744Z Cleaning up container for job run-test (windows-latest)
+2026-12-20T16:29:50.6219433Z Job succeeded

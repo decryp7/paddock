@@ -327,9 +327,9 @@ pub(crate) fn execute(
     if failed == 0 { 0 } else { 1 }
 }
 
-/// The credentials a CI job has that its test and gate commands never get: the download credential of `./dev` itself, which does not
-/// reach the programs a contract runs.
-pub const JOB_ENV_DROPPED: [&str; 2] = [PADDOCK_DEV_TOKEN.name, "BUILD_INPUTS_TOKEN"];
+/// The credentials a CI job has that its test and gate commands never get: the download credential of `./dev` itself, and the token the
+/// runner puts into every step for its cache and artifacts (ER-54: no contract line uses either).
+pub const JOB_ENV_DROPPED: [&str; 3] = [PADDOCK_DEV_TOKEN.name, "BUILD_INPUTS_TOKEN", "ACTIONS_RUNTIME_TOKEN"];
 
 /// The environment CI gives a job's commands: the job's whole environment as the runner and the step's `env:` give it (the account,
 /// HOME, TMPDIR, the toolchain, the job's settings), less [`JOB_ENV_DROPPED`]. The one definition: `ci run` runs every contract line

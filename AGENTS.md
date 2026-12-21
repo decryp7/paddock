@@ -269,7 +269,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `./dev ci guard-record` records their first green use; overrides `--full-anyway` and `--red-main-anyway` take a logged reason).
 - **One command lands a branch: `./dev land <branch>... [--max <dur>] [--dry-run]` (user decision 758).** Run it from a checkout of main (its
   binary is then main's tool), with `GITEA_TOKEN` (write scope); `--dry-run` shows what each branch would take. Per branch, in the order given:
-  fetch; when the branch lacks main, merge it in the landing worktree `<worktree root>/land-<branch>`, run the merge check, the push check with
+  fetch; when the branch lacks main, merge it in a landing slot `<worktree root>/land-<k>` (fixed, kept between landings, switched to the commit; `paddock.landSlots`, default 2; `tools/paddock-dev/src/land/slot.rs`), run the merge check, the push check with
   MAIN's tool binary (`<tool cache>/bin/<hash of origin/main's tool>/`, never the branch's `./dev`) and push the branch (fast-forward). **The push check is
   slim (decision 788 b, build 2026-12-19):** `check --pre-push --set land` runs the fast rows only (the rows `gate_rows.rs` does not mark `slow`, and not `conformance-tests`, whose home is `LANDING_CI_HOMES`); each host-test
   row and `conformance-tests` is listed as `skip` with the reason "left to the landing CI run" and the step's end event names it as SKIPPED, never passed (ER-33), because the landing

@@ -73,6 +73,7 @@ runs:
       shell: bash
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: ./dev ci run "$APP" prepare
 
@@ -81,6 +82,7 @@ runs:
       shell: bash
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: ./dev ci run "$APP" checks
 
@@ -96,6 +98,7 @@ runs:
       if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.prepare.outcome != 'failure' && inputs.notices == 'true' && runner.os == 'Linux' }}
       shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: bash "${{ github.action_path }}/../../../scripts/notices.sh" "$APP" --check
 
@@ -104,6 +107,7 @@ runs:
       shell: bash
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: ./dev ci run "$APP" rustChecks
 
@@ -115,6 +119,8 @@ runs:
       # The stable checkout path on a host runner (stable-workspace), so sccache sees the same working folder every run.
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.cargo }}
       env:
+        # The app's tests and build scripts get no token of the runner's cache, as in `./dev ci run` (ci_run::JOB_ENV_DROPPED).
+        ACTIONS_RUNTIME_TOKEN: ''
         NEXTEST_CONFIG: ${{ inputs.nextest-config }}
         CARGO_DIR: ${{ inputs.cargo }}
         FILTER: ${{ inputs.filter }}
@@ -237,6 +243,7 @@ runs:
       # The stable checkout path of a host leg (stable-workspace), like the Rust step: sccache keys a compile on its working folder.
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: ./dev ci run "$APP" hostRustChecks
 
@@ -245,6 +252,7 @@ runs:
       shell: bash
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: ./dev ci run "$APP" ui
 
@@ -253,6 +261,7 @@ runs:
       shell: bash
       working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
         E2E_SHARD: ${{ inputs.e2e-shard }}
         # A shard (i/N) runs the Chromium list, the leg without one the WebKit list; `./dev ci run` derives E2E_INDEX from E2E_SHARD.

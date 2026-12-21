@@ -26,6 +26,7 @@
 //! Never on `main` or a train: those runs are what a landing reads, and this one tests a branch's question, not a landing.
 
 pub mod browser;
+pub mod new;
 #[cfg(test)]
 mod tests;
 
@@ -84,11 +85,11 @@ impl Os {
 #[derive(Debug, Clone, clap::Args)]
 pub struct RunTestArgs {
     /// The OS whose CI runner runs the test.
-    #[arg(long, value_enum)]
-    pub os: Os,
+    #[arg(long, value_enum, required_unless_present = "new")]
+    pub os: Option<Os>,
     /// The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a
     /// `Cargo.toml` with `[workspace]` and a `.config/nextest.toml` with a `ci` profile at the ref).
-    #[arg(long, required_unless_present = "app", requires = "filter")]
+    #[arg(long, required_unless_present_any = ["app", "new"], requires = "filter")]
     pub workspace: Option<String>,
     /// The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`.
     #[arg(long, requires = "workspace")]
@@ -105,8 +106,15 @@ pub struct RunTestArgs {
     #[arg(long, requires = "app")]
     pub project: Option<String>,
     /// How many times the selection runs, 1 to 1000 (nextest's `--stress-count`); a browser test 1 to 200 (Playwright's `--repeat-each`).
-    #[arg(long, visible_alias = "repeat")]
-    pub stress: u32,
+    #[arg(long, visible_alias = "repeat", required_unless_present = "new")]
+    pub stress: Option<u32>,
+    /// Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run once on Linux and on Windows from the
+    /// pushed branch head, one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured.
+    #[arg(long, conflicts_with_all = ["app", "workspace", "filter", "os", "stress"])]
+    pub new: bool,
+    /// With `--new`: the revision the branch is compared with (default `origin/main`).
+    #[arg(long, requires = "new", value_name = "REV")]
+    pub base: Option<String>,
     /// The pushed branch to run on (never `main` or `train/*`).
     #[arg(long = "ref", value_name = "BRANCH")]
     pub git_ref: String,
@@ -220,13 +228,14 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
         None => None,
     };
     let most = if browser.is_some() { browser::MAX_REPEATS } else { MAX_STRESS };
-    if a.stress == 0 || a.stress > most {
-        return Err(format!("--stress {} is out of range: use 1 to {most}", a.stress));
+    let (os, stress) = (a.os.ok_or("--os is required")?, a.stress.ok_or("--stress is required")?);
+    if stress == 0 || stress > most {
+        return Err(format!("--stress {stress} is out of range: use 1 to {most}"));
     }
-    if browser.is_some() && a.os != Os::Linux {
+    if browser.is_some() && os != Os::Linux {
         return Err(format!(
             "--os {} has no Playwright browsers: a browser test runs with --os linux (the CI image holds them)",
-            a.os.input()
+            os.input()
         ));
     }
     let max = crate::wait::parse_duration(&a.max)?;
@@ -234,7 +243,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
         return Err(format!("--max {} is out of range: use 1s to 24h", crate::wait::fmt_duration(max)));
     }
     Ok(Request {
-        os: a.os,
+        os,
         workspace: if browser.is_some() {
             String::new()
         } else {
@@ -246,7 +255,7 @@ pub fn parse(a: &RunTestArgs) -> Result<Request, String> {
             filter(&given(&a.filter))?
         },
         browser,
-        stress: a.stress,
+        stress,
         git_ref: branch(&a.git_ref)?,
         max,
     })
@@ -350,9 +359,12 @@ fn re(p: &str) -> Regex {
     Regex::new(p).expect("a valid pattern")
 }
 
-/// A test's end in a stress run: status, `[iteration/total]`, `(n/m)`, binary id, test name.
+/// A test's end in a stress run: status, `[iteration/total]`, `(n/m)`, binary id, test name. nextest pads both counters to the width of
+/// the total (`( 1/16)`, `[ 1/10]`): run 11189 listed 7 of 16 tests because this pattern took `(\d+/\d+)` only, losing every test numbered below 10.
 static STATUS: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^\s*(PASS|LEAK|FAIL|LEAK-FAIL|TIMEOUT|TMT|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]*\]\s+\[(\d+)/\d+\]\s+\(\d+/\d+\)\s+(\S+)\s+(\S.*?)\s*$")
+    re(
+        r"^\s*(PASS|LEAK|FAIL|LEAK-FAIL|TIMEOUT|TMT|ABORT|SIG[A-Z0-9]+)\s+\[[^\]]*\]\s+\[\s*(\d+)/\s*\d+\]\s+\(\s*\d+/\s*\d+\)\s+(\S+)\s+(\S.*?)\s*$",
+    )
 });
 /// nextest's last line of a stress run.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Summary \[[^\]]*\]\s+(\d+)/(\d+) stress run iterations?: (.*)$"));
@@ -518,6 +530,11 @@ pub struct RunReport {
     pub artifact: Option<bool>,
     /// The iterations asked.
     pub asked: u32,
+    /// The commit the run tested (`ci run-test --new` compares it with the one it checked).
+    pub head: String,
+    /// The tests the results file of the run (nextest's JUnit in [`ARTIFACT`], never the log text) shows ran, as `<binary id> <test>`;
+    /// the reason when the file could not be read.
+    pub ran: Result<Vec<String>, String>,
     /// The verdict.
     pub verdict: Verdict,
 }
@@ -560,6 +577,8 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             stress: StressLog::default(),
             artifact: None,
             asked,
+            head: info.head_sha.clone(),
+            ran: Err("the run has not finished".to_string()),
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
     }
@@ -580,6 +599,8 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             stress: StressLog::default(),
             artifact,
             asked,
+            head: info.head_sha.clone(),
+            ran: Err("the run has no job that ran".to_string()),
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
     };
@@ -606,8 +627,45 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         stress,
         artifact,
         asked,
+        head: info.head_sha.clone(),
+        ran: read_ran(client, run),
         verdict,
     })
+}
+
+/// `<binary id>@stress-<n> <test>` as a `--stress-count` run may write the class of a test: the name without the stress suffix, which is
+/// the name the filter and `--new` use. (The one real run of the tool shows whether nextest writes the suffix; a name without it is kept.)
+fn without_stress_suffix(id: &str) -> String {
+    match id.split_once(' ') {
+        Some((class, test)) => format!("{} {test}", class.split_once("@stress-").map_or(class, |(c, _)| c)),
+        None => id.to_string(),
+    }
+}
+
+/// The tests that ran, by name, from the results file of run `run`: every test case of the JUnit in [`ARTIFACT`] that was not skipped.
+/// Names are `<binary id> <test>`, the one name the log and the results share (`results_adapt`).
+pub fn read_ran(client: &mut Client, run: u64) -> Result<Vec<String>, String> {
+    use super::results::{Line, MAX_FILE_BYTES, Outcome as Result_, Tool};
+    let list = client
+        .run_artifacts(run, ARTIFACT)?
+        .ok_or_else(|| format!("the server has no artifact list for run {run}"))?;
+    let a = list
+        .iter()
+        .find(|a| a.name == ARTIFACT && !a.expired)
+        .ok_or_else(|| format!("run {run} has no artifact {ARTIFACT}"))?;
+    let zip = client
+        .artifact_zip(a.id, MAX_FILE_BYTES)?
+        .ok_or_else(|| format!("the download of artifact {ARTIFACT} is gone (expired)"))?;
+    let xml = super::artifact::unzip_one(&zip, "junit.xml", MAX_FILE_BYTES).map_err(|e| format!("artifact {ARTIFACT}: {e}"))?;
+    let mut names = Vec::new();
+    for line in super::results_adapt::adapt(Tool::Nextest, &String::from_utf8_lossy(&xml)) {
+        match line {
+            Line::Test { id, outcome, .. } if outcome != Result_::Skipped => names.push(without_stress_suffix(&id)),
+            Line::Problem { why, .. } => return Err(format!("junit.xml of run {run}: {why}")),
+            _ => {}
+        }
+    }
+    Ok(names)
 }
 
 impl RunReport {
@@ -686,7 +744,9 @@ impl RunReport {
             "job_url": self.job_url,
             "job_error": self.job_error,
             "asked": self.asked,
+            "head": self.head,
             "tests": tests,
+            "ran": match &self.ran { Ok(n) => json!(n), Err(e) => json!({"unreadable": e}) },
             "iterations": self.stress.summary.map(|s| json!({"done": s.done, "total": s.total, "passed": s.passed, "failed": s.failed})),
             "artifact": self.artifact.map(|a| if a { ARTIFACT } else { "" }),
             "verdict": match &self.verdict {
@@ -708,6 +768,9 @@ fn utc_now() -> String {
 /// `ci run-test`: checks, dispatches through the held dispatch, prints `run <id>`, waits once within `--max` and reports.
 pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     use paddock_cli::{CliError, Report};
+    if a.new {
+        return new::command(a);
+    }
     let hint = "Run `./dev ci run-test --help`.";
     let started = std::time::Instant::now();
     let req = parse(a).map_err(|e| CliError::usage(e).with_hint(hint))?;

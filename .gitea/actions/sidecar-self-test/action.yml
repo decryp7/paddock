@@ -21,6 +21,7 @@ runs:
   steps:
     - shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         SIDECARS: ${{ inputs.sidecars }}
         DEB: ${{ inputs.deb }}
         DEB_DIR: ${{ inputs.deb-dir }}
