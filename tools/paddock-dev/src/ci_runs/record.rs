@@ -433,7 +433,7 @@ mod tests {
             for f in std::fs::read_dir(&folder).unwrap() {
                 let path = f.unwrap().path();
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if name.ends_with(".txt") {
+                if name.ends_with(".txt") || name.ends_with(".log") {
                     read += 1;
                     let text = std::fs::read_to_string(&path).unwrap();
                     if placeholder_url_hosts(&text) != text {

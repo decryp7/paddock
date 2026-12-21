@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "id": 113696,
+      "name": "run-test-results",
+      "size_in_bytes": 1810,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/113696",
+      "archive_download_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/113696/zip",
+      "expired": false,
+      "workflow_run": {
+        "id": 11406,
+        "url": "",
+        "previous_attempt_url": null,
+        "html_url": "",
+        "jobs_url": "",
+        "logs_url": "",
+        "artifacts_url": "",
+        "cancel_url": "",
+        "rerun_url": "",
+        "display_title": "",
+        "path": "",
+        "event": "",
+        "run_attempt": 0,
+        "run_number": 0,
+        "repository_id": 426,
+        "head_sha": "9ede258a85b380c5fc8de32e0db122faac13847d",
+        "status": "",
+        "pull_requests": null,
+        "created_at": "0001-01-01T00:00:00Z",
+        "updated_at": "0001-01-01T00:00:00Z",
+        "started_at": "0001-01-01T00:00:00Z",
+        "completed_at": "0001-01-01T00:00:00Z"
+      },
+      "created_at": "2026-12-21T15:21:28+08:00",
+      "updated_at": "2026-12-21T15:21:29+08:00",
+      "expires_at": "2027-01-04T15:21:27+08:00"
+    }
+  ],
+  "total_count": 1
+}

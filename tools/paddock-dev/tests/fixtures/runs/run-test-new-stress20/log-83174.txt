@@ -1,0 +1,26 @@
+2026-12-21T07:16:10.3865991Z Job: run-test
+2026-12-21T07:21:26.1877773Z [32;1m    Starting[0m [1m1[0m test across [1m1[0m binary ([1m3198[0m tests and [1m2[0m binaries [33;1mskipped[0m)
+2026-12-21T07:21:26.3132567Z [32;1m        PASS[0m [   0.115s] [[1m 1[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.3614689Z [32;1m        PASS[0m [   0.036s] [[1m 2[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.3926979Z [32;1m        PASS[0m [   0.035s] [[1m 3[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.4404915Z [32;1m        PASS[0m [   0.035s] [[1m 4[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.4883409Z [32;1m        PASS[0m [   0.035s] [[1m 5[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.5201781Z [32;1m        PASS[0m [   0.033s] [[1m 6[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.5672620Z [32;1m        PASS[0m [   0.033s] [[1m 7[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.6150381Z [32;1m        PASS[0m [   0.032s] [[1m 8[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.6464993Z [32;1m        PASS[0m [   0.030s] [[1m 9[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.6945621Z [32;1m        PASS[0m [   0.036s] [[1m10[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.7414634Z [32;1m        PASS[0m [   0.038s] [[1m11[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.7736328Z [32;1m        PASS[0m [   0.038s] [[1m12[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.8210608Z [32;1m        PASS[0m [   0.036s] [[1m13[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.8679636Z [32;1m        PASS[0m [   0.036s] [[1m14[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.9157838Z [32;1m        PASS[0m [   0.036s] [[1m15[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:26.9623990Z [32;1m        PASS[0m [   0.035s] [[1m16[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:27.0103068Z [32;1m        PASS[0m [   0.036s] [[1m17[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:27.0572542Z [32;1m        PASS[0m [   0.035s] [[1m18[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:27.0888479Z [32;1m        PASS[0m [   0.037s] [[1m19[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:27.1356588Z [32;1m        PASS[0m [   0.034s] [[1m20[0m/[1m20[0m] (1/1) [35;1mpaddock-dev[0m [36mci_runs::run_test::tests[0m[36m::[0m[34;1mstress_is_optional_with_new_and_required_without_it[0m
+2026-12-21T07:21:27.1356588Z [32;1m     Summary[0m [   0.945s] [1m20[0m/[1m20[0m stress run iterations: [1m20[0m [32;1mpassed[0m
+2026-12-21T07:21:41.3557856Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T07:21:41.3557856Z Cleaning up container for job run-test (windows-latest)
+2026-12-21T07:21:43.9065912Z Job succeeded
