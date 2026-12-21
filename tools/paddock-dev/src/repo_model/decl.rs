@@ -122,6 +122,7 @@ pub fn load(read: ReadText, graph: &RepoGraph, inputs: &Inputs) -> Result<BTreeM
     let mut one = |id: &str, dir: &str| -> Result<(), String> {
         let file = format!("{dir}/{}", paths.contract);
         if let Some(text) = read(&file)? {
+            // Of any commit, a merge base too: parsed leniently (`contract::parse_text` says why).
             let v: Value = serde_json::from_str(&text).map_err(|e| format!("{file} is not valid JSON: {e}"))?;
             out.insert(id.to_string(), parse(id, dir, &file, &v)?);
         }

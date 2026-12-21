@@ -104,6 +104,7 @@ mod os_watch_class;
 mod packages;
 mod parity_corpus;
 mod plan_graph_ci;
+mod plan_loops;
 mod plan_reach;
 mod port_retire;
 mod ported;
@@ -133,6 +134,7 @@ mod workflow_steps;
 mod worktree;
 mod wrapper;
 mod wrapper_download;
+mod write_jobs;
 // generated-mods:end
 
 /// The repository root, after checking that the tree around it is whole: the tests that read the repository fail with one

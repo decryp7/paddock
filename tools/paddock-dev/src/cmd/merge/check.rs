@@ -21,8 +21,13 @@ pub(crate) struct Args {
     /// The branch it would be merged into.
     #[arg(long, requires = "branch")]
     target: Option<String>,
-    /// The merge commit to check.
-    commit: Option<String>,
+    /// The merge commit to check; several give the merge check of each (without generators and the member gate, which read one merge's
+    /// checkout).
+    commit: Vec<String>,
+    /// Also check every merge of `<base>..<tip>` that `origin/main` lacks (repeatable): what a push or a landing adds. Without a
+    /// readable `origin/main` it is NOT MEASURED. Like several commits, it runs no generator checks and no member gate.
+    #[arg(long, value_name = "BASE..TIP", conflicts_with_all = ["branch", "gates", "write_reverted", "old_base_anyway", "no_trial", "no_rule54", "gates_base", "heavy_generators"])]
+    range: Vec<String>,
     /// Do not run the generator checks of docs/generators.toml (by default the commit form runs those the merge makes due; the
     /// checkout must be the merge result, else they are NOT MEASURED).
     #[arg(long)]
@@ -61,9 +66,35 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let a = args;
+    // Several merges, or a range: the one function a push row and `./dev land` share ([`merge_check::check_many`]).
+    if a.commit.len() > 1 || !a.range.is_empty() {
+        // Options of the single-merge form that a call of many merges would silently ignore are refused (the same list as `--range`'s conflicts).
+        let ignored: Vec<&str> = [
+            (a.branch.is_some(), "--branch"),
+            (a.gates, "--gates"),
+            (a.write_reverted.is_some(), "--write-reverted"),
+            (a.heavy_generators, "--heavy-generators"),
+            (a.old_base_anyway.is_some(), "--old-base-anyway"),
+            (a.no_trial.is_some(), "--no-trial"),
+            (a.no_rule54.is_some(), "--no-rule54"),
+            (a.gates_base.is_some(), "--gates-base"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect();
+        if !ignored.is_empty() {
+            return Flow::Report(Err(paddock_cli::CliError::usage(format!(
+                "{} apply to one merge and are not read for several merges or a range.",
+                ignored.join(", ")
+            ))
+            .with_hint("Run `./dev merge check <merge>` for one merge with them, or drop them (several merges run no generator checks and no member gate).")));
+        }
+        let many = crate::repo_root::repo_root(a.root.as_deref()).and_then(|root| merge_check::check_many(&root, &a.range, &a.commit));
+        return Flow::Report(many);
+    }
     let request = merge_check::Request {
         root: a.root,
-        commit: a.commit,
+        commit: a.commit.into_iter().next(),
         branch: a.branch,
         target: a.target,
         generators: !a.no_generators,

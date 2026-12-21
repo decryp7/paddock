@@ -361,18 +361,20 @@ Turn the native reports of this job's test tools into the one `results.jsonl` th
 Usage: dev ci test-results write [OPTIONS] --dir <DIR>
 
 Options:
-      --json                     Write exactly one JSON object to standard output (errors included)
-      --nextest <NEXTEST>        nextest's JUnit XML files (every `junit.xml` of the job's runs); a missing file is skipped
-      --playwright <PLAYWRIGHT>  Playwright's JSON report files; a missing file is skipped
-      --vitest <VITEST>          vitest's JSON report files; a missing file is skipped
-      --dir <DIR>                The folder `results.jsonl` is written to
-      --newer-than <NEWER_THAN>  The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read
-      --since-job-start          The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`)
-      --runner-reports           Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder)
-      --job-name <JOB_NAME>      The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`
-      --attempt <ATTEMPT>        The run attempt
-      --output <OUTPUT>          The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended
-  -h, --help                     Print help
+      --json                         Write exactly one JSON object to standard output (errors included)
+      --nextest <NEXTEST>            nextest's JUnit XML files (every `junit.xml` of the job's runs); a missing file is skipped
+      --playwright <PLAYWRIGHT>      Playwright's JSON report files; a missing file is skipped
+      --vitest <VITEST>              vitest's JSON report files; a missing file is skipped
+      --dir <DIR>                    The folder `results.jsonl` is written to
+      --newer-than <NEWER_THAN>      The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read
+      --since-job-start              The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`)
+      --runner-reports               Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder)
+      --discover <DISCOVER>          The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci` and vitest's `vitest-*.json` of every `.angular/vitest-results`, none of it inside `node_modules` or `.git`. Added to the files named above
+      --build-folder <BUILD_FOLDER>  With `--discover`: the job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well
+      --job-name <JOB_NAME>          The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`
+      --attempt <ATTEMPT>            The run attempt
+      --output <OUTPUT>              The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended
+  -h, --help                         Print help
 
 === ci test-results keep
 Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes over `junit.xml` (run 10803: a job's five runs left only the last one's report)
@@ -1678,7 +1680,7 @@ Publish the crates and npm packages, then create the release of the tag; a dry r
 Usage: dev packages publish [OPTIONS] [FLAGS]...
 
 Arguments:
-  [FLAGS]...  `--publish`, `--skip-build` or `--offline` (the script's own flags; anything else is refused, as the script did)
+  [FLAGS]...  `--publish`, `--skip-build`, `--offline`, `--pack` or `--versions` (the script's own flags; anything else is refused, as the script did)
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)
@@ -2627,7 +2629,7 @@ Commands:
   ready-check     Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests; in the normal lane of the queue). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
   member          Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place. Take a train merge by this command, never by hand (user decision 100, 2026-11-27)
   reland          Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and named; nothing is pushed. "Nothing to re-land" when the base holds no live revert of the branch
-  intake-reverts  Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0; the `merged-revert-intake` row of `check --pre-push` runs it over the pushed ranges
+  intake-reverts  Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0; `merge check --range` (the `merge-check` row of `check --pre-push`) runs it over the pushed ranges too
   lessons-driver  Git's merge driver of docs/lessons.md (`merge=lessons`, set by `./dev hooks install`): `./dev merge lessons-driver %O %A %B`. Git's union merge of two appended sections, then the blank line it drops before a `## ` heading put back. The result is written to the second file (ours)
   append-driver   Git's strict merge driver of CHANGELOG.md (`merge=append`, set by `./dev hooks install`): `./dev merge append-driver %O %A %B %P`. Keeps ours then theirs where both sides only added lines at one place; every other overlap stays a conflict. The result is written to the second file (ours); exit 1 when a conflict is left. A path with no rule in `append_driver::RULES` is refused
   lists-driver    Git's merge driver of the generated check lists (`merge=lists`, set by `./dev hooks install`): `./dev merge lists-driver %O %A %B %P`. Merges `conformance/tooling-files.json` and `paddock.ci.json` by value, takes ours for a conflict hunk inside a generated text list (`index.mjs`, the README's check tables) and leaves any other hunk a conflict; the result goes to the second file (ours), exit 1 when a conflict is left. A path with no rule in `lists_driver::RULES` is refused. `./dev check lists` writes what ours left stale
@@ -2639,16 +2641,17 @@ Options:
 === merge check
 Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
 
-Usage: dev merge check [OPTIONS] [COMMIT]
+Usage: dev merge check [OPTIONS] [COMMIT]...
 
 Arguments:
-  [COMMIT]  The merge commit to check
+  [COMMIT]...  The merge commit to check; several give the merge check of each (without generators and the member gate, which read one merge's checkout)
 
 Options:
       --json                      Write exactly one JSON object to standard output (errors included)
       --root <ROOT>               The repository root (default: the folder containing .git, found from the current folder)
       --branch <BRANCH>           A branch about to be merged (before the merge exists); needs --target
       --target <TARGET>           The branch it would be merged into
+      --range <BASE..TIP>         Also check every merge of `<base>..<tip>` that `origin/main` lacks (repeatable): what a push or a landing adds. Without a readable `origin/main` it is NOT MEASURED. Like several commits, it runs no generator checks and no member gate
       --no-generators             Do not run the generator checks of docs/generators.toml (by default the commit form runs those the merge makes due; the checkout must be the merge result, else they are NOT MEASURED)
       --heavy-generators          Also run the heavy generators the merge makes due (each builds a workspace: minutes per merge). By default they are named as deferred to the final `./dev gen check --base origin/main`, which runs the train's union of them once
       --gates                     Also run the member gate on the merge commit: `check --pre-push --base <merge>^1`, the fast gates on the combined tree (ADR 0098). The checkout must be the merge result. Report-only until its first green run on a real train is recorded
@@ -2754,7 +2757,7 @@ Options:
   -h, --help         Print help
 
 === merge intake-reverts
-Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0; the `merged-revert-intake` row of `check --pre-push` runs it over the pushed ranges
+Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0; `merge check --range` (the `merge-check` row of `check --pre-push`) runs it over the pushed ranges too
 
 Usage: dev merge intake-reverts [OPTIONS] --range <BASE..TIP>
 

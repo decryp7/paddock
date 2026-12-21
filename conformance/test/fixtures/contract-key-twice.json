@@ -1,0 +1,140 @@
+{
+  "$comment": "Dyno's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the capabilities and CSP check; fmt, clippy, nextest incl. the Linux adapters against the container's real /proc, doc tests, deny; then the frontend: audit, lint, build, index.html check, unit tests with coverage and once more in another time zone; the Chromium e2e in two parallel legs, `e2e`/`e2eShards`, and the WebKit e2e in a leg of its own, `e2eWebkit`, on main, tags, the nightly and a dispatch with `webkit`) and, for the OS adapters (launch agent, Unix sockets, SIGSTOP/SIGCONT duty cycles, lsof, codesign; the Windows adapters), the Rust gates on Windows and macOS, clippy on Windows too (`windowsClippy`: the Windows adapters are linted where they compile). Commands run from the repo root, one per line of a step; one `cd` holds for the lines after it. Installers, the run-path and seal checks of the packaged binaries, the agent's one real measurement from the built macOS app (apps/dyno/scripts/check-bundle.sh) and the release are .gitea/workflows/dyno-release.yml (a dyno-v* tag, a push to main, the nightly or a manual run), through the shared app-release.yml.",
+  "releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app dyno ("]}, "bundles": {"legs": ["bundle ("]}},
+  "cargo": ".",
+  "os": [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest"
+  ],
+  "angularDir": "app",
+  "windowsClippy": true,
+  "prepare": [
+    "cd apps/dyno",
+    "cargo fetch --locked --target aarch64-apple-darwin",
+    "cargo fetch --locked --target x86_64-apple-darwin",
+    "cargo fetch --locked --target x86_64-pc-windows-msvc"
+  ],
+  "processPatterns": [
+    "{build}[/\\\\]debug[/\\\\](dyno-test-plugin|dyno-bench|dyno-bench-gpu)(\\.exe)?( |$)",
+    "{tmp}[/\\\\]dyno-it-plugins-[A-Za-z0-9]+[/\\\\][^/\\\\]+[/\\\\]plugin(\\.exe)?( |$)"
+  ],
+  "rustChecks": [
+    "echo \"Open files for the tests (ulimit -n, ER-27; CI run 7763): soft $(ulimit -Sn), hard $(ulimit -Hn)\" | tee -a \"${GITHUB_STEP_SUMMARY:-/dev/null}\""
+  ],
+  "checks": [
+    "node conformance/bin/paddock-conformance.mjs --app dyno --root apps/dyno --only C13 --paddock .",
+    "cd apps/dyno",
+    "node --test scripts/check-capabilities.test.mjs",
+    "node --test scripts/check-wording.test.mjs",
+    "node --test scripts/check-shipped.test.mjs",
+    "node --test scripts/check-release-notes.test.mjs",
+    "node --test scripts/check-pe-subsystem.test.mjs",
+    "node --test docs/diagrams/src/*.test.mjs",
+    "node scripts/check-capabilities.mjs",
+    "node scripts/check-wording.mjs",
+    "node scripts/check-shipped.mjs",
+    "node scripts/check-release-notes.mjs",
+    "cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring"
+  ],
+  "rustChecks": [
+    "cd apps/dyno",
+    "cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper",
+    "cargo nextest run --locked --profile ci -p dyno-platform --test no_ungated_doubles"
+  ],
+  "hostRustChecks": [
+    "cd apps/dyno",
+    "cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper"
+  ],
+  "ui": [
+    "npm run build -w ui",
+    "cd apps/dyno/app",
+    "../../../dev audit npm",
+    "npm run lint",
+    "npm run lint:report",
+    "npx ng build",
+    "node ../../../conformance/ci/check-index.mjs dist/dyno-app/browser/index.html",
+    "npx ng test --watch=false --coverage",
+    "TZ=Pacific/Auckland npx ng test --watch=false"
+  ],
+  "e2e": [
+    "npm run build -w ui",
+    "npm run build:e2e -w ui",
+    "cd apps/dyno/app",
+    "PW_PORT=$((4359 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=$E2E_SHARD"
+  ],
+  "e2eShards": 2,
+  "e2eArtifacts": "apps/dyno/app/.angular/playwright-results",
+  "e2eWebkit": [
+    "npm run build -w ui",
+    "npm run build:e2e -w ui",
+    "cd apps/dyno/app",
+    "PW_PORT=4362 npx playwright test --project=webkit --workers=1"
+  ],
+  "notices": {
+    "name": "Dyno",
+    "manifests": [
+      "app/src-tauri/Cargo.toml",
+      "crates/dyno-agent/Cargo.toml",
+      "crates/dyno-cli/Cargo.toml"
+    ],
+    "npm": "app",
+    "out": [
+      "app/src-tauri/resources"
+    ]
+  },
+  "graph": {
+    "tests": {
+      "vitest": [
+        "app/src/**/*.spec.ts"
+      ],
+      "playwright": [
+        "app/e2e/**/*.spec.ts"
+      ],
+      "node-test": [
+        "scripts/*.test.mjs",
+        "docs/diagrams/src/*.test.mjs"
+      ],
+      "helpers": [
+        "app/e2e/**",
+        "app/src/testing/**"
+      ]
+    },
+    "smoke": {
+      "phases": [
+        "prepare",
+        "checks",
+        "rustChecks"
+      ],
+      "nextest": "package(=dyno-core)"
+    },
+    "reads": {
+      "diagrams/tools/code-check.mjs": [
+        "apps/*/docs/diagrams/src/*.mjs"
+      ]
+    }
+  },
+  "hostTests": {},
+  "textAudits": [
+    {
+      "package": "dyno-app",
+      "test": "the_update_feed_is_the_release_the_workflow_publishes_latest_json_on",
+      "reads": [".gitea/workflows/dyno-release.yml"]
+    },
+    {
+      "package": "dyno-core",
+      "test": "units::tests::storage_writes_what_the_ui_writes",
+      "reads": ["ui/projects/paddock-ui/format/src/storage-cases.json"]
+    },
+    {
+      "package": "dyno-platform",
+      "test": "only_tables_for_other_systems_turn_the_keychain_adapter_on",
+      "reads": ["crates/**/Cargo.toml"]
+    },
+    {
+      "package": "dyno-platform",
+      "test": "cargo_tree_finds_no_keychain_adapter_for_macos",
+      "reads": ["crates/**/Cargo.toml"]
+    }
+  ]
+}

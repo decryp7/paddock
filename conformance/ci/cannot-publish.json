@@ -1,0 +1,14 @@
+{
+  "$comment": "The secrets that can publish nothing, and why. Every other secret counts as one that can. Read by tools/paddock-dev/tests/it/write_jobs.rs and conformance/ci/request-tag.mjs; their shared cases are conformance/test/fixtures/publishing-jobs.json. That the keys of the compile cache and of the test records are here although they write is decision 830 of 2026-12-20.",
+  "secrets": {
+    "BUILD_INPUTS_TOKEN": "reads the store of ./dev",
+    "PADDOCK_SCCACHE_S3_ACCESS_KEY_ID": "writes the shared compile cache, which every building job does",
+    "PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY": "the same key's second half",
+    "PADDOCK_TEST_CACHE_KEY_ID": "writes the records of passed tests, in the jobs that run them",
+    "PADDOCK_TEST_CACHE_SECRET": "the same key's second half",
+    "DOCKER_USERNAME": "a name; its password counts",
+    "APPLE_SIGNING_IDENTITY": "the name of an identity, no key",
+    "TAURI_UPDATER_PUBKEY": "public",
+    "PADDOCK_TAURI_UPDATER_PUBKEY": "public"
+  }
+}
