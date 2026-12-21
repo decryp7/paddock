@@ -5,23 +5,19 @@
 //! that code, rule 54 (a0)); a change that reaches neither (the dev tool, docs) does not, which is the positive control that
 //! the plan can say "not due" at all.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::plan::{Request, planned_on_graph, read_graph};
+use paddock_dev::plan::{RepoGraph, Request, planned_each, planned_on_graph, read_graph};
 use paddock_repo_graph::GitHistory;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-fn plan_of(root: &std::path::Path, file: &str) -> Value {
-    let history = GitHistory::new(root, Duration::from_secs(60));
-    let graph = read_graph(root, &history).unwrap();
-    let req = Request {
-        files: vec![file.to_string()],
-        all: false,
-        explain: true,
-        root: None,
-        base: None,
-        head: "HEAD".into(),
-    };
-    planned_on_graph(root, &history, &req, &graph).unwrap()
+/// The plan of each file of `files` changed alone, on the graph the test already read: the repository model is built once for all of them
+/// (`planned_each`), never once per file (the nightly 11286 went red on this: a model read per file took 521 s and 566 s on the Windows runner,
+/// ER-12, ER-44). Keyed by the file.
+fn plans_of(root: &std::path::Path, history: &GitHistory, graph: &RepoGraph, files: &[String]) -> BTreeMap<String, Value> {
+    let plans = planned_each(root, history, graph, files).unwrap();
+    assert_eq!(plans.len(), files.len(), "one plan per file");
+    files.iter().cloned().zip(plans).collect()
 }
 
 /// What `plan_ci::bundle_record` reads: everything, or the app named among the installers (its code or what they are made from, never
@@ -50,6 +46,8 @@ fn graph_every_file_an_installer_is_made_from_or_holds_makes_it_due() {
         "positive control: the demos declare a bundle block: {capable:?}"
     );
     let mut wrong = Vec::new();
+    // Every (app, file) pair first, then one plan for all the files.
+    let mut asked: Vec<(String, String, bool)> = Vec::new();
     for app in &capable {
         let ws = format!("apps/{app}/src-tauri");
         let in_ws = |suffix: &str| format!("{ws}/{suffix}");
@@ -76,23 +74,27 @@ fn graph_every_file_an_installer_is_made_from_or_holds_makes_it_due() {
                     .take(2),
             );
         }
-        for file in makes_due {
-            let plan = plan_of(&root, &file);
-            if !due(&plan, app) {
-                wrong.push(format!("{app}: a change to {file} does not make its installers due"));
-            }
-        }
+        asked.extend(makes_due.into_iter().map(|f| (app.clone(), f, false)));
         // The app's own files besides its installers' inputs: its contract (the bundle block itself), its package manifest, its Tauri
         // capabilities, its code. The installers hold or are built by each, so each makes them due (review P1-2, P1-4).
         let mut own = vec![format!("apps/{app}/paddock.ci.json"), format!("apps/{app}/package.json")];
         own.extend(tracked(&root, &in_ws("capabilities/")).into_iter().take(1));
         own.extend(tracked(&root, &in_ws("src/")).into_iter().filter(|f| f.ends_with(".rs")).take(1));
         assert!(own.len() >= 4, "positive control: {app} has its own files to plan: {own:?}");
-        for file in own {
-            let plan = plan_of(&root, &file);
-            if !due(&plan, app) {
-                wrong.push(format!("{app}: a change to {file} does not make its installers due: {plan}"));
-            }
+        asked.extend(own.into_iter().map(|f| (app.clone(), f, true)));
+    }
+    let mut files: Vec<String> = asked.iter().map(|(_, f, _)| f.clone()).collect();
+    files.sort();
+    files.dedup();
+    let plans = plans_of(&root, &history, &graph, &files);
+    for (app, file, own) in &asked {
+        let plan = &plans[file];
+        if !due(plan, app) {
+            wrong.push(if *own {
+                format!("{app}: a change to {file} does not make its installers due: {plan}")
+            } else {
+                format!("{app}: a change to {file} does not make its installers due")
+            });
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -106,7 +108,7 @@ fn graph_the_toolchain_and_the_build_image_make_every_installer_due() {
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
     let capable = paddock_dev::plan_ci::bundle_capable(&graph);
-    for file in [
+    let files: Vec<String> = [
         "rust-toolchain.toml",
         "ci-image/VERSION",
         "ci-image/Dockerfile",
@@ -115,13 +117,15 @@ fn graph_the_toolchain_and_the_build_image_make_every_installer_due() {
         ".cargo/config.toml",
         ".nvmrc",
         "crates/Cargo.toml",
-    ] {
-        let plan = plan_of(&root, file);
+    ]
+    .iter()
+    .map(|f| f.to_string())
+    .collect();
+    let plans = plans_of(&root, &history, &graph, &files);
+    for file in &files {
+        let plan = &plans[file];
         for app in &capable {
-            assert!(
-                due(&plan, app),
-                "{app}: a change to {file} does not make its installers due: {plan}"
-            );
+            assert!(due(plan, app), "{app}: a change to {file} does not make its installers due: {plan}");
         }
     }
 }
@@ -236,11 +240,16 @@ fn graph_a_change_that_touches_no_installer_input_leaves_the_installers_not_due(
         .into_iter()
         .find(|f| f.ends_with("/slots.rs"))
         .expect("the dev tool's own source");
-    for file in ["docs/rules.md", "README.md", tool.as_str()] {
-        let plan = plan_of(&root, file);
+    let files: Vec<String> = ["docs/rules.md", "README.md", tool.as_str()]
+        .iter()
+        .map(|f| f.to_string())
+        .collect();
+    let plans = plans_of(&root, &history, &graph, &files);
+    for file in &files {
+        let plan = &plans[file];
         for app in paddock_dev::plan_ci::bundle_capable(&graph) {
             assert!(
-                !due(&plan, &app),
+                !due(plan, &app),
                 "{app}: a change to {file} must not make its installers due: {plan}"
             );
         }
@@ -268,26 +277,33 @@ fn graph_a_conformance_source_and_a_shared_crate_source_make_the_installers_due(
     );
     let capable = paddock_dev::plan_ci::bundle_capable(&graph);
     assert!(!capable.is_empty(), "positive control: the demos declare a bundle block");
-    for app in &capable {
-        let plan = plan_of(&root, &check);
+    let sources: Vec<String> = capable
+        .iter()
+        .map(|app| {
+            let manifest = std::fs::read_to_string(root.join(format!("apps/{app}/src-tauri/Cargo.toml"))).unwrap();
+            let krate = manifest
+                .lines()
+                .find_map(|l| {
+                    l.split_once("path = \"../../../crates/")
+                        .map(|(_, r)| r.split('"').next().unwrap().to_string())
+                })
+                .unwrap_or_else(|| panic!("{app} builds from a shared crate"));
+            format!("crates/{krate}/src/lib.rs")
+        })
+        .collect();
+    let mut files = sources.clone();
+    files.push(check.clone());
+    files.sort();
+    files.dedup();
+    let plans = plans_of(&root, &history, &graph, &files);
+    for (app, source) in capable.iter().zip(&sources) {
+        let plan = &plans[&check];
         assert!(
-            due(&plan, app),
+            due(plan, app),
             "{app}: a change to {check} is a release path through the keychain action: {plan}"
         );
-        let manifest = std::fs::read_to_string(root.join(format!("apps/{app}/src-tauri/Cargo.toml"))).unwrap();
-        let krate = manifest
-            .lines()
-            .find_map(|l| {
-                l.split_once("path = \"../../../crates/")
-                    .map(|(_, r)| r.split('"').next().unwrap().to_string())
-            })
-            .unwrap_or_else(|| panic!("{app} builds from a shared crate"));
-        let source = format!("crates/{krate}/src/lib.rs");
-        assert!(tracked(&root, &source).len() == 1, "positive control: {source} exists");
-        assert!(
-            due(&plan_of(&root, &source), app),
-            "{app}: a change to {source} must make its installers due"
-        );
+        assert!(tracked(&root, source).len() == 1, "positive control: {source} exists");
+        assert!(due(&plans[source], app), "{app}: a change to {source} must make its installers due");
     }
 }
 

@@ -894,7 +894,7 @@ pub(crate) fn read_host_tests(root: &Path, path: &str, derived: &crate::host_tes
     let Ok(text) = std::fs::read_to_string(root.join(path)) else {
         return Ok(None);
     };
-    let contract: Value = serde_json::from_str(&text).map_err(|e| format!("{path} is not valid JSON: {e}"))?;
+    let contract = crate::ci_run::contract::parse(path, &text)?;
     crate::host_tests::read(&contract, path, derived)
 }
 

@@ -170,7 +170,7 @@ pub struct TestResultsArgs {
 #[derive(Subcommand, Debug)]
 pub enum TestResultsCommand {
     /// Turn the native reports of this job's test tools into the one `results.jsonl` the readers read (the `job-record` action runs it).
-    Write(WriteArgs),
+    Write(Box<WriteArgs>),
     /// Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes
     /// over `junit.xml` (run 10803: a job's five runs left only the last one's report).
     Keep(KeepArgs),
@@ -272,6 +272,13 @@ pub struct WriteArgs {
     /// Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder).
     #[arg(long)]
     pub runner_reports: bool,
+    /// The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci` and vitest's
+    /// `vitest-*.json` of every `.angular/vitest-results`, none of it inside `node_modules` or `.git`. Added to the files named above.
+    #[arg(long)]
+    pub discover: Option<PathBuf>,
+    /// With `--discover`: the job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well.
+    #[arg(long)]
+    pub build_folder: Option<PathBuf>,
     /// The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`.
     #[arg(long)]
     pub job_name: Option<String>,
@@ -342,14 +349,35 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
         CliError::failure(format!("test-results write: {what}"))
             .with_hint("The job's result is unaffected; the readers read the job's log for the tests of this job.")
     };
+    let mut nextest = a.nextest.clone();
+    let mut vitest = a.vitest.clone();
+    // Seconds and folders of the search, and bytes and milliseconds of each file, are in the step's output (ER-27): a slow step names its cost.
+    let mut timing = Vec::new();
+    // A folder of the search that exists and could not be listed: its reports are unknown, so the tool's results carry a `problem` line.
+    let mut search_problems: Vec<super::results_find::Problem> = Vec::new();
+    if let Some(root) = &a.discover {
+        let started = std::time::Instant::now();
+        let found = super::results_find::find_reports(root, a.build_folder.as_deref());
+        timing.push(format!(
+            "test results: searched {} in {} ms ({} folder(s) read): {} nextest, {} vitest report(s)\n",
+            root.display(),
+            started.elapsed().as_millis(),
+            found.folders,
+            found.nextest.len(),
+            found.vitest.len()
+        ));
+        let (have_n, have_v) = (nextest.clone(), vitest.clone());
+        nextest.extend(found.nextest.into_iter().filter(|f| !have_n.contains(f)));
+        vitest.extend(found.vitest.into_iter().filter(|f| !have_v.contains(f)));
+        for p in found.problems {
+            timing.push(format!("::warning::test-results: {}\n", p.why));
+            search_problems.push(p);
+        }
+    }
     let mut lines = Vec::new();
     let mut seen = Vec::new();
     let mut left_out = Vec::new();
-    for (tool, files) in [
-        (Tool::Nextest, &a.nextest),
-        (Tool::Playwright, &playwright),
-        (Tool::Vitest, &a.vitest),
-    ] {
+    for (tool, files) in [(Tool::Nextest, &nextest), (Tool::Playwright, &playwright), (Tool::Vitest, &vitest)] {
         let mut mine: Vec<Line> = Vec::new();
         let mut read_any = false;
         for f in files {
@@ -357,10 +385,45 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
                 left_out.push(why);
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(f) else { continue };
+            let read_at = std::time::Instant::now();
+            let text = match std::fs::read_to_string(f) {
+                Ok(text) => text,
+                // A file that is not there is skipped (the documented case); one that is there and cannot be read is a problem, not a pass.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    let why = format!("{} exists but cannot be read ({e})", f.display());
+                    timing.push(format!("::warning::test-results: {why}\n"));
+                    mine.push(Line::Problem { tool, why });
+                    read_any = true;
+                    continue;
+                }
+            };
+            let read_ms = read_at.elapsed().as_millis();
             read_any = true;
             seen.push(f.display().to_string());
-            mine.extend(adapt(tool, &text).into_iter().filter(|l| !matches!(l, Line::End { .. })));
+            let parse_at = std::time::Instant::now();
+            let adapted = adapt(tool, &text);
+            timing.push(format!(
+                "test results: {}: {} B, read {read_ms} ms, parsed {} ms, {} test(s)\n",
+                f.display(),
+                text.len(),
+                parse_at.elapsed().as_millis(),
+                adapted.iter().filter(|l| matches!(l, Line::Test { .. })).count()
+            ));
+            mine.extend(adapted.into_iter().filter(|l| !matches!(l, Line::End { .. })));
+        }
+        // The folders that could not be listed: those of this tool's places always, and an ordinary folder (any tool's reports may lie below
+        // it) only for a tool that has a report in this job: its results are then not whole. A job that ran no such tool reads as "no tests",
+        // not as broken (the warning above names the folder either way).
+        if tool != Tool::Playwright {
+            let had_report = read_any;
+            for p in search_problems.iter().filter(|p| p.tool.is_none_or(|t| t == tool)) {
+                if p.tool.is_none() && !had_report {
+                    continue;
+                }
+                mine.push(Line::Problem { tool, why: p.why.clone() });
+                read_any = true;
+            }
         }
         if read_any {
             let n = mine.iter().filter(|l| matches!(l, Line::Test { .. })).count();
@@ -395,7 +458,11 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
             })
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
-    let skipped: String = left_out.iter().map(|w| format!("test results: {w}\n")).collect();
+    let skipped: String = timing
+        .iter()
+        .cloned()
+        .chain(left_out.iter().map(|w| format!("test results: {w}\n")))
+        .collect();
     let text = if lines.is_empty() && !left_out.is_empty() {
         // The job ran tests (reports exist) and every one was thrown away: a counted warning, never a quiet line (run 10753).
         format!(
@@ -403,7 +470,7 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
             left_out.len()
         )
     } else if lines.is_empty() {
-        "test results: no native report read; the readers read the log\n".to_string()
+        format!("{skipped}test results: no native report read; the readers read the log\n")
     } else {
         format!(
             "{skipped}test results written: {} ({} line(s) from {})\n",
@@ -487,6 +554,8 @@ mod tests {
             newer_than: marker,
             since_job_start: false,
             runner_reports: false,
+            discover: None,
+            build_folder: None,
             output: None,
         };
         // Stale: nothing is written, and the report says which file was left out.
@@ -516,6 +585,8 @@ mod tests {
             newer_than: None,
             since_job_start: false,
             runner_reports: false,
+            discover: None,
+            build_folder: None,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),
@@ -540,6 +611,8 @@ mod tests {
             newer_than: None,
             since_job_start: false,
             runner_reports: false,
+            discover: None,
+            build_folder: None,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),
@@ -577,6 +650,8 @@ mod tests {
             newer_than: None,
             since_job_start: true,
             runner_reports: false,
+            discover: None,
+            build_folder: None,
             output: None,
         };
         let r = write_with(&args(vec![old.clone(), new.clone()], "both"), Some(&temp)).unwrap();
@@ -604,6 +679,212 @@ mod tests {
         // No reports at all (the job ran no test tool): nothing to warn about.
         let r = write_with(&args(vec![], "empty"), Some(&temp)).unwrap();
         assert!(!r.text.contains("::warning::"), "{}", r.text);
+    }
+
+    /// `--discover` finds the reports itself and the step's output carries the time lines: the search (milliseconds, folders read, files
+    /// found) and, per file, its bytes and its reading and parsing milliseconds (ER-27). A report inside `node_modules` is not read.
+    #[test]
+    fn discover_reads_the_reports_it_finds_and_the_output_gives_their_cost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("checkout");
+        let report = include_str!("../../tests/ci-runs/nextest-junit-r1.xml");
+        for place in ["crates/target/nextest/ci/junit.xml", "node_modules/p/target/nextest/ci/junit.xml"] {
+            let f = root.join(place);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, report).unwrap();
+        }
+        let a = WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join("out"),
+            newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
+            discover: Some(root.clone()),
+            build_folder: None,
+            job_name: None,
+            attempt: None,
+            output: None,
+        };
+        let r = write_with(&a, None).unwrap();
+        let line = |starts: &str| {
+            r.text
+                .lines()
+                .find(|l| l.starts_with(starts))
+                .unwrap_or_else(|| panic!("no `{starts}` line: {}", r.text))
+        };
+        let search = line("test results: searched");
+        assert!(
+            search.contains(" ms (") && search.contains("folder(s) read): 1 nextest, 0 vitest report(s)"),
+            "{search}"
+        );
+        let file = r
+            .text
+            .lines()
+            .find(|l| l.contains("junit.xml: ") && l.contains(" B, read "))
+            .expect(&r.text);
+        assert!(
+            file.contains(" ms, parsed ") && file.ends_with(" test(s)") && !file.contains("node_modules"),
+            "{file}"
+        );
+        assert!(
+            r.text.contains("test results written") && !r.text.contains("node_modules"),
+            "{}",
+            r.text
+        );
+        // Control: a root with no report writes nothing and still says what was searched.
+        let none = write_with(
+            &WriteArgs {
+                discover: Some(tmp.path().join("out")),
+                ..a
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            none.text.contains("searched") && none.text.contains("no native report read"),
+            "{}",
+            none.text
+        );
+    }
+
+    /// A report that exists and cannot be read, and a report place that cannot be listed, are a `::warning::` with the path and a `problem`
+    /// line of that tool: its results are broken (not measured), never a pass (ER-33); the readable report beside it is still read.
+    #[test]
+    fn a_report_that_cannot_be_read_is_a_warning_and_a_problem_line_of_its_tool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("checkout");
+        let place = root.join("crates/target/nextest/ci");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("junit.xml"), include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        std::fs::write(place.join("junit-bad.xml"), [0xff_u8, 0xfe, 0x00, 0x9f]).unwrap();
+        let args = |discover: PathBuf, out: &str| WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join(out),
+            newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
+            discover: Some(discover),
+            build_folder: None,
+            job_name: None,
+            attempt: None,
+            output: None,
+        };
+        let r = write_with(&args(root.clone(), "out"), None).unwrap();
+        let warning = r
+            .text
+            .lines()
+            .find(|l| l.starts_with("::warning::test-results:"))
+            .unwrap_or_else(|| panic!("{}", r.text));
+        assert!(warning.contains("junit-bad.xml") && warning.contains("cannot be read"), "{warning}");
+        let parsed = parse_lines(&std::fs::read_to_string(tmp.path().join("out").join(RESULTS_FILE)).unwrap()).unwrap();
+        let (f, present) = findings_of(&parsed);
+        assert_eq!(present, vec![Tool::Nextest]);
+        assert!(f.broken.is_some(), "a tool with an unreadable report is broken, not passed: {f:?}");
+        assert!(
+            parsed.lines.iter().any(|l| matches!(l, Line::Test { .. })),
+            "the readable report was still read"
+        );
+        // Control: without the bad file the same tree is whole.
+        std::fs::remove_file(place.join("junit-bad.xml")).unwrap();
+        write_with(&args(root, "out2"), None).unwrap();
+        let ok = parse_lines(&std::fs::read_to_string(tmp.path().join("out2").join(RESULTS_FILE)).unwrap()).unwrap();
+        assert!(findings_of(&ok).0.broken.is_none());
+    }
+
+    /// A report place that cannot be listed (here `target/nextest` is a file) is a warning with its path and a problem line of nextest.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_place_that_cannot_be_listed_is_a_warning_and_a_problem_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("checkout");
+        std::fs::create_dir_all(root.join("crates/target")).unwrap();
+        std::fs::write(root.join("crates/target/nextest"), "not a folder").unwrap();
+        let a = WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join("out"),
+            newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
+            discover: Some(root),
+            build_folder: None,
+            job_name: None,
+            attempt: None,
+            output: None,
+        };
+        let r = write_with(&a, None).unwrap();
+        assert!(
+            r.text.contains("::warning::test-results:") && r.text.contains("crates/target/nextest/ci cannot be listed"),
+            "{}",
+            r.text
+        );
+        let parsed = parse_lines(&std::fs::read_to_string(tmp.path().join("out").join(RESULTS_FILE)).unwrap()).unwrap();
+        let (f, present) = findings_of(&parsed);
+        assert!(present.contains(&Tool::Nextest) && f.broken.is_some(), "{f:?} {present:?}");
+    }
+
+    /// An ordinary folder of the checkout that cannot be listed is a `::warning::` with its path always, but a `problem` line only for a tool
+    /// that has a report in this job: a job with no test tool at all reads as "no tests", not as broken (the readers treat a tool with a
+    /// problem line as not measured). Control: the same folder next to a nextest report breaks nextest (and only nextest).
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_ordinary_folder_breaks_only_the_tools_that_ran() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("checkout");
+        let locked = root.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let restore = || std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if std::fs::read_dir(&locked).is_ok() {
+            restore();
+            paddock_testkit::not_measured!("this user can list a mode 000 folder (root)");
+        }
+        let args = |out: &str| WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join(out),
+            newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
+            discover: Some(root.clone()),
+            build_folder: None,
+            job_name: None,
+            attempt: None,
+            output: None,
+        };
+        // No test tool ran: the warning names the folder, and nothing is written, so nothing reads as broken.
+        let none = write_with(&args("none"), None).unwrap();
+        assert!(
+            none.text.contains("::warning::test-results:") && none.text.contains("locked"),
+            "{}",
+            none.text
+        );
+        assert!(
+            !tmp.path().join("none").join(RESULTS_FILE).exists(),
+            "a job with no report has no results file"
+        );
+        // A nextest report beside it: nextest is broken by the unknown folder, vitest (which did not run) has no lines at all.
+        let place = root.join("crates/target/nextest/ci");
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("junit.xml"), include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        let some = write_with(&args("some"), None).unwrap();
+        restore();
+        assert!(
+            some.text.contains("::warning::test-results:") && some.text.contains("locked"),
+            "{}",
+            some.text
+        );
+        let parsed = parse_lines(&std::fs::read_to_string(tmp.path().join("some").join(RESULTS_FILE)).unwrap()).unwrap();
+        let (f, present) = findings_of(&parsed);
+        assert_eq!(present, vec![Tool::Nextest], "only the tool that ran has lines");
+        assert!(f.broken.is_some(), "{f:?}");
     }
 
     /// Every job that writes test results (uses the `job-record` action) also passes a step that makes the job's start marker (the
@@ -672,6 +953,8 @@ mod tests {
                     newer_than: None,
                     since_job_start: false,
                     runner_reports: false,
+                    discover: None,
+                    build_folder: None,
                     output: None,
                 },
                 None,
@@ -821,6 +1104,8 @@ mod tests {
             newer_than: None,
             since_job_start: true,
             runner_reports: on,
+            discover: None,
+            build_folder: None,
             output: None,
         };
         write_with(&args("on", true), Some(&runner)).unwrap();

@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { error } from '../finding.mjs';
+import { parseContract } from '../util/fs.mjs';
 
 /** When nextest reports a test as SLOW (a note that fails nothing), in seconds. */
 export const SLOW_SECONDS = 60;
@@ -98,7 +99,7 @@ export default {
     const named = []; // [config path, the paddock.ci.json that names it]
     for (const f of tracked.filter((p) => /(?:^|\/)paddock\.ci\.json$/.test(p))) {
       try {
-        const cfg = JSON.parse(readFileSync(join(ctx.root, f), 'utf8')).nextestConfig;
+        const cfg = parseContract(f, readFileSync(join(ctx.root, f), 'utf8')).nextestConfig;
         if (typeof cfg === 'string') named.push([posix.normalize(cfg), f]);
       } catch { /* a broken paddock.ci.json is another check's finding */ }
     }

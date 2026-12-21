@@ -37,6 +37,7 @@ import { join, posix } from 'node:path';
 import { error, unwaivable, warn } from '../finding.mjs';
 
 import { tomlTables } from '../sync/baseline.mjs';
+import { parseContract } from '../util/fs.mjs';
 import { inScope, normalizeScope } from '../util/scope.mjs';
 import { graphFindings, MACOS_ONLY_BANNED, ONE_DOOR, probeWorkspace, readGraph, SYMBOLS, sourceScan } from '../util/keychain-graph.mjs';
 
@@ -176,7 +177,7 @@ export default {
       const contract = ctx.read('paddock.ci.json');
       let noRust = false;
       try {
-        noRust = contract !== null && JSON.parse(contract).cargo === undefined;
+        noRust = contract !== null && parseContract('paddock.ci.json', contract).cargo === undefined;
       } catch {
         noRust = false;
       }
@@ -223,7 +224,7 @@ function workspaces(ctx, files) {
   for (const f of files.filter((x) => x === 'paddock.ci.json' || x.endsWith('/paddock.ci.json'))) {
     let cargo;
     try {
-      cargo = JSON.parse(ctx.read(f) ?? '{}').cargo;
+      cargo = parseContract(f, ctx.read(f) ?? '{}').cargo;
     } catch {
       continue;
     }
