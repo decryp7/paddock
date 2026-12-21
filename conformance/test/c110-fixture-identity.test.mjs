@@ -51,3 +51,17 @@ test('C110 reads recorded run logs: a real host in a .txt log is an error, place
   assert.deepEqual(f.map((x) => x.file).sort(), ['tools/x/tests/fixtures/runs/bad/log-1.txt', 'tools/x/tests/fixtures/runs/bad/log-2.txt', 'tools/x/tests/fixtures/runs/bad/log-5.txt']);
   assert.ok(!f.some((x) => /corp-box|10\.0\.0\.7/.test(x.message)), 'the finding never repeats the host');
 });
+
+test('C110 reads string values of recorded run JSON and .log files for hosts, and no other JSON for them', async () => {
+  const root = makeApp({
+    'tools/x/tests/ci-runs/bad.json': JSON.stringify({ jobs: [{ url: 'https://git.corp-box.net/api/v1/x', name: 'plain' }] }),
+    'tools/x/tests/ci-runs/good.json': JSON.stringify({ jobs: [{ url: 'https://gitea.invalid/api/v1/x' }] }),
+    'tools/x/tests/ci-runs/bad.log': 'see https://docs.corp-box.net/lint\n',
+    'tools/x/tests/other/data.json': JSON.stringify({ url: 'https://git.corp-box.net/x' }),
+  });
+  git(root, 'init', '-q');
+  git(root, 'add', '.');
+  const f = await findingsOf('C110', root);
+  assert.deepEqual(f.map((x) => x.file).sort(), ['tools/x/tests/ci-runs/bad.json', 'tools/x/tests/ci-runs/bad.log']);
+  assert.ok(!f.some((x) => /corp-box/.test(x.message)), 'the finding never repeats the host');
+});
