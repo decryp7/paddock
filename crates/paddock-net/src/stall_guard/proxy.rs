@@ -1,11 +1,12 @@
 //! The thin adapter of the stall guard: sockets and threads around the pure rules of [`super::rules`].
 
 use super::rules::{Breaker, Limits, MAX_CONNECTIONS, STOP_MAGIC, Verdict, Watch, is_stop};
+use paddock_env::clock::{Clock, SystemClock};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How often the loops look at the clock.
 const TICK: Duration = Duration::from_millis(50);
@@ -34,11 +35,21 @@ impl std::error::Error for StallGuardError {}
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// A guard listening on a free loopback port, in front of `upstream`.
-#[derive(Debug)]
 pub struct Guard {
     listener: TcpListener,
     upstream: String,
     limits: Limits,
+    clock: Arc<dyn Clock>,
+}
+
+impl std::fmt::Debug for Guard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Guard")
+            .field("listener", &self.listener)
+            .field("upstream", &self.upstream)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What every connection thread shares.
@@ -49,6 +60,7 @@ struct Shared {
     stop: AtomicBool,
     active: AtomicUsize,
     log: Log,
+    clock: Arc<dyn Clock>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -62,6 +74,19 @@ impl Guard {
     /// # Errors
     /// [`StallGuardError::Bind`] when no port can be bound, [`StallGuardError::Listener`] when it cannot be set up.
     pub fn bind(upstream: impl Into<String>, limits: Limits) -> Result<Guard, StallGuardError> {
+        Guard::bind_with_clock(upstream, limits, Arc::new(SystemClock))
+    }
+
+    /// [`Guard::bind`] reading the stall, the cooldown and the idle limit from `clock` (the clock port, ER-12): a test advances a
+    /// [`paddock_env::clock::ManualClock`] instead of waiting. The sockets' own read and write limits stay real time.
+    ///
+    /// # Errors
+    /// As [`Guard::bind`].
+    pub fn bind_with_clock(
+        upstream: impl Into<String>,
+        limits: Limits,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Guard, StallGuardError> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(StallGuardError::Bind)?;
         listener
             .set_nonblocking(true)
@@ -70,6 +95,7 @@ impl Guard {
             listener,
             upstream: upstream.into(),
             limits,
+            clock,
         })
     }
 
@@ -87,12 +113,13 @@ impl Guard {
             stop: AtomicBool::new(false),
             active: AtomicUsize::new(0),
             log,
+            clock: self.clock,
         });
-        let mut last_connection = Instant::now();
+        let mut last_connection = shared.clock.instant();
         while !shared.stop.load(Ordering::SeqCst) {
             match self.listener.accept() {
                 Ok((client, _)) => {
-                    last_connection = Instant::now();
+                    last_connection = shared.clock.instant();
                     if shared.active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                         shared.active.fetch_sub(1, Ordering::SeqCst);
                         continue;
@@ -104,7 +131,12 @@ impl Guard {
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if last_connection.elapsed() > shared.limits.idle_exit {
+                    if shared
+                        .clock
+                        .instant()
+                        .saturating_duration_since(last_connection)
+                        > shared.limits.idle_exit
+                    {
                         (shared.log)("no connection for a long time: the guard ends");
                         return;
                     }
@@ -137,7 +169,7 @@ fn handle(client: TcpStream, shared: &Shared) {
         shared.stop.store(true, Ordering::SeqCst);
         return;
     }
-    let now = Instant::now();
+    let now = shared.clock.instant();
     if lock(&shared.breaker).is_open(now) {
         // Fast failure: the request errors at once and the caller goes on without the store.
         return;
@@ -152,7 +184,7 @@ fn handle(client: TcpStream, shared: &Shared) {
         ));
         return;
     };
-    let watch = Mutex::new(Watch::new(Instant::now()));
+    let watch = Mutex::new(Watch::new(shared.clock.instant()));
     let done = AtomicBool::new(false);
     let (Ok(client2), Ok(upstream2)) = (client.try_clone(), upstream.try_clone()) else {
         return;
@@ -183,15 +215,15 @@ fn pump(
                 {
                     let mut w = lock(watch);
                     if from_client {
-                        w.client_bytes(Instant::now());
+                        w.client_bytes(shared.clock.instant());
                     } else {
-                        w.upstream_bytes(Instant::now());
+                        w.upstream_bytes(shared.clock.instant());
                     }
                 }
                 if to.write_all(&buf[..n]).is_err() {
                     if from_client {
                         // The store did not take the request within a stall: it hangs.
-                        lock(&shared.breaker).trip(Instant::now(), limits.cooldown);
+                        lock(&shared.breaker).trip(shared.clock.instant(), limits.cooldown);
                     }
                     break;
                 }
@@ -202,7 +234,7 @@ fn pump(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                let now = Instant::now();
+                let now = shared.clock.instant();
                 let verdict = lock(watch).verdict(now, limits.stall);
                 match verdict {
                     Verdict::Continue => {}
