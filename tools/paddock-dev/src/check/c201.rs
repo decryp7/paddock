@@ -195,9 +195,42 @@ fn marked(raw: &[&str], i: usize) -> bool {
     false
 }
 
-/// Whether line `i` is covered by a marker: its own marker (`marked`), or a marker on the statement it belongs to, or on a statement
-/// that encloses it (a closure body inside a call under a marker): the marker above the first line of the statement covers it up to its
-/// closing `;`. `depth[j]` is the bracket depth at the start of line `j` of the masked text.
+/// Whether the `{` at char `c` of masked line `j` opens a block or a closure body, not a struct literal: a type name before it (an
+/// upper-case word) is a literal unless the line is an `if`, `while`, `match` or `for`; a `)`, `|`, `=>`, `->`, `else`, `loop` or a
+/// lower-case word is a block. A brace alone on its line takes the line above.
+fn opens_block(m: &[&str], j: usize, c: usize) -> bool {
+    let mut line = j;
+    let mut before = m[j].chars().take(c).collect::<String>();
+    while before.trim().is_empty() && line > 0 {
+        line -= 1;
+        before = m[line].to_string();
+    }
+    let t = before.trim_end();
+    if t.is_empty() {
+        return true;
+    }
+    if t.ends_with(')') || t.ends_with('|') || t.ends_with("=>") || t.ends_with("->") {
+        return true;
+    }
+    let word: String = t
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let control = ["if ", "while ", "match ", "for "]
+        .iter()
+        .any(|k| t.contains(k) || t.starts_with(k.trim_end()));
+    let is_type = word.chars().next().is_some_and(|c| c.is_uppercase());
+    !(is_type && !control)
+}
+
+/// Whether line `i` is covered by a marker: its own marker (`marked`), or the marker above the first line of the statement it belongs to,
+/// up to the statement's closing `;`. The coverage stops at a `{` that opens a block or a closure body: a marker above
+/// `std::thread::scope(|s| { .. })` or `if big { .. }` covers the head of the statement, not what is inside. `depth[j]` is the bracket depth
+/// at the start of line `j` of the masked text.
 fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize) -> bool {
     if marked(raw, i) {
         return true;
@@ -208,34 +241,41 @@ fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize) -> bool {
             None => true,
             Some(k) => {
                 let t = m[k].trim_end();
-                t.ends_with(';') || t.ends_with('{') || t.ends_with('}') || (t.trim_start().starts_with("#[") && t.ends_with(']'))
+                t.ends_with(';')
+                    || t.ends_with('}')
+                    || (t.ends_with('{') && opens_block(m, k, t.chars().count() - 1))
+                    || (t.trim_start().starts_with("#[") && t.ends_with(']'))
             }
         }
     };
-    let mut cur = i;
-    loop {
-        // The first line of the statement `cur` is in: the nearest line at or above it that starts one at the lowest depth seen.
-        let mut low = depth[cur];
-        let mut start = cur;
-        for j in (0..=cur).rev() {
-            low = low.min(depth[j]);
-            if depth[j] <= low && boundary(j) && !m[j].trim().is_empty() {
-                start = j;
-                break;
-            }
-        }
-        if marked(raw, start) {
-            return true;
-        }
-        if depth[start] == 0 || start == 0 {
-            return false;
-        }
-        // The enclosing statement: step to the nearest line above with a lower depth.
-        match (0..start).rev().find(|&j| depth[j] < depth[start] && !m[j].trim().is_empty()) {
-            Some(j) => cur = j,
-            None => return false,
+    // The first line of the statement `i` is in: the nearest line at or above it that starts one at the lowest depth seen.
+    let mut low = depth[i];
+    let mut start = i;
+    for j in (0..=i).rev() {
+        low = low.min(depth[j]);
+        if depth[j] <= low && boundary(j) && !m[j].trim().is_empty() {
+            start = j;
+            break;
         }
     }
+    if !marked(raw, start) {
+        return false;
+    }
+    // A block opened between the statement's first line and line `i` that is still open at `i` hides `i` from the marker.
+    let mut open: Vec<bool> = Vec::new(); // true: a block
+    for (j, line) in m.iter().enumerate().take(i).skip(start) {
+        for (c, ch) in line.chars().enumerate() {
+            match ch {
+                '{' => open.push(opens_block(m, j, c)),
+                '(' | '[' => open.push(false),
+                ')' | ']' | '}' => {
+                    open.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+    !open.iter().any(|&block| block)
 }
 
 /// A function carries a marker on its own signature line or on the attribute and comment lines directly above it.
@@ -764,6 +804,22 @@ mod tests {
     fn a_marker_covers_the_whole_statement_below_it() {
         let t = "fn t() {\n    // clock: expires — the peer never answers\n    let r = client\n        .call(\n            a,\n            Duration::from_millis(5),\n        );\n    run(Duration::from_millis(5));\n}\n";
         assert_eq!(hits(t), vec![(8, Rule::R1)]);
+    }
+
+    #[test]
+    fn a_marker_above_a_block_does_not_cover_what_is_inside_it() {
+        let scope = "fn t() {\n    // clock: expires — the peer never answers\n    std::thread::scope(|s| {\n        a.call(b, Duration::from_millis(300));\n        rx.recv_timeout(Duration::from_millis(500));\n    });\n}\n";
+        assert_eq!(hits(scope), vec![(4, Rule::R1), (5, Rule::R1)]);
+        let cond = "fn t() {\n    // clock: expires — the peer never answers\n    if big {\n        l.accept(Duration::from_millis(300));\n    }\n}\n";
+        assert_eq!(hits(cond), vec![(4, Rule::R1)]);
+        let literal = "fn t() {\n    // clock: expires — the peer never answers\n    let l = Limits {\n        probe: Duration::from_millis(5),\n    };\n}\n";
+        assert!(
+            hits(literal).is_empty(),
+            "a struct literal is part of its statement: {:?}",
+            hits(literal)
+        );
+        let inner = "fn t() {\n    std::thread::scope(|s| {\n        // clock: expires — the peer never answers\n        a.call(b, Duration::from_millis(300));\n    });\n}\n";
+        assert!(hits(inner).is_empty(), "{:?}", hits(inner));
     }
 
     #[test]
