@@ -36,6 +36,8 @@
 //! 840 of 2026-12-21, [`crate::pre_push::push_shape::FULL_ROW_BEFORE_LANDING`]); red or not measured, the landing stops (ER-33). It runs every
 //! time (the tool is one package in `no_test_cache`: no pass record narrows or reuses it) and costs about 271 s alone, up to 450 s under load
 //! (`docs/benchmarks.md`, "Host tests in a developer's push").
+//! Decision 861 of 2026-12-21 moves this row to the counting CI run (the planner reads `graph.whole` since this change); the push check keeps
+//! it until the contract declares it, in the change after this one (expand, then contract: main's tool refuses an unknown field).
 //!
 //! Refusals: no force, no ref deletion, no landing without a green verdict and rule 54 held; a red or anything not measured stops the
 //! queue and touches nothing more. `--dry-run` prints the plan and changes nothing on origin or in a worktree. Every step writes a
@@ -330,6 +332,12 @@ pub trait Ports {
     fn head(&mut self, branch: &str) -> Result<String, String>;
     /// Whether `main` is an ancestor of (or is) `head`.
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String>;
+    /// Whether `head` is only a merge of the cleared commit `cleared` (a sha or an abbreviation) with a commit that `main` holds, checked by
+    /// content: two parents, one of them the cleared commit, the other an ancestor of `main`, and `head`'s tree equal to the clean merge
+    /// of the two (`git merge-tree --write-tree`), and its message the exact one `land`'s own merge writes for `branch` (its subject, no
+    /// `[skip ci]`, no trailer but the merge's own). What an earlier `land` run of the branch pushes before it stopped; a head with any other
+    /// content is not the cleared one.
+    fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String>;
     /// Makes (or finds) the landing worktree of `branch` at `head`.
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String>;
     /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
@@ -693,6 +701,10 @@ pub fn land_queue_cleared(
         if let Ended::Skipped { why, .. } = &ended {
             ev.note(&format!("{branch} is skipped ({why}); the queue goes on"));
         }
+        if let Ended::Landed { sha, .. } = &ended {
+            // One line as each branch lands, not only in the report at the end (a queue of several runs for an hour).
+            eprintln!("land: {branch}: landed {sha} on main");
+        }
         out.push(ended);
         if stopped {
             let rest: Vec<&str> = branches[i + 1..].iter().map(String::as_str).collect();
@@ -726,10 +738,12 @@ fn cleared_head_moved(ports: &mut dyn Ports, ev: &mut Events, branch: &str, clea
         branch,
         &format!("is origin/{branch} still at its cleared head {}?", short(want)),
         |p| {
-            p.fetch().map_err(not_measured(Step::Head))?;
+            let main = p.fetch().map_err(not_measured(Step::Head))?;
             let head = p.head(branch).map_err(not_measured(Step::Head))?;
             if head.starts_with(want.as_str()) {
                 Ok(((), format!("at {}", short(&head))))
+            } else if p.merges_cleared(&head, want, &main, branch).map_err(not_measured(Step::Head))? {
+                Ok(((), format!("at {}, a merge of main into its cleared head (content checked)", short(&head))))
             } else {
                 Err(stop(
                     Step::Head,
@@ -833,6 +847,7 @@ fn land_inner(
         if let Some(want) = cleared
             && !head.starts_with(want)
             && !mine.contains(&head)
+            && !ports.merges_cleared(&head, want, &main, branch).map_err(not_measured(Step::Head))?
         {
             return Err(stop(
                 Step::Head,
@@ -908,6 +923,35 @@ fn land_inner(
                 short(&p.head),
                 short(&main)
             ));
+            if tool_changed(&p) {
+                ev.note(&format!(
+                    "overlap: the branch before {branch} changes the tool (the preparation's push check ran with main's tool {}, main's tool is now {}): the prepared merge {} is kept, only its push check runs again",
+                    short(&p.tool_main),
+                    short(&p.tool_head),
+                    short(&p.head)
+                ));
+                make_ready(ports, ev, branch, &main, &p.head)?;
+                // A merge-check rule the branch before it has just landed binds this merge too: it is checked again with the new tool.
+                traced(
+                    ports,
+                    ev,
+                    Step::MergeCheck,
+                    branch,
+                    &format!("merge check of the prepared merge {} with the tool as changed", short(&p.head)),
+                    |q| {
+                        q.merge_check_only(std::slice::from_ref(&p.head)).map(|()| ((), "clean".into())).map_err(|e| {
+                            stop(
+                                Step::MergeCheck,
+                                StopKind::Red,
+                                e,
+                                "the merge check of the changed tool found a dropped hunk, test or revert in the prepared merge: the branch's author answers it; nothing was pushed",
+                            )
+                        })
+                    },
+                )?;
+                // Never the recorded pass of this head: it is the preparation's own, made with the tool that changed.
+                push_check(ports, ev, branch, &p.head)?;
+            }
             push_branch(ports, ev, branch, &p.head)?;
             p.head
         } else {
@@ -1362,8 +1406,15 @@ pub struct Prepared {
     pub assigned: Vec<(String, u32)>,
 }
 
+/// Whether the preparation's push check ran with another tool than main's now (the branch before it changes the tool): its merge is
+/// still the one to push (main is the commit it merged), but the check is of an input that changed, so it runs again on that merge
+/// (ER-8: a result is reused only for the same input), with no second merge, merge check or numbering.
+pub fn tool_changed(p: &Prepared) -> bool {
+    p.tool_main != p.tool_head
+}
+
 /// Why a preparation may not be used for `branch` now that main is `main` and `origin/<branch>` is `head`; `Ok` when it may (decision 788 a):
-/// main is exactly the head it merged, and the branch has not moved since it started.
+/// main is exactly the head it merged, and the branch has not moved since it started ([`tool_changed`] is not a reason: only the push check runs again).
 pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str, taken: &std::collections::BTreeSet<u32>) -> Result<(), String> {
     if p.branch != branch {
         return Err(format!("it was made for {}", p.branch));
@@ -1380,13 +1431,6 @@ pub fn usable(p: &Prepared, branch: &str, main: &str, head: &str, taken: &std::c
             "{branch} was pushed again ({} now, {} when it started)",
             short(head),
             short(&p.from)
-        ));
-    }
-    if p.tool_main != p.tool_head {
-        return Err(format!(
-            "the branch before it changes the tool: the push check ran with main's tool {} and main's tool is now {}",
-            short(&p.tool_main),
-            short(&p.tool_head)
         ));
     }
     if let Some((slug, number)) = p.assigned.iter().find(|(_, n)| taken.contains(n)) {

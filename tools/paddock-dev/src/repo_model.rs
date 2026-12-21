@@ -276,6 +276,8 @@ pub struct World {
     pub model: paddock_repo_graph::model::nodes::Model,
     /// The projects whose contract declares a smoke set (`graph.smoke`).
     pub smoke: BTreeSet<String>,
+    /// The projects whose contract declares `graph.whole` (never narrowed, decision 861).
+    pub whole: BTreeSet<String>,
     /// Every project's contract declarations (`graph.tests`, `graph.smoke`, `graph.reads`), read at the tree's revision.
     pub decls: BTreeMap<String, decl::ProjectDecl>,
     /// An adapter that could not read a file (the plan fails closed on them).
@@ -405,6 +407,7 @@ pub fn build_world_with(
         files,
         model,
         smoke: decl::smoke_declared(&decls),
+        whole: decl::whole_declared(&decls),
         decls,
         errors,
         test_reads,
