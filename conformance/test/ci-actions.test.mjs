@@ -2744,7 +2744,8 @@ export function toolOrder(steps, token, load, depth = 0) {
     }
     const m = typeof s.uses === 'string' ? ACTION_REF.exec(s.uses) : null;
     if (m && depth < 4) { out.push(...toolOrder(stepsOf(load(m[1])), reach, load, depth + 1)); continue; }
-    if (typeof s.run === 'string' && DEV_CALL.test(s.run)) out.push({ kind: 'dev', token: Boolean(reach), step: s.name || s.run.split('\n')[0].slice(0, 60) });
+    // `./dev --wrapper-hash` prints the hash of the wrapper's inputs and stops: it neither builds nor starts the tool (the header of `dev`)
+    if (typeof s.run === 'string' && DEV_CALL.test(s.run.replace(/\.\/dev --wrapper-hash/g, ''))) out.push({ kind: 'dev', token: Boolean(reach), step: s.name || s.run.split('\n')[0].slice(0, 60) });
   }
   return out;
 }
