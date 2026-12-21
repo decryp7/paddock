@@ -423,8 +423,11 @@ fn run_bounded_inner(
             }
             Err(RecvTimeoutError::Timeout) => {
                 if killed_at.is_none() {
-                    // Even when the program exited and only a helper holds the pipes open, the tree is ended.
-                    if status.is_none() {
+                    // Even when the program exited and only a helper holds the pipes open, the tree is ended. A program that had already
+                    // ended on its own, only not yet read by the waiter (it starts after `on_start`, so under load the limit can win that
+                    // race), is `Exited` with its real status: it ended before this kill, which is read from the OS (a zombie, or the
+                    // signaled handle), never guessed from the exit code. Its pid is still held by the unreaped child.
+                    if status.is_none() && !root.is_some_and(crate::sys::root_ended) {
                         stopped = Some(Outcome::TimedOut);
                     }
                     if let Some(r) = root {
@@ -616,15 +619,11 @@ mod tests {
     /// the ready file, and with `program_ends` also (except on macOS, see below) for the child to have ended. A child that ended without the file, or never got there,
     /// is ended with its tree before the failure is reported, so no process is left behind.
     fn ready_gate(ready: &std::path::Path, id: Option<crate::ProcessId>, program_ends: bool) {
-        let ended = |max| id.is_some_and(|id| crate::statewait::wait_exited(id, max));
+        let ended = |max| id.is_some_and(|id| ended_unreaped(id, max));
         let seen = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
             ready.exists() || ended(Duration::ZERO)
         });
-        // macOS reads an ended but unreaped process (the run's waiter reaps it after this callback) as `Unknown`, never `Exited`, so there
-        // the wait for its end cannot be made: the Leave child writes the ready file as its last act, which is the nearest signal.
-        let ended_too =
-            !program_ends || cfg!(target_os = "macos") || ended(paddock_testkit::HANG_GUARD);
-        let ok = seen && ready.exists() && ended_too;
+        let ok = seen && ready.exists() && (!program_ends || ended(paddock_testkit::HANG_GUARD));
         if !ok {
             if let Some(id) = id {
                 kill_tree(id);
@@ -632,6 +631,45 @@ mod tests {
             panic!(
                 "the child did not do its first work (ready file {ready:?}, ended: {})",
                 ended(Duration::ZERO)
+            );
+        }
+    }
+
+    /// Whether the child has ended while the run's waiter has not reaped it yet (it is called from `on_start`, before the waiter exists):
+    /// a zombie on Unix (`sys::is_zombie`: macOS `p_stat`, Linux `/proc`; the unreaped pid cannot be handed on), the signaled handle on
+    /// Windows. Polled for at most `max`.
+    fn ended_unreaped(id: crate::ProcessId, max: Duration) -> bool {
+        paddock_testkit::wait::poll_for(max.max(Duration::from_micros(1)), || {
+            // conformance: pid-liveness — the child of this test, not yet reaped: its pid cannot have been handed on
+            (crate::sys::is_zombie(id.pid()) || crate::statewait::wait_exited(id, Duration::ZERO))
+                .then_some(())
+        })
+        .is_some()
+    }
+
+    /// A program that ended before the limit but whose status the run's waiter had not read when the limit ran out ended on its own: the
+    /// verdict is its own exit, never a timeout (the waiter starts after `on_start`, so under load the limit can win that race). The
+    /// callback returns only after the child is a zombie, and the limit is zero, so the limit always fires first.
+    #[test]
+    fn a_program_that_ended_before_the_limit_is_exited_even_when_the_waiter_had_not_read_it() {
+        for _ in 0..20 {
+            let o = run_bounded_noting(
+                child(Mode::Exit3),
+                // clock: expires — a zero limit: the program has already ended when it is read, whatever the waiter's timing
+                Limits::new(Duration::ZERO),
+                &|id| {
+                    let id = id.expect("the child's identity is readable");
+                    assert!(
+                        ended_unreaped(id, paddock_testkit::HANG_GUARD),
+                        "the child ended"
+                    );
+                },
+            )
+            .unwrap();
+            assert!(
+                matches!(o.outcome, Outcome::Exited(s) if s.code() == Some(3)),
+                "a program that had ended is Exited with its own status: {:?}",
+                o.outcome
             );
         }
     }

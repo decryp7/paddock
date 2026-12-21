@@ -381,6 +381,21 @@ pub fn is_zombie(_pid: u32) -> bool {
     false
 }
 
+/// Whether the root of a run has ended and the run has not yet read its status: a zombie on Unix (an unreaped child's pid cannot be
+/// handed on) or just reaped by the waiter, the signaled handle on Windows. False when it runs or when the answer cannot be had.
+pub(crate) fn root_ended(id: crate::ProcessId) -> bool {
+    #[cfg(windows)]
+    {
+        has_ended_by_handle(id)
+    }
+    #[cfg(not(windows))]
+    {
+        // A zombie, or already reaped by the waiter whose answer is on its way (the process is gone: the identity-checked state reads
+        // `Exited`; a zombie reads `Unknown` on macOS, hence the first test).
+        is_zombie(id.pid()) || run_state(id) == crate::RunState::Exited
+    }
+}
+
 /// Whether a `kinfo_proc` the sysctl answered with `rc` and `len` bytes says the process is a zombie: `kp_proc.p_stat` is the
 /// byte at offset 36 (`offsetof(struct kinfo_proc, kp_proc.p_stat)` in the macOS SDK, 64-bit) and `SZOMB` is 5.
 #[cfg(any(target_os = "macos", test))]

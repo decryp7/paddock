@@ -46,6 +46,7 @@ static BEFORE_PAUSE: Mutex<Vec<(String, Hook)>> = Mutex::new(Vec::new());
 
 /// Test seam: runs `hook` once, in the retry named `what`, right after its first failed try is counted and before the pause. A start that
 /// is never refused never runs it. The table is empty in a program that registers nothing; one lock per retry is the only cost.
+#[doc(hidden)]
 pub fn before_pause_for(what: &str, hook: impl FnOnce() + Send + 'static) {
     BEFORE_PAUSE
         .lock()
