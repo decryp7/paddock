@@ -828,18 +828,18 @@ mod tests {
         assert!(!present(0, 0), "no sample, no proof");
     }
 
-    /// Recorded output of the real tool (cargo-nextest 0.9.154, a probe project with the tests `a`, `b` (fails) and `c`; ER-33): the readers
+    /// Recorded output of the real tool (cargo-nextest 0.9.149, a probe project with the tests `a`, `b` (fails) and `c`; ER-33): the readers
     /// of this module are fed the real shapes, not only the stand-ins' ones. `list` is `--message-format oneline`; the run is `nextest run`,
     /// whose whole output is on standard error.
     mod recorded {
         use super::*;
 
-        const LIST_STDOUT: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-list.stdout");
-        const LIST_STDERR: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-list.stderr");
-        const LIST_NONE_STDOUT: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-list-none.stdout");
-        const LIST_NONE_STDERR: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-list-none.stderr");
-        const RUN: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-run.stderr");
-        const RUN_EMPTY: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.154-run-empty.stderr");
+        const LIST_STDOUT: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.149-list.stdout");
+        const LIST_STDERR: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.149-list.stderr");
+        const LIST_NONE_STDOUT: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.149-list-none.stdout");
+        const LIST_NONE_STDERR: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.149-list-none.stderr");
+        const RUN: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.149-run.stderr");
+        const RUN_EMPTY: &str = include_str!("../../tests/fixtures/stress_load/nextest-0.9.149-run-empty.stderr");
 
         #[test]
         fn a_real_list_counts_its_tests_and_cargos_finished_line_is_not_one() {

@@ -71,7 +71,7 @@ The runner is held for the build plus the longer of the stress iterations and on
   run a member of a group the selection also reaches: for each group `nextest list -E '(selection) & (group filter)'` is asked and a group
   that shares a test (or whose list cannot be read) is left out of the load, with a line saying so. Only the list's standard output is read
   (cargo's `Finished` line is on standard error) and only lines of the shape `<binary-id> <test>` count.
-- Each output reader is fed recorded real output of cargo-nextest 0.9.154 (`tests/fixtures/stress_load/`: list, run start, PASS/FAIL lines,
+- Each output reader is fed recorded real output of cargo-nextest 0.9.149 (`tests/fixtures/stress_load/`: list, run start, PASS/FAIL lines,
   an empty run), not only stand-in text (ER-33).
 - Every run ends with `stress-load: scope: N processes started; ... ended by the scope ...; ... guarded`, so the job log of the Windows control
   run shows the scope (kill-on-close job) ending there; the SIGKILL test is Unix only.

@@ -1,10 +1,10 @@
     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
 ────────────
- Nextest run ID 080e7ba0-b5fc-4025-ac3c-cbd57949c756 with nextest profile: default
+ Nextest run ID 39f800ad-85e6-447d-ae8f-a3e06dcd122e with nextest profile: default
     Starting 3 tests across 1 binary
-        PASS [   0.006s] (1/3) nxp c
-        PASS [   0.006s] (2/3) nxp a
-        FAIL [   0.006s] (3/3) nxp b
+        PASS [   0.007s] (1/3) nxp c
+        PASS [   0.007s] (2/3) nxp a
+        FAIL [   0.007s] (3/3) nxp b
   stdout ───
 
     running 1 test
@@ -19,7 +19,7 @@
 
   stderr ───
 
-    thread 'b' (252674940) panicked at src/lib.rs:2:17:
+    thread 'b' (253262533) panicked at src/lib.rs:2:17:
     assertion `left == right` failed
       left: 1
      right: 2
@@ -27,5 +27,5 @@
 
 ────────────
      Summary [   0.010s] 3 tests run: 2 passed, 1 failed, 0 skipped
-        FAIL [   0.006s] (3/3) nxp b
+        FAIL [   0.007s] (3/3) nxp b
 error: test run failed
