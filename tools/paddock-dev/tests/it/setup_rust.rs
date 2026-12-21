@@ -504,9 +504,9 @@ fn a_container_lane_keeps_cargos_downloads_in_its_own_folder_and_the_next_job_fi
     assert_eq!(first.code, 0, "{}", first.out);
     assert!(first.out.contains(&format!("cap_mb=3221 dir={mount}/cargo-s2")), "{}", first.out);
     assert!(
-        first.out.contains(&format!(
-            "cargo-downloads: lane=s2 outcome=hit crates=2 mb=0 adopted=0 verified=1 bad=0 unnamed=1 verify_ms="
-        )),
+        first
+            .out
+            .contains("cargo-downloads: lane=s2 outcome=hit crates=2 mb=0 adopted=0 verified=1 bad=0 unnamed=1 verify_ms="),
         "{}",
         first.out
     );
