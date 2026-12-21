@@ -1043,9 +1043,24 @@ fn working_until_cleared() -> (CpuSampler, Arc<AtomicBool>) {
 /// Moves `clock` on by `step` and waits until the watched wait looked at the browser after that, or ended (the look count and
 /// the end are the events; no sleep), so the next look judges the new time.
 fn advance_and_look(b: &Chromium, clock: &FakeClock, step: Duration, ended: &dyn Fn() -> bool) {
-    // A look that read the clock before it moved may be counted after: the second look after the move surely read the new time.
-    let seen = b.conn.looks();
+    advance_and_look_preempted(b, clock, step, ended, &|| {});
+}
+
+/// [`advance_and_look`] with `preempted` run between the move and the reading of the look count: where a starved test thread may
+/// be descheduled (run 11498: it read the count first, was descheduled while two looks passed on the old time, then moved the clock,
+/// saw both looks counted and released the answer before any look judged the new time, so the count ended `Ok(1)`). The count is
+/// read after the move, so every look it counts either read the new time or is the one look that may have read the old time just
+/// before the move; the second look after the move surely read the new time.
+fn advance_and_look_preempted(
+    b: &Chromium,
+    clock: &FakeClock,
+    step: Duration,
+    ended: &dyn Fn() -> bool,
+    preempted: &dyn Fn(),
+) {
     clock.advance(step);
+    preempted();
+    let seen = b.conn.looks();
     wait_until(
         "a look at the browser after the clock moved, or the end of the wait",
         || b.conn.looks() >= seen + 2 || ended(),
@@ -1124,6 +1139,44 @@ fn after_the_start_a_browser_that_stopped_working_ends_the_wait_as_stalled_on_th
         assert!(!ended(), "not stalled before the window is over");
         // The look after this step judges the stall (decided before the look is counted, so the release cannot race it).
         advance_and_look(&b, &clock, Duration::from_secs(3), ended);
+    });
+    assert!(
+        matches!(&counted, Err(Error::Stalled { method, spinning: false, .. }) if method == "Target.getTargets"),
+        "{counted:?}"
+    );
+}
+
+/// Run 11498 made deterministic: the test thread is descheduled between moving the clock and reading the look count, for as long as
+/// two looks need (here: until two more looks happened). The final move must still be judged by a look on the new time, so the wait
+/// ends as stalled, never with the answer released first (`Ok(1)`).
+#[test]
+fn a_test_thread_descheduled_around_the_clock_move_cannot_release_the_answer_before_the_stall_is_judged()
+ {
+    let f = Fixture::new(Mode::Obey, 1);
+    let clock = FakeClock::new();
+    let mut o = opts_on(&f, &clock);
+    let (sampler, working) = working_until_cleared();
+    o.cpu_sampler = Some(sampler);
+    let b = launch_on(&f, &clock, o).unwrap();
+    b.start_page().unwrap();
+    working.store(false, Ordering::SeqCst);
+    let counted = page_count_held(&f, &b, |ended| {
+        let two_looks_pass = || {
+            let at = b.conn.looks();
+            wait_until("two looks while the test thread is descheduled", || {
+                b.conn.looks() >= at + 2 || ended()
+            });
+        };
+        advance_and_look_preempted(&b, &clock, Duration::from_secs(1), ended, &two_looks_pass);
+        advance_and_look_preempted(
+            &b,
+            &clock,
+            paddock_proc::STALL - Duration::from_secs(2),
+            ended,
+            &two_looks_pass,
+        );
+        assert!(!ended(), "not stalled before the window is over");
+        advance_and_look_preempted(&b, &clock, Duration::from_secs(3), ended, &two_looks_pass);
     });
     assert!(
         matches!(&counted, Err(Error::Stalled { method, spinning: false, .. }) if method == "Target.getTargets"),
