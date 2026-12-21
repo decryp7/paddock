@@ -355,6 +355,9 @@ fn run_text(r: &RunInfo) -> String {
 }
 
 impl Probe for TurnProbe<'_, '_> {
+    fn policy(&self) -> crate::wait::Policy {
+        crate::wait::Policy::count()
+    }
     fn describe(&self) -> String {
         "its turn in the trial queue (no --max counts here; it counts from the dispatch)".into()
     }
@@ -471,6 +474,9 @@ struct QuietProbe<'a> {
 }
 
 impl Probe for QuietProbe<'_> {
+    fn policy(&self) -> crate::wait::Policy {
+        crate::wait::Policy::count()
+    }
     fn describe(&self) -> String {
         "the nightly's quiet window to end (no --max counts here; it counts from the dispatch)".into()
     }

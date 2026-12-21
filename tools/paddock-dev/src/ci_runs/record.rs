@@ -110,9 +110,10 @@ fn identity(key: &str, value: &str, runners: &mut BTreeMap<String, usize>) -> Op
 /// message, the next line that is not empty), scrubbed as the
 /// API answers are: the server and owner names ([`rename`]), runner and disk names, and the user folder of a home path.
 pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
-    let keep = regex::Regex::new(
-        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+\[\d+/\d+\]|repeat error: |.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
-    );
+    let keep = regex::Regex::new(&format!(
+        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+{iteration}|repeat error: |.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
+        iteration = crate::nextest_log::ITERATION
+    ));
     let Ok(keep) = keep else { return String::new() };
     // (pattern, replacement), in order. Runner work folders name the runner and the disk: `/Volumes/<disk>/gitea-runners/<runner>`;
     // any other folder on a named disk (the CI home `/Volumes/<disk>/ci/home/...`) names the disk too. Home folders name the user:
@@ -489,6 +490,26 @@ mod tests {
         let kept = trim_log(log, "real.example.net", "jdoe");
         assert!(kept.contains("error[E0433]: failed to resolve"), "{kept}");
         assert!(!kept.contains("rustup"), "{kept}");
+    }
+
+    /// Run 11224: nextest pads its counters (`[ 1/20]`, `( 1/10)`), the recorder kept only `[10/20]` and above, and the fixture held 11 of 20
+    /// iterations. The recorder keeps what the reader reads (`nextest_log::ITERATION`, one definition).
+    #[test]
+    fn a_stress_status_line_with_a_padded_counter_is_kept() {
+        let log = "2026-01-01T00:00:00.0Z         PASS [   0.070s] [ 1/20] ( 1/10) paddock-dev::it a::b\n\
+                   2026-01-01T00:00:01.0Z         PASS [   0.070s] [10/20] (10/10) paddock-dev::it a::c\n\
+                   2026-01-01T00:00:02.0Z         PASS [   0.004s] [1/1] ( 9/13) bin d\n";
+        let kept = trim_log(log, "real.example.net", "jdoe");
+        assert_eq!(kept.lines().count(), 3, "{kept}");
+        // What the recorder keeps, the stress reader counts (one pattern, ER-22).
+        assert_eq!(
+            super::super::run_test::read_stress(&kept)
+                .tests
+                .values()
+                .map(|t| t.passed)
+                .sum::<u32>(),
+            3
+        );
     }
 
     #[test]

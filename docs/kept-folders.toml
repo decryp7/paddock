@@ -237,6 +237,17 @@ eviction = "sccache's own LRU inside a lane; an idle lane is not removed yet (a 
 sites = []
 
 [[entry]]
+id = "cargo-downloads"
+path = "<the Linux CI runner's /sccache mount>/cargo-<lane>/registry/{index,cache} (Cargo's own layout; $CARGO_HOME/registry/{index,cache} of the job's container are links to it), beside sccache-<lane>, never below it (ADR 0111)"
+shared_by = "the CI jobs of one runner that take this lane, one job per lane at a time (not shared between concurrent lanes: ADR 0111)"
+key = "the lane (as sccache-lane); inside it Cargo's own layout: the registry's name-hash folder and the crate's name-version file. Cargo does not check an existing file again, so every job holds each kept .crate against the SHA-256 that the Cargo.lock files of its checkout name (ci_cargo_downloads::verify_crates) and removes one that differs or that no lockfile names; the log line counts verified, bad and unnamed"
+lock = "the lane's slot lock under <mount>/lanes, held by the job's slot holder for the whole job; Cargo's own package-cache lock covers its concurrent processes inside the job (https://doc.rust-lang.org/cargo/guide/cargo-home.html)"
+owner = "tools/paddock-dev/src/ci_cargo_downloads.rs, started by ci_setup_rust (the Rust command only: a release or tag run keeps the shell steps and downloads as before)"
+cap = "3 GiB a lane (ci_cargo_downloads::CAP_BYTES), measured at the start of a job"
+eviction = "the whole folder is cleared at the start of a job that finds it over the cap (safe_remove::remove_in_mount, logged as outcome=cleared); an idle lane is not removed yet, as sccache-lane (the same planned sweep)"
+sites = []
+
+[[entry]]
 id = "playwright-browsers"
 path = "<PADDOCK_PLAYWRIGHT_BROWSERS or ~/Library/Caches/paddock-ci/ms-playwright> (macOS CI runners only; the boot disk, never the work volume)"
 shared_by = "every CI job of the Mac runner (conformance/ci/playwright-browsers.sh, the one place that installs Playwright's browsers)"

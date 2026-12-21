@@ -590,3 +590,81 @@ fn the_workflows_input_check_takes_and_refuses_the_browser_requests_the_tool_doe
     assert!(!taken("macos", "", good.0, good.1, good.2, "3"), "no Playwright browser there");
     assert!(!taken("linux", "crates", good.0, good.1, good.2, "3"), "both kinds at once");
 }
+
+/// Two systems of one branch run side by side (`ci run-test --new` dispatches Linux and Windows for one ref): the concurrency group names the
+/// system input, so the Linux run does not wait behind the Windows run (runs 11261 behind 11260), and a queued run is never cancelled for
+/// another. The command finds its run by the `dispatch_id` token it sent, not by the ref, so one run per ref is not assumed (ER-51).
+#[test]
+fn the_concurrency_group_names_the_system_and_never_cancels_a_run() {
+    let docs = YamlLoader::load_from_str(&workflow()).unwrap();
+    let c = &docs[0]["concurrency"];
+    let group = c["group"].as_str().expect("a concurrency group");
+    assert!(group.contains("github.ref"), "{group}");
+    assert!(group.contains("inputs.os"), "the system is in the group: {group}");
+    assert_eq!(c["cancel-in-progress"].as_bool(), Some(false));
+}
+
+/// The preparation steps that decide what a test sees (not checks: Format, Clippy, "Lockfile is current" and `old-versions` stay out), each one
+/// action used by ci.yml's `paddock-dev` job and by this workflow with the same inputs, so a short run prepares what the full run does
+/// (ER-22). Run 11270 was red on `generators::a_tool_lockfile_entry_marks_the_manifest_of_every_shared_crate_the_tool_depends_on`
+/// ("no matching package named `utf_types`") because only ci.yml fetched `tools/throttle`'s dependencies before its tests.
+const PREPARATION: [&str; 1] = ["./.gitea/actions/fetch-tool-deps"];
+
+#[test]
+fn run_test_prepares_what_the_full_run_prepares_before_its_tests() {
+    let get = |file: &str| -> Yaml {
+        let text = crate::workflow_steps::workflows()
+            .into_iter()
+            .find(|(n, _)| n == file)
+            .unwrap_or_else(|| panic!("{file} is not in .gitea/workflows"))
+            .1;
+        YamlLoader::load_from_str(&text).unwrap().remove(0)
+    };
+    let used = |doc: &Yaml, job: &str, action: &str| -> Vec<Yaml> {
+        doc["jobs"][job]["steps"]
+            .as_vec()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["uses"].as_str() == Some(action))
+            .cloned()
+            .collect()
+    };
+    let (ci, rt) = (get("ci.yml"), get(WORKFLOW));
+    // The condition of the step in this workflow names a workspace folder that exists and has a Cargo.toml (a step whose condition names a
+    // folder that is gone would never run, and nothing would say so).
+    let guard = used(&rt, "run-test", "./.gitea/actions/fetch-tool-deps")[0]["if"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let folder = guard
+        .split("inputs.workspace == '")
+        .nth(1)
+        .and_then(|r| r.split('\'').next())
+        .unwrap_or_else(|| panic!("the condition names a workspace: {guard}"));
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    assert!(
+        root.join(folder).join("Cargo.toml").is_file(),
+        "{folder} is a Cargo workspace folder"
+    );
+    // The tests this step serves are the tool's own, and the whole condition is the one the step is meant to have: it runs only while the
+    // job is healthy, never for an app's run, and for that one workspace (a changed folder or a dropped clause would be red here).
+    assert_eq!(folder, "tools/paddock-dev", "the step prepares the tool's own workspace");
+    assert_eq!(
+        guard, "${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' && inputs.workspace == 'tools/paddock-dev' }}",
+        "the whole condition of the step"
+    );
+    for action in PREPARATION {
+        let (full, short) = (used(&ci, "paddock-dev", action), used(&rt, "run-test", action));
+        assert_eq!(full.len(), 1, "ci.yml's paddock-dev job uses {action} once");
+        assert_eq!(short.len(), 1, "{WORKFLOW} uses {action} once, as ci.yml's paddock-dev job does");
+        assert_eq!(full[0]["with"], short[0]["with"], "{action} gets the same inputs in both");
+        // The step runs before the tests in both workflows.
+        for (doc, job, tests) in [(&ci, "paddock-dev", "Tests"), (&rt, "run-test", "Tests (stress)")] {
+            let steps = doc["jobs"][job]["steps"].as_vec().unwrap();
+            let at = |pred: &dyn Fn(&Yaml) -> bool| steps.iter().position(pred).unwrap();
+            let prepare = at(&|s| s["uses"].as_str() == Some(action));
+            let test = at(&|s| s["name"].as_str() == Some(tests));
+            assert!(prepare < test, "{action} comes before `{tests}` in {job}");
+        }
+    }
+}
