@@ -51,13 +51,16 @@ fn a_second_wait_for_another_target_waits_within_its_max_another_worktree_runs_a
     let two = repo(scratch.path(), "two");
     let never = scratch.path().join("never.log");
     std::fs::write(&never, "").unwrap();
+    // Another file that never gets the line: the second wait cannot end on it, so it can only give up at its own --max.
+    let also_never = scratch.path().join("also-never.log");
+    std::fs::write(&also_never, "").unwrap();
     let go = scratch.path().join("go.log");
     std::fs::write(&go, "go\n").unwrap();
 
     let (mut first, _err) = started(wait_as(&one, &never, "60s", "agent-a"));
 
     // Same worktree, another target, the same owner: it waits for the first one, naming it once, and gives up at its own --max.
-    let waited = wait_as(&one, &go, "2s", "agent-a").output().unwrap();
+    let waited = wait_as(&one, &also_never, "2s", "agent-a").output().unwrap();
     let text = String::from_utf8_lossy(&waited.stderr).to_string();
     assert!(!waited.status.success(), "{text}");
     assert_eq!(text.matches("::error::").count(), 1, "{text}");
@@ -70,6 +73,14 @@ fn a_second_wait_for_another_target_waits_within_its_max_another_worktree_runs_a
         first.try_wait().unwrap().is_none(),
         "the running wait is never ended by another: {text}"
     );
+
+    // The line is already there (go.log): a queued wait looks while it waits and ends with success at once, naming that it saw it
+    // while queued; the running wait is not ended by it and keeps running (no sleep: the second wait's own exit is the signal).
+    let seen = wait_as(&one, &go, "60s", "agent-a").output().unwrap();
+    let seen_text = String::from_utf8_lossy(&seen.stderr).to_string();
+    assert!(seen.status.success(), "{seen_text}");
+    assert!(seen_text.contains("seen while queued"), "{seen_text}");
+    assert!(first.try_wait().unwrap().is_none(), "the running wait goes on: {seen_text}");
 
     // Another worktree is unaffected.
     let other = wait_for_line(&two, &go, "60s").output().unwrap();

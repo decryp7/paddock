@@ -27,7 +27,7 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: |
-        want=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)
+        want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)
         have=$(cd / && rustc --version | awk '{print $2}')
         if [ -z "$want" ] || [ "$have" != "$want" ]; then
           echo "::error::the image's default Rust is ${have:-missing} but rust-toolchain.toml pins ${want:-nothing}: rebuild the CI image (ci-image/Dockerfile RUST_VERSION) and bump ci-image/VERSION. No toolchain is downloaded here."
@@ -48,6 +48,14 @@ runs:
 
     # A slot of the host (job isolation; after Git bash on Windows); on Windows the build folder is the slot's kept one.
     - uses: ./.gitea/actions/job-isolation
+
+    # A tag run reads no npm cache that a branch run could have written (ADR 0085 §4 item 1): a new folder of this run under the job's temp
+    # folder, so every package is downloaded and checked against the lockfile's integrity (the other apps' release jobs do the same).
+    # After job-isolation, which sets the job's temp folder; it starts no ./dev.
+    - name: Fresh npm cache (tag)
+      if: startsWith(github.ref, 'refs/tags/')
+      shell: bash
+      run: bash conformance/ci/tag-node-caches.sh
 
     - name: Kept build folder (Windows)
       if: runner.os == 'Windows'
