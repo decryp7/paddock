@@ -201,7 +201,11 @@ mod tests {
 
     #[test]
     fn a_record_that_cannot_be_written_is_a_warning_not_a_stop() {
-        let mut ev = events(1_797_897_600_000_000).with_records("/dev/null/x/land-records.jsonl".into());
+        // A regular file where the folder should be: the folder cannot be made on any system.
+        let d = tempfile::tempdir().unwrap();
+        let not_a_folder = d.path().join("file");
+        std::fs::write(&not_a_folder, b"x").unwrap();
+        let mut ev = events(1_797_897_600_000_000).with_records(not_a_folder.join("land-records.jsonl"));
         write_end(
             &mut ev,
             "a",
