@@ -840,21 +840,22 @@ fn land_inner(
                 Ok(((head, holds), detail))
             },
         )?;
-        if let Some(want) = cleared {
-            if !head.starts_with(want) && !mine.contains(&head) {
-                return Err(stop(
-                    Step::Head,
-                    StopKind::Refused,
-                    format!(
-                        "origin/{branch} is at {} in round {round}, not at its cleared head {} nor at a merge this run pushed",
-                        short(&head),
-                        short(want)
-                    ),
-                    format!(
-                        "{branch} was pushed again after it was cleared: have the new head cleared, then run `./dev land {branch}@<new head>`; nothing of this round was started"
-                    ),
-                ));
-            }
+        if let Some(want) = cleared
+            && !head.starts_with(want)
+            && !mine.contains(&head)
+        {
+            return Err(stop(
+                Step::Head,
+                StopKind::Refused,
+                format!(
+                    "origin/{branch} is at {} in round {round}, not at its cleared head {} nor at a merge this run pushed",
+                    short(&head),
+                    short(want)
+                ),
+                format!(
+                    "{branch} was pushed again after it was cleared: have the new head cleared, then run `./dev land {branch}@<new head>`; nothing of this round was started"
+                ),
+            ));
         }
         if ports.holds(&main, &head).map_err(not_measured(Step::Head))? {
             ev.note(&format!(
