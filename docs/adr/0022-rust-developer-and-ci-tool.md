@@ -1153,8 +1153,9 @@ of the amendment of 2026-12-20.
 - **Guard.** The first step of bundle-app on Linux stops the job, before any step that starts `./dev`, when the image's default Rust is not the
   `channel` of rust-toolchain.toml, with one line naming the next step (rebuild the image, bump `ci-image/VERSION`). No toolchain is downloaded.
 - **Left as they are (not skew, for a later change).** Job-level `RUSTUP_TOOLCHAIN: stable` in garage-image jobs names the image's compiler
-  until setup-rust settles the pin: `publish.yml` (two jobs), `shell-demo-release.yml` and `workbench-demo-release.yml` (the first job of
-  each), `debrief-corpus.yml`, `debrief-bench.yml` (two), `throttle-release.yml`. `debrief-fuzz.yml` sets a dated nightly on purpose.
+  until setup-rust settles the pin: `publish.yml` (two jobs), `debrief-corpus.yml`, `debrief-bench.yml` (two), `throttle-release.yml`.
+  The `gates` jobs of `shell-demo-release.yml` and `workbench-demo-release.yml` moved to the CI image with the installers and set no
+  override. `debrief-fuzz.yml` sets a dated nightly on purpose.
 
 ## Sources
 
