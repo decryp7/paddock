@@ -913,14 +913,24 @@ impl Ports for Real {
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
     }
 
-    fn wait(&mut self, run: u64) -> Result<(), String> {
+    fn wait_budget(&self) -> Duration {
+        self.max
+    }
+
+    fn now(&self) -> Duration {
+        use std::sync::OnceLock;
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed()
+    }
+
+    fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
-        let max = crate::wait::fmt_duration(self.max);
+        let max = crate::wait::fmt_duration(budget);
         let ran = self.own(
             &format!("wait-{run}"),
             &wt,
             &["wait", "--ci-run", &run.to_string(), "--max", &max],
-            self.max + Duration::from_secs(120),
+            budget + Duration::from_secs(120),
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
         if ran.text().contains(&format!("run {run} finished:")) {
