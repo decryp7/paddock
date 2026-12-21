@@ -35,6 +35,7 @@
 //! list of clock-port words), `real_world_also`. No path of one repository is in the code (ER-62). Rust host only.
 
 use super::finding::Finding;
+use super::jsre::rx;
 use super::lex::rust::{mask, production_lines};
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
@@ -50,15 +51,13 @@ pub const CONFIG: &str = "conformance/c201.toml";
 
 const FIX: &str = "Judge by progress or an event, not a wall clock (ER-12): a hang bound is `paddock_testkit::HANG_GUARD`, time a test drives is a manual clock; a limit the test needs to run out carries `// clock: expires — <the peer that never answers>`.";
 
-static LITERAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"Duration::(from_(secs|millis|micros|nanos|secs_f64|secs_f32|mins|hours)|new)\(").expect("a fixed pattern")
-});
-static DURATION_STRING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#""(?:--?[A-Za-z-]+[= ])?[0-9]+(?:\.[0-9]+)?(?:ms|s|m|h)""#).expect("a fixed pattern"));
-static FN_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)").expect("a fixed pattern"));
+static LITERAL: LazyLock<Regex> = LazyLock::new(|| rx(r"Duration::(from_(secs|millis|micros|nanos|secs_f64|secs_f32|mins|hours)|new)\("));
+static DURATION_STRING: LazyLock<Regex> = LazyLock::new(|| rx(r#""(?:--?[A-Za-z-]+[= ])?[0-9]+(?:\.[0-9]+)?(?:ms|s|m|h)""#));
+static FN_NAME: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)"));
 static BINDING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static|let(?:\s+mut)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?=\s*Duration::(from_|new\()")
-        .expect("a fixed pattern")
+    rx(
+        r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static|let(?:\s+mut)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?=\s*Duration::(from_|new\()",
+    )
 });
 
 /// What `conformance/c201.toml` holds.
@@ -198,9 +197,7 @@ fn has_word(line: &str, word: &str) -> bool {
 
 /// The line spans (0-based, inclusive) of the outermost `fn` items of the masked text, by brace matching. A signature that ends in `;` has none.
 fn fn_spans(m: &[&str]) -> Vec<(usize, usize)> {
-    static FN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s*(?:pub(?:\([a-z: ]+\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\s+[A-Za-z_]").expect("a fixed pattern")
-    });
+    static FN: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:pub(?:\([a-z: ]+\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\s+[A-Za-z_]"));
     let mut out = Vec::new();
     let mut i = 0;
     while i < m.len() {
@@ -255,11 +252,11 @@ pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rul
     let test_line = |i: usize| test_file || (!m[i].trim().is_empty() && production[i].trim().is_empty());
     // The names a literal Duration is bound to in test code of this file.
     let mut names: Vec<(String, usize)> = Vec::new();
-    for i in 0..n {
+    for (i, line) in m.iter().enumerate().take(n) {
         if test_line(i)
             && !marked(&raw, i)
-            && let Some(c) = BINDING.captures(m[i])
-            && !hang.iter().any(|h| m[i].contains(h.as_str()))
+            && let Some(c) = BINDING.captures(line)
+            && !hang.iter().any(|h| line.contains(h.as_str()))
         {
             names.push((c[1].to_string(), i));
         }
@@ -268,9 +265,8 @@ pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rul
     let speaks_of_start = masked.contains("start_") || masked.contains("Start");
     let has_judge = masked.contains("StartJudge");
     // R6 reads program code.
-    for i in 0..n {
-        if !test_line(i) && !m[i].trim().is_empty() && !marked(&raw, i) {
-            let l = m[i];
+    for (i, &l) in m.iter().enumerate().take(n) {
+        if !test_line(i) && !l.trim().is_empty() && !marked(&raw, i) {
             let by_hand = (l.contains("HangWatch::new(") && speaks_of_start && !has_judge)
                 || ((l.contains("accept_while(") || l.contains(".start_timeout =")) && LITERAL.is_match(l));
             if by_hand {

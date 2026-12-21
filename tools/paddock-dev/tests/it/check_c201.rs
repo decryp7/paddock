@@ -93,19 +93,15 @@ fn c201_without_a_rust_file_is_not_measured() {
 #[test]
 fn live_c201_sees_the_probe_tests_that_flaked() {
     let root = super::check::repo_root();
-    let blob = std::process::Command::new("git")
-        .args([
-            "-C",
-            &root.display().to_string(),
-            "show",
-            "2f169af60a:tools/paddock-dev/src/local_sccache/probe/tests.rs",
-        ])
-        .output();
-    let Some(text) = blob
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-    else {
+    let mut cmd = paddock_proc::command("git");
+    cmd.args([
+        "-C",
+        &root.display().to_string(),
+        "show",
+        "2f169af60a:tools/paddock-dev/src/local_sccache/probe/tests.rs",
+    ]);
+    let blob = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(paddock_testkit::HANG_GUARD));
+    let Some(text) = blob.ok().filter(|o| o.success()).map(|o| o.stdout_text().to_string()) else {
         paddock_testkit::not_measured!("the commit 2f169af60a is not in this clone", "fetch the full history");
     };
     let tree = tree_of(&[("tools/x/src/probe/tests.rs", &text)]);
