@@ -1,0 +1,12 @@
+# C201 (no real clock decides a Rust test's verdict): report-only. `areas` are the path prefixes the check reads. It starts on the test
+# folders of the crates the clock branches (decision 852) already cleaned by hand; an area is added when its fix branch lands, and the
+# check blocks (Mode::Gate) once every listed area is at zero findings (ER-41). There is no baseline.
+areas = [
+  "crates/paddock-net/tests/",
+  "crates/paddock-ipc/tests/",
+  "crates/paddock-mcp/tests/",
+  "crates/paddock-proc/tests/",
+  "crates/paddock-testkit/tests/",
+  "crates/paddock-plugin-host/tests/",
+  "crates/paddock-chromium/tests/",
+]
