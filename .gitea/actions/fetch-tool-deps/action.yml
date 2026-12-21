@@ -1,0 +1,19 @@
+name: fetch-tool-deps
+description: "Fetches the locked dependencies of the other tools (tools/throttle) into the job's cargo home, so paddock-dev's tests that read their cargo metadata offline find them. The one preparation step of ci.yml's paddock-dev job and of run-test.yml, so a short run prepares what the full run does (ER-22)."
+inputs:
+  root:
+    description: "The checkout the job builds from (the kept clone's folder, else the workspace); passed by the workflow, because a composite action may not read `env.`."
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Fetch the other tools' dependencies
+      shell: bash
+      working-directory: ${{ inputs.root }}/tools
+      # The inputs and generator tests read the cargo metadata of tools/throttle offline: its packages must be in the job's cargo home, not
+      # only paddock-dev's (heavy's paddock-env dependency was missing on 2026-11-13, run 8050; utf_types on 2026-12-20, run 11270).
+      run: |
+        for t in throttle; do
+          (cd "$t" && cargo fetch --locked) || {
+            echo "::error::cargo fetch --locked failed in tools/$t, so the offline metadata tests cannot read it. Next step: run it on the runner to see why"; exit 1; }
+        done

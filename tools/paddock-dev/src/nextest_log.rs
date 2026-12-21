@@ -71,6 +71,15 @@ enum Last {
     Failed,
 }
 
+/// nextest's two counters in a status line, the one definition every reader of them takes (ER-22). nextest pads each number with spaces to
+/// the width of its total (`[ 1/20]`, `( 1/13)`), so a pattern of `\d+/\d+` loses every test numbered below 10: the reader of `ci run-test`
+/// counted 4 of 13 tests (runs 11234, 11249) and the recorder dropped nine iterations of run 11224 that way.
+/// The stress iteration, `[ 1/20]`; its number is the one capture group.
+pub const ITERATION: &str = r"\[\s*(\d+)/\s*\d+\]";
+/// The test's place in the iteration, `( 1/13)`; no capture group. The status lines of a stress run always have digits here; the lines of a
+/// retry do not (`(───)`), which [`LINE`] reads with its own looser pattern.
+pub const POSITION: &str = r"\(\s*\d+/\s*\d+\)";
+
 static STARTING: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Starting (\d+) tests? across"));
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Summary \[[^\]]*\]\s+(\d+) tests? run:(.*)$"));
 static FAILED_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"(\d+) (?:[a-z]+ )?(?:failed|timed out)"));
@@ -78,13 +87,55 @@ static FLAKY_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"\((\d+) flaky\)"));
 // nextest prints `Cancelling due to` before the summary and `N/M tests were not run due to test failure` after it.
 static NOT_RUN: LazyLock<Regex> = LazyLock::new(|| re(r"tests? (?:were |was )?not run"));
 static CANCELLING: LazyLock<Regex> = LazyLock::new(|| re(r"Cancelling due to"));
-// `ABORT` and `LEAK-FAIL` have no capture (nor `SIG*`): they are taken as failure labels without a real log to check them.
+// The position in the parentheses is anything: a try that is not the last prints `(───)` (a retry has no number), so `TRY 1 FAIL` and
+// `TMT` lines are read too; only [`POSITION`] (digits, for the stress status lines of `ci run-test`) is stricter.
+/// The final status words of a test that passed, as cargo-nextest 0.9.154 prints them (read from the installed binary's strings; its
+/// source and docs are not on this machine, so the meaning is the word's own): `PASS`; `LEAK` (passed, leaked handles); `TMPASS` and
+/// its long form `TIMEOUT-PASS` (passed with a timeout).
+pub const PASSED_WORDS: &[&str] = &["PASS", "LEAK", "TMPASS", "TIMEOUT-PASS"];
+/// The final status words of a test that did not pass, same source: `FAIL`; `LKFAIL` and `LEAK-FAIL`, `FL+LK` and `FAIL + LEAK` (failed,
+/// leaked handles); `TMT` and `TIMEOUT` (timed out); `ABORT` (and `SIG*`, below); `XFAIL` (a test that could not be
+/// started; the pages nexte.st has on status levels and configuration do not define it), which is not a pass either way (ER-33).
+pub const FAILED_WORDS: &[&str] = &[
+    "FAIL + LEAK",
+    "FL+LK",
+    "LEAK-FAIL",
+    "LKFAIL",
+    "XFAIL",
+    "FAIL",
+    "TIMEOUT",
+    "TMT",
+    "ABORT",
+];
+/// A line with these labels is a test still running or being ended, never its last status line.
+pub const NON_FINAL_WORDS: &[&str] = &["SLOW", "TRMNTG", "TERMINATING"];
+
+/// Whether a final status word is a pass.
+pub fn passed(word: &str) -> bool {
+    PASSED_WORDS.contains(&word)
+}
+
+/// The one list of final status words as a regex alternation (no capture group), for every reader of a status line (ER-22): the plain
+/// run's [`LINE`] and the stress run's reader.
+pub static STATUS_WORDS: LazyLock<String> = LazyLock::new(|| {
+    let mut words: Vec<String> = FAILED_WORDS.iter().chain(PASSED_WORDS).map(|w| regex::escape(w)).collect();
+    words.push("SIG[A-Z0-9]+".into());
+    words.push("(?:FLAKY|FLKY)[-A-Z]*".into());
+    words.join("|")
+});
+
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"^\s*(TRY \d+ )?(PASS|FAIL|TIMEOUT|TMT|SIG[A-Z]+|ABORT|LEAK-FAIL|(?:FLAKY|FLKY)[-A-Z]*)(?: \d+/\d+)?",
-        r"\s+\[([^\]]*)\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)\s*$"
+    re(&format!(
+        r"^\s*(TRY \d+ )?({})(?: \d+/\d+)?\s+\[([^\]]*)\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)\s*$",
+        *STATUS_WORDS
     ))
 });
+
+/// Whether `line` (ANSI codes already removed) is a nextest status line the reader of a plain run takes: the one question the readers and the
+/// test over every recorded log ask (ER-22).
+pub fn is_status_line(line: &str) -> bool {
+    LINE.is_match(line)
+}
 
 #[derive(Default)]
 struct Block {
@@ -122,7 +173,7 @@ fn last_of(m: &regex::Captures) -> Last {
     let label = &m[2];
     if label.starts_with("FLAKY") || label.starts_with("FLKY") {
         Last::Flaky
-    } else if label == "PASS" {
+    } else if passed(label) {
         if m.get(1).is_some() { Last::PassedOnRetry } else { Last::Passed }
     } else {
         Last::Failed
@@ -371,6 +422,29 @@ mod tests {
             .take_while(|l| !plain(l).trim_start().starts_with(needle))
             .map(|l| format!("{l}\n"))
             .collect()
+    }
+
+    /// nextest pads `( 3/12)`: a test numbered below 10 is read like any other.
+    #[test]
+    fn a_failure_numbered_below_ten_in_a_padded_log_is_named() {
+        let mut log = String::from("    Starting 12 tests across 1 binary\n");
+        for n in 1..=12 {
+            let status = if n == 3 { "FAIL" } else { "PASS" };
+            log.push_str(&format!("        {status} [   0.010s] ({n:>2}/12) nxflaky t::test_{n}\n"));
+        }
+        log.push_str("     Summary [   0.100s] 12 tests run: 11 passed, 1 failed, 0 skipped\n");
+        assert_eq!(seen(&log).unwrap().failed, ["nxflaky t::test_3"]);
+        assert!(log.contains("( 3/12)"), "the fixture is padded");
+    }
+
+    /// A try that is not the last prints `(───)`, a position with no number: its `TRY 1 FAIL` line names the failed test. A row that ends during
+    /// the retry (the log ends after that line) must still name it (the P1 of the review: the pattern had taken only digits).
+    #[test]
+    fn a_log_that_ends_after_a_try_that_is_not_the_last_names_the_failed_test() {
+        let log = "    Starting 2 tests across 1 binary\n\
+                       PASS [   0.010s] ( 1/2) nxflaky t::fine\n\
+                   TRY 1 FAIL [   0.061s] (───) nxflaky t::always_fails\n";
+        assert_eq!(seen(log).unwrap().failed, ["nxflaky t::always_fails"]);
     }
 
     /// A push gate's failed nextest row (member-audits, fail-fast on): the names and the first panic, also when the run was cut short.

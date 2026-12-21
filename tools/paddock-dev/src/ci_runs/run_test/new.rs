@@ -23,7 +23,7 @@ use super::{Os, RunTestArgs, filter};
 use crate::git::Git;
 use crate::merge_check::testnames;
 use paddock_cli::{CliError, Exit, Report};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -683,6 +683,23 @@ pub fn command(a: &RunTestArgs) -> Result<Report, CliError> {
     Ok(Report::new(json!({"results": lines}), lines.join("\n")).with_exit(exit))
 }
 
+/// A failure the results file counts and the log does not list (`failed` above the listed `failures` of a test in the report data) is named
+/// too: red with no error text, never silent.
+fn unlisted_failures(tests: &[Value]) -> Vec<String> {
+    let name = |t: &Value, k: &str| t[k].as_str().unwrap_or_default().to_string();
+    tests
+        .iter()
+        .filter(|t| t["failed"].as_u64().unwrap_or(0) > t["failures"].as_array().map_or(0, |f| f.len() as u64))
+        .map(|t| {
+            format!(
+                "{} {}: failed (in the results file, no error text in the log)",
+                name(t, "binary"),
+                name(t, "test")
+            )
+        })
+        .collect()
+}
+
 /// One ordinary run-test of the workspace on `os`, with the time that is left of `--max`.
 fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &str) -> Outcome {
     let sub = RunTestArgs {
@@ -723,6 +740,7 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
             return Outcome::NotMeasured(format!("the results file of run {} could not be read: {why}", r.data["run"]));
         }
     };
+    let unlisted = unlisted_failures(&tests);
     let failures: Vec<String> = tests
         .iter()
         .flat_map(|t| {
@@ -735,6 +753,7 @@ fn run_one(a: &RunTestArgs, os: Os, ws: &str, f: &str, left: Duration, head: &st
                 )
             })
         })
+        .chain(unlisted)
         .collect();
     if ran.is_empty() && failures.is_empty() && !red {
         return Outcome::NothingRan(r.data["run"].as_u64().unwrap_or(0));
@@ -1043,6 +1062,19 @@ mod tests {
             not_for: pairs(not_for),
             outcome,
         }
+    }
+
+    #[test]
+    fn a_failure_only_the_results_file_counts_is_named_without_an_error_text() {
+        let tests = vec![
+            json!({"binary": "b", "test": "t::listed", "failed": 1, "failures": [{"iteration": 1, "status": "FAIL", "error": "e"}]}),
+            json!({"binary": "b", "test": "t::file_only", "failed": 2, "failures": [{"iteration": 1, "status": "FAIL", "error": null}]}),
+            json!({"binary": "b", "test": "t::green", "failed": 0, "failures": []}),
+        ];
+        assert_eq!(
+            unlisted_failures(&tests),
+            ["b t::file_only: failed (in the results file, no error text in the log)"]
+        );
     }
 
     fn ran(verdict: &str, got: &[&str], same_head: bool, failures: &[&str]) -> Outcome {

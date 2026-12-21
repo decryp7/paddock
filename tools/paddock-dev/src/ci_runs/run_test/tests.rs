@@ -269,7 +269,8 @@ fn a_red_stress_log_counts_each_iteration_once_and_keeps_each_failures_first_err
         s.tests[&id("tests::ok_one")],
         TestRuns {
             passed: 3,
-            failures: vec![]
+            failures: vec![],
+            unlisted_failures: 0
         }
     );
     let flips = &s.tests[&id("tests::flips")];
@@ -300,7 +301,8 @@ fn a_green_stress_log_is_green_only_when_every_asked_iteration_ran() {
         s.tests[&id("tests::flips")],
         TestRuns {
             passed: 2,
-            failures: vec![]
+            failures: vec![],
+            unlisted_failures: 0
         }
     );
     assert_eq!(judge(&s, 2, false, None), Verdict::Green);
@@ -647,4 +649,187 @@ fn stress_is_optional_with_new_and_required_without_it() {
     assert!(with(&["--os", "linux", "--workspace", "crates", "--filter", "test(=a)"]).is_err());
     // `--new` still refuses the options of one named test
     assert!(with(&["--new", "--os", "linux"]).is_err());
+}
+
+// ---- the results file wins over the log (`reconcile`) ----
+
+fn file(rows: &[(&str, crate::ci_runs::results::Outcome)]) -> Vec<(String, crate::ci_runs::results::Outcome)> {
+    rows.iter().map(|(n, o)| (n.to_string(), *o)).collect()
+}
+
+fn log_of(lines: &[&str]) -> StressLog {
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    read_stress(&text)
+}
+
+const PASS_A: &str = "        PASS [   0.1s] [ 1/2] ( 1/1) bin t::a";
+const PASS_A2: &str = "        PASS [   0.1s] [ 2/2] ( 1/1) bin t::a";
+
+#[test]
+fn a_failure_only_the_results_file_has_is_counted_and_has_no_error_text() {
+    use crate::ci_runs::results::Outcome::{Failed, Passed};
+    let mut s = log_of(&[PASS_A, PASS_A2]);
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed), ("bin t::a", Failed)]));
+    let t = &s.tests[&bid("t::a")];
+    let t = (t.passed, t.failed(), t.failures.len(), t.unlisted_failures);
+    assert_eq!(t, (1, 1, 0, 1));
+    assert_eq!(found.differences.len(), 1, "{:?}", found.differences);
+    assert!(found.missing_from_file.is_empty());
+}
+
+#[test]
+fn a_failure_only_the_log_has_stays_a_failure_and_the_difference_is_named() {
+    use crate::ci_runs::results::Outcome::Passed;
+    let mut s = log_of(&["        FAIL [   0.1s] [ 1/2] ( 1/1) bin t::a", PASS_A2]);
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed), ("bin t::a", Passed)]));
+    let t = &s.tests[&bid("t::a")];
+    assert_eq!((t.passed, t.failures.len()), (2, 1), "the log's failure is never dropped");
+    assert_eq!(found.differences.len(), 1, "{:?}", found.differences);
+    assert_eq!(judge(&s, 2, true, None), Verdict::Red);
+}
+
+#[test]
+fn a_test_the_log_shows_and_the_file_lacks_is_named_and_a_green_read_is_not_measured() {
+    use crate::ci_runs::results::Outcome::Passed;
+    let mut s = log_of(&[PASS_A, "        PASS [   0.1s] [ 1/2] ( 1/1) bin t::only_in_log"]);
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed)]));
+    assert_eq!(found.missing_from_file, vec![bid("t::only_in_log")]);
+    assert_eq!(s.tests[&bid("t::only_in_log")].passed, 1, "the log's count stays");
+    let why = counts_gap(&s, 1, &found.missing_from_file, "the results file").expect("a gap");
+    assert!(why.contains("t::only_in_log"), "{why}");
+}
+
+#[test]
+fn fewer_results_than_asked_in_the_file_is_a_gap_never_green() {
+    use crate::ci_runs::results::Outcome::Passed;
+    let mut s = StressLog::default();
+    let found = reconcile(&mut s, &file(&[("bin t::a", Passed), ("bin t::a", Passed)]));
+    assert_eq!(s.tests[&bid("t::a")].passed, 2);
+    assert_eq!(counts_gap(&s, 2, &found.missing_from_file, "the results file"), None);
+    let why = counts_gap(&s, 3, &found.missing_from_file, "the results file").expect("a gap");
+    assert!(why.contains("2 of 3 results") && why.contains("the results file"), "{why}");
+}
+
+#[test]
+fn the_same_test_name_in_two_binaries_is_counted_apart() {
+    use crate::ci_runs::results::Outcome::{Failed, Passed};
+    let mut s = StressLog::default();
+    reconcile(
+        &mut s,
+        &file(&[
+            ("one t::a", Passed),
+            ("one t::a", Passed),
+            ("two t::a", Failed),
+            ("two t::a", Passed),
+        ]),
+    );
+    let one = &s.tests[&("one".to_string(), "t::a".to_string())];
+    let two = &s.tests[&("two".to_string(), "t::a".to_string())];
+    assert_eq!((one.passed, one.failed()), (2, 0));
+    assert_eq!((two.passed, two.failed()), (1, 1));
+}
+
+fn bid(t: &str) -> TestId {
+    ("bin".to_string(), t.to_string())
+}
+
+/// The final-looking status lines of a log and those among them no reader takes. Any capitalised label before the time in brackets looks
+/// like a status line; only the words nextest prints for a test still running are not final ones, so a word nobody knows is red, never skipped.
+fn unread_status_lines(text: &str) -> (usize, Vec<String>) {
+    let looks = regex::Regex::new(r"^\s*(?:TRY \d+ )?([A-Z][A-Z0-9+\- ]*?)(?: \d+/\d+)?\s+\[\s*[0-9.>]+s\]").unwrap();
+    let (mut seen, mut unread) = (0, Vec::new());
+    for raw in text.lines() {
+        let line = plain(raw);
+        // The runner's timestamp, when the log has one.
+        let line = line
+            .split_once("Z ")
+            .filter(|(t, _)| t.len() < 40 && t.contains('T'))
+            .map_or(line.as_str(), |(_, r)| r);
+        let Some(label) = looks.captures(line).map(|c| c[1].to_string()) else {
+            continue;
+        };
+        if crate::nextest_log::NON_FINAL_WORDS.iter().any(|w| label.starts_with(w)) {
+            continue;
+        }
+        seen += 1;
+        if !STATUS.is_match(line) && !crate::nextest_log::is_status_line(line) {
+            unread.push(line.trim().to_string());
+        }
+    }
+    (seen, unread)
+}
+
+/// The control of the class test: a word no reader knows is found, the words of a test still running are not, and every final word of
+/// nextest 0.9.154 is read by the plain reader (`LEAK`, `FAIL + LEAK`, `FL+LK`, `LKFAIL`, `XFAIL`, `TMPASS`, `TIMEOUT-PASS` too).
+#[test]
+fn an_unknown_status_word_is_found_by_the_class_test_and_every_known_word_is_read() {
+    let log = "  NEWWORD [   0.100s] bin t::a\n  SLOW [> 60.000s] bin t::b\n  TRMNTG [  1.000s] bin t::c\n    PASS [   0.1s] bin t::d\n";
+    let (seen, unread) = unread_status_lines(log);
+    assert_eq!((seen, unread.len()), (2, 1), "{unread:?}");
+    assert!(unread[0].starts_with("NEWWORD"), "{unread:?}");
+    for w in [
+        "PASS",
+        "LEAK",
+        "TMPASS",
+        "TIMEOUT-PASS",
+        "FAIL",
+        "FAIL + LEAK",
+        "FL+LK",
+        "LKFAIL",
+        "LEAK-FAIL",
+        "XFAIL",
+        "TMT",
+        "TIMEOUT",
+        "ABORT",
+        "SIGSEGV",
+    ] {
+        let line = format!("        {w} [   0.063s] (463/3814) bin t::x");
+        assert!(crate::nextest_log::is_status_line(&line), "{line}");
+        let (_, unread) = unread_status_lines(&line);
+        assert!(unread.is_empty(), "{line}");
+    }
+    let stress = "        LEAK [   0.063s] [ 1/20] ( 1/13) bin t::x";
+    assert!(STATUS.is_match(stress));
+}
+
+/// The class behind runs 11234, 11249 and 11224 and the `(───)` lines of a retry: a status line lost to a pattern that was too narrow.
+/// Every line of every recorded log in the repository that looks like a nextest status line (a status word, then the time in brackets) is
+/// read by one of the two readers: the plain run's (`nextest_log`) or the stress run's (`STATUS`).
+#[test]
+fn every_status_line_of_every_recorded_log_is_read_by_a_reader() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in ["tests/ci-runs", "tests/fixtures/runs"] {
+        let mut stack = vec![root.join(dir)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "log" || x == "txt") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    assert!(files.len() > 10, "the recorded logs are found ({} files)", files.len());
+    let mut seen = 0;
+    let mut unread = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        let (n, lines) = unread_status_lines(&text);
+        seen += n;
+        unread.extend(
+            lines
+                .into_iter()
+                .map(|l| format!("{}: {l}", f.file_name().unwrap().to_string_lossy())),
+        );
+    }
+    assert!(seen > 100, "the control: the logs hold status lines ({seen})");
+    assert!(
+        unread.is_empty(),
+        "{} status line(s) no reader takes, for example:\n{}",
+        unread.len(),
+        unread.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
+    );
 }
