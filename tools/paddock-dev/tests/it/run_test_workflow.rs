@@ -495,13 +495,21 @@ fn a_reader_of_the_workflow_text_sees_the_contract_s_flags_in_place() {
 }
 
 /// nextest writes its store under `<workspace>/target/nextest` whatever `build.target-dir` says (docs/lessons.md): the step that collects the
-/// results reads that path, never the build folder's (four green Windows runs logged "no JUnit report"), and the test step removes an
-/// earlier report first.
+/// results reads that folder through the one reader, never a path of the build folder's (four green Windows runs logged "no JUnit report"),
+/// and the test step removes an earlier report first.
 #[test]
 fn the_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_removes_the_old_report() {
     let collect = step_script(&workflow(), Some("run-test"), "Collect the results").unwrap();
-    assert!(collect.contains("$WORKSPACE/target/nextest/ci/junit.xml"), "{collect}");
-    assert!(!collect.contains("PADDOCK_BUILD_FOLDER"), "{collect}");
+    // The reader looks in the workspace's own folder (`--discover <workspace>`, where nextest writes) and, as a second place, in the build
+    // folder; it is the one reader (`ci test-results collect`), so no step names a report path of the build folder itself.
+    assert!(
+        collect.contains("ci test-results collect --discover") && collect.contains("/$WORKSPACE"),
+        "{collect}"
+    );
+    assert!(
+        !collect.contains("PADDOCK_BUILD_FOLDER/nextest") && !collect.contains("target/nextest/ci/junit.xml"),
+        "{collect}"
+    );
     let tests = step_script(&workflow(), Some("run-test"), "Tests (stress)").unwrap();
     let (rm, run) = (tests.find("rm -f target/nextest/ci/junit.xml"), tests.find("cargo nextest run"));
     assert!(rm.is_some() && run.is_some() && rm < run, "{tests}");
@@ -589,6 +597,78 @@ fn the_workflows_input_check_takes_and_refuses_the_browser_requests_the_tool_doe
     }
     assert!(!taken("macos", "", good.0, good.1, good.2, "3"), "no Playwright browser there");
     assert!(!taken("linux", "crates", good.0, good.1, good.2, "3"), "both kinds at once");
+}
+
+/// What is wrong with the step that collects the nextest report for the artifact: it must go through `ci test-results collect --discover` (the one
+/// reader of where reports lie, `results_find`; nextest writes under the workspace's own `target/nextest` whatever the build folder is, run 11378),
+/// ask for a warning when the tests ran, and run only after the input check passed.
+fn collect_problems(text: &str) -> Vec<String> {
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let Some(step) = steps.iter().find(|s| s["name"].as_str() == Some("Collect the results")) else {
+        return vec!["no step `Collect the results`".into()];
+    };
+    let (run, cond) = (step["run"].as_str().unwrap_or(""), step["if"].as_str().unwrap_or(""));
+    let mut out = Vec::new();
+    if !run.contains("ci test-results collect --discover") {
+        out.push("the step does not call `ci test-results collect --discover`".into());
+    }
+    if !run.contains("--expect-report") {
+        out.push("the step does not ask for a warning when the tests ran and no report is found".into());
+    }
+    if !cond.contains("steps.inputs.outcome == 'success'") {
+        out.push("the step may run after a failed input check".into());
+    }
+    if run.contains("nextest/ci/junit.xml") {
+        out.push("the step names a nextest report path itself".into());
+    }
+    // The flag expands from `TESTS_RAN`, which reads the outcome of the step with `id: tests`: lose either and `--expect-report` never expands.
+    if !steps
+        .iter()
+        .any(|s| s["id"].as_str() == Some("tests") && s["name"].as_str() == Some("Tests (stress)"))
+    {
+        out.push("`Tests (stress)` has no `id: tests`".into());
+    }
+    if step["env"]["TESTS_RAN"].as_str() != Some("${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}") {
+        out.push("the step's `TESTS_RAN` is not the outcome of `steps.tests`".into());
+    }
+    if !run.contains("${TESTS_RAN:+--expect-report}") {
+        out.push("`--expect-report` does not expand from `TESTS_RAN`".into());
+    }
+    if !steps
+        .iter()
+        .any(|s| s["id"].as_str() == Some("inputs") && s["name"].as_str() == Some("Check the inputs"))
+    {
+        out.push("`Check the inputs` has no `id: inputs`".into());
+    }
+    out
+}
+
+#[test]
+fn the_collect_step_goes_through_the_one_reader_after_the_input_check() {
+    assert_eq!(collect_problems(&workflow()), Vec::<String>::new());
+    // Positive control: the build-folder-only copy the step had before run 11378, ungated.
+    let old = workflow()
+        .replace(
+            "ci test-results collect --discover",
+            "cp \"$PADDOCK_BUILD_FOLDER/nextest/ci/junit.xml\" --discover",
+        )
+        .replace("--expect-report", "")
+        .replace("steps.inputs.outcome == 'success' && ", "");
+    let found = collect_problems(&old);
+    assert_eq!(found.len(), 5, "{found:?}");
+    // Each way the flag can silently never expand is found alone.
+    let w = workflow();
+    for (what, broken) in [
+        ("the step id", w.replace("id: tests", "id: testz")),
+        (
+            "the env expression",
+            w.replace("steps.tests.outcome != 'skipped'", "steps.tests.outcome == 'x'"),
+        ),
+        ("the expansion", w.replace("${TESTS_RAN:+--expect-report}", "--expect-report-never")),
+    ] {
+        assert!(!collect_problems(&broken).is_empty(), "a broken {what} is not found");
+    }
 }
 
 /// Two systems of one branch run side by side (`ci run-test --new` dispatches Linux and Windows for one ref): the concurrency group names the
