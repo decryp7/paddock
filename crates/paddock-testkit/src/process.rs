@@ -1645,6 +1645,7 @@ mod tests {
             .unwrap()
             .program()
             .to_path_buf();
+        // clock: expires — a git that sleeps 30 s and never answers; the limit is the whole subject
         let limit = std::time::Duration::from_millis(300);
         let t = std::time::Instant::now();
         let answered = answer(&git, &["--exec-path"], &[], limit);
@@ -1656,10 +1657,7 @@ mod tests {
             waited >= limit,
             "returned after {waited:?}, before the limit {limit:?}"
         );
-        assert!(
-            waited < std::time::Duration::from_secs(10),
-            "waited {waited:?} for a git that did not answer"
-        );
+        // No upper bound on `waited`: the outcome `TimedOut` and the `ps` check below show that the handle ended it.
         // Asked of `ps`, which only reads the process table (it was waited for, so it is not a zombie).
         let listed = TestCommand::new("ps")
             .args(["-o", "pid=", "-p", &pid.to_string()])
@@ -1681,7 +1679,7 @@ mod tests {
             .program()
             .to_path_buf();
         assert_eq!(
-            exec_path(&answering, std::time::Duration::from_secs(10)),
+            exec_path(&answering, crate::wait::HANG_GUARD),
             Some(PathBuf::from("/opt/git/libexec/git-core"))
         );
     }

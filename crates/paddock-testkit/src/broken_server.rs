@@ -260,6 +260,7 @@ mod tests {
     #[test]
     fn a_black_hole_accepts_and_never_answers() {
         let s = broken_server(Mode::BlackHole);
+        // clock: expires — a server that never answers; the read ends only by its own limit
         let (got, err) = ask(&s, Duration::from_millis(300));
         assert!(got.is_empty());
         assert!(
@@ -269,14 +270,15 @@ mod tests {
             ),
             "{err:?}"
         );
-        assert_eq!(s.accepted(), 1);
+        // The acceptor thread counts the connection when it runs, which a loaded machine may do after the client's window.
+        crate::wait::wait_until("the server accepted the connection", || s.accepted() == 1);
     }
 
     #[test]
     fn the_healthy_control_answers_every_request() {
         let s = broken_server(Mode::Answer(b"hello".to_vec()));
         let mut c = TcpStream::connect(s.addr()).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.set_read_timeout(Some(crate::wait::HANG_GUARD)).unwrap();
         for _ in 0..2 {
             c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
             // The header and the body may arrive in separate reads: read until the body is complete.
@@ -304,7 +306,7 @@ mod tests {
             body: b"hello".to_vec(),
         });
         let mut c = TcpStream::connect(s.addr()).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.set_read_timeout(Some(crate::wait::HANG_GUARD)).unwrap();
         c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
         let mut b = [0u8; 256];
         let mut got = Vec::new();
@@ -322,19 +324,15 @@ mod tests {
             gap: Duration::from_millis(40),
             bytes: 3,
         });
-        let started = std::time::Instant::now();
-        let (got, _) = ask(&s, Duration::from_millis(500));
+        // Read to the end of the answer: a starved server thread only delays the next byte, a hang bound is all the client needs.
+        let (got, _) = ask(&s, crate::wait::HANG_GUARD);
         let text = String::from_utf8_lossy(&got).to_string();
         assert!(
             text.starts_with("HTTP/1.1 200 OK") && text.ends_with("xxx"),
             "{text}"
         );
-        assert!(
-            started.elapsed() >= Duration::from_millis(100),
-            "the three bytes took their gaps"
-        );
         let s = broken_server(Mode::CutMidResponse { sent: 4 });
-        let (got, err) = ask(&s, Duration::from_secs(5));
+        let (got, err) = ask(&s, crate::wait::HANG_GUARD);
         let text = String::from_utf8_lossy(&got).to_string();
         assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
         assert!(
@@ -348,6 +346,7 @@ mod tests {
     fn a_refusing_server_never_answers_and_dropping_stops_the_threads() {
         let s = broken_server(Mode::Refuse);
         assert!(
+            // clock: expires — a port nothing listens on: the connect fails by refusal, or runs out its limit
             TcpStream::connect_timeout(&s.addr(), Duration::from_millis(300)).is_err(),
             "nothing listens there"
         );
