@@ -212,16 +212,18 @@ mod tests {
             take_retrying_at(&path, &["fix/b".to_string()], false, waited),
             Taken::Other(who) if who == "fix/a"
         ));
+        let (asking, asks) = std::sync::mpsc::channel();
         let letter = std::thread::spawn({
             let path = path.clone();
             move || {
+                asking.send(()).unwrap();
                 let began = std::time::Instant::now();
                 let taken = take_retrying_at(&path, &["fix/b".to_string()], false, std::time::Duration::from_secs(60));
                 (taken, began.elapsed())
             }
         });
-        // The holder lets go while the second landing is asking again.
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The holder lets go once the second landing is about to ask (before or while it asks again: either way it must end up holding).
+        asks.recv().unwrap();
         drop(first);
         let (taken, took) = letter.join().unwrap();
         assert!(matches!(taken, Taken::Held(_)), "the second landing took the lock once it was free");
