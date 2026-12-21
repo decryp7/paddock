@@ -57,6 +57,7 @@ fn world() -> World {
                 phases: vec!["prepare".into(), "checks".into()],
                 nextest: "package(=x-core)".into(),
             }),
+            whole: false,
             reads: BTreeMap::new(),
         },
     );
@@ -65,6 +66,7 @@ fn world() -> World {
         files: Vec::new(),
         model: Model::new(),
         smoke: ["app:x".to_string()].into(),
+        whole: BTreeSet::new(),
         decls,
         errors: Vec::new(),
         test_reads: std::sync::Arc::default(),
@@ -553,4 +555,86 @@ fn a_member_that_edits_only_a_crates_tests_overlaps_main_changing_that_crates_co
     assert_eq!(got, BTreeMap::from([("crates".to_string(), named)]), "{got:?}");
     let other = json!({"all": false, "crates": true, "apps": [], "packages": {"crates": ["paddock-b"]}});
     assert_eq!(of_plans(&member, &other), Overlap::Packages(BTreeMap::new()));
+}
+
+/// Decision 861 of 2026-12-21: the dev tool's whole row is a job of the counting run. `paddock-dev` declares `graph.whole`, so whatever
+/// reaches it (a plumbing change that would be its smoke set, a test-only change that would be its affected targets, its code) plans the
+/// project in full, and a change that reaches only an app does not plan it. Controls: without the declaration the same reaches narrow it
+/// (the smoke set, the affected targets), so the full plan comes from the declaration and nothing else.
+#[test]
+fn a_project_that_declares_whole_runs_in_full_for_every_reach_and_one_nothing_reached_stays_out() {
+    let whole_world = |declared: bool| {
+        let mut w = world();
+        let mut tests = TestDecl {
+            project: "paddock-dev".into(),
+            dir: "tools/paddock-dev".into(),
+            ..TestDecl::default()
+        };
+        tests.runners.insert("nextest".into(), vec!["tools/paddock-dev/tests/**".into()]);
+        w.decls.insert(
+            "paddock-dev".into(),
+            ProjectDecl {
+                tests,
+                smoke: (!declared).then(|| Smoke {
+                    phases: Vec::new(),
+                    nextest: "binary_id(paddock-dev::it) & test(/^contracts::/)".into(),
+                }),
+                whole: declared,
+                reads: BTreeMap::new(),
+            },
+        );
+        if declared {
+            w.whole.insert("paddock-dev".into());
+        } else {
+            w.smoke.insert("paddock-dev".into());
+        }
+        w
+    };
+    let g = graph();
+    let plan_of = |reach: Reach, w: &World| {
+        let mut r = Reached::default();
+        r.nodes.insert("paddock-dev".into(), hit(reach, true, false));
+        if reach == Reach::Test {
+            r.targets
+                .insert("paddock-dev".into(), ["nextest:paddock-dev::it".to_string()].into());
+        }
+        plan(&r, w, &g, &root(), &lint())
+    };
+    for reach in [Reach::Plumbing, Reach::Test, Reach::Code] {
+        let p = plan_of(reach, &whole_world(true));
+        assert_eq!(p["paddockDev"], json!(true), "{reach:?}: {p}");
+        assert!(
+            p["graph"].get("paddock-dev").is_none(),
+            "{reach:?}: the whole project has no narrowed record: {p}"
+        );
+    }
+    // Controls: the same reaches narrow a project that does not declare `whole`.
+    let smoke = plan_of(Reach::Plumbing, &whole_world(false));
+    assert_eq!(smoke["graph"]["paddock-dev"]["modes"], json!(["smoke"]), "{smoke}");
+    let affected = plan_of(Reach::Test, &whole_world(false));
+    assert_eq!(affected["graph"]["paddock-dev"]["modes"], json!(["affected"]), "{affected}");
+    // A change that reaches only an app does not plan the dev tool.
+    let mut r = Reached::default();
+    r.nodes.insert("app:x".into(), hit(Reach::Code, true, true));
+    let app_only = plan(&r, &whole_world(true), &g, &root(), &lint());
+    assert_eq!(app_only["paddockDev"], json!(false), "{app_only}");
+}
+
+/// `apply_whole` leaves a project nothing reached skipped (a docs reach is no reach) and clears every narrowing of one that was.
+#[test]
+fn apply_whole_only_widens_a_project_that_was_reached() {
+    let mut sel = BTreeMap::from([
+        (
+            "a".to_string(),
+            Selection {
+                smoke: true,
+                phases: ["checks".to_string()].into(),
+                ..Selection::default()
+            },
+        ),
+        ("b".to_string(), Selection::default()),
+    ]);
+    apply_whole(&mut sel, &["a".to_string(), "b".to_string()].into());
+    assert!(sel["a"].full && !sel["a"].smoke && sel["a"].phases.is_empty() && sel["a"].affected.is_empty());
+    assert!(sel["b"].skip(), "not reached stays out");
 }
