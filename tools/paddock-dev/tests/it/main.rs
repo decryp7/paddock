@@ -105,6 +105,7 @@ mod os_watch_class;
 mod packages;
 mod parity_corpus;
 mod plan_graph_ci;
+mod plan_loops;
 mod plan_reach;
 mod port_retire;
 mod ported;

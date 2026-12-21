@@ -5985,6 +5985,13 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
   test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
 
+- **A merge check that only the landing ran (2026-12-20, ER-21, third instance).** Three branches had a green pre-push and a red merge check at
+  the landing (docs/gates.toml, an old base, c2e97c99bd): no row of the push check read the branch's merges, so a merge that took one side of a
+  file whole was found last. The push now has the `merge-check` row: `./dev merge check --no-generators --range <base>..<tip>`, the merges of the
+  range that `origin/main` lacks, through the one selection (`merge_check::merges_not_in`) that `./dev land` uses too. A reason line
+  (`Hunks-dropped:`, `Reverted:`, `Tests-removed:`) counts only in the merge commit's own message, so the red text says the merge is made again with
+  the line in it; a line in a later commit answers nothing.
+
 ## A list of Dyno's contract never ran: its key was in the file twice (2026-12-20, fix/ci-contract-duplicate-keys, ER-21, ER-33)
 
 - **What happened:** `apps/dyno/paddock.ci.json` held `rustChecks` twice. Two branches had each added the key, d6b913a770 (a line that prints the
