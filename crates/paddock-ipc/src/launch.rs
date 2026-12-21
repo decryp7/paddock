@@ -14,13 +14,16 @@
 
 use crate::error::IpcError;
 use crate::frame::{FrameLimit, ProtocolVersion};
-use crate::handshake::Host;
+use crate::handshake::{ACCEPT_SLICE, Host};
 use crate::peer::{Handler, Peer, PeerOptions};
 use crate::wire::Json;
 use paddock_env::hang_guard::HANG_GUARD;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::{Clock, Deadline};
-use paddock_proc::{KEPT_ENV, MemoryCap, Supervised};
+use paddock_proc::{
+    Cpu, KEPT_ENV, Liveness, MemoryCap, Patience, Reading, StartJudge, StartState, Supervised,
+    liveness_of, tree_cpu,
+};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -74,9 +77,11 @@ pub struct ChildSpec {
     pub protocol: ProtocolVersion,
     /// Names this host in version refusals ("Debrief").
     pub host_name: String,
-    /// How long the child may make no progress (no CPU, no I/O) before it has connected: a stall limit, never a wall clock over a
-    /// busy machine (a child that is working is waited for, up to the hang guard).
+    /// How long the child may use no CPU before it has connected (the start judge's idle limit, counted in looks, never a wall
+    /// clock over a busy machine): a child that is working, or only slow, is waited for.
     pub start_timeout: Duration,
+    /// How much CPU time the child's tree may use without connecting before it is called spinning. `None`: twice `start_timeout`.
+    pub start_spin: Option<Duration>,
     /// Passed in the bootstrap.
     pub role: String,
     /// Passed in the bootstrap.
@@ -86,8 +91,8 @@ pub struct ChildSpec {
 }
 
 impl ChildSpec {
-    /// `program` with no arguments, a clean environment, the default frame limit, an unversioned protocol and 30 s to
-    /// connect.
+    /// `program` with no arguments, a clean environment, the default frame limit, an unversioned protocol and a start
+    /// judged by [`paddock_proc::StartJudge`]: 30 s idle, and twice that in CPU time (spinning), before it is called stuck.
     pub fn new(program: impl Into<PathBuf>, label: impl Into<String>) -> ChildSpec {
         ChildSpec {
             program: program.into(),
@@ -103,6 +108,7 @@ impl ChildSpec {
             protocol: ProtocolVersion::UNVERSIONED,
             host_name: "app".into(),
             start_timeout: Duration::from_secs(30),
+            start_spin: None,
             role: String::new(),
             extra: None,
             peer: PeerOptions::new(label),
@@ -234,21 +240,62 @@ fn bootstrap_failure(label: &str, e: &io::Error) -> IpcError {
     }
 }
 
-/// The detector of a start: no progress of the child's tree for `limit` is a stalled start.
-fn start_watch(limit: Duration) -> paddock_proc::hang::HangWatch {
-    paddock_proc::hang::HangWatch::new(limit, 0)
+/// Looks at a starting child once per accept slice and judges it with the one start judge (ADR 0031): never a wall clock. Pure
+/// apart from what it is handed, so a table of readings tests it.
+pub(crate) struct StartLook {
+    judge: StartJudge,
+    looks: u32,
 }
 
-/// What one look at a starting child means: a stall ends the start with [`IpcError::Timeout`], anything else goes on (not measured
-/// is never a stall).
-fn start_verdict(v: paddock_proc::hang::Verdict) -> Result<(), IpcError> {
-    match v {
-        paddock_proc::hang::Verdict::Hung(_) | paddock_proc::hang::Verdict::Spinning(_) => {
-            Err(IpcError::Timeout)
+impl StartLook {
+    /// A judge for `what`: idle after `idle` without CPU, spinning after `spin` of CPU, the hang guard when it cannot be observed.
+    pub(crate) fn new(what: &str, idle: Duration, spin: Duration) -> StartLook {
+        let patience = Patience {
+            spin,
+            idle,
+            hang_guard: HANG_GUARD,
+            note_after: 0,
+            tick: ACCEPT_SLICE,
+            cpu_every: START_CPU_EVERY,
+        };
+        StartLook {
+            judge: StartJudge::new(patience, what),
+            looks: 0,
         }
-        paddock_proc::hang::Verdict::Alive | paddock_proc::hang::Verdict::NotMeasured => Ok(()),
+    }
+
+    /// One look: `liveness` and the tree's CPU (`cpu`, called only on the CPU cadence). `Ok` goes on waiting; a stuck start is
+    /// [`IpcError::Stalled`] with the judge's report, and one log line says the cause.
+    pub(crate) fn look(
+        &mut self,
+        liveness: Liveness,
+        cpu: impl FnOnce() -> Cpu,
+    ) -> Result<(), IpcError> {
+        let on_cadence = self.looks.is_multiple_of(START_CPU_EVERY);
+        self.looks = self.looks.wrapping_add(1);
+        let reading = Reading {
+            liveness,
+            ready: false,
+            progress: 0,
+            cpu: if on_cadence { cpu() } else { Cpu::NotRead },
+        };
+        match self.judge.observe(&reading) {
+            StartState::Stalled(report) if report.cause.is_stuck() => {
+                log::warn!(target: "paddock_ipc", "start stalled: {:?}: {}", report.cause, report.message);
+                Err(IpcError::Stalled(report))
+            }
+            _ => Ok(()),
+        }
     }
 }
+
+/// The CPU reading of the child's tree: `Unavailable` only when the child has no identity (gone) or the OS did not say.
+fn cpu_of(child: Option<paddock_proc::ProcessId>) -> Cpu {
+    child.map_or(Cpu::Unavailable, tree_cpu)
+}
+
+/// The CPU time is read every this many looks (a look is one accept slice).
+const START_CPU_EVERY: u32 = 5;
 
 /// Starts the child of `spec`, writes its bootstrap, and waits for it to connect: until it exits, or makes no progress for
 /// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. On any failure the child's tree is ended.
@@ -315,20 +362,22 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
     // On failure `process` is dropped, which ends its tree.
     written.map_err(|e| bootstrap_failure(&label, &e))?;
     let child_id = paddock_proc::ProcessId::of(pid);
-    let mut watch = start_watch(spec.start_timeout);
-    let clock = spec.peer.clock.clone();
-    let began = clock.monotonic();
-    // The accept's own deadline is only the hang guard: a start ends by the child's exit or by its stall.
-    let conn = host.accept_while(Some(pid), HANG_GUARD, &mut || {
+    let mut look = StartLook::new(
+        &label,
+        spec.start_timeout,
+        spec.start_spin
+            .unwrap_or_else(|| spec.start_timeout.saturating_mul(2)),
+    );
+    // The accept's own deadline is only the hang guard, on the peer's clock like the rest of the launch: a start ends by the
+    // child's exit or by the judge's word that it is stuck (a paused child waits).
+    let conn = host.accept_while_on(&spec.peer.clock, Some(pid), HANG_GUARD, &mut || {
         if !process.is_running() {
             return Err(IpcError::Spawn(format!(
                 "{label} exited before it connected"
             )));
         }
-        let now_us =
-            u64::try_from(clock.monotonic().saturating_sub(began).as_micros()).unwrap_or(u64::MAX);
-        let verdict = watch.observe(now_us, 0, || child_id.and_then(paddock_proc::tree_progress));
-        start_verdict(verdict)
+        let liveness = child_id.map_or(Liveness::Running, |id| liveness_of(id, None));
+        look.look(liveness, || cpu_of(child_id))
     })?;
     let peer = Peer::start(conn, handler, spec.peer.clone())?;
     Ok(Child {
@@ -345,6 +394,7 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_proc::StallCause;
 
     fn message(e: IpcError) -> String {
         match e {
@@ -353,53 +403,77 @@ mod tests {
         }
     }
 
-    /// The first look of a start's watch is its baseline; `look` then gives the child's progress at each second of the start.
-    fn first_stall_s(
-        limit_s: u64,
-        until_s: u64,
-        progress: impl Fn(u64) -> Option<paddock_proc::Progress>,
-    ) -> Option<u64> {
-        let mut w = start_watch(Duration::from_secs(limit_s));
-        (0..=until_s).find(|&s| start_verdict(w.observe(s * 1_000_000, 0, || progress(s))).is_err())
+    #[test]
+    fn the_cpu_of_a_live_process_is_read_not_unavailable() {
+        let me = paddock_proc::ProcessId::of(std::process::id());
+        assert!(
+            matches!(cpu_of(me), Cpu::Used(_)),
+            "the reading of this very process: {:?}",
+            cpu_of(me)
+        );
+        assert_eq!(cpu_of(None), Cpu::Unavailable);
+    }
+
+    const S: fn(u64) -> Duration = Duration::from_secs;
+
+    /// The first stuck cause (and its look) of a start looked at once per accept slice for `looks`.
+    fn ending(
+        idle: u64,
+        spin: u64,
+        looks: u32,
+        cpu: impl Fn(u32) -> Cpu,
+        live: impl Fn(u32) -> Liveness,
+    ) -> Option<(u32, StallCause)> {
+        let mut l = StartLook::new("the child", S(idle), S(spin));
+        (0..looks).find_map(|n| match l.look(live(n), || cpu(n)) {
+            Err(IpcError::Stalled(r)) => Some((n, r.cause)),
+            Err(e) => panic!("{e:?}"),
+            Ok(()) => None,
+        })
+    }
+
+    /// Looks enough to pass the hang guard (300 s of 50 ms slices) and every limit below.
+    const LONG: u32 = 8000;
+
+    #[test]
+    fn a_start_is_judged_by_cpu_never_by_a_wall_clock() {
+        let run = |_| Liveness::Running;
+        // No CPU for the idle limit: Idle. The first reading is only the baseline.
+        let still = |_| Cpu::Used(S(1));
+        assert!(matches!(
+            ending(5, 100, LONG, still, run),
+            Some((_, StallCause::Idle(_)))
+        ));
+        // Working, below the spin limit, for the whole span: never stuck, however long it takes.
+        let slow = |n: u32| Cpu::Used(Duration::from_micros(u64::from(n) * 10));
+        assert_eq!(ending(5, 100, LONG, slow, run), None);
+        // Spinning: CPU above the spin limit without connecting.
+        let hot = |n: u32| Cpu::Used(Duration::from_millis(u64::from(n) * 40));
+        assert!(matches!(
+            ending(5, 3, LONG, hot, run),
+            Some((_, StallCause::Spinning(_)))
+        ));
+        // Not observable: not stuck before the hang guard, and the hang guard ends it (not measured is never a pass).
+        let blind = |_| Cpu::Unavailable;
+        assert!(matches!(
+            ending(5, 100, LONG, blind, run),
+            Some((_, StallCause::Hung(_)))
+        ));
+        // Paused (SIGSTOP, App Tamer): it waits, whatever the CPU says.
+        assert_eq!(ending(5, 100, LONG, still, |_| Liveness::Paused), None);
     }
 
     #[test]
-    fn a_start_that_works_is_never_a_stall_and_one_that_is_still_is_a_stall_at_the_limit() {
-        let cpu = |s: u64| {
-            Some(paddock_proc::Progress {
-                cpu_micros: s * 1000,
-                io_bytes: 0,
-            })
-        };
-        assert_eq!(
-            first_stall_s(5, 600, cpu),
-            None,
-            "CPU moving for ten minutes is a slow start, not a stall"
+    fn a_stalled_start_is_its_own_typed_error_that_says_the_cause() {
+        let mut l = StartLook::new("the child", S(1), S(100));
+        let e = (0..LONG)
+            .find_map(|_| l.look(Liveness::Running, || Cpu::Used(S(1))).err())
+            .expect("it stalls");
+        assert!(
+            matches!(&e, IpcError::Stalled(r) if matches!(r.cause, StallCause::Idle(_))),
+            "{e:?}"
         );
-        let io = |s: u64| {
-            Some(paddock_proc::Progress {
-                cpu_micros: 7,
-                io_bytes: s,
-            })
-        };
-        assert_eq!(
-            first_stall_s(5, 600, io),
-            None,
-            "I/O moving is progress too"
-        );
-        let still = |_: u64| {
-            Some(paddock_proc::Progress {
-                cpu_micros: 7,
-                io_bytes: 0,
-            })
-        };
-        let at = first_stall_s(5, 60, still).expect("a child that does nothing is a stall");
-        assert!((5..=7).contains(&at), "{at}");
-        assert_eq!(
-            first_stall_s(5, 600, |_| None),
-            None,
-            "not measured is never a stall (ER-33)"
-        );
+        assert!(e.to_string().contains("done nothing"), "{e}");
     }
 
     #[test]

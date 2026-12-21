@@ -4,6 +4,7 @@
 use crate::common;
 use common::{HANG_GUARD, T, child_program};
 use paddock_ipc::{ChildSpec, IpcError, NoCalls, ProtocolVersion, RemoteError, codes, launch};
+use paddock_proc::StallCause;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -91,8 +92,22 @@ fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
     // clock: expires — the limit is the subject: it is shorter than the child's work, and only a stall may end the start
     let mut s = spec(&["slow-start", "3500"]);
     s.start_timeout = Duration::from_secs(2); // conformance: expiry-under-test — the limit is shorter than the child's work; only a stall may end the start
+    s.start_spin = Some(HANG_GUARD);
     let child = launch(&s, Arc::new(NoCalls)).expect("a working child is not a stalled one");
     assert_eq!(child.peer().call(b"hi".to_vec(), T).unwrap(), b"hi");
+}
+
+/// A child that spins without ever connecting is ended in seconds by the spin limit, not at the hang guard: the limit is a CPU
+/// budget read from the product's config (`start_spin`), which load does not inflate.
+#[test]
+fn a_child_that_spins_without_connecting_is_called_stuck_by_its_cpu() {
+    let mut s = spec(&["slow-start", "600000"]);
+    s.start_spin = Some(Duration::from_secs(1)); // conformance: expiry-under-test — the limit is the subject; the child never connects
+    match launch(&s, Arc::new(NoCalls)) {
+        Err(IpcError::Stalled(r)) => assert!(matches!(r.cause, StallCause::Spinning(_)), "{r:?}"),
+        Err(e) => panic!("{e:?}"),
+        Ok(_) => panic!("launched"),
+    }
 }
 
 #[test]
@@ -102,12 +117,14 @@ fn children_that_exit_or_never_connect_fail_the_launch() {
         Err(e) => panic!("{e:?}"),
         Ok(_) => panic!("launched"),
     }
+    // A child that does nothing is stuck for what it is: the typed ending carries the judge's cause (the idle limit is the subject).
     let mut silent = spec(&["silent"]);
-    silent.start_timeout = Duration::ZERO;
-    assert!(matches!(
-        launch(&silent, Arc::new(NoCalls)),
-        Err(IpcError::Timeout)
-    ));
+    silent.start_timeout = Duration::from_secs(1); // conformance: expiry-under-test — the limit is the subject; the child never connects
+    match launch(&silent, Arc::new(NoCalls)) {
+        Err(IpcError::Stalled(r)) => assert!(matches!(r.cause, StallCause::Idle(_)), "{r:?}"),
+        Err(e) => panic!("{e:?}"),
+        Ok(_) => panic!("launched"),
+    }
     // A program that does not exist: refused at the spawn, or (where the platform's spawn reports it only through the child's
     // exit, as under emulation) a child that exited before it took its bootstrap. Either way the launch fails with a reason.
     let missing = launch(

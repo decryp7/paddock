@@ -32,7 +32,7 @@ use std::time::Duration;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long one OS accept waits before the accept loop looks at its clock and its `alive` check again.
-const ACCEPT_SLICE: Duration = Duration::from_millis(50);
+pub(crate) const ACCEPT_SLICE: Duration = Duration::from_millis(50);
 
 /// An authenticated connection, ready for a [`Peer`](crate::Peer).
 pub struct Connection {
@@ -545,7 +545,20 @@ impl Host {
         timeout: Duration,
         alive: &mut dyn FnMut() -> Result<(), IpcError>,
     ) -> Result<Connection, IpcError> {
-        let deadline = Deadline::after(self.auth.clock.clone(), timeout);
+        let clock = self.auth.clock.clone();
+        self.accept_while_on(&clock, pid, timeout, alive)
+    }
+
+    /// [`Host::accept_while`] with the deadline on `clock` (the launcher passes the clock of its peer, so the accept and the start
+    /// judgement run on one clock).
+    pub fn accept_while_on(
+        &mut self,
+        clock: &Arc<dyn Clock>,
+        pid: Option<u32>,
+        timeout: Duration,
+        alive: &mut dyn FnMut() -> Result<(), IpcError>,
+    ) -> Result<Connection, IpcError> {
+        let deadline = Deadline::after(clock.clone(), timeout);
         let (stream, os_pid) = loop {
             alive()?;
             if deadline.passed() {
