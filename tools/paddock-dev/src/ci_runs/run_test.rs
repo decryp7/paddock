@@ -720,10 +720,10 @@ pub fn read_load(log: &str) -> LoadRead {
             // `load copy 1 finished 2897 tests and used ...` and `load copy 1 finished tests in 8 of 9 sample intervals`.
             out.copy_lines.push(rest.to_string());
             let mut w = c.split_whitespace().skip(1);
-            if w.next() == Some("finished") {
-                if let Some(n) = w.next().and_then(|n| n.parse::<u64>().ok()) {
-                    out.finished.push(n);
-                }
+            if w.next() == Some("finished")
+                && let Some(n) = w.next().and_then(|n| n.parse::<u64>().ok())
+            {
+                out.finished.push(n);
             }
         } else if let Some(f) = rest.strip_prefix("load failure:") {
             out.failures.push(f.trim().to_string());
@@ -939,7 +939,7 @@ impl RunReport {
             ));
         }
         // The tool's own verdict is not taken alone: every copy must also show tests it finished during the step (the same rule, read again here).
-        let quiet = self.load.finished.len() < usize::from(copies) || self.load.finished.iter().any(|n| *n == 0);
+        let quiet = self.load.finished.len() < usize::from(copies) || self.load.finished.contains(&0);
         if copies > 0 && self.verdict == Verdict::Green && quiet {
             self.verdict = Verdict::NotMeasured(format!(
                 "the run was to repeat the test beside {copies} copy/copies of the suite and its log does not show each copy finishing tests during the step (`stress-load: load copy k finished N tests`, N > 0)"
