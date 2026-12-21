@@ -235,10 +235,7 @@ fn https_to_a_server_that_does_not_speak_tls_fails_without_a_panic() {
         )
         .unwrap_err();
     assert!(
-        matches!(
-            e,
-            NetError::Tls(_) | NetError::Connect(_) | NetError::Timeout(_)
-        ),
+        matches!(e, NetError::Tls(_) | NetError::Connect(_)),
         "{e:?}"
     );
 }

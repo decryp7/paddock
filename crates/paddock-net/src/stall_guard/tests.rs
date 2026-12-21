@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The limits of a guard whose clock a test advances: the stall, the cooldown and the idle limit are read on that clock, so their
-/// lengths are only names. The connect limit is the sockets' own (real time), a hang bound only.
+/// lengths are only names. The stall is also the real peek and write timeout of the sockets (10 s, never reached by a client that
+/// sends at once); the connect limit is the sockets' own (real time), a hang bound only.
 fn on_manual() -> Limits {
     Limits {
         stall: Duration::from_secs(10),
@@ -247,18 +248,37 @@ fn after_the_cooldown_the_store_is_tried_again() {
     end(port, g);
 }
 
-/// A store that drips one byte at a time keeps the stream alive: bytes keep passing, so nothing is cut (the stall is the hang bound).
+/// A store that drips one byte at a time keeps the stream alive: every byte resets the stall, so nothing is cut although the total
+/// time is past it. The guard's clock moves 2 s after each chunk the client receives (the stall is 10 s, the answer is 9 or more
+/// chunks, 18 s or more in all); a guard that recorded only the first byte would cut the answer after the fifth. The step leaves a
+/// starved test thread room to lag four chunks behind the guard.
 #[test]
 fn a_slow_store_that_keeps_sending_is_not_cut() {
     let store = broken_server(Mode::Drip {
         gap: Duration::from_millis(100),
         bytes: 8,
     });
-    let (port, log, g) = start(store.addr().to_string(), uncut());
+    let clock = Arc::new(ManualClock::at_unix(1_000));
+    let (port, log, g) = start_on(store.addr().to_string(), on_manual(), clock.clone());
     let header = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n".len();
-    let r = ask(port, REQUEST, header + 8);
-    assert_eq!(r.body.len(), header + 8, "every byte came through");
+    let mut c = TcpStream::connect(("127.0.0.1", port)).expect("the guard listens");
+    c.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+        .expect("a read timeout");
+    c.write_all(REQUEST).expect("sends");
+    let mut body = Vec::new();
+    let mut buf = [0u8; 256];
+    while body.len() < header + 8 {
+        match c.read(&mut buf) {
+            Ok(n) if n > 0 => {
+                body.extend_from_slice(&buf[..n]);
+                clock.advance(Duration::from_secs(2));
+            }
+            other => panic!("cut after {} bytes: {other:?}", body.len()),
+        }
+    }
+    assert_eq!(body.len(), header + 8, "every byte came through");
     assert!(!logged(&log, "did not answer"), "nothing was cut");
+    assert!(!logged(&log, "was quiet"), "nothing was closed as quiet");
     end(port, g);
 }
 
@@ -283,7 +303,12 @@ fn a_cut_in_the_middle_of_an_answer_reaches_the_client() {
 #[test]
 fn a_store_that_does_not_accept_a_connection_opens_the_breaker() {
     let store = broken_server(Mode::Refuse);
-    let (port, log, g) = start(store.addr().to_string(), uncut());
+    // clock: expires — a store that does not accept; on macOS the connect ends only by this limit (a bound socket that does not listen is never refused there)
+    let limits = Limits {
+        connect: Duration::from_millis(500),
+        ..uncut()
+    };
+    let (port, log, g) = start(store.addr().to_string(), limits);
     let r = ask(port, REQUEST, 1);
     assert!(r.closed && r.body.is_empty());
     assert!(
