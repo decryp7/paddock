@@ -224,7 +224,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/run-test-results"
           junit="${PADDOCK_BUILD_FOLDER:-}/nextest/ci/junit.xml"
           if [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && [ -f "$junit" ]; then cp "$junit" "$RUNNER_TEMP/run-test-results/junit.xml"
-          else echo "::notice::no JUnit report at '$junit' (the profile writes none, or the tests did not run)"; fi
+          else
+            echo "::notice::no JUnit report at '$junit' (the profile writes none, or the tests did not run)"
+            echo "::notice::diagnostic (run 11378, Windows, tools/paddock-dev): junit files under the build folder and the workspace"
+            find "${PADDOCK_BUILD_FOLDER:-/nonexistent}" -maxdepth 5 -name 'junit*.xml' 2>&1 | head -20 || true
+            find "${PADDOCK_WORKSPACE:-.}" -maxdepth 7 -name 'junit*.xml' -not -path '*/node_modules/*' 2>&1 | head -20 || true
+            ls -la "${PADDOCK_BUILD_FOLDER:-/nonexistent}" 2>&1 | head -30 || true
+          fi
 
       - id: save-results
         if: always()
