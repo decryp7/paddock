@@ -15,12 +15,14 @@ fn root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
 }
 
+// cached: the graph is read once per process (a OnceLock), whatever the number of calls
 fn graph() -> &'static RepoGraph {
     static GRAPH: OnceLock<RepoGraph> = OnceLock::new();
     GRAPH.get_or_init(|| read_graph(&root(), &GitHistory::new(root(), Duration::from_secs(120))).unwrap())
 }
 
 /// The repository model of the working tree, built once per test (the model does not depend on what changed).
+// cached: the model is built once per test thread (a thread-local cell), whatever the number of calls
 fn world() -> &'static World {
     thread_local! {
         static WORLD: std::cell::OnceCell<&'static World> = const { std::cell::OnceCell::new() };

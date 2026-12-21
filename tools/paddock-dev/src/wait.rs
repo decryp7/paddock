@@ -3449,6 +3449,93 @@ mod tests {
         assert_eq!(truncate("a\u{1b}[31mb\n", 80), "a [31mb ");
     }
 
+    /// The running wait of a worktree for the file wait `line` in `file`: the target `--file <file> --line <line>` gives.
+    fn file_holder(dir: &Path, root: &str, file: &str, line: &str) -> crate::wait_lock::WorktreeLock {
+        use paddock_proc::StartTime;
+        let running = |_: ProcessId| Presence::Running;
+        crate::wait_lock::acquire_worktree(
+            &crate::wait_lock::WorktreeLocks {
+                dir: dir.into(),
+                root: PathBuf::from(root),
+                me: ProcessId::new(4242, StartTime::from_micros(7)),
+                now_unix: 1_000,
+                owner: "agent-first".into(),
+                presence: &running,
+            },
+            &format!("file:{} line:{line}", absolute(Path::new(file))),
+            300,
+        )
+        .unwrap()
+    }
+
+    /// Run 11339 (landing 7), both orders without a race: a joined file wait also reads the line itself while it queues, so when the line
+    /// is written it ends as done in one of two ways, each correct and each naming how it saw the line. The line is seen at a look of
+    /// the queue before the running wait shares its result:
+    #[test]
+    fn a_joined_file_wait_that_sees_the_line_before_the_shared_result_ends_done_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let _first = file_holder(dir.path(), &one, "l", "^go");
+        let files = FakeFiles::default();
+        files.put("l", "old\n");
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2 {
+                files.append("l", "go\n");
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let argv = ["--file", "l", "--line", "^go", "--max", "30s"];
+        let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut clock);
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert_eq!(done.data["result"], "done", "{log}");
+        assert!(done.data["detail"].as_str().unwrap().contains("seen while queued"), "{}", done.data);
+        assert!(log.contains("joining this worktree's running wait"), "{log}");
+    }
+
+    /// The other order: the running wait shares its result (it saw the line first) while the joined wait's own look has not met the line.
+    #[test]
+    fn a_joined_file_wait_ends_with_the_shared_result_when_the_running_wait_saw_the_line_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let first = RefCell::new(Some(file_holder(dir.path(), &one, "l", "^go")));
+        let files = FakeFiles::default();
+        files.put("l", "old\n");
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 2
+                && let Some(f) = first.borrow_mut().take()
+            {
+                f.share(&crate::wait_lock::Shared {
+                    ok: true,
+                    detail: "line matched: go".into(),
+                })
+                .unwrap();
+            }
+        };
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
+        };
+        let argv = ["--file", "l", "--line", "^go", "--max", "30s"];
+        let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut clock);
+        let done = r.unwrap_or_else(|e| panic!("{}\n{log}", e.message));
+        assert_eq!(done.data["result"], "done", "{log}");
+        assert!(
+            done.data["detail"]
+                .as_str()
+                .unwrap()
+                .contains("shared by the joined wait, pid 4242"),
+            "{}",
+            done.data
+        );
+    }
+
     /// User decision 738: a second wait for the running wait's target joins it and ends with its result, done or failed, without a look
     /// of its own (the joiner's `--pid 99` here could not even be identified).
     #[test]

@@ -12,6 +12,7 @@ runs:
   steps:
     - shell: bash
       env:
+        ACTIONS_RUNTIME_TOKEN: ''
         MAX_GB: ${{ inputs.max-gb }}
         DROP_BUNDLES: ${{ inputs.drop-bundles }}
       run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" host prune-build-folder "$MAX_GB" "$DROP_BUNDLES" || echo "::warning::prune-build-folder did not run (exit $?); it never fails a job."
