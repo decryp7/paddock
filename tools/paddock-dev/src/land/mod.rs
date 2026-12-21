@@ -325,6 +325,11 @@ pub trait Ports {
     fn head(&mut self, branch: &str) -> Result<String, String>;
     /// Whether `main` is an ancestor of (or is) `head`.
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String>;
+    /// Whether `head` is only a merge of the cleared commit `cleared` (a sha or an abbreviation) with a commit that `main` holds, checked by
+    /// content: two parents, one of them the cleared commit, the other an ancestor of `main`, and `head`'s tree equal to the clean merge
+    /// of the two (`git merge-tree --write-tree`). What an earlier `land` run of the branch pushes before it stopped; a head with any other
+    /// content is not the cleared one.
+    fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str) -> Result<bool, String>;
     /// Makes (or finds) the landing worktree of `branch` at `head`.
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String>;
     /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
@@ -721,10 +726,12 @@ fn cleared_head_moved(ports: &mut dyn Ports, ev: &mut Events, branch: &str, clea
         branch,
         &format!("is origin/{branch} still at its cleared head {}?", short(want)),
         |p| {
-            p.fetch().map_err(not_measured(Step::Head))?;
+            let main = p.fetch().map_err(not_measured(Step::Head))?;
             let head = p.head(branch).map_err(not_measured(Step::Head))?;
             if head.starts_with(want.as_str()) {
                 Ok(((), format!("at {}", short(&head))))
+            } else if p.merges_cleared(&head, want, &main).map_err(not_measured(Step::Head))? {
+                Ok(((), format!("at {}, a merge of main into its cleared head (content checked)", short(&head))))
             } else {
                 Err(stop(
                     Step::Head,
@@ -828,6 +835,7 @@ fn land_inner(
         if let Some(want) = cleared
             && !head.starts_with(want)
             && !mine.contains(&head)
+            && !ports.merges_cleared(&head, want, &main).map_err(not_measured(Step::Head))?
         {
             return Err(stop(
                 Step::Head,

@@ -31,6 +31,8 @@ struct Fake {
     tool_by_rev: Vec<(String, String)>,
     /// The head of each branch named here, before the `heads` queue.
     head_of: Vec<(String, String)>,
+    /// Heads that are only a clean merge of their cleared commit with a commit main holds (what `Ports::merges_cleared` answers true for).
+    pure_merges: Vec<String>,
     /// The merge made for a given main (its sha), before `merge`.
     merge_by_main: Vec<(String, Result<Merge, String>)>,
     /// What the push check says it ran and skipped.
@@ -107,6 +109,7 @@ impl Default for Fake {
             prep_panics: false,
             tool_by_rev: Vec::new(),
             head_of: Vec::new(),
+            pure_merges: Vec::new(),
             merge_by_main: Vec::new(),
             push_detail: "passed".into(),
             can_fork: false,
@@ -194,6 +197,10 @@ impl Ports for Fake {
     }
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String> {
         Ok(self.holds.iter().any(|(h, m)| h == head && m == main))
+    }
+    fn merges_cleared(&mut self, head: &str, cleared: &str, _main: &str) -> Result<bool, String> {
+        self.log(format!("pure-check {} {}", &head[..1], &cleared[..1]));
+        Ok(self.pure_merges.iter().any(|h| h == head))
     }
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
         self.log(format!("prepare {branch} {}", &head[..1]));
@@ -523,6 +530,45 @@ fn a_branch_at_its_cleared_head_lands_and_a_branch_with_no_head_named_starts_as_
     let mut g = Fake::default();
     let out = land_queue_cleared(&mut g, &mut ev, &["fix/x".to_string()], &[], false);
     assert!(matches!(&out[0], Ended::Landed { .. }), "{out:?}");
+}
+
+/// An earlier `land` run of the branch pushed a merge of main into it and stopped: the branch is now at that merge, not at its cleared
+/// head. When the head is only that merge (checked by content, `Ports::merges_cleared`) it is the cleared head plus main, and it lands; any
+/// other head (the control: the existing refusal test) is still refused. The same holds in a round of the landing, not only at the queue's check.
+#[test]
+fn a_head_that_is_only_a_merge_of_main_into_the_cleared_head_is_accepted_at_the_check_and_in_every_round() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        head_of: vec![("a".into(), HEAD_B.into())],
+        pure_merges: vec![HEAD_B.to_string()],
+        ..Fake::default()
+    };
+    let cleared = [("a".to_string(), HEAD[..10].to_string())];
+    let out = land_queue_cleared(&mut f, &mut ev, &["a".to_string()], &cleared, false);
+    assert!(matches!(&out[0], Ended::Landed { branch, .. } if branch == "a"), "{out:?}");
+    assert!(
+        f.calls.iter().filter(|c| c.starts_with("pure-check")).count() >= 2,
+        "asked at the queue's check and in round 1: {:?}",
+        f.calls
+    );
+    // A dry run accepts it too.
+    let (mut ev, _) = events();
+    let mut g = Fake {
+        head_of: vec![("a".into(), HEAD_B.into())],
+        pure_merges: vec![HEAD_B.to_string()],
+        ..Fake::default()
+    };
+    let out = land_queue_cleared(&mut g, &mut ev, &["a".to_string()], &cleared, true);
+    assert!(
+        !matches!(
+            &out[0],
+            Ended::Stopped {
+                kind: StopKind::Refused,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
 }
 
 /// Rule 53: the head read at the queue's check is not the head that lands. A push in the gap before the first round is read stops it.

@@ -102,6 +102,17 @@ pub fn push_check_args(tree_tool: &str) -> Vec<String> {
         .into()
 }
 
+/// The two parents of `head` in the one line `git rev-list --parents -n 1 <head>` prints (`<head> <parent> <parent>`); `None` for a commit
+/// with any other number of parents.
+fn merge_parents<'a>(line: &'a str, head: &str) -> Option<(&'a str, &'a str)> {
+    let mut words = line.split_whitespace();
+    if !words.next().is_some_and(|h| h == head) {
+        return None;
+    }
+    let (a, b) = (words.next()?, words.next()?);
+    words.next().is_none().then_some((a, b))
+}
+
 /// What a passing slim push check says for its step's end event: the rows it left to the landing CI run (the `skip` lines of its table
 /// whose reason starts with [`crate::pre_push::skip::LANDING_CI_PREFIX`]) and its own summary line. Never "passed" for a left-out row (ER-33).
 pub fn push_check_detail(log: &str) -> String {
@@ -491,6 +502,35 @@ impl Ports for Real {
             Some(1) => Ok(false),
             _ => Err(ran.why("git merge-base --is-ancestor")),
         }
+    }
+
+    fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str) -> Result<bool, String> {
+        let root = self.root.clone();
+        let line = self.git_list("head-parents", &root, &["rev-list", "--parents", "-n", "1", head])?;
+        let Some((p1, p2)) = merge_parents(&line, head) else {
+            return Ok(false);
+        };
+        let (cleared_parent, other) = match (p1.starts_with(cleared), p2.starts_with(cleared)) {
+            (true, false) => (p1, p2),
+            (false, true) => (p2, p1),
+            _ => return Ok(false),
+        };
+        // The other parent is something main already holds (is-ancestor `other` `main`).
+        if !self.holds(main, other)? {
+            return Ok(false);
+        }
+        let ran = self.git("merge-tree", &root, &["merge-tree", "--write-tree", cleared_parent, other], GIT_MAX)?;
+        if ran.code != Some(0) {
+            // A conflict (exit 1): the two do not merge cleanly, so `head` is not their merge.
+            return if ran.code == Some(1) {
+                Ok(false)
+            } else {
+                Err(ran.why("git merge-tree --write-tree"))
+            };
+        }
+        let merged = ran.text().lines().next().unwrap_or("").trim().to_string();
+        let tree = self.git_ok("head-tree", &root, &["rev-parse", "--verify", &format!("{head}^{{tree}}")])?;
+        Ok(merged.len() == 40 && merged == tree)
     }
 
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
@@ -1407,6 +1447,59 @@ mod tests {
         );
         assert!(slot_dir.join("saved-during-the-wait.txt").exists());
         assert!(p.slot.is_none(), "the lock is let go");
+    }
+
+    /// A cleared head the branch no longer has, because an earlier `land` run pushed the merge of main into it, is accepted only by content:
+    /// two parents, one the cleared commit, the other held by main, and the tree equal to their clean merge. Controls: a merge with an edit
+    /// folded in, a merge of a commit main does not hold, and a plain commit on the cleared head are all refused.
+    #[test]
+    fn a_merge_of_main_into_the_cleared_head_is_accepted_by_its_content_and_nothing_else_is() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let mut p = ports_at(dir, logs.path());
+        let main = git_in(dir, &["rev-parse", "main"]);
+        let x = git_in(dir, &["rev-parse", "fix/x"]);
+        let cleared = &x[..10];
+        git_in(dir, &["checkout", "-q", "fix/x"]);
+        // The pure merge, as `land` makes it.
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main", "main"]);
+        let pure = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(
+            p.merges_cleared(&pure, cleared, &main).unwrap(),
+            "the merge main into the cleared head"
+        );
+        assert!(p.merges_cleared(&pure, &x, &main).unwrap(), "a full sha as well");
+        // The cleared commit itself is not a merge, and neither is a commit on top of the merge.
+        assert!(!p.merges_cleared(&x, cleared, &main).unwrap());
+        std::fs::write(dir.join("c.txt"), "more\n").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "fix: more"]);
+        let on_top = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(!p.merges_cleared(&on_top, cleared, &main).unwrap(), "a plain commit on the merge");
+        // The same merge with an edit folded in: its tree is not the clean merge of its parents.
+        git_in(dir, &["checkout", "-q", "-B", "edited", &x]);
+        git_in(dir, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        std::fs::write(dir.join("smuggled.txt"), "not in either parent\n").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "Merge main"]);
+        let edited = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(!p.merges_cleared(&edited, cleared, &main).unwrap(), "an edit folded into the merge");
+        // A merge of a commit main does not hold (a branch of its own).
+        git_in(dir, &["checkout", "-q", "-B", "other", &x]);
+        git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge fix/y", "fix/y"]).len();
+        let other = git_in(dir, &["rev-parse", "HEAD"]);
+        assert!(!p.merges_cleared(&other, cleared, &main).unwrap(), "the other parent is not main's");
+    }
+
+    /// The parents of a commit are read from the one line `rev-list --parents` prints; any other count is no merge of two.
+    #[test]
+    fn merge_parents_reads_exactly_two() {
+        assert_eq!(merge_parents("h a b", "h"), Some(("a", "b")));
+        assert_eq!(merge_parents("h a", "h"), None);
+        assert_eq!(merge_parents("h", "h"), None);
+        assert_eq!(merge_parents("h a b c", "h"), None);
+        assert_eq!(merge_parents("x a b", "h"), None);
     }
 
     /// P1-3: the second `prepare` of one landing (round 2, after main moved) reuses the slot this world holds; with one slot a second claim
