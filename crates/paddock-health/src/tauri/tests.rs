@@ -15,7 +15,6 @@ use paddock_commands::tauri::Guard;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
-use std::time::Duration;
 
 /// The dialog `d-main-1` may use the notification commands (its contract, ADR 0009).
 struct NotificationsDialog;
@@ -126,7 +125,7 @@ fn take(heard: &Heard) -> Vec<Value> {
 /// Takes what a window heard once it has heard at least `n` events. Listeners of one event may run on different threads (on
 /// Windows they do), so another listener having seen an event does not mean this one has.
 fn take_n(heard: &Heard, n: usize) -> Vec<Value> {
-    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let end = std::time::Instant::now() + paddock_testkit::HANG_GUARD;
     while heard.lock().unwrap().len() < n {
         // conformance: hang-guard — a listener that never hears must fail the test, not hang it
         assert!(

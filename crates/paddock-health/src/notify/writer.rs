@@ -3,6 +3,7 @@
 //! writes what is pending now (the app is closing; tests); dropping the writer writes it too.
 
 use super::centre::Notice;
+use paddock_env::hang_guard::HANG_GUARD;
 use paddock_jobs::CancelToken;
 use paddock_jobs::time::Clock;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -19,6 +20,8 @@ struct State {
     due: Option<Duration>,
     writing: bool,
     closed: bool,
+    /// How many [`Debounced::flush`] calls are waiting now (what a test waits on instead of a delay).
+    flushers: usize,
     /// Cancelled (and replaced) on every change, so the writer's wait on the clock ends at once.
     poke: CancelToken,
 }
@@ -74,6 +77,7 @@ impl Debounced {
                 due: None,
                 writing: false,
                 closed: false,
+                flushers: 0,
                 poke: CancelToken::new(),
             }),
             changed: Condvar::new(),
@@ -110,19 +114,35 @@ impl Debounced {
         self.shared.changed.notify_all();
     }
 
-    /// Writes what is pending now and waits for it, at most `timeout`. True when nothing is pending any more.
-    pub fn flush(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
+    /// True while a list is scheduled or being written: the non-blocking query (no caller of the app needs it; a test reads
+    /// the pure state with it instead of racing a short flush).
+    #[cfg(test)]
+    fn is_writing(&self) -> bool {
+        let g = self.shared.lock();
+        g.value.is_some() || g.writing
+    }
+
+    /// Writes what is pending now and waits until the writer has finished it, however long a slow disk takes: the writer's own
+    /// completion ends the wait. [`HANG_GUARD`] only ends a writer that never answers, and then this is false (ER-12).
+    pub fn flush(&self) -> bool {
+        self.flush_until(Instant::now() + HANG_GUARD)
+    }
+
+    fn flush_until(&self, deadline: Instant) -> bool {
         let mut g = self.shared.lock();
         if g.value.is_some() {
             g.due = Some(Duration::ZERO);
             g.poke();
             self.shared.changed.notify_all();
         }
-        while g.value.is_some() || g.writing {
+        g.flushers += 1;
+        let settled = loop {
+            if g.value.is_none() && !g.writing {
+                break true;
+            }
             let now = Instant::now();
             if now >= deadline {
-                return false;
+                break false;
             }
             g = self
                 .shared
@@ -130,8 +150,9 @@ impl Debounced {
                 .wait_timeout(g, deadline - now)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
-        }
-        true
+        };
+        g.flushers -= 1;
+        settled
     }
 }
 
@@ -224,10 +245,10 @@ mod tests {
             w.schedule(list(n));
         }
         assert!(rx.try_recv().is_err(), "not before the delay");
-        assert!(w.flush(Duration::from_secs(10)));
+        assert!(w.flush());
         assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(5));
         assert!(rx.try_recv().is_err(), "once");
-        assert!(w.flush(Duration::from_secs(1)), "nothing pending");
+        assert!(w.flush(), "nothing pending");
     }
 
     #[test]
@@ -271,8 +292,8 @@ mod tests {
         assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(3));
     }
 
-    #[test]
-    fn a_flush_gives_up_after_its_timeout() {
+    /// A writer whose write step blocks until the test sends on the returned gate; it reports each write's length.
+    fn gated() -> (Debounced, mpsc::Sender<()>, mpsc::Receiver<usize>) {
         let (gate_tx, gate_rx) = mpsc::channel::<()>();
         let gate = Mutex::new(gate_rx);
         let (tx, rx) = mpsc::channel();
@@ -281,15 +302,53 @@ mod tests {
             let _ = tx.lock().map(|tx| tx.send(v.len()));
             let _ = gate.lock().map(|g| g.recv());
         });
+        (w, gate_tx, rx)
+    }
+
+    #[test]
+    fn a_flush_waits_for_a_slow_writer_that_is_alive() {
+        let (w, gate, rx) = gated();
         w.schedule(list(1));
         assert_eq!(
             rx.recv_timeout(paddock_testkit::HANG_GUARD),
             Ok(1),
             "the write started"
         );
-        assert!(!w.flush(Duration::from_millis(1)), "still writing");
-        gate_tx.send(()).unwrap();
-        assert!(w.flush(Duration::from_secs(10)));
+        assert!(w.is_writing(), "still writing, asked without waiting");
+        let w = Arc::new(w);
+        let (done_tx, done) = mpsc::channel();
+        let flusher = {
+            let w = w.clone();
+            std::thread::spawn(move || {
+                let _ = done_tx.send(w.flush());
+            })
+        };
+        // The flush is waiting (or, wrongly, already gave up): no delay is involved either way.
+        let mut early = None;
+        let seen = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+            early = done.try_recv().ok();
+            w.shared.lock().flushers == 1 || early.is_some()
+        });
+        assert!(seen, "the flush neither waits nor ends");
+        assert_eq!(
+            early, None,
+            "the flush does not give up while the writer is alive"
+        );
+        gate.send(()).unwrap();
+        assert_eq!(done.recv_timeout(paddock_testkit::HANG_GUARD), Ok(true));
+        flusher.join().unwrap();
+        assert!(!w.is_writing());
+    }
+
+    #[test]
+    fn a_flush_that_passed_its_hang_guard_says_false() {
+        let (w, gate, rx) = gated();
+        w.schedule(list(1));
+        assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(1));
+        // The writer is blocked by the gate, so a deadline already passed cannot be met whatever the load.
+        assert!(!w.flush_until(Instant::now()), "the writer never answered");
+        gate.send(()).unwrap();
+        assert!(w.flush());
     }
 
     #[test]
@@ -306,7 +365,7 @@ mod tests {
         );
         w.schedule(list(4));
         assert_eq!(rx.try_recv(), Ok(4));
-        assert!(w.flush(Duration::from_secs(1)));
+        assert!(w.flush());
     }
 
     #[test]
@@ -320,7 +379,7 @@ mod tests {
         .join();
         assert!(w.shared.state.is_poisoned());
         w.schedule(list(1));
-        assert!(w.flush(Duration::from_secs(10)));
+        assert!(w.flush());
         assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(1));
     }
 }

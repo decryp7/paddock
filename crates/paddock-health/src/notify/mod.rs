@@ -187,11 +187,10 @@ impl NotificationCentre {
         }
     }
 
-    /// Writes what is pending now (the app is closing; tests). True when everything is written.
+    /// Writes what is pending now (the app is closing; tests) and waits for the writer to finish. True when everything is
+    /// written; false only when the writer never answered within the hang guard.
     pub fn flush(&self) -> bool {
-        self.writer
-            .as_ref()
-            .is_none_or(|w| w.flush(Duration::from_secs(2)))
+        self.writer.as_ref().is_none_or(Debounced::flush)
     }
 
     /// Posts a message: app-scoped ones to the app list, project-scoped ones to `window`'s (without a window they go to
