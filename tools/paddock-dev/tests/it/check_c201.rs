@@ -44,7 +44,10 @@ fn c201_reports_the_probe_shapes_as_errors() {
 #[test]
 fn c201_passes_a_test_with_a_hang_guard_and_a_marker() {
     let text = "#[test]\nfn t() {\n    let l = Limits { probe: HANG_GUARD, ..quick() };\n    // clock: expires — a peer that never answers\n    let m = Limits { probe: Duration::from_millis(50) };\n}\n";
-    let tree = tree_of(&[("pkg/tests/it/a.rs", text)]);
+    let tree = tree_of(&[
+        ("conformance/c201.toml", "hang_guard = [\"HANG_GUARD\"]\n"),
+        ("pkg/tests/it/a.rs", text),
+    ]);
     let r = run_checks(&options(tree.path()), &registry()).unwrap();
     assert!(r.findings.is_empty(), "{:?}", r.findings);
 }

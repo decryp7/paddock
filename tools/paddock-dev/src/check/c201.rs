@@ -1,38 +1,40 @@
-//! C201: no real clock decides a Rust test's verdict or a process start (decisions 693, 711, 852, 857; ER-12, ER-21, ER-62). One generic
-//! check for a class seen again and again: **a wall clock decides whether a test passes or a start succeeds**, so a busy machine turns
-//! it red (the sccache probe's 300 ms, the network stall guard, the browser watch, the ipc launch). Older partial checks each read one
-//! name list; this one reads the shape. It is meant to replace C30, C71's Rust half and C193's test half.
+//! C201: no real clock decides a Rust test's verdict (decisions 693, 711, 852, 857; ER-12, ER-21, ER-62). One generic check for a class
+//! seen again and again: **a wall clock decides whether a test passes**, so a busy machine turns it red (the sccache probe's 300 ms, the
+//! network stall guard, the browser watch, the ipc launch). Older partial checks each read one name list; this one reads the shape. It is
+//! meant to replace C30, C71's Rust half and C193's test half.
 //!
 //! **Blocks from day one** (`Mode::Gate`, ER-41): no report-only entry and no baseline. `areas` lists only areas that are at zero.
 //!
 //! Read: the Rust test code of the files in scope (a file under a `tests` folder or named `tests.rs` or `*_tests.rs`, and the
-//! `#[cfg(test)]` items of any other file), comments and string insides masked. The unit is the **function**: a function is read
-//! line by line only when it touches the real world (a word of the built-in list: threads, sockets, processes, `Instant::now`,
-//! `SystemClock`, real sleeps; plus `real_world_also` of the config; or a call to a function of the same file that does) and does not
-//! run on a clock port (a word of `fake_clock`, matched as a whole word so `SystemClock` is not `Clock`, and no real clock call in it).
-//! A pure judge that takes a `Duration` as data and no clock has no real-world word and needs no marker. One finding per line:
-//! - **R1** a `Duration` built from a literal (`Duration::from_millis(300)`) or from a name bound to one in the same file on a line
-//!   that is not a binding or an assertion: a time limit of the test's own that reaches a call, a field or a builder.
+//! `#[cfg(test)]` items of any other file), comments and string insides masked. The unit is the **function**.
+//! - In an integration-test file (`tests/` folder) every function is read line by line, except one that runs on a clock port (a word of
+//!   `fake_clock`, whole word, so `SystemClock` is not `Clock`, and no real clock call in it) or that carries a marker.
+//! - In a `#[cfg(test)]` item of a source file a function is read only when it touches the real world (a std word: threads, sockets,
+//!   processes, `Instant::now`, `SystemClock`, real sleeps; a word of `real_world_also`; or a call to a function of the same file that
+//!   does, or that such a function calls), so a pure judge in a unit test that takes a `Duration` as data needs no marker.
+//!
+//! One finding per line:
+//! - **R1** a `Duration` built from a literal (`Duration::from_millis(300)`) or from a name bound to one in the same file, outside an
+//!   assertion and a binding: a time limit of the test's own that reaches a call, a field or a builder.
 //! - **R2** a duration string (`"60s"`, `"--timeout=5s"`) given to a program on such a line.
-//! - **R3** `.elapsed()`, `duration_since` or `Instant::now() -` on a line that does not print: elapsed time in a verdict.
+//! - **R3** `.elapsed()`, `duration_since` or `Instant::now() -` outside a print call and outside the message arguments of an assertion,
+//!   a `panic!` or a `format!`: elapsed time in a verdict.
 //! - **R4** `thread::sleep(`: a real sleep.
 //! - **R5** `let _ =` over `wait_timeout`, `recv_timeout` or `*_within(`: a wait result thrown away.
-//! - **R6** (program code, whole tree) a start judged by hand: `HangWatch::new(` in a file that speaks of starting (`start_`, `Start`)
-//!   and not of `StartJudge`, or `accept_while(` / `.start_timeout =` given a `Duration` literal. A start is judged only by
-//!   `paddock_proc::StartJudge` (a child that is paused waits, a spinning one is told from an idle one); `HangWatch` is for a command
-//!   that already runs.
 //!
-//! Blind spots (a finding is a place to read; a miss is a function with none of the words): a limit passed through a helper in another
-//! file, a value computed at run time (`limit * 2`), a Duration inside a macro other than the assert forms, a real-world start the word
-//! lists do not name.
+//! Blind spots (a finding is a place to read; a miss is a function the reading skips): a limit passed through a helper in another file, a
+//! value computed at run time (`limit * 2`), a Duration inside a macro other than the print and assert forms, and, in a source file's
+//! `#[cfg(test)]` items, a real-world start the word lists do not name. A product-code start judged by hand is not read here.
 //!
-//! **Exempt:** a line with a hang-guard word (default `HANG_GUARD`), a fake-clock word, `Duration::ZERO` and `Duration::MAX`, and a
-//! line carrying `// clock: expires — <the peer that never answers>` (the expiry is the subject of the test) or
-//! `// clock: data — <why>` on it or on the line above; the same marker on the lines directly above a function, or on its signature
-//! line, covers the function (the reason is read by the reviewer).
+//! **Marker:** `// clock: expires — <the peer that never answers>` (the expiry is the subject of the test), `// clock: data — <why>` (the
+//! value is data, not a limit) or `// clock: absence — <what must not happen>` (a wait that can only pass vacuously when slow). The text
+//! after the dash is required: a marker without it is no marker. A marker covers its line, the comment block directly above the line, and
+//! the line above; on a function's signature line or in the comment and attribute lines directly above it, it covers the function.
+//! **Exempt:** a line with a hang-guard word (`hang_guard` of the config), a fake-clock word, `Duration::ZERO` and `Duration::MAX`.
 //!
-//! **Config** is `conformance/c201.toml`, optional: `areas` (path prefixes; default the whole tree), `hang_guard`, `fake_clock` (the one
-//! list of clock-port words), `real_world_also`. No path of one repository is in the code (ER-62). Rust host only.
+//! **Config** is `conformance/c201.toml`, optional: `areas` (path prefixes; default the whole tree), `hang_guard` (the words that mark a
+//! hang bound), `fake_clock` (the one list of clock-port words), `real_world_also`, `fix` (the advice a finding carries). No path or name
+//! of one repository is in the code (ER-62). Rust host only.
 
 use super::finding::Finding;
 use super::jsre::rx;
@@ -43,20 +45,30 @@ use paddock_repo_graph::model::os::is_test_file;
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// The rule field: docs/rules.md rule 109's neighbour for tests; the clock rules of decision 852 (number given when the train lands).
+/// The rule field: the clock rules of decision 852 (number given when the train lands).
 const RULE: u32 = 852;
 
 /// The config file, relative to the root.
 pub const CONFIG: &str = "conformance/c201.toml";
 
-const FIX: &str = "Judge by progress or an event, not a wall clock (ER-12): a hang bound is `paddock_testkit::HANG_GUARD`, time a test drives is a manual clock; a limit the test needs to run out carries `// clock: expires — <the peer that never answers>`.";
+/// The advice of a finding when the config has no `fix`.
+const FIX: &str = "Judge by progress or an event, not a wall clock (ER-12); a limit the test needs to run out carries `// clock: expires — <the peer that never answers>`.";
 
 static LITERAL: LazyLock<Regex> = LazyLock::new(|| rx(r"Duration::(from_(secs|millis|micros|nanos|secs_f64|secs_f32|mins|hours)|new)\("));
 static DURATION_STRING: LazyLock<Regex> = LazyLock::new(|| rx(r#""(?:--?[A-Za-z-]+[= ])?[0-9]+(?:\.[0-9]+)?(?:ms|s|m|h)""#));
 static FN_NAME: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)"));
+static FN_ITEM: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:pub(?:\([a-z: ]+\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\s+[A-Za-z_]"));
 static BINDING: LazyLock<Regex> = LazyLock::new(|| {
     rx(
         r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static|let(?:\s+mut)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[^=]+)?=\s*Duration::(from_|new\()",
+    )
+});
+/// A marker with its reason: the dash and some text after it are part of it.
+static MARKER: LazyLock<Regex> = LazyLock::new(|| rx(r"//\s*clock: (?:expires|data|absence) — \S"));
+/// A macro whose call is printing or asserting.
+static MACRO: LazyLock<Regex> = LazyLock::new(|| {
+    rx(
+        r"\b(e?print(?:ln)?|format|panic|write(?:ln)?|unreachable|todo|unimplemented|(?:debug_)?assert(?:_eq|_ne)?)!\s*\(|\blog::[a-z]+!\s*\(",
     )
 });
 
@@ -65,12 +77,14 @@ static BINDING: LazyLock<Regex> = LazyLock::new(|| {
 pub struct Settings {
     /// Path prefixes the check reads; empty means the whole tree.
     pub areas: Vec<String>,
-    /// Words that mark a hang bound (replaces the default).
-    pub hang_guard: Option<Vec<String>>,
+    /// Words that mark a hang bound; none means no word is one.
+    pub hang_guard: Vec<String>,
     /// Words that mark a clock the test drives (replaces the default).
     pub fake_clock: Option<Vec<String>>,
     /// Words that mark a function as touching the real world, besides the built-in std ones (threads, sockets, processes, real clocks).
     pub real_world_also: Vec<String>,
+    /// The advice a finding carries (replaces the default).
+    pub fix: Option<String>,
 }
 
 impl Settings {
@@ -94,20 +108,22 @@ impl Settings {
         };
         if let Some(k) = table
             .keys()
-            .find(|k| !["areas", "hang_guard", "fake_clock", "real_world_also"].contains(&k.as_str()))
+            .find(|k| !["areas", "hang_guard", "fake_clock", "real_world_also", "fix"].contains(&k.as_str()))
         {
             return Err(format!("{CONFIG}: unknown key `{k}`"));
         }
+        let fix = match table.get("fix") {
+            None => None,
+            Some(toml::Value::String(s)) => Some(s.clone()),
+            Some(_) => return Err(format!("{CONFIG}: `fix` is a string")),
+        };
         Ok(Settings {
             areas: list("areas")?.unwrap_or_default(),
-            hang_guard: list("hang_guard")?,
+            hang_guard: list("hang_guard")?.unwrap_or_default(),
             fake_clock: list("fake_clock")?,
             real_world_also: list("real_world_also")?.unwrap_or_default(),
+            fix,
         })
-    }
-
-    fn hang(&self) -> Vec<String> {
-        self.hang_guard.clone().unwrap_or_else(|| vec!["HANG_GUARD".into()])
     }
 
     fn fake(&self) -> Vec<String> {
@@ -120,31 +136,28 @@ impl Settings {
     }
 
     fn real(&self) -> Vec<String> {
-        {
-            let mut all: Vec<String> = [
-                "thread::spawn",
-                "thread::scope",
-                "thread::sleep",
-                ".spawn(",
-                "TcpStream",
-                "TcpListener",
-                "UdpSocket",
-                "UnixStream",
-                "UnixListener",
-                "Command::new",
-                "Instant::now",
-                "SystemTime::now",
-                "SystemClock",
-                "wait_timeout",
-                "recv_timeout",
-                "HangWatch",
-            ]
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
-            all.extend(self.real_world_also.iter().cloned());
-            all
-        }
+        let mut all: Vec<String> = [
+            "thread::spawn",
+            "thread::scope",
+            "thread::sleep",
+            ".spawn(",
+            "TcpStream",
+            "TcpListener",
+            "UdpSocket",
+            "UnixStream",
+            "UnixListener",
+            "Command::new",
+            "Instant::now",
+            "SystemTime::now",
+            "SystemClock",
+            "wait_timeout",
+            "recv_timeout",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        all.extend(self.real_world_also.iter().cloned());
+        all
     }
 
     fn in_scope(&self, rel: &str) -> bool {
@@ -165,19 +178,41 @@ pub enum Rule {
     R4,
     /// A discarded wait result.
     R5,
-    /// A start judged by hand in program code: a hang detector over a child that has not connected yet, or an accept deadline of
-    /// a literal duration. A start is judged only by the one start judge (`StartJudge`, ADR 0031).
-    R6,
 }
 
+/// Whether line `i` carries a marker: on it, on the line above, or in the comment block directly above.
 fn marked(raw: &[&str], i: usize) -> bool {
-    let has = |l: &str| l.contains("// clock: expires") || l.contains("// clock: data");
-    has(raw[i]) || (i > 0 && has(raw[i - 1]))
+    if MARKER.is_match(raw[i]) || (i > 0 && MARKER.is_match(raw[i - 1])) {
+        return true;
+    }
+    let mut k = i;
+    while k > 0 && raw[k - 1].trim_start().starts_with("//") {
+        k -= 1;
+        if MARKER.is_match(raw[k]) {
+            return true;
+        }
+    }
+    false
 }
 
-fn is_assertion(m: &str) -> bool {
-    let t = m.trim_start();
-    t.starts_with("assert") || t.starts_with("debug_assert")
+/// A function carries a marker on its own signature line or on the attribute and comment lines directly above it.
+fn fn_marked(raw: &[&str], start: usize) -> bool {
+    if MARKER.is_match(raw[start]) {
+        return true;
+    }
+    let mut i = start;
+    while i > 0 {
+        let t = raw[i - 1].trim_start();
+        if t.starts_with("#[") || t.starts_with("//") {
+            if MARKER.is_match(t) {
+                return true;
+            }
+            i -= 1;
+        } else {
+            break;
+        }
+    }
+    false
 }
 
 fn has_word(line: &str, word: &str) -> bool {
@@ -195,13 +230,54 @@ fn has_word(line: &str, word: &str) -> bool {
     false
 }
 
+/// The byte ranges of the masked text inside macro calls: `(printing, asserting)`. Printing: every argument of a print, format, panic
+/// or log call, and the message arguments of an assertion (after its condition, or after its two compared values). Asserting: the whole
+/// call of an assertion.
+fn macro_regions(masked: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    let b = masked.as_bytes();
+    let (mut printing, mut asserting) = (Vec::new(), Vec::new());
+    for c in MACRO.captures_iter(masked) {
+        let whole = c.get(0).map(|m| m.end()).unwrap_or(0);
+        let name = c.get(1).map(|m| m.as_str()).unwrap_or("log");
+        let (mut depth, mut commas, mut end) = (1usize, Vec::new(), None);
+        for (k, &ch) in b.iter().enumerate().skip(whole) {
+            match ch {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(k);
+                        break;
+                    }
+                }
+                b',' if depth == 1 => commas.push(k),
+                _ => {}
+            }
+        }
+        let Some(end) = end else { continue };
+        if name.contains("assert") {
+            asserting.push((whole, end));
+            let skip = if name.ends_with("_eq") || name.ends_with("_ne") { 2 } else { 1 };
+            if let Some(&at) = commas.get(skip - 1) {
+                printing.push((at, end));
+            }
+        } else {
+            printing.push((whole, end));
+        }
+    }
+    (printing, asserting)
+}
+
+fn within(regions: &[(usize, usize)], at: usize) -> bool {
+    regions.iter().any(|&(a, b)| at >= a && at < b)
+}
+
 /// The line spans (0-based, inclusive) of the outermost `fn` items of the masked text, by brace matching. A signature that ends in `;` has none.
 fn fn_spans(m: &[&str]) -> Vec<(usize, usize)> {
-    static FN: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*(?:pub(?:\([a-z: ]+\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\s+[A-Za-z_]"));
     let mut out = Vec::new();
     let mut i = 0;
     while i < m.len() {
-        if !FN.is_match(m[i]) {
+        if !FN_ITEM.is_match(m[i]) {
             i += 1;
             continue;
         }
@@ -237,147 +313,6 @@ fn fn_spans(m: &[&str]) -> Vec<(usize, usize)> {
     out
 }
 
-/// The 1-based lines of test code in `text` that let a real clock decide, with the rule. `test_file`: the whole file is test code.
-///
-/// Per function: a test function that touches the real world (a word of `real_world`) and does not run on a clock port (a word of
-/// `fake_clock` and no real clock call) is read line by line; every other function is not (a pure judge that takes a `Duration` as data
-/// and no clock needs no marker).
-pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rule)> {
-    let masked = mask(text);
-    let production = production_lines(text);
-    let m: Vec<&str> = masked.split('\n').collect();
-    let raw: Vec<&str> = text.split('\n').collect();
-    let n = m.len().min(raw.len());
-    let (hang, fake, real) = (settings.hang(), settings.fake(), settings.real());
-    let test_line = |i: usize| test_file || (!m[i].trim().is_empty() && production[i].trim().is_empty());
-    // The names a literal Duration is bound to in test code of this file.
-    let mut names: Vec<(String, usize)> = Vec::new();
-    for (i, line) in m.iter().enumerate().take(n) {
-        if test_line(i)
-            && !marked(&raw, i)
-            && let Some(c) = BINDING.captures(line)
-            && !hang.iter().any(|h| line.contains(h.as_str()))
-        {
-            names.push((c[1].to_string(), i));
-        }
-    }
-    let mut out = Vec::new();
-    let speaks_of_start = masked.contains("start_") || masked.contains("Start");
-    let has_judge = masked.contains("StartJudge");
-    // R6 reads program code.
-    for (i, &l) in m.iter().enumerate().take(n) {
-        if !test_line(i) && !l.trim().is_empty() && !marked(&raw, i) {
-            let by_hand = (l.contains("HangWatch::new(") && speaks_of_start && !has_judge)
-                || ((l.contains("accept_while(") || l.contains(".start_timeout =")) && LITERAL.is_match(l));
-            if by_hand {
-                out.push((i + 1, Rule::R6));
-            }
-        }
-    }
-    let spans = fn_spans(&m[..n]);
-    let bodies: Vec<String> = spans.iter().map(|&(a, b)| m[a..=b].join("\n")).collect();
-    let names_of: Vec<Option<String>> = spans
-        .iter()
-        .map(|&(a, _)| FN_NAME.captures(m[a]).map(|c| c[1].to_string()))
-        .collect();
-    // A function touches the real world by a word of its own, or by calling a function of this file that does (a helper that
-    // starts a server); repeated until nothing is added.
-    let mut touches: Vec<bool> = bodies.iter().map(|b| real.iter().any(|w| b.contains(w.as_str()))).collect();
-    loop {
-        let mut changed = false;
-        for k in 0..spans.len() {
-            if touches[k] {
-                continue;
-            }
-            let calls = (0..spans.len()).any(|j| {
-                touches[j]
-                    && j != k
-                    && names_of[j]
-                        .as_deref()
-                        .is_some_and(|nm| bodies[k].match_indices(nm).any(|(at, _)| calls_at(&bodies[k], at, nm)))
-            });
-            if calls {
-                touches[k] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    let exempt: Vec<bool> = spans
-        .iter()
-        .enumerate()
-        .map(|(k, &(start, _))| {
-            let body = &bodies[k];
-            let real_clock = ["Instant::now", "SystemTime::now", "SystemClock", "thread::sleep"]
-                .iter()
-                .any(|w| body.contains(w));
-            !test_line(start) || fn_marked(&raw, start) || (fake.iter().any(|f| has_fake(body, f)) && !real_clock)
-        })
-        .collect();
-    // What a real-world function calls is read too: a limits helper (`fn quick() -> Limits`) hands its literals to the real world.
-    let mut active: Vec<bool> = (0..spans.len()).map(|k| touches[k] && !exempt[k]).collect();
-    loop {
-        let mut changed = false;
-        for k in 0..spans.len() {
-            if !active[k] {
-                continue;
-            }
-            for j in 0..spans.len() {
-                if active[j] || exempt[j] || j == k {
-                    continue;
-                }
-                if names_of[j]
-                    .as_deref()
-                    .is_some_and(|nm| bodies[k].match_indices(nm).any(|(at, _)| calls_at(&bodies[k], at, nm)))
-                {
-                    active[j] = true;
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    for (k, &(start, end)) in spans.iter().enumerate() {
-        if !active[k] {
-            continue;
-        }
-        for i in start..=end {
-            if !test_line(i) || m[i].trim().is_empty() || marked(&raw, i) {
-                continue;
-            }
-            let l = m[i];
-            if hang.iter().any(|h| l.contains(h.as_str())) || fake.iter().any(|f| has_fake(l, f)) {
-                continue;
-            }
-            let printing = ["println!", "eprintln!", "print!", "eprint!", "format!", "log::"]
-                .iter()
-                .any(|p| l.contains(p));
-            if l.contains("thread::sleep(") {
-                out.push((i + 1, Rule::R4));
-            } else if l.contains("let _ =") && ["wait_timeout", "recv_timeout", "_within("].iter().any(|w| l.contains(w)) {
-                out.push((i + 1, Rule::R5));
-            } else if !printing && (l.contains(".elapsed()") || l.contains("duration_since") || l.contains("Instant::now() -")) {
-                out.push((i + 1, Rule::R3));
-            } else if !is_assertion(l) && BINDING.captures(l).is_none() {
-                let literal = LITERAL.is_match(&l.replace("Duration::ZERO", "").replace("Duration::MAX", ""));
-                let through_name = names.iter().any(|(n, at)| *at != i && has_word(l, n));
-                if literal || through_name {
-                    out.push((i + 1, Rule::R1));
-                } else if !printing && DURATION_STRING.is_match(raw[i]) {
-                    out.push((i + 1, Rule::R2));
-                }
-            }
-        }
-    }
-    out.sort_unstable_by_key(|(l, _)| *l);
-    out.dedup();
-    out
-}
-
 /// Whether `name` at byte `at` of `body` is a call: a whole word followed by `(`.
 fn calls_at(body: &str, at: usize, name: &str) -> bool {
     let before = body[..at].chars().next_back();
@@ -394,25 +329,137 @@ fn has_fake(text: &str, word: &str) -> bool {
     }
 }
 
-/// A function carries a marker on its own signature line or on the attribute and comment lines directly above it.
-fn fn_marked(raw: &[&str], start: usize) -> bool {
-    let has = |l: &str| l.contains("// clock: expires") || l.contains("// clock: data");
-    if has(raw[start]) {
-        return true;
+/// The 1-based lines of test code in `text` that let a real clock decide, with the rule. `test_file`: the whole file is test code.
+pub fn scan(text: &str, test_file: bool, settings: &Settings) -> Vec<(usize, Rule)> {
+    let masked = mask(text);
+    let production = production_lines(text);
+    let m: Vec<&str> = masked.split('\n').collect();
+    let raw: Vec<&str> = text.split('\n').collect();
+    let n = m.len().min(raw.len());
+    let (fake, real) = (settings.fake(), settings.real());
+    let hang = &settings.hang_guard;
+    let test_line = |i: usize| test_file || (!m[i].trim().is_empty() && production[i].trim().is_empty());
+    let (printing, asserting) = macro_regions(&masked);
+    let mut starts = Vec::with_capacity(n);
+    let mut at = 0;
+    for l in &m {
+        starts.push(at);
+        at += l.len() + 1;
     }
-    let mut i = start;
-    while i > 0 {
-        let t = raw[i - 1].trim_start();
-        if t.starts_with("#[") || t.starts_with("//") {
-            if has(t) {
-                return true;
+    // The names a literal Duration is bound to in test code of this file.
+    let mut names: Vec<(String, usize)> = Vec::new();
+    for (i, line) in m.iter().enumerate().take(n) {
+        if test_line(i)
+            && !marked(&raw, i)
+            && let Some(c) = BINDING.captures(line)
+            && !hang.iter().any(|h| line.contains(h.as_str()))
+        {
+            names.push((c[1].to_string(), i));
+        }
+    }
+    let spans = fn_spans(&m[..n]);
+    let bodies: Vec<String> = spans.iter().map(|&(a, b)| m[a..=b].join("\n")).collect();
+    let names_of: Vec<Option<String>> = spans
+        .iter()
+        .map(|&(a, _)| FN_NAME.captures(m[a]).map(|c| c[1].to_string()))
+        .collect();
+    let calls = |k: usize, j: usize| {
+        names_of[j]
+            .as_deref()
+            .is_some_and(|nm| bodies[k].match_indices(nm).any(|(at, _)| calls_at(&bodies[k], at, nm)))
+    };
+    let exempt: Vec<bool> = spans
+        .iter()
+        .enumerate()
+        .map(|(k, &(start, _))| {
+            let body = &bodies[k];
+            let real_clock = ["Instant::now", "SystemTime::now", "SystemClock", "thread::sleep"]
+                .iter()
+                .any(|w| body.contains(w));
+            !test_line(start) || fn_marked(&raw, start) || (fake.iter().any(|f| has_fake(body, f)) && !real_clock)
+        })
+        .collect();
+    let mut active: Vec<bool> = if test_file {
+        // An integration-test file: every function is read.
+        exempt.iter().map(|e| !e).collect()
+    } else {
+        // A source file's test items: a function that touches the real world, by a word of its own or by calling a function of this
+        // file that does (a helper that starts a server), repeated until nothing is added.
+        let mut touches: Vec<bool> = bodies.iter().map(|b| real.iter().any(|w| b.contains(w.as_str()))).collect();
+        loop {
+            let mut changed = false;
+            for k in 0..spans.len() {
+                if !touches[k] && (0..spans.len()).any(|j| touches[j] && j != k && calls(k, j)) {
+                    touches[k] = true;
+                    changed = true;
+                }
             }
-            i -= 1;
-        } else {
+            if !changed {
+                break;
+            }
+        }
+        (0..spans.len()).map(|k| touches[k] && !exempt[k]).collect()
+    };
+    // What a read function calls is read too: a limits helper (`fn quick() -> Limits`) hands its literals to the real world.
+    loop {
+        let mut changed = false;
+        for k in 0..spans.len() {
+            if !active[k] {
+                continue;
+            }
+            for j in 0..spans.len() {
+                if !active[j] && !exempt[j] && j != k && calls(k, j) {
+                    active[j] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
             break;
         }
     }
-    false
+    let mut out = Vec::new();
+    for (k, &(start, end)) in spans.iter().enumerate() {
+        if !active[k] {
+            continue;
+        }
+        for i in start..=end {
+            if !test_line(i) || m[i].trim().is_empty() || marked(&raw, i) {
+                continue;
+            }
+            let l = m[i];
+            if hang.iter().any(|h| l.contains(h.as_str())) || fake.iter().any(|f| has_fake(l, f)) {
+                continue;
+            }
+            let first = starts[i] + (l.len() - l.trim_start().len());
+            let in_print = within(&printing, first);
+            let outside = |pat: &str, regions: &[(usize, usize)]| l.match_indices(pat).any(|(p, _)| !within(regions, starts[i] + p));
+            if l.contains("thread::sleep(") {
+                out.push((i + 1, Rule::R4));
+            } else if l.contains("let _ =") && ["wait_timeout", "recv_timeout", "_within("].iter().any(|w| l.contains(w)) {
+                out.push((i + 1, Rule::R5));
+            } else if [".elapsed()", "duration_since", "Instant::now() -"]
+                .iter()
+                .any(|p| outside(p, &printing))
+            {
+                out.push((i + 1, Rule::R3));
+            } else if BINDING.captures(l).is_none() {
+                let clean = l
+                    .replace("Duration::ZERO", "Duration::ZER0")
+                    .replace("Duration::MAX", "Duration::MA_");
+                let literal = LITERAL.find_iter(&clean).any(|f| !within(&asserting, starts[i] + f.start()));
+                let through_name = !within(&asserting, first) && names.iter().any(|(nm, at)| *at != i && has_word(l, nm));
+                if literal || through_name {
+                    out.push((i + 1, Rule::R1));
+                } else if !in_print && !within(&asserting, first) && DURATION_STRING.is_match(raw[i]) {
+                    out.push((i + 1, Rule::R2));
+                }
+            }
+        }
+    }
+    out.sort_unstable_by_key(|(l, _)| *l);
+    out.dedup();
+    out
 }
 
 fn read(rel: &str) -> bool {
@@ -456,7 +503,11 @@ impl Check for C201 {
         let bad = "#[test]\nfn t() {\n    let l = Limits { probe: Duration::from_millis(300), ..quick() };\n    std::thread::sleep(std::time::Duration::from_secs(1));\n    let _ = rx.recv_timeout(w);\n    assert!(t.elapsed() < w);\n}\n";
         let good = "#[test]\nfn t() {\n    let l = Limits { probe: HANG_GUARD, ..quick() };\n    // clock: expires — a peer that never answers\n    let m = Limits { probe: Duration::from_millis(50), ..quick() };\n    clock.advance(Duration::from_secs(5));\n}\n";
         Control {
-            files: vec![("crates/a/tests/it/bad.rs", bad), ("crates/b/tests/it/good.rs", good)],
+            files: vec![
+                ("conformance/c201.toml", "hang_guard = [\"HANG_GUARD\"]\n"),
+                ("crates/a/tests/it/bad.rs", bad),
+                ("crates/b/tests/it/good.rs", good),
+            ],
             expect: vec![
                 ("crates/a/tests/it/bad.rs", 3),
                 ("crates/a/tests/it/bad.rs", 4),
@@ -502,7 +553,6 @@ impl Check for C201 {
                     Rule::R3 => "elapsed time decides a test's verdict",
                     Rule::R4 => "a real sleep in a test",
                     Rule::R5 => "a wait result is thrown away",
-                    Rule::R6 => "a start is judged by hand: use paddock_proc::StartJudge (ADR 0031)",
                 };
                 findings.push(Finding::error(
                     "C201",
@@ -510,7 +560,7 @@ impl Check for C201 {
                     f,
                     line,
                     format!("{what}: a busy machine turns it red"),
-                    FIX,
+                    settings.fix.as_deref().unwrap_or(FIX),
                 ));
             }
         }
@@ -530,26 +580,62 @@ impl Check for C201 {
 mod tests {
     use super::*;
 
+    fn settings() -> Settings {
+        Settings {
+            hang_guard: vec!["HANG_GUARD".into()],
+            ..Settings::default()
+        }
+    }
+
+    /// An integration-test file: every function is read.
     fn hits(text: &str) -> Vec<(usize, Rule)> {
-        scan(text, true, &Settings::default())
+        scan(text, true, &settings())
+    }
+
+    /// The `#[cfg(test)]` items of a source file: a function is read when it touches the real world.
+    fn unit_hits(text: &str) -> Vec<(usize, Rule)> {
+        scan(text, false, &settings())
     }
 
     #[test]
-    fn a_literal_limit_in_a_field_a_call_and_a_bound_name_is_r1_in_a_function_that_touches_the_real_world() {
-        let t = "fn t() {\n    let s = TcpStream::connect(a);\n    let l = Limits { probe: Duration::from_millis(300) };\n    run(Duration::from_secs(5));\n    const W: Duration = Duration::from_secs(2);\n    run(W);\n}\n";
-        assert_eq!(hits(t), vec![(3, Rule::R1), (4, Rule::R1), (6, Rule::R1)]);
+    fn every_function_of_an_integration_test_file_is_read() {
+        let t = "fn t() {\n    let l = Limits { probe: Duration::from_millis(300) };\n    run(Duration::from_secs(5));\n    const W: Duration = Duration::from_secs(2);\n    run(W);\n}\n";
+        assert_eq!(hits(t), vec![(2, Rule::R1), (3, Rule::R1), (5, Rule::R1)]);
     }
 
     #[test]
-    fn a_pure_judge_that_takes_a_duration_as_data_needs_no_marker() {
-        let t = "fn t() {\n    let s = backoff(3, Duration::from_secs(1));\n    run(Duration::from_millis(5));\n}\n";
-        assert!(hits(t).is_empty(), "{:?}", hits(t));
+    fn a_pure_judge_in_a_unit_test_item_needs_no_marker() {
+        let t = "#[cfg(test)]\nmod tests {\n    fn t() {\n        let s = backoff(3, Duration::from_secs(1));\n        run(Duration::from_millis(5));\n    }\n    fn u() {\n        let s = TcpStream::connect(a);\n        run(Duration::from_millis(5));\n    }\n}\n";
+        assert_eq!(unit_hits(t), vec![(9, Rule::R1)]);
     }
 
     #[test]
     fn assertions_zero_hang_guard_fake_clocks_and_markers_are_not_findings() {
-        let t = "fn t() {\n    let s = TcpStream::connect(a);\n    assert_eq!(d, Duration::from_secs(1));\n    run(Duration::ZERO);\n    run(HANG_GUARD);\n    clock.advance(Duration::from_secs(9));\n    // clock: expires — the peer is silent\n    run(Duration::from_millis(50));\n    run(Duration::from_secs(3)); // clock: data — a size\n}\n";
+        let t = "fn t() {\n    assert_eq!(d, Duration::from_secs(1));\n    assert!(\n        matches!(s, Retrying { after } if after == Duration::from_secs(2)),\n    );\n    run(Duration::ZERO);\n    run(HANG_GUARD);\n    clock.advance(Duration::from_secs(9));\n    // clock: expires — the peer is silent\n    run(Duration::from_millis(50));\n    run(Duration::from_secs(3)); // clock: data — a size\n}\n";
         assert!(hits(t).is_empty(), "{:?}", hits(t));
+    }
+
+    #[test]
+    fn a_marker_covers_the_comment_block_above_its_line() {
+        let t = "fn t() {\n    // clock: expires — the peer never answers\n    // (a second line of the reason)\n    run(Duration::from_millis(50));\n}\n";
+        assert!(hits(t).is_empty(), "{:?}", hits(t));
+        let gap = "fn t() {\n    // clock: expires — the peer never answers\n    let x = 1;\n    run(Duration::from_millis(50));\n}\n";
+        assert_eq!(hits(gap), vec![(4, Rule::R1)]);
+    }
+
+    #[test]
+    fn a_marker_needs_its_reason() {
+        for bare in [
+            "// clock: expires",
+            "// clock: expires —",
+            "// clock: data - a size",
+            "// clock: absence",
+        ] {
+            let t = format!("fn t() {{\n    {bare}\n    run(Duration::from_millis(50));\n}}\n");
+            assert_eq!(hits(&t), vec![(3, Rule::R1)], "{bare}");
+        }
+        let t = "fn t() {\n    // clock: absence — the child must not run on\n    std::thread::sleep(w);\n}\n";
+        assert!(hits(t).is_empty());
     }
 
     #[test]
@@ -569,59 +655,49 @@ mod tests {
     }
 
     #[test]
-    fn a_function_that_calls_a_helper_that_touches_the_real_world_does_too() {
-        let t = "fn serve() { let l = TcpListener::bind(a); }\nfn t() {\n    serve();\n    run(Duration::from_secs(3));\n}\nfn pure() {\n    run(Duration::from_secs(3));\n}\n";
-        assert_eq!(hits(t), vec![(4, Rule::R1)]);
-    }
-
-    #[test]
-    fn a_limits_helper_that_a_real_world_function_calls_is_read_too() {
-        let t = "fn quick() -> Limits {\n    Limits { probe: Duration::from_millis(1500) }\n}\nfn t() {\n    let s = TcpStream::connect(a);\n    run(quick());\n}\nfn unrelated() -> Limits {\n    Limits { probe: Duration::from_millis(7) }\n}\n";
-        assert_eq!(hits(t), vec![(2, Rule::R1)]);
+    fn in_a_unit_test_item_a_helper_that_touches_the_real_world_counts_and_a_limits_helper_is_read() {
+        let t = "#[cfg(test)]\nmod tests {\n    fn serve() { let l = TcpListener::bind(a); }\n    fn t() {\n        serve();\n        run(Duration::from_secs(3));\n    }\n    fn quick() -> Limits {\n        Limits { probe: Duration::from_millis(1500) }\n    }\n    fn u() {\n        let s = TcpStream::connect(a);\n        run(quick());\n    }\n    fn pure() {\n        run(Duration::from_secs(3));\n    }\n}\n";
+        assert_eq!(unit_hits(t), vec![(6, Rule::R1), (9, Rule::R1)]);
     }
 
     #[test]
     fn a_sleep_an_elapsed_compare_a_discarded_wait_and_a_duration_string_are_r4_r3_r5_r2() {
-        let t = "fn t() {\n    thread::sleep(w);\n    assert!(t.elapsed() < w);\n    let _ = cv.wait_timeout(g, w);\n    eprintln!(\"{:?}\", t.elapsed());\n    cmd.arg(\"60s\");\n}\n";
-        assert_eq!(hits(t), vec![(2, Rule::R4), (3, Rule::R3), (4, Rule::R5), (6, Rule::R2)]);
+        let t = "fn t() {\n    thread::sleep(w);\n    assert!(t.elapsed() < w);\n    let _ = cv.wait_timeout(g, w);\n    cmd.arg(\"60s\");\n}\n";
+        assert_eq!(hits(t), vec![(2, Rule::R4), (3, Rule::R3), (4, Rule::R5), (5, Rule::R2)]);
     }
 
     #[test]
-    fn a_start_judged_by_hand_in_program_code_is_r6() {
-        let hand = "fn launch() {\n    let mut w = HangWatch::new(limit, 0);\n    let start_timeout = limit;\n}\n";
-        assert_eq!(scan(hand, false, &Settings::default()), vec![(2, Rule::R6)]);
-        let judged = "fn launch() {\n    let j = StartJudge::new(p, \"x\");\n    let mut w = HangWatch::new(limit, 0);\n}\n";
-        assert!(scan(judged, false, &Settings::default()).is_empty());
-        let lit = "fn f() {\n    host.accept_while(pid, Duration::from_secs(15), &mut alive);\n}\n";
-        assert_eq!(scan(lit, false, &Settings::default()), vec![(2, Rule::R6)]);
-        let command = "fn run() {\n    let w = HangWatch::new(limit, 0);\n}\n";
-        assert!(
-            scan(command, false, &Settings::default()).is_empty(),
-            "a command that already runs is not a start"
-        );
+    fn elapsed_time_in_a_print_or_a_failure_message_is_not_a_verdict() {
+        let t = "fn t() {\n    eprintln!(\n        \"{:?}\",\n        t.elapsed()\n    );\n    assert!(\n        ok,\n        \"took {:?}\",\n        t.elapsed()\n    );\n    assert_eq!(a, b, \"{:?}\", t.elapsed());\n    panic!(\"{}\", t.elapsed());\n}\n";
+        assert!(hits(t).is_empty(), "{:?}", hits(t));
+        let cond = "fn t() {\n    assert!(t.elapsed() < w, \"{:?}\", t.elapsed());\n}\n";
+        assert_eq!(hits(cond), vec![(2, Rule::R3)]);
     }
 
     #[test]
     fn production_code_comments_and_strings_are_not_read() {
         let prod = "pub fn f() { run(Duration::from_secs(5)); }\n#[cfg(test)]\nmod tests {\n    fn t() {\n        let s = TcpStream::connect(a);\n        run(Duration::from_secs(5));\n    }\n}\n";
-        assert_eq!(scan(prod, false, &Settings::default()), vec![(6, Rule::R1)]);
-        let c = "fn t() {\n    let s = TcpStream::connect(a);\n    // run(Duration::from_secs(5));\n    let x = \"Duration::from_secs(5)\";\n}\n";
+        assert_eq!(scan(prod, false, &settings()), vec![(6, Rule::R1)]);
+        let c = "fn t() {\n    // run(Duration::from_secs(5));\n    let x = \"Duration::from_secs(5)\";\n}\n";
         assert!(hits(c).is_empty());
     }
 
     #[test]
-    fn the_config_narrows_the_areas_and_replaces_the_words() {
-        let s = Settings::parse("areas = [\"crates/a/\"]\nhang_guard = [\"BOUND\"]\nreal_world_also = [\"Rig::up\"]").unwrap();
+    fn the_config_holds_the_areas_the_words_and_the_advice() {
+        let s = Settings::parse("areas = [\"crates/a/\"]\nhang_guard = [\"BOUND\"]\nreal_world_also = [\"Rig::up\"]\nfix = \"use BOUND\"")
+            .unwrap();
         assert!(s.in_scope("crates/a/x.rs") && !s.in_scope("crates/b/x.rs"));
+        assert_eq!(s.fix.as_deref(), Some("use BOUND"));
+        assert!(scan("fn t() {\n    run(BOUND);\n}\n", true, &s).is_empty());
         assert_eq!(
-            scan("fn t() {\n    Rig::up();\n    run(Duration::from_secs(1));\n}\n", true, &s),
-            vec![(3, Rule::R1)]
+            scan(
+                "#[cfg(test)]\nmod t {\n    fn t() {\n        Rig::up();\n        run(Duration::from_secs(1));\n    }\n}\n",
+                false,
+                &s
+            ),
+            vec![(5, Rule::R1)]
         );
-        assert!(scan("fn t() {\n    Rig::up();\n    run(BOUND);\n}\n", true, &s).is_empty());
-        assert!(
-            scan("fn t() {\n    run(Duration::from_secs(1));\n}\n", true, &s).is_empty(),
-            "Rig::up is what starts the real world here"
-        );
-        assert!(Settings::parse("areaz = []").is_err() && Settings::parse("areas = 3").is_err());
+        assert!(Settings::parse("areaz = []").is_err() && Settings::parse("areas = 3").is_err() && Settings::parse("fix = 3").is_err());
+        assert!(Settings::default().hang_guard.is_empty(), "no word of one repository is built in");
     }
 }

@@ -10,6 +10,9 @@ areas = [
   "crates/paddock-plugin-host/tests/",
   "crates/paddock-chromium/tests/",
 ]
+# The words that mark a hang bound (the one value a test's wait is bounded by).
+hang_guard = ["HANG_GUARD"]
 fake_clock = ["Clock", "ManualClock", "FakeClock", "ManualPace", "TestSeams", ".advance(", ".wait_for_waiters("]
-# Names that start the real world in this repository's tests, besides the built-in std ones (threads, sockets, processes, real clocks).
+# Names that start the real world in a source file's test items, besides the built-in std ones (threads, sockets, processes, real clocks).
 real_world_also = ["Chromium::launch"]
+fix = "Judge by progress or an event, not a wall clock (ER-12): a hang bound is `paddock_testkit::HANG_GUARD`, time a test drives is a manual clock; a limit the test needs to run out carries `// clock: expires — <the peer that never answers>`, a value that is data `// clock: data — <why>`, a wait that can only pass vacuously `// clock: absence — <what must not happen>`."
