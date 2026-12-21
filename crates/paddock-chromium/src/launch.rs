@@ -941,7 +941,7 @@ impl Chromium {
         }
         if !exited {
             log::warn!(
-                "The browser did not quit within {grace:?} after Browser.close (answered: {:?}) and is ended",
+                "The browser did not quit within {grace:?} after Browser.close (answered within the grace: {:?}) and is ended",
                 self.close_answered
             );
         }
@@ -1047,8 +1047,9 @@ impl Chromium {
     }
 
     /// Whether the browser answered the last `Browser.close` that [`close_gracefully`](Self::close_gracefully) sent
-    /// (`None` when none was sent: the browser or its connection had ended already, or it quit when its last tab was closed). For a slow or forced close it tells
-    /// "the browser never took the request" from "it took it and was slow to exit".
+    /// (`None` when none was sent: the browser or its connection had ended already, or it quit when its last tab was closed).
+    /// `Some(false)` is "no answer within the time left of the grace": a late answer is not seen, so it does not mean the browser never
+    /// took the request (a starved machine spends the grace before the answer is heard).
     pub fn close_answered(&self) -> Option<bool> {
         self.close_answered
     }

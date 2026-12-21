@@ -406,6 +406,15 @@ fn helper_starts_come_from_the_browser_or_say_nothing() {
     );
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
     assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    // The answer through the real call path: the browser obeyed, and the call had the whole guard to hear it.
+    wait_until("the fake browser received Browser.close", || {
+        f.fake.calls().iter().any(|c| c == "Browser.close")
+    });
+    assert_eq!(
+        b.close_answered(),
+        Some(true),
+        "an obeying browser answers the close"
+    );
     assert!(
         matches!(b.helper_starts(), Err(Error::Closed)),
         "a closed browser is an error"
@@ -868,11 +877,11 @@ fn a_browser_that_ignores_close_is_ended_after_the_grace() {
 }
 
 /// The starved runner of run 11309 (job 82322) made deterministic: a grace that is already used up when `Browser.close` goes out, as when
-/// the thread was not scheduled for the whole grace. The browser then ends by force at once and the fake still receives the request
-/// (awaited on that condition, not on the clock); whether its answer got back inside the grace is not what this checks, and the old
-/// assertion `close_answered() == Some(true)` fails here every time.
+/// the thread was not scheduled for the whole grace. The close then has no time to be answered (`Some(false)`: no answer within the time
+/// left, which says nothing about whether the browser took the request) and the browser is ended by force at once. The old assertion
+/// `close_answered() == Some(true)` fails here every time, with the symptom of the run.
 #[test]
-fn a_close_with_no_time_left_still_reaches_the_browser_and_ends_it() {
+fn a_close_with_no_time_left_is_unanswered_and_ends_the_browser() {
     let f = Fixture::new(Mode::IgnoreClose, 1);
     let mut b = f.launch();
     let dir = b.profile_dir().to_path_buf();
