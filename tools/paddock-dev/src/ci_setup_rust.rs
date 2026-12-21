@@ -1187,6 +1187,18 @@ impl Step<'_> {
             expected.len(),
             workspace.display()
         ));
+        if lockfiles == 0 {
+            // Nothing can be verified, so nothing is linked and the lane's folder is left as it is (never wiped for want of a lockfile).
+            self.say(format!(
+                "::warning::cargo-downloads: no Cargo.lock below {} (GITHUB_WORKSPACE, else the current folder): the kept crates cannot be checked, so none is used and the folder is not linked; this job downloads into the container.",
+                workspace.display()
+            ));
+            self.summary_line(&format!(
+                "- cargo downloads (lane {lane}): NOT kept (no Cargo.lock below {})",
+                workspace.display()
+            ));
+            return;
+        }
         match crate::ci_cargo_downloads::keep(
             Path::new(mount),
             Path::new(&dir),

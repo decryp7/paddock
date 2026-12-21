@@ -76,13 +76,15 @@ pub struct Report {
     /// What [`verify_crates`] found in the kept folder after the link: crates whose hash is the lockfile's, those removed for a wrong
     /// hash, and those removed because no lockfile of the checkout names them.
     pub verified: Verified,
+    /// Milliseconds the check of the kept crates took (purge, adoption and hashing).
+    pub verify_ms: u128,
 }
 
 impl Report {
     /// The one fixed log line, in the shape of `cache-report:` (`key=value` words), for the job log and for a later reader.
     pub fn line(&self, lane: &str, dir: &str) -> String {
         format!(
-            "cargo-downloads: lane={lane} outcome={} crates={} mb={} adopted={} verified={} bad={} unnamed={} cap_mb={} dir={dir}",
+            "cargo-downloads: lane={lane} outcome={} crates={} mb={} adopted={} verified={} bad={} unnamed={} verify_ms={} cap_mb={} dir={dir}",
             self.outcome.word(),
             self.crates,
             self.bytes / 1_000_000,
@@ -90,6 +92,7 @@ impl Report {
             self.verified.ok,
             self.verified.bad,
             self.verified.unnamed,
+            self.verify_ms,
             CAP_BYTES / 1_000_000,
         )
     }
@@ -114,12 +117,28 @@ impl Report {
     }
 }
 
-/// Keeps Cargo's downloads of `cargo_home` in `kept` (a folder of the lane on `mount`): measures it, clears it when it is over `cap`,
-/// makes `kept/registry/{index,cache}` and links `cargo_home/registry/{index,cache}` to them. A real folder where a link belongs is
-/// what the job's own Cargo already downloaded (`./dev` built from source runs before this step): what the kept folder lacks is
-/// copied into it and the real folder is removed through [`crate::safe_remove`], so nothing downloaded is lost and the next job has
-/// it. `home` is the user's home, which a removal refuses to reach.
+/// Keeps Cargo's downloads of `cargo_home` in `kept` (a folder of the lane on `mount`). In this order, so that a failure leaves the job
+/// exactly as it was (no link, its own folders untouched, the job downloads into its container): (1) measure the folder and clear it
+/// when it is over `cap`; (2) make `kept/registry/{index,cache}` real folders and remove every entry in them that is not a regular file
+/// or a real folder ([`purge_non_regular`]); (3) copy into them what the job's own Cargo already downloaded (`./dev` built from source
+/// runs before this step) and the lane lacks; (4) hold every kept `.crate` against the lockfile hashes ([`verify_crates`]); (5) only
+/// then make `cargo_home/registry/{index,cache}` links to them, removing the job's real folders through [`crate::safe_remove`] (their
+/// files are in the kept folder by now). `home` is the user's home, which a removal refuses to reach.
 pub fn keep(mount: &Path, kept: &Path, cargo_home: &Path, cap: u64, home: Option<&Path>, expected: &Checksums) -> Result<Report, String> {
+    keep_bounded(mount, kept, cargo_home, cap, home, expected, ENTRY_BUDGET)
+}
+
+/// [`keep`] with its own bound on the entries the check reads (a test makes it small to make the check fail).
+pub fn keep_bounded(
+    mount: &Path,
+    kept: &Path,
+    cargo_home: &Path,
+    cap: u64,
+    home: Option<&Path>,
+    expected: &Checksums,
+    entries: u32,
+) -> Result<Report, String> {
+    let started = std::time::Instant::now();
     let registry = kept.join("registry");
     let (crates, bytes) = measure(&registry);
     let mut outcome = if crates > 0 { Outcome::Hit } else { Outcome::Miss };
@@ -127,26 +146,89 @@ pub fn keep(mount: &Path, kept: &Path, cargo_home: &Path, cap: u64, home: Option
         crate::safe_remove::remove_in_mount(mount, &registry, home).map_err(|e| format!("could not clear {} ({e})", registry.display()))?;
         outcome = Outcome::Cleared;
     }
-    for name in KEPT {
-        std::fs::create_dir_all(registry.join(name)).map_err(|e| format!("cannot make {}: {e}", registry.join(name).display()))?;
+    // A link is never followed: one where a folder of the lane belongs (a planted one) is removed, then the folder is made.
+    let mut purged = 0;
+    for dir in [kept.to_path_buf(), registry.clone(), registry.join("index"), registry.join("cache")] {
+        purged += ensure_real_dir(&dir)?;
     }
+    purged += purge_non_regular(&registry)?;
     let jobs_registry = cargo_home.join("registry");
     std::fs::create_dir_all(&jobs_registry).map_err(|e| format!("cannot make {}: {e}", jobs_registry.display()))?;
     let mut adopted = 0;
     for name in KEPT {
-        adopted += link(&jobs_registry.join(name), &registry.join(name), cargo_home, home)?;
+        let own = jobs_registry.join(name);
+        // Refused before anything is copied or linked: a file where a folder or a link belongs is not ours to remove.
+        if std::fs::symlink_metadata(&own).is_ok_and(|m| !m.is_dir() && !m.file_type().is_symlink()) {
+            return Err(format!("{} is a file, not a folder or a link", own.display()));
+        }
+        if std::fs::symlink_metadata(&own).is_ok_and(|m| m.is_dir()) {
+            let mut budget = ENTRY_BUDGET;
+            adopted += adopt(&own, &registry.join(name), &mut budget)
+                .map_err(|e| format!("cannot copy {} into {}: {e}", own.display(), registry.join(name).display()))?;
+        }
     }
     // Cargo does not look at a `.crate` it finds in `registry/cache` again: a file a cancelled job left cut short, or one a build script of
     // a branch run wrote, would be built from as it is by every later job of the lane (ER-51: a kept folder never turns an untrusted
     // entry into a trusted one). Each file is held against the hash the lockfiles of the checkout name before any build reads it.
-    let verified = verify_crates(&registry.join("cache"), expected)?;
+    let mut verified = verify_crates_bounded(&registry.join("cache"), expected, entries)?;
+    verified.bad += purged;
+    for name in KEPT {
+        link(&jobs_registry.join(name), &registry.join(name), cargo_home, home)?;
+    }
     Ok(Report {
         outcome,
         crates,
         bytes,
         adopted,
         verified,
+        verify_ms: started.elapsed().as_millis(),
     })
+}
+
+/// Makes `dir` a real folder: a link or a file at its place is removed (the link itself, never what it points to). Returns how many
+/// entries it removed (0 or 1).
+fn ensure_real_dir(dir: &Path) -> Result<u64, String> {
+    let removed = match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => 0,
+        Ok(_) => {
+            std::fs::remove_file(dir).map_err(|e| format!("cannot remove {} (not a real folder): {e}", dir.display()))?;
+            1
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+    };
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    Ok(removed)
+}
+
+/// The one walk of a kept folder: removes every entry below `dir` that is neither a regular file nor a real folder (a symbolic link,
+/// whether it points at a file, a folder or nothing; a socket; a device), and returns how many. The entry itself is removed and never
+/// followed, so what a link points at is not touched; real folders are entered, links to folders are not. Bounded; a folder that cannot
+/// be read or an entry that cannot be removed is an error: nothing unchecked stays.
+pub fn purge_non_regular(dir: &Path) -> Result<u64, String> {
+    let mut removed = 0;
+    let mut budget = ENTRY_BUDGET;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d)
+            .map_err(|e| format!("cannot read {}: {e}", d.display()))?
+            .flatten()
+        {
+            if budget == 0 {
+                return Err(format!("{} holds more than {ENTRY_BUDGET} entries", dir.display()));
+            }
+            budget -= 1;
+            let kind = e.file_type().map_err(|err| format!("cannot read {}: {err}", e.path().display()))?;
+            if kind.is_dir() {
+                stack.push(e.path());
+            } else if !kind.is_file() {
+                std::fs::remove_file(e.path())
+                    .map_err(|err| format!("cannot remove {} (not a regular file): {err}", e.path().display()))?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// The hashes the lockfiles name, by the file name Cargo gives the crate: `<name>-<version>.crate` to every `checksum` of a registry
@@ -196,7 +278,11 @@ pub fn lock_checksums(workspace: &Path) -> (Checksums, usize) {
 /// Adds the registry packages of one lockfile's text to `out`; `None` when the text is not a lockfile.
 fn parse_lock(text: &str, out: &mut Checksums) -> Option<()> {
     let table: toml::Table = text.parse().ok()?;
-    for package in table.get("package")?.as_array()? {
+    // A lockfile of a workspace with no dependency has no `package` array at all.
+    let Some(packages) = table.get("package").and_then(|p| p.as_array()) else {
+        return Some(());
+    };
+    for package in packages {
         let get = |k: &str| package.get(k).and_then(|v| v.as_str());
         let (Some(name), Some(version), Some(source), Some(sum)) = (get("name"), get("version"), get("source"), get("checksum")) else {
             continue;
@@ -225,8 +311,17 @@ pub struct Verified {
 /// do not match or that nothing names. One function for every kept package folder that Cargo reads (the shape a package cache keyed by
 /// lockfile hash reuses). A file that cannot be read or removed is an error: nothing unverified is left in the folder.
 pub fn verify_crates(cache: &Path, expected: &Checksums) -> Result<Verified, String> {
-    let mut v = Verified::default();
-    let mut budget = ENTRY_BUDGET;
+    verify_crates_bounded(cache, expected, ENTRY_BUDGET)
+}
+
+/// [`verify_crates`] with its own bound on the entries read (a test makes it small).
+pub fn verify_crates_bounded(cache: &Path, expected: &Checksums, entries: u32) -> Result<Verified, String> {
+    // A link named like a crate, or standing for a registry folder, is Cargo's to follow: it goes first, counted as a bad entry.
+    let mut v = Verified {
+        bad: purge_non_regular(cache)?,
+        ..Verified::default()
+    };
+    let mut budget = entries;
     let registries = std::fs::read_dir(cache).map_err(|e| format!("cannot read {}: {e}", cache.display()))?;
     for registry in registries.flatten() {
         if !registry.file_type().is_ok_and(|k| k.is_dir()) {
@@ -236,7 +331,7 @@ pub fn verify_crates(cache: &Path, expected: &Checksums) -> Result<Verified, Str
         for f in files.flatten() {
             let path = f.path();
             if budget == 0 {
-                return Err(format!("{} holds more than {ENTRY_BUDGET} entries", cache.display()));
+                return Err(format!("{} holds more than {entries} entries", cache.display()));
             }
             budget -= 1;
             if !f.file_type().is_ok_and(|k| k.is_file()) || path.extension().is_none_or(|x| x != "crate") {
@@ -264,20 +359,17 @@ pub fn verify_crates(cache: &Path, expected: &Checksums) -> Result<Verified, Str
     Ok(v)
 }
 
-/// Makes `link` a symbolic link to `target`; returns the `.crate` files adopted from a real folder that was at `link`.
-fn link(link: &Path, target: &Path, cargo_home: &Path, home: Option<&Path>) -> Result<u64, String> {
-    let mut adopted = 0;
+/// Makes `link` a symbolic link to `target`. A real folder at `link` is removed first (its files were copied into `target` already);
+/// a link to another place is replaced.
+fn link(link: &Path, target: &Path, cargo_home: &Path, home: Option<&Path>) -> Result<(), String> {
     match std::fs::symlink_metadata(link) {
         Ok(m) if m.file_type().is_symlink() => {
             if std::fs::read_link(link).is_ok_and(|t| t == target) {
-                return Ok(0);
+                return Ok(());
             }
             std::fs::remove_file(link).map_err(|e| format!("cannot replace the link {}: {e}", link.display()))?;
         }
         Ok(m) if m.is_dir() => {
-            let mut budget = ENTRY_BUDGET;
-            adopted =
-                adopt(link, target, &mut budget).map_err(|e| format!("cannot move {} into {}: {e}", link.display(), target.display()))?;
             crate::safe_remove::remove_in_mount(cargo_home, link, home)
                 .map_err(|e| format!("cannot remove {} after copying it ({e})", link.display()))?;
         }
@@ -285,8 +377,7 @@ fn link(link: &Path, target: &Path, cargo_home: &Path, home: Option<&Path>) -> R
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot read {}: {e}", link.display())),
     }
-    symlink(target, link).map_err(|e| format!("cannot link {} to {}: {e}", link.display(), target.display()))?;
-    Ok(adopted)
+    symlink(target, link).map_err(|e| format!("cannot link {} to {}: {e}", link.display(), target.display()))
 }
 
 /// Copies what `to` lacks from the folder `from` (files only, links skipped, bounded), each file under a temporary name and then
@@ -303,7 +394,7 @@ fn adopt(from: &Path, to: &Path, budget: &mut u32) -> std::io::Result<u64> {
         let kind = e.file_type()?;
         if kind.is_dir() {
             crates += adopt(&src, &dst, budget)?;
-        } else if kind.is_file() && !dst.exists() {
+        } else if kind.is_file() && std::fs::symlink_metadata(&dst).is_err() {
             let part = dst.with_extension("adopting");
             std::fs::copy(&src, &part)?;
             std::fs::rename(&part, &dst)?;
@@ -430,10 +521,10 @@ mod tests {
         // A second use in the same job (a link already there) changes nothing.
         let again = keep(&mount, &kept, &cargo_home, CAP_BYTES, None, &expected).unwrap();
         assert_eq!(again.outcome, Outcome::Hit);
-        let line = r.line("s1", "/m/cargo-s1");
+        let line = Report { verify_ms: 0, ..r.clone() }.line("s1", "/m/cargo-s1");
         assert_eq!(
             line,
-            "cargo-downloads: lane=s1 outcome=hit crates=2 mb=0 adopted=0 verified=2 bad=0 unnamed=0 cap_mb=3221 dir=/m/cargo-s1"
+            "cargo-downloads: lane=s1 outcome=hit crates=2 mb=0 adopted=0 verified=2 bad=0 unnamed=0 verify_ms=0 cap_mb=3221 dir=/m/cargo-s1"
         );
     }
 
@@ -521,6 +612,60 @@ mod tests {
         for gone in ["cut-1.0.0.crate", "forged-1.0.0.crate", "stranger-9.9.9.crate"] {
             assert!(!kept.join(dir).join(gone).exists(), "{gone} must be gone");
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_named_like_a_crate_and_a_linked_registry_folder_are_removed_never_followed_and_counted_bad() {
+        let (_d, mount, kept, cargo_home) = setup();
+        let outside = mount.parent().unwrap().join("outside");
+        put(&outside.join("real-1.0.0.crate"), 100);
+        put(&outside.join("inner/other-1.0.0.crate"), 100);
+        let dir = kept.join("registry/cache/index.crates.io-x");
+        put(&dir.join("good-1.0.0.crate"), 100);
+        // A link named like a crate whose target has exactly the right bytes: Cargo would follow it, so it must go.
+        std::os::unix::fs::symlink(outside.join("real-1.0.0.crate"), dir.join("real-1.0.0.crate")).unwrap();
+        // A linked registry folder, and a dangling link.
+        std::os::unix::fs::symlink(outside.join("inner"), kept.join("registry/cache/index.crates.io-linked")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent-target", dir.join("dangling-1.0.0.crate")).unwrap();
+        let expected = named(&[("good-1.0.0.crate", 100), ("real-1.0.0.crate", 100), ("other-1.0.0.crate", 100)]);
+        let r = keep(&mount, &kept, &cargo_home, CAP_BYTES, None, &expected).unwrap();
+        assert_eq!(r.verified, Verified { ok: 1, bad: 3, unnamed: 0 }, "{r:?}");
+        assert!(dir.join("good-1.0.0.crate").is_file());
+        assert!(std::fs::symlink_metadata(dir.join("real-1.0.0.crate")).is_err(), "the link is gone");
+        assert!(std::fs::symlink_metadata(kept.join("registry/cache/index.crates.io-linked")).is_err());
+        assert!(
+            outside.join("real-1.0.0.crate").is_file() && outside.join("inner/other-1.0.0.crate").is_file(),
+            "what a link pointed at is never touched"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_where_the_lanes_own_folder_belongs_is_replaced_by_a_real_folder() {
+        let (_d, mount, kept, cargo_home) = setup();
+        let outside = mount.parent().unwrap().join("elsewhere");
+        put(&outside.join("x"), 1);
+        std::fs::create_dir_all(kept.join("registry")).unwrap();
+        std::os::unix::fs::symlink(&outside, kept.join("registry/cache")).unwrap();
+        keep(&mount, &kept, &cargo_home, CAP_BYTES, None, &Checksums::new()).unwrap();
+        assert!(std::fs::symlink_metadata(kept.join("registry/cache")).unwrap().is_dir());
+        assert!(outside.join("x").is_file(), "the target of the link is untouched");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_check_that_fails_leaves_no_link_and_the_jobs_own_folders_as_they_were() {
+        let (_d, mount, kept, cargo_home) = setup();
+        put(&cargo_home.join("registry/cache/index.crates.io-x/mine-1.0.0.crate"), 5);
+        put(&kept.join("registry/cache/index.crates.io-x/a-1.0.0.crate"), 5);
+        put(&kept.join("registry/cache/index.crates.io-x/b-1.0.0.crate"), 5);
+        let e = keep_bounded(&mount, &kept, &cargo_home, CAP_BYTES, None, &Checksums::new(), 1).unwrap_err();
+        assert!(e.contains("holds more than 1 entries"), "{e}");
+        for name in KEPT {
+            assert!(!cargo_home.join("registry").join(name).is_symlink(), "{name} must not be linked");
+        }
+        assert!(cargo_home.join("registry/cache/index.crates.io-x/mine-1.0.0.crate").is_file());
     }
 
     #[test]

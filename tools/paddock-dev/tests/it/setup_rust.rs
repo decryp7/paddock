@@ -502,9 +502,10 @@ fn a_container_lane_keeps_cargos_downloads_in_its_own_folder_and_the_next_job_fi
     ];
     let first = r.rust(&LOCAL, &extra);
     assert_eq!(first.code, 0, "{}", first.out);
+    assert!(first.out.contains(&format!("cap_mb=3221 dir={mount}/cargo-s2")), "{}", first.out);
     assert!(
         first.out.contains(&format!(
-            "cargo-downloads: lane=s2 outcome=hit crates=2 mb=0 adopted=0 verified=1 bad=0 unnamed=1 cap_mb=3221 dir={mount}/cargo-s2"
+            "cargo-downloads: lane=s2 outcome=hit crates=2 mb=0 adopted=0 verified=1 bad=0 unnamed=1 verify_ms="
         )),
         "{}",
         first.out
@@ -555,10 +556,15 @@ fn a_test_run_of_the_command_works_on_its_own_cargo_home_never_the_one_of_the_en
     let mount = r.root.join("mount");
     std::fs::create_dir_all(&mount).unwrap();
     let mount = mount.display().to_string();
+    // A checkout with a lockfile (an empty one is one): without any, nothing can be checked and nothing is linked.
+    std::fs::create_dir_all(r.root.join("workspace")).unwrap();
+    std::fs::write(r.root.join("workspace/Cargo.lock"), "version = 4\n").unwrap();
+    let workspace = r.root.join("workspace").display().to_string();
     let extra = [
         ("RUNNER_OS", "Linux"),
         ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
         ("PADDOCK_CI_SLOT", "s1"),
+        ("GITHUB_WORKSPACE", workspace.as_str()),
     ];
     let own = r.base_env(&extra).into_iter().find(|(k, _)| k == "CARGO_HOME").map(|(_, v)| v);
     assert_eq!(
@@ -582,7 +588,15 @@ fn a_linux_run_with_only_the_tests_environment_names_no_path_outside_the_tests_f
     // With RUNNER_OS=Linux and only the environment the tests build, every absolute path the command prints or writes to $GITHUB_ENV is
     // below the test's own root, or one of the few system names it reports about the machine.
     let r = Runner::new(Some(Fail::Never));
-    let env = r.base_env(&[("RUNNER_OS", "Linux"), ("PADDOCK_CI_SLOT", "")]);
+    // The checkout is the one variable of the job's own that the tests name per test (the real repository would be searched without it).
+    let workspace = r.root.join("workspace").display().to_string();
+    std::fs::create_dir_all(&workspace).unwrap();
+    let extra = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_CI_SLOT", ""),
+        ("GITHUB_WORKSPACE", workspace.as_str()),
+    ];
+    let env = r.base_env(&extra);
     let named = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
     let root = r.root.display().to_string();
     for k in ["HOME", "CARGO_HOME", "PADDOCK_SCCACHE_MOUNT", "RUNNER_TEMP"] {
@@ -596,7 +610,7 @@ fn a_linux_run_with_only_the_tests_environment_names_no_path_outside_the_tests_f
         !std::path::Path::new(&named("PADDOCK_SCCACHE_MOUNT").unwrap()).exists(),
         "the default mount does not exist"
     );
-    let rs = r.rust(&LOCAL, &[("RUNNER_OS", "Linux"), ("PADDOCK_CI_SLOT", "")]);
+    let rs = r.rust(&LOCAL, &extra);
     assert_eq!(rs.code, 0, "{}", rs.out);
     // What the message says about the mount is text, not a path the command works on.
     let allowed = |t: &str| t.starts_with(&root) || ["/proc/meminfo", "/sccache", "/dev/null"].contains(&t);
@@ -606,6 +620,37 @@ fn a_linux_run_with_only_the_tests_environment_names_no_path_outside_the_tests_f
         .map(str::to_string)
         .collect();
     assert!(tokens.is_empty(), "paths outside the test's folder: {tokens:?}\n{}", rs.out);
+}
+
+#[test]
+#[cfg(unix)]
+fn without_any_lockfile_nothing_is_linked_the_lane_is_left_alone_and_the_warning_names_the_searched_folder() {
+    let r = Runner::new(Some(Fail::Never));
+    let mount = r.root.join("mount");
+    let kept = mount.join("cargo-s1/registry/cache/index.crates.io-x");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("a-1.0.0.crate"), b"kept").unwrap();
+    let mount = mount.display().to_string();
+    let workspace = r.root.join("workspace").display().to_string();
+    std::fs::create_dir_all(&workspace).unwrap();
+    let rs = r.rust(
+        &LOCAL,
+        &[
+            ("RUNNER_OS", "Linux"),
+            ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+            ("PADDOCK_CI_SLOT", "s1"),
+            ("GITHUB_WORKSPACE", workspace.as_str()),
+        ],
+    );
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(
+        rs.out
+            .contains(&format!("::warning::cargo-downloads: no Cargo.lock below {workspace}")),
+        "{}",
+        rs.out
+    );
+    assert!(!r.root.join("cargo-home/registry/cache").exists(), "nothing is linked");
+    assert!(kept.join("a-1.0.0.crate").is_file(), "the lane is not wiped for want of a lockfile");
 }
 
 /// The shell twin's two numbers are the Rust ones: a lane bound and a lane size typed in `action.yml` that drift from `LANE_BOUND` and
