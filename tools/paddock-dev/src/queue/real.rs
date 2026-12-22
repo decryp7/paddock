@@ -1149,7 +1149,8 @@ pub fn dispatch_held(
     // The landing dispatch (a full ci.yml run on the train) tests the train's diff from main's last complete commit (ADR 0117 WP-8).
     let inputs = crate::ci_runs::landing::with_real_landing_base(http, &d.target, d.root, workflow, d.git_ref, false, inputs.to_vec());
     let kv: Vec<String> = inputs.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    let mut req = dispatch::parse_request(workflow, d.git_ref, &kv, &format!("{}s", d.max_wait.as_secs().max(1)), None)?;
+    let local = dispatch::LocalLanding::of_repo(d.root.to_path_buf());
+    let mut req = dispatch::parse_request(workflow, d.git_ref, &kv, &format!("{}s", d.max_wait.as_secs().max(1)), None, local)?;
     let root = d.root.to_path_buf();
     let read = move |name: &str| std::fs::read_to_string(root.join(".gitea/workflows").join(name)).ok();
     let now_ms = time::now_secs() as f64 * 1000.0;

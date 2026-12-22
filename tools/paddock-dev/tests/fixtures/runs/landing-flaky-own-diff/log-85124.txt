@@ -1,0 +1,38 @@
+2026-12-21T23:16:06.3335830Z Job: bundle
+2026-12-21T23:16:06.4227700Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T23:17:14.2811710Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-21T23:17:14.2814890Z ::group::Run echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-$APP" >> "$GITHUB_ENV"
+2026-12-21T23:17:14.3023520Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-21T23:17:14.3026060Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-21T23:17:14.3029680Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6546b81328763d57/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-21T23:17:14.8065590Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-21T23:17:14.9013120Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6546b81328763d57/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-21T23:17:17.0990300Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T23:17:17.0994960Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6546b81328763d57/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T23:17:20.3763560Z ::group::Run ./.gitea/actions/build-env
+2026-12-21T23:17:20.3772080Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6546b81328763d57/hostexecutor/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-21T23:17:20.7122880Z ::group::Run echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+2026-12-21T23:17:20.8079830Z ::group::Run dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+2026-12-21T23:17:20.8109430Z ::group::Run if [[ -z $toolchain ]]; then
+2026-12-21T23:17:20.8222860Z ::group::Run echo CARGO_HOME=${CARGO_HOME:-"$HOME/.cargo"} >> $GITHUB_ENV
+2026-12-21T23:17:20.8295620Z ::group::Run if ! command -v rustup &>/dev/null; then
+2026-12-21T23:17:20.8366870Z ::group::Run set -f  # split targets and components on commas and whitespace, without glob expansion
+2026-12-21T23:17:21.1492300Z ::group::Run rustup default "$toolchain" --force-non-host
+2026-12-21T23:17:21.2479560Z ::group::Run DATE=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')
+2026-12-21T23:17:21.4480260Z ::group::Run if [ -z "${CARGO_INCREMENTAL+set}" ]; then
+2026-12-21T23:17:21.4585970Z ::group::Run if [ -z "${CARGO_TERM_COLOR+set}" ]; then
+2026-12-21T23:17:21.4679890Z ::group::Run # implemented in 1.66, stabilized in 1.68, made default in 1.70
+2026-12-21T23:17:21.6954800Z ::group::Run # https://gitea.invalid/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
+2026-12-21T23:17:21.7557450Z ::group::Run rustc +"$toolchain" --version --verbose
+2026-12-21T23:17:21.8325500Z ::group::Run want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml) || want=
+2026-12-21T23:17:22.1421560Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+2026-12-21T23:22:29.2373060Z ::group::Run bash scripts/demo/verify-macos.sh "$APP"
+2026-12-21T23:22:32.7563750Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T23:22:32.7571410Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/6546b81328763d57/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T23:22:33.8793630Z ::group::Run ./.gitea/actions/job-record
+2026-12-21T23:22:33.8801190Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-21T23:22:34.7807470Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-21T23:22:35.6245630Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-21T23:22:36.6191180Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T23:22:36.6191880Z Cleaning up container for job bundle shell-demo (macos-latest)
+2026-12-21T23:22:39.8283760Z Job succeeded

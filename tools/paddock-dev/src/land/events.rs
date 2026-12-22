@@ -52,6 +52,10 @@ struct Inner {
     clock: Box<dyn Fn() -> u64 + Send>,
     console: Box<dyn FnMut(&str) + Send>,
     lines: Vec<String>,
+    /// Per branch: (rounds started, CI runs dispatched), the numbers a landing record keeps.
+    tally: std::collections::HashMap<String, (u32, u32)>,
+    /// The file the landing records go to (`None`: none are written).
+    records: Option<PathBuf>,
 }
 
 /// The event writer of one `./dev land` run. Cloning gives another handle on the same run (one id, one counter, one file): the overlap
@@ -122,8 +126,42 @@ impl Events {
                 clock,
                 console,
                 lines: Vec::new(),
+                tally: std::collections::HashMap::new(),
+                records: None,
             })),
         }
+    }
+
+    /// Sets the file the landing records of this run go to ([`super::records`]); none is written without it.
+    #[must_use]
+    pub fn with_records(self, path: PathBuf) -> Events {
+        self.lock().records = Some(path);
+        self
+    }
+
+    /// The records file, if one was set.
+    pub fn records_file(&self) -> Option<PathBuf> {
+        self.lock().records.clone()
+    }
+
+    /// Counts a round of `branch`'s landing (a merge of the newest main and a full run).
+    pub fn round(&self, branch: &str) {
+        self.lock().tally.entry(branch.to_string()).or_default().0 += 1;
+    }
+
+    /// Counts a CI run dispatched for `branch` (a full run or a failed-only round; a rerun of failed jobs is no new run).
+    pub fn ci_run(&self, branch: &str) {
+        self.lock().tally.entry(branch.to_string()).or_default().1 += 1;
+    }
+
+    /// `(rounds, ci_runs)` counted for `branch` so far.
+    pub fn tally(&self, branch: &str) -> (u32, u32) {
+        self.lock().tally.get(branch).copied().unwrap_or_default()
+    }
+
+    /// The time now, as the run's clock reads it, in UTC microseconds since the epoch.
+    pub fn now_us(&self) -> u64 {
+        (self.lock().clock)()
     }
 
     /// The correlation id of this run.
