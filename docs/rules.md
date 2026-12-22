@@ -231,6 +231,13 @@ every open origin branch), which replaces every citation and sets the rule field
     needs at least 20 runs per engine at 4 workers, or more when the measured failure rate requires it; a bare "N of N green" is
     rejected in review (ER-28, user, 2026-11-17). A speed claim made on a shared machine compares CPU time or interleaved A/B runs and states the load, never elapsed time alone (ER-28, user, 2026-11-24). *Why:* on 2026-11-16 a Debrief live-tail fix was reported "3 of 3" and was 3 of 7
     red, and "12 of 12" was 4 of 150 red (`fix/debrief-events-grid-live-tail`, `fix/debrief-live-tail-adr`).
+    (f) New and changed tests run 20 times each on Linux and on Windows, under load, before they land (`./dev ci run-test --new`, default 20),
+    and a test that cannot run on one of them says why in code. The nightly runs every test of `tools/paddock-dev` and `crates/` 10 times under
+    load, and each race it finds is a fix item. Check: no check yet (no landing reads these runs, `run-test` adds no load of its own yet, and the
+    nightly repeats nothing yet). Status: Proposed (decisions 848 and 851 of 2026-12-21).
+    (g) A claim about how a CI runner behaves (busy, lost, slow, broken, without a tool), in a test, a comment, a document or a report, names the
+    CI run and job it was read from; a claim without them is a guess and is reworded or removed. Check: no check yet; review opens the run.
+    Status: Proposed (decision 841 of 2026-12-21).
 
 ## CI economy (user, 2026-10-29)
 50. **CI runs only what a change needs, once.**
@@ -584,7 +591,12 @@ Amendments of the same date, no new number: the member gate runs each member's a
     a SLOW note at 60 s, a stop at 15 minutes, the same for every test, user decisions 693 and 707) and one process per test, as common practice does (nextest, Go's `go test -timeout`, Bazel's test sizes). Inside a test every
     wait uses the one hang detector `HANG_GUARD` (defined once in `paddock_env::hang_guard`, re-exported by `paddock_testkit`; user
     decision 711): no `Duration` of a test's own given to a wait and no local timeout constant (C71, "one wait value"; crates/ and tools/
-    now, apps/ after its sweep). The guard hook refuses plain
+    now, apps/ after its sweep). **No real clock decides a test's result:** a test in which a wait runs to `HANG_GUARD` is red, never only
+    "slow" (nextest's SLOW note at 60 s still fails nothing). The one exception to the shared guard is a limit whose expiry is the subject of the test: it is driven on
+    `ManualClock`, or it stays short, carries `// clock: expires — <the peer that never answers, or why>` and the test asserts nothing that our side must do
+    before it expires. A clock read only as data carries `// clock: data — <why>`. Check: C71 for the wait value (it reads its own
+    `conformance: expiry-under-test` comment, not these markers); no check yet for the rest: one generic check, C201 (planned), takes the areas one by one as each is cleared. Status of this part:
+    Proposed (decisions 693 and 711 of 2026-12-18, 852 and 857 of 2026-12-21). The guard hook refuses plain
     `cargo test` (`cargo test --doc` and `--no-run` stay allowed), and a test in tools/paddock-dev reads every CI line through the CI
     model and fails on one. Progress comes from the job record (ADR 0118) and ADR 0119's required bounds; no watchdog wrapper
     runs around nextest. A helper a test leaves running ends with its test (`paddock_env::lifeline`), and a leftover child is ended by
@@ -798,6 +810,11 @@ stand-in** (user decision 309, 2026-12-07). The test builds the output with the 
 check, the planner, the conformance check), and a positive control shows the judge still refuses the near misses. It extends
 the idea that a promise about pixels is checked against real pixels, from charts to the tools. *Why:* the activated trial of decision 306 passed its unit test against an `ok`
 closure and was refused by the real merge check on first use ([lessons.md](lessons.md)). Status: in force.
+**The same holds inside every test:** a test of a step or of wiring calls the real component it guards (the real receiver, finder or parser), never a
+copy of its effect, and goes red when the real call is broken; a stand-in replaces only a program or service from outside, or one of our own commands through one shared helper
+whose output shape a contract test compares with the real command. Code that reads another tool's output has at least one test fed output recorded from the
+pinned version of that tool; a stand-in may add cases, never replace that one. Check: no check yet; review breaks the real call and sees red (rule 106).
+Status of this part: Proposed (decision 870 of 2026-12-22; ADR 0090's register and capture command stay deferred).
 
 ## A unit test reads its own fixture (user decision 316, 2026-12-07)
 115. **A unit test reads only its own fixture, never a live config or register file of the repository** (user decision
@@ -850,3 +867,34 @@ dialog size e2e (2026-11-04, ADR 0043) and the Pitwall axe theme switch (2026-11
 131. **A scanner reads the production code of a Rust file through the shared test-item reader, never by cutting the text at a `#[cfg(test)]` or `mod tests` landmark** (build decision 785, 2026-12-19; ER-21, ER-22, ER-41, ER-33). A text scanner that treats everything after the first `#[cfg(test)]` as test code loses all production code below a `#[cfg(test)] mod tests;`, a `#[cfg(test)] use` or a test helper fn in the middle of the file (or, cut the other way, judges it as test code). It was seen again and again: C45 and C56 (2026-10-30), C71 (27 non-sites), `45634372c` (2026-11-17, which wrote the reader), C172 (a blocking gate that missed 42 files), the temp-prefix scan of `conformance/test/ci-actions.test.mjs` (35 files), C123 (which over-reported), `ci_host/phase.rs` and the role-single-reader lint (28 files, 2026-12-19). The one reader is `paddock_dev::check::lex::rust::{without_test_items, production_lines, only_test_items}` and its twin `conformance/src/util/rust-test-items.mjs` (`withoutTestItems`, `productionLines`, `onlyTestItems`): brace-matched over masked text, `cfg(all(unix, test))` included, both run the one corpus `tools/paddock-dev/tests/fixtures/test-items-corpus.tsv`. C199 (a gate, landed at zero findings; `./dev conformance --only C199`) flags a line in a `.rs`, `.mjs`, `.cjs`, `.js` or `.ts` file that holds a cut (`split`, `split_once`, `find`, `indexOf`, `search`, `take_while`, `position`) and a landmark (`#[cfg(test)]`, `cfg(all(test`, `mod tests`, also as a regular expression). Its exceptions are `c199::EXCEPTIONS`, each with its reason: the app self-scans and three private blankers, which move in the follow-up branch (a crate or an app cannot call `paddock-dev`: the answer is a small shared crate). The list only shrinks: an entry whose file no longer cuts is itself a finding. The other private copies of the blanker (C54, C71, C85, c120, the syn `is_test_attr` copies, paddock-repo-graph's guard.rs) are in [known-copies.toml](known-copies.toml) (`test-item-blanker`). Blind spots, by design (lexical): a cut over two lines, a landmark built from parts, a cut through a helper named for the landmark (`is_cfg_test`) and a function such as Debrief's `production_part`. Status: in force.
 
 132. **A test that reads the whole tree belongs to the always-run class, and the landing run runs the class** (found by reading landing run 11113, 2026-12-20, not by a landing that escaped: it was red on four `graph_` tests of paddock-dev and did run them, but only because a computed `import()` in a spec widened its plan to everything, docs/lessons.md; a change that reaches no paddock-dev file and has no such accident would not have run them; ER-7, ER-21, ER-41, ER-33). A paddock-dev test whose answer depends on every tracked file starts with `graph_` or `tree_` (the cost classes of `src/test_cost.rs`, ADR 0121). The full `ci.yml` run of a landing (the run that gates main) adds both class filters to its plan when paddock-dev is not reached in full (`src/plan_whole_tree.rs`): trials and other branch runs add nothing, and a change whose every file is prose no audit reads (`AUDIT_BLIND`, the one list) adds nothing. The leg is Linux only and split into the same partitions as the full Linux leg. It skips the lint steps only when the class is the whole paddock-dev selection (no paddock-dev file changed); a paddock-dev already narrowed to affected tests keeps its lint steps and gets the class joined. Cost, estimated from one of the three partitions: measured here, one partition (`--partition hash:1/3`, the `ci` profile, warm build) ran 35 tests in 67 s at a 1-minute load of about 50 on the 14-core Mac, so the whole class is about 3 minutes of test time split over 3 runners plus checkout and test build each; in CI: not yet measured (the results block in docs/benchmarks.md takes the three job times of the first landing; run 11161's three Linux legs held 1,146 s of these tests in all, at most 4 `graph_` and 4 `tree_` tests at once per nextest process). The run stays complete for the landing verdict: its selection is mode `whole-tree-class`, never `smoke` (`run_scope::Declared::complete`). Five tests that walk or read the whole tree keep their names and are listed by exact name in `plan_whole_tree::WALKERS`, so they run in both places (the two `contracts::` walkers are not listed: the conformance job already runs them in every plan): a developer's push (which leaves the `graph_` and `tree_` prefixes out, decision 450) and the landing class. `live_` tests are outside the class: they judge a conformance check, and the conformance job runs the same checks in every plan. The member audit `tree::tree_a_test_that_reads_the_real_tree_model_is_named_for_the_whole_tree_class` finds an unclassed test that builds the model (`read_graph(` or `build_world(` beside the real root, in its body or in one helper of its file); it has no exception list and starts at zero findings (ER-41). The four golden planner tests it first seemed to flag build only fixture repositories (`fixture_with_origin`); the cause was a helper called `new` matching `Command::new(`, so a call counts only as a free function call. Blind spots, by design (lexical): a helper in another file or two calls away, a macro that generates tests, a test that reads the tree through `git ls-files` or a directory walk alone, braces inside a string. Status: proposed.
+
+NEW-portable-bounded-tests. **A test builds the state it needs, on every OS and for the user it runs as, and its time does not grow with its data.** No
+OS-specific path literal (`/dev/null/...`, `/tmp`, `/proc`, a drive letter) stands for a state: the test builds it in a temporary folder (a file where a folder must go is
+unwritable on every OS), and a test that relies on the OS refusing access proves the refusal for its own user, root included, through a seam or a probe, or
+calls `paddock_testkit::not_measured!` (rule 109). A test whose work grows with the size of its data is split, or its work per item made constant, so that no single
+test grows into a fixed limit. Check: C171 for a Unix-style literal given to a path constructor in a Rust test; no check yet for the rest. Status: Proposed
+(decision 870 of 2026-12-22).
+
+NEW-one-process-judge. **Whether one of our own processes has started, stalled or ended is judged in one place, `paddock_proc`.** A start is judged by
+`StartJudge` (idle, spinning, paused) until its handshake is done, and each side of that handshake is bounded only by the hang guard; a fixed handshake limit is
+only for a listener that faces strangers. A run stopped at its limit whose program had already exited reports that exit, not a timeout: the verdict comes from
+the status, never from which clock fired first. Check: the tests of `run_bounded` hold the last sentence; no check yet for starts and handshakes, and main does not
+meet it yet (`HANDSHAKE_TIMEOUT`, 10 s, still bounds a launch in `crates/paddock-ipc` and in Debrief's `debrief-ipc`). Status: Proposed (decisions 852 and 857 of
+2026-12-21, 870 of 2026-12-22).
+
+NEW-ci-command-first-use. **A command that drives CI or replaces CI shell is generic, and it has run once for real on a pushed branch before it lands.** Generic
+means (ER-62) that repository values come from the repository's configuration, CI-host specifics sit behind the one `ci_host` adapter, and its tests include a
+sample repository that is not this one; the hand-off names the real run on each system it applies to or, where no trial can reach the path (the bundle job), the
+log lines of the landing run that will show it. A change that needs a new tool on main to read new data lands in two steps, the reader first and the data second,
+so that no check runs nowhere in between. Check: no check yet; review reads the named run. Status: Proposed (decisions 845 and 849 of 2026-12-21, 870 of 2026-12-22).
+
+NEW-result-cache-proven. **A result cache keys what the checked process really gets, and it is switched on only after it has been seen to work.** Its key holds
+the effective environment of the process (less a declared per-run list) and the identity of its tools, hashed at launch by one function for the writer and the
+reader, never a hand-written list of inputs. A cache or skip switch is on only after one real CI run under the current schema shows it firing (hits above 0) and a
+positive control shows that it can refuse. Check: no check yet; the test cache on main keys a written list of parts, and its switch counts clean shadow runs, not hits. Status:
+Proposed (decision 870 of 2026-12-22; ER-8, ER-33).
+
+NEW-exit-through-teardown. **Work that an app does at its exit runs as a registered, bounded teardown step** (`WindowsBuilder::teardown`, bounded by
+`WindowConfig::step_limit`; `paddock_window::exit::teardown_step` where there is no window layer), never called directly from a `RunEvent::Exit` handler. Two
+acts stay outside the steps because of their order: removing the running marker, and installing a pending update, which comes last. Check: no check yet, and main does not
+meet it yet (`paddock-shell` flushes the notifications directly). Status: Proposed (decision 870 of 2026-12-22).
