@@ -1044,7 +1044,7 @@ Options:
       --server <SERVER>                The Gitea server (default: GITHUB_SERVER_URL, then the family's)
       --workflow <WORKFLOW>            The workflow file being decided (`nightly.yml`): its own scheduled runs bound the skip
       --max-gap-hours <MAX_GAP_HOURS>  Never skip when the workflow's last measured scheduled run is older than this (36 h: one nightly at most; a weekly workflow passes a week and a day). Whatever the limit, a workflow is never skipped twice in a row [default: 36]
-      --app <APP>                      The app whose own workflow this is (`debrief` for debrief.yml): a scheduled run ends early while the app is not in docs/ci-active-apps.toml's `active`. The nightly names none: it runs every app
+      --app <APP>                      The app whose own workflow this is (`debrief` for debrief.yml): a scheduled run ends early while the app is not in docs/ci-active-apps.toml's `active`. The nightly names none
       --any-event                      Decide for any event, as for a schedule, with no bound by the workflow's history: a run that is not scheduled and yields to trains (mutants.yml, after a landing) and records what it skipped itself
   -h, --help                           Print help
 
