@@ -15,54 +15,73 @@ struct Repo {
     owned: std::cell::RefCell<Vec<tempfile::TempDir>>,
 }
 
-/// What a failed git start names about a repository's own folders, so a folder that something else removed under a live test
-/// (CI job 85724, 2026-12-22: `unable to create temporary file`) says which one went and what its parent still holds. Reads only.
+/// What a git call that failed or could not start says about the repository's own folders: which of the folder, `.git` and
+/// `.git/objects` are there (a link's own entry, or the error kind), how old `.git/objects` is (a folder removed and made again at the
+/// same path is young), what `.git` still holds, and how many entries the parent holds (a count, never the names of other programs'
+/// files). It names what is missing, never who removed it (CI job 85724, 2026-12-22: `unable to create temporary file`). Reads only.
 fn vanished_note(root: &Path) -> String {
-    let held = |p: &Path| match fs::read_dir(p) {
+    let state = |p: &Path| match fs::symlink_metadata(p) {
+        Ok(_) => "present".to_string(),
+        Err(e) => format!("missing ({:?})", e.kind()),
+    };
+    let dot_git = root.join(".git");
+    let objects = dot_git.join("objects");
+    let age = match fs::symlink_metadata(&objects).and_then(|m| m.modified()) {
+        Ok(t) => format!("{} s", t.elapsed().map_or(0, |d| d.as_secs())),
+        Err(e) => format!("unknown ({:?})", e.kind()),
+    };
+    let git_holds = match fs::read_dir(&dot_git) {
         Ok(rd) => {
             let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
             names.sort();
-            let total = names.len();
-            names.truncate(40);
-            format!("{total} entries, first {names:?}")
+            format!("{names:?}")
         }
-        Err(e) => format!("unreadable ({e})"),
+        Err(e) => format!("unreadable ({:?})", e.kind()),
     };
-    let parent = root.parent().map_or_else(|| "no parent".to_string(), held);
+    let parent = root.parent().map_or_else(
+        || "no parent".to_string(),
+        |p| match fs::read_dir(p) {
+            Ok(rd) => format!("{} entries", rd.count()),
+            Err(e) => format!("unreadable ({:?})", e.kind()),
+        },
+    );
     format!(
-        "\nrepository folder listed by its parent: {}; repository folder exists: {}; .git exists: {}; .git/objects exists: {}; the folder's parent holds {parent}",
-        root.parent()
-            .is_some_and(|p| fs::read_dir(p).is_ok_and(|rd| rd.flatten().any(|e| e.path() == root))),
-        root.exists(),
-        root.join(".git").exists(),
-        root.join(".git/objects").exists()
+        "\nrepository folder: {}; .git: {}; .git/objects: {}; .git/objects age: {age}; .git holds {git_holds}; the folder's parent holds {parent}",
+        state(root),
+        state(&dot_git),
+        state(&objects)
     )
 }
 
 #[test]
-fn the_note_on_a_failed_git_start_names_the_folder_that_is_gone() {
+fn the_note_names_the_folder_that_is_gone_when_git_fails_or_cannot_start() {
+    let panic_text = |r: &Repo| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.git(&["add", "--all"])))
+            .expect_err("git must fail in a repository without its folders");
+        caught
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| caught.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default()
+    };
     let r = Repo::new();
     let whole = vanished_note(r.path());
     assert!(
-        whole.contains("repository folder exists: true; .git exists: true; .git/objects exists: true"),
+        whole.contains("repository folder: present; .git: present; .git/objects: present; .git/objects age: "),
         "{whole}"
     );
-    assert!(whole.contains("listed by its parent: true"), "{whole}");
     fs::remove_dir_all(r.path().join(".git/objects")).unwrap();
-    let no_objects = vanished_note(r.path());
+    let text = panic_text(&r);
     assert!(
-        no_objects.contains("repository folder exists: true; .git exists: true; .git/objects exists: false"),
-        "{no_objects}"
+        text.contains("repository folder: present; .git: present; .git/objects: missing (NotFound)") && text.contains("HEAD"),
+        "{text}"
     );
     fs::remove_dir_all(r.path()).unwrap();
-    let none = vanished_note(r.path());
+    let text = panic_text(&r);
     assert!(
-        none.contains("repository folder exists: false; .git exists: false; .git/objects exists: false")
-            && none.contains("listed by its parent: false"),
-        "{none}"
+        text.contains("did not start") && text.contains("repository folder: missing (NotFound); .git: missing (NotFound)"),
+        "{text}"
     );
-    // The folder is made again so the guard's own removal finds it.
-    fs::create_dir_all(r.path()).unwrap();
 }
 
 impl Repo {
@@ -111,7 +130,13 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = self.cmd("git").arg("-c").arg("commit.gpgsign=false").args(args).output().unwrap();
+        let out = self
+            .cmd("git")
+            .arg("-c")
+            .arg("commit.gpgsign=false")
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("git {args:?} did not start: {e}{}", vanished_note(self.path())));
         assert!(
             out.status.success(),
             "git {args:?}: {}{}",
