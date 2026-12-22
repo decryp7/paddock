@@ -240,7 +240,7 @@ mod real_table {
         let began = std::time::Instant::now();
         let found = loop {
             let found: Vec<ProcessId> = members(&u.look(), &u).iter().map(|m| m.id).collect();
-            if found.contains(&mine_id) || began.elapsed() > Duration::from_secs(10) {
+            if found.contains(&mine_id) || began.elapsed() > paddock_testkit::HANG_GUARD {
                 break found;
             }
             std::thread::yield_now();

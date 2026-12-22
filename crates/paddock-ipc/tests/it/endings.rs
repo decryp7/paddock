@@ -456,7 +456,6 @@ mod launcher {
     use paddock_ipc::testing::endings::raw::{RawEnd, RawEndKind};
     use paddock_ipc::{ChildSpec, FrameLimit, NoCalls, launch};
     use std::sync::Arc;
-    use std::time::Duration;
 
     pub fn scenario(s: Scenario) -> Result<(endings::Observed, endings::Expect), String> {
         if s != Scenario::StopWithOpenConnection {
@@ -474,8 +473,8 @@ mod launcher {
         // The owner stops the child: the connection closes first (`Child::stop` closes the peer, then the lifeline).
         child.peer().close();
         let status = child
-            .exit_status(Duration::from_secs(60))
-            .ok_or("the observer child did not exit within 60 s")?;
+            .exit_status(paddock_testkit::HANG_GUARD)
+            .ok_or("the observer child did not exit within the hang guard")?;
         if !status.success() {
             return Err(format!("the observer child failed: {status}"));
         }

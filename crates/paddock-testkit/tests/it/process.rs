@@ -803,7 +803,7 @@ fn the_sweep_removes_only_hour_old_staging_folders_and_folders_of_gone_programs(
     );
     sweep_toolchain_folders(
         root.path(),
-        SystemTime::now() + Duration::from_secs(2 * 3600),
+        SystemTime::now() + Duration::from_secs(2 * 3600), // clock: data — a date two hours on, given to a pure sweep
     );
     assert!(!staging.exists(), "an old staging folder stayed");
     assert!(

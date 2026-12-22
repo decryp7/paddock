@@ -2340,8 +2340,9 @@ fn a_green_base_costs_one_commits_runs_and_saves_the_search_of_the_older_landing
     // The run list of the commit and of main, the landing run (jobs, plan log, failed job's log, its record and results), and the base's
     // push (jobs, plan log) and landing run (jobs, plan log, a log for each of its two jobs).
     let calls = f.requested().len();
-    // Measured 2026-12-22: 22, of which the 6 are the base's own base (the complete run it was diffed from) decided once, the check that a
-    // landing base stands (ER-22: the grader's decision, not a second reader of red).
+    // Measured 2026-12-22: 22 requests, of which about 6 are the base's own base (the complete run it was diffed from): graded by the search
+    // when it checks that the landing base stands, and listed and graded once more by the verdict's last look before the push (the same
+    // decision asked a second time, ER-22: not a second reader of red).
     assert!(calls <= 24, "{calls} requests: {:#?}", f.requested());
 }
 
@@ -2961,4 +2962,77 @@ fn a_finished_red_complete_run_older_than_a_green_landing_run_of_the_commit_stil
         Some(l1.clone()),
         "a newer complete green run clears it"
     );
+}
+
+// ---- The last look at a landing's base before the push (follow-up of the review of 3377e5e34d) ----
+
+/// The runs of `sha`, as the last look lists them.
+fn runs_of_url(sha: &str) -> String {
+    format!("https://gitea.invalid/api/v1/repos/decryp7/paddock/actions/runs?head_sha={sha}&limit=50&page=1")
+}
+
+/// A landing run 9000 of X from L1, whose own landing run (8900) went green from B, and B's push.
+fn x_from_l1() -> (Vec<Run>, [String; 3]) {
+    let (b, l1, x) = (sha(1), sha(2), sha(3));
+    let mut runs = vec![Run::push(8800, &b, "success")];
+    runs.extend(landed(8900, &l1, &b));
+    runs.push(Run::train(9000, &x, "success").partial(&landing_line(&l1, &["tools"], &[])));
+    (runs, [b, l1, x])
+}
+
+#[test]
+fn a_base_the_last_look_cannot_read_is_not_measured_never_green_and_never_red() {
+    let (runs, [_, l1, x]) = x_from_l1();
+    let verdict_of =
+        |f: &mut Fake| verdict::landing_verdict_with(&mut client(f), "ci.yml", &x, None, true, &mut |_, _| Some(touched(&[]))).0;
+    assert_eq!(
+        verdict_of(&mut server_by_sha(&runs)),
+        verdict::Verdict::Green { run: 9000 },
+        "control"
+    );
+    // Its run list cannot be listed (HTTP 500).
+    let mut f = server_by_sha(&runs);
+    f.error(&runs_of_url(&l1), "HTTP 500");
+    assert!(
+        matches!(verdict_of(&mut f), verdict::Verdict::NotMeasured(_)),
+        "{:?}",
+        verdict_of(&mut f)
+    );
+    // Its log cannot be read.
+    let mut f = server_by_sha(&runs);
+    f.fail(890001, "curl exited with 22: 500");
+    assert!(
+        matches!(verdict_of(&mut f), verdict::Verdict::NotMeasured(_)),
+        "{:?}",
+        verdict_of(&mut f)
+    );
+}
+
+#[test]
+fn a_run_diffed_from_a_base_with_an_unreadable_log_is_refused_by_the_search_not_taken_as_standing() {
+    let (runs, [b, l1, x]) = x_from_l1();
+    let mut with_push = runs;
+    with_push.push(Run::push(9001, &x, "cancelled"));
+    let mut f2 = server_by_sha(&with_push);
+    f2.fail(890001, "curl exited with 22: 500");
+    let found = landing_search(&mut f2, &[x.clone(), l1, b.clone()], touched(&[]));
+    assert_eq!(found.base.map(|y| y.sha), Some(b));
+    assert!(
+        found.refused.iter().any(|r| r.sha == x && r.why.contains("no base now")),
+        "{:?}",
+        found.refused
+    );
+}
+
+#[test]
+fn the_verdict_hands_over_the_base_of_a_complete_diffed_run_too() {
+    // The push's reuse compares it with its own base, whatever the scope of the run (P1-1 of the review of 15fdcada22).
+    let (b, l1, x) = (sha(1), sha(2), sha(3));
+    let mut runs = vec![Run::push(8800, &b, "success")];
+    runs.push(Run::push(8900, &l1, "success").partial(run_scope::TEST_COMPLETE));
+    runs.push(Run::train(9000, &x, "success").partial(&landing_line(&l1, &[], &[])));
+    let mut f = server_by_sha(&runs);
+    let (v, from) = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &x, None, true, &mut |_, _| Some(touched(&[])));
+    assert_eq!(v, verdict::Verdict::Green { run: 9000 }, "{v:?}");
+    assert_eq!(from, Some(l1));
 }

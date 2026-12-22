@@ -92,6 +92,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C194 | a ./dev call in CI keeps its stderr: a hidden build or failure of the tool leaves a line in the log (decision 394) | root | gate | all | born in Rust |
 | C195 | the npm audit exceptions (scripts/npm-audit-allow.json) only shrink | root | gate | all | born in Rust |
 | C199 | a scanner reads production Rust through the shared test-item helper, never by cutting the text at a #[cfg(test)] landmark | root | gate | all | born in Rust |
+| C201 | no real clock decides a Rust test's verdict: no literal limit, real sleep, elapsed compare or discarded wait | root | gate | all | born in Rust |
 <!-- rust-checks:end -->
 
 The check index (generated from each module's id, title, scope, mode and needs):

@@ -141,6 +141,7 @@ pub fn decide_with(
     root: &std::path::Path,
     before: Option<&str>,
 ) -> Reuse {
+    let mut runs: Option<super::green::Runs> = None;
     decide_with_touched(
         client,
         workflow,
@@ -150,7 +151,13 @@ pub fn decide_with(
         &mut |tips| super::green::main_line(root, sha, false, before, tips),
         // The pushed commit and the candidates of its base are graded as the landings they were, the measure the planner's search takes
         // (decision 884 of 2026-12-22): both sides must name the same base.
-        &mut |c, s| super::green::landing_touched_in(c, workflow, root, s, scope),
+        &mut |c, s| {
+            // The run list is read once for every candidate, so the decisions of one commit are made once for the whole push.
+            if runs.is_none() {
+                runs = super::green::Runs::read(c, workflow).ok();
+            }
+            super::green::landing_touched_with(c, runs.as_ref()?, root, s, scope)
+        },
         &mut |from, base| super::green::diff_covers(root, from, base, sha),
     )
 }

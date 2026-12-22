@@ -1157,15 +1157,14 @@ fn verdict_decide(
     if landing
         && matches!(decided.outcome.result, GradedResult::Green | GradedResult::GreenWithFixItems(_))
         && let Some(from) = decided.outcome.landing_base.as_deref()
-        && let Some(why) = green::base_standing(client, workflow, from, scope, &mut |c| touched(c, from))
     {
-        return Verdict::Red {
-            run: Some(id),
-            reason: format!(
-                "run {id} was diffed from {}, which is no base now ({why}): land it again on a newer base",
-                short(from)
-            ),
-        };
+        match green::base_standing(client, workflow, from, scope, &mut |c| touched(c, from)) {
+            green::Standing::Stands => {}
+            green::Standing::Refused(why) => return landing_base_refused(id, from, &why, workflow),
+            green::Standing::NotMeasured(why) => {
+                return Verdict::NotMeasured(format!("run {id}: its base {} cannot be looked at ({why})", short(from)));
+            }
+        }
     }
     match decided.outcome.result {
         GradedResult::Green => Verdict::Green { run: id },
@@ -1367,6 +1366,18 @@ pub fn report_for(v: &Verdict, workflow: &str, sha: &str, live: &dyn LiveRepo, l
     };
     let data = serde_json::json!({"verdict": kind, "workflow": workflow, "sha": sha, "run": run, "landing": landing, "fix_items": fix_items, "detail": text, "outcome": o.json()});
     Report::new(data, text).with_exit(exit)
+}
+
+/// The red verdict of a landing whose base is no base now: it names what works, since `./dev land` stops the same way while the head is unchanged.
+pub(crate) fn landing_base_refused(id: u64, from: &str, why: &str, workflow: &str) -> Verdict {
+    Verdict::Red {
+        run: Some(id),
+        reason: format!(
+            "run {id} was diffed from {}, which is no base now ({why}): start a new landing run on a base that still stands with \
+             `./dev ci dispatch {workflow} --ref <branch> --landing --max 2h`",
+            short(from)
+        ),
+    }
 }
 
 #[cfg(test)]

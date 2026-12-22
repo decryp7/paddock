@@ -1493,49 +1493,6 @@ mod tests {
     }
 
     #[test]
-    fn a_landing_plan_reads_the_run_list_only_when_main_is_ahead_of_its_base() {
-        let root = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let ok = crate::git_env::git()
-                .arg("-C")
-                .arg(root.path())
-                .args(args)
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "git {args:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "a",
-        ]);
-        let a = git_text(root.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "b",
-        ]);
-        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        assert_eq!(commits_behind(root.path(), &a), 1);
-        assert_eq!(commits_behind(root.path(), "HEAD"), 0, "main's newest is no stale base");
-        assert_eq!(commits_behind(root.path(), "no-such-commit"), 0, "git cannot say: nothing is read");
-    }
-
-    #[test]
     fn a_landing_plan_prints_its_base_and_how_far_main_is_ahead_and_nothing_at_the_tip() {
         let root = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
@@ -1582,6 +1539,7 @@ mod tests {
         assert!(said.len() == 1 && said[0].contains("1 commit(s) of main behind"), "{said:?}");
         let said = run("HEAD");
         assert!(said.is_empty(), "{said:?}");
+        assert!(run("no-such-commit").is_empty(), "git cannot say: nothing is printed");
     }
 
     #[test]
