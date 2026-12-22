@@ -92,7 +92,7 @@ case "${1:-}" in
     program=$!
     seen=
     for _ in $(seq 60); do
-      seen=$(grep -hE 'graphics adapter:|did not open|panicked' "$data/trial.log" 2> /dev/null | head -1 || true)
+      seen=$(grep -m1 -E 'graphics adapter:|did not open|panicked' "$data/trial.log" 2> /dev/null || true)
       [ -z "$seen" ] || break
       kill -0 $program 2> /dev/null || break
       sleep 1
