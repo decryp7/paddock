@@ -331,6 +331,26 @@ fn the_handshake_authenticates_the_token_and_the_pid() {
     );
 }
 
+/// A host that refuses a connection before it read the hello writes its reason and closes: the client still gets the reason (on a
+/// Windows pipe its own hello write then fails, which is the order CI run 11610 showed).
+#[test]
+fn a_host_that_refuses_before_the_hello_and_closes_still_tells_the_client_why() {
+    let mut h = Host::listen(FrameLimit::default(), ProtocolVersion::UNVERSIONED).unwrap();
+    let client = connect_from_thread(&h, h.token().clone(), ProtocolVersion::UNVERSIONED);
+    let (mut stream, _) = h.accept_raw(HANG_GUARD).unwrap();
+    let fail = Frame::Fail {
+        id: 0,
+        error: RemoteError::new(codes::AUTH, "wrong process"),
+    };
+    frame::write_frame(&mut stream, &fail, FrameLimit::default()).unwrap();
+    drop(stream);
+    let got = client.join().unwrap();
+    assert!(
+        matches!(&got, Err(IpcError::Auth(m)) if m == "wrong process"),
+        "{got:?}"
+    );
+}
+
 #[test]
 fn a_client_of_another_protocol_is_told_which_side_to_update() {
     let mut h = host(ProtocolVersion::new(2, 3));

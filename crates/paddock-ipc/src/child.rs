@@ -22,6 +22,8 @@ use crate::handshake::{Client, Connection};
 use crate::launch::Bootstrap;
 use crate::peer::{Handler, Peer, PeerOptions};
 use crate::token::Token;
+use paddock_env::hang_guard::HANG_GUARD;
+use paddock_jobs::time::{Clock, SystemClock};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -144,13 +146,29 @@ pub fn read_bootstrap(input: impl Read) -> io::Result<Bootstrap> {
 
 /// Connects to the host named in `bootstrap`, speaking `protocol`.
 pub fn connect(bootstrap: &Bootstrap, protocol: ProtocolVersion) -> Result<Connection, IpcError> {
+    connect_on(
+        bootstrap,
+        protocol,
+        &(Arc::new(SystemClock) as Arc<dyn Clock>),
+    )
+}
+
+/// [`connect`] with its handshake bound on `clock`. The bound is the hang guard, not the 10 s of a service client: the host that
+/// started this child may be starved by a loaded machine, and a host that died closes the socket, which ends the wait.
+fn connect_on(
+    bootstrap: &Bootstrap,
+    protocol: ProtocolVersion,
+    clock: &Arc<dyn Clock>,
+) -> Result<Connection, IpcError> {
     let token = Token::from_hex(&bootstrap.token)
         .ok_or_else(|| IpcError::Auth("the bootstrap token is not 64 hex digits".into()))?;
-    Client::connect(
+    Client::connect_on(
         &bootstrap.endpoint,
         &token,
         FrameLimit::new(bootstrap.max_frame),
         protocol,
+        clock,
+        HANG_GUARD,
     )
 }
 
@@ -368,5 +386,41 @@ mod tests {
         assert!(ended, "after the bound it falls back to ending the process");
         // A `main` that comes late finds the exit taken: it must park, never run a second exit.
         assert!(!phase.claim_main(), "the lifeline owns the exit now");
+    }
+
+    /// The host that started a child may be starved by a loaded machine: the child waits for its welcome at the hang guard, not at
+    /// the 10 s of a service client. Judged on a fake clock, from the clock's own state.
+    #[test]
+    fn a_child_waits_for_a_starved_host_past_the_general_handshake_limit() {
+        use crate::handshake::{HANDSHAKE_TIMEOUT, Host};
+        use paddock_jobs::time::FakeClock;
+        let mut host = Host::listen(FrameLimit::default(), ProtocolVersion::UNVERSIONED).unwrap();
+        let bootstrap = Bootstrap {
+            endpoint: host.endpoint().to_string(),
+            token: host.token().to_hex(),
+            max_frame: host.limit().get(),
+            role: String::new(),
+            extra: None,
+        };
+        let clock = FakeClock::new();
+        let on: Arc<dyn Clock> = Arc::new(clock.clone());
+        let child = std::thread::spawn(move || {
+            connect_on(&bootstrap, ProtocolVersion::UNVERSIONED, &on).map(drop)
+        });
+        // The host has accepted and is starved: it answers nothing.
+        let (held, _) = host.accept_raw(HANG_GUARD).unwrap();
+        // The precondition: the child's welcome wait has started on the clock.
+        assert!(clock.wait_for_started(1, HANG_GUARD));
+        clock.advance(HANDSHAKE_TIMEOUT * 3);
+        assert_eq!(
+            clock.pending(),
+            1,
+            "the child's wait is not due at the general limit"
+        );
+        drop(held);
+        assert!(
+            child.join().unwrap().is_err(),
+            "the host's end closes the wait"
+        );
     }
 }
