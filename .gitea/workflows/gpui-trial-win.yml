@@ -39,7 +39,7 @@ jobs:
             spikes/gpui-trial
           filter: blob:none
 
-      - name: Git bash on PATH
+      - name: Git bash on PATH (Windows)
         shell: cmd
         run: |
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
