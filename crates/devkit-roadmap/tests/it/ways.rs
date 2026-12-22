@@ -251,9 +251,18 @@ fn event(m: &mut Roadmap, name: &str) -> Result<(), Refusal> {
         "to next" => m.put(1, State::Next, &now()).map(drop),
         "to parked" => m.put(1, State::Parked, &now()).map(drop),
         "to dropped" => m.put(1, State::Dropped, &now()).map(drop),
-        "one branch landed" => Ok(drop(m.landed(&landings(&["work/1b"]), &now()))),
-        "all branches landed" => Ok(drop(m.landed(&landings(&["work/1", "work/1b"]), &now()))),
-        "landing stopped" => Ok(drop(m.not_landed("work/1", "the run was red"))),
+        "one branch landed" => {
+            m.landed(&landings(&["work/1b"]), &now());
+            Ok(())
+        }
+        "all branches landed" => {
+            m.landed(&landings(&["work/1", "work/1b"]), &now());
+            Ok(())
+        }
+        "landing stopped" => {
+            m.not_landed("work/1", "the run was red");
+            Ok(())
+        }
         "the rest of its work is finished" => {
             if m.get(3).is_some_and(|e| !e.state.finished()) {
                 m.done(3, "run 3", &now())?;

@@ -358,7 +358,7 @@ impl Roadmap {
                 "{id} is ready for review and waits: {by} is in review"
             ));
         }
-        self.wanted_mut(id)?.into_state(State::Review, now);
+        self.wanted_mut(id)?.go_to(State::Review, now);
         Ok(format!("{id} is in review"))
     }
 
@@ -368,7 +368,7 @@ impl Roadmap {
         while limits.review > self.holding(State::Review).len()
             && let Some(entry) = self.open_mut().iter_mut().find(|e| e.ready)
         {
-            entry.into_state(State::Review, now);
+            entry.go_to(State::Review, now);
             said.push(format!("{} was ready and is in review now", entry.id));
         }
         said
@@ -407,7 +407,7 @@ impl Roadmap {
                 "Only work in review can be cleared.",
             ));
         }
-        entry.into_state(State::Landing, now);
+        entry.go_to(State::Landing, now);
         let said = format!("{id} is cleared at {}", what.head);
         entry.cleared = Some(Cleared {
             head: what.head,
@@ -426,7 +426,7 @@ impl Roadmap {
         let entry = self.wanted_mut(id)?;
         match entry.state {
             State::Building => entry.ready = false,
-            State::Review | State::Landing => entry.into_state(State::Building, now),
+            State::Review | State::Landing => entry.go_to(State::Building, now),
             other => {
                 return Err(Refusal::new(
                     format!(
@@ -453,7 +453,7 @@ impl Roadmap {
             ));
         }
         let entry = self.wanted_mut(id)?;
-        entry.into_state(State::Done, now);
+        entry.go_to(State::Done, now);
         entry.prove(evidence);
         Ok(format!("{id} is done"))
     }
@@ -467,7 +467,7 @@ impl Roadmap {
         let command = match state {
             State::Inbox | State::Next | State::Parked | State::Dropped => {
                 let entry = self.wanted_mut(id)?;
-                entry.into_state(state, now);
+                entry.go_to(state, now);
                 entry.urgent = None;
                 return Ok(format!("{id} is in {}", state.word()));
             }
@@ -516,7 +516,7 @@ impl Roadmap {
             entry.unremark();
             said.push(if !entry.branch.is_empty() {
                 if entry.state == State::Landing {
-                    entry.into_state(State::Building, now);
+                    entry.go_to(State::Building, now);
                     entry.ready = true;
                 }
                 let open = entry.branch.join(", ");
@@ -525,10 +525,10 @@ impl Roadmap {
                     to_clear(id)
                 )
             } else if entry.kind == Kind::Work {
-                entry.into_state(State::Done, now);
+                entry.go_to(State::Done, now);
                 format!("{id} is done: {landed}")
             } else {
-                entry.into_state(State::Landing, now);
+                entry.go_to(State::Landing, now);
                 format!("{id}: {landed}; judge it: {}", Stand::Judge.command(id))
             });
         }
@@ -555,7 +555,7 @@ const REMARK: &str = "landing: ";
 
 impl Entry {
     /// Moves the entry; what only the old state means goes.
-    fn into_state(&mut self, state: State, now: &Now) {
+    fn go_to(&mut self, state: State, now: &Now) {
         if self.state != state {
             self.state = state;
             self.moved = Some(now.at);
