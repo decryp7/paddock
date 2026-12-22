@@ -47,7 +47,7 @@ fn alive(app: &TestApp) -> BTreeMap<String, usize> {
 /// button on the screen in an entity.
 #[gpui::test]
 fn pop_outs_leave_nothing_behind(cx: &mut TestAppContext) {
-    let mut after = |rounds: usize| {
+    let after = |rounds: usize| {
         let data = Folder::new();
         let app = TestApp::start(cx, &data.0);
         for _ in 0..rounds {
