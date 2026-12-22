@@ -428,17 +428,18 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         return Err(fail(format!("unknown app {p} (no apps/{p}/paddock.ci.json)")));
     }
     // The active apps (crate::active_apps, docs/ci-active-apps.toml): train and branch CI plan the foundation and the apps the set
-    // names; the nightly plans every app. An app's own gates (PLAN_APP) and an app's own workflow on a tag of it run that app.
+    // names; the nightly plans them and the demo apps (decision 892 of 2026-12-22), the inactive apps run once a week through a call of ci.yml
+    // that names the app. An app's own gates (PLAN_APP) and an app's own workflow on a tag of it run that app.
     let set = crate::active_apps::ActiveApps::load(root).map_err(fail)?;
     set.check_known(&graph.apps).map_err(fail)?;
-    let every = crate::active_apps::every_app(env);
+    let full_check = crate::active_apps::full_check(env);
     let mut asked: Vec<&str> = plan_app.as_deref().into_iter().collect();
     if reference.starts_with("refs/tags/") {
         asked.extend(app);
     }
     // A train's landing run tests the inactive apps the train reaches (user decision 382, rule 54 (a3)): the counting run is on the exact
     // commit that lands, so rule 54 builds only their installers. Any other run leaves the set alone.
-    let landing_apps = if plan_app.is_none() && !every {
+    let landing_apps = if plan_app.is_none() && !full_check {
         landing_reached_apps(
             crate::ci_runs::role::of_env(&env),
             &env("PLAN_LANDING_BASE").unwrap_or_default(),
@@ -461,13 +462,15 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         ));
     }
     asked.extend(landing_apps.iter().map(String::as_str));
-    let inactive = crate::active_apps::inactive(&set, &graph.apps, every, &asked);
+    let demos = phase.as_ref().map(|p| &p.apps);
+    let beside = crate::active_apps::planned_beside_active(env, &graph.apps, demos);
+    let inactive = crate::active_apps::inactive(&set, &graph.apps, &beside, &asked);
     let mut plan = match &plan_app {
         Some(p) => only_app(&planned, p),
         None => planned.clone(),
     };
     if plan_app.is_none()
-        && !every
+        && !full_check
         && let Some(b) = req.base.as_deref()
     {
         let base_active = crate::active_apps::active_at(&graph.apps, &|p: &str| {
@@ -1018,7 +1021,7 @@ fn since_app(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: &str, run: 
     // An inactive app reruns nothing (crate::active_apps), like its plan.
     let set = crate::active_apps::ActiveApps::load(root).map_err(fail)?;
     let tag = env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"));
-    if !crate::active_apps::every_app(env) && !tag && !set.active.contains(app) {
+    if !crate::active_apps::own_full_run(env) && !tag && !set.active.contains(app) {
         eprintln!(
             "{app}: inactive ({} `active` does not name it): the rerun runs none of its jobs",
             crate::active_apps::FILE
@@ -1109,7 +1112,9 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         .filter_map(|r| r.leg.app.clone())
         .collect();
     let asked: Vec<&str> = asked_apps.iter().map(String::as_str).collect();
-    let inactive = crate::active_apps::inactive(&set, &graph.apps, crate::active_apps::every_app(env), &asked);
+    let demos = landing_phase(root).map_err(fail)?.map(|p| p.apps);
+    let beside = crate::active_apps::planned_beside_active(env, &graph.apps, demos.as_ref());
+    let inactive = crate::active_apps::inactive(&set, &graph.apps, &beside, &asked);
     crate::active_apps::apply(&mut everything, &inactive);
     let legs = matrix(
         &everything,

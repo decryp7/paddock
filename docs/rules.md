@@ -21,7 +21,7 @@ every open origin branch), which replaces every citation and sets the rule field
    stays on `main` for the coordinator.
 3. **Tests in a branch: only the affected ones** (touched crates, touched specs, related Playwright files), with
    Playwright in Chromium only. The full suite, Chromium and WebKit, runs once on the combined result before a local
-   build or release, plus CI. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs all apps. What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push and member gates, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
+   build or release, plus CI. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs the foundation, the demo apps and the active apps, and the other apps run once a week, their failures fix items (decision 892 of 2026-12-22, replacing "the nightly runs all apps" of 2026-11-24). What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push and member gates, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
 4. **When CI fails:** fix and re-run only the failed tests locally, push once; never push fix by fix to see what CI says.
    Lint and type-check the touched files before every push.
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
@@ -448,9 +448,9 @@ every open origin branch), which replaces every citation and sets the rule field
     demos' rule 54 dispatch, its throwaway ref and the `gates` input are gone; products keep (a1) to (a5) (decision 731 unchanged).
     (a5) **The foundation phase (user decisions 431 and 432, 2026-12-16).** While `phase = "foundation"` is set in
     [docs/ci-rule54.toml](ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a train's and a member's rule 54 builds the demo
-    apps only (`shell-demo`, `workbench-demo`); the five product apps' release builds and gates run once a night on main, and a red one stops the line
-    (decision 410). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
-    applies to the demos alone and the products' legs run in the nightly (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
+    apps only (`shell-demo`, `workbench-demo`); the product apps' gates run once a week on main while they are inactive (decision 892 of 2026-12-22; `weekly-apps.yml`, a
+    failure there is a fix item of the app) and in the nightly while they are active (decision 410: a red one then stops the line). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
+    applies to the demos alone and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
     switched on`). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). An inactive app's declared
     security tests run in the push and member gates when a shared input they read changes (user decision 447; BUILT(leg) does not count as built;
     it widens decision 270's text-audit mechanism). The ADRs that assumed a product release build per train or member are named in
@@ -608,7 +608,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
 90. **A landing may rest on a narrowed run** (ER-15, user, 2026-11-23): a smoke set or the affected tests that ran exactly the
     selection the landing's own diff planned. Such a run is never complete for a tag, a release or the verdict's hint "the last commit
     of main with a complete green run of its own diff" (which does not say the whole tree ran: a tag and a dispatch without a base plan the
-    whole tree themselves); the nightly still runs everything. Since decision 884 of 2026-12-22 it is the base of the next landing and of a push to
+    whole tree themselves); the nightly still runs everything of the foundation, the demos and the active apps. Since decision 884 of 2026-12-22 it is the base of the next landing and of a push to
     main (`green::find_landing_base_in`, the one search a landing and a push take): a green landing run, or a push to main, of a
     landing or main role that ran everything its own change needed, with every declared job run. A rerun, an `os` part, a run planned
     for the whole tree, a run of another role and a run that proves nothing are passed over to the next older commit, never to a
@@ -616,7 +616,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
     was refused, in the dispatch's output, on the console of `./dev land` and in the landing run's own plan log. A push to main counts
     as main's role, a manual dispatch on main does not. An unfinished dispatch is passed over while an older run of the commit is green; a
     finished red run of any role decides, so that commit is no base; an unfinished push keeps deciding. A landing base is refused when
-    its own base (up to three below) has a red run. The FLAKY grade of a landing takes its base from the same search (decision 884 of 2026-12-22, follow-up). A
+    the commit its run was diffed from has a red run since (one level, the run list only). The FLAKY grade of a landing takes its base from the same search (decision 884 of 2026-12-22, follow-up). A
     `landing_base` on a run that declares no landing is no base (the plan is everything). "Complete" means the run ran everything its
     own plan needed; for a landing or a push after a smoke landing that is its diff, and only a tag, a dispatch without a base or the
     nightly prove the whole tree. *Why:* in ADR 0117's review round 2,

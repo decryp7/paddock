@@ -1331,7 +1331,7 @@ fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does
 
 /// User decision 508 (2026-12-17): while the foundation phase of `docs/ci-rule54.toml` is set (decision 431's one switch), a train's
 /// landing run switches on only the phase's apps (the demos) among the inactive apps it reaches; the products stay the nightly's. The
-/// active apps still plan, the nightly still plans every app, and removing the phase brings decision 382's switch back.
+/// active apps still plan, the nightly plans the active apps and the phase apps (never a product: decision 892 of 2026-12-22), and removing the phase brings decision 382's switch back.
 #[test]
 fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
     let (_keep, root) = fixture_with_origin();
@@ -1381,9 +1381,30 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         "{}",
         scope.line()
     );
-    // The nightly ignores the phase and plans every app.
-    let (out, _, _, _) = run(&[("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")]);
-    assert!(app_legs(&out).iter().any(|l| l.starts_with("x@")), "the nightly plans the products");
+    // The nightly plans the active app y and the phase app z, and not the product x (decision 892 of 2026-12-22); the weekly run asks for x by name.
+    let nightly = [("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")];
+    let (out, _, _, stderr) = run(&nightly);
+    let legs = app_legs(&out);
+    assert!(
+        legs.iter().any(|l| l.starts_with("z@")),
+        "the nightly plans the phase app: {legs:?}"
+    );
+    assert!(!legs.iter().any(|l| l.starts_with("x@")), "the nightly plans no product: {legs:?}");
+    let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
+    assert_eq!(
+        scope.inactive,
+        ["x".to_string()].into(),
+        "x is named inactive, not measured; the active app y and the phase app z are not: {}",
+        scope.line()
+    );
+    assert!(scope.covers_app("x").is_err(), "a nightly is never x's run");
+    let mut weekly = nightly.to_vec();
+    weekly.push(("PLAN_APP", "x"));
+    let (out, _, _, _) = run(&weekly);
+    assert!(
+        app_legs(&out).iter().any(|l| l.starts_with("x@")),
+        "the weekly call asks for x by name"
+    );
     // Positive control: without the phase, decision 382's switch is back and the landing run tests x.
     std::fs::write(root.join("docs/ci-rule54.toml"), "policy = \"shrink-only\"\nlast = [\"z\"]\n").unwrap();
     git(&root, &["commit", "-qam", "phase ends"]);
@@ -1434,7 +1455,7 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
         "{stdout}"
     );
     assert!(
-        summary.contains("Inactive (not in docs/ci-active-apps.toml; no job runs, not green; the nightly runs them): x"),
+        summary.contains("Inactive (not in docs/ci-active-apps.toml; no job runs, not green; the weekly run does): x"),
         "{summary}"
     );
     let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
@@ -1446,9 +1467,14 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
     );
     assert_eq!(scope.complete(), Ok(()), "complete for the rest: {}", scope.line());
     assert!(scope.covers_app("x").is_err() && scope.covers_app("z").is_ok());
-    // The nightly ignores the set.
-    let (out, _, _, _) = plan_ci_in(&root, &[("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")]);
-    assert!(app_legs(&out).contains("x@ubuntu-latest:e2e-webkit"), "the nightly runs every app");
+    // The nightly reads the set too (decision 892 of 2026-12-22): no leg of the inactive app, named inactive. The fixture has no phase, so the
+    // nightly plans every app (nothing names the demos, ER-33) and the active app z is there: the inactive app is still planned only then.
+    let (out, _, _, stderr) = plan_ci_in(&root, &[("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")]);
+    assert!(
+        app_legs(&out).contains("x@ubuntu-latest:e2e-webkit"),
+        "no phase: the nightly measures every app"
+    );
+    assert!(paddock_dev::run_scope::read(&stderr).unwrap().unwrap().inactive.is_empty());
 
     // Made active again: one line. The whole tree plans x (ER-33: the switch is seen) ...
     std::fs::write(&file, &all).unwrap();

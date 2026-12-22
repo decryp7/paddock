@@ -2,7 +2,9 @@
 //!
 //! The user decided on 2026-11-24 to run the foundation only (the shared crates, the ui packages, paddock-dev, conformance, icons,
 //! eslint and the workflow and gates checks) and to bring the apps back one at a time: train and branch CI plan the foundation plus
-//! the apps the set names, and no job of another app is dispatched. The nightly ignores the set and runs every app (the full check).
+//! the apps the set names, and no job of another app is dispatched. Since decision 892 of 2026-12-22 the nightly reads the set too: it plans
+//! the foundation, the demo (reference) apps and the apps the set names; the inactive apps run once a week (`weekly-apps.yml`, one call of
+//! ci.yml per app, which asks for the app by name) and their failures are fix items, never a red nightly.
 //!
 //! Its readers: `./dev plan --ci` (an inactive app gets no leg, a `::notice::inactive: ...` line, a line in the job summary, and the
 //! `inactive` list of the declared scope, [`crate::run_scope`]), `./dev plan --ci --app` (an app's own workflow: `false` and
@@ -123,20 +125,38 @@ pub fn active_at(apps: &BTreeSet<String>, file_at: &dyn Fn(&str) -> Result<Optio
     })
 }
 
-/// Whether this run plans every app whatever the set says: the nightly (a `schedule` event, or the nightly's `os_full` input, which
-/// also marks its manual dispatch and a manual ask for the full check).
-pub fn every_app(env: &dyn Fn(&str) -> Option<String>) -> bool {
+/// Whether this run is a full check, the nightly's kind: a `schedule` event, or the `os_full` input of the nightly's call of ci.yml
+/// (which also marks its manual dispatch and a manual ask for the full check).
+pub fn full_check(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env("GITHUB_EVENT_NAME").as_deref() == Some("schedule") || env("PLAN_FULL_OS").is_some_and(|v| v == "true" || v == "1")
 }
 
-/// The inactive apps of a run: none when it plans every app, else the apps the set does not name, less the ones the run asks for by
-/// name (`also`: an app's own gates, `PLAN_APP` or a tag of it).
-pub fn inactive(set: &ActiveApps, apps: &BTreeSet<String>, every: bool, also: &[&str]) -> BTreeSet<String> {
-    if every {
+/// The apps a run plans beside the active ones (decision 892 of 2026-12-22): a full check plans the demo (reference) apps, `demos`,
+/// which are the phase's apps of docs/ci-rule54.toml; with no phase set every app (nothing names the demos then, so the check measures
+/// more, never less, ER-33). Any other run plans none beside the set. An inactive app that is not here is not planned and not green.
+pub fn planned_beside_active(
+    env: &dyn Fn(&str) -> Option<String>,
+    apps: &BTreeSet<String>,
+    demos: Option<&BTreeSet<String>>,
+) -> BTreeSet<String> {
+    if !full_check(env) {
         return BTreeSet::new();
     }
+    demos.cloned().unwrap_or_else(|| apps.clone())
+}
+
+/// Whether an app's own workflow plans the app whatever the set says: its scheduled run (the weekly full run of an inactive app,
+/// debrief.yml) and the manual full check. The nightly's plan of ci.yml does not ask this, it asks [`planned_beside_active`].
+pub fn own_full_run(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    full_check(env)
+}
+
+/// The inactive apps of a run: the apps the set does not name, less `beside` (what a full check plans beside the set,
+/// [`planned_beside_active`]) and the ones the run asks for by name (`also`: an app's own gates, `PLAN_APP`, a tag of it or a weekly
+/// call of ci.yml).
+pub fn inactive(set: &ActiveApps, apps: &BTreeSet<String>, beside: &BTreeSet<String>, also: &[&str]) -> BTreeSet<String> {
     apps.iter()
-        .filter(|a| !set.active.contains(*a) && !also.contains(&a.as_str()))
+        .filter(|a| !set.active.contains(*a) && !beside.contains(*a) && !also.contains(&a.as_str()))
         .cloned()
         .collect()
 }
@@ -207,7 +227,7 @@ pub fn resume(plan: &mut Value, base_active: &BTreeSet<String>, head_inactive: &
 pub fn line(inactive: &BTreeSet<String>) -> Option<String> {
     (!inactive.is_empty()).then(|| {
         format!(
-            "inactive: {} ({FILE} does not name them: no job of theirs runs here, nothing of theirs is green; the nightly runs them)",
+            "inactive: {} ({FILE} does not name them: no job of theirs runs here, nothing of theirs is green; the weekly run does)",
             inactive.iter().cloned().collect::<Vec<_>>().join(", ")
         )
     })
@@ -309,21 +329,57 @@ mod tests {
         );
     }
 
+    fn env_of(event: &str, full_os: bool) -> impl Fn(&str) -> Option<String> {
+        let event = event.to_string();
+        move |k: &str| match k {
+            "GITHUB_EVENT_NAME" => Some(event.clone()),
+            "PLAN_FULL_OS" if full_os => Some("true".to_string()),
+            _ => None,
+        }
+    }
+
+    fn demos() -> BTreeSet<String> {
+        ["shell-demo".to_string()].into()
+    }
+
+    /// Decision 892 of 2026-12-22: the nightly plans the active apps and the demos, never the other apps; the inactive ones are named
+    /// and are not green (ER-33). Mutating `inactive` to count an app that is neither active nor a demo as planned fails this.
     #[test]
-    fn a_run_plans_the_active_apps_the_nightly_every_app_and_an_apps_own_gates_that_app() {
+    fn the_nightly_plans_the_active_apps_and_the_demos_and_names_every_other_app_inactive() {
         let mut set = ActiveApps::parse(TEXT).unwrap();
-        assert_eq!(inactive(&set, &apps(), false, &[]), apps());
-        assert!(inactive(&set, &apps(), true, &[]).is_empty(), "the nightly ignores the set");
-        assert!(
-            !inactive(&set, &apps(), false, &["dyno"]).contains("dyno"),
-            "an app's own gates plan it"
+        let nightly = env_of("schedule", true);
+        let beside = planned_beside_active(&nightly, &apps(), Some(&demos()));
+        assert_eq!(beside, demos());
+        let off = inactive(&set, &apps(), &beside, &[]);
+        assert_eq!(
+            off,
+            ["debrief", "dyno", "pitwall"].map(String::from).into(),
+            "only the demo is planned: {off:?}"
         );
+        // A manual full check (os_full) is the nightly's kind; a train, a branch and a push plan nothing beside the set.
+        assert_eq!(
+            planned_beside_active(&env_of("workflow_dispatch", true), &apps(), Some(&demos())),
+            demos()
+        );
+        for event in ["push", "workflow_dispatch", "pull_request"] {
+            let none = planned_beside_active(&env_of(event, false), &apps(), Some(&demos()));
+            assert!(none.is_empty(), "{event}");
+            assert_eq!(
+                inactive(&set, &apps(), &none, &[]),
+                apps(),
+                "{event}: the demo is inactive there too"
+            );
+        }
+        // No phase names no demos: the check measures every app, never fewer (ER-33).
+        assert_eq!(planned_beside_active(&nightly, &apps(), None), apps());
+        // Making an app active is one line, and the nightly then plans it.
         set.active.insert("dyno".into());
-        assert!(!inactive(&set, &apps(), false, &[]).contains("dyno"));
-        let env = |k: &str| (k == "GITHUB_EVENT_NAME").then(|| "schedule".to_string());
-        assert!(every_app(&env));
-        assert!(!every_app(&|k: &str| (k == "GITHUB_EVENT_NAME").then(|| "push".to_string())));
-        assert!(every_app(&|k: &str| (k == "PLAN_FULL_OS").then(|| "true".to_string())));
+        assert!(!inactive(&set, &apps(), &beside, &[]).contains("dyno"));
+        // An app's own gates, a tag and a weekly call of ci.yml ask for the app by name.
+        assert!(!inactive(&set, &apps(), &BTreeSet::new(), &["pitwall"]).contains("pitwall"));
+        // An app's own workflow plans its app on a scheduled run (debrief.yml's weekly run) and on a manual full check.
+        assert!(own_full_run(&env_of("schedule", false)) && own_full_run(&env_of("workflow_dispatch", true)));
+        assert!(!own_full_run(&env_of("push", false)));
     }
 
     #[test]
