@@ -61,7 +61,13 @@ pub fn told(e: Error) -> CliError {
 
 /// A refusal of a change.
 pub fn refused(r: Refusal) -> CliError {
-    CliError::refused(format!("{}.", r.why)).with_hint(r.next)
+    CliError::refused(format!("{}.", r.why)).with_hint(typed(&r.next))
+}
+
+/// A text of the crate with its commands as they are typed here, so that they can be copied. The crate does not know how its commands
+/// are started.
+pub fn typed(text: &str) -> String {
+    text.replace("`roadmap ", "`./dev roadmap ")
 }
 
 /// What this machine sees of a repository without the landing's own code.
@@ -126,14 +132,14 @@ pub fn after_write(store: &Store, map: &Roadmap, settings: &Settings, sight: &dy
         found
             .iter()
             .filter(|w| w.rule == "cleared")
-            .map(|w| format!("::warning::roadmap: {}", w.text)),
+            .map(|w| format!("::warning::roadmap: {}", typed(&w.text))),
     );
     lines
 }
 
 /// Tells a hand edit that is committed on the way.
 pub fn tell(line: &str) {
-    eprintln!("roadmap: {line}");
+    eprintln!("roadmap: {}", typed(line));
 }
 
 /// The line for work that goes on although the roadmap could not be written.
@@ -242,7 +248,7 @@ pub fn before_add(repo: &Repo, branch: &str, owner: &str, named: Named<'_>, now:
 impl Started {
     /// The worktree is there: what to print beside it.
     pub fn made(self, sight: &dyn Sight) -> Vec<String> {
-        let mut lines: Vec<String> = self.lines.iter().map(|l| format!("roadmap: {l}")).collect();
+        let mut lines: Vec<String> = self.lines.iter().map(|l| format!("roadmap: {}", typed(l))).collect();
         lines.extend(after_write(&self.store, &self.after.0, &self.after.1, sight));
         lines
     }
@@ -326,7 +332,7 @@ pub fn after_drop(repo: &Repo, held: &Held, now: &Now, sight: &dyn Sight) -> Vec
     });
     match written {
         Ok(w) => {
-            let mut lines: Vec<String> = w.said.iter().map(|l| format!("roadmap: {l}")).collect();
+            let mut lines: Vec<String> = w.said.iter().map(|l| format!("roadmap: {}", typed(l))).collect();
             lines.extend(after_write(&store, &w.snapshot.roadmap, &w.snapshot.settings, sight));
             lines
         }

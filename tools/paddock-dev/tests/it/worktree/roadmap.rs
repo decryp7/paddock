@@ -156,7 +156,7 @@ fn a_drop_without_new_work_or_of_unpushed_work_hands_nothing_back() {
     assert!(dropped.contains(free), "{dropped}");
     let r = plan.add("w2", &[]);
     assert!(
-        r.code == 4 && r.json.to_string().contains("roadmap edit 1 --state next`"),
+        r.code == 4 && r.json.to_string().contains("`./dev roadmap edit 1 --state next`"),
         "{}",
         r.json
     );

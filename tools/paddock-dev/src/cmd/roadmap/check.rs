@@ -1,5 +1,6 @@
 use crate::cmd::roadmap::Here;
 use crate::cmd::{Flow, Io};
+use crate::roadmap::typed;
 use devkit_roadmap::{Sight, warnings};
 use paddock_cli::{Exit, Report};
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
@@ -15,7 +16,7 @@ pub(crate) fn run(_args: Args, _io: &mut Io<'_>) -> Flow {
         let seen = here.read()?;
         let (found, unread) = warnings(&seen.roadmap, &seen.settings, &here.sight);
         let mut lines: Vec<String> = seen.broken.iter().map(|b| format!("file: {b}")).collect();
-        lines.extend(found.iter().map(|w| format!("{}: {}", w.rule, w.text)));
+        lines.extend(found.iter().map(|w| format!("{}: {}", w.rule, typed(&w.text))));
         // What this version never reads is on every page; it makes no check blind.
         let known = here.sight.unread();
         let blind = unread.iter().any(|u| !known.contains(u));

@@ -85,7 +85,7 @@ fn page(args: &Args) -> Result<Report, CliError> {
         &head,
         broken.as_deref(),
     );
-    Ok(Report::new(o.json, o.text))
+    Ok(Report::new(o.json, own::typed(&o.text)))
 }
 
 /// The fields a person writes, as options of `add` and `edit`. An empty text takes a field out.
@@ -333,9 +333,10 @@ impl Here {
 
     pub(super) fn report(&self, w: &Written) -> Report {
         let after = own::after_write(&self.store, &w.snapshot.roadmap, &w.snapshot.settings, &self.sight);
-        let text: Vec<&str> = w.said.iter().chain(&after).map(String::as_str).collect();
+        let said: Vec<String> = w.said.iter().map(|l| own::typed(l)).collect();
+        let text: Vec<&str> = said.iter().chain(&after).map(String::as_str).collect();
         Report::new(
-            serde_json::json!({"said": w.said, "changed": w.changed, "warnings": after}),
+            serde_json::json!({"said": said, "changed": w.changed, "warnings": after}),
             text.join("\n"),
         )
     }
@@ -356,7 +357,7 @@ impl Here {
             })
             .map_err(own::told)?;
         let after = own::after_write(&self.store, &w.snapshot.roadmap, &w.snapshot.settings, &self.sight);
-        Ok(w.said.iter().map(|l| format!("roadmap: {l}")).chain(after).collect())
+        Ok(w.said.iter().map(|l| format!("roadmap: {}", own::typed(l))).chain(after).collect())
     }
 }
 

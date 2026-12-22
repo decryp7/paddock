@@ -28,7 +28,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
         data["long"] = serde_json::json!(long);
         Ok(Report::new(
             data,
-            show(&seen.roadmap, &seen.settings, &here.now, entry, long.as_deref()),
+            own::typed(&show(&seen.roadmap, &seen.settings, &here.now, entry, long.as_deref())),
         ))
     }))
 }
