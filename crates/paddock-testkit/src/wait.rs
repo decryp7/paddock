@@ -168,17 +168,37 @@ pub fn poll_until_within(guard: Duration, mut f: impl FnMut() -> bool) -> bool {
 #[track_caller]
 pub fn retry_within(guard: Duration, every: Duration, mut f: impl FnMut() -> bool) -> bool {
     let event = Event::start("a retried action", guard, std::panic::Location::caller());
-    let end = Instant::now() + guard;
+    let began = Instant::now();
+    let done = retry_within_on(
+        guard,
+        every,
+        &mut f,
+        &mut || began.elapsed(),
+        &mut std::thread::sleep,
+    );
+    event.end(if done { "ok" } else { "gave-up" });
+    done
+}
+
+/// [`retry_within`] on a clock and a sleep of the caller's, for a test of what happens at the guard: time then moves only when the
+/// retry sleeps, so a slow host cannot use the guard up inside one step.
+#[must_use]
+pub fn retry_within_on(
+    guard: Duration,
+    every: Duration,
+    f: &mut dyn FnMut() -> bool,
+    now: &mut dyn FnMut() -> Duration,
+    sleep: &mut dyn FnMut(Duration),
+) -> bool {
+    let end = now() + guard;
     loop {
         if f() {
-            event.end("ok");
             return true;
         }
-        if Instant::now() >= end {
-            event.end("gave-up");
+        if now() >= end {
             return false;
         }
-        std::thread::sleep(every);
+        sleep(every);
     }
 }
 

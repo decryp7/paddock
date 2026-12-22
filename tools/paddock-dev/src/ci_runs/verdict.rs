@@ -39,7 +39,8 @@
 //!   or the deciding run has not finished.
 //!
 //! - `--landing` ([`report_for`]): green with fix items (FLAKY tests in untouched code, [`Verdict::GreenWithFixItems`]) is landable,
-//!   exit 0, and lists them; `--tag` and the default stay strict (ER-15). The grades are printed as `::notice::` lines and to the job
+//!   exit 0, and lists them; the untouched code is measured from the commit of main the landing goes on, when that commit had its own
+//!   green landing run ([`green::touched_by_landing`]; the line names the commit used and why); `--tag` and the default stay strict (ER-15). The grades are printed as `::notice::` lines and to the job
 //!   summary ([`green::notice`]).
 //!
 //! Exit codes: 0 full green (with `--landing` also green with fix items), 5 red, green with fix items (for a tag or without
@@ -945,7 +946,7 @@ pub fn landing_verdict_in(
     root: &std::path::Path,
 ) -> (Verdict, Option<String>) {
     landing_verdict_with(client, workflow, sha, exclude, scope, &mut |c, s| {
-        green::touched_in(c, workflow, root, s, scope, None)
+        green::landing_touched_in(c, workflow, root, s, scope)
     })
 }
 
@@ -966,7 +967,7 @@ pub fn landing_verdict_with(
 pub fn verdict_landing_of_run(client: &mut Client, workflow: &str, sha: &str, run: u64, root: &std::path::Path) -> Verdict {
     let scope = scope_decisive_in(root, workflow);
     verdict_core_for(client, workflow, sha, None, Some(run), scope, false, true, &mut |c, s| {
-        green::touched_in(c, workflow, root, s, scope, None)
+        green::landing_touched_in(c, workflow, root, s, scope)
     })
     .0
 }
@@ -1283,8 +1284,14 @@ pub fn report_for(v: &Verdict, workflow: &str, sha: &str, live: &dyn LiveRepo, l
             "green_with_fix_items_landable",
             Some(*run),
             format!(
-                "{head}: landable: green with {} fix items (run {run}; FLAKY tests in untouched code): {}. A tag needs a run without them",
+                "{head}: landable: green with {} fix items (run {run}; FLAKY tests in untouched code{}): {}. A tag needs a run without them",
                 items.len(),
+                // Every item of one verdict was measured from the same commit.
+                items
+                    .iter()
+                    .find(|i| !i.measured.is_empty())
+                    .map(|i| format!("; {}", i.measured))
+                    .unwrap_or_default(),
                 listed(*run, items)
             ),
             Exit::Ok,
