@@ -675,7 +675,7 @@ Licence expressions (packages):
 - electron-to-chromium 1.5.463 — ISC [ISC-17]
 - emoji-regex 10.6.0 — MIT [MIT-214]
 - empathic 2.1.0 — MIT [MIT-66]
-- entities 8.1.0 — BSD-2-Clause [BSD-2-Clause-1]
+- entities 9.0.0 — BSD-2-Clause [BSD-2-Clause-1]
 - escalade 3.2.0 — MIT [MIT-66]
 - fdir 6.5.0 — MIT [MIT-20]
 - flru 1.0.2 — MIT [MIT-66]
@@ -689,7 +689,7 @@ Licence expressions (packages):
 - node-releases 2.0.60 — MIT [MIT-173]
 - obug 2.2.1 — MIT [MIT-210]
 - obug 3.0.0 — MIT [MIT-210]
-- parse5 8.0.1 — MIT [MIT-42]
+- parse5 8.1.1 — MIT [MIT-42]
 - picocolors 1.1.1 — ISC [ISC-25]
 - picomatch 4.0.7 — MIT [MIT-149]
 - rxjs 7.8.2 — Apache-2.0 [Apache-2.0-11]
@@ -2783,7 +2783,7 @@ Used by (1):
 ### BSD-2-Clause-1
 
 Used by (1):
-  entities 8.1.0
+  entities 9.0.0
 
     Copyright (c) Felix Böhm
     All rights reserved.
@@ -5246,7 +5246,7 @@ Used by (1):
 ### MIT-42
 
 Used by (1):
-  parse5 8.0.1
+  parse5 8.1.1
 
     Copyright (c) 2013-2019 Ivan Nikulin (ifaaan@gmail.com, https://github.com/inikulin)
 

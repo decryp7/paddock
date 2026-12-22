@@ -14,7 +14,7 @@
 #![cfg(feature = "notify")]
 
 use paddock_jobs::time::SystemClock;
-use paddock_testkit::wait::retry_within;
+use paddock_testkit::wait::{retry_within, retry_within_on};
 use paddock_watch::{ChangeSource, Debouncer, FakeSource, NotifySource, spawn};
 use std::path::Path;
 use std::sync::Arc;
@@ -32,10 +32,23 @@ fn nudge_until(
     guard: Duration,
     every: Duration,
     path: &Path,
+    seen: impl FnMut() -> bool,
+) -> Result<u32, String> {
+    nudge_with(what, guard, path, seen, |step| {
+        retry_within(guard, every, step)
+    })
+}
+
+/// [`nudge_until`] with the retry given, so its positive control drives the guard on a clock of its own.
+fn nudge_with(
+    what: &str,
+    guard: Duration,
+    path: &Path,
     mut seen: impl FnMut() -> bool,
+    retry: impl FnOnce(&mut dyn FnMut() -> bool) -> bool,
 ) -> Result<u32, String> {
     let mut writes = 0u32;
-    let done = retry_within(guard, every, || {
+    let done = retry(&mut || {
         if seen() {
             return true;
         }
@@ -194,12 +207,19 @@ fn the_nudge_fails_at_its_guard_when_the_source_never_reports_and_passes_when_it
     })
     .unwrap();
     let every = Duration::from_millis(5);
-    let silent = nudge_until(
+    let guard = Duration::from_millis(120);
+    // Time moves only when the retry sleeps: a slow write cannot use the guard up (run 11614, job 85166: one write took it all).
+    let clock = std::cell::Cell::new(Duration::ZERO);
+    let silent = nudge_with(
         "a change nobody reports",
-        Duration::from_millis(120),
-        every,
+        guard,
         &file,
         || reported(&rx),
+        |step| {
+            retry_within_on(guard, every, step, &mut || clock.get(), &mut |d| {
+                clock.set(clock.get() + d);
+            })
+        },
     )
     .unwrap_err();
     assert!(
@@ -218,14 +238,15 @@ fn the_nudge_fails_at_its_guard_when_the_source_never_reports_and_passes_when_it
         "the host's state is in the message: {silent}"
     );
     assert!(
-        !silent.contains("none of 0 writes") && !silent.contains("none of 1 writes"),
-        "it kept writing: {silent}"
+        silent.contains("none of 25 writes"),
+        "it wrote at once and every 5 ms up to its guard: {silent}"
     );
+    assert_eq!(clock.get(), guard, "it gave up at its guard");
     assert!(source.change());
     assert!(
         nudge_until(
             "a reported change",
-            Duration::from_secs(20),
+            paddock_testkit::HANG_GUARD,
             every,
             &file,
             || reported(&rx)

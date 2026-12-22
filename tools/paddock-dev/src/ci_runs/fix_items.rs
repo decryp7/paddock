@@ -216,6 +216,7 @@ mod tests {
             job_id: id,
             test: test.into(),
             url: format!("https://gitea.invalid/example/paddock/actions/runs/8610/jobs/{id}"),
+            measured: String::new(),
         }
     }
 
