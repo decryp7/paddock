@@ -2794,11 +2794,6 @@ fn a_landing_candidate_with_a_flaky_test_is_graded_on_its_own_diff_not_on_the_wi
 
 // ---- One decision of a commit for the length of a search (rebuild of the landing base's check, review of 15fdcada22) ----
 
-/// A complete run of `sha` that was diffed from `from` (a diffed run that ran all it needed: the push of main after a full landing).
-fn complete_from(id: u64, sha: &str, from: &str) -> Run {
-    Run::train(id, sha, "success").partial(&landing_line(from, &[], &[]))
-}
-
 #[test]
 fn a_complete_run_diffed_from_a_commit_that_turned_red_is_no_base_whatever_its_scope() {
     // P1-1: the base was only looked at for a run of landing scope; a diffed run that ran everything it needed rests on its base just as well.
