@@ -35,7 +35,8 @@ export interface LiveFeedState<S> {
  *   snapshot is ignored; a pushed snapshot (Rust reseeded) replaces the state.
  * - `live` is the state, `liveSeq` its number, `liveLink` the connection to the source, with `liveConnected` and `liveStale`
  *   (anything but connected: show the last known state as stale, never as current).
- * - `disconnectLive()` and the store's destruction stop listening and asking.
+ * - `disconnectLive()` and the store's destruction stop listening and asking, also while the listen itself still runs: a frame
+ *   that arrives after them is dropped.
  *
  * Reads of signals happen before the first `await` (rule 29). Provide the store per window; the transport comes from
  * `LIVE_TRANSPORT`.
@@ -60,7 +61,7 @@ export function withLiveFeed<S extends object, D>(config: LiveFeedConfig<S, D>) 
       let listening: Promise<void> | null = null;
       /** The load that runs, or the last one. */
       let loading: Promise<void> = Promise.resolve();
-      /** Counts disconnects, so a listen that finishes after one is undone. */
+      /** Counts disconnects, so a listen that finishes after one is undone and its frames are dropped. */
       let generation = 0;
 
       const take = (frame: LiveFrame<S, D>, source: FrameSource): FoldOutcome => {
@@ -82,7 +83,11 @@ export function withLiveFeed<S extends object, D>(config: LiveFeedConfig<S, D>) 
       /** Listens, once however many reads ask. */
       const listenOnce = (): Promise<void> => {
         const mine = generation;
-        listening ??= transport.listen(config.channel, onPayload).then(
+        // A frame can arrive before the listen answers, so also after a disconnect that could not stop it yet: dropped.
+        const guarded = (payload: unknown): void => {
+          if (mine === generation) onPayload(payload);
+        };
+        listening ??= transport.listen(config.channel, guarded).then(
           (stop) => {
             if (mine === generation) unlisten = stop;
             else stop();

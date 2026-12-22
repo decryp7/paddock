@@ -212,6 +212,10 @@ the reason, and a temporary opt-out its removal date (ADR 0058).**" The check is
   frame while in error is `event()`, so a busy feed cannot ask a failing server once per frame.
 - The handle gets a fourth call, `reads.stop()`, because a feed can be disconnected while its store lives on: the self-retry stops, a read
   still running is dropped, and a pending load or an error becomes `'idle'`.
+- An event source can deliver before its listen has answered, so neither store can rely on "stop listening" alone: the live feed drops a
+  frame of a connection that was disconnected, and the assistant an event after its destruction. Neither starts a read then.
+- The assistant's list is also read outside the retry (after a delete or an answer), so a first load that began before such a refresh
+  keeps the newer list and applies only the rest.
 - Enforced by C98, by the rows of both stores in `request-status-stores.spec.ts`, and by their own specs.
 
 Rollback: revert the branch. The mechanism has no persisted state and no wire change.

@@ -232,9 +232,12 @@ export const AssistantStore = signalStore(
     let unlistenSpeech: Unlisten | null = null;
     let disposed = false;
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    /** Counts the lists `refreshList` took, so an older first load never replaces one. */
+    let listed = 0;
     const refreshList = async (): Promise<void> => {
       try {
         patchState(store, { conversations: await store._backend.conversations() });
+        listed += 1;
       } catch (e) {
         patchState(store, { failure: assistantMessage(e, $localize`:@@pd.wb.assistant.err.list:The conversations could not be listed.`) });
       }
@@ -254,15 +257,19 @@ export const AssistantStore = signalStore(
       }
     };
     const reads = store._reads.define({
-      read: () =>
-        Promise.all([
+      read: () => {
+        const before = listed;
+        return Promise.all([
           store._backend.info(),
           store._backend.conversations(),
           // Attachments are optional: a host that cannot say its rules simply offers none.
           store._attachments ? store._attachments.rules().catch(() => null) : Promise.resolve(null),
-        ]),
-      apply: ([info, conversations, attachRules]) => {
-        patchState(store, { info, conversations, attachRules });
+          before,
+        ]);
+      },
+      apply: ([info, conversations, attachRules, before]) => {
+        // A list refreshed since this read began (after a delete or an answer) is newer than the one read here.
+        patchState(store, { info, attachRules }, before === listed ? { conversations } : {});
         void refreshContext();
       },
       message: (e) => errorMessage(e, $localize`:@@pd.wb.assistant.err.load:The assistant could not be reached.`),
@@ -350,7 +357,10 @@ export const AssistantStore = signalStore(
       /** Subscribes to the engine's events once. */
       async listen(): Promise<void> {
         if (unlisten || disposed) return;
-        const stop = await store._backend.listen(onEvent);
+        // An event can arrive before the listen answers, so also after `dispose`: dropped.
+        const stop = await store._backend.listen((e) => {
+          if (!disposed) onEvent(e);
+        });
         if (disposed) stop();
         else unlisten = stop;
         if (store._speech && !unlistenSpeech) {

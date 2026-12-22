@@ -152,6 +152,38 @@ describe('AssistantStore', () => {
     expect(info).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores an event that arrives after the store is destroyed while the listen still runs', async () => {
+    const backend = new MemoryAssistantBackend();
+    let push: Parameters<AssistantBackend['listen']>[0] = () => undefined;
+    vi.spyOn(backend, 'listen').mockImplementation((handler) => {
+      push = handler;
+      return new Promise(() => undefined);
+    });
+    const list = vi.spyOn(backend, 'conversations');
+    const { store } = setup({}, 'main.rs:12', backend);
+    await vi.waitFor(() => expect(store.isLoaded()).toBe(true));
+    expect(list).toHaveBeenCalledTimes(1);
+    TestBed.resetTestingModule();
+    push({ conversationId: 'elsewhere', seq: 1, type: 'error', kind: 'failed', message: 'late' });
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('a retry that began before a delete never brings the deleted conversation back', async () => {
+    const { backend, store, clock, up } = await down();
+    up();
+    const older = await backend.conversations();
+    let answer: (list: typeof older) => void = () => undefined;
+    const list = vi.spyOn(backend, 'conversations').mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    clock.advance(2_000);
+    expect(list).toHaveBeenCalledTimes(1);
+    await store.remove(FIXTURE_CONVERSATION.id);
+    expect(store.conversations()).toEqual([]);
+    answer(older);
+    await vi.waitFor(() => expect(store.isLoaded()).toBe(true));
+    expect(store.info()?.provider).toBe('Pitwall (demo)');
+    expect(store.conversations()).toEqual([]);
+  });
+
   it('sends the draft with the chips that are on and streams the answer into the last turn', async () => {
     const { backend, store } = setup();
     await quiet();

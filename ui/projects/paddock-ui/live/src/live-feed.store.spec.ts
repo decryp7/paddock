@@ -213,6 +213,26 @@ describe('withLiveFeed', () => {
     finish(stop);
     await connecting;
     expect(stop).toHaveBeenCalledTimes(1);
+    expect(transport.snapshotCalls).toHaveLength(0);
+  });
+
+  it('ignores a frame that arrives after a disconnect while the listen still runs', async () => {
+    const { transport, clock, store } = setup(() => Promise.reject(new Error('the server is gone')));
+    let push: (payload: unknown) => void = () => undefined;
+    vi.spyOn(transport, 'listen').mockImplementation((_channel, onFrame) => {
+      push = onFrame;
+      return new Promise(() => undefined);
+    });
+    void store.connectLive();
+    store.disconnectLive();
+    push(bump(1));
+    push(bump(5));
+    expect(transport.snapshotCalls).toHaveLength(0);
+    expect(store.live()).toEqual(empty);
+    expect(store.requestStatus()).toBe('idle');
+    clock.advance(75_000);
+    expect(transport.snapshotCalls).toHaveLength(0);
+    expect(clock.ticking).toBe(0);
   });
 
   it('asks again on its own after a failed snapshot, and loads once the server answers', async () => {

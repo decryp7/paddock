@@ -8,10 +8,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `withLiveFeed`: a failed listen or snapshot is tried again on its own (after 2 s, 4 s and 8 s, then every 15 s) while the error and its Retry
   stay up. A pushed snapshot ends the error. Frames that arrive while in error start at most one read per 10 s instead of one per frame.
-  `disconnectLive()` also stops a load or a retry; a pending load or an error then becomes `idle`. `resyncLive()` after a failed listen listens
+  `disconnectLive()` also stops a load or a retry, and drops a frame that arrives while its listen still runs; a pending load or an error then
+  becomes `idle`. `resyncLive()` after a failed listen listens
   again.
 - `AssistantStore`: a failed first load is tried again the same way, and at the next engine event. Questions, stops, approvals and deletes are
-  never repeated.
+  never repeated. A retry never replaces a conversation list that was refreshed after it began, and an event after the store is destroyed is
+  ignored.
 - `Reads` (from `/shell/store`) has `stop()`, for a store whose source the user disconnects.
 
 ### The nightly tests no demo app (decision 907 of 2026-12-22)
