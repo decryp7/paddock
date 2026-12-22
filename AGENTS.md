@@ -352,7 +352,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   either.
 - Statuses, accents and densities are string-literal unions; status is never colour alone. Components never throw on odd
   input (empty series, NaN, null): they render a defined state. Every state is designed (skeleton, empty, error with
-  Retry). Reduced motion is respected.
+  Retry).
 - Nothing remote: no web fonts, no CDN, no icon URLs. The CSP forbids `unsafe-eval` and inline style attributes: bind
   styles with Angular style bindings only. Never bind untrusted text with `[innerHTML]`.
 - The public API is `ui/projects/paddock-ui/src/public-api.ts` and the CSS custom properties `--pd-*`, `data-theme`,
@@ -398,7 +398,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
 - Every change ships with tests; every bug fix starts with a failing test. A colour change keeps `npm run test:tokens`
-  green (WCAG AA/AAA pairs, CVD separation); change the tokens, not the test.
+  green (contrast pairs, colour separation); change the tokens, not the test.
 - **No VM or container on this Mac (user, 2026-11-26; docs/rules.md rule 101).** `./dev check --pre-push` and the member gate
   start no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's
@@ -545,13 +545,13 @@ Apply these deliberately. They are not decoration:
 
 - Match the surrounding code: naming, comment density (doc comments on public items, comments only where intent isn't
   obvious), idioms. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
-- UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), accessible markup
-  (real buttons, labels, aria-labels on icon buttons), sentence-case copy, verb plus object on buttons.
-- UI building blocks: use **Angular CDK** for behaviour and accessibility (menus, overlays, dialogs, listbox, scrolling)
+- UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
+  and labels, sentence-case copy, verb plus object on buttons.
+- UI building blocks: use **Angular CDK** for behaviour (menus, overlays, dialogs, listbox, scrolling)
   instead of hand-rolling them, and **Angular Material first** (rule 47: use a Material component wherever one fits), themed through the
   `--pd-*` tokens. Icons are inline SVG registered with `MatIconRegistry`; no icon fonts and no icon URLs fetched at run time (the
   CSP forbids it).
-- Status colours always come with words; validate colours for contrast and colour-vision deficiency.
+- Status colours always come with words; keep colours readable (contrast).
 
 ## Working practices
 

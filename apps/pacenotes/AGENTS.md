@@ -659,18 +659,18 @@ Apply these deliberately. They are not decoration:
   read the release lessons in `docs/suite-lessons.md`.
 - Record significant architecture decisions as ADRs in `docs/adr/`.
 
-<!-- paddock:block style rev=e5db9004 -->
+<!-- paddock:block style rev=5fb623b8 -->
 ## Style
 
 - Match the surrounding code: naming, comment density (doc comments on public items, comments only where intent isn't
   obvious), idioms. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
-- UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), accessible markup
-  (real buttons, labels, aria-labels on icon buttons), sentence-case copy, verb plus object on buttons.
-- UI building blocks: use **Angular CDK** for behaviour and accessibility (menus, overlays, dialogs, listbox, scrolling)
+- UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
+  and labels, sentence-case copy, verb plus object on buttons.
+- UI building blocks: use **Angular CDK** for behaviour (menus, overlays, dialogs, listbox, scrolling)
   instead of hand-rolling them, and **Angular Material first** (rule 47: use a Material component wherever one fits), themed through the
   `--pd-*` tokens. Icons are inline SVG registered with `MatIconRegistry`; no icon fonts and no icon URLs fetched at run time (the
   CSP forbids it).
-- Status colours always come with words; validate colours for contrast and colour-vision deficiency.
+- Status colours always come with words; keep colours readable (contrast).
 <!-- /paddock:block style -->
 
 <!-- paddock:block working-practices rev=e2d59cd6 -->
