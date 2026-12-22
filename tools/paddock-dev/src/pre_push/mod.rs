@@ -2206,7 +2206,7 @@ pub fn inactive_apps(
     }
     let set = crate::active_apps::ActiveApps::load(root)?;
     set.check_known(apps)?;
-    Ok(crate::active_apps::inactive(&set, apps, false, &[]))
+    Ok(crate::active_apps::inactive(&set, apps, &Default::default(), &[]))
 }
 
 /// The header line that names the apps left out (or says `--all-apps` runs them all).

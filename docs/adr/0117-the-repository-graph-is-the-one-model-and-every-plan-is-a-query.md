@@ -285,6 +285,19 @@ interim ended on 2026-11-26, user decision 95, below):
   dependencies changed (`plan_cargo_lock`: the dependency closure of each package before and after; the plan's `packageGraded` list), and a lock
   that cannot be read on both sides reaches the whole workspace. A project reached for any other reason beyond Cargo (a UI file, a script) still
   touches every test of it.
+- **Amended by decision 884 of 2026-12-22: a landing run of its own diff is the base of the next landing.** The text above made a `Landing` run
+  "never a base for later planning". Run 11526 (shared CI actions: a smoke set for icons, tools and ui) was refused as a base, so every
+  landing after it, 16 in a day, planned from e0a7087c1: its diff grew from 13 to 189 files and always held the bundle action, so the demo
+  installers were built each time. A green run that ran everything its own change needed is now the base of the next landing and of a push to main
+  (`green::find_landing_base_in`, only `plan_cmd.rs` and `reuse.rs` call it: `tests/it/landing_base_single_reader.rs`); a tag, a release, the
+  verdict's hint and `touched_in` keep the complete run. What a smoke set left out is run by the nightly, which plans the whole tree. A base
+  nothing proves falls back to the next older commit; a base older than main's newest commit prints a warning with the refusals.
+- **Amended by decision 863 of 2026-12-22: a landing is measured on its own diff.** A landing run has the scope `Landing`, never a base, so the
+  range a FLAKY test was graded on grew with every landing since main's last complete run: run 11612, a lockfile update that reaches no crate,
+  was red for a paddock-shell test that only older landings reached. Every landing reader now measures from the commit main was at before the
+  landing (read from main's own push runs), when that commit is an ancestor and its own landing run was green, with or without fix items. If
+  not, the base stays main's last complete green commit. A tag, the plain verdict and the planner's base are unchanged. Checks:
+  `ci_runs/green/tests.rs` and the replay shape `landing-flaky-own-diff`.
 - **Then, exactly ER-12's feature level** (WP-3b, below): a FLAKY test makes the run `Red` only if the test's own file changed, or the
   change reaches that file through `imports`, `reads` or Rust `use crate::` edges; for an e2e spec, if the spec, its helpers (its
   import closure) or the contract's declared feature sources for that spec changed. Otherwise it is a fix item

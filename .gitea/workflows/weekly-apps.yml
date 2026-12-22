@@ -1,0 +1,104 @@
+# The weekly run of the inactive apps (user decision 892 of 2026-12-22, recorded in the decision register; docs/ci-schedules.md, "Active apps").
+# The nightly tests the foundation, the demo (reference) apps and the apps docs/ci-active-apps.toml names; every other app is tested here,
+# once a week, with the nightly's scope (every package on every OS, WebKit): one call of ci.yml per app, which asks for the app by name
+# (`app`: only that app's legs, whatever the set says), so no foundation job runs twice. Debrief is not a leg of ci.yml: debrief.yml's own
+# schedule is its weekly full run.
+#
+# This file is not nightly.yml on purpose. Every reader of "the newest nightly" (the green-main and red-nightly guards, the nightly hold,
+# `ci fix-items --nightly` without `--run`, the base search, the streak) reads runs of nightly.yml only, so a weekly run, red or green, is
+# never the newest nightly and never makes a night green or red. A failure here is a fix item of its app, listed with
+# `./dev ci fix-items --nightly --run <run id>` (nightly_hold::read takes this workflow too); it never stops a train.
+# A run of this workflow is not a complete run of anything a landing or a tag reads: it declares one app's legs and nothing of the foundation.
+#
+# Time: Sunday 12:30 UTC+8, clear of the Proxmox backup window (00:00-04:00), the Windows margin (05:00), the nightly's quiet window
+# (04:30-06:30) and debrief.yml's weekly run (08:03, up to 147 min). It yields to a landing as the other schedules do (schedule-skip).
+
+name: weekly-apps
+
+on:
+  schedule:
+    - cron: "30 4 * * 0" # Sunday 12:30 UTC+8, Windows legs
+  workflow_dispatch:
+
+env:
+  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: gate (a landing in CI?)
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # A scheduled run ends early while a landing is in CI, never twice in a row. The 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks at most: a test failure that a shared change causes in an inactive app shows up here at worst after two weeks.
+      - id: train
+        uses: ./.gitea/actions/schedule-skip
+        with:
+          workflow: weekly-apps.yml
+          max-gap-hours: "192"
+          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      - id: decide
+        shell: bash
+        env:
+          SKIP: ${{ steps.train.outputs.skip }}
+        run: |
+          if [ "$SKIP" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
+
+  # One call per app that is a leg of ci.yml (a `cargo` contract) and not a demo (the demos are the nightly's). Pacenotes and Sighter have no
+  # contract yet and plan no leg: a call for them would run nothing and show green (ER-33), so there is none until they have one. tools/paddock-dev/tests/it/contracts.rs fails
+  # when an app is missing here, so a new app cannot go unmeasured (ER-33).
+  dyno:
+    name: Dyno
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/ci.yml
+    with:
+      app: dyno
+      webkit: true
+      os_full: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  pitcrew:
+    name: Pitcrew
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/ci.yml
+    with:
+      app: pitcrew
+      webkit: true
+      os_full: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  pitwall:
+    name: Pitwall
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/ci.yml
+    with:
+      app: pitwall
+      webkit: true
+      os_full: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  spotter:
+    name: Spotter
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/ci.yml
+    with:
+      app: spotter
+      webkit: true
+      os_full: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}

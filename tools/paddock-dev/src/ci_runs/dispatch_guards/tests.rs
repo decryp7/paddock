@@ -368,6 +368,45 @@ fn main_is_read_from_the_newest_nightly_that_measured_something_and_the_newest_p
     assert_eq!(push, at(main_run(903, "ci.yml", HEAD, &["app dyno (macos-latest)"])));
 }
 
+/// Decision 892 of 2026-12-22: the weekly run of the inactive apps is a scheduled run on main and the newest finished one, red, yet it is
+/// never "the newest nightly": the green-main guard reads the night before it and does not even list the weekly run's jobs (an unlisted job
+/// request fails the fake). Positive control: the same list with the red run named nightly.yml makes it the nightly.
+#[test]
+fn a_newer_red_weekly_run_of_the_inactive_apps_is_never_the_newest_nightly() {
+    let weekly = |path: &str| {
+        let mut f = Fake::default();
+        f.json(
+            &format!("{API}/runs?branch=main&limit=50&page=1"),
+            json!({"total_count": 2, "workflow_runs": [
+                listed(911, path, "schedule", "failure", "", HEAD),
+                listed(910, "nightly.yml@refs/heads/main", "schedule", "success", "", HEAD),
+            ]}),
+        );
+        f.json(
+            &format!("{API}/runs/910/jobs?limit=50&page=1"),
+            json!({"jobs": [job(50, "everything / plan", "success"), job(51, "everything / crate (ubuntu-latest)", "success")]}),
+        );
+        f.json(
+            &format!("{API}/runs/911/jobs?limit=50&page=1"),
+            json!({"jobs": [job(60, "gate (main changed since the last green nightly?)", "success"), job(61, "everything / app dyno (macos-latest)", "failure")]}),
+        );
+        f.log(60, "plan scope: none\n");
+        f.log(61, "boom\n");
+        let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
+        read_main(&mut c).map(|(n, _)| n.map(|n| (n.id, n.failed)))
+    };
+    assert_eq!(
+        weekly("weekly-apps.yml@refs/heads/main").unwrap(),
+        Some((910, vec![])),
+        "the weekly run is no night"
+    );
+    assert_eq!(
+        weekly("nightly.yml@refs/heads/main").unwrap().map(|(id, _)| id),
+        Some(911),
+        "positive control: the same run under the nightly's name is the newest nightly"
+    );
+}
+
 #[test]
 fn a_trains_runs_are_read_down_to_its_last_full_run_with_the_kind_from_the_token_or_the_plan_log() {
     let mut f = Fake::default();

@@ -2,8 +2,9 @@
 //!
 //! A full dispatch of ci.yml on a `train/*` ref used to carry no base, so the plan job read it as "a manual run without a base:
 //! everything" (runs 8610, 8635 and 8647). The landing run now tests the train's diff from main's last commit that the one
-//! definition of green accepts ([`green::find_base`]: complete, and green or green with fix items): the dispatch asks for that
-//! commit and sends it as the `landing_base` input. It is not the `base` input, which makes a run a member run (narrowed nextest,
+//! definition of green accepts ([`green::find_landing_base_in`], decision 884 of 2026-12-22: a complete run, or a green landing run of its
+//! own diff, with or without fix items): the dispatch asks for that commit and sends it as the `landing_base` input, and warns when it
+//! is not main's newest commit. It is not the `base` input, which makes a run a member run (narrowed nextest,
 //! never complete); the plan job plans the range and a push to main's `need` is the run's own plan, so the run is complete for the
 //! tree it changed and the push to main reuses it (`ci reuse`, ER-49).
 //!
@@ -41,12 +42,12 @@ pub fn with_landing_base(
     match lookup() {
         Ok(Some((sha, run))) => {
             warn(&format!(
-                "landing run: testing the diff from {} (the last complete green ci run on main, run {run})",
+                "landing run: testing the diff from {} (main's newest base: a complete green run, or a green landing run of its own diff; run {run})",
                 sha.chars().take(10).collect::<String>()
             ));
             inputs.push((LANDING_BASE.into(), sha));
         }
-        Ok(None) => warn("::warning::landing run: no complete green ci run among main's newest commits; this run tests everything"),
+        Ok(None) => warn("::warning::landing run: no commit among main's newest has a run that can be a base; this run tests everything"),
         Err(why) => warn(&format!(
             "::warning::landing run: main's ci runs could not be read ({why}); this run tests everything"
         )),
@@ -74,7 +75,7 @@ pub fn with_real_landing_base(
             let mut client = super::client::Client::new(http, target.server, target.repo, target.token);
             // Main's own line from its tip, tip included (`origin/main` of the checkout; a stale one only gives an older base: a wider
             // diff, never a missed one).
-            crate::plan_cmd::green_base_over(&mut client, root, "origin/main", true, None, &mut |_| {})
+            crate::plan_cmd::green_base_over(&mut client, root, "origin/main", true, None, &mut |l| crate::log_text::eline(l))
         },
         &mut warn,
     )

@@ -518,6 +518,7 @@ fn fix_item() -> crate::ci_runs::green::FixItem {
         job_id: 44761,
         test: "paddock-chromium::it real_browser::a_browser_ended_by_force_leaves_nothing_behind".into(),
         url: "https://gitea.invalid/example/paddock/actions/runs/8001/jobs/44761".into(),
+        measured: String::new(),
     }
 }
 
@@ -3052,6 +3053,55 @@ fn the_real_adapter_sends_a_token_runs_the_guards_and_returns_the_run_that_carri
         matches!(r.unwrap(), Sent::Lost(why) if why.contains(&silent.posted[0]["inputs"]["dispatch_id"].as_str().unwrap().to_string()))
     );
     assert_eq!(silent.posted.len(), 1);
+}
+
+/// A stress run (`./dev ci run-test`) is sent through `dispatch_held`; it once built its request with no look at the landing lock
+/// (the reviewer measured one POST with the lock held). With a landing holding the lock in the checkout, a Windows workflow on
+/// `run-test/x` waits and sends nothing; the control, with no landing, sends.
+#[test]
+fn the_real_adapter_waits_for_a_landing_that_holds_the_lock_before_it_sends_a_stress_run() {
+    let root = adapter_root(None);
+    std::fs::write(
+        root.path().join(".gitea/workflows/ci.yml"),
+        "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        default: \"\"\n      since_run:\n        default: \"\"\n      base:\n        default: \"\"\njobs:\n  t:\n    runs-on: windows-latest\n",
+    )
+    .unwrap();
+    let dispatch = |server: &mut Server| {
+        let d = real::HeldDispatch {
+            target: crate::ci_runs::dispatch::Target {
+                server: "https://gitea.invalid",
+                repo: "decryp7/paddock",
+                token: "t",
+            },
+            root: root.path(),
+            git_ref: "run-test/x",
+            max_wait: std::time::Duration::from_secs(60),
+            find_max: std::time::Duration::from_secs(30),
+            find_interval: std::time::Duration::from_secs(5),
+            quiet: None,
+        };
+        let mut log = Vec::new();
+        let mut clock = StepClock(std::time::Duration::ZERO);
+        let r = real::dispatch_held(server, &d, "ci.yml", &[], &mut clock, None, &mut log);
+        (r, String::from_utf8(log).unwrap())
+    };
+    let landing = crate::land_hold::take(root.path(), &["fix/a".to_string()], false);
+    assert!(matches!(landing, crate::land_hold::Taken::Held(_)));
+    let mut server = Server {
+        posted: Vec::new(),
+        lists_run: false,
+    };
+    let (r, log) = dispatch(&mut server);
+    assert!(matches!(r, Ok(Sent::Busy(why)) if why.contains("landing fix/a (local)")), "{log}");
+    assert!(server.posted.is_empty(), "nothing is sent while a landing holds the lock: {log}");
+    // Control: the landing ended, so the same dispatch is sent.
+    drop(landing);
+    paddock_testkit::lock::await_free("the landing lock", || {
+        crate::land_hold::probe(root.path()) != crate::land_hold::Landing::None
+    });
+    let (r, log) = dispatch(&mut server);
+    assert!(!matches!(r, Ok(Sent::Busy(_))), "{log}");
+    assert_eq!(server.posted.len(), 1, "{log}");
 }
 
 #[test]

@@ -1,0 +1,118 @@
+# Amendment to ADR 0118 (2026-12-22): one launcher records every program, and visibility comes first
+
+- Status: Proposed (decision 908 of 2026-12-22).
+- Amends: ADR [0118](../0118-one-record-per-ci-job-written-by-one-wrapper-and-read-by-one-accessor.md) sections 1, 2, 4 and 5 (storage, the wrapper's
+  reach, local runs, `ci show`, `ci watch`, budgets); the log bundle and tee of ADR [0112](../0112-job-owns-its-processes.md) (WP-14, WP-15); section 7 and WP-13 of ADR
+  [0119](../0119-every-process-is-held-by-its-handle-and-ends-with-its-scope.md), for a step that succeeds; and the salvage list of decision 440 in the
+  [amendment of 2026-12-16](0119-0112-0100-0103-process-fail-closed-2026-12-16.md).
+- Decisions it rests on: 833 (one generic launcher), 835 (visibility in steps), 836 (the test watcher), 891 (all of it), 902 (visibility first), 908 (one plan, in
+  this ADR). From the `run` design of 2026-12-17: 586 (CLEF), 617 to 621 (what is kept, where, how long), 643 (one plan; its new ADR is replaced by 908).
+- Evidence heads (ADR 0091), read 2026-12-22: `origin/main` = `3897f769068481bf912d2174891c08f9cc612182`, `origin/feat/ci-host-sampler` = `36afb26894`,
+  `origin/docs/adr-family-logging` = `a03173156d`, `origin/docs/adr-foundation-2` = `f6d627c6de`, and `feat/test-results-artifact` = `143585d7b7`
+  (local only). No claim here is about released code.
+- Evidence: landings of runs 11687 (with 11686) and 11693 (with 11692). The full working text with every measurement is
+  `design-ci-shim-2026-12-22.md` in the review folder, not in git; this file is what binds.
+
+## Why
+
+The purpose is to see everything that runs, so that we can **reduce** work nobody needs, **reuse** results of the same input and **recycle** outputs, folders and
+downloads. The recording was designed four times (0112, 0118, the `run` design, a plan of 2026-12-20) and built in small parts. In both landings the last
+installer job waited about 12 minutes for one of the three Windows jobs seen at once, and compiling was 48 % and 58 % of the chain of jobs that set the length. Why one
+`npm ci` took 340 s and the same one 31 s is not measured. That needs the record of this amendment.
+
+## Decision
+
+1. **One launcher.** `./dev ci run` and `./dev ci step -- <command>` start the command, hold it, look at its process tree once a second and write the record. The core is
+   `paddock-throttle`'s runner as a library, with its queue off. Later it is also the job's shell for plain `run:` steps; composite actions, which a job's shell does
+   not reach, get `ci step` by hand. No shim on `PATH` in CI: it misses `npm` on Windows (a `.cmd` file) and full paths, and it can turn a green step red.
+2. **It never changes the command's result.** If the recorder can't start, crashes or can't write, the command goes on and the view says "not measured". Records are
+   written on a second thread.
+3. **Two forms.** `record.json`, the job's result, stays JSON (built, read by the green verdict). What happens over time is CLEF lines in `programs.clef`: `Event`,
+   `TraceId`, `SpanId`, `ParentSpanId`, job, step, program, exit, outcome, duration, CPU, idle time, peak memory, bytes read, written and printed, longest quiet stretch, and
+   `Key`, `KeyKind`, `ReusedFrom`, `Reason`. All fields are there from the first version. A value that can't be read is `null` with a reason, never 0 (ER-33).
+   The last line counts the lines.
+4. **What is never written:** arguments, paths, variables, names of programs that are not ours. In CI the launcher keeps no copy of the output: the server's log is the
+   masked copy. On a developer's machine the copy is masked before it is written. A job that can publish or sign gets no launcher and reads "not recorded".
+5. **Storage: the job's artifact, 14 days.** Decisions 620, 621 and 643 are newer than the bucket of 90 days, so `ci-records`, its key and the widening of C141 are dropped
+   (WP-8). Sums per landing go to `land-records.jsonl`. Local runs stay in throttle's run folder, 14 days, at most 4 GiB in total, deleted by throttle (ER-51).
+6. **Keys for reuse.** The launcher makes a coarse key itself: commit content, step, settings, system. A tool that knows its inputs (test cache, push check, compile cache,
+   installs, planner) appends its key, hit or miss and reason to the file named in `DEVKIT_FACTS_FILE`. The view names repeated work and never skips any.
+7. **Generic.** Names of tools, services, projects and the CI server are settings, not code (ER-62).
+8. **No time budgets per step** (0118 section 5, WP-12): progress decides, not a clock. What counts as progress, and the 5 minutes of silence, are ADR 0131's.
+
+## What happens to a step's processes (replaces this part of 0119 section 7 and WP-13)
+
+Every command still runs in the job's `Scope`. **After success,** a helper that is still running is released, not ended, and listed in the record with its program, pid and
+start: a step may start something for later steps on purpose, such as the compile cache server. The job's clean-up of 0112 ends it. That clean-up is not on main yet; until it
+is, the end of the job works as today. **After a failure or a cancel** the launcher ends the tree and lists it, as 0119 says. **After a hard kill of the launcher** the
+operating system (Windows) or the guardian (Unix) ends the tree; nobody is left to list it, so the record shows a start without an end and the helpers last seen.
+
+## The salvage of 0112 (replaces this part of decision 440)
+
+Decision 440 salvages WP-13 to WP-16 from the local branch `feat/adr0112-wp1-owner-trait`. Its other packages are not touched.
+
+| Package of 0112 | Now | Days in 0112 |
+|---|---|---|
+| WP-13 file sink, common fields, ids | still salvaged under 440; its three `PADDOCK_LOG_*` ids become `DEVKIT_RUN_ID` and `DEVKIT_PARENT_ID` | 0.5, stays in 440 |
+| WP-14 output tee | not salvaged: decision 4. Its masking code and tests (multi-line values, values masked before a cut) are the start of step 3 | 0.5, leaves 440 |
+| WP-15 log bundle, merged view, upload | not salvaged: decision 5 and `runs log` | 0.75, leaves 440 |
+| WP-16 log schema, generated check | still salvaged under 440, with the fields of this text; `programs.clef` is checked by it when it lands, by step 2's tests until then | 1.25, stays in 440 |
+
+**No hour counts twice.** The 1.25 days of WP-14 and WP-15 and the 0.5 day of 0119 WP-13 leave the 17.5 to 19.5 days of decision 439, because steps 2 to 4 do that work.
+That estimate gave the CI part only as a wide guess (3 to 5 days), so the new sum is a guess too: about 15.75 to 17.75.
+
+## Where each view lives
+
+| Question | Command | Replaces in 0118 |
+|---|---|---|
+| Where did the landing's time go, what is at stake, who held the slot? | `./dev runs why <run>`, `--last`, `--day` | `ci show` (WP-9) |
+| What runs now, here and in CI? | `./dev runs watch` | `ci watch` (WP-12) |
+| What was printed and logged, in time order? | `./dev runs log <run>` | the log in the run folder (section 4) |
+| The picture | `./dev runs open` (built) | – |
+
+`runs why` goes back from the job that ended last: to the job it `needs`, read from the workflow at the run's commit through the job model of `paddock_ci_config`, or to the job, of any
+run, whose end freed the slot. It ends with the blocks of the landing sorted by seconds at stake. A neighbour or a job it can't read is "not measured".
+
+## Steps
+
+| Step | Hours (estimate) | Enforcing test or check; none is built yet |
+|---|---|---|
+| This text | 3 | – |
+| 1. `runs why` | 11 | replays of 11687 with 11686 (slot explained) and without it ("not measured") |
+| 2. The recorder, Windows jobs first | 14 | one test per way to fail; a cut or missing record is never 0; a helper is alive and listed after success, ended and listed after a failure (the test of 0119 WP-13), ended after a hard kill; the two release workflows that use `bundle-app` leave the recording off |
+| 3. Local logs masked | 4 | a planted secret, also cut across two reads, is not in the file |
+| 4. `runs watch`, `runs log`, the ids | 8 | a landing, its CI job and a program join by id |
+| *Smallest useful version* | *40* | |
+| 5. Seen before | 3 | the same failure in two recorded runs is named |
+| 6. The recorder on Linux and macOS | 6 | as step 2 |
+| 7. All output through the launcher, size limit | 6 | a full or slow disk changes neither result nor speed |
+| 8. Reuse facts, outside services, what was skipped | 10 | the same step twice shows as repeated; one changed input does not; a sample repository in CI |
+| 9. How it ended and by whom, growth, run id in app logs | 4 | – |
+| 10. The other steps | 12 | the unwrapped-step check of 0118 section 6, id by `./dev check new-id --reserve` |
+| 11. The judge: report-only, then enforcing | 8 | a slow healthy program under load: 0 ended |
+| 12. Delete `pre_push/stall.rs` and `history.rs` | 4 | – |
+| 13. The test watcher (836) | 18 | its own plan |
+| 14. C201 reads product code | 8 | C201, held on `feat/clock-verdict-check` |
+
+About 119 hours, 18 of them in decision 836. Decision 908 was made on 109; the independent review added 10. These hours replace WP-5, 6, 8, 9, 11 and 12 of 0118; WP-3, 7, 10,
+15 and 16 stay as they are. Prerequisite of step 11: ADR 0131 on main. A blocking check starts with zero findings (ER-41).
+
+## What it takes from other texts
+
+| Text | Taken | Stays there |
+|---|---|---|
+| 0112 | log fields, masking, view in time order; its tee and log bundle are replaced | the job as a fixture, its ledger and clean-up, the log schema |
+| 0055 (branch, Proposed) | stable event names; a missing end means "did not end"; readers never guess. `EventId` in the landing's events becomes `SpanId` | the app half, written anew when an app is active; it is not brought to review |
+| 0131 (branch, Proposed) | the definition of progress and its values | everything; nothing in it is changed |
+| 0119 | the job's `Scope` around every command and the list of ended processes (WP-13), changed for a step that succeeds | everything else: held starts, lifetimes, the ban on others |
+
+## Common practice (ER-37)
+
+[Buildkite](https://buildkite.com/docs/pipelines/waterfall) and [Datadog](https://docs.datadoghq.com/continuous_integration/pipelines/) show waiting time and, in Datadog, the critical
+path; [Bazel](https://bazel.build/advanced/performance/json-trace-profile) writes a profile with the critical path and CPU by default (pages read 2026-12-22). Steps 1 and 2 are that. Hosted services are
+left out: one user, private code. Judging by CPU and I/O goes beyond them, because load must never turn a job red. Fallback: stop after the first 40 hours.
+
+## Open
+
+- Silence per step: 5 minutes (ADR 0131) or 30. A healthy `npm ci` printed nothing for 331 s; whether it also showed no CPU and I/O is not known. Step 2 measures it.
+- The CI bucket `ci-records` and its keys can be removed by the user; no code on main reads or writes it.

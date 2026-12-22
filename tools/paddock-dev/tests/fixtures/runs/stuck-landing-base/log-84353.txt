@@ -1,0 +1,34 @@
+2026-12-21T14:25:02.4885577Z Job: conformance
+2026-12-21T14:25:03.1623646Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T14:26:02.8074920Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-21T14:26:02.8213922Z ::group::Run set -euo pipefail
+2026-12-21T14:26:02.9580599Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-21T14:26:02.9707582Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-21T14:26:03.0702997Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-21T14:26:03.6394832Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "677da6792a5d99667091b223e796b6e4a150b1df"
+2026-12-21T14:26:03.9350501Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-677da6792a5d99667091b223e796b6e4a150b1df"
+2026-12-21T14:26:04.2136500Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-677da6792a5d99667091b223e796b6e4a150b1df"
+2026-12-21T14:26:04.3254335Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-21T14:26:04.5773798Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-21T14:26:04.7834585Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-21T14:26:04.9944483Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-21T14:26:05.1962129Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-21T14:26:06.6145790Z ::group::Run ./.gitea/actions/old-versions
+2026-12-21T14:26:06.6263006Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-21T14:26:07.2334138Z ::group::Run npm ci --ignore-scripts -w conformance
+2026-12-21T14:26:08.1928793Z ::group::Run ./dev ci run conformance tests
+2026-12-21T14:29:20.1779417Z [32;1m    Starting[0m [1m23[0m tests across [1m3[0m binaries ([1m5032[0m tests [33;1mskipped[0m)
+2026-12-21T14:29:25.2725636Z [32;1m     Summary[0m [   5.095s] [1m23[0m tests run: [1m23[0m [32;1mpassed[0m, [1m5032[0m [33;1mskipped[0m
+2026-12-21T14:29:25.3465151Z ::group::Run ./dev ci run conformance paddock
+2026-12-21T14:31:27.1650370Z ::group::Run ./dev gates check
+2026-12-21T14:31:35.3697844Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-21T14:31:35.3791604Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-21T14:31:35.6578739Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-21T14:31:35.8198311Z ::group::Run ./.gitea/actions/job-record
+2026-12-21T14:31:35.8290312Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-21T14:31:36.0536934Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-21T14:31:36.6331405Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-21T14:31:36.8401674Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-21T14:31:37.7098457Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T14:31:37.7099950Z Cleaning up container for job conformance (checks, release scripts)
+2026-12-21T14:31:43.1163177Z Job succeeded
