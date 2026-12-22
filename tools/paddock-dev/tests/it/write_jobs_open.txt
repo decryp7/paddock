@@ -7,7 +7,7 @@ holds ci.yml dev-tool-prebuild: DEV_TOOL_CI_PUBLISH_TOKEN
 holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY
 holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 holds publish.yml publish: DOCKER_PASSWORD
-holds publish.yml publish: contents write
+holds publish.yml publish: releases write
 # Their problems. A new or changed line is added here.
 app-release.yml bundle: ./.gitea/actions/build-env > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-env
 app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host build-folder $WORKSPACE $NAME

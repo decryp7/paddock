@@ -551,11 +551,26 @@ fn a_newer_pin_is_the_same_line_and_a_missing_pin_or_another_tool_is_not() {
     assert!(!same("curl 1.2.3.4/x", "curl 1.2.3.5/x"));
 }
 
-/// What may not grow: the places a list's text names, `file job` each once, and what they hold.
+/// What may not grow: the places a list's text names, `file job` each once, and what they hold, `contents` as the two rights Gitea reads in it.
 fn never_grows(text: &str) -> Vec<String> {
     let (problems, rights) = problems_and_rights(text);
     let places: BTreeSet<String> = problems.iter().map(|l| l.split(": ").next().unwrap().to_string()).collect();
-    places.into_iter().chain(rights).collect()
+    let parts = rights.into_iter().flat_map(|r| match r.strip_suffix(": contents write") {
+        Some(place) => vec![format!("{place}: code write"), format!("{place}: releases write")],
+        None => vec![r],
+    });
+    places.into_iter().chain(parts).collect()
+}
+
+/// `contents` stands for `code` and `releases`: a place that keeps one of the two holds less.
+#[test]
+fn a_part_of_a_right_is_no_new_right() {
+    let of = |right: &str| never_grows(&format!("holds a.yml b: {right}\n"));
+    let grown = |from: &str, to: &str| of(to).into_iter().filter(|r| !of(from).contains(r)).count();
+    assert_eq!(grown("contents write", "releases write"), 0);
+    assert_eq!(grown("releases write", "contents write"), 1);
+    assert_eq!(grown("releases write", "code write"), 1);
+    assert_eq!(grown("releases write", "packages write"), 1);
 }
 
 /// The places against the merge base, with the function every shrink-only list uses. Without a merge base (CI's shallow checkout) it is recorded as
