@@ -34,6 +34,10 @@ on:
         description: "The rows, a JSON list of {id, workspace, filter} (gate_job::parse_rows)."
         required: true
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 concurrency:
   group: gate-rows
   cancel-in-progress: false
@@ -46,6 +50,9 @@ env:
 jobs:
   rows:
     name: rows
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3

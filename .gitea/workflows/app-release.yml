@@ -143,6 +143,10 @@ on:
       BUILD_INPUTS_TOKEN:
         required: false
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 env:
   # The tag rehearsal switch (is-tag-run.mjs, updater-key.sh): "1" only when the caller says rehearsal, else empty.
   PADDOCK_TAG_REHEARSAL: ${{ inputs.rehearsal == true && '1' || '' }}
@@ -211,10 +215,13 @@ jobs:
       # as a partial clone; the kept-clone step below brings the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: runner.os == 'Linux'
+        with:
+          persist-credentials: false
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: runner.os != 'Linux'
         with:
+          persist-credentials: false
           sparse-checkout: |
             .cargo
             .gitea
@@ -448,9 +455,12 @@ jobs:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           repository: decryp7/paddock
           ref: ${{ inputs.paddock-ref }}
           path: .paddock
@@ -547,6 +557,8 @@ jobs:
       image: ${{ inputs.image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
         with:

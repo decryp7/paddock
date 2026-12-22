@@ -13,6 +13,10 @@ on:
         description: "Seconds per target"
         default: "300"
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 env:
   # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
@@ -30,6 +34,9 @@ jobs:
   gate:
     name: gate (no train in CI?)
     if: github.event_name == 'schedule'
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -40,6 +47,8 @@ jobs:
       run: ${{ steps.decide.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - id: train
         uses: ./.gitea/actions/schedule-skip
         with:
@@ -85,6 +94,8 @@ jobs:
             targets: [fuzz_dump_minidump, fuzz_dump_umdh, fuzz_dump_wire, fuzz_plugin_package, fuzz_parser_toml, fuzz_project, fuzz_notes_knowledge]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs

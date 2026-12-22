@@ -5,13 +5,13 @@
 // step the key reaches `tauri build` only (updater-key.sh, tested in ci-scripts.test.mjs). The tag's other inputs are fresh:
 // no kept npm or Angular cache, no kept node_modules (rule 78; tag-node-caches.sh).
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseSteps } from '../src/util/workflows.mjs';
-import { expr, job, loadWorkflow, stepsOf } from './lib/workflow.mjs';
+import { expr, job, loadWorkflow, stepsOf, workflowFiles } from './lib/workflow.mjs';
 import { makeTempDir } from './helpers.mjs';
 
 const WORKFLOWS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.gitea', 'workflows');
@@ -30,7 +30,7 @@ export function ungated(file, text) {
 }
 
 test('every workflow step gets the updater signing key on a tag run only', () => {
-  const files = readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f));
+  const files = workflowFiles();
   assert.ok(files.length > 10, 'the workflows were found');
   const found = files.flatMap((f) => ungated(f, readFileSync(join(WORKFLOWS, f), 'utf8')));
   assert.deepEqual(found, [], 'gate each with the app\'s release tag prefix (ADR 0085 D7)');

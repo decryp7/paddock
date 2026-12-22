@@ -57,7 +57,7 @@ pub fn bash_before_git_bash(workflow_text: &str) -> Vec<BashStep> {
             }
             let shell = SHELL.captures(&step.text).map(|c| c[1].to_string());
             let bash_run = step.run.is_some() && (shell.as_deref() == Some("bash") || (shell.is_none() && job_bash));
-            let local_action = step.uses.as_deref().is_some_and(|u| u.starts_with("./.gitea/actions/"));
+            let local_action = step.uses.as_deref().is_some_and(|u| u.contains(".gitea/actions/"));
             if bash_run || local_action {
                 out.push(BashStep {
                     job: job.id.clone(),

@@ -36,15 +36,13 @@ fn bare_deny_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn files(dir: &Path, name: Option<&str>, out: &mut Vec<PathBuf>) {
+/// Every file called `name` below `dir`.
+fn files(dir: &Path, name: &str, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let p = e.path();
         if p.is_dir() {
             files(&p, name, out);
-        } else if match name {
-            Some(n) => p.file_name().is_some_and(|f| f == n),
-            None => p.extension().is_some_and(|x| x == "yml"),
-        } {
+        } else if p.file_name().is_some_and(|f| f == name) {
             out.push(p);
         }
     }
@@ -54,14 +52,15 @@ fn files(dir: &Path, name: Option<&str>, out: &mut Vec<PathBuf>) {
 fn every_branch_capable_deny_step_asks_the_run_kind() {
     let root = root();
     let mut all = Vec::new();
-    files(&root.join(".gitea/workflows"), None, &mut all);
-    files(&root.join(".gitea/actions"), Some("action.yml"), &mut all);
-    all.push(root.join("crates/paddock.ci.json"));
+    for (name, text) in paddock_dev::ci_files::yaml_below(&root.join(".gitea")).unwrap() {
+        all.push((format!(".gitea/{name}"), text));
+    }
+    let contract = "crates/paddock.ci.json";
+    all.push((contract.to_string(), std::fs::read_to_string(root.join(contract)).unwrap()));
     let mut seen = 0;
     let mut bare = Vec::new();
-    for f in all {
-        let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
-        let text = std::fs::read_to_string(&f).unwrap().replace("\\\"", "\"");
+    for (rel, text) in all {
+        let text = text.replace("\\\"", "\"");
         // throttle-release.yml's `deny` job is the strict check of a throttle tag: its bare command is the point of it.
         let release_only = RELEASE_ONLY.iter().any(|(p, _)| *p == rel) || rel == ".gitea/workflows/throttle-release.yml";
         seen += text
@@ -100,7 +99,7 @@ fn every_release_only_workflow_exists_and_is_not_a_branch_workflow() {
 #[test]
 fn every_deny_toml_keeps_yanked_denied_so_a_strict_run_needs_no_flag() {
     let mut all = Vec::new();
-    files(&root(), Some("deny.toml"), &mut all);
+    files(&root(), "deny.toml", &mut all);
     let mut checked = 0;
     for f in all {
         let rel = f.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/");
@@ -232,11 +231,9 @@ fn publisher_waits_for_deny(text: &str) -> bool {
 /// Decision 569: an advisory blocks a tag, whichever workflow the tag starts.
 #[test]
 fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
-    use yaml_rust2::YamlLoader;
     let mut tag_workflows = 0;
     for (name, text) in crate::workflow_steps::workflows() {
-        let doc = &YamlLoader::load_from_str(&text).unwrap()[0];
-        if doc["on"]["push"]["tags"].as_vec().is_none_or(|t| t.is_empty()) {
+        if !crate::workflow_steps::starts_on_a_tag(&name, &text) {
             continue;
         }
         tag_workflows += 1;

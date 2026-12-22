@@ -394,11 +394,7 @@ mod tests {
     /// The local actions whose steps use the dev-tool cache action, read through the job model's own YAML parser (ER-42).
     fn tool_cache_actions(root: &std::path::Path) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for e in std::fs::read_dir(root.join(".gitea/actions")).unwrap() {
-            let dir = e.unwrap().path();
-            let Ok(text) = std::fs::read_to_string(dir.join("action.yml")) else {
-                continue;
-            };
+        for (name, text) in crate::ci_files::actions(root).unwrap() {
             let doc = paddock_ci_config::yaml::parse(&text).unwrap();
             let steps = doc
                 .get("runs")
@@ -409,7 +405,7 @@ mod tests {
                 .iter()
                 .any(|st| st.get_text("uses") == Some("./.gitea/actions/dev-tool-cache"))
             {
-                out.insert(dir.file_name().unwrap().to_string_lossy().into_owned());
+                out.insert(name);
             }
         }
         out

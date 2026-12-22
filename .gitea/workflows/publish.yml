@@ -15,6 +15,10 @@ on:
   push:
     tags: ["v*"]
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -102,9 +106,11 @@ jobs:
     name: publish (cargo and npm registries, release)
     needs: [gates]
     runs-on: ubuntu-latest
-    # The release. The packages go up with the registry login below, so the job's token writes no package.
+    # The release, and no more: `contents: write` would let the token push code too. The packages go up with the registry login below, so the
+    # job's token writes no package.
     permissions:
-      contents: write
+      code: read
+      releases: write
     container:
       image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
     env:

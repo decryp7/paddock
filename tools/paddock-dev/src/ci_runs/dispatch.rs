@@ -1757,11 +1757,8 @@ mod tests {
             classes_of("ci.yml", &read).unwrap(),
             BTreeSet::from([RunnerClass::Macos, RunnerClass::Windows])
         );
-        for e in std::fs::read_dir(repo_root().join(".gitea/workflows")).unwrap() {
-            let name = e.unwrap().file_name().to_string_lossy().to_string();
-            if name.ends_with(".yml") {
-                classes_of(&name, &read).unwrap_or_else(|e| panic!("{name}: {e}"));
-            }
+        for name in crate::ci_files::workflows(&repo_root()).unwrap().keys() {
+            classes_of(name, &read).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
 

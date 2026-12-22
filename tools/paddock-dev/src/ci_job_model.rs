@@ -34,7 +34,6 @@ pub const BLOCKING_RECORD: &str = "";
 
 /// The workflow and the inputs file the check reads.
 const WORKFLOW: &str = ".gitea/workflows/ci.yml";
-const ACTIONS_DIR: &str = ".gitea/actions";
 
 /// Arguments of `dev ci job-model`.
 #[derive(Args, Debug)]
@@ -543,21 +542,6 @@ fn bridge(model: &JobModel, out: &mut Vec<Finding>) {
     }
 }
 
-/// The action files of a checkout: folder name to `action.yml` text. A folder without one is left out.
-fn read_actions(root: &Path) -> Result<BTreeMap<String, String>, String> {
-    let dir = root.join(ACTIONS_DIR);
-    let mut out = BTreeMap::new();
-    for entry in std::fs::read_dir(&dir).map_err(|e| format!("{ACTIONS_DIR} cannot be read: {e}"))? {
-        let entry = entry.map_err(|e| format!("{ACTIONS_DIR}: {e}"))?;
-        let file = entry.path().join("action.yml");
-        if file.is_file() {
-            let text = std::fs::read_to_string(&file).map_err(|e| format!("{} cannot be read: {e}", file.display()))?;
-            out.insert(entry.file_name().to_string_lossy().into_owned(), text.replace("\r\n", "\n"));
-        }
-    }
-    Ok(out)
-}
-
 /// The findings of the repository at `root`; `Err` when a file cannot be read (a check that cannot see its input is not a pass, ER-33).
 pub fn findings_at(root: &Path) -> Result<Vec<Finding>, String> {
     let read = |rel: &str| {
@@ -565,7 +549,11 @@ pub fn findings_at(root: &Path) -> Result<Vec<Finding>, String> {
             .map(|t| t.replace("\r\n", "\n"))
             .map_err(|e| format!("{rel} cannot be read: {e}"))
     };
-    Ok(findings(&read(WORKFLOW)?, &read(crate::repo_inputs::FILE)?, &read_actions(root)?))
+    Ok(findings(
+        &read(WORKFLOW)?,
+        &read(crate::repo_inputs::FILE)?,
+        &crate::ci_files::actions(root)?,
+    ))
 }
 
 /// `dev ci job-model check`.

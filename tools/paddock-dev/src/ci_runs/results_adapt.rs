@@ -1097,10 +1097,8 @@ mod tests {
     fn workflow_jobs() -> Vec<(String, String, String)> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut all = Vec::new();
-        for entry in std::fs::read_dir(root.join(".gitea/workflows")).unwrap().flatten() {
-            let text = std::fs::read_to_string(entry.path()).unwrap();
-            let Some(at) = text.find("\njobs:\n") else { continue };
-            let file = entry.file_name().to_string_lossy().into_owned();
+        for (file, text) in crate::ci_files::workflows(&root).unwrap() {
+            let at = text.find("\njobs:\n").unwrap_or_else(|| panic!("{file}: its jobs cannot be read"));
             let mut name = String::new();
             let mut body: Vec<&str> = Vec::new();
             for line in text[at + 7..].lines() {
