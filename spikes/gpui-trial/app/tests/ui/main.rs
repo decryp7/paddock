@@ -5,6 +5,7 @@ mod dialogs;
 mod dock;
 mod dyno;
 mod events;
+mod input;
 #[cfg(feature = "leak-detection")]
 mod leaks;
 mod page;
