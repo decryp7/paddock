@@ -23,7 +23,7 @@ pub trait Clock: Send + Sync {
             .map_or(0, |d| d.as_secs())
     }
 
-    /// The UTC minute of the day, 0 to 1439 (the quiet window of a nightly is asked in it).
+    /// The UTC minute of the day, 0 to 1439 (a schedule is read in it).
     fn utc_minute_of_day(&self) -> u32 {
         u32::try_from(self.unix_secs() % 86_400 / 60).unwrap_or(0)
     }

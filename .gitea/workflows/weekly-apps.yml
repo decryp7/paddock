@@ -14,7 +14,7 @@
 #
 # Time: Sunday 20:30 UTC+8. The Windows legs are the ones the Proxmox backup (00:00-04:00) must not meet: they took 59 min one after another
 # in nightly 11599, so they end about 21:30 and have two more hours. The longest leg (Dyno's WebKit, Linux) took 53 min. It is clear of the
-# nightly (05:30), its quiet window (04:30-06:30), debrief.yml's weekly run (08:03, up to 147 min) and Debrief's evening schedules (22:03 to
+# nightly (05:30), debrief.yml's weekly run (08:03, up to 147 min) and Debrief's evening schedules (22:03 to
 # 23:13, which end at once while Debrief is inactive). It yields to a landing as the other schedules do (schedule-skip).
 
 name: weekly-apps

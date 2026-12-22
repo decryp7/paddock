@@ -2,7 +2,7 @@
 //! The real world of `ci rule54`: the throwaway ref made and pushed in the tool's own clone, and the Gitea Actions API behind
 //! [`super::Ports`]. No decision lives here; they are in the parent module.
 
-use super::{Ports, Register, Row, Rule54Args, Target, Waited, execute, exit_of, read_run, window};
+use super::{Ports, Register, Row, Rule54Args, Target, Waited, execute, exit_of, read_run};
 use crate::active_apps::{ActiveApps, FILE as ACTIVE_FILE};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::dispatch;
@@ -187,11 +187,6 @@ pub struct HttpPorts<'a> {
     pub root: &'a Path,
     /// The longest one wait takes.
     pub max: Duration,
-    /// How many minutes the run being dispatched is expected to take (its app's `releaseProof`): the quiet window is asked with it right
-    /// before every POST, the dispatch's and a rerun's.
-    pub expected: u32,
-    /// Where the time comes from ([`window::now_utc`] in the command, a fixed minute in a test, ER-12).
-    pub now: window::NowUtc,
     /// When the command started (monotonic): the wait phase's one deadline is counted from it.
     pub started: std::time::Instant,
     /// The state folder and the tip whose running record names each dispatched run ([`super::record::dispatched`]).
@@ -211,12 +206,7 @@ impl Ports for HttpPorts<'_> {
     }
 
     fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Sent {
-        self.expected = t.proof.expected();
         let d = HeldDispatch {
-            quiet: Some(window::Quiet {
-                expected: self.expected,
-                now: self.now,
-            }),
             target: dispatch::Target {
                 server: self.server,
                 repo: self.repo,
@@ -264,15 +254,7 @@ impl Ports for HttpPorts<'_> {
         read_run(&mut Client::new(self.http, self.server, self.repo, self.token), run)
     }
 
-    fn window(&mut self, expected: u32) -> Result<Option<String>, String> {
-        Ok(window::refusal((self.now)(), expected))
-    }
-
     fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String> {
-        // Right before the POST, as a dispatch asks: a rerun after a long run may land in the nightly's window.
-        if let Some(why) = window::refusal((self.now)(), self.expected) {
-            return Err(format!("not rerun: {why}"));
-        }
         rerun_failed_jobs(self.http, self.server, self.repo, self.token, run, after_attempt, job)
     }
 }
@@ -337,13 +319,6 @@ pub fn run(
         eprintln!("::error::rule54: {why}");
         CliError::failure(why).with_hint("Check GITEA_TOKEN's write scope, that the train is pushed to origin, and the network.")
     };
-    // Before anything is pushed or recorded: inside the nightly's quiet window, or with the window about to open before the longest run
-    // ends, nothing starts (each dispatch and rerun asks again right before its POST).
-    let first = targets.first().map_or(window::DEFAULT_EXPECTED_MINUTES, |t| t.proof.expected());
-    if let Some(why) = window::refusal_now(first) {
-        return Err(CliError::refused(format!("::error::rule54: {why}"))
-            .with_hint("Run it again after the window; nothing was pushed or dispatched."));
-    }
     let state = crate::git::state_dir(root);
     // One lock per tip for the whole run (ER-51): a second run on this tip is refused, and the record has one writer.
     let _held = super::record::lock(&state, tip).map_err(fail)?;
@@ -387,8 +362,6 @@ pub fn run(
         token: &token,
         root,
         max,
-        expected: window::DEFAULT_EXPECTED_MINUTES,
-        now: window::now_utc,
         started: std::time::Instant::now(),
         record: Some((&state, tip)),
     };

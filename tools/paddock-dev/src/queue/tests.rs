@@ -3016,7 +3016,6 @@ fn adapter_dispatch(server: &mut Server, root: &Path) -> (Result<Sent, String>, 
         max_wait: std::time::Duration::from_secs(60),
         find_max: std::time::Duration::from_secs(30),
         find_interval: std::time::Duration::from_secs(5),
-        quiet: None,
     };
     let mut log = Vec::new();
     let mut clock = StepClock(std::time::Duration::ZERO);
@@ -3078,7 +3077,6 @@ fn the_real_adapter_waits_for_a_landing_that_holds_the_lock_before_it_sends_a_st
             max_wait: std::time::Duration::from_secs(60),
             find_max: std::time::Duration::from_secs(30),
             find_interval: std::time::Duration::from_secs(5),
-            quiet: None,
         };
         let mut log = Vec::new();
         let mut clock = StepClock(std::time::Duration::ZERO);

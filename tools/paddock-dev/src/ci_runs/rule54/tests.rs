@@ -419,7 +419,6 @@ fn bundle_only() -> Proof {
         gates_jobs: Vec::new(),
         gates_legs: Vec::new(),
         bundle_legs: vec!["bundle (".to_string()],
-        expected_minutes: None,
     }
 }
 
@@ -666,7 +665,6 @@ pub(super) struct Script {
     pub(super) reruns: Vec<(u64, u64, Option<u64>)>,
     pub(super) rerun_fails: bool,
     pub(super) calls: usize,
-    pub(super) window: Option<String>,
     /// Every dispatch and wait in the order made: `dispatch <app>`, `wait <run>`.
     pub(super) order: Vec<String>,
     /// The scripted monotonic clock: a wait that ends unfinished uses all the time it was given.
@@ -701,9 +699,6 @@ impl Ports for Script {
     fn read(&mut self, _run: u64) -> Result<RunRead, String> {
         self.calls += 1;
         Ok(self.reads.pop_front().expect("a scripted read"))
-    }
-    fn window(&mut self, _expected: u32) -> Result<Option<String>, String> {
-        Ok(self.window.clone())
     }
     fn rerun_failed(&mut self, run: u64, after: u64, job: Option<u64>) -> Result<(), String> {
         self.calls += 1;
@@ -1040,10 +1035,6 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         token: "t",
         root: Path::new("."),
         max: std::time::Duration::from_secs(5),
-        // Short enough that the quiet window is not what this test is about (the next ones are).
-        expected: 1,
-        // The clock is set, never read: midday UTC, far from the nightly's window (run 10023 started this test at 21:08 UTC).
-        now: || 12 * 60,
         started: std::time::Instant::now(),
         record: None,
     };
@@ -1181,24 +1172,6 @@ fn bad_arguments_are_refused_before_anything_runs() {
     assert_eq!(code, Exit::Usage.code());
     let (code, _, err) = cli(&["--train", "HEAD", "--apps", "dyno", "--max", "0s", "--dry-run"]);
     assert_eq!(code, Exit::Usage.code(), "{err}");
-}
-
-// ---- the quiet window (its UTC arithmetic is in tests_review) ----
-
-#[test]
-fn inside_the_window_nothing_is_dispatched_and_each_app_is_not_measured() {
-    let mut s = Script {
-        window: Some("inside the quiet window".into()),
-        ..Script::default()
-    };
-    let rows = go(&mut s, &["dyno", "pitcrew"]);
-    assert!(s.dispatched.is_empty(), "no dispatch was started");
-    assert!(
-        rows.iter()
-            .all(|r| matches!(&r.verdict, Verdict::NotMeasured(w) if w.contains("quiet window"))),
-        "{rows:?}"
-    );
-    assert_eq!(exit_of(&rows), Exit::NotMeasured);
 }
 
 // ---- the record for landing-held ----

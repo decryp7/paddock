@@ -18,8 +18,7 @@
 //! is never deleted here: it is listed at the end and the user removes it.
 //!
 //! It runs inside the integrator's train sequence, which holds the train's CI reservation, so it does not wait on that reservation
-//! itself (user, 2026-12-05). It starts no dispatch in the quiet window of the nightly, nor one that would still run when it opens
-//! ([`window`], UTC), and it records its result for `./dev ci landing-held` ([`record`], one record per train tip, merged per app): a
+//! itself (user, 2026-12-05). It never waits for the nightly (decision 926 of 2026-12-23), and it records its result for `./dev ci landing-held` ([`record`], one record per train tip, merged per app): a
 //! landing needs rule 54 green or accepted when it applies. What a pass must show is declared by each app ([`proof`]); the workflows,
 //! the register and the active apps are read at the train tip, never from the working checkout. A member branch (user decision 306)
 //! no longer runs this command: it runs one `ci.yml` trial with the apps it reaches switched on ([`member`]).
@@ -36,7 +35,6 @@ mod tests;
 mod tests_installers;
 #[cfg(test)]
 mod tests_review;
-pub mod window;
 
 pub use proof::Proof;
 pub use real::{active_tree, rerun_failed_jobs};
@@ -952,9 +950,6 @@ pub trait Ports {
     fn elapsed(&mut self) -> std::time::Duration;
     /// Reads the finished run.
     fn read(&mut self, run: u64) -> Result<RunRead, String>;
-    /// `Some(why)` while a run expected to take `expected` minutes may not start (the quiet window, [`window`]), `Err` when the time
-    /// cannot be read (nothing starts then). Asked before a dispatch; the dispatch and a rerun ask again right before their POST.
-    fn window(&mut self, expected: u32) -> Result<Option<String>, String>;
     /// Reruns `run` (after attempt `after_attempt`) and returns once the next attempt has started: the job `job` alone (Gitea's per-job
     /// rerun, which also reruns the jobs that need it and starts the next attempt, user decision 388), or every failed job (`None`).
     fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String>;
@@ -982,23 +977,10 @@ pub fn execute(
     log: &mut dyn Write,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
-    // Phase 1. per-item: one release run per reached app is the command's job; each dispatch asks the window right before it.
+    // Phase 1. per-item: one release run per reached app is the command's job;
     for t in targets {
         let mut row = Row::new(&t.app, Some(&t.workflow), Verdict::NotMeasured("not started".into()));
         row.gates = t.gates_on(gates);
-        match ports.window(t.proof.expected()) {
-            Ok(None) => {}
-            Ok(Some(why)) => {
-                row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}"));
-                rows.push(row);
-                continue;
-            }
-            Err(e) => {
-                row.verdict = Verdict::NotMeasured(format!("not dispatched: the local time could not be read ({e})"));
-                rows.push(row);
-                continue;
-            }
-        }
         let _ = writeln!(log, "rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow);
         match ports.dispatch(t, git_ref, gates && t.takes_gates) {
             Sent::Yes { run } => {

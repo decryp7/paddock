@@ -78,50 +78,6 @@ pub const MAX_ROUNDS: usize = 3;
 /// How many times one round reads the CI state of a head (dispatch, wait, one rerun, wait): a bound on the loop, far above its need.
 pub const MAX_CI_LOOKS: usize = 8;
 
-/// The quiet window when `git config paddock.landQuietWindow` names none: `HH:MM-HH:MM` in UTC (ER-62: the same answer on any machine),
-/// 04:15 to 06:30 at UTC+8, around the nightly's cron (`3 21 * * *` UTC; a test keeps the cron inside it).
-pub const DEFAULT_QUIET_WINDOW_UTC: &str = "20:15-22:30";
-
-/// The git configuration key of the quiet window (machine configuration, ER-62).
-pub const QUIET_WINDOW_KEY: &str = "paddock.landQuietWindow";
-
-/// The quiet window `HH:MM-HH:MM` (UTC) as minutes of the day, start included and end excluded; it may wrap midnight.
-pub fn parse_window(text: &str) -> Result<(u32, u32), String> {
-    let clock = |t: &str| -> Option<u32> {
-        let (h, m) = t.trim().split_once(':')?;
-        let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
-        (h < 24 && m < 60).then_some(h * 60 + m)
-    };
-    let bad = || format!("{QUIET_WINDOW_KEY} is {text:?}: give HH:MM-HH:MM in UTC, for example {DEFAULT_QUIET_WINDOW_UTC}");
-    let (from, to) = text.trim().split_once('-').ok_or_else(bad)?;
-    let (from, to) = (clock(from).ok_or_else(bad)?, clock(to).ok_or_else(bad)?);
-    if from == to {
-        return Err(bad());
-    }
-    Ok((from, to))
-}
-
-fn hhmm(m: u32) -> String {
-    format!("{:02}:{:02}", m / 60 % 24, m % 60)
-}
-
-/// Why nothing starts at UTC minute-of-day `now` in `window`, or `None` outside it.
-pub fn window_refusal((from, to): (u32, u32), now: u32) -> Option<String> {
-    let inside = if from < to {
-        now >= from && now < to
-    } else {
-        now >= from || now < to
-    };
-    inside.then(|| {
-        format!(
-            "it is {} UTC, inside the quiet window {} to {} UTC ({QUIET_WINDOW_KEY}): no CI dispatch starts now",
-            hhmm(now),
-            hhmm(from),
-            hhmm(to)
-        )
-    })
-}
-
 /// The steps, in the order a landing takes them: the name each event carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -165,8 +121,6 @@ pub enum Step {
     Rule54Gates,
     /// Rule 54.
     Rule54,
-    /// The quiet window, asked before a branch starts.
-    QuietWindow,
     /// `ci landing-held`.
     LandingHeld,
     /// The push of main to the head.
@@ -205,7 +159,6 @@ impl Step {
             Step::Rerun => "rerun",
             Step::Rule54Gates => "rule54-gates",
             Step::Rule54 => "rule54",
-            Step::QuietWindow => "quiet-window",
             Step::LandingHeld => "landing-held",
             Step::PushMain => "push-main",
             Step::Confirm => "confirm",
@@ -414,8 +367,6 @@ pub trait Ports {
     /// The red run a failed-only round must rerun before the next full run of `branch` (the failed-first guard's own reading, user
     /// decision 759), `None` when no round is due.
     fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String>;
-    /// Whether it is now inside the quiet window (`Some`: why); `Err` when the setting cannot be read.
-    fn quiet_window(&mut self) -> Result<Option<String>, String>;
     /// Whether `to` differs from `from` only by merges of main (`from` is `to`, or on its first-parent line past merges of main only):
     /// the walk rule 54's member records use ([`crate::ci_runs::rule54::member::chain`]).
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String>;
@@ -538,8 +489,6 @@ pub enum StopKind {
     NotMeasured,
     /// Only this branch is set aside (a conflict with main, user decision 772 b): the queue goes on.
     Skipped,
-    /// The queue waits for a time it may run (the quiet window): nothing was started for this branch.
-    Held,
 }
 
 impl StopKind {
@@ -550,7 +499,6 @@ impl StopKind {
             StopKind::Refused => "refused",
             StopKind::NotMeasured => "not measured",
             StopKind::Skipped => "skipped",
-            StopKind::Held => "held",
         }
     }
 }
@@ -600,7 +548,7 @@ fn traced<T>(
         Err(s) => {
             let outcome = match s.kind {
                 StopKind::NotMeasured => Outcome::NotMeasured,
-                StopKind::Skipped | StopKind::Held => Outcome::Skipped,
+                StopKind::Skipped => Outcome::Skipped,
                 StopKind::Red | StopKind::Refused => Outcome::Failed,
             };
             ev.end_with_tools(span, outcome, &format!("{}: {}; next: {}", s.kind.word(), s.why, s.next), &tools);
@@ -664,62 +612,8 @@ pub fn land_queue_cleared(
                 None => plan_one(ports, ev, branch, i),
             }
         } else {
-            // Between branches, never in the middle of one: inside the quiet window the queue stops here.
-            match traced(
-                ports,
-                ev,
-                Step::QuietWindow,
-                branch,
-                "is it inside the quiet window?",
-                |p| match p.quiet_window() {
-                    Ok(None) => Ok(((), "outside: the branch may start".into())),
-                    Ok(Some(why)) => Err(stop(
-                        Step::QuietWindow,
-                        StopKind::Held,
-                        why,
-                        format!(
-                            "run `./dev land {}` again after the window ends; nothing of {branch} was started",
-                            branches[i..].join(" ")
-                        ),
-                    )),
-                    Err(e) => Err(stop(
-                        Step::QuietWindow,
-                        StopKind::NotMeasured,
-                        e,
-                        format!(
-                            "fix `git config {QUIET_WINDOW_KEY}` (HH:MM-HH:MM in UTC) or unset it for the default {DEFAULT_QUIET_WINDOW_UTC}"
-                        ),
-                    )),
-                },
-            ) {
-                Ok(()) => match cleared_head_moved(ports, ev, branch, cleared) {
-                    Some(s) => {
-                        drop_preparation(ev, prepared.take(), branch);
-                        Ended::Stopped {
-                            branch: branch.clone(),
-                            step: s.step,
-                            kind: s.kind,
-                            why: s.why,
-                            next: s.next,
-                        }
-                    }
-                    None => {
-                        let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
-                        let want = cleared.iter().find(|(b, _)| b == branch).map(|(_, h)| h.as_str());
-                        // Read before the landing: after it, main holds the branch and the range is empty.
-                        let start = ports.record_start(branch).unwrap_or_else(|e| {
-                            ev.note(&format!(
-                                "the start of {branch} could not be read for its record ({e}); the record has no hours"
-                            ));
-                            RecordStart::default()
-                        });
-                        let ended = land_one_cleared(ports, ev, branch, prepared.take(), &mut ov, want);
-                        prepared = ov.finish(ev, &ended);
-                        records::write_end(ev, branch, &start.head, start.first_commit_at.as_deref(), &ended);
-                        ended
-                    }
-                },
-                Err(s) => {
+            match cleared_head_moved(ports, ev, branch, cleared) {
+                Some(s) => {
                     drop_preparation(ev, prepared.take(), branch);
                     Ended::Stopped {
                         branch: branch.clone(),
@@ -728,6 +622,21 @@ pub fn land_queue_cleared(
                         why: s.why,
                         next: s.next,
                     }
+                }
+                None => {
+                    let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
+                    let want = cleared.iter().find(|(b, _)| b == branch).map(|(_, h)| h.as_str());
+                    // Read before the landing: after it, main holds the branch and the range is empty.
+                    let start = ports.record_start(branch).unwrap_or_else(|e| {
+                        ev.note(&format!(
+                            "the start of {branch} could not be read for its record ({e}); the record has no hours"
+                        ));
+                        RecordStart::default()
+                    });
+                    let ended = land_one_cleared(ports, ev, branch, prepared.take(), &mut ov, want);
+                    prepared = ov.finish(ev, &ended);
+                    records::write_end(ev, branch, &start.head, start.first_commit_at.as_deref(), &ended);
+                    ended
                 }
             }
         };
@@ -1674,7 +1583,7 @@ impl Overlap {
             Err(s) => {
                 let outcome = match s.kind {
                     StopKind::NotMeasured => Outcome::NotMeasured,
-                    StopKind::Skipped | StopKind::Held => Outcome::Skipped,
+                    StopKind::Skipped => Outcome::Skipped,
                     StopKind::Red | StopKind::Refused => Outcome::Failed,
                 };
                 ev.end(
@@ -1807,7 +1716,6 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                     ));
                 }
                 failed_only_round(ports, ev, branch, head)?;
-                window_note(ports, ev, branch);
                 ev.note(&format!(
                     "no counting run of {} ({why}): dispatching one full ci.yml run",
                     short(head)
@@ -1947,7 +1855,6 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
         return Ok(());
     }
     let red = due.run;
-    window_note(ports, ev, branch);
     let round = traced(
         ports,
         ev,
@@ -2012,19 +1919,6 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
                 ));
             }
         }
-    }
-}
-
-/// Before a dispatch in the middle of a landing: the window is asked and logged, and the landing goes on (it stops only between branches).
-fn window_note(ports: &mut dyn Ports, ev: &mut Events, branch: &str) {
-    match ports.quiet_window() {
-        Ok(None) => {}
-        Ok(Some(why)) => ev.note(&format!(
-            "{branch}: {why}; this dispatch is mid-landing, so the landing goes on (the queue stops before the next branch)"
-        )),
-        Err(e) => ev.note(&format!(
-            "{branch}: the quiet window could not be read before a dispatch ({e}); the landing goes on"
-        )),
     }
 }
 
@@ -2122,11 +2016,6 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
             };
         }
     };
-    match ports.quiet_window() {
-        Ok(None) => {}
-        Ok(Some(why)) => lines.push(format!("quiet window: {why}: a real run would stop before this branch")),
-        Err(e) => lines.push(format!("quiet window: not measured: {e}")),
-    }
     if place > 0 {
         lines.push(format!(
             "after the {place} branch(es) before it land, main moves: while the one before it is tested it is prepared on that tip (merge, merge check, fast push check; nothing pushed, overlap, decision 788 a); once that one has landed at that exact commit the prepared merge is pushed and the branch gets its run, otherwise it merges the real main again"

@@ -1,6 +1,6 @@
 //! The record of each landing (decision 714): one JSON line per branch that ended in `land_one_cleared` (landed, skipped or stopped),
 //! appended to `land-records.jsonl` in the repository's state folder (beside `land/`, which is pruned; this file is the history). A
-//! branch the quiet window holds, or whose cleared head moved, is never started and leaves no record; nor does a plan or a branch that
+//! branch whose cleared head moved is never started and leaves no record; nor does a plan or a branch that
 //! landed earlier. It keeps the hours from the branch's first commit (its author time, `%aI`) to `ended_at` (the end of this run's work
 //! on it), and how many rounds and CI runs the landing took, so a branch's real cost is read from data. Review rounds are not counted
 //! (nothing in the tool sees them). A record that cannot be written is a warning: it never stops a landing.
