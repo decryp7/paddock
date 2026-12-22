@@ -782,7 +782,7 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value]) -> String {
         let names: Vec<&str> = off.iter().filter_map(Value::as_str).collect();
         lines.push(String::new());
         lines.push(format!(
-            "Inactive (not in {}; no job runs, not green; the nightly runs them): {}",
+            "Inactive (not in {}; no job runs, not green; the weekly run does): {}",
             crate::active_apps::FILE,
             names.join(", ")
         ));
