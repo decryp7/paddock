@@ -116,10 +116,11 @@ impl Phase {
     /// Why an app outside the phase is not built by a train, for the `skipped` line and the notes.
     pub fn why_not_built(&self) -> String {
         format!(
-            "phase {} (user decision {}): a train builds only {}; the product apps' release builds run in the nightly, and a tag still needs a full rule 54 on its commit",
+            "phase {} (user decision {}): a train builds only {}; a product app is tested by {} while it is inactive and by the nightly while it is active, and a tag still needs a full rule 54 on its commit",
             self.name,
             self.decision,
-            self.apps.iter().cloned().collect::<Vec<_>>().join(", ")
+            self.apps.iter().cloned().collect::<Vec<_>>().join(", "),
+            crate::active_apps::WEEKLY_RUN
         )
     }
 }
@@ -520,7 +521,7 @@ pub fn bundle_capable(src: &dyn Source) -> Result<BTreeSet<String>, String> {
             continue;
         };
         let contract = serde_json::from_str::<Value>(&text).map_err(|e| format!("apps/{app}/paddock.ci.json is not JSON: {e}"))?;
-        if contract.get("bundle").is_some() {
+        if crate::plan_ci::declares_bundle(&contract) {
             out.insert(app);
         }
     }

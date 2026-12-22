@@ -1,7 +1,9 @@
 use super::*;
+use crate::ci_runs::testutil::Fake;
 
 fn red(run: u64) -> Nightly {
     Nightly {
+        workflow: NIGHTLY.into(),
         run,
         sha: "cc52afb2c08a2c941ef24c95b392ebca52ca8a41".into(),
         red: vec![
@@ -356,19 +358,182 @@ fn a_fix_that_landed_is_recorded_by_its_commit_after_its_branch_is_deleted() {
     );
 }
 
-/// Decision 892 of 2026-12-22: the weekly run of the inactive apps is read for its red jobs (their fix items) and is never a night.
-#[test]
-fn the_weekly_run_of_the_inactive_apps_files_fix_items_and_is_never_a_night() {
-    assert!(is_a_night("nightly.yml") && files_fix_items("nightly.yml"));
-    assert!(
-        !is_a_night(WEEKLY_APPS),
-        "no guard, hold or base search reads it as the newest night"
-    );
-    assert!(
-        files_fix_items(WEEKLY_APPS),
-        "its red jobs are fix items, `ci fix-items --nightly --run <id>`"
-    );
-    for other in ["ci.yml", "debrief.yml", "dyno-release.yml", "mutants.yml"] {
-        assert!(!is_a_night(other) && !files_fix_items(other), "{other}");
+const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+const SHA: &str = "cc52afb2c08a2c941ef24c95b392ebca52ca8a41";
+
+fn listed(id: u64, workflow: &str, event: &str, created: &str) -> Value {
+    json!({"id": id, "path": format!("{workflow}@refs/heads/main"), "event": event, "status": "completed", "conclusion": "success",
+           "head_sha": SHA, "head_branch": "main", "created_at": created})
+}
+
+fn job(id: u64, name: &str, conclusion: &str) -> Value {
+    json!({"id": id, "name": name, "conclusion": conclusion, "status": "completed", "runner_id": 1,
+           "started_at": "2026-12-27T12:31:00Z", "completed_at": "2026-12-27T12:41:00Z",
+           "steps": [{"name": "Tests", "number": 1, "conclusion": conclusion, "status": "completed",
+                      "started_at": "2026-12-27T12:31:00Z", "completed_at": "2026-12-27T12:41:00Z"}]})
+}
+
+/// Serves `runs` as the scheduled runs on main (the list and each run) and `jobs` by run.
+fn serve(runs: &[Value], jobs: &[(u64, Vec<Value>)]) -> Fake {
+    let mut f = Fake::default();
+    let list = json!({"total_count": runs.len(), "workflow_runs": runs});
+    for query in ["branch=main", "event=schedule&branch=main"] {
+        f.json(&format!("{API}/runs?{query}&limit=50&page=1"), list.clone());
     }
+    for r in runs {
+        f.json(&format!("{API}/runs/{}", r["id"]), r.clone());
+    }
+    for (run, list) in jobs {
+        f.json(
+            &format!("{API}/runs/{run}/jobs?limit=50&page=1"),
+            json!({"jobs": list, "total_count": list.len()}),
+        );
+        for j in list {
+            f.log(j["id"].as_u64().unwrap(), "2026-12-27T12:40:00Z ::error::boom\n");
+        }
+    }
+    f
+}
+
+fn client(f: &mut Fake) -> Client<'_> {
+    Client::new(f, "https://gitea.invalid", "example/paddock", "t")
+}
+
+const SUNDAY: &str = "2026-12-27T12:30:08Z";
+
+fn monday() -> f64 {
+    crate::ci_runs::time::ts("2026-12-28T01:00:00Z").unwrap()
+}
+
+/// What a weekly run looks like when its gate gave way to a landing: only the gate job ran (debrief.yml's gate is its plan job: run 11299).
+fn yielded(id: u64) -> Vec<Value> {
+    vec![job(id, "gate (a landing in CI?)", "success"), job(id + 1, "Dyno", "skipped")]
+}
+
+/// ER-33: a run that ran no test job is not measured, by its id and as this week's run, for both weekly workflows; Gitea's own conclusion
+/// of each is `success`. Positive control: the same runs with one test job are read.
+#[test]
+fn a_week_in_which_nothing_ran_is_not_measured_never_green() {
+    let runs = [
+        listed(20, WEEKLY_APPS, "schedule", SUNDAY),
+        listed(10, "debrief.yml", "schedule", SUNDAY),
+    ];
+    let plan_only = vec![job(11, "plan", "success"), job(12, "rust tests", "skipped")];
+    let mut f = serve(&runs, &[(20, yielded(21)), (10, plan_only)]);
+    for run in [20, 10] {
+        let why = read(&mut client(&mut f), run).expect_err("nothing was tested");
+        assert!(why.contains("ran no test job"), "{why}");
+    }
+    let week = latest_weekly(&mut client(&mut f), monday());
+    assert_eq!(week.len(), 2);
+    assert!(
+        week.iter()
+            .all(|(_, r)| r.as_ref().is_err_and(|why| why.contains("ran no test job"))),
+        "{week:?}"
+    );
+
+    let dyno = vec![
+        job(21, "gate (a landing in CI?)", "success"),
+        job(22, "Dyno / plan (affected projects)", "success"),
+        job(23, "Dyno / app dyno (macos-latest)", "failure"),
+    ];
+    let debrief = vec![job(11, "plan", "success"), job(12, "rust tests", "success")];
+    let mut f = serve(&runs, &[(20, dyno), (10, debrief)]);
+    let week = latest_weekly(&mut client(&mut f), monday());
+    let (apps, debrief) = (week[0].1.as_ref().unwrap(), week[1].1.as_ref().unwrap());
+    assert_eq!((week[0].0, apps.run, apps.red.len()), (WEEKLY_APPS, 20, 1));
+    assert_eq!(apps.red[0].job, "Dyno / app dyno (macos-latest)");
+    assert_eq!((week[1].0, debrief.run, debrief.red.len()), ("debrief.yml", 10, 0));
+    assert_eq!(
+        read(&mut client(&mut f), 20).as_ref(),
+        Ok(apps),
+        "by its id the same run reads the same"
+    );
+}
+
+/// This week's run is the newest scheduled one: a week whose newest run gave way is not measured although last week's run was green, a
+/// newest run older than a week is a schedule that did not start, and no run at all is named so.
+#[test]
+fn an_older_weekly_run_never_stands_in_for_this_week() {
+    let green = |id: u64| vec![job(id + 1, "Dyno / app dyno (macos-latest)", "success")];
+    let last_week = "2026-12-20T12:30:08Z";
+    let runs = [
+        listed(30, WEEKLY_APPS, "schedule", SUNDAY),
+        listed(20, WEEKLY_APPS, "schedule", last_week),
+    ];
+    let mut f = serve(&runs, &[(30, yielded(31)), (20, green(20))]);
+    let week = latest_weekly(&mut client(&mut f), monday());
+    assert!(week[0].1.as_ref().is_err_and(|w| w.contains("run 30")), "{week:?}");
+    assert!(
+        week[1].1.as_ref().is_err_and(|w| w.contains("no scheduled run of debrief.yml")),
+        "{week:?}"
+    );
+    let mut f = serve(&runs[1..], &[(20, green(20))]);
+    let week = latest_weekly(&mut client(&mut f), monday());
+    assert!(week[0].1.as_ref().is_err_and(|w| w.contains("not this week's")), "{week:?}");
+    // A server that does not answer is not measured for both.
+    let week = latest_weekly(&mut client(&mut Fake::default()), monday());
+    assert!(week.iter().all(|(_, r)| r.is_err()), "{week:?}");
+}
+
+/// Decision 892 of 2026-12-22: a weekly run is read for its red jobs (their fix items) and is never a night. Of debrief.yml only a scheduled
+/// run is one.
+#[test]
+fn the_weekly_runs_of_the_inactive_apps_file_fix_items_and_are_never_a_night() {
+    let of = |workflow: &str, event: &str| RunInfo {
+        path: format!("{workflow}@refs/heads/main"),
+        event: event.into(),
+        ..RunInfo::default()
+    };
+    assert!(is_a_night("nightly.yml") && files_fix_items(&of("nightly.yml", "schedule")));
+    for weekly in WEEKLIES {
+        assert!(
+            !is_a_night(weekly),
+            "no guard, hold or base search reads {weekly} as the newest night"
+        );
+        assert!(files_fix_items(&of(weekly, "schedule")), "{weekly}");
+    }
+    for (other, event) in [
+        ("ci.yml", "push"),
+        ("debrief.yml", "push"),
+        ("debrief.yml", "workflow_dispatch"),
+        ("dyno-release.yml", "schedule"),
+        ("mutants.yml", "schedule"),
+    ] {
+        assert!(!files_fix_items(&of(other, event)), "{other} {event}");
+    }
+}
+
+/// The hold's own reader: a red weekly run newer than the night is passed over, so it never holds a landing.
+#[test]
+fn a_newer_weekly_run_is_never_the_newest_nightly_of_the_hold() {
+    let runs = [
+        listed(20, WEEKLY_APPS, "schedule", SUNDAY),
+        listed(15, "debrief.yml", "schedule", SUNDAY),
+        listed(10, "nightly.yml", "schedule", "2026-12-26T21:30:00Z"),
+    ];
+    let jobs = [
+        (20, vec![job(21, "Dyno / app dyno (macos-latest)", "failure")]),
+        (15, vec![job(16, "rust tests", "failure")]),
+        (10, vec![job(11, "everything / crate (ubuntu-latest)", "success")]),
+    ];
+    let mut f = serve(&runs, &jobs);
+    let n = latest(&mut client(&mut f)).unwrap().unwrap();
+    assert_eq!((n.run, n.red.len()), (10, 0));
+}
+
+/// A weekly run's fix items say what they are: they hold no landing, and they are filed once.
+#[test]
+fn a_weekly_runs_fix_items_say_that_they_hold_no_landing() {
+    let n = Nightly {
+        workflow: WEEKLY_APPS.into(),
+        ..red(20)
+    };
+    let once = add_to_lessons("# Lessons\n", &n).unwrap();
+    assert!(
+        once.contains("scheduled weekly run 20") && once.contains("holds no landing"),
+        "{once}"
+    );
+    assert!(!once.contains("nightly"), "{once}");
+    assert_eq!(add_to_lessons(&once, &n), None);
 }

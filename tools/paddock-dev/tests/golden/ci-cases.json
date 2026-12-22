@@ -224,7 +224,7 @@
   }
  },
  {
-  "name": "ci-the-nightly-plans-every-app-whatever-the-set",
+  "name": "ci-the-nightly-without-active-apps-or-demos-plans-no-app",
   "args": [
    "--ci"
   ],

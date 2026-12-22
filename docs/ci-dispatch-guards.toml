@@ -8,7 +8,7 @@
 #   of its own is not clean), or when the failed-only round would rerun everything anyway (its rerun plan is the whole run: a full run
 #   on the same head). Either one only skips the round: the full green run before landing stays mandatory (ER-10).
 # - green-main: a train dispatch (a failed-only round excepted) while main's newest finished nightly or push run of ci.yml failed in the
-#   foundation or an app active at that run's commit (docs/ci-active-apps.toml). An inactive app's failures are printed as its fix items
+#   foundation, a demo or an app active at that run's commit (docs/ci-active-apps.toml). Another inactive app's failures are printed as its fix items
 #   and never refuse. The override is `--red-main-anyway "<reason>"` (a train that carries the fix), logged.
 # - train-audits (user, 2026-11-25): before a full train dispatch (not a failed-only round or a member run), the repository-wide audits run on the
 #   train's head in the checkout the dispatch runs from (`./dev check --pre-push --member-gate --only member-audits,conformance`: the

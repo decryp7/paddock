@@ -7,17 +7,20 @@
 # This file is not nightly.yml on purpose. Every reader of "the newest nightly" (the green-main and red-nightly guards, the nightly hold,
 # `ci fix-items --nightly` without `--run`, the base search, the streak) reads runs of nightly.yml only, so a weekly run, red or green, is
 # never the newest nightly and never makes a night green or red. A failure here is a fix item of its app, listed with
-# `./dev ci fix-items --nightly --run <run id>` (nightly_hold::read takes this workflow too); it never stops a train.
+# `./dev ci fix-items --weekly` (nightly_hold::latest_weekly: it finds this week's run of this workflow and of debrief.yml, and says not
+# measured, never green, when one gave way to a landing or did not start); it never stops a train.
 # A run of this workflow is not a complete run of anything a landing or a tag reads: it declares one app's legs and nothing of the foundation.
 #
-# Time: Sunday 12:30 UTC+8, clear of the Proxmox backup window (00:00-04:00), the Windows margin (05:00), the nightly's quiet window
-# (04:30-06:30) and debrief.yml's weekly run (08:03, up to 147 min). It yields to a landing as the other schedules do (schedule-skip).
+# Time: Sunday 20:30 UTC+8. The Windows legs are the ones the Proxmox backup (00:00-04:00) must not meet: they took 59 min one after another
+# in nightly 11599, so they end about 21:30 and have two more hours. The longest leg (Dyno's WebKit, Linux) took 53 min. It is clear of the
+# nightly (05:30), its quiet window (04:30-06:30), debrief.yml's weekly run (08:03, up to 147 min) and Debrief's evening schedules (22:03 to
+# 23:13, which end at once while Debrief is inactive). It yields to a landing as the other schedules do (schedule-skip).
 
 name: weekly-apps
 
 on:
   schedule:
-    - cron: "30 4 * * 0" # Sunday 12:30 UTC+8, Windows legs
+    - cron: "30 12 * * 0" # Sunday 20:30 UTC+8, Windows legs
   workflow_dispatch:
 
 env:

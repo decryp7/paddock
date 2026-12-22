@@ -1530,6 +1530,21 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     assert_eq!(nightly_hold::add_to_lessons(&text, &n), None);
 }
 
+/// The recorded scheduled debrief.yml run of which only the plan job ran (Gitea's conclusion: success) through the fix-items reader: it
+/// tested nothing, so it is not measured, never "green: no fix items" (ER-33).
+#[test]
+fn a_recorded_scheduled_run_with_only_its_plan_job_is_not_measured_by_the_fix_items_reader() {
+    let shape = "inactive-app-schedule-plan-only";
+    assert_eq!(
+        run_json(shape, 9525)["conclusion"],
+        "success",
+        "the control: the recorded run's mark is green"
+    );
+    let mut f = serve(shape);
+    let why = super::nightly_hold::read(&mut client(&mut f), 9525).unwrap_err();
+    assert!(why.contains("debrief.yml ran no test job"), "{why}");
+}
+
 /// The red jobs of run 10023 and the first error the reader gives each (its failing step's own line), written down from the run's jobs and
 /// logs: the escape monitor's token lacked a scope (403), a macOS paddock-dev test failed, WebKit's reference checks ended with exit 1
 /// after 437 passed, and `cargo deny` failed on an advisory in two jobs.

@@ -131,18 +131,46 @@ pub fn full_check(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env("GITHUB_EVENT_NAME").as_deref() == Some("schedule") || env("PLAN_FULL_OS").is_some_and(|v| v == "true" || v == "1")
 }
 
-/// The apps a run plans beside the active ones (decision 892 of 2026-12-22): a full check plans the demo (reference) apps, `demos`,
-/// which are the phase's apps of docs/ci-rule54.toml; with no phase set every app (nothing names the demos then, so the check measures
-/// more, never less, ER-33). Any other run plans none beside the set. An inactive app that is not here is not planned and not green.
-pub fn planned_beside_active(
-    env: &dyn Fn(&str) -> Option<String>,
-    apps: &BTreeSet<String>,
-    demos: Option<&BTreeSet<String>>,
-) -> BTreeSet<String> {
-    if !full_check(env) {
-        return BTreeSet::new();
+/// The apps a run plans beside the active ones (decision 892 of 2026-12-22): a full check plans the demo (reference) apps, `demos`
+/// ([`crate::plan_ci::bundle_capable`], the one definition of a demo, whether docs/ci-rule54.toml sets a phase or not). Any other run plans
+/// none beside the set. An inactive app that is not here is not planned and not green.
+pub fn planned_beside_active(env: &dyn Fn(&str) -> Option<String>, demos: BTreeSet<String>) -> BTreeSet<String> {
+    if full_check(env) { demos } else { BTreeSet::new() }
+}
+
+/// The scheduled run that tests the inactive apps: weekly-apps.yml, and debrief.yml's own schedule for Debrief.
+pub const WEEKLY_RUN: &str = "the weekly run";
+
+/// Which run tests an app the set does not name, by its contract (`apps/<app>/paddock.ci.json`): the one phrase of every text that says so.
+/// A demo is the nightly's, a leg of ci.yml (`cargo`) or an app with its own workflow is the weekly run's, and an app whose contract declares
+/// neither has no CI at all. `None`: the text knows only the app's name, so it says both kinds.
+pub fn tested_by(contract: Option<&Value>) -> &'static str {
+    let Some(c) = contract else {
+        return "its scheduled run (a demo's is the nightly, any other inactive app's is the weekly run)";
+    };
+    if crate::plan_ci::declares_bundle(c) {
+        "the nightly"
+    } else if c.get("cargo").is_some() || c["workflow"].as_str().is_some_and(|w| !w.is_empty()) {
+        WEEKLY_RUN
+    } else {
+        "no CI (its paddock.ci.json declares none)"
     }
-    demos.cloned().unwrap_or_else(|| apps.clone())
+}
+
+/// [`tested_by`] for a list of apps, grouped: `dyno, pitwall by the weekly run; pacenotes by no CI (...)`. `contracts` are the graph's.
+pub fn tested_by_each(apps: &BTreeSet<String>, contracts: &BTreeMap<String, Value>) -> String {
+    let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for app in apps {
+        groups
+            .entry(tested_by(Some(contracts.get(app).unwrap_or(&Value::Null))))
+            .or_default()
+            .push(app);
+    }
+    groups
+        .iter()
+        .map(|(by, apps)| format!("{} by {by}", apps.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Whether an app's own workflow plans the app whatever the set says: its scheduled run (the weekly full run of an inactive app,
@@ -224,17 +252,18 @@ pub fn resume(plan: &mut Value, base_active: &BTreeSet<String>, head_inactive: &
 }
 
 /// The line a plan prints for its inactive apps (log, notice and job summary); `None` when every app is planned.
-pub fn line(inactive: &BTreeSet<String>) -> Option<String> {
+pub fn line(inactive: &BTreeSet<String>, contracts: &BTreeMap<String, Value>) -> Option<String> {
     (!inactive.is_empty()).then(|| {
         format!(
-            "inactive: {} ({FILE} does not name them: no job of theirs runs here, nothing of theirs is green; the weekly run does)",
-            inactive.iter().cloned().collect::<Vec<_>>().join(", ")
+            "inactive: {} ({FILE} does not name them: no job of theirs runs here, nothing of theirs is green; tested: {})",
+            inactive.iter().cloned().collect::<Vec<_>>().join(", "),
+            tested_by_each(inactive, contracts)
         )
     })
 }
 
-/// What a red nightly means (the green-main rule of 2026-11-24): failures in the foundation or an active app stop the next train;
-/// failures in an inactive app are that app's fix items (they block its tag, never a train).
+/// What a red nightly means (the green-main rule of 2026-11-24): failures in the foundation, a demo or an active app stop the
+/// next train; failures in another inactive app are that app's fix items (they block its tag, never a train).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NightlyRed {
     /// The failed jobs that stop the next train, as `workflow: job`.
@@ -262,10 +291,11 @@ pub fn app_of_job(workflow: &str, job: &str, apps: &BTreeSet<String>, expected: 
         .cloned()
 }
 
-/// Sorts a nightly's failed jobs (`(workflow file, job name)`) by [`NightlyRed`] under the active set of the nightly's commit.
+/// Sorts a nightly's failed jobs (`(workflow file, job name)`) by [`NightlyRed`]. `nightly_apps` are the apps the nightly answers for: the
+/// active set of the nightly's commit and the demos.
 pub fn classify_nightly(
     failed: &[(String, String)],
-    active: &BTreeSet<String>,
+    nightly_apps: &BTreeSet<String>,
     apps: &BTreeSet<String>,
     expected: &crate::run_scope::ExpectedMap,
 ) -> NightlyRed {
@@ -273,7 +303,7 @@ pub fn classify_nightly(
     for (workflow, job) in failed {
         let what = format!("{workflow}: {job}");
         match app_of_job(workflow, job, apps, expected) {
-            Some(app) if !active.contains(&app) => red.fix_items.entry(app).or_default().push(what),
+            Some(app) if !nightly_apps.contains(&app) => red.fix_items.entry(app).or_default().push(what),
             _ => red.blocking.push(what),
         }
     }
@@ -348,7 +378,7 @@ mod tests {
     fn the_nightly_plans_the_active_apps_and_the_demos_and_names_every_other_app_inactive() {
         let mut set = ActiveApps::parse(TEXT).unwrap();
         let nightly = env_of("schedule", true);
-        let beside = planned_beside_active(&nightly, &apps(), Some(&demos()));
+        let beside = planned_beside_active(&nightly, demos());
         assert_eq!(beside, demos());
         let off = inactive(&set, &apps(), &beside, &[]);
         assert_eq!(
@@ -357,12 +387,9 @@ mod tests {
             "only the demo is planned: {off:?}"
         );
         // A manual full check (os_full) is the nightly's kind; a train, a branch and a push plan nothing beside the set.
-        assert_eq!(
-            planned_beside_active(&env_of("workflow_dispatch", true), &apps(), Some(&demos())),
-            demos()
-        );
+        assert_eq!(planned_beside_active(&env_of("workflow_dispatch", true), demos()), demos());
         for event in ["push", "workflow_dispatch", "pull_request"] {
-            let none = planned_beside_active(&env_of(event, false), &apps(), Some(&demos()));
+            let none = planned_beside_active(&env_of(event, false), demos());
             assert!(none.is_empty(), "{event}");
             assert_eq!(
                 inactive(&set, &apps(), &none, &[]),
@@ -370,8 +397,6 @@ mod tests {
                 "{event}: the demo is inactive there too"
             );
         }
-        // No phase names no demos: the check measures every app, never fewer (ER-33).
-        assert_eq!(planned_beside_active(&nightly, &apps(), None), apps());
         // Making an app active is one line, and the nightly then plans it.
         set.active.insert("dyno".into());
         assert!(!inactive(&set, &apps(), &beside, &[]).contains("dyno"));
@@ -380,6 +405,33 @@ mod tests {
         // An app's own workflow plans its app on a scheduled run (debrief.yml's weekly run) and on a manual full check.
         assert!(own_full_run(&env_of("schedule", false)) && own_full_run(&env_of("workflow_dispatch", true)));
         assert!(!own_full_run(&env_of("push", false)));
+    }
+
+    /// Every text that says who tests an inactive app says it from the app's contract: a product is never promised the nightly, and an app
+    /// that declares no CI (Pacenotes and Sighter today) is never promised a run.
+    #[test]
+    fn who_tests_an_inactive_app_is_read_from_its_contract() {
+        let contracts: BTreeMap<String, Value> = [
+            ("demo", json!({"cargo": ["x"], "bundle": {}})),
+            ("leg", json!({"cargo": ["x"]})),
+            ("own", json!({"workflow": "own.yml"})),
+            ("bare", json!({"$comment": "no CI yet"})),
+        ]
+        .map(|(a, c)| (a.to_string(), c))
+        .into();
+        let all: BTreeSet<String> = contracts.keys().cloned().collect();
+        assert_eq!(
+            tested_by_each(&all, &contracts),
+            "bare by no CI (its paddock.ci.json declares none); demo by the nightly; leg, own by the weekly run"
+        );
+        let printed = line(&all, &contracts).unwrap();
+        assert!(
+            printed.contains("tested: bare by no CI") && printed.starts_with("inactive: bare, demo, leg, own ("),
+            "{printed}"
+        );
+        assert_eq!(line(&BTreeSet::new(), &contracts), None);
+        // A text that knows only the name promises neither run alone.
+        assert!(tested_by(None).contains("the nightly") && tested_by(None).contains(WEEKLY_RUN));
     }
 
     #[test]

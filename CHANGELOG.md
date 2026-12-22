@@ -4,6 +4,16 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-dev`: `ci fix-items --weekly`, and a week in which nothing ran is not measured (decision 892 of 2026-12-22)
+
+- `./dev ci fix-items --weekly` finds this week's scheduled runs of `weekly-apps.yml` and `debrief.yml` itself and files one fix item per red
+  job; a run that gave way to a landing, or a schedule that did not start, is "not measured" (exit 6). `--nightly --run <id>` says so too and
+  takes a scheduled `debrief.yml` run.
+- Every text that says which run tests an inactive app reads it from the app's contract (`active_apps::tested_by`).
+- The demos are the apps that declare installers, with a foundation phase or without; a red demo leg of the nightly refuses in the
+  green-main guard as it holds a landing.
+- `weekly-apps.yml` starts on Sunday at 20:30 (UTC+8).
+
 ### Publishing: no build or install beside the credentials
 - `./dev packages publish --publish` builds nothing: it uploads the npm packages that `publish.yml`'s gates job packed (the dry run's new
   `--pack`), refuses one with another name, version or npm setting (`publishConfig`), and uploads crates without cargo's verify build, which the gates job runs instead.

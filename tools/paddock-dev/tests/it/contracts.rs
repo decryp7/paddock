@@ -953,7 +953,9 @@ fn the_weekly_workflow_tests_every_ci_leg_app_that_is_not_a_demo_and_is_not_a_ni
         .collect();
     let want: BTreeSet<String> = configs()
         .into_iter()
-        .filter(|(_, c)| c["workflow"].as_str().is_none_or(str::is_empty) && c.get("bundle").is_none() && c.get("cargo").is_some())
+        .filter(|(_, c)| {
+            c["workflow"].as_str().is_none_or(str::is_empty) && !paddock_dev::plan_ci::declares_bundle(c) && c.get("cargo").is_some()
+        })
         .map(|(name, _)| name)
         .collect();
     assert_eq!(
@@ -973,6 +975,11 @@ fn the_weekly_workflow_tests_every_ci_leg_app_that_is_not_a_demo_and_is_not_a_ni
     assert!(
         !paddock_dev::ci_runs::rule54::window::in_quiet_window(hour * 60 + minute),
         "the weekly run starts outside 04:30 to 06:30 UTC+8"
+    );
+    let local = (hour * 60 + minute + 8 * 60) % (24 * 60);
+    assert!(
+        (5 * 60..=21 * 60).contains(&local),
+        "its Windows legs (59 min one after another in nightly 11599) end well before the Proxmox backup at 00:00 UTC+8: {local}"
     );
     assert!(
         weekly.contains("workflow: weekly-apps.yml"),

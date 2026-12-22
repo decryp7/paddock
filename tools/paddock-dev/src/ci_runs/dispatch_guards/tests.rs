@@ -189,6 +189,47 @@ fn main_run(id: u64, workflow: &str, sha: &str, failed: &[&str]) -> MainRun {
 /// 2026-11-24T08:00:00Z.
 const NOW: f64 = 1_795_507_200_000.0;
 
+fn demos() -> BTreeSet<String> {
+    ["shell-demo".to_string()].into()
+}
+
+/// The nightly tests the demos whatever the active set says, and `nightly_hold` holds a landing on each of its red jobs, so a red demo leg
+/// refuses here too and is no inactive app's fix item. Positive control: the same leg of a product is.
+#[test]
+fn a_red_demo_leg_stops_a_train_as_it_holds_a_landing() {
+    let apps: BTreeSet<String> = ["dyno", "shell-demo"].map(String::from).into();
+    let push = main_run(8891, "ci.yml", HEAD, &[]);
+    let red = |app: &str| {
+        let job = format!("app {app} (ubuntu-latest)");
+        let nightly = main_run(8890, "nightly.yml", HEAD, &[&format!("everything / {job}")]);
+        green_main(Some(&nightly), Some(&push), &apps, &demos(), NOW, &mut |_| Ok(BTreeSet::new()))
+    };
+    let g = red("shell-demo");
+    assert!(
+        matches!(&g.finding, Finding::Refuse { why, .. } if why.contains("app shell-demo")) && g.fix_items.is_empty(),
+        "{g:?}"
+    );
+    let g = red("dyno");
+    assert!(matches!(&g.finding, Finding::Pass(_)) && g.fix_items.contains_key("dyno"), "{g:?}");
+}
+
+#[test]
+fn the_demos_are_the_apps_whose_contract_declares_installers() {
+    let dir = tempfile::tempdir().unwrap();
+    for (app, contract) in [
+        ("a-demo", r#"{"cargo": ["x"], "bundle": {}}"#),
+        ("a-product", r#"{"cargo": ["x"]}"#),
+    ] {
+        std::fs::create_dir_all(dir.path().join("apps").join(app)).unwrap();
+        std::fs::write(dir.path().join("apps").join(app).join("paddock.ci.json"), contract).unwrap();
+    }
+    assert_eq!(demos_in(dir.path(), &apps_in(dir.path())), Ok(["a-demo".to_string()].into()));
+    assert!(
+        demos_in(dir.path(), &["gone".to_string()].into()).is_err(),
+        "an unreadable contract is no answer"
+    );
+}
+
 /// The refusal names only the red runs as red: at train ba's landing it read "main is red ... (nightly run 9772 ... and push run 9791
 /// ...)" and the green push run 9791 was taken for a red one. A green run it read is named as green, apart from the red ones.
 #[test]
@@ -196,7 +237,7 @@ fn a_green_main_refusal_names_a_green_run_it_read_as_green_not_among_the_red() {
     let nightly = main_run(8890, "nightly.yml", HEAD, &["everything / crate (windows-latest)"]);
     let push = main_run(8891, "ci.yml", OLD, &[]);
     let mut none_active = |_: &str| Ok(BTreeSet::new());
-    let g = green_main(Some(&nightly), Some(&push), &apps(), NOW, &mut none_active);
+    let g = green_main(Some(&nightly), Some(&push), &apps(), &demos(), NOW, &mut none_active);
     let Finding::Refuse { why, .. } = &g.finding else { panic!("{g:?}") };
     let (red, rest) = why.split_once("; ").unwrap_or((why.as_str(), ""));
     assert!(red.contains("run 8890") && !red.contains("8891"), "{why}");
@@ -217,7 +258,7 @@ fn a_red_foundation_or_active_app_on_main_stops_a_train_and_an_inactive_apps_fai
     );
     let push = main_run(8891, "ci.yml", HEAD, &["app dyno (macos-latest)"]);
     let mut none_active = |_: &str| Ok(BTreeSet::new());
-    let g = green_main(Some(&nightly), Some(&push), &apps(), NOW, &mut none_active);
+    let g = green_main(Some(&nightly), Some(&push), &apps(), &demos(), NOW, &mut none_active);
     let Finding::Refuse { why, next } = &g.finding else {
         panic!("{g:?}")
     };
@@ -230,20 +271,20 @@ fn a_red_foundation_or_active_app_on_main_stops_a_train_and_an_inactive_apps_fai
     assert_eq!(g.fix_items["dyno"], ["ci.yml: app dyno (macos-latest)"]);
     // Only inactive apps red: the train goes, the fix items are printed.
     let nightly = main_run(8890, "nightly.yml", HEAD, &["everything / app pitwall (ubuntu-latest, e2e-1)"]);
-    let g = green_main(Some(&nightly), Some(&push), &apps(), NOW, &mut none_active);
+    let g = green_main(Some(&nightly), Some(&push), &apps(), &demos(), NOW, &mut none_active);
     assert!(matches!(g.finding, Finding::Pass(_)), "{g:?}");
     assert_eq!(g.fix_items.len(), 2);
     // Positive control: with dyno active at the push run's commit, its failure stops the train.
     let mut dyno_at_head = |sha: &str| Ok(if sha == OLD { ["dyno".to_string()].into() } else { BTreeSet::new() });
     let push_old = main_run(8891, "ci.yml", OLD, &["app dyno (macos-latest)"]);
-    let g = green_main(Some(&nightly), Some(&push_old), &apps(), NOW, &mut dyno_at_head);
+    let g = green_main(Some(&nightly), Some(&push_old), &apps(), &demos(), NOW, &mut dyno_at_head);
     assert!(
         matches!(&g.finding, Finding::Refuse { why, .. } if why.contains("app dyno")),
         "{g:?}"
     );
     // Nothing to read, or an unreadable active set: not measured.
     assert!(matches!(
-        green_main(None, Some(&push), &apps(), NOW, &mut none_active).finding,
+        green_main(None, Some(&push), &apps(), &demos(), NOW, &mut none_active).finding,
         Finding::NotMeasured(_)
     ));
     // A nightly from three days ago speaks for an older main (the schedule is off): not measured, though it was green.
@@ -253,13 +294,14 @@ fn a_red_foundation_or_active_app_on_main_stops_a_train_and_an_inactive_apps_fai
         Some(&stale),
         Some(&main_run(8891, "ci.yml", HEAD, &[])),
         &apps(),
+        &demos(),
         NOW,
         &mut none_active,
     );
     assert!(matches!(&g.finding, Finding::NotMeasured(why) if why.contains("72 h old")), "{g:?}");
     let mut broken = |_: &str| Err("HTTP 500".to_string());
     assert!(matches!(
-        green_main(Some(&nightly), Some(&push), &apps(), NOW, &mut broken).finding,
+        green_main(Some(&nightly), Some(&push), &apps(), &demos(), NOW, &mut broken).finding,
         Finding::NotMeasured(_)
     ));
 }

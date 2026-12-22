@@ -8,8 +8,8 @@
 //!   which is logged.
 //! - **green-main**: a train dispatch (a failed-only round of a train already in CI excepted) reads the newest finished nightly on main
 //!   and the newest finished push run of ci.yml on main and sorts their failed jobs with [`active_apps::classify_nightly`] under the
-//!   active set of each run's commit: a failure of the foundation or an active app refuses (the jobs and the next step are named); a
-//!   failure of an inactive app is printed as that app's fix item and does not refuse. The override is `--red-main-anyway "<reason>"`
+//!   active set of each run's commit: a failure of the foundation, a demo or an active app refuses (the jobs and the next step are named); a
+//!   failure of another inactive app is printed as that app's fix item and does not refuse. The override is `--red-main-anyway "<reason>"`
 //!   (a train that carries the fix), logged.
 //!
 //! Both start report-only (ER-41): they print what they would refuse as a `::warning::` and the dispatch goes on, until their first
@@ -430,9 +430,15 @@ pub fn check_train(
             read_main(&mut client)
         };
         let green = match main {
-            Ok((nightly, push)) => green_main(nightly.as_ref(), push.as_ref(), &apps, now_ms, &mut |sha| {
-                active_at_remote(http, server, repo, token, sha, &apps)
-            }),
+            Ok((nightly, push)) => match demos_in(root, &apps) {
+                Ok(demos) => green_main(nightly.as_ref(), push.as_ref(), &apps, &demos, now_ms, &mut |sha| {
+                    active_at_remote(http, server, repo, token, sha, &apps)
+                }),
+                Err(e) => GreenMain {
+                    finding: Finding::NotMeasured(format!("the demo apps cannot be read: {e}")),
+                    fix_items: BTreeMap::new(),
+                },
+            },
             Err(e) => GreenMain {
                 finding: Finding::NotMeasured(format!("main's runs cannot be read: {e}")),
                 fix_items: BTreeMap::new(),
@@ -733,12 +739,15 @@ pub struct GreenMain {
     pub fix_items: BTreeMap<String, Vec<String>>,
 }
 
-/// The green-main guard over main's newest finished nightly and push run at `now_ms`. `active_at(sha)` is the active set at a commit.
+/// The green-main guard over main's newest finished nightly and push run at `now_ms`. `active_at(sha)` is the active set at a commit and
+/// `demos` the demo apps ([`crate::plan_ci::bundle_capable`]'s definition): the nightly answers for both, so a red demo refuses here as it
+/// holds a landing in [`super::nightly_hold`].
 /// A nightly older than [`NIGHTLY_MAX_AGE_MS`] (or of unknown age) speaks for an older main: not measured.
 pub fn green_main(
     nightly: Option<&MainRun>,
     push: Option<&MainRun>,
     apps: &BTreeSet<String>,
+    demos: &BTreeSet<String>,
     now_ms: f64,
     active_at: &mut dyn FnMut(&str) -> Result<BTreeSet<String>, String>,
 ) -> GreenMain {
@@ -768,8 +777,8 @@ pub fn green_main(
     // The runs read with no blocking job, named apart in a refusal so a green run is never read as a red one (train ba's landing).
     let mut green = Vec::new();
     for (kind, run) in [("nightly", nightly), ("push", push)] {
-        let active = match active_at(&run.sha) {
-            Ok(a) => a,
+        let answered_for = match active_at(&run.sha) {
+            Ok(a) => &a | demos,
             Err(e) => {
                 return GreenMain {
                     finding: Finding::NotMeasured(format!(
@@ -782,7 +791,7 @@ pub fn green_main(
             }
         };
         let pairs: Vec<(String, String)> = run.failed.iter().map(|j| (run.workflow.clone(), j.clone())).collect();
-        let red = active_apps::classify_nightly(&pairs, &active, apps, &run.expected);
+        let red = active_apps::classify_nightly(&pairs, &answered_for, apps, &run.expected);
         if red.blocking.is_empty() {
             green.push(format!("{kind} run {} ({})", run.id, short(&run.sha)));
         }
@@ -803,11 +812,11 @@ pub fn green_main(
         short(&push.sha)
     );
     let finding = if blocking.is_empty() {
-        Finding::Pass(format!("{seen}: green in the foundation and the active apps"))
+        Finding::Pass(format!("{seen}: green in the foundation, the demos and the active apps"))
     } else {
         Finding::Refuse {
             why: format!(
-                "main is red in the foundation or an active app: {}{}",
+                "main is red in the foundation, a demo or an active app: {}{}",
                 blocking.join("; "),
                 if green.is_empty() {
                     String::new()
@@ -843,12 +852,17 @@ pub fn failed_jobs(jobs: &[TimedJob]) -> Vec<String> {
     out.into_iter().map(|(_, n)| n).collect()
 }
 
-/// Whether a finished nightly measured anything: a job other than its gates ran to a success or a failure (a night the gate skipped
-/// measured nothing: main unchanged since the last green nightly, or a train in CI).
+/// Whether a finished scheduled run measured anything: a job other than its gates ran to a success or a failure (a night the gate skipped
+/// measured nothing: main unchanged since the last green nightly, or a train in CI). A plan job that passed tested nothing either: it is
+/// the gate of debrief.yml, whose run 11299 gave way to a landing with only that job green.
 pub(super) fn measured(jobs: &[TimedJob]) -> bool {
     jobs.iter()
         .filter(|j| !j.name.starts_with("gate") && !j.name.starts_with("installers gate"))
-        .any(|j| matches!(j.outcome, JobOutcome::Passed | JobOutcome::Failed))
+        .any(|j| match j.outcome {
+            JobOutcome::Failed => true,
+            JobOutcome::Passed => !matches!(crate::run_scope::strip_caller(&j.name).split(' ').next(), Some("plan")),
+            _ => false,
+        })
 }
 
 /// How many pages of 50 runs the readers look through at most.
@@ -987,6 +1001,20 @@ pub fn takes_since_run(workflow: &str, read: ReadWorkflow<'_>) -> bool {
     read(workflow)
         .and_then(|text| paddock_ci_config::jobs::triggers(&text).ok())
         .is_some_and(|t| t.takes_input("since_run"))
+}
+
+/// The demos among `apps` in the checkout at `root` ([`crate::plan_ci::declares_bundle`] of each contract).
+pub fn demos_in(root: &std::path::Path, apps: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+    let mut out = BTreeSet::new();
+    for app in apps {
+        let path = root.join("apps").join(app).join("paddock.ci.json");
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let contract: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
+        if crate::plan_ci::declares_bundle(&contract) {
+            out.insert(app.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// The apps of the checkout at `root` (`apps/<app>/paddock.ci.json`).

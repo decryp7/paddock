@@ -3,14 +3,15 @@
 //! something ([`latest`]) is read with its red jobs, each with its first error (the failing step's own line, [`super::rule54::read_run`],
 //! the reader rule 54 prints with). `./dev ci landing-held` holds a train's landing while that nightly is red and a red job has no fix
 //! branch recorded for it (`./dev ci nightly-ack <job> --fix-branch <b>`, or `--commit <sha>` for a fix that landed and whose branch was deleted, [`record_ack`]), until a later nightly is green ([`judge`]). The fix's commit is what is recorded; a job whose commit is on main is counted fixed, any other shows "fix pending: <branch>".
-//! `./dev ci fix-items --nightly` files one fix item per red job in the lessons file ([`add_to_lessons`]).
+//! `./dev ci fix-items --nightly` files one fix item per red job in the lessons file ([`add_to_lessons`]), and `--weekly` does so for the
+//! newest weekly runs of the inactive apps ([`latest_weekly`]), which hold nothing.
 //!
 //! The acknowledgements live in the repository's state folder, like the rule 54 records: `<state>/nightly-ack/<run>.json`, one file per
 //! nightly run, `{"run": <id>, "jobs": {"<job>": {"branch": ..., "commit": ...}}}`. A nightly that cannot be read is not held (ER-33), never a pass; so is
 //! a nightly that tested a commit without this rule ([`RULE_FILE`]: no nightly has run since the rule landed). The hold is report-only
 //! until its first green use is recorded in `docs/ci-dispatch-guards.toml` (guard `red-nightly`, ER-41).
 
-use super::client::Client;
+use super::client::{Client, RunInfo};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -28,10 +29,17 @@ pub fn is_a_night(workflow: &str) -> bool {
     workflow == NIGHTLY
 }
 
-/// Whether the red jobs of a run of `workflow` can be filed as fix items by name (`ci fix-items --nightly --run <id>`): a night, and the
-/// weekly run of the inactive apps, whose failures are listed there and nowhere else.
-pub fn files_fix_items(workflow: &str) -> bool {
-    is_a_night(workflow) || workflow == WEEKLY_APPS
+/// The workflows whose scheduled runs on main are the weekly runs of the inactive apps: Debrief is no leg of ci.yml, so its weekly run is its
+/// own workflow's.
+pub const WEEKLIES: [&str; 2] = [WEEKLY_APPS, "debrief.yml"];
+
+/// The oldest the newest weekly run may be and still speak for this week: seven days, and six hours for a schedule that starts late.
+pub const WEEKLY_MAX_AGE_MS: f64 = (7.0 * 24.0 + 6.0) * 3600.0 * 1000.0;
+
+/// Whether the red jobs of `run` can be filed as fix items by its id (`ci fix-items --nightly --run <id>`): a night, weekly-apps.yml, and a
+/// scheduled run of debrief.yml (its other runs are a push's, a tag's or a person's, which have their own readers).
+pub fn files_fix_items(run: &RunInfo) -> bool {
+    is_a_night(run.workflow()) || run.workflow() == WEEKLY_APPS || (WEEKLIES.contains(&run.workflow()) && run.event == "schedule")
 }
 
 /// The file whose presence in a nightly's commit says the nightly ran with this rule in the tree.
@@ -46,15 +54,24 @@ pub struct RedJob {
     pub error: String,
 }
 
-/// The newest finished scheduled nightly on main that measured something.
+/// A finished scheduled run that measured something: a nightly on main, or a weekly run of the inactive apps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nightly {
+    /// Its workflow file: [`NIGHTLY`], or one of [`WEEKLIES`].
+    pub workflow: String,
     /// The run.
     pub run: u64,
     /// The commit it tested.
     pub sha: String,
     /// Its red jobs; empty when it is green.
     pub red: Vec<RedJob>,
+}
+
+impl Nightly {
+    /// What the run is called in a line: `nightly run 11599`, `weekly run 11700`.
+    pub fn name(&self) -> String {
+        format!("{} run {}", if is_a_night(&self.workflow) { "nightly" } else { "weekly" }, self.run)
+    }
 }
 
 /// What the latest nightly says about a landing.
@@ -229,7 +246,7 @@ pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
                 }
                 continue;
             }
-            return Ok(Some(of_run(client, r.id, &r.head_sha, &failed_jobs(&jobs))?));
+            return Ok(Some(of_run(client, &r, &failed_jobs(&jobs))?));
         }
         if n < 50 {
             break;
@@ -238,17 +255,19 @@ pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
     Ok(None)
 }
 
-/// The nightly `run` on `sha` with its failed jobs (`failed`, as [`super::dispatch_guards::failed_jobs`] names them) and their first
+/// The finished run `info` with its failed jobs (`failed`, as [`super::dispatch_guards::failed_jobs`] names them) and their first
 /// errors. A green run reads no log; a red one reads at most [`super::rule54::MAX_LOGS`] logs, and a job past them says so.
-fn of_run(client: &mut Client, run: u64, sha: &str, failed: &[String]) -> Result<Nightly, String> {
+fn of_run(client: &mut Client, info: &RunInfo, failed: &[String]) -> Result<Nightly, String> {
+    let of = |red| Nightly {
+        workflow: info.workflow().to_string(),
+        run: info.id,
+        sha: info.head_sha.clone(),
+        red,
+    };
     if failed.is_empty() {
-        return Ok(Nightly {
-            run,
-            sha: sha.to_string(),
-            red: Vec::new(),
-        });
+        return Ok(of(Vec::new()));
     }
-    let read = super::rule54::read_run(client, run)?;
+    let read = super::rule54::read_run(client, info.id)?;
     let red = failed
         .iter()
         .map(|name| RedJob {
@@ -265,28 +284,85 @@ fn of_run(client: &mut Client, run: u64, sha: &str, failed: &[String]) -> Result
             ),
         })
         .collect();
-    Ok(Nightly {
-        run,
-        sha: sha.to_string(),
-        red,
-    })
+    Ok(of(red))
 }
 
-/// The nightly `run` as [`latest`] reads it, for `./dev ci fix-items --nightly --run <id>` and `nightly-ack --run <id>`.
+/// The nightly or weekly run `run` as [`latest`] reads it, for `./dev ci fix-items --nightly --run <id>` and `nightly-ack --run <id>`.
 pub fn read(client: &mut Client, run: u64) -> Result<Nightly, String> {
-    use super::dispatch_guards::failed_jobs;
     let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
-    if !files_fix_items(info.workflow()) {
+    if !files_fix_items(&info) {
         return Err(format!(
-            "run {run} is a run of {}, not of {NIGHTLY} or {WEEKLY_APPS}",
+            "run {run} is a {} run of {}, not of {NIGHTLY} or {WEEKLY_APPS}, nor a scheduled one of debrief.yml",
+            info.event,
             info.workflow()
         ));
     }
+    read_measured(client, &info)
+}
+
+/// The run `info` with its red jobs. One that has not finished, or that measured nothing (its gate gave way to a landing), is an error: it
+/// says nothing about the tests, so it is never green (ER-33).
+fn read_measured(client: &mut Client, info: &RunInfo) -> Result<Nightly, String> {
+    use super::dispatch_guards::{failed_jobs, measured};
+    let run = info.id;
     if !info.finished() {
         return Err(format!("run {run} has not finished"));
     }
     let jobs = client.timed_jobs(run)?.ok_or_else(|| format!("run {run} has no job list"))?;
-    of_run(client, run, &info.head_sha, &failed_jobs(&jobs))
+    if !measured(&jobs) {
+        return Err(format!(
+            "run {run} of {} ran no test job (its gate gave way to a landing, or it was cancelled), so nothing was tested",
+            info.workflow()
+        ));
+    }
+    of_run(client, info, &failed_jobs(&jobs))
+}
+
+/// This week's run of each of [`WEEKLIES`], for `./dev ci fix-items --weekly`: the newest scheduled run of the workflow on main at `now_ms`,
+/// or why it says nothing (none, older than [`WEEKLY_MAX_AGE_MS`], or [`read_measured`]'s reasons). An older run never stands in for a week
+/// in which nothing ran.
+pub fn latest_weekly(client: &mut Client, now_ms: f64) -> Vec<(&'static str, Result<Nightly, String>)> {
+    use super::dispatch_guards::{PAGES, on_branch};
+    let mut newest: BTreeMap<&str, RunInfo> = BTreeMap::new();
+    let mut unread = None;
+    for page in 1..=PAGES {
+        let p = match client.runs_page_where(page, "event=schedule&branch=main") {
+            Ok(p) => p,
+            Err(e) => {
+                unread = Some(format!("the scheduled runs on main cannot be read: {e}"));
+                break;
+            }
+        };
+        let n = p.runs.len();
+        for r in p.runs.into_iter().filter(|r| r.event == "schedule" && on_branch(r, "main")) {
+            if let Some(w) = WEEKLIES.iter().find(|w| **w == r.workflow()) {
+                newest.entry(w).or_insert(r);
+            }
+        }
+        if n < 50 || newest.len() == WEEKLIES.len() {
+            break;
+        }
+    }
+    WEEKLIES
+        .iter()
+        .map(|w| {
+            let Some(r) = newest.get(w) else {
+                let none = || format!("no scheduled run of {w} on main among the newest runs");
+                return (*w, Err(unread.clone().unwrap_or_else(none)));
+            };
+            let age = super::time::ts(&r.created_at).map(|c| now_ms - c);
+            if age.is_none_or(|a| a > WEEKLY_MAX_AGE_MS) {
+                return (
+                    *w,
+                    Err(format!(
+                        "the newest scheduled run of {w} on main, run {} of {}, is not this week's: the schedule did not start",
+                        r.id, r.created_at
+                    )),
+                );
+            }
+            (*w, read_measured(client, r))
+        })
+        .collect()
 }
 
 /// Whether the commit `sha` of the checkout at `root` carries [`RULE_FILE`]. A commit the checkout does not have is an error (fetch).
@@ -400,27 +476,28 @@ pub fn record_ack(state: &Path, nightly: &Nightly, job: &str, ack: &Ack) -> Resu
 
 // ---- the fix items ----
 
-/// The lessons bullet for the red jobs of nightly `n`: one fix item per job, with its first error.
+/// The lessons bullet for the red jobs of the run `n`: one fix item per job, with its first error.
 pub fn lessons_entry(n: &Nightly) -> String {
     let mut out = format!(
-        "- **From the scheduled nightly run {} ({}), red; each job holds the next train's landing until it has a fix branch (`./dev ci nightly-ack`) or a later nightly is green:**\n",
-        n.run,
-        n.sha.get(..9).unwrap_or(&n.sha)
+        "- **From the scheduled {} ({}), red; {}:**\n",
+        n.name(),
+        n.sha.get(..9).unwrap_or(&n.sha),
+        if is_a_night(&n.workflow) {
+            "each job holds the next train's landing until it has a fix branch (`./dev ci nightly-ack`) or a later nightly is green"
+        } else {
+            "each job is a fix item of its inactive app and holds no landing"
+        }
     );
     for j in &n.red {
-        out.push_str(&format!("  `{}` (nightly run {}): {}.\n", j.job, n.run, j.error));
+        out.push_str(&format!("  `{}` ({}): {}.\n", j.job, n.name(), j.error));
     }
     out.push_str("  Next: a failing reproduction for each first.\n");
     out
 }
 
-/// The lessons text with the nightly's fix items added at the end, `None` when it is green or its items are in it already.
+/// The lessons text with the run's fix items added at the end, `None` when it is green or its items are in it already.
 pub fn add_to_lessons(text: &str, n: &Nightly) -> Option<String> {
-    if n.red.is_empty()
-        || n.red
-            .iter()
-            .all(|j| text.contains(&format!("`{}` (nightly run {}):", j.job, n.run)))
-    {
+    if n.red.is_empty() || n.red.iter().all(|j| text.contains(&format!("`{}` ({}):", j.job, n.name()))) {
         return None;
     }
     Some(crate::registers::append_entry(text, &lessons_entry(n)))

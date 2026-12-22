@@ -246,14 +246,14 @@ pub fn ci_verdict(workflow: &str, sha: &str) -> verdict::Verdict {
     }
 }
 
-/// The nightly that `--run` names, or the newest finished scheduled one on main: `Err` with the exit for "cannot be read" or "none".
+/// The nightly or weekly run that `--run` names, or the newest finished scheduled one on main: `Err` with the exit for "cannot be read" or "none".
 pub(crate) fn nightly_of(run: Option<u64>, server: &str, repo: &str) -> Result<nightly_hold::Nightly, Report> {
     let not = |why: String| Report::new(serde_json::json!({"verdict": "not_measured"}), why).with_exit(Exit::NotMeasured);
     let token = token().map_err(|_| not("GITEA_TOKEN is not set, so the runs cannot be read".into()))?;
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, server, repo, &token);
     match run {
-        Some(id) => nightly_hold::read(&mut client, id).map_err(|e| not(format!("nightly run {id} cannot be read: {e}"))),
+        Some(id) => nightly_hold::read(&mut client, id).map_err(|e| not(format!("not measured, never green (ER-33): {e}"))),
         None => match nightly_hold::latest(&mut client) {
             Ok(Some(n)) => Ok(n),
             Ok(None) => Err(not("no finished scheduled nightly on main among the newest runs".into())),

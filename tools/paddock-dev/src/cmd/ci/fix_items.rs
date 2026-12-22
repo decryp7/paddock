@@ -11,25 +11,29 @@ pub const ORDER: u32 = 400;
 /// Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in
 /// docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an
 /// integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured.
-/// With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error.
+/// With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`:
+/// the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The workflow file whose runs are read (`ci.yml`).
-    #[arg(long, required_unless_present = "nightly", conflicts_with = "nightly")]
+    #[arg(long, required_unless_present_any = ["nightly", "weekly"], conflicts_with_all = ["nightly", "weekly"])]
     workflow: Option<String>,
     /// The full 40-hex commit id that landed.
-    #[arg(long, required_unless_present = "nightly", conflicts_with = "nightly")]
+    #[arg(long, required_unless_present_any = ["nightly", "weekly"], conflicts_with_all = ["nightly", "weekly"])]
     sha: Option<String>,
     /// File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job.
     #[arg(long)]
     nightly: bool,
-    /// With `--nightly`: this nightly run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer
+    /// File the red jobs of this week's scheduled runs of the inactive apps on main instead (decision 892 of 2026-12-22): it finds them itself.
+    #[arg(long, conflicts_with_all = ["nightly", "run"])]
+    weekly: bool,
+    /// With `--nightly`: this nightly (or weekly) run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer
     /// run of the same commit, such as the push to main, never stands in its way; user decision 758).
     #[arg(long)]
     run: Option<u64>,
     /// File the items as a note in the one file outside every worktree ([`fix_items::note_path`]) instead of docs/lessons.md, so the
     /// checkout stays clean: what a landing does. The next fix branch copies the bullets into the lessons file and removes the file.
-    #[arg(long, conflicts_with = "nightly")]
+    #[arg(long, conflicts_with_all = ["nightly", "weekly"])]
     note: bool,
     /// The checkout whose docs/lessons.md is written (default: the current folder).
     #[arg(long)]
@@ -54,17 +58,17 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if a.nightly {
         return nightly_fix_items(a);
     }
+    if a.weekly {
+        return weekly_fix_items(a);
+    }
     let (Some(workflow), Some(sha)) = (a.workflow.as_deref(), a.sha.as_deref()) else {
-        return Err(CliError::usage("--workflow and --sha are needed (or --nightly)."));
+        return Err(CliError::usage("--workflow and --sha are needed (or --nightly, or --weekly)."));
     };
     if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(CliError::usage(format!("--sha {sha:?} is not a full 40-hex commit id."))
             .with_hint("Pass the whole sha (`git rev-parse HEAD`)."));
     }
-    let root = a
-        .root
-        .clone()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+    let root = root_of(a);
     let v = match token() {
         Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
         Ok(token) => {
@@ -146,25 +150,62 @@ fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict:
 
 /// `ci fix-items --nightly`: one fix item per red job of the nightly, with its first error, in the lessons file, once per run and job.
 fn nightly_fix_items(a: &Args) -> Result<Report, CliError> {
-    let root = a
-        .root
+    match nightly_of(a.run, &a.server, &a.repo) {
+        Ok(n) => file_red_jobs(&root_of(a), &n),
+        Err(r) => Ok(r),
+    }
+}
+
+/// `ci fix-items --weekly`: the same for this week's runs of the inactive apps.
+fn weekly_fix_items(a: &Args) -> Result<Report, CliError> {
+    let token = token()?;
+    let mut http = CurlHttp;
+    let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
+    let now_ms = crate::ci_runs::time::now_secs() as f64 * 1000.0;
+    file_weeklies(&root_of(a), nightly_hold::latest_weekly(&mut client, now_ms))
+}
+
+/// Files the red jobs of each weekly run that tested something and names each that did not; one that did not makes the whole answer not
+/// measured, so a week in which nothing ran never reads green (ER-33).
+fn file_weeklies(root: &std::path::Path, weeklies: Vec<(&str, Result<nightly_hold::Nightly, String>)>) -> Result<Report, CliError> {
+    let (mut data, mut lines, mut exit) = (Vec::new(), Vec::new(), Exit::Ok);
+    for (workflow, read) in weeklies {
+        match read {
+            Ok(n) => {
+                let r = file_red_jobs(root, &n)?;
+                data.push(serde_json::json!({"workflow": workflow, "result": r.data}));
+                lines.push(format!("{workflow}: {}", r.text));
+            }
+            Err(why) => {
+                exit = Exit::NotMeasured;
+                data.push(serde_json::json!({"workflow": workflow, "result": {"verdict": "not_measured", "why": why}}));
+                lines.push(format!("{workflow}: not measured, never green (ER-33): {why}"));
+            }
+        }
+    }
+    Ok(Report::new(serde_json::json!({"weekly": data}), lines.join("\n")).with_exit(exit))
+}
+
+/// The checkout whose lessons file is written.
+fn root_of(a: &Args) -> std::path::PathBuf {
+    a.root
         .clone()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
-    let n = match nightly_of(a.run, &a.server, &a.repo) {
-        Ok(n) => n,
-        Err(r) => return Ok(r),
-    };
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")))
+}
+
+/// One fix item per red job of `n` in the lessons file of `root`, once per run and job.
+fn file_red_jobs(root: &std::path::Path, n: &nightly_hold::Nightly) -> Result<Report, CliError> {
     if n.red.is_empty() {
         return Ok(Report::new(
             serde_json::json!({"run": n.run, "items": 0}),
-            format!("nightly run {} is green: no fix items", n.run),
+            format!("{} is green: no fix items", n.name()),
         ));
     }
     let file = root.join(crate::registers::LESSONS);
     let text = std::fs::read_to_string(&file).map_err(|e| {
         CliError::failure(format!("{} cannot be read: {e}", file.display())).with_hint("Run it in a checkout of the repository (--root).")
     })?;
-    let added = match nightly_hold::add_to_lessons(&text, &n) {
+    let added = match nightly_hold::add_to_lessons(&text, n) {
         Some(updated) => {
             std::fs::write(&file, updated).map_err(|e| CliError::failure(format!("{} cannot be written: {e}", file.display())))?;
             true
@@ -175,9 +216,9 @@ fn nightly_fix_items(a: &Args) -> Result<Report, CliError> {
     Ok(Report::new(
         serde_json::json!({"run": n.run, "items": n.red.len(), "recorded": added}),
         format!(
-            "{} fix item(s) of nightly run {} {} {}:\n{}",
+            "{} fix item(s) of {} {} {}:\n{}",
             n.red.len(),
-            n.run,
+            n.name(),
             if added { "added to" } else { "are in" },
             crate::registers::LESSONS,
             lines.join("\n")
@@ -236,6 +277,47 @@ mod tests {
         .unwrap();
         let text = lessons(&dir);
         assert!(text.contains("real_browser::a_test"), "the fix item is recorded: {text}");
+    }
+
+    /// `ci fix-items --weekly` files what the week found and is not measured as a whole while one workflow tested nothing; both green is green.
+    #[test]
+    fn a_weekly_answer_files_the_reds_and_is_not_measured_while_a_workflow_tested_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        let lessons = dir.path().join(crate::registers::LESSONS);
+        std::fs::write(&lessons, "# Lessons\n").unwrap();
+        let week = |workflow: &str, red: Vec<nightly_hold::RedJob>| nightly_hold::Nightly {
+            workflow: workflow.into(),
+            run: 20,
+            sha: "b3c254a2d0000000000000000000000000000000".into(),
+            red,
+        };
+        let red = nightly_hold::RedJob {
+            job: "Dyno / app dyno (macos-latest)".into(),
+            error: "boom".into(),
+        };
+        let r = file_weeklies(
+            dir.path(),
+            vec![
+                (nightly_hold::WEEKLY_APPS, Ok(week(nightly_hold::WEEKLY_APPS, vec![red]))),
+                ("debrief.yml", Err("run 10 ran no test job".into())),
+            ],
+        )
+        .unwrap();
+        assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
+        assert!(
+            r.text.contains("debrief.yml: not measured") && !r.text.contains("green: no fix items"),
+            "{}",
+            r.text
+        );
+        assert!(
+            std::fs::read_to_string(&lessons)
+                .unwrap()
+                .contains("Dyno / app dyno (macos-latest)")
+        );
+        let green = |w: &'static str| (w, Ok(week(w, Vec::new())));
+        let r = file_weeklies(dir.path(), nightly_hold::WEEKLIES.map(green).into()).unwrap();
+        assert_eq!((r.exit, r.text.matches("is green").count()), (Exit::Ok, 2), "{}", r.text);
     }
 
     /// A landing's fix items go to the note outside every worktree: the lessons file and the checkout stay untouched (a real git
