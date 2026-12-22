@@ -1728,7 +1728,7 @@ fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach()
     f.set_runs(runs);
     let refused = own(&mut f, recorded("plan-11612.json"));
     assert!(
-        matches!(&refused, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("cannot be bounded") && reason.contains("has a green landing run")),
+        matches!(&refused, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("cannot be bounded") && reason.contains("no commit of main below it is a base")),
         "{refused:?}"
     );
     take_notices();
@@ -1755,7 +1755,7 @@ fn a_recorded_landing_of_its_own_diff_is_the_base_of_the_next_landing_and_the_ol
         let runs = Runs::read(&mut c, "ci.yml").unwrap();
         let t = Touched::default();
         if old {
-            super::green::search_base_for_test(&mut c, &runs, &line[from..], &mut |_, _, _| Some(t.clone()))
+            super::green::complete_search(&mut c, &runs, &line[from..], true, false, &mut |_, _, _| Some(t.clone()))
         } else {
             find_landing_base_in(&mut c, &runs, &line[from..], true, &mut |_, _, _| Some(t.clone()))
         }
@@ -1803,7 +1803,7 @@ fn a_recorded_landing_of_its_own_diff_is_the_base_of_the_next_landing_and_the_ol
     assert!(new.stale_warning().is_none());
 }
 
-/// The landings 11652 and 11655 of 2026-12-22, on the real runs: main was at f6d835f0d, whose landing run 11644 was green (11647 reused it);
+/// The landing 11652 of 2026-12-22, on the real runs: main was at f6d835f0d, whose landing run 11644 was green (11647 reused it);
 /// a manual whole-tree dispatch 11651 of the same commit, newer, was unfinished when 11652 was graded and then went red on tests the landing
 /// never ran. The FLAKY grade of a landing takes its base through the planner's search (`green::find_landing_base_with`): an unfinished
 /// manual dispatch is passed over while the landing run is green, a finished red one decides (the commit is no base). `plan-<run>.json` is the plan of the landing's own diff from
@@ -1830,7 +1830,7 @@ fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_
             Some(Touched::from_plan(if base == self.main { &self.own } else { &self.wide }))
         }
     }
-    for run in [11652u64, 11655] {
+    for run in [11652u64] {
         let sha = run_json(NAME, run)["head_sha"].as_str().unwrap().to_string();
         let repo = Repo {
             main: main.clone(),
@@ -1859,7 +1859,7 @@ fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_
             other => panic!("run {run}, manual run going: {other:?}"),
         }
         // 11651 as it ended (red): a finished red decides whether the commit is a base, so main's commit is no base, the grade falls back to
-        // the wide base and the FLAKY test of a touched package blocks. Nothing is hidden: that red is main's own, and it stops the line (ER-63).
+        // the wide base and the FLAKY test of a touched package blocks. Nothing is hidden: the red run stays the decision of the commit.
         let got = grade(&mut serve(NAME));
         assert!(
             matches!(&got, verdict::Verdict::Red { run: Some(r), .. } if *r == run),

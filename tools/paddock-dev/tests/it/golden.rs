@@ -549,9 +549,14 @@ fn declared_scope(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, St
 /// [`declared_scope`] with the whole log of the plan as a third value.
 fn declared_scope_log(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, String, String) {
     let (_keep, root) = fixture_with_origin();
+    declared_scope_log_in(&root, env)
+}
+
+/// [`declared_scope_log`] in the repository at `root`.
+fn declared_scope_log_in(root: &std::path::Path, env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, String, String) {
     let dir = tempfile::tempdir().unwrap();
     let mut program = crate::dev_bin::command();
-    program.arg("plan").current_dir(&root);
+    program.arg("plan").current_dir(root);
     for (k, _) in paddock_dev::process_env::vars() {
         if k.starts_with("GITHUB_") || k.starts_with("PLAN_") {
             program.env_remove(k);
@@ -654,6 +659,33 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
             .complete()
             .is_err()
     );
+    // A landing whose base is behind main's newest commit says so in its own plan log, with git's count and no second search.
+    let (_keep, root) = fixture_with_origin();
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "newer",
+        ],
+    );
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (_, _, stale_log) = declared_scope_log_in(
+        &root,
+        &[
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_REF", "refs/heads/topic"),
+            ("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing"),
+            ("PLAN_LANDING_BASE", "fixture-base"),
+        ],
+    );
+    assert!(stale_log.contains("commit(s) of main behind its newest"), "{stale_log}");
     // A landing_base typed on a dispatch that declares no landing is no base: the plan is everything (decision 884 follow-up).
     let (typed, _, typed_log) = declared_scope_log(&[
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),

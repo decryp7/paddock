@@ -291,12 +291,14 @@ interim ended on 2026-11-26, user decision 95, below):
   installers were built each time. A green run that ran everything its own change needed is now the base of the next landing and of a push to main
   (`green::find_landing_base_in`, only `plan_cmd.rs` and `reuse.rs` call it: `tests/it/landing_base_single_reader.rs`); a tag, a release, the
   verdict's hint and `touched_in` keep the complete run. What a smoke set left out is run by the nightly, which plans the whole tree. A base
-  nothing proves falls back to the next older commit; a base older than main's newest commit prints a warning with the refusals.
+  nothing proves falls back to the next older commit; a base older than main's newest commit prints a warning with the refusals. A commit
+  is decided once for the length of a search by the one grader; a run diffed from a commit (of any scope) is a base only while that commit is
+  a base by the same decision, and the landing verdict asks it once more just before the push. The red-nightly hold only reports today.
 - **Amended by decision 863 of 2026-12-22: a landing is measured on its own diff.** A landing run has the scope `Landing`, never a base, so the
   range a FLAKY test was graded on grew with every landing since main's last complete run: run 11612, a lockfile update that reaches no crate,
   was red for a paddock-shell test that only older landings reached. Every landing reader now measures from the commit main was at before the
-  landing (read from main's own push runs), when that commit is an ancestor and its own landing run was green, with or without fix items. If
-  not, the base stays main's last complete green commit. A tag, the plain verdict and the planner's base are unchanged. Checks:
+  landing, which is the base a landing takes (the search of decision 884: the same commit the dispatch planned from), when that commit is an ancestor of
+  it. If there is none, every target counts as reached. A tag, the plain verdict and the planner's base are unchanged. Checks:
   `ci_runs/green/tests.rs` and the replay shape `landing-flaky-own-diff`.
 - **Then, exactly ER-12's feature level** (WP-3b, below): a FLAKY test makes the run `Red` only if the test's own file changed, or the
   change reaches that file through `imports`, `reads` or Rust `use crate::` edges; for an e2e spec, if the spec, its helpers (its

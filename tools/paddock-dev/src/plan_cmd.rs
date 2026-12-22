@@ -70,27 +70,24 @@ pub fn green_base(
     green_base_in(&mut client, root, "HEAD", before.as_deref(), warn)
 }
 
-/// How many commits of main's first-parent line are newer than `base` (0 when git cannot say: the run list is then not read for a log line).
+/// How many commits of main's first-parent line are newer than `base` (0 when git cannot say).
 fn commits_behind(root: &Path, base: &str) -> u64 {
     git_text(root, &["rev-list", "--first-parent", "--count", &format!("{base}..origin/main")])
         .and_then(|n| n.trim().parse::<u64>().ok())
         .unwrap_or(0)
 }
 
-/// The stale-base warning in a landing run's own plan log (decision 884 follow-up): when main has moved past the base the dispatch chose, the
-/// plan searches again with the one function the dispatch used ([`green_base_over`]) and prints what it says. Only a log: the base stays
-/// the dispatch's, and the run list is read only when git says the base is not main's newest commit.
-fn landing_stale_note(http: &mut dyn Http, env: &dyn Fn(&str) -> Option<String>, root: &Path, base: &str, warn: &mut dyn FnMut(&str)) {
-    use crate::ci_runs::client::Client;
-    if commits_behind(root, base) == 0 {
-        return;
+/// The stale-base warning in a landing run's own plan log (decision 884 follow-up): the base this run uses and git's count of the commits of
+/// main newer than it, no second search (the dispatch's output names the refused landings, and a search here could answer another base).
+fn landing_stale_note(root: &Path, base: &str, warn: &mut dyn FnMut(&str)) {
+    let behind = commits_behind(root, base);
+    if behind > 0 {
+        warn(&format!(
+            "::warning::the landing base is {}, {behind} commit(s) of main behind its newest: the diff and the jobs of this run grow until the base moves; \
+             the dispatch's output names the newer landings it refused and why",
+            crate::git::short(base)
+        ));
     }
-    let Ok(server) = crate::ci_server::resolve(None, env) else { return };
-    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
-    let token = env("PLAN_TOKEN").unwrap_or_default();
-    let mut client = Client::new(http, &server, &repo, &token);
-    // The result is the dispatch's to use; here only its lines are wanted (a failure to read says so and changes nothing).
-    let _ = green_base_over(&mut client, root, "origin/main", true, None, warn);
 }
 
 /// [`green_base`] over a client already made; `before` is main's tip before the push (the push event's); the candidates are main's own
@@ -364,7 +361,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         None
     };
     if landing && let Some(b) = env("PLAN_LANDING_BASE").map(|b| b.trim().to_string()).filter(|b| !b.is_empty()) {
-        landing_stale_note(&mut http, env, root, &b, &mut |w| log(w));
+        landing_stale_note(root, &b, &mut |w| log(w));
     }
     let (base, reason) = choose_base(&BaseInput {
         event: &event,
@@ -1464,7 +1461,7 @@ mod tests {
     }
 
     #[test]
-    fn a_landing_plan_with_main_ahead_reads_the_run_list_and_one_at_its_base_does_not() {
+    fn a_landing_plan_prints_its_base_and_how_far_main_is_ahead_and_nothing_at_the_tip() {
         let root = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let ok = crate::git_env::git()
@@ -1501,23 +1498,15 @@ mod tests {
             "b",
         ]);
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        let env = |k: &str| (k == "GITHUB_SERVER_URL").then(|| "https://gitea.invalid".to_string());
         let run = |base: &str| {
-            let mut http = Fake {
-                pages: vec![Err("HTTP 500".to_string())],
-                urls: vec![],
-            };
             let mut said = Vec::new();
-            landing_stale_note(&mut http, &env, root.path(), base, &mut |l| said.push(l.to_string()));
-            (http.urls.len(), said)
+            landing_stale_note(root.path(), base, &mut |l| said.push(l.to_string()));
+            said
         };
-        let (reads, said) = run(&a);
-        assert!(
-            reads >= 1 && said.iter().any(|l| l.contains("could not be read")),
-            "{reads} {said:?}"
-        );
-        let (reads, said) = run("HEAD");
-        assert!(reads == 0 && said.is_empty(), "{reads} {said:?}");
+        let said = run(&a);
+        assert!(said.len() == 1 && said[0].contains("1 commit(s) of main behind"), "{said:?}");
+        let said = run("HEAD");
+        assert!(said.is_empty(), "{said:?}");
     }
 
     #[test]

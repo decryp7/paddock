@@ -965,6 +965,11 @@ fn a_smoke_push_followed_by_a_code_push_plans_from_the_last_complete_commit() {
 /// The plan line of a landing run that ran exactly its own diff's narrowed selection: the diff from `base`, the conformance job, and
 /// `projects` that ran only their smoke set (the tools vm-smoke phase of a Debrief-spec-only train) or affected tests.
 fn landing_line(base: &str, smoke: &[&str], affected: &[&str]) -> String {
+    landing_line_from(Some(base), smoke, affected)
+}
+
+/// [`landing_line`] of a run that names no base it was diffed from (`None`).
+fn landing_line_from(base: Option<&str>, smoke: &[&str], affected: &[&str]) -> String {
     let need = run_scope::Scope {
         jobs: ["conformance".to_string()].into(),
         engines: ["chromium".to_string(), "webkit".to_string()].into(),
@@ -981,7 +986,7 @@ fn landing_line(base: &str, smoke: &[&str], affected: &[&str]) -> String {
         "{}\n",
         run_scope::ci_scope(ran, false, need, false)
             .with_expected(run_scope::test_names(&["conformance"]))
-            .with_base(Some(base))
+            .with_base(base)
             .line()
     )
 }
@@ -2037,6 +2042,8 @@ struct Landings {
     line: Vec<String>,
     foreign: Vec<String>,
     plans: BTreeMap<(String, String), Touched>,
+    /// What any diff not in `plans` touches.
+    plan_all: Option<Touched>,
     planned: std::cell::RefCell<Vec<(String, String)>>,
 }
 
@@ -2051,7 +2058,7 @@ impl LandingRepo for Landings {
     fn plan(&self, base: &str, head: &str) -> Option<Touched> {
         let range = (base.to_string(), head.to_string());
         self.planned.borrow_mut().push(range.clone());
-        self.plans.get(&range).cloned()
+        self.plans.get(&range).cloned().or_else(|| self.plan_all.clone())
     }
 }
 
@@ -2223,8 +2230,7 @@ fn a_green_run_of_a_commit_main_was_never_at_is_no_base() {
         Run::push(9100, &old, "success"),
     ];
     let repo = Landings {
-        // Main's own line: `own` is not on it (a landing's author chose that parent), so it is no candidate base.
-        line: vec![old.clone()],
+        line: vec![own.clone(), old.clone()],
         plans: BTreeMap::from([((own, head.clone()), touched(&[])), ((old.clone(), head.clone()), reached())]),
         ..Landings::default()
     };
@@ -2334,7 +2340,9 @@ fn a_green_base_costs_one_commits_runs_and_saves_the_search_of_the_older_landing
     // The run list of the commit and of main, the landing run (jobs, plan log, failed job's log, its record and results), and the base's
     // push (jobs, plan log) and landing run (jobs, plan log, a log for each of its two jobs).
     let calls = f.requested().len();
-    assert!(calls <= 16, "{calls} requests: {:#?}", f.requested());
+    // Measured 2026-12-22: 22, of which the 6 are the base's own base (the complete run it was diffed from) decided once, the check that a
+    // landing base stands (ER-22: the grader's decision, not a second reader of red).
+    assert!(calls <= 24, "{calls} requests: {:#?}", f.requested());
 }
 
 /// A landing reader looks at the landing run of main's commit in full (its jobs' logs show it finished); no other reader does: the base
@@ -2422,9 +2430,7 @@ fn landing_search(f: &mut Fake, line: &[String], t: Touched) -> BaseSearch {
 /// The same search under the old rule: only a complete run is a base (what the tag and the hint still read).
 fn complete_search(f: &mut Fake, line: &[String], t: Touched) -> BaseSearch {
     let runs = Runs::read(&mut client(f), "ci.yml").unwrap();
-    search_base(&mut client(f), &runs, line, true, false, Take::CompleteBase, &mut |_, _, _| {
-        Some(t.clone())
-    })
+    super::complete_search(&mut client(f), &runs, line, true, false, &mut |_, _, _| Some(t.clone()))
 }
 
 /// The landing run `id` of commit `at` that ran its own diff from `from`, the tools smoke set only, and the push of main that reused it.
@@ -2565,6 +2571,7 @@ fn an_unfinished_dispatch_is_passed_over_for_an_older_green_run_and_an_unfinishe
         Run::push(8800, &b, "success"),
         going(Run::train(8950, &l1, "success").partial(&own)),
         Run::train(8900, &l1, "success").partial(&own),
+        Run::push(8901, &l1, "cancelled"),
     ]);
     let found = landing_search(&mut f, &[l1.clone(), b.clone()], touched(&[]));
     assert_eq!(found.base.map(|x| x.sha), Some(l1.clone()));
@@ -2604,12 +2611,13 @@ fn a_landing_base_whose_own_base_turned_red_is_refused_with_the_base_it_rests_on
     assert_eq!(found.base.map(|x| x.sha), Some(b.clone()));
     let first = &found.refused[0];
     assert!(
-        first.sha == l2 && first.why.contains("run 8900 of") && first.why.contains("is red"),
+        first.sha == l2 && first.why.contains("which is no base now") && first.why.contains("run 8900: red"),
         "{:?}",
         found.refused
     );
-    // One level: L3 rests on L2, which rests on the red L1; L2 is refused, L3's own base L2 is not red, so L3 stands. Each landing checked its
-    // own base when it was planned; a red two levels down is main's stop-the-line (ER-63), not something this search re-proves.
+    // A landing stands on the decision of the commit it was diffed from, not on that commit's own base: L3 rests on L2, whose run is green, so L3
+    // stands although L2 is refused for resting on the red L1. The red L1 is a red run of main that nothing hides; the red-nightly hold that
+    // would stop the line only reports today (`[first_green]` of docs/ci-dispatch-guards.toml is empty).
     let l3 = sha(4);
     let mut deep: Vec<Run> = runs.iter().map(clone_run).collect();
     deep.extend(landed(9100, &l3, &l2));
@@ -2682,7 +2690,12 @@ fn the_landing_search_proves_the_run_it_takes_finished_and_reads_nothing_of_the_
         read.contains(&890001),
         "the landing run it takes is proven finished like any run: {read:?}"
     );
-    assert!(!read.contains(&880001), "the older complete run is never reached: {read:?}");
+    // The commit the landing was diffed from is decided by the same grader (it must still be a base), once.
+    assert_eq!(
+        read.iter().filter(|j| **j == 880001).count(),
+        1,
+        "the landing's own base is graded once: {read:?}"
+    );
 }
 
 #[test]
@@ -2765,7 +2778,9 @@ fn a_push_reuses_the_landing_run_that_started_from_the_landing_before_it() {
 fn a_landing_candidate_with_a_flaky_test_is_graded_on_its_own_diff_not_on_the_wide_range() {
     // Decision 863 for the base search: the candidate that landed on a green landing run with one FLAKY test is a base when its own diff
     // does not reach the test, although the diff from the last complete run (the wide range) does.
-    let (mut f, repo, [old, base, head]) = landing_case(green_base(), Some(touched(&["debrief"])));
+    let mut with_push = green_base();
+    with_push.push(reused_push(9301, &tip(3)));
+    let (mut f, repo, [old, base, head]) = landing_case(with_push, Some(touched(&["debrief"])));
     let line = [head.clone(), base.clone(), old.clone()];
     let runs = Runs::read(&mut client(&mut f), "ci.yml").unwrap();
     let found = find_landing_base_with(&mut client(&mut f), &runs, &repo, &line, true);
@@ -2774,5 +2789,181 @@ fn a_landing_candidate_with_a_flaky_test_is_graded_on_its_own_diff_not_on_the_wi
         repo.planned.borrow().iter().all(|(from, _)| *from == base),
         "{:?}",
         repo.planned.borrow()
+    );
+}
+
+// ---- One decision of a commit for the length of a search (rebuild of the landing base's check, review of 15fdcada22) ----
+
+/// A complete run of `sha` that was diffed from `from` (a diffed run that ran all it needed: the push of main after a full landing).
+fn complete_from(id: u64, sha: &str, from: &str) -> Run {
+    Run::train(id, sha, "success").partial(&landing_line(from, &[], &[]))
+}
+
+#[test]
+fn a_complete_run_diffed_from_a_commit_that_turned_red_is_no_base_whatever_its_scope() {
+    // P1-1: the base was only looked at for a run of landing scope; a diffed run that ran everything it needed rests on its base just as well.
+    let (b, l1, l2) = (sha(1), sha(2), sha(3));
+    let mk = |l1_conclusion: &'static str| {
+        let mut runs = vec![Run::push(8800, &b, "success")];
+        runs.push(Run::push(8900, &l1, l1_conclusion).partial(&landing_line(&b, &[], &[])));
+        runs.push(Run::push(9000, &l2, "success").partial(&landing_line(&l1, &[], &[])));
+        runs
+    };
+    let line = [l2.clone(), l1.clone(), b.clone()];
+    let found = landing_search(&mut server(&mk("success")), &line, touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(l2.clone()), "control: its base is green");
+    let found = landing_search(&mut server(&mk("failure")), &line, touched(&[]));
+    assert_eq!(
+        found.base.map(|x| x.sha),
+        Some(b),
+        "its base is red now: the search falls to the commit below both"
+    );
+}
+
+#[test]
+fn a_base_whose_only_failure_is_an_unrelated_flaky_test_is_still_a_base_for_the_landing_on_it() {
+    // P1-2: L1 is green with a fix item for the grader; the raw conclusion is `failure`. L2 was diffed from L1 and stands.
+    let (b, l1, l2) = (sha(1), sha(2), sha(3));
+    let mut runs = vec![Run::push(8800, &b, "success")];
+    runs.push(flaky_landing_run(8900, &l1, &b));
+    runs.push(Run::push(8901, &l1, "cancelled"));
+    runs.extend(landed(9000, &l2, &l1));
+    let found = landing_search(&mut server_by_sha(&runs), &[l2.clone(), l1, b], touched(&["debrief"]));
+    assert_eq!(found.base.map(|x| x.sha), Some(l2), "{:?}", found.refused);
+}
+
+#[test]
+fn a_finished_red_complete_run_stays_decisive_when_a_narrow_push_went_green_after_it_started() {
+    // P2-1: landing green (8900), a manual full run starts (8950), a narrow push goes green (8960), the full run ends red.
+    let (b, l1) = (sha(1), sha(2));
+    let mut full = Run::train(8950, &l1, "failure")
+        .failing(CRATE, BOTH_TRIES)
+        .partial(run_scope::TEST_COMPLETE);
+    full.event = "workflow_dispatch";
+    full.branch = "main";
+    let mut runs = vec![Run::push(8800, &b, "success")];
+    runs.push(Run::train(8900, &l1, "success").partial(&landing_line(&b, &["tools"], &[])));
+    runs.push(full);
+    runs.push(Run::push(8960, &l1, "success").partial(run_scope::TEST_PARTIAL));
+    let found = landing_search(&mut server_by_sha(&runs), &[l1.clone(), b.clone()], touched(&[]));
+    assert_eq!(
+        found.base.map(|x| x.sha),
+        Some(b),
+        "the finished red full run decides: {:?}",
+        found.refused
+    );
+}
+
+#[test]
+fn a_landing_with_a_wide_diff_that_reaches_a_flaky_test_costs_requests_in_step_with_the_landings_not_their_square() {
+    // P1-3 (rule 85): each landing is FLAKY, so each candidate is measured from the landings below it. Before the shared decision this
+    // started a whole search per candidate, four levels deep (2,858 requests for 9 landings, 8,021 for 11).
+    let cost = |n: u32| {
+        let b = sha(1);
+        let mut runs = vec![Run::push(8000, &b, "success")];
+        let mut line = Vec::new();
+        let mut from = b.clone();
+        for i in 0..n {
+            let at = sha(10 + i);
+            runs.push(flaky_landing_run(9000 + u64::from(i) * 10, &at, &from));
+            runs.push(Run::push(9001 + u64::from(i) * 10, &at, "cancelled"));
+            line.insert(0, at.clone());
+            from = at;
+        }
+        line.push(b);
+        let mut f = server_by_sha(&runs);
+        let repo = Landings {
+            line: line.clone(),
+            plan_all: Some(reached()),
+            ..Landings::default()
+        };
+        let found = {
+            let runs = Runs::read(&mut client(&mut f), "ci.yml").unwrap();
+            find_landing_base_with(&mut client(&mut f), &runs, &repo, &line, true)
+        };
+        let _ = found;
+        f.requested().len()
+    };
+    let (nine, eleven) = (cost(9), cost(11));
+    assert!(eleven - nine <= 2 * 60, "{nine} requests for 9 landings, {eleven} for 11");
+    assert!(eleven <= 11 * 60, "{eleven}");
+}
+
+#[test]
+fn a_landing_base_that_turns_red_while_its_landing_is_in_ci_stops_the_landing_just_before_the_push() {
+    // X was tested from L1; L1 turned red while X was in CI. The verdict that lets X go asks the base's decision once more.
+    let (b, l1, x) = (sha(1), sha(2), sha(3));
+    let mk = |l1_conclusion: &'static str| {
+        let mut runs = vec![Run::push(8800, &b, "success")];
+        runs.push(Run::push(8900, &l1, l1_conclusion).partial(&landing_line(&b, &[], &[])));
+        runs.push(Run::train(9000, &x, "success").partial(&landing_line(&l1, &["tools"], &[])));
+        runs
+    };
+    let verdict_of = |l1_conclusion| {
+        let mut f = server_by_sha(&mk(l1_conclusion));
+        verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &x, None, true, &mut |_, _| Some(touched(&[]))).0
+    };
+    assert_eq!(verdict_of("success"), verdict::Verdict::Green { run: 9000 });
+    assert!(
+        matches!(verdict_of("failure"), verdict::Verdict::Red { run: Some(9000), .. }),
+        "{:?}",
+        verdict_of("failure")
+    );
+}
+
+#[test]
+fn a_landing_run_that_names_no_base_is_refused_and_a_dispatch_over_an_older_red_run_is_not_passed_over() {
+    let (b, l1) = (sha(1), sha(2));
+    // P2-3: a green landing run with no base it was diffed from proves nothing about what it rests on.
+    let mut runs = vec![Run::push(8800, &b, "success")];
+    runs.push(Run::train(8900, &l1, "success").partial(&landing_line_from(None, &["tools"], &[])));
+    runs.push(Run::push(8901, &l1, "cancelled"));
+    let found = landing_search(&mut server_by_sha(&runs), &[l1.clone(), b.clone()], touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(b.clone()));
+    assert!(found.refused[0].why.contains("names no base"), "{:?}", found.refused);
+    // A dispatch still running over an older run that finished RED is not passed over: only a finished green run is the evidence.
+    let own = landing_line(&b, &["tools"], &[]);
+    let going = Run {
+        status: "in_progress",
+        conclusion: "",
+        ..Run::train(8950, &l1, "success").partial(&own)
+    };
+    let mut f = server_by_sha(&[
+        Run::push(8800, &b, "success"),
+        going,
+        Run::train(8900, &l1, "failure").failing(CRATE, BOTH_TRIES).partial(&own),
+        Run::push(8901, &l1, "cancelled"),
+    ]);
+    let found = landing_search(&mut f, &[l1, b.clone()], touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(b), "{:?}", found.refused);
+    assert!(
+        found.refused[0].why.contains("8950"),
+        "the dispatch decides, not the older red run: {:?}",
+        found.refused
+    );
+}
+
+#[test]
+fn a_finished_red_complete_run_older_than_a_green_landing_run_of_the_commit_still_decides() {
+    // P2-1: run ids order the starts; the full run (8850) ended red after the landing run (8900) went green. Only a newer complete green
+    // run would clear it.
+    let (b, l1) = (sha(1), sha(2));
+    let mut full = Run::train(8850, &l1, "failure")
+        .failing(CRATE, BOTH_TRIES)
+        .partial(run_scope::TEST_COMPLETE);
+    full.branch = "main";
+    let mk = |extra: Vec<Run>| {
+        let mut runs = vec![Run::push(8800, &b, "success"), clone_run(&full)];
+        runs.push(Run::train(8900, &l1, "success").partial(&landing_line(&b, &["tools"], &[])));
+        runs.push(Run::push(8901, &l1, "cancelled"));
+        runs.extend(extra);
+        landing_search(&mut server_by_sha(&runs), &[l1.clone(), b.clone()], touched(&[]))
+    };
+    assert_eq!(mk(vec![]).base.map(|x| x.sha), Some(b.clone()), "the finished red full run decides");
+    let newer_green = Run::push(9100, &l1, "success").partial(run_scope::TEST_COMPLETE);
+    assert_eq!(
+        mk(vec![newer_green]).base.map(|x| x.sha),
+        Some(l1.clone()),
+        "a newer complete green run clears it"
     );
 }

@@ -328,6 +328,9 @@ pub(super) struct ModeRead {
     /// `Some(base)` when the run is not complete but a landing may rest on it: it ran exactly its own diff's narrowed selection and
     /// every job it declared ran (`Declared::lands`, review round 2 P1-A); `base` is the commit its need was diffed from.
     pub landing: Option<Option<String>>,
+    /// The commit the run's declared need was diffed from, whatever its scope (a landing's complete run has one as well); `None` for a run
+    /// of the whole tree or one whose scope line cannot be read.
+    pub base: Option<String>,
     /// The run's `expected` map (display name to job, leg and projects) from its scope line; empty when the line could not be read.
     pub expected: run_scope::ExpectedMap,
 }
@@ -354,6 +357,7 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo, scope_decisive: bool) -> 
         jobs,
         tag_refusal: None,
         landing: None,
+        base: None,
         expected: run_scope::ExpectedMap::new(),
     };
     let jobs = match client.timed_jobs(run.id) {
@@ -402,11 +406,16 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo, scope_decisive: bool) -> 
         );
     }
     let landing = landing_of(run, &jobs, &log);
+    let base = run_scope::read(&log)
+        .and_then(Result::ok)
+        .filter(|d| d.workflow == run.workflow())
+        .and_then(|d| d.base);
     let expected = run_scope::read(&log).and_then(Result::ok).map(|d| d.expected).unwrap_or_default();
     if scope_decisive {
         return ModeRead {
             tag_refusal,
             landing,
+            base,
             expected,
             ..same(scope, jobs)
         };
@@ -431,6 +440,7 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo, scope_decisive: bool) -> 
         jobs,
         tag_refusal,
         landing,
+        base,
         expected,
     }
 }
@@ -1122,7 +1132,7 @@ fn verdict_decide(
             decided.outcome.note
         ));
     }
-    if decided.outcome.scope == green::Scope::Landing && landing {
+    if landing {
         landing_base.clone_from(&decided.outcome.landing_base);
     }
     let counts = decided.outcome.scope == green::Scope::Complete || (landing && decided.outcome.scope == green::Scope::Landing);
@@ -1133,6 +1143,21 @@ fn verdict_decide(
                 "no {workflow} run for {} is a full run (a push to main, or a plan job that declared a complete scope (\"{SCOPE_LINE}\")); only partial: {}. Run it in full on this commit",
                 short(sha),
                 decided.partial.join(", ")
+            ),
+        };
+    }
+    // Just before the landing goes: the commit its run was diffed from may have turned red while it ran (one call of the base search's
+    // own decision, `green::base_standing`).
+    if landing
+        && matches!(decided.outcome.result, GradedResult::Green | GradedResult::GreenWithFixItems(_))
+        && let Some(from) = decided.outcome.landing_base.as_deref()
+        && let Some(why) = green::base_standing(client, workflow, from, scope, &mut |c| touched(c, from))
+    {
+        return Verdict::Red {
+            run: Some(id),
+            reason: format!(
+                "run {id} was diffed from {}, which is no base now ({why}): land it again on a newer base",
+                short(from)
             ),
         };
     }

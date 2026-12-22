@@ -227,8 +227,8 @@ lockfile on another version of the same dependency too (the lettre case; once `P
 
 **Fix items of a landing (ADR 0117 WP-4, ER-12).** A commit may land on a run that is green with fix items: red only through FLAKY tests of crates and
 apps its plan did not reach (`ci_runs/green.rs`, the one definition of green that `./dev ci verdict`, `./dev ci reuse`, the queue and the planner's base
-read). The change is measured from the commit of main it lands on when that commit had its own green landing run, else from main's last complete green
-commit (decision 863 of 2026-12-22, `green::touched_by_landing`); the verdict line names the commit used and why. The queue writes each fix item (run, job, test, job page) to the pull requests before it fast-forwards, once whatever the number of ticks, and
+read). The change is measured from the base a landing takes (the one search of decision 884 of 2026-12-22: a complete run, or a green landing run of its own
+diff), with every target reached when there is none (decision 863, `green::touched_by_landing`); the verdict line names the commit used and why. The queue writes each fix item (run, job, test, job page) to the pull requests before it fast-forwards, once whatever the number of ticks, and
 refuses to land when it cannot. The project's home for them is `docs/lessons.md`: after a landing, the queue's or an integrator's by hand, run
 `./dev ci fix-items --workflow ci.yml --sha <the landed commit>` in the checkout; it adds one bullet, once, in the shape of the earlier ones. A tag
 needs plain green, so a commit with fix items takes the one allowed retry, a manual `workflow_dispatch` of ci.yml on that commit (ER-49).
