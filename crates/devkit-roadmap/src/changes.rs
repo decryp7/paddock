@@ -262,12 +262,22 @@ impl Roadmap {
         })
     }
 
-    /// Puts an entry back as it was before a start whose worktree or branch then could not be made.
+    /// Takes back what a start wrote when its worktree or branch then could not be made. What others wrote meanwhile stays.
     pub fn put_back(&mut self, before: Entry) -> String {
         let id = before.id;
         match self.wanted_mut(id) {
+            Ok(entry) if entry.state != State::Building => {
+                format!("{id} is in {} by now and stays there", entry.state.word())
+            }
             Ok(entry) => {
-                *entry = before;
+                entry.state = before.state;
+                entry.owner = before.owner;
+                entry.branch = before.branch;
+                entry.ready = before.ready;
+                entry.cleared = before.cleared;
+                entry.urgent = before.urgent;
+                entry.started = before.started;
+                entry.moved = before.moved;
                 format!("{id} went back to where it was")
             }
             Err(no) => no.why,

@@ -426,3 +426,144 @@ fn a_card_goes_from_next_to_done_and_the_ready_one_follows_into_review() {
         "nothing changed, nothing is committed"
     );
 }
+
+/// Git refuses one commit. Afterwards the folder is as it was, and the next command works as if nothing had been.
+#[test]
+fn a_refused_commit_leaves_nothing_that_stops_the_next_command() {
+    let (place, store) = Place::with_roadmap();
+    let hold = place.here().join(".git/MERGE_HEAD");
+    // During a merge git makes no commit of single files.
+    std::fs::write(&hold, git(&place.here(), &["rev-parse", "HEAD"])).unwrap();
+    assert!(matches!(add(&store, "first"), Err(Error::Failed(_))));
+    std::fs::remove_file(&hold).unwrap();
+    assert!(place.is_clean(), "nothing is left, staged or not");
+    assert_eq!(add(&store, "second").unwrap().said, ["1 added"]);
+}
+
+/// A person staged a change and took it back in the file: git still calls the file changed and would refuse to commit it.
+#[test]
+fn a_staged_change_that_was_taken_back_stops_no_command() {
+    let (place, store) = Place::with_roadmap();
+    let good = place.text(OPEN_FILE);
+    std::fs::write(place.file(OPEN_FILE), format!("{good}\n")).unwrap();
+    git(&place.here(), &["add", OPEN_FILE]);
+    std::fs::write(place.file(OPEN_FILE), &good).unwrap();
+    add(&store, "first").unwrap();
+    assert!(place.is_clean());
+}
+
+/// An editor saves while a command thinks: the command says so and writes nothing over it.
+#[test]
+fn a_save_by_hand_in_the_middle_of_a_command_is_not_written_over() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    let edited = place.text(OPEN_FILE).replace("\"first\"", "\"by hand\"");
+    let result = store.write("add second", &now(), &mut |_| (), |m, _| {
+        std::fs::write(place.file(OPEN_FILE), &edited).unwrap();
+        m.add(titled("second"), State::Next, &now()).map(|_| vec![])
+    });
+    assert!(matches!(result, Err(Error::Busy(_))), "{result:?}");
+    assert_eq!(place.text(OPEN_FILE), edited);
+    add(&store, "second").unwrap();
+    let titles: Vec<String> = store
+        .read()
+        .unwrap()
+        .roadmap
+        .all()
+        .map(|e| e.title.clone())
+        .collect();
+    assert_eq!(titles, ["by hand", "second"]);
+}
+
+/// A view that looks between the two files of a writer waits for it instead of calling the files broken.
+#[test]
+fn a_view_between_the_two_files_of_a_writer_is_not_told_that_they_are_broken() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    let (open, done) = (place.text(OPEN_FILE), place.text(DONE_FILE));
+    let entry = open.split_once("\n[[entry]]").unwrap().1;
+    // What a writer leaves between them: the entry is in both.
+    let both = format!("{done}\n[[entry]]{}", entry.replace("\"next\"", "\"done\""));
+    let lock = place.here().join(".git/devkit-roadmap.lock");
+    let file = std::fs::OpenOptions::new().write(true).open(lock).unwrap();
+    let held = HeldLock::lock(file, Mode::Exclusive).unwrap();
+    std::fs::write(place.file(DONE_FILE), &both).unwrap();
+    // The view asks git what changed, reads the files, and asks git for the last commit: at the third start (the first one opened the
+    // store) it has read them.
+    let (starts, home) = (
+        std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        place.root.path().to_path_buf(),
+    );
+    let count = std::sync::Arc::clone(&starts);
+    let view = Store::open(&place.here(), move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::common::quiet_git(&home)
+    })
+    .unwrap()
+    .with_wait(paddock_testkit::HANG_GUARD);
+    std::thread::scope(|s| {
+        let view = s.spawn(|| view.read().unwrap());
+        paddock_testkit::wait::wait_until("the view having read the files", || {
+            starts.load(std::sync::atomic::Ordering::SeqCst) >= 3
+        });
+        std::fs::write(place.file(DONE_FILE), &done).unwrap();
+        drop(held);
+        assert_eq!(view.join().unwrap().broken, None);
+    });
+    // The control: files that stay like that are named.
+    std::fs::write(place.file(DONE_FILE), both).unwrap();
+    let broken = store.read().unwrap().broken.unwrap();
+    assert!(broken.what.contains("twice"), "{broken}");
+}
+
+/// A server that takes the connection and never answers: the push holds no lock, so others go on writing meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_push_that_hangs_keeps_no_other_writer_waiting() {
+    let (place, store) = Place::with_roadmap();
+    let (started, go) = (place.file(".git/started"), place.file(".git/go"));
+    std::fs::write(
+        place.file(".git/silent.sh"),
+        ": > .git/started\nwhile [ ! -e .git/go ]; do sleep 0.05; done\nexit 1\n",
+    )
+    .unwrap();
+    git(&place.here(), &["config", "protocol.ext.allow", "always"]);
+    git(
+        &place.here(),
+        &["remote", "set-url", "origin", "ext::sh .git/silent.sh"],
+    );
+    add(&store, "first").unwrap();
+    std::thread::scope(|s| {
+        let push = s.spawn(|| store.push());
+        paddock_testkit::wait::wait_until("the push asking the server", || started.exists());
+        add(&place.store(), "second").unwrap();
+        std::fs::write(&go, "").unwrap();
+        assert!(matches!(push.join().unwrap(), Push::Behind(2, why) if !why.is_empty()));
+    });
+}
+
+/// The machine stopped after the files were replaced and before the commit: the next command commits them and nothing is lost.
+#[test]
+fn a_stop_between_the_files_and_their_commit_loses_nothing() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    let before = place.commits();
+    git(&place.here(), &["reset", "-q", "--soft", "HEAD~1"]);
+    add(&store, "second").unwrap();
+    assert_eq!(place.commits(), before + 1);
+    assert_eq!(store.read().unwrap().roadmap.open().len(), 2);
+    assert!(place.is_clean());
+}
+
+#[test]
+fn the_person_is_the_one_git_names_until_the_settings_say_it() {
+    let (place, store) = Place::with_roadmap();
+    let me = || store.read().unwrap().settings.me;
+    assert_eq!(me().as_deref(), Some("Test Writer"));
+    std::fs::write(
+        place.file("settings.toml"),
+        "format = 1\nme = \"maintainer\"\n",
+    )
+    .unwrap();
+    assert_eq!(me().as_deref(), Some("maintainer"));
+}

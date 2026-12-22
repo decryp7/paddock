@@ -251,26 +251,48 @@ impl Store {
         self.replace(&Roadmap::default(), &Texts::default(), "start the roadmap")
     }
 
-    /// The roadmap as it is. Changes nothing.
+    /// The roadmap as it is. Changes nothing. Files that look broken are read once more under the lock: another command may stand
+    /// between its two files.
     ///
     /// # Errors
     ///
     /// There is no roadmap, git fails, or the files are broken and no committed version is good either.
     pub fn read(&self) -> Result<Snapshot, Error> {
         self.need_roadmap()?;
-        let status = self.status()?;
-        let texts = self.working()?;
-        let (loaded, broken) = match self.judged(&texts, &status) {
-            Ok(loaded) => (loaded, None),
-            Err(Error::Broken(problem)) => (load(&self.committed()?)?, Some(problem)),
+        let mut seen = self.look();
+        if matches!(seen, Err(Error::Broken(_)))
+            && let Ok(_lock) = self.lock()
+        {
+            seen = self.look();
+        }
+        let (mut loaded, broken, status) = match seen {
+            Ok((loaded, status)) => (loaded, None, status),
+            Err(Error::Broken(problem)) => {
+                (load(&self.committed()?)?, Some(problem), self.status()?)
+            }
             Err(other) => return Err(other),
         };
+        if loaded.settings.me.is_none() {
+            // Whose folder it is says git, until the settings say it.
+            let name = self.git(&["config", "--get", "user.name"]);
+            loaded.settings.me = name
+                .ok()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty());
+        }
         Ok(Snapshot {
             roadmap: loaded.roadmap,
             settings: loaded.settings,
             broken,
             others: status.others,
         })
+    }
+
+    /// The files now, judged.
+    fn look(&self) -> Result<(Loaded, Status), Error> {
+        let status = self.status()?;
+        let loaded = self.judged(&self.working()?, &status)?;
+        Ok((loaded, status))
     }
 
     /// Makes one change: `change` gets the roadmap as it is under the lock and says what it did. `what` is the text of the commit.
@@ -299,7 +321,7 @@ impl Store {
         let mut committed = false;
         if !status.own.is_empty() {
             let edit = self.hand_edit(&roadmap)?;
-            self.commit(&status.own, &format!("hand edit: {edit}"))?;
+            self.commit(&status.own, &format!("hand edit: {edit}"), true)?;
             tell(&format!("a hand edit was committed first: {edit}"));
             status.own.clear();
             committed = true;
@@ -314,6 +336,12 @@ impl Store {
             )));
         }
         if roadmap != before {
+            // An editor takes no lock: what it saved since the first look must not be written over.
+            if self.working()? != texts {
+                return Err(Error::Busy(
+                    "Someone saved the files by hand at this moment".into(),
+                ));
+            }
             self.replace(&roadmap, &texts, what)?;
             committed = true;
         }
@@ -574,7 +602,7 @@ impl Store {
         // never gone.
         let made = write(DONE_FILE, &render(map.finished()))
             .and_then(|()| write(OPEN_FILE, &render(map.open())))
-            .and_then(|()| self.commit(&[OPEN_FILE.into(), DONE_FILE.into()], what));
+            .and_then(|()| self.commit(&[OPEN_FILE.into(), DONE_FILE.into()], what, false));
         if made.is_err() {
             for (name, text) in [(DONE_FILE, &before.done), (OPEN_FILE, &before.open)] {
                 let back = match text {
@@ -596,8 +624,9 @@ impl Store {
         made
     }
 
-    /// Commits exactly `files`, whatever else is staged in the repository.
-    fn commit(&self, files: &[String], what: &str) -> Result<(), Error> {
+    /// Commits exactly `files`, whatever else is staged in the repository. `even_empty`: also when they are as in the last commit, which
+    /// clears a change that was staged and then taken back; git calls that folder changed and refuses to commit it.
+    fn commit(&self, files: &[String], what: &str, even_empty: bool) -> Result<(), Error> {
         let what: String = what.chars().take(MOST_IN_A_SUBJECT).collect();
         let message = format!("chore(roadmap): {what}");
         let run = |first: &[&str]| {
@@ -611,8 +640,13 @@ impl Store {
                 )
             })
         };
-        run(&["add"])?;
-        run(&["commit", "--quiet", "--only", "-m", &message]).map(|_| ())
+        // Only a new file's name is staged, never a content: when the commit fails and the files are put back, nothing is left behind.
+        run(&["add", "--intent-to-add"])?;
+        let mut commit = vec!["commit", "--quiet", "--only", "-m", &message];
+        if even_empty {
+            commit.push("--allow-empty");
+        }
+        run(&commit).map(|_| ())
     }
 }
 

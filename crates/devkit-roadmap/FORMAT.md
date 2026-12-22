@@ -52,7 +52,7 @@ An entry with a branch takes a place in `building` or `review`. A start is refus
 
 ```toml
 format = 1
-me = "maintainer"                      # entries with this owner stand under "for you"
+me = "maintainer"                      # entries with this owner stand under "for you"; default: git's user.name
 tags = ["docs", "speed"]               # the words `tags` may use
 limits = { building = 1, review = 1 }  # the defaults
 names = { building = "doing" }         # another word shown for a state

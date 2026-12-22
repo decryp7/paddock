@@ -41,7 +41,7 @@ impl Limits {
 pub struct Settings {
     #[serde(default, rename = "format")]
     _format: i64,
-    /// The person the overview speaks to: entries with this owner wait for them.
+    /// The person the overview speaks to: entries with this owner wait for them. Without it, git's `user.name`.
     pub me: Option<String>,
     /// The words an entry may be tagged with.
     #[serde(default)]

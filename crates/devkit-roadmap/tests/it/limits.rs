@@ -91,6 +91,27 @@ fn a_start_whose_worktree_failed_is_taken_back() {
     assert!(m.put_back(entry(9, State::Next)).contains("no entry 9"));
 }
 
+/// A start is taken back a minute later, and others write in that minute: their words stay, and work that went on stays where it is.
+#[test]
+fn a_start_that_failed_takes_back_only_what_it_wrote() {
+    let mut m = map(vec![entry(1, State::Next)]);
+    let before = m.get(1).unwrap().clone();
+    m.start(1, on("work/1"), &ONE, &now()).unwrap();
+    let note = devkit_roadmap::Fields {
+        note: Some("ask first".into()),
+        ..Default::default()
+    };
+    m.edit(1, note, &ONE).unwrap();
+    m.put_back(before.clone());
+    let e = m.get(1).unwrap();
+    assert_eq!(e.note.as_deref(), Some("ask first"));
+    assert!(e.state == State::Next && e.branch.is_empty() && e.started.is_none());
+    m.start(1, on("work/1"), &ONE, &now()).unwrap();
+    m.hand_back(1, &ONE, &now()).unwrap();
+    assert!(m.put_back(before).contains("stays there"));
+    assert_eq!(state(&m, 1), State::Review);
+}
+
 #[test]
 fn a_return_from_review_or_landing_is_never_refused() {
     for from in [State::Review, State::Landing] {

@@ -129,7 +129,7 @@ impl Roadmap {
             (_, []) => Ok(None),
             (_, several) => Err(Refusal::new(
                 format!("entries {} all name {branch}", numbers(several)),
-                "Name the one you mean, or take the branch out of the others.",
+                "Start the one you mean by its number, or take the branch out of the others.",
             )),
         }
     }
