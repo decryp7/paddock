@@ -1,5 +1,6 @@
 # The test-result cache (ADR 0116): a test target whose inputs did not change reuses its pass. Read by one accessor,
-# tools/paddock-dev/src/test_cache/config.rs (ER-42). Review date 2026-12-26 (ER-41): delete the cache if it has caught nothing real.
+# tools/paddock-dev/src/test_cache/config.rs (ER-42). Review date 2027-01-31 (ER-41): delete the cache if it has caught nothing real.
+# Moved from 2026-12-26 by decision 901 of 2026-12-22: the shim comes first and shows what the cache saves.
 
 # Bumping this invalidates every record, in every store: the "clean cache" of Bazel's documentation, as reviewed data (§2).
 epoch = 1

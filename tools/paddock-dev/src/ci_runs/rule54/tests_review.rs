@@ -525,8 +525,8 @@ fn the_workflows_the_register_and_the_active_set_are_read_at_the_tip_not_from_th
     assert_eq!(Register::read(&at).unwrap().last, ["zed"]);
     assert_eq!(active_apps(&at).unwrap(), required(&["zed"]));
     // Positive control: the working checkout, read the old way, sees none of it.
-    assert!(Register::read(&super::tests::Checkout(p.to_path_buf())).is_err());
-    assert!(release_workflows(&super::tests::Checkout(p.to_path_buf())).unwrap().is_empty());
+    assert!(Register::read(&Checkout(p.to_path_buf())).is_err());
+    assert!(release_workflows(&Checkout(p.to_path_buf())).unwrap().is_empty());
 }
 
 // ---- 6. the record, the lock and the throwaway ----

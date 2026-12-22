@@ -62,7 +62,7 @@ pub enum Decision {
     /// The runs could not be read: the scheduled run proceeds (fail open).
     Unreadable(String),
     /// An app's own scheduled run while the app is not in `docs/ci-active-apps.toml`'s `active` (user, 2026-11-25): it ends early, every
-    /// time, until the app is made active again (one line in that file, no edit of the workflow). The nightly names no app and runs every one.
+    /// time, until the app is made active again (one line in that file, no edit of the workflow). The app's tests run in its scheduled full run ([`crate::active_apps::tested_by`]).
     Inactive {
         /// The app.
         app: String,
@@ -152,8 +152,9 @@ fn overdue_line(trains: &[TrainRun], why: &str) -> String {
 
 fn inactive_line(app: &str) -> String {
     format!(
-        "{INACTIVE_NOTICE}{app} is not active in {} (`active`), so its scheduled run ends here; making it active is one line there, and the nightly runs every app",
-        crate::active_apps::FILE
+        "{INACTIVE_NOTICE}{app} is not active in {} (`active`), so its scheduled run ends here; making it active is one line there, and until then it is tested by {}",
+        crate::active_apps::FILE,
+        crate::active_apps::tested_by(None)
     )
 }
 

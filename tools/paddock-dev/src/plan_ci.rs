@@ -397,13 +397,15 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
 
 /// The apps that declare installers for the counting run: a `bundle` block in their contract (`apps/<app>/paddock.ci.json`). An app
 /// with the block is judged by ci.yml's `bundle` job (rule 54, user decision 784 (e)), never by a release workflow run beside the tests.
+/// These apps are the demos (the reference apps of the windows, the browser jobs and the installers): the nightly plans them beside the
+/// active apps while `nightly_demos` is on (decisions 892 and 907 of 2026-12-22). [`declares_bundle`] is the one place that says which they are.
 pub fn bundle_capable(graph: &RepoGraph) -> std::collections::BTreeSet<String> {
-    graph
-        .apps
-        .iter()
-        .filter(|a| graph.config(a).get("bundle").is_some())
-        .cloned()
-        .collect()
+    graph.apps.iter().filter(|a| declares_bundle(graph.config(a))).cloned().collect()
+}
+
+/// Whether an app's contract has a `bundle` block ([`bundle_capable`] for one contract).
+pub fn declares_bundle(contract: &Value) -> bool {
+    contract.get("bundle").is_some()
 }
 
 /// An app's `bundle` block, read: its runners with their bundle lists, and the sidecars the Linux and Windows legs start.
@@ -741,8 +743,8 @@ pub fn matrix_gaps(outputs: &[(String, String)]) -> Result<(), String> {
     }
 }
 
-/// A short Markdown summary of a plan for the job summary.
-pub fn summary(plan: &Value, reason: &str, legs: &[Value]) -> String {
+/// A short Markdown summary of a plan for the job summary. `contracts` are the graph's, for who tests each inactive app.
+pub fn summary(plan: &Value, reason: &str, legs: &[Value], contracts: &std::collections::BTreeMap<String, Value>) -> String {
     let yes = |b: bool| if b { "yes" } else { "no" };
     let mut lines: Vec<String> = vec![
         "### Affected".into(),
@@ -794,12 +796,12 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value]) -> String {
     }
     // The active apps (crate::active_apps): every inactive app is named, never shown as unaffected or green.
     if let Some(off) = plan["inactive"].as_array().filter(|a| !a.is_empty()) {
-        let names: Vec<&str> = off.iter().filter_map(Value::as_str).collect();
+        let names = off.iter().filter_map(Value::as_str).map(str::to_string).collect();
         lines.push(String::new());
         lines.push(format!(
-            "Inactive (not in {}; no job runs, not green; the weekly run does): {}",
+            "Inactive (not in {}; no job runs, not green), tested: {}",
             crate::active_apps::FILE,
-            names.join(", ")
+            crate::active_apps::tested_by_each(&names, contracts)
         ));
     }
     if plan["docs"].as_bool().unwrap_or(false)
@@ -1592,7 +1594,7 @@ mod tests {
         );
         assert!(get("apps").starts_with(r#"[{"app":"x","os":"ubuntu-latest""#));
         assert_eq!(ci_outputs(&json!({}), &[]).iter().find(|(n, _)| n == "any_app").unwrap().1, "false");
-        let md = summary(&plan, "the reason", &legs);
+        let md = summary(&plan, "the reason", &legs, &Default::default());
         assert!(
             md.starts_with("### Affected\n\nBase: the reason\n\n| Project | Runs |\n|---|---|\n| crates | yes |\n| ui | no |"),
             "{md}"
@@ -1606,7 +1608,7 @@ mod tests {
         ] {
             assert!(md.contains(needle), "{needle}\n{md}");
         }
-        let docs = summary(&json!({"docs": true}), "r", &[]);
+        let docs = summary(&json!({"docs": true}), "r", &[], &Default::default());
         assert!(docs.ends_with("\nDocs only: nothing to build.\n"), "{docs}");
     }
 

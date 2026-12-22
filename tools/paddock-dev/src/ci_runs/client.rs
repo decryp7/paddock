@@ -451,6 +451,17 @@ impl<'a> Client<'a> {
         }))
     }
 
+    /// The text of `path` at commit `sha` (`GET .../raw/<path>?ref=<sha>`); `Ok(None)` when that commit has no such file (404).
+    pub fn file_at(&mut self, sha: &str, path: &str) -> Result<Option<String>, String> {
+        let url = format!(
+            "{}/api/v1/repos/{}/raw/{}?ref={sha}",
+            self.server.trim_end_matches('/'),
+            self.repo,
+            encode_path(path)
+        );
+        self.retry(|c| c.http.get_text(&url, &c.token))
+    }
+
     /// Page `page` of the run list (50 a page), an empty page for a missing one.
     pub fn runs_page(&mut self, page: u32) -> Result<RunsPage, String> {
         self.runs_page_where(page, "")
