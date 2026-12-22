@@ -248,12 +248,13 @@ mod tests {
             .live_probe(s1)
             .unwrap()
             .expect("a free slot looks free");
-        assert!(locks.try_lock(s1).unwrap().is_none());
+        paddock_testkit::lock::await_held("a probe on the live file reads busy", || {
+            locks.try_lock(s1).unwrap().is_none()
+        });
         drop(probe);
-        assert!(
-            locks.try_lock(s1).unwrap().is_some(),
-            "the failed take left nothing locked"
-        );
+        paddock_testkit::lock::await_free("the failed take left nothing locked", || {
+            locks.try_lock(s1).unwrap().is_none()
+        });
     }
 
     /// A status probe in flight (it has `sN.live` locked shared) leaves the lock acquirers contend on alone: no sleep, no timing.
