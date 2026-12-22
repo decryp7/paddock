@@ -70,7 +70,7 @@ fn closing_to_the_tray_leaves_nothing_behind(cx: &mut TestAppContext) {
     let round = || {
         app.click_tray_menu("Show Paddock trial");
         app.main().shows("panel-overview");
-        app.main().close();
+        app.main().click_close();
     };
     leaves_nothing(&app, 5, round);
 }

@@ -7,7 +7,7 @@ fn closing_the_window_keeps_the_app_in_the_tray_which_opens_it_again(cx: &mut Te
     let data = Folder::new();
     let app = TestApp::start(cx, &data.0);
     app.main().click("show-notes");
-    assert!(app.main().close());
+    assert!(app.main().click_close());
     assert_eq!((app.windows(), app.has_main()), (0, false));
     app.click_tray_menu("Show Paddock trial");
     assert_eq!((app.windows(), app.has_main()), (1, true));
@@ -36,7 +36,7 @@ fn without_a_tray_the_app_does_not_stay_behind(cx: &mut TestAppContext) {
         true,
     );
     assert!(app.has_main());
-    assert!(!app.main().close(), "the close button quits instead of hiding");
+    assert!(!app.main().click_close(), "the close button quits instead of hiding");
 }
 
 #[gpui::test]

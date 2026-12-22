@@ -142,7 +142,7 @@ fn a_popped_out_view_opens_in_its_window_after_a_restart(cx: &mut TestAppContext
     let app = TestApp::start(cx, &data.0);
     assert_eq!((app.windows(), app.popped("notes").frame()), (2, frame));
     // Its Close button docks it.
-    app.popped("notes").close();
+    app.popped("notes").click_close();
     assert_eq!((app.where_is("notes"), app.windows()), ("dock", 1));
 }
 

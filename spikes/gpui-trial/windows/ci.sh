@@ -88,7 +88,6 @@ case "${1:-}" in
     # The runner is a service without a desktop, so this says whether the program starts there, not whether it looks right. Never red:
     # no desktop and a fault cannot be told apart here. Only the program started here is ended.
     data="$(cygpath -m "$RUNNER_TEMP")/first-start"
-    rm -rf "$data"
     "$exe" --data "$data" &
     program=$!
     seen=

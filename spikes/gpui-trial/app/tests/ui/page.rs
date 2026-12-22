@@ -360,7 +360,7 @@ impl Page {
     }
 
     /// The user's click on the window's close button; whether the window closed.
-    pub fn close(&self) -> bool {
+    pub fn click_close(&self) -> bool {
         let mut cx = self.visual();
         let closes = cx.simulate_close();
         if closes {

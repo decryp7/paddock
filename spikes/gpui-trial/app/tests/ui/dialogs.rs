@@ -24,7 +24,7 @@ fn escape_and_the_close_button_change_nothing(cx: &mut TestAppContext) {
     app.dialog().press("cmd-a").type_text("Requests").press("escape");
     assert!(app.dialog_of(&app.main()).is_none());
     app.main().press("cmd-r");
-    app.dialog().type_text("x").close();
+    app.dialog().type_text("x").click_close();
     assert!(app.dialog_of(&app.main()).is_none());
     assert_eq!(live_name(&app), "Live log");
 }
@@ -38,7 +38,7 @@ fn a_dialog_blocks_its_parent_and_no_other_window(cx: &mut TestAppContext) {
     let main = app.main();
     // Clicks, keys and the close button of the parent do nothing; its dialog stays.
     main.click("show-live").press("cmd-shift-l");
-    assert!(!main.close());
+    assert!(!main.click_close());
     assert_eq!((app.where_is("live"), app.windows()), ("dock", 3));
     assert!(!main.shows("panel-live") && main.shows("dialog-shield"));
     // The popped-out view is not the parent: it takes text.

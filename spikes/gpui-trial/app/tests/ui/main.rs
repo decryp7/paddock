@@ -7,7 +7,6 @@ mod dyno;
 mod events;
 #[cfg(feature = "leak-detection")]
 mod leaks;
-mod order;
 mod page;
 mod timeline;
 mod tray;
