@@ -2177,7 +2177,7 @@ fn mutation_testing_runs_once_a_night_after_the_nightly_window_and_not_after_eac
     assert!(!on["workflow_dispatch"].is_badvalue(), "a manual run stays");
     let crons: Vec<&str> = on["schedule"].as_vec().unwrap().iter().filter_map(|s| s["cron"].as_str()).collect();
     assert_eq!(crons.len(), 1);
-    // 22:33 UTC is 06:33 UTC+8: after the nightly's start (21:03 UTC); 22:30 UTC is a plain bound so the mutation run starts later than the nightly's usual run.
+    // 22:33 UTC is 06:33 UTC+8: after the nightly's start (21:30 UTC); 22:30 UTC is a plain bound so the mutation run starts later than the nightly's usual run.
     let mut parts = crons[0].split(' ');
     let (minute, hour): (u32, u32) = (parts.next().unwrap().parse().unwrap(), parts.next().unwrap().parse().unwrap());
     assert!(

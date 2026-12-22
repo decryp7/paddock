@@ -98,6 +98,11 @@ mod tests {
     #[test]
     fn a_manual_clock_says_what_it_was_set_to_and_moves_only_when_told() {
         let c = ManualClock::at_utc(21, 8);
+        assert_eq!(
+            c.unix_secs(),
+            21 * 3600 + 8 * 60,
+            "at_utc sets the wall time"
+        );
         let (t0, i0) = (c.system_time(), c.instant());
         assert_eq!(
             (c.system_time(), c.instant()),
@@ -106,6 +111,12 @@ mod tests {
         );
         c.advance(Duration::from_secs(90));
         assert_eq!(c.instant() - i0, Duration::from_secs(90));
+        assert_eq!(
+            c.system_time(),
+            t0 + Duration::from_secs(90),
+            "the wall time moves with it"
+        );
+        assert_eq!(c.unix_secs(), 21 * 3600 + 8 * 60 + 90);
     }
 
     #[test]
