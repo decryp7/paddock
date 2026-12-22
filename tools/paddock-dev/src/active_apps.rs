@@ -3,8 +3,8 @@
 //! The user decided on 2026-11-24 to run the foundation only (the shared crates, the ui packages, paddock-dev, conformance, icons,
 //! eslint and the workflow and gates checks) and to bring the apps back one at a time: train and branch CI plan the foundation plus
 //! the apps the set names, and no job of another app is dispatched. Since decision 892 of 2026-12-22 the nightly reads the set too: it plans
-//! the foundation and the apps the set names, and the demo (reference) apps beside them while the file's `nightly_demos` is on (it is off since
-//! decision 907 of 2026-12-22); every app runs once a week (`weekly-apps.yml`, one call of ci.yml per app, which asks for the app by name)
+//! the foundation and the apps the set names, and the demo (reference) apps beside them while the file's `nightly_demos` is on or missing
+//! (decision 907 of 2026-12-22); every app runs once a week (`weekly-apps.yml`, one call of ci.yml per app, which asks for the app by name)
 //! and a failure there is a fix item, never a red nightly.
 //!
 //! Its readers: `./dev plan --ci` (an inactive app gets no leg, a `::notice::inactive: ...` line, a line in the job summary, and the

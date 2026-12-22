@@ -1,6 +1,6 @@
 # The safety net of affected CI (ADR 0014 §6): every night, and on a manual run, ci.yml runs everything on main (every
 # project, Chromium and WebKit) whatever the change, for the foundation and the apps docs/ci-active-apps.toml names (user decision 892
-# of 2026-12-22), and for the demo (reference) apps while its `nightly_demos` is on (off since decision 907 of 2026-12-22). Every other
+# of 2026-12-22), and for the demo (reference) apps while its `nightly_demos` is on (decision 907 of 2026-12-22). Every other
 # app is not here: weekly-apps.yml tests the apps once a week, and a failure there is a fix item of the app, never a red nightly. The jobs
 # that use a demo as test material of the shared packages stay (the reference apps' browser jobs, the dialog commands, the window probe).
 # The nightly's plan lists them as inactive, NOT MEASURED, never green. A wrong filter in ./dev plan can therefore

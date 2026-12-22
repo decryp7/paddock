@@ -13,8 +13,8 @@ Conventional Commits; one semver tag for the whole repo.
   of job names to leave out: a night that gave way (run 10165) reads as not measured and never clears the red night before it, and a weekly
   run names each app it called and did not test.
 - Every text that says which run tests an inactive app reads it from the app's contract (`active_apps::tested_by`).
-- The nightly tests no app but the active ones: `nightly_demos = false` in `docs/ci-active-apps.toml` (decision 907 of 2026-12-22; missing or
-  `true` brings the demos back). The demos, the apps that declare installers, run in `weekly-apps.yml` and in a landing that reaches them; the
+- `docs/ci-active-apps.toml` takes the key `nightly_demos` (decision 907 of 2026-12-22): `false` takes the demos out of the nightly, missing or
+  `true` keeps them in it. The demos, the apps that declare installers, run in `weekly-apps.yml` and in a landing that reaches them; the
   green-main guard reads the same setting at the run's commit.
 - The weekly calls of `ci.yml` no longer share one concurrency group.
 - `weekly-apps.yml` starts on Sunday at 20:30 (UTC+8).
