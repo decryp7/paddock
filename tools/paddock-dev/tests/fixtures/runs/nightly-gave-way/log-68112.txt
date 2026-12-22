@@ -1,0 +1,19 @@
+2026-12-11T21:34:05.2693540Z Job: audit
+2026-12-11T21:34:06.7729543Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T21:34:18.0828094Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-11T21:34:18.0927533Z ::group::Run set -euo pipefail
+2026-12-11T21:34:18.2097178Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-11T21:34:18.2193419Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-11T21:34:18.2879248Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-11T21:34:18.4028151Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "8de819ed964aa7b5a7b34a43bc6dee95bf3f8748"
+2026-12-11T21:34:18.4678628Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-11T21:34:18.7020553Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "" ""
+2026-12-11T21:34:22.5965383Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "miss" "true" "" "" ""
+2026-12-11T21:34:22.6844472Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-11T21:34:22.8531511Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-11T21:34:22.9742259Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-11T21:34:23.1055440Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-11T21:34:23.8896007Z ::group::Run enforce=()
+2026-12-11T21:34:45.4100499Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T21:34:45.4101188Z Cleaning up container for job audit (advisories on main)
+2026-12-11T21:34:46.9467074Z Job succeeded

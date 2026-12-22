@@ -193,7 +193,7 @@ fn graph_everything_gives_every_app_both_halves_on_linux_and_the_summary_names_e
         })
         .collect();
     assert_eq!(main_legs, expected.iter().map(|a| (a.clone(), true, true)).collect::<Vec<_>>());
-    let md = paddock_dev::plan_ci::summary(&plan, "everything", &all);
+    let md = paddock_dev::plan_ci::summary(&plan, "everything", &all, &Default::default());
     for a in &expected {
         assert!(md.contains(&format!("| app {a} | rust + ui")), "{a}\n{md}");
     }

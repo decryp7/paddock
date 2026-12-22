@@ -189,6 +189,51 @@ fn main_run(id: u64, workflow: &str, sha: &str, failed: &[&str]) -> MainRun {
 /// 2026-11-24T08:00:00Z.
 const NOW: f64 = 1_795_507_200_000.0;
 
+fn demos() -> BTreeSet<String> {
+    ["shell-demo".to_string()].into()
+}
+
+/// The nightly tests the demos whatever the active set says, and `nightly_hold` holds a landing on each of its red jobs, so a red demo leg
+/// refuses here too and is no inactive app's fix item. Positive control: the same leg of a product is.
+#[test]
+fn a_red_demo_leg_stops_a_train_as_it_holds_a_landing() {
+    let apps: BTreeSet<String> = ["dyno", "shell-demo"].map(String::from).into();
+    let push = main_run(8891, "ci.yml", HEAD, &[]);
+    let red = |app: &str, answered: &BTreeSet<String>| {
+        let job = format!("app {app} (ubuntu-latest)");
+        let nightly = main_run(8890, "nightly.yml", HEAD, &[&format!("everything / {job}")]);
+        green_main(Some(&nightly), Some(&push), &apps, NOW, &mut |_| Ok(answered.clone()))
+    };
+    let g = red("shell-demo", &demos());
+    assert!(
+        matches!(&g.finding, Finding::Refuse { why, .. } if why.contains("app shell-demo")) && g.fix_items.is_empty(),
+        "{g:?}"
+    );
+    let g = red("dyno", &demos());
+    assert!(matches!(&g.finding, Finding::Pass(_)) && g.fix_items.contains_key("dyno"), "{g:?}");
+    // Decision 907 of 2026-12-22: a commit whose set takes the demos out of the nightly answers for none, so a red demo is a fix item.
+    let g = red("shell-demo", &BTreeSet::new());
+    assert!(
+        matches!(&g.finding, Finding::Pass(_)) && g.fix_items.contains_key("shell-demo"),
+        "{g:?}"
+    );
+}
+
+#[test]
+fn the_demos_are_the_apps_whose_contract_declares_installers() {
+    let dir = tempfile::tempdir().unwrap();
+    for (app, contract) in [
+        ("a-demo", r#"{"cargo": ["x"], "bundle": {}}"#),
+        ("a-product", r#"{"cargo": ["x"]}"#),
+    ] {
+        std::fs::create_dir_all(dir.path().join("apps").join(app)).unwrap();
+        std::fs::write(dir.path().join("apps").join(app).join("paddock.ci.json"), contract).unwrap();
+    }
+    assert_eq!(demos_in(dir.path()), Ok(["a-demo".to_string()].into()));
+    std::fs::write(dir.path().join("apps/a-product/paddock.ci.json"), "{").unwrap();
+    assert!(demos_in(dir.path()).is_err(), "an unreadable contract is no answer");
+}
+
 /// The refusal names only the red runs as red: at train ba's landing it read "main is red ... (nightly run 9772 ... and push run 9791
 /// ...)" and the green push run 9791 was taken for a red one. A green run it read is named as green, apart from the red ones.
 #[test]
@@ -368,6 +413,14 @@ fn main_is_read_from_the_newest_nightly_that_measured_something_and_the_newest_p
     assert_eq!(push, at(main_run(903, "ci.yml", HEAD, &["app dyno (macos-latest)"])));
 }
 
+/// The scope line a nightly's plan job logs when it planned one crate job, `name`.
+fn foundation_scope(name: &str) -> String {
+    let (line, _) = crate::run_scope::TEST_COMPLETE.split_once('\n').unwrap();
+    let mut scope: Value = serde_json::from_str(line.strip_prefix("plan scope: ").unwrap()).unwrap();
+    scope["expected"] = json!({name: {"job": "crate", "leg": {}, "projects": ["crates"]}});
+    format!("plan scope: {scope}\n")
+}
+
 /// Decision 892 of 2026-12-22: the weekly run of the inactive apps is a scheduled run on main and the newest finished one, red, yet it is
 /// never "the newest nightly": the green-main guard reads the night before it and does not even list the weekly run's jobs (an unlisted job
 /// request fails the fake). Positive control: the same list with the red run named nightly.yml makes it the nightly.
@@ -388,8 +441,9 @@ fn a_newer_red_weekly_run_of_the_inactive_apps_is_never_the_newest_nightly() {
         );
         f.json(
             &format!("{API}/runs/911/jobs?limit=50&page=1"),
-            json!({"jobs": [job(60, "gate (main changed since the last green nightly?)", "success"), job(61, "everything / app dyno (macos-latest)", "failure")]}),
+            json!({"jobs": [job(60, "everything / plan", "success"), job(61, "everything / app dyno (macos-latest)", "failure")]}),
         );
+        f.log(50, &foundation_scope("crate (ubuntu-latest)"));
         f.log(60, "plan scope: none\n");
         f.log(61, "boom\n");
         let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
@@ -676,4 +730,12 @@ fn a_trial_after_a_red_trial_is_its_failed_only_round_until_a_round_is_green() {
     let mut going = run(22, Some(RunKind::Since(20)), HEAD, "");
     going.finished = false;
     assert_eq!(trial_round(&[going, run(20, member(), OLD, "failure")]), Some(20));
+}
+
+/// "Declares installers" stands for "is a demo" (`plan_ci::declares_bundle`): this names the set, so a product that gets a `bundle` block does
+/// not become a demo unseen (it would leave the nightly's and the guard's answers with the demos).
+#[test]
+fn the_live_demos_are_the_two_reference_apps() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(demos_in(&root), Ok(["shell-demo", "workbench-demo"].map(String::from).into()));
 }

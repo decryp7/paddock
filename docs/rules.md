@@ -21,7 +21,7 @@ every open origin branch), which replaces every citation and sets the rule field
    stays on `main` for the coordinator.
 3. **Tests in a branch: only the affected ones** (touched crates, touched specs, related Playwright files), with
    Playwright in Chromium only. The full suite, Chromium and WebKit, runs once on the combined result before a local
-   build or release, plus CI. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs the foundation, the demo apps and the active apps, and the other apps run once a week, their failures fix items (decision 892 of 2026-12-22, replacing "the nightly runs all apps" of 2026-11-24). What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push and member gates, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
+   build or release, plus CI. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs the foundation and the active apps (the demo apps too while `nightly_demos` in `docs/ci-active-apps.toml` is on or missing, decision 907 of 2026-12-22), and every app runs once a week, its failures fix items (decision 892 of 2026-12-22, replacing "the nightly runs all apps" of 2026-11-24). What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push and member gates, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
 4. **When CI fails:** fix and re-run only the failed tests locally, push once; never push fix by fix to see what CI says.
    Lint and type-check the touched files before every push.
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
@@ -441,7 +441,8 @@ every open origin branch), which replaces every citation and sets the rule field
     names the commit that lands, has an entry for each wanted app, and, for each due app, the run expected its `bundle` legs, which the run
     verdict has shown ran (a skipped, cancelled or missing leg is not held). A failed-only rerun reruns the failed leg and its record is read
     from the run's own line, never from another commit's. A member run (a dispatch with a base) builds none; the landing run of the final head
-    does. The nightly builds the phase apps' bundles through the same job (nothing is published), and a red one stops the line (rule 63).
+    does. The nightly builds the bundles of the apps it plans through the same job (nothing is published), and a red one stops the line (rule 63);
+    while the demos are out of the nightly (`nightly_demos = false`, decision 907 of 2026-12-22) theirs are built by the landing that reaches them and by their release only.
     The demos' `keychain` job is not repeated: `ci.yml`'s `c99` job, whose input `c99-reads` covers `apps/**/Cargo.toml`, the `src-tauri`
     capabilities and the code C99 reads, runs C99 over the whole repository whenever any of them changes, so the demos' own keychain job
     would judge the same input twice. The tag path is unchanged: `<app>-v*` runs the gates, then the bundles, then the release. The
@@ -607,7 +608,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
     start read the whole temp folder; and test-spawned `ci slot hold` processes were orphaned four times.
 90. **A landing may rest on a narrowed run** (ER-15, user, 2026-11-23): a smoke set or the affected tests that ran exactly the
     selection the landing's own diff planned. Such a run is never complete for a tag, a release or the verdict's "last fully tested
-    commit"; the nightly still runs everything of the foundation, the demos and the active apps. Since decision 884 of 2026-12-22 it is the base of the next landing and of a push to
+    commit"; the nightly still runs everything of the foundation and the active apps. Since decision 884 of 2026-12-22 it is the base of the next landing and of a push to
     main (`green::find_landing_base_in`, the one search a landing and a push take): a green landing run, or a push to main, of a
     landing or main role that ran everything its own change needed, with every declared job run. A rerun, an `os` part, a run planned
     for the whole tree, a run of another role and a run that proves nothing are passed over to the next older commit, never to a
