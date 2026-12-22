@@ -1,3 +1,4 @@
+// ci-runs-reader: the tests of the nightly hold and the weekly runs, over the fake runs API
 use super::*;
 use crate::ci_runs::testutil::Fake;
 
