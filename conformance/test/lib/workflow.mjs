@@ -4,12 +4,26 @@
 // pinned YAML text and broke on intended edits; lib-usage.test.mjs keeps new ones honest).
 //
 // The reader is `parseYaml` of conformance/src/util/workflows.mjs.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { parseYaml } from '../../src/util/workflows.mjs';
 import { PADDOCK } from '../helpers.mjs';
 
 export { parseYaml };
+
+/** Every `.yml` and `.yaml` file below a folder, by its path from there with `/`: Gitea reads both spellings and every folder below. A list of
+ *  its own that stops at the first folder or at `.yml` passes over a file that runs (tools/paddock-dev/src/ci_files.rs is the Rust one). */
+export const yamlBelow = (dir) =>
+  readdirSync(dir, { recursive: true }).map((f) => f.split(sep).join('/')).filter((f) => /\.ya?ml$/.test(f)).sort();
+/** Every workflow by its path below `.gitea/workflows`. */
+export const workflowFiles = (root = PADDOCK) => yamlBelow(join(root, '.gitea', 'workflows'));
+/** Every shared action by its folder below `.gitea/actions`; one spelled `action.yaml` is refused, because the tests read `action.yml`. */
+export function actionNames(root = PADDOCK) {
+  const files = yamlBelow(join(root, '.gitea', 'actions')).filter((f) => /\/action\.ya?ml$/.test(f));
+  const other = files.filter((f) => f.endsWith('.yaml'));
+  if (other.length) throw new Error(`name the file action.yml: ${other.join(', ')}`);
+  return files.map((f) => f.slice(0, -'/action.yml'.length));
+}
 
 /** A workflow or action file of the repository, parsed. */
 export const loadYaml = (...rel) => parseYaml(readFileSync(join(PADDOCK, ...rel), 'utf8'));

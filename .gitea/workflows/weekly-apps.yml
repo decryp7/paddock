@@ -24,6 +24,11 @@ on:
     - cron: "30 12 * * 0" # Sunday 20:30 UTC+8, Windows legs
   workflow_dispatch:
 
+# The job token only reads: the gate asks which runs are in CI, and ci.yml's jobs get no more than their caller names.
+permissions:
+  contents: read
+  actions: read
+
 env:
   # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
@@ -42,6 +47,8 @@ jobs:
       run: ${{ steps.decide.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # A scheduled run ends early while a landing is in CI, never twice in a row. The 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks at most: a test failure that a shared change causes in an inactive app shows up here at worst after two weeks.
       - id: train
         uses: ./.gitea/actions/schedule-skip

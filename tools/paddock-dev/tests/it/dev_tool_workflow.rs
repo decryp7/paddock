@@ -1,6 +1,7 @@
 //! `dev-tool.yml` (ADR 0022 R0b) publishes the tool for every kind of runner CI uses, and its push filter covers the tool's inputs:
 //! a runner kind added to a CI workflow without a published binary would build the tool on every run, silently.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use crate::workflow_steps::workflows;
 use paddock_dev::input_hash::parse_inputs;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -11,30 +12,37 @@ fn repo_root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
 }
 
-/// The runner labels a workflow names on `runs-on:` and `os:` lines (comments are skipped).
+/// The runner labels a workflow names on `runs-on:` and `os:` lines (comments are skipped). A `runs-on:` with a label that is not one of
+/// [`LABELS`] counts as written: only an expression names its labels elsewhere.
 fn runner_labels(text: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
-        if line.contains("runs-on:") || line.starts_with("os:") || line.starts_with("- os:") {
-            let code = line.split('#').next().unwrap();
-            found.extend(LABELS.iter().filter(|l| code.contains(*l)).map(|l| l.to_string()));
+        let code = line.split(" #").next().unwrap();
+        let runs_on = code.split_once("runs-on:").map(|(_, value)| value.trim());
+        if runs_on.is_some() || line.starts_with("os:") || line.starts_with("- os:") {
+            let known: Vec<String> = LABELS.iter().filter(|l| code.contains(*l)).map(|l| l.to_string()).collect();
+            let other = runs_on.filter(|value| known.is_empty() && !value.starts_with("${{"));
+            found.extend(other.map(str::to_string));
+            found.extend(known);
         }
     }
     found
 }
 
 #[test]
+fn a_label_this_test_does_not_know_counts_too() {
+    let of = |line: &str| runner_labels(line).into_iter().collect::<Vec<_>>();
+    assert_eq!(of("runs-on: mac-mini # ours"), ["mac-mini"]);
+    assert_eq!(of("runs-on: ubuntu-latest # not macos-latest"), ["ubuntu-latest"]);
+    assert_eq!(of("runs-on: ${{ matrix.os }}"), Vec::<String>::new());
+    assert_eq!(of("runs-on: ${{ inputs.mac && 'macos-latest' || 'ubuntu-latest' }}").len(), 2);
+}
+
+#[test]
 fn the_publish_workflow_covers_every_runner_kind_ci_runs_on() {
-    let dir = repo_root().join(".gitea/workflows");
-    let publish = std::fs::read_to_string(dir.join("dev-tool.yml")).unwrap();
-    let published = runner_labels(&publish);
-    let mut used = BTreeSet::new();
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let p = entry.unwrap().path();
-        if p.extension().is_some_and(|e| e == "yml") && p.file_name().unwrap() != "dev-tool.yml" {
-            used.extend(runner_labels(&std::fs::read_to_string(&p).unwrap()));
-        }
-    }
+    let (publish, others): (Vec<_>, Vec<_>) = workflows().into_iter().partition(|(name, _)| name == "dev-tool.yml");
+    let published = runner_labels(&publish[0].1);
+    let used: BTreeSet<String> = others.iter().flat_map(|(_, text)| runner_labels(text)).collect();
     assert!(!used.is_empty(), "no runner labels found in .gitea/workflows: the scan is broken");
     assert_eq!(
         published, used,
@@ -75,9 +83,9 @@ fn the_publish_workflow_runs_when_an_input_of_the_tool_changes() {
 #[test]
 fn only_ci_ymls_non_main_runs_are_given_the_ci_tier() {
     use paddock_ci_config::expr::{Val, eval};
-    let dir = repo_root().join(".gitea/workflows");
-    let ci = std::fs::read_to_string(dir.join("ci.yml")).unwrap().replace("\r\n", "\n");
-    let doc = paddock_ci_config::yaml::parse(&ci).unwrap();
+    let (ci, others): (Vec<_>, Vec<_>) = workflows().into_iter().partition(|(name, _)| name == "ci.yml");
+    let ci = &ci[0].1;
+    let doc = paddock_ci_config::yaml::parse(ci).unwrap();
     let value = doc
         .get("env")
         .and_then(|e| e.get_text("PADDOCK_DEV_CI_PACKAGES"))
@@ -109,16 +117,11 @@ fn only_ci_ymls_non_main_runs_are_given_the_ci_tier() {
             "{r}"
         );
     }
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let p = entry.unwrap().path();
-        if p.extension().is_some_and(|e| e == "yml") && p.file_name().unwrap() != "ci.yml" {
-            let text = std::fs::read_to_string(&p).unwrap();
-            assert!(
-                !text.contains("PADDOCK_DEV_CI_PACKAGES"),
-                "{} names the CI tier: only ci.yml hands it out",
-                p.display()
-            );
-        }
+    for (name, text) in others {
+        assert!(
+            !text.contains("PADDOCK_DEV_CI_PACKAGES"),
+            "{name} names the CI tier: only ci.yml hands it out"
+        );
     }
 }
 

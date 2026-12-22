@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import { workflowFiles } from '../conformance/test/lib/workflow.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(root, p), 'utf8');
@@ -122,7 +123,7 @@ describe('the workflow and ci.yml', () => {
     const usesBundleApp = (job) => (job.steps ?? []).some((st) => String(st.uses ?? '').endsWith('/actions/bundle-app'));
     const problems = [];
     let jobs = 0;
-    for (const f of readdirSync(join(root, '.gitea/workflows')).filter((x) => /\.ya?ml$/.test(x))) {
+    for (const f of workflowFiles(root)) {
       const wf = yaml(`.gitea/workflows/${f}`);
       for (const [id, job] of Object.entries(wf.jobs ?? {})) {
         if (!usesBundleApp(job)) continue;

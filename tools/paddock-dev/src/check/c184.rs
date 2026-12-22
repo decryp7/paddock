@@ -379,13 +379,11 @@ mod tests {
     /// Every composite action of this repository (the real tree, not a copy) reads only what it gets.
     #[test]
     fn the_real_actions_read_only_the_contexts_an_action_gets() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut bad = Vec::new();
-        for entry in std::fs::read_dir(&root).unwrap() {
-            let file = entry.unwrap().path().join("action.yml");
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        for (name, text) in crate::ci_files::actions(&root).unwrap() {
             for p in problems(&yaml::parse(&text).unwrap()) {
-                bad.push(format!("{}:{} {}", file.display(), p.line, message(&p)));
+                bad.push(format!("{name}:{} {}", p.line, message(&p)));
             }
         }
         assert_eq!(bad, Vec::<String>::new());

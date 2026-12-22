@@ -16,6 +16,7 @@ modules = [
     "base_ref",
     "cargo_target",
     "child_env",
+    "ci_files",
     "ci_server",
     "cmd_scan",
     "curl_config",

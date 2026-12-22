@@ -52,7 +52,8 @@ runs:
       env:
         PADDOCK_DEV_TOKEN: ${{ inputs.dev-token }}
         PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-    # The caller checks out with fetch-depth 1 on pushes to main (only `git ls-remote` is used: credentials and remote URL).
+    # The caller checks out with fetch-depth 1 on pushes to main (only `git ls-remote` is used: the remote URL, and no credential, as the
+    # repository is public and the checkout leaves no token).
     # Exact-key lookup only: nothing is downloaded. The marker is saved by nightly-mark after a fully green run.
     - id: green
       if: github.event_name == 'schedule' && inputs.nightly-marker == 'true'
@@ -88,7 +89,13 @@ runs:
       run: |
         TAGS=""
         if [ "$EVENT" = push ] && [ "$REF" = "$MAIN_REF" ]; then
-          TAGS=$(git ls-remote --tags origin "refs/tags/$TAG_PATTERN" || true)
+          # Without the list the run proceeds: at worst it tests a commit its tag run tests too. It says so.
+          said=$(mktemp)
+          if ! TAGS=$(git ls-remote --tags origin "refs/tags/$TAG_PATTERN" 2>"$said"); then
+            echo "::warning::plan: the tags of origin could not be listed ($(tail -n 1 "$said")); this run proceeds as if the commit had no tag. Check that the repository can be read without a login."
+            TAGS=""
+          fi
+          rm -f "$said"
         fi
         export TAGS
         out=$(mktemp)

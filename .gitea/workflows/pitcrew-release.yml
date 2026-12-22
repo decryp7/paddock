@@ -32,6 +32,10 @@ on:
         type: boolean
         default: false
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 # A newer push to main supersedes the run still going; a tag has its own ref, so a release is never cancelled by a later push. The group differs from ci.yml's (that
 # one is called below and names this workflow too), or the called workflow would cancel its caller.
 concurrency:
@@ -43,6 +47,9 @@ jobs:
   # the tag run.
   plan:
     name: plan
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -56,6 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 0
       # ./dev's own binary first (ADR 0115): the restore runs before the first ./dev call so the tool is not built from source.
       - uses: ./.gitea/actions/dev-tool-cache
@@ -92,6 +100,9 @@ jobs:
     name: gates
     needs: [plan]
     if: ${{ needs.plan.outputs.run == 'true' && (startsWith(github.ref, 'refs/tags/pitcrew-v') || github.event.inputs.gates == 'true') }}
+    permissions:
+      contents: read
+      actions: read
     uses: ./.gitea/workflows/ci.yml
     with:
       app: pitcrew
@@ -175,11 +186,16 @@ jobs:
     name: installers verdict
     needs: [plan, gates, installers, release]
     if: ${{ always() }}
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.gitea/actions/release-verdict
         with:
           app: pitcrew
