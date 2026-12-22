@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct FsLocks {
     dir: PathBuf,
-    /// How long a holder waits to mark its slot live (see `try_lock`).
-    live_grace: std::time::Duration,
 }
 
 /// A held slot: dropping it unlocks and closes both files ([`HeldLock`]: a program being spawned at that moment holds a copy of
@@ -74,14 +72,7 @@ impl FsLocks {
     pub fn new(root: impl AsRef<Path>) -> FsLocks {
         FsLocks {
             dir: root.as_ref().join("slots"),
-            live_grace: crate::hold::ACQUIRE_GRACE,
         }
-    }
-
-    /// With another wait for a holder to mark its slot live (tests make it nothing).
-    pub fn with_live_grace(mut self, grace: std::time::Duration) -> FsLocks {
-        self.live_grace = grace;
-        self
     }
 
     fn open(&self, path: &Path) -> Result<File, SlotError> {
@@ -221,25 +212,19 @@ impl SlotLocks for FsLocks {
         let Some(lock) = HeldLock::try_lock(file, Mode::Exclusive).map_err(io(&p))? else {
             return Ok(None);
         };
-        // The holder has the slot; it now says so on `sN.live`. A probe holds that file for an instant only, but flock and
-        // LockFileEx let new shared locks in ahead of a waiting exclusive one, so a stream of probes could starve a blocking
-        // `lock()` for good (ER-32): the holder tries for at most ACQUIRE_GRACE and then says so.
+        // The holder has the slot; it now says so on `sN.live`, once, and never waits for it: a busy `sN.live` (a status probe in
+        // flight, or a holder still ending its files) means this slot is not ready, so the lock is let go and the caller takes
+        // the next slot or tries again ([`crate::acquire_preferring`], [`crate::acquire_within`]). No wall-clock bound sits here.
         let live_path = self.file(id, "live");
-        let mut live = None;
-        let got = lock_within(self.live_grace, LIVE_PAUSE, || {
-            let file = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&live_path)?;
-            live = HeldLock::try_lock(file, Mode::Exclusive)?;
-            Ok(live.is_some())
-        })
-        .map_err(io(&live_path))?;
-        let (true, Some(live)) = (got, live) else {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&live_path)
+            .map_err(io(&live_path))?;
+        let Some(live) = HeldLock::try_lock(file, Mode::Exclusive).map_err(io(&live_path))? else {
             return Err(SlotError::LiveBusy {
                 slot: id.to_string(),
-                waited_ms: u64::try_from(self.live_grace.as_millis()).unwrap_or(u64::MAX),
             });
         };
         Ok(Some(FsGuard { lock, _live: live }))
@@ -250,67 +235,16 @@ impl SlotLocks for FsLocks {
     }
 }
 
-const LIVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
-
-/// Calls `attempt` (`Ok(true)`: it took the lock) until it succeeds or `grace` has passed: `Ok(false)` then. It tries once even
-/// with no grace, and an error ends it at once. The pause between tries is a short sleep.
-fn lock_within(
-    grace: std::time::Duration,
-    pause: std::time::Duration,
-    mut attempt: impl FnMut() -> Result<bool, std::io::Error>,
-) -> Result<bool, std::io::Error> {
-    let deadline = std::time::Instant::now() + grace;
-    loop {
-        if attempt()? {
-            return Ok(true);
-        }
-        if std::time::Instant::now() >= deadline {
-            return Ok(false);
-        }
-        std::thread::sleep(pause);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    /// A stream of probes that never lets the holder's lock through must end in an answer, not a wait with no end: the fake lock
-    /// is busy forever and the grace is nothing, so the holder gives up after exactly one try. (A blocking `lock()` hangs here.)
-    #[test]
-    fn a_live_file_that_stays_locked_ends_the_holders_wait() {
-        let mut tries = 0;
-        let got = lock_within(Duration::ZERO, Duration::ZERO, || {
-            tries += 1;
-            Ok(false)
-        })
-        .unwrap();
-        assert!(!got);
-        assert_eq!(tries, 1);
-        // A lock that frees after 50 tries is taken within a long grace, with no sleep in the test.
-        let mut left = 50;
-        let got = lock_within(paddock_testkit::HANG_GUARD, Duration::ZERO, || {
-            left -= 1;
-            Ok(left < 0)
-        })
-        .unwrap();
-        assert!(got);
-        // An error ends it at once.
-        assert!(
-            lock_within(paddock_testkit::HANG_GUARD, Duration::ZERO, || Err(
-                std::io::Error::other("disk")
-            ))
-            .is_err()
-        );
-    }
 
     /// The real files: probes that keep `sN.live` locked make the holder's take end in an error that says so, instead of waiting
     /// for ever (a blocking `lock()` never returns here), and the slot is free again for the next try.
     #[test]
     fn probes_that_keep_the_live_file_locked_end_a_holders_take_with_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let locks = FsLocks::new(dir.path()).with_live_grace(Duration::ZERO);
+        let locks = FsLocks::new(dir.path());
         let s1 = SlotId::new(1).unwrap();
         let _probe = locks
             .live_probe(s1)
