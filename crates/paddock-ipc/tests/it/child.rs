@@ -109,6 +109,27 @@ fn a_child_that_connected_and_is_idle_past_the_start_limit_before_its_hello_is_w
     drop(child);
 }
 
+/// A launch waits for the hello of a child that connected at the hang guard on the peer's clock, not at the 10 s of a general host.
+/// `launch()` itself on a fake clock with a real child that connects and stays silent; judged from the clock's own state. A launch
+/// that listens with another limit, or on another clock, is red here.
+#[test]
+fn a_launch_waits_for_the_hello_of_a_connected_child_at_the_hang_guard() {
+    use paddock_jobs::time::{Clock, FakeClock};
+    let clock = FakeClock::new();
+    let mut s = spec(&["connect-silent"]);
+    s.peer.clock = Arc::new(clock.clone()) as Arc<dyn Clock>;
+    let launched = std::thread::spawn(move || launch(&s, Arc::new(NoCalls)).map(drop));
+    // The precondition: the child has connected and the host's wait for its hello has started on the clock.
+    assert!(
+        clock.wait_for_started(1, HANG_GUARD),
+        "the hello wait started"
+    );
+    clock.advance(Duration::from_secs(30));
+    assert_eq!(clock.pending(), 1, "the hello wait is not due at 30 s");
+    clock.advance(HANG_GUARD);
+    assert_eq!(launched.join().unwrap(), Err(IpcError::Timeout));
+}
+
 /// A connection from a process the host did not start (the child's own child) is refused: the launch passes the pid it started.
 #[test]
 fn a_connection_from_another_process_than_the_started_child_is_refused() {

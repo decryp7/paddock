@@ -687,6 +687,66 @@ fn refusal_error(error: RemoteError) -> IpcError {
     }
 }
 
+#[cfg(test)]
+mod expected_pid_tests {
+    use super::*;
+    use paddock_env::hang_guard::HANG_GUARD;
+    use paddock_jobs::time::FakeClock;
+
+    /// A host on `clock` and a client of it that has connected and been accepted.
+    fn accepted(clock: &FakeClock) -> (Host, Stream, Stream) {
+        let on: Arc<dyn Clock> = Arc::new(clock.clone());
+        let mut host = Host::listen(FrameLimit::default(), ProtocolVersion::UNVERSIONED)
+            .unwrap()
+            .clocked(on, HANG_GUARD);
+        let client = Stream::connect(host.endpoint(), HANG_GUARD).unwrap();
+        let (stream, _) = host.accept_raw(HANG_GUARD).unwrap();
+        (host, stream, client)
+    }
+
+    /// The process this host started is not the one that connected, and the OS does not say who connected (`os_pid` None): the
+    /// pid in the hello is the only evidence, and it is not the expected one.
+    #[test]
+    fn a_hello_from_another_process_than_the_expected_one_is_refused_when_the_os_says_nothing() {
+        let clock = FakeClock::new();
+        let (host, stream, mut client) = accepted(&clock);
+        let hello = Frame::Hello {
+            version: frame::VERSION,
+            protocol: ProtocolVersion::UNVERSIONED,
+            token: *host.token().as_bytes(),
+            pid: std::process::id(),
+        };
+        frame::write_frame(&mut client, &hello, FrameLimit::default()).unwrap();
+        let r = host
+            .authenticator()
+            .authenticate(stream, None, Some(std::process::id() + 1));
+        assert!(matches!(r, Err(IpcError::Auth(_))), "{:?}", r.err());
+    }
+
+    /// The OS names a process other than the expected one: refused before any wait for the hello starts (a silent client is
+    /// never waited for).
+    #[test]
+    fn a_connection_the_os_names_as_another_process_is_refused_before_the_hello_wait() {
+        let clock = FakeClock::new();
+        let (host, stream, _silent) = accepted(&clock);
+        let me = std::process::id();
+        let auth = host.authenticator();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(auth.authenticate(stream, Some(me), Some(me + 1)).map(drop));
+        });
+        // A refusal needs no clock and comes at once; code that waits for the hello first starts a wait on the clock instead.
+        let mut result = None;
+        assert!(paddock_testkit::poll_until_within(HANG_GUARD, || {
+            result = rx.try_recv().ok();
+            result.is_some() || clock.waits_started() >= 1
+        }));
+        assert_eq!(clock.waits_started(), 0, "no hello wait was started");
+        let r = result.expect("refused before any hello wait");
+        assert!(matches!(r, Err(IpcError::Auth(_))), "{r:?}");
+    }
+}
+
 #[cfg(all(test, unix))]
 mod same_account_tests {
     use super::*;

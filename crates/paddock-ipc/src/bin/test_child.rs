@@ -9,6 +9,7 @@
 //! - `slow-start <ms>`: computes (uses CPU) for that long before it connects, then `echo`: a slow start that is working
 //! - `slow-hello <ms>`: connects, stays silent and idle (no CPU) for that long, then says hello: a host starved by a loaded machine
 //!   or a child that is not scheduled for a while is slow, not stalled
+//! - `connect-silent`: connects and never says hello; its lifeline ends it when the host's end of its standard input closes
 //! - `relay`: starts a child of its own (`slow-start 0`) with its bootstrap: the connection comes from a process the host did not
 //!   start, so the host must refuse it
 //! - `wrong-token`: connects with a token of its own; exits 0 when refused
@@ -219,6 +220,13 @@ fn main() {
                 Ok(Frame::Welcome { .. }) => park_forever(),
                 _ => std::process::exit(2),
             }
+        }
+        "connect-silent" => {
+            use paddock_ipc::endpoint::Stream;
+            let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
+            let _stream = Stream::connect(&b.endpoint, std::time::Duration::from_secs(60)).unwrap();
+            child::lifeline();
+            park_forever();
         }
         "relay" => {
             use std::io::Write;

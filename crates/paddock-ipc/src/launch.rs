@@ -322,9 +322,9 @@ fn start_host(spec: &ChildSpec) -> Result<Host, IpcError> {
 }
 
 /// Starts the child of `spec`, writes its bootstrap, and waits for it to connect: until it exits, or makes no progress for
-/// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. The same judge is asked
-/// while the connected child's hello is awaited, so only a child that never answers waits out the hang guard (300 s); a connection from
-/// another process is refused at once. On any failure the child's tree is ended.
+/// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. Once it has connected, only
+/// the hang guard (300 s) bounds its hello; a child that exits ends the wait. A connection from another process is refused at once.
+/// On any failure the child's tree is ended.
 pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcError> {
     let mut host = start_host(spec)?;
     let mut cmd = paddock_proc::command(&spec.program);
@@ -535,35 +535,5 @@ mod tests {
         let m = message(bootstrap_failure("p", &denied));
         assert!(m.contains("did not take its bootstrap"), "{m}");
         assert!(!m.contains("exited"), "{m}");
-    }
-
-    /// A launch's host waits for a connected child's hello at the hang guard on the peer's clock, not at the 10 s of a general host
-    /// (P1-1). Judged from the fake clock's own state: the hello wait is one wait of the watchdog, still pending long after the
-    /// general limit.
-    #[test]
-    fn the_hello_wait_of_a_launch_is_the_hang_guard_not_the_general_limit() {
-        use crate::endpoint::Stream;
-        use crate::handshake::HANDSHAKE_TIMEOUT;
-        let clock = paddock_jobs::time::FakeClock::new();
-        let mut spec = ChildSpec::new("unused", "the test child");
-        spec.peer.clock = Arc::new(clock.clone());
-        let mut host = start_host(&spec).unwrap();
-        let client = Stream::connect(host.endpoint(), HANG_GUARD).unwrap();
-        let (accepted, _) = host.accept_raw(HANG_GUARD).unwrap();
-        let auth = host.authenticator();
-        let ended = std::thread::spawn(move || auth.authenticate(accepted, None, None).map(drop));
-        assert!(
-            clock.wait_for_started(1, HANG_GUARD),
-            "the hello wait started"
-        );
-        clock.advance(HANDSHAKE_TIMEOUT * 3);
-        assert_eq!(
-            clock.pending(),
-            1,
-            "the hello wait is not due at the general limit"
-        );
-        clock.advance(HANG_GUARD);
-        assert_eq!(ended.join().unwrap(), Err(IpcError::Timeout));
-        drop(client);
     }
 }
