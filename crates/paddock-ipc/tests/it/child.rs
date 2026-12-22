@@ -97,6 +97,49 @@ fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
     assert_eq!(child.peer().call(b"hi".to_vec(), T).unwrap(), b"hi");
 }
 
+/// A child that connected and then stays idle for longer than the start limit before its hello (a loaded machine does not schedule
+/// it) is waited for: after the connect only the hang guard bounds the hello, and a child that exits closes the socket
+/// (round 3 review, P1-1: the start judge called it stalled 2 s after it had connected).
+#[test]
+fn a_child_that_connected_and_is_idle_past_the_start_limit_before_its_hello_is_waited_for() {
+    drop(launch(&spec(&["exit"]), Arc::new(NoCalls)));
+    let mut s = spec(&["slow-hello", "3500"]);
+    s.start_timeout = Duration::from_secs(2); // conformance: expiry-under-test — the limit is shorter than the child's idle time; only the hang guard may end the hello
+    let child = launch(&s, Arc::new(NoCalls)).expect("a connected idle child is not a stalled one");
+    drop(child);
+}
+
+/// A launch waits for the hello of a child that connected at the hang guard on the peer's clock, not at the 10 s of a general host.
+/// `launch()` itself on a fake clock with a real child that connects and stays silent; judged from the clock's own state. A launch
+/// that listens with another limit, or on another clock, is red here.
+#[test]
+fn a_launch_waits_for_the_hello_of_a_connected_child_at_the_hang_guard() {
+    use paddock_jobs::time::{Clock, FakeClock};
+    let clock = FakeClock::new();
+    let mut s = spec(&["connect-silent"]);
+    s.peer.clock = Arc::new(clock.clone()) as Arc<dyn Clock>;
+    let launched = std::thread::spawn(move || launch(&s, Arc::new(NoCalls)).map(drop));
+    // The precondition: the child has connected and the host's wait for its hello has started on the clock.
+    assert!(
+        clock.wait_for_started(1, HANG_GUARD),
+        "the hello wait started"
+    );
+    clock.advance(Duration::from_secs(30));
+    assert_eq!(clock.pending(), 1, "the hello wait is not due at 30 s");
+    clock.advance(HANG_GUARD);
+    assert_eq!(launched.join().unwrap(), Err(IpcError::Timeout));
+}
+
+/// A connection from a process the host did not start (the child's own child) is refused: the launch passes the pid it started.
+#[test]
+fn a_connection_from_another_process_than_the_started_child_is_refused() {
+    match launch(&spec(&["relay"]), Arc::new(NoCalls)) {
+        Err(IpcError::Auth(m)) => assert!(m.contains("process"), "{m}"),
+        Err(e) => panic!("{e:?}"),
+        Ok(_) => panic!("launched a connection from a process the host did not start"),
+    }
+}
+
 /// A child that spins without ever connecting is ended in seconds by the spin limit, not at the hang guard: the limit is a CPU
 /// budget read from the product's config (`start_spin`), which load does not inflate.
 #[test]

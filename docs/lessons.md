@@ -523,6 +523,9 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   another thread's short wait (a finished call's timer, its token already cancelled) bumps the count, the test advances
   before the wait it meant exists, and that wait never ends (plugin-host hang, CI run 6319; reproduced 1 in 192 under
   CPU stress, 0 in 384 with `FakeClock::wait_for_pending`).
+  A count of pending waits is fooled too when the product gains a wait on the same clock (CI run 11672, 2026-12-22: the launch's
+  hello wait moved onto the peer's clock, the test spent its advances on it before the Describe wait existed, and hung for the
+  runner's 900 s): name the wait by its limit (`FakeClock::wait_for_pending_due_in`) while a child is still starting.
 - WebKit (Safari, and WKWebView in the macOS apps) is a different engine, and its failures are macOS bugs, not test noise.
   (1) It has only `-webkit-user-select`: the unprefixed property is a separate one it ignores, so a rule that says only
   `user-select: text` cannot opt back in under the shell's `-webkit-user-select: none`; every rule sets both
