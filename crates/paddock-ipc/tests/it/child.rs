@@ -98,15 +98,17 @@ fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
     assert_eq!(child.peer().call(b"hi".to_vec(), T).unwrap(), b"hi");
 }
 
-/// A child that connected and then stays idle for longer than the start limit before its hello (a loaded machine does not schedule
-/// it) is waited for: after the connect only the hang guard bounds the hello, and a child that exits closes the socket
-/// (round 3 review, P1-1: the start judge called it stalled 2 s after it had connected).
+/// A child that connected is not judged as a start any more: only the hang guard bounds its hello, and a child that exits closes the
+/// socket (round 3 review, P1-1: the start judge called it stalled 2 s after it had connected). Shown with the judge's CPU budget,
+/// not its idle limit: the child uses the budget up only after it has connected, so a loaded machine, which can hold a child off the
+/// CPU for seconds before it connects, cannot turn this red.
 #[test]
-fn a_child_that_connected_and_is_idle_past_the_start_limit_before_its_hello_is_waited_for() {
-    drop(launch(&spec(&["exit"]), Arc::new(NoCalls)));
-    let mut s = spec(&["slow-hello", "3500"]);
-    s.start_timeout = Duration::from_secs(2); // conformance: expiry-under-test — the limit is shorter than the child's idle time; only the hang guard may end the hello
-    let child = launch(&s, Arc::new(NoCalls)).expect("a connected idle child is not a stalled one");
+fn a_child_that_connected_and_uses_up_the_start_budget_before_its_hello_is_waited_for() {
+    let mut s = spec(&["busy-hello", "3000"]);
+    // clock: expires — a budget of CPU time, not of the clock: the child uses it up between its connect and its hello
+    s.start_spin = Some(Duration::from_secs(1)); // conformance: expiry-under-test — the budget is less than the child's work; only the hang guard may end the hello
+    let child =
+        launch(&s, Arc::new(NoCalls)).expect("a connected working child is not a stalled one");
     drop(child);
 }
 
