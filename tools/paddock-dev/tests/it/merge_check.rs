@@ -62,8 +62,35 @@ impl Repo {
 
     fn git(&self, args: &[&str]) -> String {
         let out = self.cmd("git").arg("-c").arg("commit.gpgsign=false").args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}{}",
+            String::from_utf8_lossy(&out.stderr),
+            self.vanished_note()
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// What a failed git start names about the repository's own folders, so a folder that something else removed under a live test
+    /// (CI job 85724, 2026-12-22: `unable to create temporary file`) says which one went and what its parent still holds. Reads only.
+    fn vanished_note(&self) -> String {
+        let (root, objects) = (self.path(), self.path().join(".git/objects"));
+        let held = |p: &Path| match fs::read_dir(p) {
+            Ok(rd) => {
+                let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                names.sort();
+                names.truncate(40);
+                format!("{names:?}")
+            }
+            Err(e) => format!("unreadable ({e})"),
+        };
+        let parent = root.parent().map_or_else(|| "no parent".to_string(), held);
+        format!(
+            "\nrepository folder exists: {}; .git exists: {}; .git/objects exists: {}; the folder's parent holds (first 40): {parent}",
+            root.exists(),
+            root.join(".git").exists(),
+            objects.exists()
+        )
     }
 
     fn write(&self, file: &str, text: &str) {
