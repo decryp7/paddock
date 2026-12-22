@@ -97,6 +97,11 @@ export interface Reads {
    * error or a pending load ends as `'loaded'`, the self-retry stops, and a read still running is dropped (it is older).
    */
   received(): void;
+  /**
+   * The store no longer wants the state (the user disconnected its source): the self-retry stops and a read still running
+   * is dropped. A pending load or an error becomes `'idle'`; what was loaded stays loaded. `load` starts again.
+   */
+  stop(): void;
 }
 
 /** The slice of a store the control needs. */
@@ -113,7 +118,7 @@ export function readControl(store: StatusStore, clock: ReadRetryClock | null, de
   return {
     define<T>(spec: ReadSpec<T>): Reads {
       const spacing = spec.eventSpacingMs ?? READ_RETRY_EVENT_SPACING_MS;
-      /** Counts reads; a read that finishes after a newer one started (or after `received`) is dropped. */
+      /** Counts reads; a read that finishes after a newer one started (or after `received` or `stop`) is dropped. */
       let generation = 0;
       /** The generation of the re-read in flight, or null: only a re-read of the current generation blocks another. */
       let refreshing: number | null = null;
@@ -224,6 +229,11 @@ export function readControl(store: StatusStore, clock: ReadRetryClock | null, de
           if (store.requestStatus() === 'loaded') return;
           stopRetrying();
           patchState(store, { requestStatus: 'loaded' });
+        },
+        stop(): void {
+          generation++;
+          stopRetrying();
+          if (store.requestStatus() !== 'loaded') patchState(store, { requestStatus: 'idle' });
         },
       };
     },

@@ -1,6 +1,7 @@
-import { provideZonelessChangeDetection, type ProviderToken, type Signal } from '@angular/core';
+import { type ProviderToken, type Signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { SHELL_PORTS } from '@decryp7/paddock-ui/shell';
+import { signalStore, withHooks } from '@ngrx/signals';
+import { LIVE_TRANSPORT, MemoryLiveTransport, withLiveFeed } from '@decryp7/paddock-ui/live';
 import { MemoryUpdatesBackend, UpdatesBackend, UpdatesStore } from '@decryp7/paddock-ui/shell/about';
 import { ChannelsBackend, ChannelsStore, MemoryChannelsBackend } from '@decryp7/paddock-ui/shell/channels';
 import { DiagnosticsBackend, DiagnosticsStore, MemoryDiagnosticsBackend } from '@decryp7/paddock-ui/shell/diagnostics';
@@ -23,7 +24,8 @@ import { MemorySetupBackend, SetupBackend, SetupStore } from '@decryp7/paddock-u
 import { MemoryStorageBackend, StorageBackend, StorageStore } from '@decryp7/paddock-ui/shell/storage';
 import { READ_RETRY_CLOCK, type RequestStatus } from '@decryp7/paddock-ui/shell/store';
 import { ActivityBackend, ActivityStore, MemoryActivityBackend } from '@decryp7/paddock-ui/shell/undo';
-import { FakeClock, RecordingShellPorts } from './shell-testing';
+import { AssistantBackend, AssistantStore, MemoryAssistantBackend } from '@decryp7/paddock-ui/workbench/assistant';
+import { FakeClock, provideShellTesting } from './shell-testing';
 
 // ADR 0058: every store that uses `withRequestStatus` declares what happens after a failed read, and this spec holds each
 // declaration to the store's behaviour. A store that reads engine state (`retry: true`) leaves an error on its own: its
@@ -86,6 +88,20 @@ interface RetryCase {
 interface PlainCase {
   readonly retry: false;
   readonly kind: 'permanent' | 'temporary';
+}
+
+/** A window's store over the live feed (`withLiveFeed` is a feature, so the spec needs a store that uses it). */
+const LiveFeedStore = signalStore(
+  withLiveFeed<{ count: number }, unknown>({ channel: 'overview', empty: { count: 0 }, apply: (s) => s }),
+  withHooks({ onInit: (store) => void store.connectLive() }),
+);
+const liveSnapshot = { kind: 'snapshot', seq: 1, state: { count: 1 }, link: { state: 'connected' } };
+
+/** The live transport's memory backend with a snapshot to answer. */
+function liveTransport(): MemoryLiveTransport {
+  const transport = new MemoryLiveTransport();
+  transport.setSnapshot('overview', () => Promise.resolve(liveSnapshot));
+  return transport;
 }
 
 const cases: Readonly<Record<string, RetryCase | PlainCase>> = {
@@ -214,9 +230,23 @@ const cases: Readonly<Record<string, RetryCase | PlainCase>> = {
     event: { listen: 'listen', carries: 'snapshot', payload: async (b) => ({ status: await call(b, 'status'), error: null }) },
   },
   'shell/startup/src/recovery.store.ts': { retry: false, kind: 'permanent' },
-  'workbench/assistant/src/assistant.store.ts': { retry: false, kind: 'temporary' },
+  'workbench/assistant/src/assistant.store.ts': {
+    retry: true,
+    store: AssistantStore,
+    port: AssistantBackend,
+    backend: () => new MemoryAssistantBackend(),
+    read: 'info',
+    event: { listen: 'listen', carries: 'change', payload: () => ({ conversationId: 'c1', seq: 1, type: 'started', title: 'A question' }) },
+  },
   'workbench/palette/src/palette.store.ts': { retry: false, kind: 'permanent' },
-  'live/src/live-feed.store.ts': { retry: false, kind: 'temporary' },
+  'live/src/live-feed.store.ts': {
+    retry: true,
+    store: LiveFeedStore,
+    port: LIVE_TRANSPORT,
+    backend: liveTransport,
+    read: 'snapshot',
+    event: { listen: 'listen', carries: 'snapshot', payload: () => liveSnapshot },
+  },
   'view/src/view.store.ts': { retry: false, kind: 'permanent' },
 };
 
@@ -226,8 +256,9 @@ async function failedFirst(c: RetryCase) {
   const payload = c.event ? await c.event.payload(backend) : undefined;
   let handler: ((payload: unknown) => void) | undefined;
   if (c.event) {
-    vi.spyOn(backend, c.event.listen).mockImplementation((h: unknown) => {
-      handler = h as (payload: unknown) => void;
+    vi.spyOn(backend, c.event.listen).mockImplementation((...args: unknown[]) => {
+      // The handler comes last (a live feed names its channel first).
+      handler = args.at(-1) as (payload: unknown) => void;
       return Promise.resolve(() => undefined);
     });
   }
@@ -235,12 +266,11 @@ async function failedFirst(c: RetryCase) {
   const clock = new FakeClock(1_000);
   TestBed.configureTestingModule({
     providers: [
-      provideZonelessChangeDetection(),
+      ...provideShellTesting(),
       c.store,
       { provide: c.port, useValue: backend },
       { provide: READ_RETRY_CLOCK, useValue: clock },
       { provide: JOBS_CLOCK, useValue: clock },
-      { provide: SHELL_PORTS, useValue: new RecordingShellPorts() },
     ],
   });
   const store = TestBed.inject(c.store);

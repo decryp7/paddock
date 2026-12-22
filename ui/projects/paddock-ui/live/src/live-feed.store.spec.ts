@@ -1,6 +1,8 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { signalStore } from '@ngrx/signals';
+import { READ_RETRY_CLOCK } from '@decryp7/paddock-ui/shell/store';
+import { FakeClock } from '@decryp7/paddock-ui/shell/testing';
 import { LIVE_CONVERSATION } from '../generated/live-fixtures';
 import type { LiveFrame, LiveLink } from './fold';
 import { withLiveFeed } from './live-feed.store';
@@ -36,8 +38,20 @@ function held() {
 function setup(answer: () => Promise<unknown> = () => Promise.resolve(snapshot(0))) {
   const transport = new MemoryLiveTransport();
   transport.setSnapshot('overview', answer);
-  TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection(), { provide: LIVE_TRANSPORT, useValue: transport }, OverviewStore] });
-  return { transport, store: TestBed.inject(OverviewStore) };
+  const clock = new FakeClock();
+  TestBed.configureTestingModule({
+    providers: [provideZonelessChangeDetection(), { provide: LIVE_TRANSPORT, useValue: transport }, { provide: READ_RETRY_CLOCK, useValue: clock }, OverviewStore],
+  });
+  return { transport, clock, store: TestBed.inject(OverviewStore) };
+}
+
+/** A connected store whose first snapshot failed; `up` makes the next one answer. */
+async function down(next: LiveFrame<Overview, Change> = snapshot(3)) {
+  let fail = true;
+  const made = setup(() => (fail ? Promise.reject(new Error('the server is gone')) : Promise.resolve(next)));
+  await made.store.connectLive();
+  expect(made.store.requestError()).toBe('the server is gone');
+  return { ...made, up: () => void (fail = false) };
 }
 
 describe('withLiveFeed', () => {
@@ -49,8 +63,7 @@ describe('withLiveFeed', () => {
     expect(store.liveStale()).toBe(true);
     const connecting = store.connectLive();
     expect(store.isLoading()).toBe(true);
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(h.asks).toHaveLength(1));
     expect(transport.listenerCount('overview')).toBe(1);
     h.asks[0]?.resolve(snapshot(4, { memory: 5, events: ['a'], count: 1 }));
     await connecting;
@@ -117,8 +130,7 @@ describe('withLiveFeed', () => {
     const h = held();
     const { transport, store } = setup(h.answer);
     const connecting = store.connectLive();
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(h.asks).toHaveLength(1));
     transport.push('overview', snapshot(10, { ...empty, count: 10 }));
     expect(store.liveSeq()).toBe(10);
     h.asks[0]?.resolve(snapshot(6, { ...empty, count: 6 }));
@@ -201,5 +213,166 @@ describe('withLiveFeed', () => {
     finish(stop);
     await connecting;
     expect(stop).toHaveBeenCalledTimes(1);
+    expect(transport.snapshotCalls).toHaveLength(0);
+  });
+
+  it('ignores a frame that arrives after a disconnect while the listen still runs', async () => {
+    const { transport, clock, store } = setup(() => Promise.reject(new Error('the server is gone')));
+    let push: (payload: unknown) => void = () => undefined;
+    vi.spyOn(transport, 'listen').mockImplementation((_channel, onFrame) => {
+      push = onFrame;
+      return new Promise(() => undefined);
+    });
+    void store.connectLive();
+    store.disconnectLive();
+    push(bump(1));
+    push(bump(5));
+    expect(transport.snapshotCalls).toHaveLength(0);
+    expect(store.live()).toEqual(empty);
+    expect(store.requestStatus()).toBe('idle');
+    clock.advance(75_000);
+    expect(transport.snapshotCalls).toHaveLength(0);
+    expect(clock.ticking).toBe(0);
+  });
+
+  it('asks again on its own after a failed snapshot, and loads once the server answers', async () => {
+    const { transport, clock, store, up } = await down();
+    up();
+    clock.advance(1_999);
+    expect(transport.snapshotCalls).toHaveLength(1);
+    clock.advance(1);
+    await vi.waitFor(() => expect(store.isLoaded()).toBe(true));
+    expect(store.liveSeq()).toBe(3);
+    expect(transport.snapshotCalls).toHaveLength(2);
+    expect(transport.listenerCount('overview')).toBe(1);
+    expect(clock.ticking).toBe(0);
+  });
+
+  it('keeps the error while the snapshot goes on failing, and Retry asks at once', async () => {
+    const { transport, clock, store, up } = await down();
+    for (const [n, delay] of [2_000, 4_000, 8_000, 15_000].entries()) {
+      clock.advance(delay);
+      await vi.waitFor(() => expect(transport.snapshotCalls).toHaveLength(n + 2));
+      expect(store.requestError()).toBe('the server is gone');
+      await vi.waitFor(() => expect(clock.ticking).toBe(1));
+    }
+    up();
+    await store.resyncLive();
+    expect(store.isLoaded()).toBe(true);
+    expect(clock.ticking).toBe(0);
+  });
+
+  it('listens again on its own after a listen that failed, once, and then follows the feed', async () => {
+    const { transport, clock, store } = setup(() => Promise.resolve(snapshot(1)));
+    const listen = vi.spyOn(transport, 'listen').mockRejectedValueOnce(new Error('no events'));
+    await store.connectLive();
+    expect(store.requestError()).toBe('no events');
+    expect(transport.snapshotCalls).toHaveLength(0);
+    clock.advance(2_000);
+    await vi.waitFor(() => expect(store.isLoaded()).toBe(true));
+    expect(listen).toHaveBeenCalledTimes(2);
+    expect(transport.listenerCount('overview')).toBe(1);
+    transport.push('overview', bump(2));
+    expect(store.live().count).toBe(1);
+  });
+
+  it('a Retry while a listen still runs starts no second listener', async () => {
+    const { transport, clock, store } = setup(() => Promise.resolve(snapshot(1)));
+    const finish: ((stop: () => void) => void)[] = [];
+    const listen = vi
+      .spyOn(transport, 'listen')
+      .mockRejectedValueOnce(new Error('no events'))
+      .mockImplementation(() => new Promise((resolve) => finish.push(resolve)));
+    await store.connectLive();
+    clock.advance(2_000);
+    await vi.waitFor(() => expect(finish).toHaveLength(1));
+    const retry = store.resyncLive();
+    finish[0]?.(() => undefined);
+    await retry;
+    expect(store.isLoaded()).toBe(true);
+    expect(listen).toHaveBeenCalledTimes(2);
+  });
+
+  it('a pushed snapshot ends the error without a read', async () => {
+    const { transport, clock, store } = await down();
+    transport.push('overview', snapshot(5, { ...empty, count: 5 }));
+    expect(store.isLoaded()).toBe(true);
+    expect(store.live().count).toBe(5);
+    expect(clock.ticking).toBe(0);
+    expect(transport.snapshotCalls).toHaveLength(1);
+  });
+
+  it('asks again when a gap follows a pushed snapshot that overtook the first load', async () => {
+    const h = held();
+    const { transport, store } = setup(h.answer);
+    const connecting = store.connectLive();
+    await vi.waitFor(() => expect(h.asks).toHaveLength(1));
+    transport.push('overview', snapshot(10));
+    transport.push('overview', bump(12));
+    await vi.waitFor(() => expect(h.asks).toHaveLength(2));
+    h.asks[0]?.resolve(snapshot(6));
+    await connecting;
+    h.asks[1]?.resolve(snapshot(12, { ...empty, count: 12 }));
+    await vi.waitFor(() => expect(store.isLoaded()).toBe(true));
+    expect(store.live().count).toBe(12);
+  });
+
+  it('frames that arrive while in error start one read, then wait: a busy feed never hammers a server that fails', async () => {
+    const { transport, clock, store } = await down();
+    for (const n of [5, 6, 7]) transport.push('overview', bump(n));
+    await vi.waitFor(() => expect(clock.ticking).toBe(1));
+    expect(transport.snapshotCalls).toHaveLength(2);
+    for (const n of [8, 9]) transport.push('overview', bump(n));
+    expect(transport.snapshotCalls).toHaveLength(2);
+    expect(store.isLoading()).toBe(false);
+    expect(store.requestError()).toBe('the server is gone');
+  });
+
+  it('asks nothing after a disconnect while in error, and connects again when asked', async () => {
+    const { transport, clock, store, up } = await down();
+    store.disconnectLive();
+    expect(clock.ticking).toBe(0);
+    expect(store.requestStatus()).toBe('idle');
+    clock.advance(120_000);
+    expect(transport.snapshotCalls).toHaveLength(1);
+    expect(transport.listenerCount('overview')).toBe(0);
+    up();
+    await store.connectLive();
+    expect(store.isLoaded()).toBe(true);
+    expect(transport.listenerCount('overview')).toBe(1);
+  });
+
+  it('drops an answer that arrives after a disconnect, and a new connection does not wait for it', async () => {
+    const h = held();
+    const { store } = setup(h.answer);
+    const first = store.connectLive();
+    await vi.waitFor(() => expect(h.asks).toHaveLength(1));
+    store.disconnectLive();
+    const second = store.connectLive();
+    await vi.waitFor(() => expect(h.asks).toHaveLength(2));
+    h.asks[0]?.resolve(snapshot(9));
+    await first;
+    expect(store.liveSeq()).toBe(0);
+    h.asks[1]?.resolve(snapshot(2));
+    await second;
+    expect(store.liveSeq()).toBe(2);
+    expect(store.isLoaded()).toBe(true);
+  });
+
+  it('a resync without a connection reads and does not listen', async () => {
+    const { transport, store } = setup(() => Promise.resolve(snapshot(3)));
+    await store.resyncLive();
+    expect(store.liveSeq()).toBe(3);
+    expect(transport.listenerCount('overview')).toBe(0);
+    await store.connectLive();
+    expect(transport.listenerCount('overview')).toBe(1);
+  });
+
+  it('asks nothing after the store is destroyed', async () => {
+    const { transport, clock } = await down();
+    TestBed.resetTestingModule();
+    expect(clock.ticking).toBe(0);
+    clock.advance(120_000);
+    expect(transport.snapshotCalls).toHaveLength(1);
   });
 });
