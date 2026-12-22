@@ -67,11 +67,34 @@ fn what_is_written_is_read_back_and_written_the_same_again() {
     assert!(text.contains("\ncleared = { head = \"98ecb7f4f8\", review = \"review.md\", at = 2026-03-02T09:00:00+08:00 }\n"), "{text}");
 }
 
+/// The next write would lose any comment but the tool's own first line, so it is refused, wherever it stands.
 #[test]
-fn the_first_lines_may_be_a_comment_and_strings_may_hold_the_sign() {
-    let text = "# mine\nformat = 1 # one\n\n[[entry]]\nid = 1\ntitle = \"no # comment\"\nstate = \"next\"\nadded = 2026-03-02\nnote = '''\n# not one either\n'''\n";
-    let read = parse("roadmap.toml", text).unwrap();
+fn only_the_tools_own_first_line_is_a_comment_and_strings_may_hold_the_sign() {
+    let body = "[[entry]]\nid = 1\ntitle = \"no # comment\"\nstate = \"next\"\nadded = 2026-03-02\nnote = '''\n# not one either\n'''\n";
+    let own = render(&[]);
+    let read = parse("roadmap.toml", &format!("{own}\n{body}")).unwrap();
     assert_eq!(read[0].0, 4, "the line its table begins on");
+    for (text, line) in [
+        (format!("# mine\nformat = 1\n{body}"), 1),
+        (format!("{own}# mine\n{body}"), 3),
+        (format!("format = 1 # one\n{body}"), 1),
+    ] {
+        let no = parse("roadmap.toml", &text).unwrap_err();
+        assert!(
+            no.line == Some(line) && no.next.contains("`note`"),
+            "{no}\n{text}"
+        );
+    }
+}
+
+/// A later version adds commands for questions; the word is part of the format, so this version reads such a file.
+#[test]
+fn a_question_is_read_and_written_back() {
+    let mut e = entry(1, State::Next);
+    e.kind = devkit_roadmap::Kind::Question;
+    let text = render(&[e.clone()]);
+    assert!(text.contains("kind = \"question\""), "{text}");
+    assert_eq!(parse("roadmap.toml", &text).unwrap()[0].1, e);
 }
 
 /// Every fault names its line: the table is `(what is written instead, the line, a word of the message)`.
@@ -86,9 +109,9 @@ fn a_fault_names_its_line_and_the_next_step() {
         (good.replace("\"a\"", "\"a"), Some(5), ""),
         (good.replace("added = 2026-03-02\n", ""), Some(3), "added"),
         (
-            good.replace("state", "kind = \"question\"\nstate"),
+            good.replace("state", "kind = \"idea\"\nstate"),
             Some(6),
-            "question",
+            "idea",
         ),
         (format!("{good}# a comment\n"), Some(8), "comment"),
         (good.replace("id = 1", "id = 1 # first"), Some(4), "comment"),

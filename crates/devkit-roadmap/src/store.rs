@@ -83,6 +83,8 @@ pub enum Push {
     Done,
     /// This folder's branch has no server branch.
     NoServer,
+    /// The changes are only here, in a repository that holds other work too: a push would send that work with them.
+    Shared,
     /// This many commits are only here, and why the push did not take them.
     Behind(usize, String),
 }
@@ -93,6 +95,10 @@ impl Push {
         match self {
             Push::Done => "all changes pushed".into(),
             Push::NoServer => "no server branch: the changes are only here".into(),
+            Push::Shared => format!(
+                "not pushed: the roadmap is a folder of the project, so its changes go with the next push of {}",
+                folder.display()
+            ),
             Push::Behind(n, why) => {
                 let (change, are) = if *n == 1 {
                     ("change", "is")
@@ -366,7 +372,7 @@ impl Store {
         read_file(&self.folder.join(NOTES_FOLDER).join(format!("{id}.md")))
     }
 
-    /// Pushes what is not on the server yet. A push that fails is no error of the change: it says how many changes wait.
+    /// Pushes what is not on the server yet, when the folder is the top of its own repository ([`Push::Shared`] else). A push that fails is no error of the change: it says how many changes wait.
     pub fn push(&self) -> Push {
         let waiting = self.waiting();
         if !matches!(waiting, Push::Behind(..)) {
@@ -388,6 +394,7 @@ impl Store {
         match self.git(&["rev-list", "--count", "@{upstream}..HEAD"]) {
             Ok(n) => match n.trim().parse() {
                 Ok(0) => Push::Done,
+                Ok(_) if !self.prefix.is_empty() => Push::Shared,
                 Ok(n) => Push::Behind(n, String::new()),
                 Err(_) => Push::NoServer,
             },
@@ -629,10 +636,10 @@ impl Store {
     fn commit(&self, files: &[String], what: &str, even_empty: bool) -> Result<(), Error> {
         let what: String = what.chars().take(MOST_IN_A_SUBJECT).collect();
         let message = format!("chore(roadmap): {what}");
-        let run = |first: &[&str]| {
+        let run = |first: &[&str], files: &[&str]| {
             let mut args = first.to_vec();
             args.push("--");
-            args.extend(files.iter().map(String::as_str));
+            args.extend(files);
             self.git(&args).map_err(|why| {
                 failed(
                     format!("git did not commit the change ({why})"),
@@ -641,12 +648,21 @@ impl Store {
             })
         };
         // Only a new file's name is staged, never a content: when the commit fails and the files are put back, nothing is left behind.
-        run(&["add", "--intent-to-add"])?;
+        // One that was removed has no name to stage, and git refuses to look for it.
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let there: Vec<&str> = files
+            .iter()
+            .copied()
+            .filter(|f| self.folder.join(f).exists())
+            .collect();
+        if !there.is_empty() {
+            run(&["add", "--intent-to-add"], &there)?;
+        }
         let mut commit = vec!["commit", "--quiet", "--only", "-m", &message];
         if even_empty {
             commit.push("--allow-empty");
         }
-        run(&commit).map(|_| ())
+        run(&commit, &files).map(|_| ())
     }
 }
 

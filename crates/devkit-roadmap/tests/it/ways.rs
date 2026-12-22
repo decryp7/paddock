@@ -1,0 +1,364 @@
+//! Every state has a way out. One table over every situation an entry can be in and every event, so that a new state or event that leaves
+//! an entry behind goes red here (the class: a state that nobody corrects).
+
+use crate::common::{MONDAY, entry, map, now, with_branch};
+use devkit_roadmap::{
+    Blind, Clearance, Entry, Filter, Kind, Landing, Limits, Refusal, Roadmap, Settings, Stand,
+    StartAs, State, overview,
+};
+
+const ONE: Limits = Limits {
+    building: 1,
+    review: 1,
+};
+
+/// Where entry 1 can stand, with what is around it.
+const SITUATIONS: [&str; 13] = [
+    "inbox",
+    "next",
+    "heading",
+    "judge",
+    "building",
+    "no branch",
+    "ready",
+    "review",
+    "landing",
+    "landed",
+    "parked",
+    "done",
+    "dropped",
+];
+
+const EVENTS: [&str; 13] = [
+    "start",
+    "hand-back",
+    "cleared",
+    "back",
+    "done",
+    "to inbox",
+    "to next",
+    "to parked",
+    "to dropped",
+    "one branch landed",
+    "all branches landed",
+    "landing stopped",
+    "the rest of its work is finished",
+];
+
+/// What each event makes of each situation, in the order of [`EVENTS`]; `-` is a refusal or no change. The entry has two branches.
+const TABLE: [(&str, [&str; 13]); 13] = [
+    (
+        "inbox",
+        [
+            "building", "-", "-", "-", "done", "-", "next", "parked", "dropped", "-", "-", "-", "-",
+        ],
+    ),
+    (
+        "next",
+        [
+            "building", "-", "-", "-", "done", "inbox", "-", "parked", "dropped", "-", "-", "-",
+            "-",
+        ],
+    ),
+    (
+        "heading",
+        [
+            "building", "-", "-", "-", "done", "inbox", "-", "parked", "dropped", "-", "-", "-",
+            "judge",
+        ],
+    ),
+    (
+        "judge",
+        [
+            "building", "-", "-", "-", "done", "inbox", "-", "parked", "dropped", "-", "-", "-",
+            "-",
+        ],
+    ),
+    (
+        "building",
+        [
+            "-", "review", "-", "-", "done", "inbox", "next", "parked", "dropped", "-", "done",
+            "-", "-",
+        ],
+    ),
+    (
+        "no branch",
+        [
+            "building", "review", "-", "-", "done", "inbox", "next", "parked", "dropped", "-", "-",
+            "-", "-",
+        ],
+    ),
+    (
+        "ready",
+        [
+            "building", "-", "-", "building", "done", "inbox", "next", "parked", "dropped", "-",
+            "done", "-", "-",
+        ],
+    ),
+    (
+        "review",
+        [
+            "building", "-", "landing", "building", "done", "inbox", "next", "parked", "dropped",
+            "-", "done", "-", "-",
+        ],
+    ),
+    (
+        "landing",
+        [
+            "building", "-", "-", "building", "done", "inbox", "next", "parked", "dropped",
+            "review", "done", "-", "-",
+        ],
+    ),
+    (
+        "landed",
+        [
+            "building",
+            "-",
+            "-",
+            "no branch",
+            "done",
+            "inbox",
+            "next",
+            "parked",
+            "dropped",
+            "-",
+            "-",
+            "-",
+            "-",
+        ],
+    ),
+    (
+        "parked",
+        [
+            "building", "-", "-", "-", "done", "inbox", "next", "-", "dropped", "-", "-", "-", "-",
+        ],
+    ),
+    (
+        "done",
+        [
+            "-", "-", "-", "-", "-", "inbox", "next", "parked", "dropped", "-", "-", "-", "-",
+        ],
+    ),
+    (
+        "dropped",
+        [
+            "-", "-", "-", "-", "done", "inbox", "next", "parked", "-", "-", "-", "-", "-",
+        ],
+    ),
+];
+
+fn clearance() -> Clearance {
+    Clearance {
+        head: "98ecb7f4f8".into(),
+        review: "review.md".into(),
+    }
+}
+
+fn two(state: State) -> Entry {
+    let mut e = with_branch(1, state);
+    e.branch.push("work/1b".into());
+    e
+}
+
+fn situation(name: &str) -> Roadmap {
+    let served = |state| {
+        let mut part = entry(3, state);
+        part.serves = vec![1];
+        map(vec![entry(1, State::Next), part])
+    };
+    let mut m = match name {
+        "inbox" => map(vec![entry(1, State::Inbox)]),
+        "next" => map(vec![entry(1, State::Next)]),
+        "heading" => served(State::Next),
+        "judge" => served(State::Done),
+        "building" => map(vec![two(State::Building)]),
+        "no branch" => map(vec![entry(1, State::Building)]),
+        "ready" => {
+            let mut m = map(vec![two(State::Building), with_branch(2, State::Review)]);
+            m.hand_back(1, &ONE, &now()).unwrap();
+            m
+        }
+        "review" => map(vec![two(State::Review)]),
+        "landing" => {
+            let mut m = map(vec![two(State::Review)]);
+            m.cleared(1, clearance(), &now()).unwrap();
+            m
+        }
+        "landed" => {
+            let mut e = with_branch(1, State::Building);
+            e.kind = Kind::Decision;
+            e.source = Some("said on Monday".into());
+            map(vec![e])
+        }
+        "parked" => map(vec![entry(1, State::Parked)]),
+        "done" => map(vec![entry(1, State::Done)]),
+        "dropped" => map(vec![entry(1, State::Dropped)]),
+        other => panic!("no such situation: {other}"),
+    };
+    if name == "landed" {
+        m.landed(&landings(&["work/1"]), &now());
+    }
+    assert_eq!(where_is(&m), name, "the situation is what it says");
+    m
+}
+
+fn landings(branches: &[&str]) -> Vec<Landing> {
+    branches
+        .iter()
+        .map(|b| Landing {
+            branch: (*b).into(),
+            commit: "abc1234".into(),
+            run: None,
+            at: i64::try_from(MONDAY).unwrap(),
+        })
+        .collect()
+}
+
+/// The situation entry 1 is in now.
+fn where_is(m: &Roadmap) -> &'static str {
+    let e = m.get(1).unwrap();
+    let judged = m.to_judge().iter().any(|j| j.id == 1);
+    let headed = m.serving(1).any(|s| !s.state.finished());
+    match e.state {
+        State::Inbox => "inbox",
+        State::Next if judged => "judge",
+        State::Next if headed => "heading",
+        State::Next => "next",
+        State::Building if e.ready => "ready",
+        State::Building if e.branch.is_empty() => "no branch",
+        State::Building => "building",
+        State::Review => "review",
+        State::Landing if judged => "landed",
+        State::Landing => "landing",
+        State::Parked => "parked",
+        State::Done => "done",
+        State::Dropped => "dropped",
+    }
+}
+
+fn event(m: &mut Roadmap, name: &str) -> Result<(), Refusal> {
+    let on = || StartAs {
+        branch: Some("work/1".into()),
+        ..StartAs::default()
+    };
+    match name {
+        "start" => m.start(1, on(), &ONE, &now()).map(drop),
+        "hand-back" => m.hand_back(1, &ONE, &now()).map(drop),
+        "cleared" => m.cleared(1, clearance(), &now()).map(drop),
+        "back" => m.back(1, &now()).map(drop),
+        "done" => m.done(1, "run 1", &now()).map(drop),
+        "to inbox" => m.put(1, State::Inbox, &now()).map(drop),
+        "to next" => m.put(1, State::Next, &now()).map(drop),
+        "to parked" => m.put(1, State::Parked, &now()).map(drop),
+        "to dropped" => m.put(1, State::Dropped, &now()).map(drop),
+        "one branch landed" => Ok(drop(m.landed(&landings(&["work/1b"]), &now()))),
+        "all branches landed" => Ok(drop(m.landed(&landings(&["work/1", "work/1b"]), &now()))),
+        "landing stopped" => Ok(drop(m.not_landed("work/1", "the run was red"))),
+        "the rest of its work is finished" => {
+            if m.get(3).is_some_and(|e| !e.state.finished()) {
+                m.done(3, "run 3", &now())?;
+            }
+            Ok(())
+        }
+        other => panic!("no such event: {other}"),
+    }
+}
+
+fn page(m: &Roadmap) -> String {
+    let none = Filter::default();
+    overview(m, &Settings::default(), &Blind, &now(), &none, &[], None).text
+}
+
+/// The commands the tool prints for entry 1, each carried out the way the program does it.
+fn carry_out(m: &mut Roadmap, command: &str) -> Result<(), Refusal> {
+    let words: Vec<&str> = command.split(' ').collect();
+    match words.as_slice() {
+        ["start", "1"] => m.start(1, StartAs::default(), &ONE, &now()).map(drop),
+        ["hand-back", "1"] => event(m, "hand-back"),
+        ["back", "1"] => event(m, "back"),
+        ["cleared", "1", "--head", "<commit>", "--review", "<file>"] => event(m, "cleared"),
+        ["done", "1", "--evidence", "<proof>"] => event(m, "done"),
+        ["edit", "1", "--state", state] => m.put(1, State::parse(state).unwrap(), &now()).map(drop),
+        other => panic!("no command of the tool: {other:?}"),
+    }
+}
+
+/// The file a writer would make of it is good.
+fn is_good(m: &Roadmap) {
+    let file = |entries: &[Entry]| devkit_roadmap::parse("f", &devkit_roadmap::render(entries));
+    let of = |entries: &[Entry]| file(entries).unwrap().into_iter().map(|(_, e)| e).collect();
+    let read = Roadmap::new(of(m.open()), of(m.finished()));
+    assert_eq!(read.check(&Settings::default()), []);
+}
+
+#[test]
+fn every_event_does_in_every_situation_what_the_table_says_and_loses_nobody() {
+    assert_eq!(TABLE.map(|(name, _)| name), SITUATIONS);
+    for (from, row) in TABLE {
+        for (what, want) in EVENTS.iter().zip(row) {
+            let mut m = situation(from);
+            let before = m.clone();
+            let result = event(&mut m, what);
+            m.settle(&ONE, &now());
+            let to = where_is(&m);
+            let want = if want == "-" { from } else { want };
+            assert_eq!(to, want, "{from}, {what}: {result:?}");
+            if result.is_err() {
+                assert_eq!(m, before, "{from}, {what}: a refusal changes nothing");
+            }
+            is_good(&m);
+        }
+    }
+}
+
+/// The two tests above and below see every state and every row of the crate's table.
+#[test]
+fn the_situations_cover_every_state_and_every_row() {
+    let seen: Vec<(State, Stand)> = SITUATIONS
+        .iter()
+        .map(|name| {
+            let m = situation(name);
+            let e = m.get(1).unwrap();
+            (e.state, m.stand(e))
+        })
+        .collect();
+    for state in State::ALL {
+        assert!(seen.iter().any(|(s, _)| *s == state), "{state:?}");
+    }
+    for stand in Stand::ALL {
+        assert!(seen.iter().any(|(_, s)| *s == stand), "{stand:?}");
+    }
+}
+
+/// Every command the tool prints for a situation is accepted there and moves the entry on, and the page shows the entry or says how many
+/// stand aside and how to take one in.
+#[test]
+fn every_situation_prints_a_way_out_that_works() {
+    for from in SITUATIONS {
+        let m = situation(from);
+        let ways: Vec<String> = m
+            .stand(m.get(1).unwrap())
+            .way()
+            .commands
+            .iter()
+            .map(|c| c.replace("{id}", "1"))
+            .collect();
+        assert!(!ways.is_empty(), "{from} has no way out");
+        for way in &ways {
+            let mut after = m.clone();
+            carry_out(&mut after, way).unwrap_or_else(|no| panic!("{from}, {way}: {no}"));
+            assert_ne!(where_is(&after), from, "{way} moves nothing on");
+        }
+        let text = page(&m);
+        let shown = match from {
+            "inbox" => text.contains("inbox 1") && text.contains("--state next`"),
+            "parked" => text.contains("parked 1") && text.contains("--state next`"),
+            "heading" => text.contains("entry 3"),
+            "done" | "dropped" => !text.contains("entry 1"),
+            "next" | "building" | "no branch" => text.contains("entry 1"),
+            // The review place, a review, a landing and a person's judgement: the page names the command.
+            _ => text.contains("entry 1") && text.contains(&format!("`roadmap {}`", ways[0])),
+        };
+        assert!(shown, "{from}:\n{text}");
+    }
+}

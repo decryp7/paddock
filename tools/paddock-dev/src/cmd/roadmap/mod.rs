@@ -1,5 +1,5 @@
 use crate::cmd::{Flow, Io};
-use crate::land::{self, Ports};
+use crate::land::{self, Ended, Ports};
 use crate::roadmap::{self as own, Machine};
 use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::Repo;
@@ -12,7 +12,7 @@ pub const ORDER: u32 = 148;
 
 /// The one place for decisions, work and todos. Without a command it prints the page: what runs, what waits for you, what comes next,
 /// what is left and what is wrong. Its folder is `git config devkit.roadmap`, else `roadmap/` in the main checkout. Every change is
-/// checked as a whole, committed and pushed; `worktree add`, `worktree drop` and `land` write theirs by themselves.
+/// checked as a whole and committed, and pushed when the folder is a repository of its own; `worktree add`, `worktree drop` and `land` write theirs by themselves.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     #[command(subcommand)]
@@ -340,14 +340,17 @@ impl Here {
         )
     }
 
-    /// The end of a landing run: closes what is on main, writes into the others why it is not (`stopped`: branch and reason), and names
-    /// cleared work that lies still.
-    pub(crate) fn after_land(&self, stopped: &[(String, String)]) -> Result<Vec<String>, CliError> {
-        let landings = self.landings()?;
+    /// The end of a landing run: closes what is on main, writes into the others why it is not, and names cleared work that lies still.
+    /// The time is read again: the landing may have begun hours ago, on another day.
+    pub(crate) fn after_land(&self, ended: &[Ended]) -> Result<Vec<String>, CliError> {
+        let now = own::now()?;
+        let mut landings = self.landings()?;
+        landings.extend(on_main_before(ended, &now));
+        let stopped = not_landed(ended);
         let w = self
             .store
-            .write("the end of a landing", &self.now, &mut own::tell, |map, _| {
-                let mut said = map.landed(&landings, &self.now);
+            .write("the end of a landing", &now, &mut own::tell, |map, _| {
+                let mut said = map.landed(&landings, &now);
                 said.extend(stopped.iter().filter_map(|(branch, why)| map.not_landed(branch, why)));
                 Ok(said)
             })
@@ -355,6 +358,32 @@ impl Here {
         let after = own::after_write(&self.store, &w.snapshot.roadmap, &w.snapshot.settings, &self.sight);
         Ok(w.said.iter().map(|l| format!("roadmap: {l}")).chain(after).collect())
     }
+}
+
+/// The branches that were on main before this run (one lay under another, or an earlier landing stopped before its record): they have
+/// no record, and this run saw them there.
+fn on_main_before<'a>(ended: &'a [Ended], now: &'a Now) -> impl Iterator<Item = Landing> + 'a {
+    ended.iter().filter_map(|e| match e {
+        Ended::AlreadyLanded { branch, sha } => Some(Landing {
+            branch: branch.clone(),
+            commit: sha.chars().take(10).collect(),
+            run: None,
+            at: now.secs,
+        }),
+        _ => None,
+    })
+}
+
+/// The branches of a run that did not land, with the reason.
+fn not_landed(ended: &[Ended]) -> Vec<(String, String)> {
+    ended
+        .iter()
+        .filter_map(|e| match e {
+            Ended::Stopped { branch, step, why, .. } => Some((branch.clone(), format!("stopped at {step}: {why}"))),
+            Ended::Skipped { branch, step, why, .. } => Some((branch.clone(), format!("skipped at {step}: {why}"))),
+            Ended::Landed { .. } | Ended::AlreadyLanded { .. } | Ended::Planned { .. } => None,
+        })
+        .collect()
 }
 
 /// The repository the command runs in.
@@ -374,4 +403,81 @@ pub(super) fn existing(store: &Store, name: &str) -> Result<String, CliError> {
     let found = paddock_env::winpath::real(&found).unwrap_or(found);
     let folder = paddock_env::winpath::real(store.folder()).unwrap_or_else(|_| store.folder().to_path_buf());
     Ok(found.strip_prefix(&folder).unwrap_or(&found).to_string_lossy().replace('\\', "/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_env::clock::ManualClock;
+
+    /// The landing began in 2026-03 by its clock. What it closes is moved at the time it ended, and a stop is told to its entry.
+    #[test]
+    fn the_end_of_a_landing_reads_the_time_again() {
+        let dir = paddock_testkit::tempdir();
+        let git = |args: &[&str]| {
+            assert!(
+                crate::git_env::git()
+                    .arg("-C")
+                    .arg(dir.path())
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
+        git(&["init", "-q", "."]);
+        git(&["config", "user.name", "Test Writer"]);
+        git(&["config", "user.email", "writer@example.invalid"]);
+        let folder = dir.path().join(own::FOLDER);
+        std::fs::create_dir(&folder).unwrap();
+        let store = own::store(&folder).unwrap();
+        store.init().unwrap();
+        let mut here = Here::of(Repo::discover(dir.path()).unwrap(), store).unwrap();
+        here.now = Now::in_zone(&ManualClock::at_unix(1_772_413_200), jiff::tz::TimeZone::UTC).unwrap();
+        let limits = devkit_roadmap::Limits { building: 2, review: 1 };
+        here.change("two at work", |map, _, now| {
+            for branch in ["fix/a", "fix/b"] {
+                let id = map.add(
+                    Fields {
+                        title: Some(branch.into()),
+                        ..Fields::default()
+                    },
+                    devkit_roadmap::State::Next,
+                    now,
+                )?;
+                let on = devkit_roadmap::StartAs {
+                    branch: Some(branch.into()),
+                    ..devkit_roadmap::StartAs::default()
+                };
+                map.start(id, on, &limits, now)?;
+            }
+            Ok(vec![])
+        })
+        .unwrap();
+        let ended = [
+            Ended::AlreadyLanded {
+                branch: "fix/a".into(),
+                sha: "0123456789abcdef".into(),
+            },
+            Ended::Stopped {
+                branch: "fix/b".into(),
+                step: land::Step::Verdict,
+                kind: land::StopKind::Red,
+                why: "the run was red".into(),
+                next: "n".into(),
+            },
+        ];
+        let lines = here.after_land(&ended).unwrap();
+        assert!(lines[0].contains("1 is done: fix/a landed as 0123456789"), "{lines:?}");
+        let map = here.store.read().unwrap().roadmap;
+        let day = |id| map.get(id).unwrap().moved.unwrap().date.unwrap().to_string();
+        assert_eq!(day(2), "2026-03-02", "the control: this one did not move");
+        assert_ne!(day(1), "2026-03-02");
+        let note = map.get(2).unwrap().note.clone().unwrap();
+        assert!(
+            note.contains("fix/b did not land: stopped at") && note.ends_with("the run was red"),
+            "{note}"
+        );
+    }
 }

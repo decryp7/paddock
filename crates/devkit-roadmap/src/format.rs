@@ -9,6 +9,7 @@ use toml::{Spanned, Value};
 /// The version of the format this crate reads and writes.
 pub const FORMAT: i64 = 1;
 
+/// The one comment a file may have. [`parse`] knows it by its words, so other words here need a new [`FORMAT`].
 const HEAD: &str = "# Written by the roadmap command. Hand edits are checked and committed by the next command; comments go into `note`.\n";
 
 /// What is wrong in a file, where, and what to do.
@@ -67,16 +68,16 @@ struct NewFile {
 ///
 /// # Errors
 ///
-/// Text that is no TOML, another format, an unknown key, state or kind, a missing required field, or a comment below the first lines
+/// Text that is no TOML, another format, an unknown key, state or kind, a missing required field, or a comment of someone else
 /// (the next write would lose it).
 pub fn parse(file: &str, text: &str) -> Result<Vec<(usize, Entry)>, Problem> {
     version(file, text)?;
     let read: File = toml::from_str(text).map_err(|e| unreadable(file, text, &e))?;
-    if let Some(line) = comment_below_the_head(text) {
+    if let Some(line) = foreign_comment(text) {
         return Err(Problem {
             file: file.into(),
             line: Some(line),
-            what: "a comment below the first lines would be lost at the next write".into(),
+            what: "this comment would be lost at the next write".into(),
             next: "Move its text into the `note` of the entry.".into(),
         });
     }
@@ -143,20 +144,19 @@ fn line_of(text: &str, at: usize) -> usize {
         .count()
 }
 
-/// The line of the first comment after the first table header. `text` is valid TOML, so only strings need care.
-fn comment_below_the_head(text: &str) -> Option<usize> {
+/// The line of the first comment that is not [`HEAD`]. `text` is valid TOML, so only strings need care.
+fn foreign_comment(text: &str) -> Option<usize> {
+    let own = text
+        .split_inclusive('\n')
+        .next()
+        .filter(|first| first.trim_end() == HEAD.trim_end())
+        .map_or(0, str::len);
     let bytes = text.as_bytes();
-    let (mut at, mut line, mut headed) = (0, 1, false);
+    let (mut at, mut line) = (own, 1 + usize::from(own > 0));
     while let Some(&b) = bytes.get(at) {
         match b {
             b'\n' => line += 1,
-            b'[' => headed = true,
-            b'#' if headed => return Some(line),
-            b'#' => {
-                while bytes.get(at + 1).is_some_and(|b| *b != b'\n') {
-                    at += 1;
-                }
-            }
+            b'#' => return Some(line),
             b'"' | b'\'' => {
                 let end = string_end(bytes, at);
                 line += bytes[at..end].iter().filter(|b| **b == b'\n').count();
@@ -222,7 +222,10 @@ fn cleared_text(c: &Cleared) -> String {
     )
 }
 
-/// The kind named by `word`, or what is wrong with it.
+/// The kind named by `word`, or what is wrong with it. Questions have commands of their own to come, so none is made here.
 pub(crate) fn kind(word: &str) -> Result<Kind, String> {
-    Kind::parse(word).ok_or_else(|| format!("`{word}` is no kind: it is `work` or `decision`"))
+    [Kind::Work, Kind::Decision]
+        .into_iter()
+        .find(|k| k.word() == word)
+        .ok_or_else(|| format!("`{word}` is no kind to give: it is `work` or `decision`"))
 }

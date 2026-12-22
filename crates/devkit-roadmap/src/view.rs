@@ -5,6 +5,7 @@ use crate::roadmap::{Roadmap, counts};
 use crate::settings::Settings;
 use crate::sight::Sight;
 use crate::time::{Now, length, seconds};
+use crate::ways::{Stand, to_clear, to_next};
 use serde_json::{Value, json};
 
 /// The most warnings the page prints; the rest is a count.
@@ -84,10 +85,12 @@ pub fn warnings(
                     .map(|e| Warning {
                         rule: "worktree",
                         text: format!(
-                            "{} is in {} and no worktree has {}: hand it back, or put it to next",
+                            "{} is in {} and no worktree has {}: {} or {}",
                             e.id,
                             settings.name(State::Building),
-                            e.branch.join(" or ")
+                            e.branch.join(" or "),
+                            map.stand(e).command(e.id),
+                            to_next(e.id)
                         ),
                     }),
             ),
@@ -130,8 +133,10 @@ pub fn warnings(
                 found.push(Warning {
                     rule: "cleared",
                     text: format!(
-                        "{} is cleared for an older commit ({}): review again",
-                        e.id, cleared.head
+                        "{} is cleared for an older commit ({}): review again, then {}",
+                        e.id,
+                        cleared.head,
+                        to_clear(e.id)
                     ),
                 });
             }
@@ -163,11 +168,6 @@ pub fn overview(
         );
     }
     let open: Vec<&Entry> = map.open().iter().filter(|e| filter.takes(e)).collect();
-    let heads: Vec<u32> = open
-        .iter()
-        .filter(|e| map.serving(e.id).next().is_some())
-        .map(|e| e.id)
-        .collect();
     let mut page = Page::default();
     let mut first = vec![
         now.at
@@ -185,10 +185,10 @@ pub fn overview(
     } else {
         runs(&mut page, map, settings, &open, now);
         waits(&mut page, map, settings, &open);
-        next(&mut page, map, &open, &heads);
+        next(&mut page, map, &open);
         dates(&mut page, &open, now);
         numbers_of_today(&mut page, map, filter, now);
-        left(&mut page, &open, &heads);
+        left(&mut page, map, settings, &open);
     }
     let shown: Vec<String> = found
         .iter()
@@ -295,10 +295,12 @@ fn runs(page: &mut Page, map: &Roadmap, settings: &Settings, open: &[&Entry], no
                 .map_or("-".into(), length);
             let mut marks = Vec::new();
             marks.extend(e.owner.clone());
-            marks.extend(e.ready.then(|| "ready for review".to_string()));
             marks.extend(e.urgent.as_ref().map(|u| format!("urgent: {u}")));
             marks.extend(e.cleared.as_ref().map(|c| format!("cleared {}", c.head)));
             marks.extend((!counts(e) && e.urgent.is_none()).then(|| "no branch".to_string()));
+            let stand = map.stand(e);
+            let says = stand.way().page.filter(|_| stand != Stand::Judge);
+            marks.extend(says.map(|says| format!("{says} {}", stand.command(e.id))));
             lines.push(format!(
                 "{:<9} {:>4}  {}  [{}]  {age}  {}",
                 settings.name(state),
@@ -317,22 +319,31 @@ fn waits(page: &mut Page, map: &Roadmap, settings: &Settings, open: &[&Entry]) {
         .to_judge()
         .iter()
         .filter(|e| open.iter().any(|o| o.id == e.id))
-        .map(|e| format!("judge {}: all its work is finished. {}", e.id, e.title))
+        .map(|e| {
+            let says = Stand::Judge.way().page.unwrap_or_default();
+            format!(
+                "judge {}: {says} {}. {}",
+                e.id,
+                Stand::Judge.command(e.id),
+                e.title
+            )
+        })
         .collect();
     if let Some(me) = &settings.me {
         lines.extend(
             open.iter()
-                .filter(|e| e.owner.as_ref() == Some(me) && e.state != State::Parked)
+                .filter(|e| e.owner.as_ref() == Some(me))
+                .filter(|e| !matches!(map.stand(e), Stand::Parked | Stand::Judge))
                 .map(|e| format!("{} {}", e.id, e.title)),
         );
     }
     page.block(&format!("FOR YOU ({})", lines.len()), &some_of(lines));
 }
 
-fn next(page: &mut Page, map: &Roadmap, open: &[&Entry], heads: &[u32]) {
+fn next(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
     let lines: Vec<String> = open
         .iter()
-        .filter(|e| e.state == State::Next && !heads.contains(&e.id))
+        .filter(|e| map.stand(e) == Stand::Next)
         .map(|e| {
             let needs = map.waits_for(e);
             let after: Vec<String> = needs.iter().map(u32::to_string).collect();
@@ -387,16 +398,34 @@ fn numbers_of_today(page: &mut Page, map: &Roadmap, filter: &Filter, now: &Now) 
     page.block("TODAY", &[format!("finished {finished}, added {added}")]);
 }
 
-fn left(page: &mut Page, open: &[&Entry], heads: &[u32]) {
-    let work: Vec<&&Entry> = open.iter().filter(|e| !heads.contains(&e.id)).collect();
+fn left(page: &mut Page, map: &Roadmap, settings: &Settings, open: &[&Entry]) {
+    // The hours of a heading are those of the open entries that serve it.
+    let work: Vec<&&Entry> = open
+        .iter()
+        .filter(|e| map.serving(e.id).all(|s| s.state.finished()))
+        .collect();
     let with: Vec<f64> = work.iter().filter_map(|e| e.hours).collect();
-    let hours: f64 = with.iter().sum();
+    // The sum of nothing is -0 for the standard library, and would be printed that way.
+    let hours = with.iter().fold(0.0, |sum, h| sum + h);
     page.block(
         "LEFT",
         &[format!(
             "{} open, {} with hours ({hours} h); no hours for the others",
             work.len(),
             with.len()
+        )],
+    );
+    let aside = |state: State| {
+        let n = open.iter().filter(|e| e.state == state).count();
+        format!("{} {n}", settings.name(state))
+    };
+    page.block(
+        "ASIDE",
+        &[format!(
+            "{}, {}: {} takes one in",
+            aside(State::Inbox),
+            aside(State::Parked),
+            to_next("<number>")
         )],
     );
 }
@@ -446,6 +475,13 @@ pub fn show(
             lines.push(format!("  {key:<10} {value}"));
         }
     }
+    let stand = map.stand(entry);
+    lines.push(format!(
+        "  {:<10} {}; else {}",
+        "goes on",
+        stand.way().by,
+        stand.command(entry.id)
+    ));
     let line = |e: &Entry| format!("    {} {:<9} {}", e.id, settings.name(e.state), e.title);
     let work: Vec<&Entry> = map.serving(entry.id).collect();
     if !work.is_empty() {

@@ -116,8 +116,10 @@ impl Sight for Machine {
 pub fn after_write(store: &Store, map: &Roadmap, settings: &Settings, sight: &dyn Sight) -> Vec<String> {
     let mut lines = Vec::new();
     let push = store.push();
-    if matches!(push, Push::Behind(..)) {
-        lines.push(format!("::warning::roadmap: {}", push.text(store.folder())));
+    match push {
+        Push::Behind(..) => lines.push(format!("::warning::roadmap: {}", push.text(store.folder()))),
+        Push::Shared => lines.push(format!("roadmap: {}", push.text(store.folder()))),
+        Push::Done | Push::NoServer => {}
     }
     let (found, _) = warnings(map, settings, sight);
     lines.extend(
@@ -191,11 +193,19 @@ pub fn before_add(repo: &Repo, branch: &str, owner: &str, named: Named<'_>, now:
                         source: Some("worktree add".into()),
                         ..Fields::default()
                     };
-                    map.add(fields, State::Next, now)?
+                    let id = map.add(fields, State::Next, now)?;
+                    // Made by this start alone: without its worktree nobody wants it.
+                    *before = map.get(id).cloned().map(|e| Entry {
+                        state: State::Dropped,
+                        ..e
+                    });
+                    id
                 }
             },
         };
-        *before = map.get(id).cloned();
+        if before.is_none() {
+            *before = map.get(id).cloned();
+        }
         let how = StartAs {
             branch: Some(branch.to_string()),
             owner: Some(owner.to_string()),
@@ -215,11 +225,13 @@ pub fn before_add(repo: &Repo, branch: &str, owner: &str, named: Named<'_>, now:
         })),
         Err(Error::Refused(r)) => Err(refused(r)),
         Err(other) => {
-            // The limit holds by the last good version even when nothing can be written.
-            if let Ok(mut last) = store.read()
-                && let Err(r) = start(&mut last.roadmap, &last.settings, &mut before)
+            // The limit holds by the last good version even when nothing can be written. Nothing else it says may refuse: the entry
+            // that is meant can be part of the edit that is broken.
+            if let Ok(last) = store.read()
+                && named.urgent.is_none()
+                && !named.entry.is_some_and(|id| last.roadmap.get(id).is_some_and(|e| e.state.active()))
             {
-                return Err(refused(r));
+                last.roadmap.may_build(branch, &last.settings.limits).map_err(refused)?;
             }
             eprintln!("{}", goes_on("the worktree", &told(other)));
             Ok(None)
@@ -284,6 +296,7 @@ pub fn after_drop(repo: &Repo, held: &Held, now: &Now, sight: &dyn Sight) -> Vec
         Err(e) => return vec![goes_on("the drop", &e)],
     };
     let git = repo.git();
+    let free = format!("`./dev roadmap edit {entry} --state next`");
     match (
         in_branch(&git, held, &format!("origin/{}", held.branch)),
         in_branch(&git, held, REMOTE_MAIN),
@@ -291,11 +304,18 @@ pub fn after_drop(repo: &Repo, held: &Held, now: &Now, sight: &dyn Sight) -> Vec
         (true, false) => {}
         (_, true) => {
             return vec![format!(
-                "roadmap: {entry} stays where it is: {} has nothing that is not on main",
+                "roadmap: {entry} stays where it is: {} has nothing that is not on main. If it is finished: `./dev roadmap done {entry} \
+                 --evidence <proof>`; if nobody goes on with it: {free}",
                 held.branch
             )];
         }
-        (false, _) => return vec![format!("roadmap: {entry} stays where it is: {} is not on the server", held.branch)],
+        (false, _) => {
+            return vec![format!(
+                "roadmap: {entry} stays where it is: {} is not on the server. After its push: `./dev roadmap hand-back {entry}`; if nobody goes \
+                 on with it: {free}",
+                held.branch
+            )];
+        }
     }
     let written = store.write(&format!("hand back {entry}"), now, &mut tell, |map, settings| {
         // Work that was put aside meanwhile stays aside.

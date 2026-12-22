@@ -87,6 +87,12 @@ fn a_folder_inside_a_project_works_the_same() {
         )
         .unwrap();
     assert_eq!(told, ["a hand edit was committed first: 1 (title)"]);
+    // A push would send the project's own commits too, finished or not: that is for the person who made them.
+    assert_eq!(store.push(), Push::Shared);
+    assert!(store.waiting().text(&folder).starts_with("not pushed"));
+    let server = git(&place.here(), &["ls-remote", "origin", "main"]);
+    let first = git(&place.here(), &["rev-list", "--max-parents=0", "HEAD"]);
+    assert!(server.starts_with(first.trim()), "{server}");
 }
 
 #[test]
@@ -296,8 +302,8 @@ fn a_broken_hand_edit_names_file_line_and_next_step_and_nothing_is_written() {
     add(&store, "second").unwrap();
     let (good, commits) = (place.text(OPEN_FILE), place.commits());
     for (from, to, line, word) in [
-        ("\"second\"", "\"second", 12, ""),
-        ("id = 2", "id = 1", 10, "twice"),
+        ("\"second\"", "\"second", 13, ""),
+        ("id = 2", "id = 1", 11, "twice"),
         ("state = \"next\"", "state = \"soon\"", 7, "soon"),
         (
             "title = \"first\"",
@@ -480,14 +486,13 @@ fn a_save_by_hand_in_the_middle_of_a_command_is_not_written_over() {
 fn a_view_between_the_two_files_of_a_writer_is_not_told_that_they_are_broken() {
     let (place, store) = Place::with_roadmap();
     add(&store, "first").unwrap();
-    let (open, done) = (place.text(OPEN_FILE), place.text(DONE_FILE));
-    let entry = open.split_once("\n[[entry]]").unwrap().1;
-    // What a writer leaves between them: the entry is in both.
-    let both = format!("{done}\n[[entry]]{}", entry.replace("\"next\"", "\"done\""));
+    let open = place.text(OPEN_FILE);
+    // What a writer that reopens an entry leaves between them: it is in neither.
+    let neither = open.split_once("\n[[entry]]").unwrap().0;
     let lock = place.here().join(".git/devkit-roadmap.lock");
     let file = std::fs::OpenOptions::new().write(true).open(lock).unwrap();
     let held = HeldLock::lock(file, Mode::Exclusive).unwrap();
-    std::fs::write(place.file(DONE_FILE), &both).unwrap();
+    std::fs::write(place.file(OPEN_FILE), neither).unwrap();
     // The view asks git what changed, reads the files, and asks git for the last commit: at the third start (the first one opened the
     // store) it has read them.
     let (starts, home) = (
@@ -506,14 +511,14 @@ fn a_view_between_the_two_files_of_a_writer_is_not_told_that_they_are_broken() {
         paddock_testkit::wait::wait_until("the view having read the files", || {
             starts.load(std::sync::atomic::Ordering::SeqCst) >= 3
         });
-        std::fs::write(place.file(DONE_FILE), &done).unwrap();
+        std::fs::write(place.file(OPEN_FILE), &open).unwrap();
         drop(held);
         assert_eq!(view.join().unwrap().broken, None);
     });
     // The control: files that stay like that are named.
-    std::fs::write(place.file(DONE_FILE), both).unwrap();
+    std::fs::write(place.file(OPEN_FILE), neither).unwrap();
     let broken = store.read().unwrap().broken.unwrap();
-    assert!(broken.what.contains("twice"), "{broken}");
+    assert!(broken.what.contains("are gone: 1"), "{broken}");
 }
 
 /// A server that takes the connection and never answers: the push holds no lock, so others go on writing meanwhile.
@@ -566,4 +571,56 @@ fn the_person_is_the_one_git_names_until_the_settings_say_it() {
     )
     .unwrap();
     assert_eq!(me().as_deref(), Some("maintainer"));
+}
+
+/// A long text that was removed with git, or in the folder only, or added: all of it is committed with the next change.
+#[test]
+fn a_long_text_that_was_removed_stops_no_command() {
+    let (place, store) = Place::with_roadmap();
+    std::fs::create_dir(place.file("notes")).unwrap();
+    for name in ["notes/1.md", "notes/2.md"] {
+        std::fs::write(place.file(name), "long\n").unwrap();
+    }
+    add(&store, "first").unwrap();
+    git(&place.here(), &["rm", "-q", "notes/1.md"]);
+    std::fs::remove_file(place.file("notes/2.md")).unwrap();
+    std::fs::create_dir_all(place.file("notes")).unwrap();
+    std::fs::write(place.file("notes/3.md"), "long\n").unwrap();
+    add(&store, "second").unwrap();
+    assert!(place.is_clean());
+    assert_eq!(
+        git(&place.here(), &["ls-files", "notes"]).trim(),
+        "notes/3.md"
+    );
+}
+
+/// The state is set back by hand and the clearance forgotten: it must not count any more.
+#[test]
+fn a_clearance_outside_landing_is_a_fault() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    start(&store, 1, "work/1").unwrap();
+    let step =
+        |f: &dyn Fn(&mut devkit_roadmap::Roadmap) -> Result<String, devkit_roadmap::Refusal>| {
+            store
+                .write("step", &now(), &mut |_| (), |m, _| f(m).map(|s| vec![s]))
+                .unwrap();
+        };
+    step(&|m| m.hand_back(1, &Limits::default(), &now()));
+    step(&|m| {
+        let what = Clearance {
+            head: "98ecb7f4f8".into(),
+            review: "review.md".into(),
+        };
+        m.cleared(1, what, &now())
+    });
+    let good = place.text(OPEN_FILE);
+    for state in ["review", "building", "next", "parked"] {
+        let edited = good.replace("\"landing\"", &format!("\"{state}\""));
+        std::fs::write(place.file(OPEN_FILE), edited).unwrap();
+        let problem = broken(add(&store, "second"));
+        assert!(problem.what.contains("`cleared` belongs to"), "{problem}");
+    }
+    std::fs::write(place.file(OPEN_FILE), good).unwrap();
+    add(&store, "second").expect("the control");
 }

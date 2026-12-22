@@ -1,10 +1,11 @@
 //! The changes: each takes the whole roadmap, keeps the limits and says in words what it did.
 
-use crate::entry::{Cleared, Entry, State};
+use crate::entry::{Cleared, Entry, Kind, State};
 use crate::format;
 use crate::roadmap::{NOTE_MAX, Refusal, Roadmap, blank, counts, is_commit, numbers};
 use crate::settings::Limits;
 use crate::time::{Now, seconds};
+use crate::ways::{Stand, to_clear, to_next};
 use serde::Deserialize;
 use toml::value::Datetime;
 
@@ -151,7 +152,7 @@ impl Roadmap {
         let mut after = before.clone();
         fields.write(&mut after)?;
         if limits.of(before.state).is_some() && !counts(&before) && counts(&after) {
-            self.place(before.state, limits, id)?;
+            self.place(before.state, limits, Some(id))?;
         }
         let changed = before.differs(&after);
         *self.wanted_mut(id)? = after;
@@ -245,7 +246,7 @@ impl Roadmap {
             }
             let held = before.state == State::Building && counts(&before);
             if !held && counts(&entry) {
-                self.place(State::Building, limits, id)?;
+                self.place(State::Building, limits, Some(id))?;
             }
         }
         entry.ready = false;
@@ -278,21 +279,40 @@ impl Roadmap {
                 entry.urgent = before.urgent;
                 entry.started = before.started;
                 entry.moved = before.moved;
-                format!("{id} went back to where it was")
+                match entry.state.finished() {
+                    true => format!("{id} was made for this alone and is {}", entry.state.word()),
+                    false => format!("{id} went back to where it was"),
+                }
             }
             Err(no) => no.why,
         }
     }
 
-    /// The refusal when `state` has no free place for `id`.
-    fn place(&self, state: State, limits: &Limits, id: u32) -> Result<(), Refusal> {
+    /// Whether work on `branch` may begin as far as the limit goes. A branch of an entry that is active already goes on.
+    ///
+    /// # Errors
+    ///
+    /// The place in building is taken by others.
+    pub fn may_build(&self, branch: &str, limits: &Limits) -> Result<(), Refusal> {
+        let goes_on = self
+            .open()
+            .iter()
+            .any(|e| e.state.active() && e.branch.iter().any(|b| b == branch));
+        if goes_on {
+            return Ok(());
+        }
+        self.place(State::Building, limits, None)
+    }
+
+    /// The refusal when `state` has no free place for `id` (`None`: for something new).
+    fn place(&self, state: State, limits: &Limits, id: Option<u32>) -> Result<(), Refusal> {
         let holding: Vec<&Entry> = self
             .holding(state)
             .into_iter()
-            .filter(|e| e.id != id)
+            .filter(|e| Some(e.id) != id)
             .collect();
-        match limits.of(state) {
-            Some(limit) if holding.len() >= limit => Err(Refusal::new(
+        match (limits.of(state), holding.first()) {
+            (Some(limit), Some(first)) if holding.len() >= limit => Err(Refusal::new(
                 format!(
                     "{} is taken: {} of {limit} ({})",
                     state.word(),
@@ -300,8 +320,9 @@ impl Roadmap {
                     named(&holding)
                 ),
                 format!(
-                    "Finish {} first, or start {id} as urgent with the reason.",
-                    numbers(&holding)
+                    "Finish {} first, or put it back with {}, or start this one as urgent with the reason.",
+                    numbers(&holding),
+                    to_next(first.id)
                 ),
             )),
             _ => Ok(()),
@@ -330,7 +351,7 @@ impl Roadmap {
                 ));
             }
         }
-        if counts(entry) && self.place(State::Review, limits, id).is_err() {
+        if counts(entry) && self.place(State::Review, limits, Some(id)).is_err() {
             let by = numbers(&self.holding(State::Review));
             self.wanted_mut(id)?.ready = true;
             return Ok(format!(
@@ -433,7 +454,7 @@ impl Roadmap {
         }
         let entry = self.wanted_mut(id)?;
         entry.into_state(State::Done, now);
-        entry.evidence = Some(evidence.into());
+        entry.prove(evidence);
         Ok(format!("{id} is done"))
     }
 
@@ -461,8 +482,9 @@ impl Roadmap {
         ))
     }
 
-    /// Closes the active entries whose branches have all landed since work on them began, and writes into the others what is still
-    /// open. `landings` in any order.
+    /// Takes the branches that landed since work on their entry began out of it and writes the landing into its evidence. Work whose last
+    /// branch landed is done; anything else is left for a person to judge. A clearance was for one commit, so an entry with another
+    /// branch waits for review again. `landings` in any order.
     pub fn landed(&mut self, landings: &[Landing], now: &Now) -> Vec<String> {
         let mut said = Vec::new();
         for entry in self.open_mut() {
@@ -471,33 +493,44 @@ impl Roadmap {
             }
             let began = entry.started.as_ref().unwrap_or(&entry.added);
             let began = seconds(began, now.offset).unwrap_or(i64::MIN);
-            let newest = |branch: &String| {
-                landings
+            let mut landed = Vec::new();
+            let known = entry.evidence.clone().unwrap_or_default();
+            entry.branch.retain(|branch| {
+                let newest = landings
                     .iter()
                     .filter(|l| l.branch == *branch && l.at >= began)
                     .max_by_key(|l| l.at)
-            };
-            let (landed, open): (Vec<_>, Vec<_>) = entry
-                .branch
-                .iter()
-                .map(|b| (b, newest(b)))
-                .partition(|(_, l)| l.is_some());
-            let landed: Vec<String> = landed.iter().filter_map(|(_, l)| l.map(proof)).collect();
+                    .map(proof)
+                    // A branch that is used again after its landing needs a landing of its own.
+                    .filter(|proof| !known.contains(proof));
+                let open = newest.is_none();
+                landed.extend(newest);
+                open
+            });
             if landed.is_empty() {
                 continue;
             }
             let landed = landed.join("; ");
-            if open.is_empty() {
-                entry.into_state(State::Done, now);
-                said.push(format!("{} is done: {landed}", entry.id));
-                entry.evidence = Some(landed);
-            } else {
-                let open: Vec<&str> = open.iter().map(|(b, _)| b.as_str()).collect();
-                let why = format!("{landed}; still open: {}", open.join(", "));
-                if entry.remark(&why) {
-                    said.push(format!("{}: {why}", entry.id));
+            let id = entry.id;
+            entry.prove(&landed);
+            entry.unremark();
+            said.push(if !entry.branch.is_empty() {
+                if entry.state == State::Landing {
+                    entry.into_state(State::Building, now);
+                    entry.ready = true;
                 }
-            }
+                let open = entry.branch.join(", ");
+                format!(
+                    "{id}: {landed}; still open: {open}: after its review {}",
+                    to_clear(id)
+                )
+            } else if entry.kind == Kind::Work {
+                entry.into_state(State::Done, now);
+                format!("{id} is done: {landed}")
+            } else {
+                entry.into_state(State::Landing, now);
+                format!("{id}: {landed}; judge it: {}", Stand::Judge.command(id))
+            });
         }
         said
     }
@@ -511,7 +544,7 @@ impl Roadmap {
     }
 
     /// What follows from a change by itself: finished entries go to their file, and a free place in review is given on.
-    pub(crate) fn settle(&mut self, limits: &Limits, now: &Now) -> Vec<String> {
+    pub fn settle(&mut self, limits: &Limits, now: &Now) -> Vec<String> {
         self.sort_out();
         self.next_reviews(limits, now)
     }
@@ -531,6 +564,22 @@ impl Entry {
         if !matches!(state, State::Landing | State::Done) {
             self.cleared = None;
         }
+    }
+
+    /// Adds what proves its work to what is there already.
+    fn prove(&mut self, proof: &str) {
+        self.evidence = Some(match self.evidence.take() {
+            Some(old) if old.contains(proof) => old,
+            Some(old) if !old.trim().is_empty() => format!("{old}; {proof}"),
+            _ => proof.into(),
+        });
+    }
+
+    /// Takes the note's landing line out: what it said is over.
+    fn unremark(&mut self) {
+        let Some(note) = self.note.take() else { return };
+        let lines: Vec<&str> = note.lines().filter(|l| !l.starts_with(REMARK)).collect();
+        self.note = (!lines.is_empty()).then(|| lines.join("\n"));
     }
 
     /// Puts `text` on the note's landing line, cut to what the note has room for. Whether that changed the note.

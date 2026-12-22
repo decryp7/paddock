@@ -124,6 +124,20 @@ fn a_worktree_that_cannot_be_made_puts_the_entry_back() {
     assert!(e["state"] == "next" && e["branch"].is_null() && e["started"].is_null(), "{e}");
 }
 
+/// A mistyped command: the entry it made by itself is not left among the wanted ones.
+#[test]
+fn an_entry_that_a_failed_start_made_is_dropped() {
+    let plan = Plan::new();
+    let r = plan.dev(&["worktree", "add", "w1", "--base", "origin/main", "--owner", "nocolon"]);
+    assert_ne!(r.code, 0);
+    let e = plan.entry("1");
+    assert!(e["state"] == "dropped" && e["started"].is_null(), "{e}");
+    assert_eq!(plan.ok(&["roadmap"]).json["open"], serde_json::json!([]));
+    // The control: the right command starts an entry of its own.
+    assert_eq!(plan.add("w1", &[]).code, 0);
+    assert_eq!(plan.state_of("2"), "building");
+}
+
 #[test]
 fn a_drop_without_new_work_or_of_unpushed_work_hands_nothing_back() {
     let plan = Plan::new();
@@ -131,15 +145,35 @@ fn a_drop_without_new_work_or_of_unpushed_work_hands_nothing_back() {
     let path = plan.fx.path("w1");
     plan.ok(&["worktree", "release", path.to_str().unwrap()]);
     let r = plan.ok(&["worktree", "drop", path.to_str().unwrap()]);
-    assert!(
-        r.json["roadmap"][0].as_str().unwrap().contains("nothing that is not on main"),
-        "{}",
-        r.json
-    );
+    let dropped = r.json["roadmap"][0].as_str().unwrap().to_string();
+    assert!(dropped.contains("nothing that is not on main"), "{dropped}");
     assert_eq!(plan.state_of("1"), "building");
     let r = plan.dev(&["roadmap", "check"]);
     assert_eq!(r.code, 5, "building without a worktree is named: {}", r.json);
     assert!(r.json["warnings"][0].as_str().unwrap().starts_with("worktree: 1 "), "{}", r.json);
+    // The place is still taken, and the line of the drop and the refusal both name the command that frees it.
+    let free = "`./dev roadmap edit 1 --state next`";
+    assert!(dropped.contains(free), "{dropped}");
+    let r = plan.add("w2", &[]);
+    assert!(
+        r.code == 4 && r.json.to_string().contains("roadmap edit 1 --state next`"),
+        "{}",
+        r.json
+    );
+    plan.ok(&["roadmap", "edit", "1", "--state", "next"]);
+    assert_eq!(plan.add("w2", &[]).code, 0);
+    // The same for work that is on no server.
+    let path = plan.fx.path("w2");
+    plan.fx.commit_in(&path, "work.txt");
+    plan.ok(&["worktree", "release", path.to_str().unwrap()]);
+    let bundle = plan.fx.root.join("w2.bundle");
+    plan.fx.git(&path, &["bundle", "create", "-q", bundle.to_str().unwrap(), "w2"]);
+    let r = plan.ok(&["worktree", "drop", path.to_str().unwrap(), "--kept-in", bundle.to_str().unwrap()]);
+    let line = r.json["roadmap"][0].as_str().unwrap();
+    assert!(
+        line.contains("not on the server") && line.contains("edit 2 --state next`"),
+        "{line}"
+    );
 }
 
 #[test]
@@ -161,7 +195,15 @@ fn a_broken_roadmap_stops_no_worktree_and_the_limit_holds_by_the_last_good_one()
     assert_eq!(plan.add("w2", &[]).code, 0);
     let good = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("{good}x = ")).unwrap();
-    assert_eq!(plan.add("w3", &[]).code, 4);
+    assert_eq!(plan.add("w3", &[]).code, 4, "the limit");
+    // Only the limit: an entry of the broken edit is unknown to the last good version, and an urgent one passes.
+    assert_eq!(plan.add("w4", &["--entry", "950", "--urgent", "main is red"]).code, 0);
+    std::fs::write(&file, &good).unwrap();
+    plan.ok(&["roadmap", "edit", "1", "--state", "next"]);
+    let good = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{good}x = ")).unwrap();
+    let r = plan.add("w5", &["--entry", "950"]);
+    assert_eq!(r.code, 0, "{} {}", r.json, r.err);
 }
 
 #[test]
@@ -218,6 +260,52 @@ fn check_names_cleared_work_until_a_landing_runs_and_a_record_closes_it() {
     assert_eq!(
         (e["state"].as_str(), e["evidence"].as_str()),
         (Some("done"), Some("w1 landed as 0123456789, run 7"))
+    );
+}
+
+/// The end of `./dev land` itself, against the fixture's own server: a branch that was on main already (it lay under another one, or a
+/// landing stopped before its record) closes its entry, and one that was pushed again says why it did not land.
+#[test]
+fn the_end_of_a_landing_is_written_into_the_entries() {
+    let plan = Plan::new();
+    for (id, name) in [("1", "w1"), ("2", "w2")] {
+        assert_eq!(plan.add(name, &[]).code, 0);
+        plan.hand_in(name);
+        plan.clear(id, name);
+    }
+    plan.fx
+        .git(&plan.fx.primary, &["push", "-q", "origin", "origin/w1:refs/heads/main"]);
+    let other = plan.fx.root.join("other");
+    plan.fx.git(&plan.fx.root, &["clone", "-q", "-b", "w2", "origin.git", "other"]);
+    plan.fx.commit_in(&other, "later.txt");
+    plan.fx.git(&other, &["push", "-q", "origin", "w2"]);
+    // No landing starts in the quiet window, so it is put six hours away from now.
+    use paddock_env::clock::Clock;
+    let hour = (paddock_env::clock::SystemClock.unix_secs() / 3600 + 6) % 24;
+    let window = format!("{hour:02}:00-{hour:02}:01");
+    plan.fx.git(&plan.fx.primary, &["config", "paddock.landQuietWindow", &window]);
+    // No token of a real server and an address nobody answers: neither branch gets as far as CI.
+    let r = super::run_of(
+        plan.fx
+            .cmd(
+                &plan.fx.primary,
+                &["land", "w1", "w2", "--server", "http://127.0.0.1:9", "--max", "60s"],
+            )
+            .env("PADDOCK_PREPUSH_STATE", &plan.state)
+            .env("GITEA_TOKEN", "no-real-token")
+            .output()
+            .unwrap(),
+    );
+    assert!(r.json["branches"][0]["alreadyLanded"].is_string(), "{} {}", r.json, r.err);
+    let one = plan.entry("1");
+    assert!(
+        one["state"] == "done" && one["evidence"].as_str().unwrap().starts_with("w1 landed as "),
+        "{one}"
+    );
+    let two = plan.entry("2");
+    assert!(
+        two["state"] == "landing" && two["note"].as_str().unwrap().contains("w2 did not land: stopped at"),
+        "{two}"
     );
 }
 

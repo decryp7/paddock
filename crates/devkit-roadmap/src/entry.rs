@@ -78,6 +78,8 @@ pub enum Kind {
     Work,
     /// Something a person decided; it names its source.
     Decision,
+    /// Something a person is asked. It is read and kept; no command makes one yet.
+    Question,
 }
 
 impl Kind {
@@ -86,14 +88,8 @@ impl Kind {
         match self {
             Kind::Work => "work",
             Kind::Decision => "decision",
+            Kind::Question => "question",
         }
-    }
-
-    /// The kind a word names.
-    pub fn parse(word: &str) -> Option<Kind> {
-        [Kind::Work, Kind::Decision]
-            .into_iter()
-            .find(|k| k.word() == word)
     }
 }
 
@@ -119,7 +115,7 @@ pub struct Entry {
     pub title: String,
     /// Where it stands.
     pub state: State,
-    /// Work or a decision.
+    /// Work, a decision or a question.
     #[serde(default)]
     pub kind: Kind,
     /// The entries it is for.

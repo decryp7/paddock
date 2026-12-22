@@ -3,6 +3,7 @@
 //! - [`Entry`]: one type for a decision and for work; what git, a CI server or a landing already records is not in it.
 //! - [`Roadmap`]: the open and the finished entries. The order of the open ones is the order of work. [`Roadmap::check`] judges the
 //!   whole of it; the state changes ([`Roadmap::start`], [`Roadmap::hand_back`], [`Roadmap::cleared`], ...) hold the limits.
+//! - [`Stand`]: one table of where an entry can stand and what brings it on, so that no state is a dead end.
 //! - [`Store`]: the folder with the two files. A write takes one lock, reads, makes one change, checks everything, replaces the files,
 //!   commits, lets go and then pushes. A hand edit is committed first, by itself; a broken one is named and nothing is written.
 //! - [`Sight`]: what the machine and the repository know (live worktrees, a landing that runs, a commit that still holds). Every
@@ -21,11 +22,12 @@ mod sight;
 mod store;
 mod time;
 mod view;
+mod ways;
 
 pub use changes::{Clearance, Fields, Landing, StartAs};
 pub use entry::{Cleared, Entry, Kind, State};
 pub use format::{FORMAT, Problem, parse, parse_new, render};
-pub use roadmap::{NOTE_MAX, Refusal, Roadmap};
+pub use roadmap::{Fault, NOTE_MAX, Refusal, Roadmap};
 pub use settings::{Limits, Settings};
 pub use sight::{Blind, Seen, Sight};
 pub use store::{
@@ -35,3 +37,4 @@ pub use time::Now;
 /// A date or a moment as the files hold it.
 pub use toml::value::Datetime;
 pub use view::{Filter, Overview, Warning, overview, show, warnings};
+pub use ways::{Stand, Way};

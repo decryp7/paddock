@@ -67,6 +67,59 @@ fn cleared_work_that_lies_still_is_named_at_once_with_the_command() {
 }
 
 #[test]
+fn a_landed_branch_is_out_of_the_warning_and_the_other_one_asks_for_its_review() {
+    let mut e = with_branch(1, State::Review);
+    e.branch.push("work/1b".into());
+    let mut m = map(vec![e]);
+    let what = Clearance {
+        head: "98ecb7f4f8".into(),
+        review: "review.md".into(),
+    };
+    m.cleared(1, what, &now()).unwrap();
+    assert!(
+        found(&m, &well())[0].1.contains("land work/1"),
+        "the control"
+    );
+    let landed = devkit_roadmap::Landing {
+        branch: "work/1".into(),
+        commit: "abc1234".into(),
+        run: None,
+        at: i64::try_from(MONDAY).unwrap(),
+    };
+    m.landed(&[landed], &now());
+    assert!(found(&m, &well()).is_empty(), "{:?}", found(&m, &well()));
+}
+
+/// Work that others serve is a heading only while one of them is open. When the last is finished it comes back, whatever its kind.
+#[test]
+fn a_heading_comes_back_when_its_work_is_finished() {
+    for kind in [
+        devkit_roadmap::Kind::Work,
+        devkit_roadmap::Kind::Decision,
+        devkit_roadmap::Kind::Question,
+    ] {
+        let mut head = decision(1);
+        head.kind = kind;
+        let mut part = entry(2, State::Next);
+        part.serves = vec![1];
+        let mut m = map(vec![head, part]);
+        let text = page(&m, &Settings::default(), &Filter::default()).text;
+        assert!(
+            !text.contains("entry 1") && text.contains("LEFT          1 open"),
+            "{text}"
+        );
+        m.done(2, "run 1", &now()).unwrap();
+        m.settle(&Settings::default().limits, &now());
+        let text = page(&m, &Settings::default(), &Filter::default()).text;
+        assert!(
+            text.contains("judge 1: all its work is finished")
+                && text.contains("LEFT          1 open, 0 with hours (0 h)"),
+            "{kind:?}: {text}"
+        );
+    }
+}
+
+#[test]
 fn a_push_after_the_review_asks_for_another_review_whether_a_landing_runs_or_not() {
     let m = cleared();
     for landing in [None, Some("work/1".to_string())] {
@@ -80,7 +133,7 @@ fn a_push_after_the_review_asks_for_another_review_whether_a_landing_runs_or_not
             said.len() == 1
                 && said[0]
                     .1
-                    .contains("older commit (98ecb7f4f8): review again"),
+                    .contains("older commit (98ecb7f4f8): review again, then `roadmap cleared 1 "),
             "{said:?}"
         );
     }
@@ -98,7 +151,10 @@ fn building_without_a_worktree_is_named_unless_it_is_ready_for_review() {
     ]);
     let said = found(&m, &gone);
     assert!(
-        said.len() == 1 && said[0].0 == "worktree" && said[0].1.contains("work/1"),
+        said.len() == 1
+            && said[0].0 == "worktree"
+            && said[0].1.contains("work/1")
+            && said[0].1.contains("`roadmap edit 1 --state next`"),
         "{said:?}"
     );
     assert!(
@@ -205,14 +261,15 @@ fn the_page_answers_what_runs_waits_comes_next_and_is_left() {
 2026-03-02 12:00; 2 changes are not on the server
 RUNS NOW      doing 1 of 1, review 0 of 1, landing 0
               doing        1  entry 1  [work/1]  3 h
-FOR YOU (2)   judge 10: all its work is finished. entry 10
+FOR YOU (2)   judge 10: all its work is finished: `roadmap done 10 --evidence <proof>`. entry 10
               7 entry 7
 NEXT          4 entry 4  (after 1)
               7 entry 7
               9 entry 9
 DATES         2026-03-01 OVERDUE  5 entry 5
 TODAY         finished 1, added 8
-LEFT          6 open, 1 with hours (5 h); no hours for the others
+LEFT          7 open, 1 with hours (5 h); no hours for the others
+ASIDE         inbox 2, parked 0: `roadmap edit <number> --state next` takes one in
 WARNINGS (0)  -";
     assert_eq!(o.text, want);
     assert_eq!(

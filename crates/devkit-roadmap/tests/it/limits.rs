@@ -39,7 +39,10 @@ fn a_start_is_refused_while_another_one_is_in_building_and_names_it() {
         let mut m = map(vec![with_branch(1, State::Building), entry(2, from)]);
         let no = m.start(2, on("work/2"), &ONE, &now()).unwrap_err();
         assert!(
-            no.why.contains("1 of 1") && no.why.contains("entry 1") && no.next.contains("Finish 1"),
+            no.why.contains("1 of 1")
+                && no.why.contains("entry 1")
+                && no.next.contains("Finish 1")
+                && no.next.contains("`roadmap edit 1 --state next`"),
             "{no}"
         );
         assert_eq!(state(&m, 2), from, "nothing changed");
@@ -280,28 +283,25 @@ fn landing(branch: &str, at: i64) -> Landing {
 #[test]
 fn an_entry_is_done_when_all_its_branches_landed_after_it_began() {
     let began = i64::try_from(MONDAY).unwrap();
-    let mut two = with_branch(1, State::Landing);
-    two.branch.push("work/1b".into());
-    let mut m = map(vec![two]);
+    let mut m = map(vec![two_branches()]);
     assert!(
         m.landed(&[landing("work/1", began - 1)], &now()).is_empty(),
         "that landing was of an earlier entry"
     );
-    let said = m.landed(&[landing("work/1", began)], &now());
-    assert!(said[0].contains("still open: work/1b"), "{said:?}");
-    assert_eq!(state(&m, 1), State::Landing);
+    let first = [landing("work/1", began)];
+    let said = m.landed(&first, &now());
     assert!(
-        m.get(1)
-            .unwrap()
-            .note
-            .as_ref()
-            .unwrap()
-            .starts_with("landing: ")
+        said[0].contains("still open: work/1b") && said[0].contains("`roadmap cleared 1 "),
+        "{said:?}"
     );
-    assert!(
-        m.landed(&[landing("work/1", began)], &now()).is_empty(),
-        "said once"
+    // The clearance was for the first branch: the second one needs its own, so the entry waits for review again.
+    let e = m.get(1).unwrap();
+    assert_eq!(
+        (e.state, e.ready, &e.cleared),
+        (State::Building, true, &None)
     );
+    assert_eq!(e.branch, ["work/1b"]);
+    assert!(m.landed(&first, &now()).is_empty(), "said once");
     let said = m.landed(
         &[landing("work/1b", began + 9), landing("work/1", began)],
         &now(),
@@ -313,6 +313,65 @@ fn an_entry_is_done_when_all_its_branches_landed_after_it_began() {
         e.evidence.as_deref(),
         Some("work/1 landed as abc1234, run 12; work/1b landed as abc1234, run 12")
     );
+}
+
+fn two_branches() -> devkit_roadmap::Entry {
+    let mut two = with_branch(1, State::Review);
+    two.branch.push("work/1b".into());
+    let mut m = map(vec![two]);
+    m.cleared(1, clearance(), &now()).unwrap();
+    m.get(1).unwrap().clone()
+}
+
+/// Only a person closes a decision: a landing of its last branch leaves it open, to be judged.
+#[test]
+fn a_landing_never_closes_a_decision() {
+    let mut e = with_branch(1, State::Building);
+    e.kind = devkit_roadmap::Kind::Decision;
+    e.source = Some("said on Monday".into());
+    e.evidence = Some("two of five parts".into());
+    let mut m = map(vec![e.clone()]);
+    let landed = [landing("work/1", i64::try_from(MONDAY).unwrap())];
+    let said = m.landed(&landed, &now());
+    assert!(
+        said[0].contains("judge it: `roadmap done 1 --evidence <proof>`"),
+        "{said:?}"
+    );
+    let after = m.get(1).unwrap();
+    assert_eq!((after.state, after.branch.len()), (State::Landing, 0));
+    assert_eq!(
+        after.evidence.as_deref(),
+        Some("two of five parts; work/1 landed as abc1234, run 12")
+    );
+    assert_eq!(m.to_judge().len(), 1);
+    assert!(m.holding(State::Building).is_empty(), "its place is free");
+    // The control: the same entry as work is done.
+    e.kind = devkit_roadmap::Kind::Work;
+    let mut m = map(vec![e]);
+    m.landed(&landed, &now());
+    assert_eq!(state(&m, 1), State::Done);
+}
+
+/// With a broken file only the limit is asked, of the last good version.
+#[test]
+fn the_limit_can_be_asked_alone() {
+    let m = map(vec![with_branch(1, State::Building), entry(2, State::Next)]);
+    assert!(
+        m.may_build("work/9", &ONE)
+            .unwrap_err()
+            .why
+            .contains("1 of 1")
+    );
+    m.may_build("work/1", &ONE).unwrap();
+    map(vec![entry(2, State::Next)])
+        .may_build("work/9", &ONE)
+        .unwrap();
+    map(vec![
+        with_branch(1, State::Building),
+        with_branch(2, State::Review),
+    ])
+    .may_build("work/2", &ONE)
+    .expect("a return is never refused");
 }
 
 #[test]
@@ -345,7 +404,11 @@ fn a_branch_finds_its_entry_and_two_that_wait_are_a_question() {
     assert_eq!(m.by_branch("work/1"), Ok(Some(1)), "the active one");
     assert_eq!(m.by_branch("work/3"), Ok(None));
     m.put(1, State::Next, &now()).unwrap();
-    assert!(m.by_branch("work/1").unwrap_err().why.contains("1, 2"));
+    let no = m.by_branch("work/1").unwrap_err();
+    assert!(
+        no.why.contains("1, 2") && no.next.contains("--entry <number>"),
+        "{no}"
+    );
     m.done(1, "run 1", &now()).unwrap();
     assert_eq!(
         m.by_branch("work/1"),

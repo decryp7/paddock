@@ -4,3 +4,4 @@ mod format;
 mod limits;
 mod store;
 mod view;
+mod ways;

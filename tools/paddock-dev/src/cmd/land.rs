@@ -143,7 +143,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     // This landing is over: the roadmap's question "does a landing run?" must not see it.
     drop(hold);
     if let Some(here) = roadmap.filter(|_| !a.dry_run) {
-        let lines = here.after_land(&not_landed(&ended)).unwrap_or_else(|e| {
+        let lines = here.after_land(&ended).unwrap_or_else(|e| {
             vec![format!(
                 "::warning::roadmap: the landing is over, but the roadmap was not written: {}",
                 e.text()
@@ -201,18 +201,6 @@ fn cleared_heads(parsed: &[(String, Option<String>)], roadmap: Option<&Here>) ->
         heads.extend(head.map(|h| (branch.clone(), h)));
     }
     Ok((heads, lines))
-}
-
-/// The branches of a run that did not land, with the reason. One that was on main already is not among them.
-fn not_landed(ended: &[Ended]) -> Vec<(String, String)> {
-    ended
-        .iter()
-        .filter_map(|e| match e {
-            Ended::Stopped { branch, step, why, .. } => Some((branch.clone(), format!("stopped at {step}: {why}"))),
-            Ended::Skipped { branch, step, why, .. } => Some((branch.clone(), format!("skipped at {step}: {why}"))),
-            Ended::Landed { .. } | Ended::AlreadyLanded { .. } | Ended::Planned { .. } => None,
-        })
-        .collect()
 }
 
 /// What the landing lock's answer means for this run: the hold to keep (none for a dry run, or when the lock cannot be taken, which is
@@ -411,28 +399,6 @@ mod tests {
         // The control: a branch without an entry lands as it did, with a line that says so.
         let (head, line) = cleared_head(&map, "fix/y", Some("1234567")).unwrap();
         assert!(head.as_deref() == Some("1234567") && line.unwrap().contains("fix/y has no entry"));
-    }
-
-    #[test]
-    fn a_stop_and_a_skip_are_told_to_the_roadmap_and_a_landing_is_not() {
-        let ended = [
-            Ended::Stopped {
-                branch: "a".into(),
-                step: land::Step::Verdict,
-                kind: StopKind::Red,
-                why: "the run was red".into(),
-                next: "n".into(),
-            },
-            Ended::AlreadyLanded {
-                branch: "b".into(),
-                sha: "x".into(),
-            },
-        ];
-        let told = not_landed(&ended);
-        assert!(
-            told.len() == 1 && told[0].0 == "a" && told[0].1.ends_with("the run was red"),
-            "{told:?}"
-        );
     }
 
     #[test]

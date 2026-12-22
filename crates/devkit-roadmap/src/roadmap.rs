@@ -34,9 +34,12 @@ impl fmt::Display for Refusal {
 
 /// A rule an entry breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Fault {
+pub struct Fault {
+    /// The entry.
     pub id: u32,
+    /// What is wrong.
     pub why: String,
+    /// What to do.
     pub next: String,
 }
 
@@ -123,13 +126,13 @@ impl Roadmap {
             .iter()
             .filter(|e| !e.state.finished() && e.branch.iter().any(|b| b == branch))
             .collect();
-        let active: Vec<&&Entry> = named.iter().filter(|e| e.state.active()).collect();
+        let active: Vec<&Entry> = named.iter().copied().filter(|e| e.state.active()).collect();
         match (active.as_slice(), named.as_slice()) {
             ([one], _) | ([], [one]) => Ok(Some(one.id)),
             (_, []) => Ok(None),
             (_, several) => Err(Refusal::new(
                 format!("entries {} all name {branch}", numbers(several)),
-                "Start the one you mean by its number, or take the branch out of the others.",
+                "Name the one you mean with `--entry <number>`, or take the branch out of the others.",
             )),
         }
     }
@@ -149,18 +152,6 @@ impl Roadmap {
             .collect()
     }
 
-    /// The decisions whose whole work is finished while they are not: a person judges them.
-    pub fn to_judge(&self) -> Vec<&Entry> {
-        self.open
-            .iter()
-            .filter(|e| e.kind == Kind::Decision && e.state != State::Parked)
-            .filter(|e| {
-                let mut work = self.serving(e.id).peekable();
-                work.peek().is_some() && work.all(|w| w.state.finished())
-            })
-            .collect()
-    }
-
     /// The entries that take a place in `state`: with a branch and without a reason to pass the limit.
     pub fn holding(&self, state: State) -> Vec<&Entry> {
         self.open
@@ -170,7 +161,7 @@ impl Roadmap {
     }
 
     /// The rules every entry must keep, over the whole roadmap: what breaks one, in the order of the files.
-    pub(crate) fn check(&self, settings: &Settings) -> Vec<Fault> {
+    pub fn check(&self, settings: &Settings) -> Vec<Fault> {
         let mut faults = Vec::new();
         let mut seen = BTreeSet::new();
         let ids: BTreeSet<u32> = self.all().map(|e| e.id).collect();
@@ -240,10 +231,16 @@ impl Roadmap {
                     "Write a number from 0 up.",
                 );
             }
-            if e.state == State::Landing && e.cleared.is_none() {
+            if e.state == State::Landing && e.cleared.is_none() && !e.branch.is_empty() {
                 fault(
                     "it is in landing without a cleared commit".into(),
                     "Set its state back to `review` and use the command `cleared`.",
+                );
+            }
+            if e.cleared.is_some() && !matches!(e.state, State::Landing | State::Done) {
+                fault(
+                    "`cleared` belongs to an entry in landing".into(),
+                    "Take the line out, or set its state back to `landing`.",
                 );
             }
             if e.cleared.as_ref().is_some_and(|c| !is_commit(&c.head)) {

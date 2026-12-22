@@ -9,8 +9,8 @@ A folder inside a git repository (its own, or a folder of the project):
 | `settings.toml` | optional: what this project wants another way |
 | `notes/<number>.md` | optional: a long text of an entry |
 
-Every file begins with `format = 1`. A tool refuses a newer format instead of guessing. Comments may stand in the first lines only,
-because the tool writes the files in one fixed form; other remarks go into `note`.
+Every file begins with `format = 1`. A tool refuses a newer format instead of guessing. The tool writes the files in one fixed form and
+would lose a comment, so it accepts none but its own first line; remarks go into `note`.
 
 ## An entry
 
@@ -30,13 +30,13 @@ moved = 2026-03-02T09:00:00+08:00
 | Field | Meaning |
 |---|---|
 | `id`, `title`, `state`, `added` | required: the number, one line of text, where it stands, the day it was written down |
-| `kind` | `work` (when it is left out) or `decision` |
+| `kind` | `work` (when it is left out), `decision` or `question` |
 | `serves`, `needs` | numbers: the entries it is for; the entries that must be finished before it can start |
 | `owner` | who acts next |
-| `branch` | its branches; `name:branch` is a branch of another repository |
+| `branch` | its branches; `name:branch` is a branch of another repository; one that landed goes into `evidence` |
 | `adr` | the decision records it is about |
 | `ready` | handed back while review was taken; it waits for the place |
-| `cleared` | `{ head, review, at }`: the one commit a review cleared |
+| `cleared` | `{ head, review, at }`: the one commit a review cleared; only in `landing` and `done` |
 | `urgent` | why it may pass the limit; one unfinished entry in all |
 | `hours`, `due` | the estimate; a date from outside |
 | `source` | whose words or which report it comes from; required for a decision |
