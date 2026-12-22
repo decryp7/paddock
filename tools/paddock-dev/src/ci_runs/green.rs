@@ -1433,7 +1433,7 @@ pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRe
     let Some(Base { sha: base, run, .. }) = found.base.clone() else {
         return unbounded(format!("no commit of main below it is a base{}", refused(&found)));
     };
-    if false {
+    if !repo.is_ancestor(&base, sha) {
         return unbounded(format!(
             "main's commit {}, the base a landing takes, is not an ancestor of it",
             crate::git::short(&base)
