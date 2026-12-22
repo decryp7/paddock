@@ -615,8 +615,10 @@ Amendments of the same date, no new number: the member gate runs each member's a
     wider pass. A base that is not main's newest commit prints one `::warning::` with its age in landings and why each newer commit
     was refused, in the dispatch's output, on the console of `./dev land` and in the landing run's own plan log. A push to main counts
     as main's role, a manual dispatch on main does not. An unfinished dispatch is passed over while an older run of the commit is green; a
-    finished red run of any role decides, so that commit is no base; an unfinished push keeps deciding. A landing base is refused when
-    the commit its run was diffed from has a red run since (one level, the run list only). The FLAKY grade of a landing takes its base from the same search (decision 884 of 2026-12-22, follow-up). A
+    finished red complete run, or a finished red run of a landing or main role, decides, so that commit is no base, while a red narrowed run of
+    another role (a trial) is passed over; an unfinished push keeps deciding. A run of any scope that was diffed from a commit is a base only while that
+    commit is a base by the same grade (graded in full, one decision per commit for the length of a search, not read off the run list), and the
+    landing verdict asks it once more just before the push: a base that cannot be read is not measured, never a pass. The FLAKY grade of a landing takes its base from the same search (decision 884 of 2026-12-22, follow-up). A
     `landing_base` on a run that declares no landing is no base (the plan is everything). "Complete" means the run ran everything its
     own plan needed; for a landing or a push after a smoke landing that is its diff, and only a tag, a dispatch without a base or the
     nightly prove the whole tree. *Why:* in ADR 0117's review round 2,
