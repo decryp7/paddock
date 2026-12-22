@@ -50,14 +50,14 @@ jobs:
         continue-on-error: true
         run: |
           mkdir "%RUNNER_TEMP%\profiler-out"
-          node profiler-trial\winharness.mjs --out="%RUNNER_TEMP%\profiler-out" --work="%RUNNER_TEMP%" --run-id="${{ github.run_id }}" --commit="${{ github.sha }}" --job="${{ github.job }}"
+          node profiler-trial/winharness.mjs --out="%RUNNER_TEMP%\profiler-out" --work="%RUNNER_TEMP%" --run-id="${{ github.run_id }}" --commit="${{ github.sha }}" --job="${{ github.job }}"
 
       - name: Build the page
         id: page
         if: ${{ !cancelled() }}
         shell: cmd
         run: |
-          node profiler-trial\build-page.mjs "%RUNNER_TEMP%\profiler-out"
+          node profiler-trial/build-page.mjs "%RUNNER_TEMP%\profiler-out"
 
       - name: Upload the results
         if: ${{ !cancelled() }}
