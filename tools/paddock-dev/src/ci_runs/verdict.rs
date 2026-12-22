@@ -1512,7 +1512,11 @@ mod tests {
         let list = inactive.map(|a| format!("\"{a}\"")).join(",");
         let line = run_scope::TEST_COMPLETE.replacen("\"need_whole\":true,", &format!("\"need_whole\":true,\"inactive\":[{list}],"), 1);
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
-        assert_eq!(ask(&mut f), Verdict::Green { run: 5 }, "complete for the foundation and what it planned");
+        assert_eq!(
+            ask(&mut f),
+            Verdict::Green { run: 5 },
+            "complete for the foundation and what it planned"
+        );
         for app in inactive {
             let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
             let refused = ask_app(&mut f, app);
