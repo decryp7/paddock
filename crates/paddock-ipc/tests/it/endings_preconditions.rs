@@ -504,6 +504,7 @@ fn the_queue_probe_reads_what_a_side_has_not_read_and_an_invalid_handle_is_not_m
 
 /// How long the control's gate waits for a client that writes nothing before it gives up: the miss is certain (the client
 /// writes only after the gate's evidence is in), so the bound only keeps the control short.
+// clock: expires — the gate gives up on a client that writes only after it: the bound is the subject
 const CONTROL_BOUND: Duration = Duration::from_millis(200);
 
 /// Test 2 (ADR 0122; CI run 8425, Windows: "ipc-link-server busy: RIG FAILURE (write)"): a busy client that writes nothing
@@ -515,6 +516,7 @@ fn a_busy_client_that_writes_after_the_gate_misses_its_precondition_and_one_that
     use crate::endings::link::{BusyClient, busy};
     let applicability =
         Applicability::load_from(env!("CARGO_MANIFEST_DIR")).expect("the register file");
+    // clock: expires — the gate gives up on a client that writes only after it
     let missed = busy(BusyClient::WritesAfterTheGate, CONTROL_BOUND);
     let report = conclude(
         "ipc-link-server",

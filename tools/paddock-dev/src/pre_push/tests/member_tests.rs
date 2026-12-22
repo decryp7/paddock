@@ -24,7 +24,7 @@ fn member() -> Facts {
 
 /// A workspace the plan reaches in full (an empty package list: `dev` or a register under `docs/` that its tests read, no file of its own
 /// changed) is tested whole; one reached through Cargo alone (named packages) is not, its own changed files decide (ER-33). Positive
-/// control: the same change with the workspace named by packages plans no tests row for it.
+/// control: a change of no input of the tool with the workspace named by packages plans no tests row for it.
 #[test]
 fn a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed() {
     let mut dev = Facts {
@@ -45,7 +45,8 @@ fn a_workspace_reached_in_full_is_tested_whole_though_no_file_of_its_own_changed
         ids(&planned)
     );
     let named = json!({"conformance": true, "apps": [], "packages": {"tools/paddock-dev": ["paddock-dev"]}});
-    let planned = plan_gates(&named, &change(&["dev"]), &dev);
+    // `dev` is itself a declared input that reaches the tool (decision 840), so the control changes a file the tool does not read.
+    let planned = plan_gates(&named, &change(&["crates/paddock-proc/src/lib.rs"]), &dev);
     assert!(
         !ids(&planned).contains(&"tests tools/paddock-dev".to_string()),
         "{:?}",

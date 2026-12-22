@@ -3,13 +3,12 @@
 // on the moving `pitcrew-latest` release, replacing the previous one. This is the release Pitcrew's own workflow used to do.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PADDOCK } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
 import { actionScript, loadAction, parseOutputs } from './lib/workflow.mjs';
 
 const ACTION = join(PADDOCK, '.gitea', 'actions', 'publish-release');
@@ -106,7 +105,7 @@ function run(api, dir, over = {}, env = {}) {
 }
 
 test('publish-release: a pitcrew-v tag publishes the release and puts latest.json on pitcrew-latest, replacing the old one', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'publish-release-'));
+  const dir = makeTempDir('publish-release-');
   const gitea = await fakeGitea({ 'pitcrew-latest': ['latest.json'] });
   try {
     artifacts(dir);
@@ -141,7 +140,7 @@ test('publish-release: a pitcrew-v tag publishes the release and puts latest.jso
 });
 
 test('publish-release: without signatures there is no latest.json and no moving release; another tag is refused (rule 9)', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'publish-release-'));
+  const dir = makeTempDir('publish-release-');
   const gitea = await fakeGitea();
   try {
     artifacts(dir);
@@ -163,7 +162,7 @@ test('publish-release: without signatures there is no latest.json and no moving 
 });
 
 test('publish-release: a pre-release tag is published but never replaces pitcrew-latest/latest.json', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'publish-release-'));
+  const dir = makeTempDir('publish-release-');
   const gitea = await fakeGitea({ 'pitcrew-latest': ['latest.json'] });
   try {
     artifacts(dir);
@@ -184,7 +183,7 @@ test('plan action: the tag pattern is the app\'s, and a tagged main commit is sk
   const { chmodSync } = await import('node:fs');
   const { spawnSync } = await import('node:child_process');
   const body = actionScript(loadAction('plan').runs, -1, { 'github.action_path': join(PADDOCK, '.gitea', 'actions', 'plan') });
-  const dir = mkdtempSync(join(tmpdir(), 'plan-action-'));
+  const dir = makeTempDir('plan-action-');
   try {
     mkdirSync(join(dir, 'bin'));
     writeFileSync(join(dir, 'bin', 'git'), '#!/bin/sh\necho "$@" >> "$GIT_LOG"\n[ -z "$GIT_FAILS" ] || { echo "fatal: $GIT_FAILS" >&2; exit 128; }\nprintf "%s\\n" "$TAGGED"\n');

@@ -103,6 +103,11 @@ impl Fake {
         self.json.insert(url.to_string(), body);
     }
 
+    /// Answer the raw file at `url` with `text`.
+    pub fn file(&mut self, url: &str, text: &str) {
+        self.json.insert(url.to_string(), Value::String(text.to_string()));
+    }
+
     /// Answer a download of `url` with `bytes` (an artifact's zip).
     pub fn zip(&mut self, url: &str, bytes: Vec<u8>) {
         self.bytes.insert(url.to_string(), bytes);
@@ -265,6 +270,10 @@ impl Http for Fake {
 
     fn get_text(&mut self, url: &str, _token: &str) -> Result<String, String> {
         self.urls.push(url.to_string());
+        // A raw file: its text, recorded as a JSON string.
+        if let Some(text) = self.json.get(url).and_then(Value::as_str) {
+            return Ok(text.to_string());
+        }
         let id: u64 = url
             .split("/jobs/")
             .nth(1)

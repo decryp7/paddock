@@ -219,13 +219,16 @@ mod tests {
             run("member-audits"),
         ];
         let (out, left_out) = skip_for_landing(select(plan, RowSet::Land));
-        assert_eq!(left_out, 2, "tests crates and tests tools/paddock-dev");
+        assert_eq!(
+            left_out, 3,
+            "tests crates, tests tools/paddock-dev and conformance-tests are left to the landing CI run (decision 861: the counting run runs the dev tool's whole row)"
+        );
         let ran: Vec<&str> = out
             .iter()
             .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.as_str()) } else { None })
             .collect();
-        assert_eq!(ran, ["fmt crates", "conformance-tests", "clippy crates", "member-audits"]);
-        for id in ["tests crates", "tests tools/paddock-dev"] {
+        assert_eq!(ran, ["fmt crates", "clippy crates", "member-audits"]);
+        for id in ["tests crates", "tests tools/paddock-dev", "conformance-tests"] {
             let p = out
                 .iter()
                 .find(|p| id_of(p) == id)
@@ -236,6 +239,30 @@ mod tests {
             assert_eq!(reason, &SkipReason::NotHere(NotHere::LandingCi));
             assert!(reason.text().starts_with(LANDING_CI_PREFIX), "{}", reason.text());
         }
+    }
+
+    /// `conformance-tests` is skipped only by `--set land`: `--set fast`, `--set slow` and a developer's push treat it as before, and `goldens`
+    /// (which only the nightly runs otherwise) is never left to the landing run.
+    #[test]
+    fn only_the_land_set_leaves_conformance_tests_to_the_landing_run() {
+        use crate::pre_push::gates::gate;
+        use crate::pre_push::push_shape::{detached_row, skip_for_landing};
+        let run = |id: &str| Planned::Run(gate(id.into(), "", "true", &[], 0, String::new()));
+        let plan = || vec![run("conformance-tests"), run("goldens"), run("gates-register")];
+        let ids = |p: Vec<Planned>, set| select(p, set).iter().map(|p| id_of(p).to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(plan(), RowSet::Fast), ["conformance-tests", "goldens", "gates-register"]);
+        assert!(
+            ids(plan(), RowSet::Slow).is_empty(),
+            "a new slow row would be waited for by the train"
+        );
+        assert!(!detached_row("conformance-tests"), "a developer's push still runs it");
+        let (out, n) = skip_for_landing(select(plan(), RowSet::Land));
+        assert_eq!(n, 1);
+        let ran: Vec<&str> = out
+            .iter()
+            .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.as_str()) } else { None })
+            .collect();
+        assert_eq!(ran, ["goldens", "gates-register"]);
     }
 
     #[test]

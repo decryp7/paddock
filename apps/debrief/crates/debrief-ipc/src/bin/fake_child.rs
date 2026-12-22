@@ -121,6 +121,7 @@ mod exit_probe {
     use std::time::Duration;
 
     /// Longest the first thread holds the handlers for a second one (never a sleep: it ends as soon as one arrives).
+    // clock: expires — a second exit that never comes: the correct child has no second thread, so the window is the whole subject
     const PROBE_WAIT: Duration = Duration::from_millis(500);
 
     struct State {

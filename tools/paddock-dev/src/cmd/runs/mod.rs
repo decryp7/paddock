@@ -1,0 +1,21 @@
+use crate::cmd::{Flow, Io};
+/// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
+#[allow(dead_code)]
+pub const ORDER: u32 = 365;
+
+/// Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have.
+#[derive(clap::Args)]
+pub(crate) struct Args {
+    #[command(subcommand)]
+    command: Sub,
+}
+
+// `Sub` (one variant per module of this folder) and `Sub::run` are written by build.rs from the file names: a new command is a new file.
+// generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
+mod open;
+// generated-mods:end
+include!(concat!(env!("OUT_DIR"), "/cmd_runs.rs"));
+
+pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
+    args.command.run(io)
+}

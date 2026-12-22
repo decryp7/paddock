@@ -137,9 +137,11 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             &probe_inputs,
             &a.max,
             a.interval.as_deref(),
+            dispatch::LocalLanding::of_repo(root.clone()),
         )
         .map_err(|e| CliError::usage(e).with_hint(hint))?;
-        dispatch::classes_of(&a.workflow, &read).map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
+        let probe_classes = dispatch::request_classes(&probe_req, &read)
+            .map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
         // A builder's trial takes its turn in the one shared queue (user decision 390, `dispatch_queue`): trains and rule 54 go first, two
         // trials run at once, and the wait counts no --max. The queue covers what the two older waits covered (the train's local
         // reservation and a train run on the server), so it replaces them for a builder's trial. An integrator's member trial
@@ -159,6 +161,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                     token: &token,
                 },
                 &probe_req,
+                &dispatch::Classified {
+                    classes: &probe_classes,
+                    read: &read,
+                },
                 &mut dispatch::system_clock(),
                 &mut log,
                 None,
@@ -226,8 +232,15 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         let with = landing::with_real_landing_base(&mut CurlHttp, &target, &root, &a.workflow, &git_ref, a.landing, pairs.clone());
         inputs.extend(with[pairs.len()..].iter().map(|(k, v)| format!("{k}={v}")));
     }
-    let mut req = dispatch::parse_request(&a.workflow, &git_ref, &inputs, &a.max, a.interval.as_deref())
-        .map_err(|e| CliError::usage(e).with_hint(hint))?;
+    let mut req = dispatch::parse_request(
+        &a.workflow,
+        &git_ref,
+        &inputs,
+        &a.max,
+        a.interval.as_deref(),
+        dispatch::LocalLanding::of_repo(root.clone()),
+    )
+    .map_err(|e| CliError::usage(e).with_hint(hint))?;
     req.landing = a.landing;
     for (flag, reason) in [
         ("--full-anyway", &a.full_anyway),
@@ -528,10 +541,26 @@ mod tests {
     }
 
     fn request() -> dispatch::Request {
-        dispatch::parse_request("ci.yml", "ci/x", &[], "10m", None).unwrap()
+        dispatch::parse_request("ci.yml", "ci/x", &[], "10m", None, dispatch::LocalLanding::none()).unwrap()
     }
 
     const TAGGED: &str = "run-name: x\non:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        required: false\n";
+
+    #[test]
+    fn the_command_the_last_look_prints_is_accepted_by_the_argument_parser() {
+        use crate::ci_runs::verdict::{Verdict, landing_base_refused};
+        let Verdict::Red { reason, .. } = landing_base_refused(9000, "abcdef0123456789", "run 8900: red", "ci.yml") else {
+            panic!("a red verdict")
+        };
+        let printed = reason.split('`').nth(1).expect("the command is in backticks");
+        let argv: Vec<&str> = printed
+            .split_whitespace()
+            .skip(3)
+            .map(|a| if a == "<branch>" { "ci/x" } else { a })
+            .collect();
+        let cli = Cli::try_parse_from(std::iter::once("dispatch").chain(argv.iter().copied())).expect(printed);
+        assert!(cli.args.landing, "{printed}");
+    }
 
     #[test]
     fn landing_is_a_flag_that_conflicts_with_trial_and_puts_landing_in_the_token() {

@@ -523,6 +523,9 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   another thread's short wait (a finished call's timer, its token already cancelled) bumps the count, the test advances
   before the wait it meant exists, and that wait never ends (plugin-host hang, CI run 6319; reproduced 1 in 192 under
   CPU stress, 0 in 384 with `FakeClock::wait_for_pending`).
+  A count of pending waits is fooled too when the product gains a wait on the same clock (CI run 11672, 2026-12-22: the launch's
+  hello wait moved onto the peer's clock, the test spent its advances on it before the Describe wait existed, and hung for the
+  runner's 900 s): name the wait by its limit (`FakeClock::wait_for_pending_due_in`) while a child is still starting.
 - WebKit (Safari, and WKWebView in the macOS apps) is a different engine, and its failures are macOS bugs, not test noise.
   (1) It has only `-webkit-user-select`: the unprefixed property is a separate one it ignores, so a rule that says only
   `user-select: text` cannot opt back in under the shell's `-webkit-user-select: none`; every rule sets both
@@ -4312,6 +4315,35 @@ startup"; the Chromium start judge, ADR 0031). A start that hands back a handle 
   the member gate's other-OS row (`merge_check/other_os.rs`) read an OS whose every job was skipped as clean; it is not applicable
   now.
 
+## A stuck sccache server held every build again, and nothing tested it (2026-12-20, fix/sccache-stuck-probe, decision 815)
+
+- **What happened.** At about 08:13 the machine's server (0.20.1, port 4226) took connections, used 0% CPU and compiled nothing; every
+  build waited. The shim only tests that the port accepts, which a stuck server does. `PADDOCK_SCCACHE=off` did nothing inside a worktree
+  (the worktree's cargo configuration names the shim, and the shim never read the variable). The automatic restart of 2026-11-25 to
+  2026-12-18 had been removed (it restarted a healthy server twice on 2026-12-18 and cut other builds).
+- **What is proven about the cause** (a read-only sample of the stuck process, its sockets and the tail of its log, saved at 08:33): the
+  process had 31 threads, all of them idle over 2363 samples: the main thread and all 28 async worker threads waited on condition variables,
+  one thread that is not an async worker sat in a blocking `read`, one was parked in the OS work queue; one connection was
+  established and the listener was open. The log's last lines were second-level (S3) reads answered "not found" at 08:12:49 local, with
+  no error in the 400 saved lines. So: no thread was running and no request was being worked on. **Not proven:** what the blocking `read` was.
+  It is consistent with a thread waiting for a job token (a jobserver helper reads a pipe for them), but the sample has no symbols and
+  nothing in it names the pipe; and no repetition (docs/benchmarks.md, "sccache stuck probe": a mute second level did not stall a running
+  server). The tool therefore proves "stuck" by what it can see and does not name a cause.
+- **Class (ER-21).** A helper that is only reachable through its own protocol hangs, and the tool's test of it (a port accepts) cannot see
+  the hang. Second instance after 2026-11-25. Removing the class: a probe that uses the helper's real function with a time limit; a
+  restart that does not need the helper's help follows in its own change (branch `fix/sccache-stuck-restart`).
+- **Fix in this change** (`tools/paddock-dev/src/local_sccache/probe.rs`): before a build, preparation sends one tiny real compile through
+  the server, in the environment the server was started with (a probe with fewer variables made a server that had just gone start a
+  default one, and read it as healthy: the review of 2026-12-20), with a 20 s limit; no answer, this build runs without the cache
+  (the shim reads `PADDOCK_SCCACHE=off`, and a `bypass-<port>` file for builds the tool did not start, valid for 10 minutes) with one warning
+  that names the command a person runs by hand. This tool never stops or restarts the server here (a sccache client that finds none listening may start one, now with the tool's settings).
+- **What "stuck" means (wrong three ways so far; keep for the restart change).** Stuck is no FINISHED work (hits, misses, writes) between two looks at the statistics, never elapsed time alone: an open port was read as alive (the shim), a slow store as stuck (8 s a request, a working server ended), and a queue as stuck (60 waiting clients: statistics in 0.02 to 0.06 s, a test compile 68 s; the 20 s limit fired twice on 2026-12-20 at 05:55:50Z and 06:06:36Z while the server worked). `Compile requests` is not finished work: it rises when a request is taken in, also in a server that finishes nothing.
+- **A test or scratch run of a client for a shared server keeps the tool's file name `sccache` and sets its own port, its own cache folder and an empty credential file before its first call, `--version` included (2026-12-20, twice in one day).** A copy under another name runs as a compiler wrapper and talks to the default port 4226 (the machine's server grew about 14 `-vV` children and lost slots), and a private `./dev sccache restart` without a credential-file setting read the default one and configured the private server for the real store. The private-run helper sets port, folder, `PADDOCK_DEV_HOME` and the empty credential file together and refuses 4226; use it, never set them by hand.
+- **Out of scope: a server that gets stuck in the middle of a running build, and its restart.** Compiles already waiting in `rustc` wrappers would need
+  a watchdog that sees "no progress on this build while the server does nothing" and a client time-out in the shim (a wrapper that
+  gives up on the server and runs the compile itself); sccache has no such client time-out of its own (measured 2026-11-25: a client
+  waits for ever). Not built: the probe runs when a build starts, as decided on 2026-11-25.
+
 ## Two of the Mac's three runners were unregistered for a day, and nothing said so (2026-11-25)
 - **What.** While preparing ADR 0120's runner move (read-only), `d7-mac-mini-2` and `-3` had logged `fail to invoke Declare ...
   unregistered runner` at every start since 2026-11-24 10:35, the minutes after the WindowServer abort; launchd restarted them about
@@ -5838,6 +5870,27 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   `await import('./dock-commands')` line, not the wait that follows it.
 - **Other apps, full unit suites with the kit and the check (one run each).** Dyno 168 files, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1 and Debrief 474: all green, no file named, no spec changed. Not found in one run each; the throwaway specs above show the check was live in each run's setup. Re-run on the final commit with the final ui/dist (setup of Debrief and the four apps reduced to what the kit does not cover): Debrief 474 files, Dyno 168, Pitwall 92, Pitcrew 64, Spotter 63, `paddock-ui` 225, workbench-demo 1, all green (logs in the agent's scratch folder).
 
+## 2026-12-20: install scripts could read the download token of `./dev` (fix/ci-app-legs-token)
+
+- **What.** Eleven jobs gave the read token of the build-inputs store to the whole job, so the install scripts of every npm package could read it. `npm ci`
+  also saw `ACTIONS_RUNTIME_TOKEN`, which the runner puts into every step. Found by review of `run-test.yml`, which had copied ci.yml.
+- **The rule (ER-54, decision 820 of 2026-12-20).** A secret goes only to a step that runs no foreign code and leaves no process behind. In a job that
+  runs package code, only the steps that make `./dev`, all before the first package step, get the download token, and from that step on every `run:`
+  step has `ACTIONS_RUNTIME_TOKEN: ''` in its `env:`, those inside shared actions too. `tools/paddock-dev/tests/it/job_credentials.rs` checks it in every
+  workflow; its header says what it does not see.
+- **Judge by position, not by what a step runs.** The check first knew package code by its words (`npm ci`, `npx`). Two reviews found 78 steps it passed:
+  `npm run`, `./dev ci run ui`, a list of commands that looked harmless. A process a package leaves behind reads the environment of any later step, so
+  what a later step runs does not matter, only that it is later. `npm ci --ignore-scripts` counts as well: its packages are imported later.
+- **`unset` and `env -u` are not enough.** They clean the child. The step's shell keeps the runner's value in its starting environment, and an install
+  script can read its parent's (`/proc/<pid>/environ`). The first version of this fix used them in 20 places; review found it.
+- **A step that loses the token does not fail, it gets slow:** it builds the tool from source. The first step with the token records the job's answer
+  (`PADDOCK_DEV_JOB_DOWNLOAD`), and later steps run the tool it fetched. A step that did not find it prints `dev: building paddock-dev <hash>`.
+- **Open:** the two lines of `job_credentials_open.txt` (the signing job); the git token a checkout leaves on disk (branch `ci/job-permissions`); actions
+  of others after the packages, which keep the runner's cache token; the kept `./dev` tool, which any job of a host can replace (branch
+  `fix/kept-tool-not-writable`, after the signing job and before the first release:
+  [amendment to ADR 0085](adr/amendments/0085-2026-12-21-before-the-first-release.md)); and Rust build scripts, which are foreign code
+  too and which the check does not count.
+
 - **A helper that outlives its step keeps that step's credentials (2026-12-20).** CI's slot holder and the guard in front of the compile
   cache were started from steps that have the download token, the runner's token or the store's keys. Both inherited all of it and ran until
   the job ended, so any later step of the job, an install script included, could have read them from `/proc/<pid>/environ`. Scoping a secret
@@ -5869,7 +5922,7 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **A package also brings settings.** npm applies everything in a package's `publishConfig` to the upload, a proxy and `strict-ssl` included:
   a package with a proxy of its own got the (dummy) login in a trial. So `./dev` refuses a `publishConfig` that is not the repository's.
 - **Found on the way.** 17 crates used `log` features (`kv`, `std`) that only the workspace hack switched on, so built from their packages
-  several did not compile. `./dev ci run crates packaged` builds every crate from its package, with all features, in the nightly and on a tag. And 48 of 62
+  several did not compile. `./dev ci run crates packaged` builds every crate from its package, with all features, in the nightly and on a tag. And 47 of 61
   crates had other files than at v0.3.0 under the same version: a tag would have skipped them as "already published". It now stops and names them.
 - **Still open:** Debrief's, the demos' and the shared release job still unpack artifacts with the download action (the list in
   `workflow_steps.rs`). On a tag the updater's signing key is in the step that runs `npm ci` (`tauri-bundle`, `debrief.yml`), and `tauri build` hands it to
@@ -5934,3 +5987,49 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   import green); the count of computed imports is compared per file (removing one of two is not red); a file the range only renamed keeps what the
   base knew of it (git's rename list for the range, one call); and the advice is by kind of reference, not always "write a literal import". A
   test runs the command on a four-commit repository (base and tip read apart; a mutation that reads the tip twice is red).
+
+- **A checkout that lost the server is infra, and a shared checkout action is not built (run 11269, 2026-12-20; decisions of the coordinator):** git's lazy
+  fetch of the blobs inside `git checkout` is one request that `actions/checkout` does not retry; the rerun table of `ci_runs/infra.rs` now settles
+  it for the rerun and for the landing (one job's rerun, not a second full run). A shared action would live in the repository it fetches, so it
+  does not exist before the checkout, and the measured gain of the other options is small (docs/benchmarks.md, "Checkout split of run 11271").
+
+## A wait ended on five failed looks while the server was only slow (2026-12-21, fix/wait-survives-slow-server, ER-12, ER-21, ER-27)
+- **What happened.** Landing 53's `wait --ci-run 11228` ended "not measured" after five looks that each timed out after 20 s (about 2m55s of failed looks, 17m57s into
+  the wait); Gitea's healthz and version answered at once while every read of the repository took up to 28 s (00:01 to 00:10), and the reads worked again about two minutes later.
+  The landing needed a hand for a run that was fine. Second time a count of failed looks, not their duration, ended a wait (2026-11-28 was the 401 version).
+- **Fix.** For a CI run the wait gives up on failed looks by time (`wait::CI_OUTAGE_BOUND`, 30 minutes: at least double the longest outage measured, about 5 minutes, always cut by
+  `--max`), with pauses that double from the interval to 60 s; 403 and 404 end at once, a 401 before any good look keeps five looks. The health gate (`health::Held`, the one reader of the server's health) logs "server slow" once per outage when the version
+  address answers while the read fails, and, when the version address does not answer, the gate's own "Gitea is down" hold line; a hold is no answer, so the outage clock runs through it; the answer after an outage logs how long the
+  server was gone. Every probe states its `wait::Policy` (no default), so a wrapper cannot drop it: the first version of this fix passed its own tests and never ran,
+  because the real command wraps the probe in the gate and the wrapper forwarded only four of the policy methods. A 401 before any good look keeps five looks; 403 and 404 end at once. `land` waits on the same run again by itself (three waits in all, `MAX_OUTAGE_WAITS`, sharing the one `--max` budget) and its
+  not-measured stop names `./dev land <branch>` and `./dev wait --ci-run <run>`. Other probes keep the count of five.
+
+- **A merge check that only the landing ran (2026-12-20, ER-21, third instance).** Three branches had a green pre-push and a red merge check at
+  the landing (docs/gates.toml, an old base, c2e97c99bd): no row of the push check read the branch's merges, so a merge that took one side of a
+  file whole was found last. The push now has the `merge-check` row: `./dev merge check --no-generators --range <base>..<tip>`, the merges of the
+  range that `origin/main` lacks, through the one selection (`merge_check::merges_not_in`) that `./dev land` uses too. A reason line
+  (`Hunks-dropped:`, `Reverted:`, `Tests-removed:`) counts only in the merge commit's own message, so the red text says the merge is made again with
+  the line in it; a line in a later commit answers nothing.
+
+## A list of Dyno's contract never ran: its key was in the file twice (2026-12-20, fix/ci-contract-duplicate-keys, ER-21, ER-33)
+
+- **What happened:** `apps/dyno/paddock.ci.json` held `rustChecks` twice. Two branches had each added the key, d6b913a770 (a line that prints the
+  open-file limit) and 3a3345a7b4 (three Cargo checks); the merge 604b70997e of 2026-11-09 kept both without a conflict. JSON takes the last one,
+  so the first list did not run for six weeks, and nothing said so.
+- **Fix:** one list, in the file's order. The readers of a contract of the checked-out tree refuse a key that one object holds twice, at any depth,
+  with the file, the key and both lines: `ci_run::contract::parse` in Rust, `parseContract` in JavaScript, held to the same old file and the same
+  cases (`conformance/contract-key-cases.json`). The CI model is one of them, so the push and CI are red on it.
+- **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
+  such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
+  a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.
+
+## A slot's next holder waited 5 s for the old holder's second file (2026-12-22, fix/slots-race-wait, run 11651, ER-12, ER-21, ER-28)
+
+- **What happened:** `paddock-slots::it races::many_racing_acquirers_never_hold_one_slot_twice` failed once on `crate (windows-latest)` of full run 11651 with
+  `LiveBusy { slot: "s2", waited_ms: 5000 }`. `FsGuard` declared `lock` above `_live`, so a drop unlocked and closed `sN.lock` first. The next holder
+  could take it at once, then had to take `sN.live`, which the old holder's thread had not yet unlocked and closed; a busy runner kept that thread away
+  for the whole grace. The test only unwrapped what the product returned; no fixed wait of the test was at fault.
+- **Fix:** `_live` is declared above `lock` (Rust drops fields in declared order), with the reason beside it. The race test takes a zero grace, so no
+  clock decides it and it runs on the real drop: with the old order 53 of 200 runs went red on this Mac, with the fix 0 of 200.
+- **Rule for next time:** a guard that holds two locks lets go of the one that others wait on last; a wait bounded by a wall clock inside the product
+  is a place a loaded machine can fail, so the test that races it takes the smallest grace and judges the order, not the time.

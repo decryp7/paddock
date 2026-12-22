@@ -9,6 +9,7 @@
   (WP-5) folds into ADR 0112's job migration (its WP-9 to WP-11). History: the first part (a structured test-results file per test
   job, read by one accessor by the green verdict, the fix items and the escape monitor) was approved on 2026-11-23 and widened the
   same day; the growth went back to the user (ER-37) as D1.
+- Amendment 2026-12-22 (Proposed, decision 908): one launcher records every program, visibility first, files as job artifacts: [amendments/0118-visibility-first-2026-12-22.md](amendments/0118-visibility-first-2026-12-22.md).
 - Landed on main 2026-12-16 (ADR 0096: an accepted text lands on main), copied unchanged from `local feat/test-results-artifact` at `143585d7b7ecf453dc51a314d6ceeb83fd2d3964` (ADR 0091 evidence head); the evidence heads below are those of the text's own date.
 - Date: 2026-11-23
 - Related: ER-11, ER-12, ER-15, ER-20, ER-22, ER-27, ER-33, ER-37, ER-41, ER-42, ER-46, ER-51; ADR 0112 (every job is a fixture,

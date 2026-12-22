@@ -7,6 +7,12 @@ set -euo pipefail
 iso="$here/../kit.sh"
 # shellcheck source=../safe-rm.sh
 . "$here/../safe-rm.sh"
+# A tag reads no cache a branch run could have written (rule 78): the tag script's fresh npm folder and no kept Angular link, whatever the OS.
+case "${GITHUB_REF:-}" in
+  refs/tags/*)
+    cd "$(if [ "$RUNNER_OS" = Windows ] && command -v cygpath >/dev/null; then cygpath -u "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"; else echo "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"; fi)"
+    exec bash "$here/../tag-node-caches.sh" "$ANGULAR_DIR" ;;
+esac
 folder=$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9._-' '_')
 if [ "$RUNNER_OS" = Linux ]; then
   # The job's own folders (ADR 0111): the action fills and keeps them through actions/cache; the runner's shared /sccache mount is

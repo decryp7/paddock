@@ -261,7 +261,15 @@ fn mcp_loopback_ends_every_connection_right_or_is_in_the_ratchet() {
 fn the_act_gate_sees_a_busy_client_that_wrote_nothing_and_one_that_wrote_its_key_line() {
     use paddock_ipc::testing::endings::{Evidence, PreconditionVerdict, conclude};
     for writes_first in [false, true] {
-        let rig = start_with_gate(1, Duration::from_millis(200));
+        // A client that wrote its key line is waited for until the listener has queued it (the gate ends at once then); one that wrote
+        // nothing runs the gate out: that expiry is the subject, and nothing of ours is owed before it.
+        let gate = if writes_first {
+            paddock_testkit::HANG_GUARD
+        } else {
+            // clock: expires — a client that never writes its key line
+            Duration::from_millis(200)
+        };
+        let rig = start_with_gate(1, gate);
         let held = pair(&rig).expect("the first client is paired");
         rig.gate.arm(0);
         let mut c = TcpStream::connect(rig.addr).expect("connect");

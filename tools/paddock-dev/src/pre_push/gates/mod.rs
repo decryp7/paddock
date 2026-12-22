@@ -13,7 +13,7 @@ mod conformance;
 mod goldens;
 mod job_model;
 mod locks_guard;
-mod merged_revert_intake;
+mod merge_check;
 mod moved_paths;
 mod not_run;
 mod port_claims;
@@ -35,7 +35,7 @@ use conformance::{approval_stage_env, conformance, conformance_tests};
 use goldens::goldens;
 use job_model::job_model;
 use locks_guard::locks_guard;
-use merged_revert_intake::merged_revert_intake;
+use merge_check::merge_check;
 use moved_paths::moved_paths;
 pub use not_run::NOT_RUN;
 use port_claims::port_claims;
@@ -247,8 +247,9 @@ pub enum Rule54Fact {
 /// counts it apart).
 pub fn inactive_reason(app: &str) -> String {
     format!(
-        "{}: {app} is not an active app; its own build checks run in the nightly (and in `./dev check --pre-push --all-apps`)",
-        inactive_label()
+        "{}: {app} is not an active app; its own build checks are run by {} (and by `./dev check --pre-push --all-apps`)",
+        inactive_label(),
+        crate::active_apps::tested_by(None)
     )
 }
 
@@ -545,7 +546,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     }
     out.push(locks_guard(change, facts));
     out.push(moved_paths(change, facts));
-    out.push(merged_revert_intake(change, facts));
+    out.push(merge_check(change, facts));
     // C100 (ADR 0060) on every push, like the conformance row (ER-41; ER-42: a hand list of its inputs missed apps/*/paddock.ci.json,
     // so that is not kept). Checks landed unwired on 2026-11-12 (four) and 2026-11-17 (C138). `./dev gates check` is CI's own command;
     // 5 to 8 s, in parallel with the conformance tests (docs/benchmarks.md, "C100 in the push gate"). It blocks from its first run:
@@ -594,13 +595,26 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out
 }
 
+/// The workspace of the developer tool itself.
+pub const DEV_TOOL_WORKSPACE: &str = "tools/paddock-dev";
+
 /// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), `crates` when only
 /// `.cargo/` (which every build of it reads) changed, and every workspace the plan reaches in full. Pure.
-pub fn touched_workspaces(plan: &Value, change: &Change) -> BTreeSet<String> {
+pub fn touched_workspaces(
+    plan: &Value,
+    change: &Change,
+    declared: &Result<paddock_repo_graph::model::inputs::Inputs, String>,
+) -> BTreeSet<String> {
     let code: Vec<String> = change.files.iter().filter(|f| !docs_only(f)).cloned().collect();
     let mut out = own_workspaces(plan, &code);
     if workspaces(plan).iter().any(|w| w == "crates") && code.iter().any(|f| f.starts_with(".cargo/")) {
         out.insert("crates".into());
+    }
+    // A file the declared inputs of `docs/repo-graph.toml` say reach paddock-dev (the workflows, actions and app contracts of
+    // `ci-files-planner`) is a change of the tool's tests too, though no file of the workspace changed (decision 837 of 2026-12-21;
+    // landings 58 and 59 and the reds of that night were such cases). Declarations that cannot be read: every code file counts (ER-33).
+    if workspaces(plan).iter().any(|w| w == DEV_TOOL_WORKSPACE) && code.iter().any(|f| whole_tree::reaches_dev_project(f, declared)) {
+        out.insert(DEV_TOOL_WORKSPACE.into());
     }
     // A workspace the plan reaches in full (`Members::All`: a file outside it, such as `dev` or a register under `docs/`, that its tests
     // read; the packages of one reached through Cargo alone are named) is tested whole, as CI runs it (ER-33, ER-8).

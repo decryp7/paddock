@@ -3,18 +3,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { testLimitClass } from './helpers.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, '..', 'release', 'macos-verify-bundle.sh');
 const hasCc = process.platform === 'darwin' && spawnSync('cc', ['--version']).status === 0;
 const skip = hasCc ? false : 'needs macOS with codesign and a C compiler';
 
-const work = hasCc ? mkdtempSync(join(tmpdir(), 'verify-bundle-')) : '';
+const work = hasCc ? makeTempDir('verify-bundle-') : '';
 test.after(() => work && rmSync(work, { recursive: true, force: true }));
 
 /** Compiles a program that exits with `code` and returns its path. */
@@ -148,9 +147,10 @@ test('the main executable is the one Info.plist names, even when a sidecar sorts
 });
 
 test('a sidecar that hangs is stopped after SIDECAR_TIMEOUT and fails the bundle', { skip }, () => {
-  // The limit is the register's class "script-phase" (decision 392). The test asserts no elapsed time (ER-12): the message that names the
+  // The limit bounds only the sidecar the test makes hang. The test asserts no elapsed time (ER-12): the message that names the
   // sidecar proves the run ended by its limit, because the 60-second sleep would otherwise never end it.
-  const limit = testLimitClass('script-phase').ms / 1000;
+  // clock: expires — the one fake sidecar that sleeps 60 s; the test checks that this limit ends it, so it is no hang guard and not a register class
+  const limit = 2;
   const r = verify(bundle({ hang: true }), { env: { SIDECAR_TIMEOUT: String(limit) } });
   assert.notEqual(r.status, 0, r.out);
   assert.match(r.out, /sidecar fake-sidecar of .* does not start/);

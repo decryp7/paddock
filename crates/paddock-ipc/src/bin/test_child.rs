@@ -6,6 +6,14 @@
 //! - `exit`: exits at once with code 3, without connecting
 //! - `plain-lifeline`: connects, starts the plain `child::lifeline()` (no peer to close) and waits: it exits when stdin closes
 //! - `silent`: never connects
+//! - `slow-start <ms>`: computes (uses CPU) for that long before it connects, then `echo`: a slow start that is working
+//! - `work-until <file>`: computes until the file exists, then connects and is `echo`: a slow start whose end the test decides. It gives
+//!   up (exit 2) when the file's folder is gone (the test ended) or after 10 minutes
+//! - `busy-hello <ms>`: connects, uses that much CPU time (its own, read from the OS, never wall time), then says hello: a child that
+//!   works between its connect and its hello is slow, not stalled
+//! - `connect-silent`: connects and never says hello; its lifeline ends it when the host's end of its standard input closes
+//! - `relay`: starts a child of its own (`slow-start 0`) with its bootstrap: the connection comes from a process the host did not
+//!   start, so the host must refuse it
 //! - `wrong-token`: connects with a token of its own; exits 0 when refused
 //! - `stubborn`: `echo` without a lifeline, and keeps running after the connection closes
 //! - `companion <discovery file> <build>`: a link server for that build until a client calls `stop`; prints `ready` once
@@ -67,6 +75,7 @@ mod exit_probe {
     use std::time::Duration;
 
     /// Longest the first thread holds the handlers for a second one (it ends as soon as one arrives).
+    // clock: expires — a second exit that never comes: the correct child has no second thread, so the window is the whole subject
     const PROBE_WAIT: Duration = Duration::from_millis(500);
 
     struct State {
@@ -174,6 +183,100 @@ fn main() {
             }
         }
         "silent" => park_forever(),
+        "slow-start" => {
+            // clock: data — the length of the child's own work, not a verdict
+            let work = std::time::Duration::from_millis(arg(2).parse().unwrap_or(0));
+            let until = std::time::Instant::now() + work;
+            let mut x = 0u64;
+            while std::time::Instant::now() < until {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+            let r = child::serve(
+                "host",
+                ProtocolVersion::UNVERSIONED,
+                |_| Arc::new(echo) as Arc<dyn Handler>,
+                |_, _| {},
+            );
+            std::process::exit(if r.is_ok() { 0 } else { 2 });
+        }
+        "work-until" => {
+            let gate = std::path::PathBuf::from(arg(2));
+            // clock: data — a bound on a child whose test was killed, not a verdict
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(600);
+            while !gate.exists() {
+                if std::time::Instant::now() > end || !gate.parent().is_some_and(|d| d.exists()) {
+                    std::process::exit(2);
+                }
+                let mut x = 0u64;
+                for _ in 0..1_000_000 {
+                    x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                }
+            }
+            let r = child::serve(
+                "host",
+                ProtocolVersion::UNVERSIONED,
+                |_| Arc::new(echo) as Arc<dyn Handler>,
+                |_, _| {},
+            );
+            std::process::exit(if r.is_ok() { 0 } else { 2 });
+        }
+        "busy-hello" => {
+            use paddock_ipc::endpoint::Stream;
+            use paddock_ipc::frame::{self, Frame};
+            let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
+            let token = Token::from_hex(&b.token).unwrap();
+            let limit = FrameLimit::new(b.max_frame);
+            let mut stream =
+                Stream::connect(&b.endpoint, std::time::Duration::from_secs(60)).unwrap();
+            // clock: data — the CPU time this child uses after it connected, not a verdict
+            let work = std::time::Duration::from_millis(arg(2).parse().unwrap());
+            let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+            let used = || paddock_proc::tree_cpu_time(me).unwrap();
+            let until = used() + work;
+            let mut x = 0u64;
+            while used() < until {
+                for _ in 0..100_000 {
+                    x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                }
+            }
+            let hello = Frame::Hello {
+                version: frame::VERSION,
+                protocol: ProtocolVersion::UNVERSIONED,
+                token: *token.as_bytes(),
+                pid: std::process::id(),
+            };
+            frame::write_frame(&mut stream, &hello, limit).unwrap();
+            match frame::read_frame(&mut stream, limit) {
+                Ok(Frame::Welcome { .. }) => park_forever(),
+                _ => std::process::exit(2),
+            }
+        }
+        "connect-silent" => {
+            use paddock_ipc::endpoint::Stream;
+            let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
+            let _stream = Stream::connect(&b.endpoint, std::time::Duration::from_secs(60)).unwrap();
+            child::lifeline();
+            park_forever();
+        }
+        "relay" => {
+            use std::io::Write;
+            let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
+            let mut line = serde_json::to_string(&b).unwrap();
+            line.push('\n');
+            let mut inner = paddock_proc::command(std::env::current_exe().unwrap())
+                .args(["slow-start", "0"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            inner
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(line.as_bytes())
+                .unwrap();
+            let status = inner.wait().unwrap();
+            std::process::exit(status.code().unwrap_or(2));
+        }
         "plain-lifeline" => {
             let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
             let _conn = child::connect(&b, ProtocolVersion::UNVERSIONED).unwrap();
@@ -275,15 +378,14 @@ fn out_of_files(for_accept: bool) {
     use paddock_ipc::Host;
     use paddock_ipc::endpoint::Stream;
     use paddock_ipc::frame::{self, Frame};
-    use std::time::Duration;
     let limit = FrameLimit::default();
     let mut host = Host::listen(limit, ProtocolVersion::UNVERSIONED).unwrap();
     let mut fillers = fill_descriptors();
     // One free descriptor for the client, then (`for_accept`) one for the host's accept: none is left for what follows.
     drop(fillers.pop());
-    let mut client = Stream::connect(host.endpoint(), Duration::from_secs(10)).unwrap();
+    let mut client = Stream::connect(host.endpoint(), paddock_env::hang_guard::HANG_GUARD).unwrap();
     client
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(paddock_env::hang_guard::HANG_GUARD))
         .unwrap();
     let hello = Frame::Hello {
         version: frame::VERSION,
@@ -295,7 +397,7 @@ fn out_of_files(for_accept: bool) {
     if for_accept {
         drop(fillers.pop());
     }
-    let host_result = host.accept(Duration::from_secs(10));
+    let host_result = host.accept(paddock_env::hang_guard::HANG_GUARD);
     let answer = frame::read_frame(&mut client, limit);
     drop(fillers);
     println!("host: {:?}", host_result.map(|_| "welcomed"));
@@ -332,7 +434,7 @@ fn fill_descriptors() -> Vec<std::fs::File> {
             .filter(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } == -1)
             .count()
     };
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let until = std::time::Instant::now() + paddock_env::hang_guard::HANG_GUARD;
     while free() > 0 && std::time::Instant::now() < until {
         match std::fs::File::open("/dev/null") {
             Ok(f) => fillers.push(f),
@@ -379,11 +481,11 @@ fn out_of_files_idle() {
     let was_free = free.is_ok();
     drop(free);
     drop(fillers.pop());
-    let mut client = Stream::connect(host.endpoint(), Duration::from_secs(10)).unwrap();
+    let mut client = Stream::connect(host.endpoint(), paddock_env::hang_guard::HANG_GUARD).unwrap();
     client
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(paddock_env::hang_guard::HANG_GUARD))
         .unwrap();
-    let host_result = host.accept(Duration::from_secs(10));
+    let host_result = host.accept(paddock_env::hang_guard::HANG_GUARD);
     let answer = frame::read_frame(&mut client, limit);
     drop(fillers);
     println!("idle: {:?}", idle.map(|_| "welcomed"));

@@ -3,7 +3,6 @@
 
 use paddock_proc::starts::{assert_starts, at_most, count_starts};
 use paddock_proc::{Limits, command, run_bounded};
-use std::time::Duration;
 
 /// A program every OS has that exits at once: `cmd /c exit 0` on Windows, `true` elsewhere.
 fn quick() -> std::process::Command {
@@ -18,7 +17,8 @@ fn quick() -> std::process::Command {
 
 fn run_each(items: usize) {
     for _ in 0..items {
-        run_bounded(quick(), Limits::new(Duration::from_secs(30))).expect("the quick program runs");
+        run_bounded(quick(), Limits::new(paddock_testkit::HANG_GUARD))
+            .expect("the quick program runs");
     }
 }
 

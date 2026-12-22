@@ -441,11 +441,13 @@ pub fn wants_incremental(kept_folder: Option<&str>, release_run: Option<&str>) -
 /// or `build.incremental` brings them back, so merely not pinning 0 gives nothing (trial run 11016: the kept folder's incremental
 /// cache stayed empty). One rule for every OS and every leg (`docs/benchmarks.md`, "Incremental builds on kept build folders").
 pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bool, incremental: bool) -> Vec<String> {
-    let mut lines = vec![
-        "RUSTC_WRAPPER=sccache".to_string(),
-        "SCCACHE_IGNORE_SERVER_IO_ERROR=1".to_string(),
-        endpoint.env_line(),
-    ];
+    let mut lines = vec!["RUSTC_WRAPPER=sccache".to_string()];
+    lines.extend(
+        paddock_ci_config::settings::sccache::CLIENT_ENV
+            .iter()
+            .map(|(k, v)| format!("{k}={v}")),
+    );
+    lines.push(endpoint.env_line());
     // After the wrapper: the `CARGO_*` variables sccache hashes into every key, one definition with the agents' shim.
     lines.splice(
         1..1,
@@ -1120,11 +1122,14 @@ impl Step<'_> {
             };
             if Path::new(&mount).is_dir() && dir_writable(Path::new(&mount)) {
                 match self.lane(&mount) {
-                    Ok(lane) => (
-                        lane_sccache_dir(&mount, &lane),
-                        LANE_SCCACHE_SIZE.to_string(),
-                        lane_s3_dir(&mount, &lane),
-                    ),
+                    Ok(lane) => {
+                        self.keep_cargo_downloads(&mount, &lane);
+                        (
+                            lane_sccache_dir(&mount, &lane),
+                            LANE_SCCACHE_SIZE.to_string(),
+                            lane_s3_dir(&mount, &lane),
+                        )
+                    }
                     Err(why) => {
                         self.summary_line(&format!("- sccache lane: NOT taken ({why}); job-private folder"));
                         own(self, &format!("no lane of {mount} could be taken ({why})"))
@@ -1155,6 +1160,64 @@ impl Step<'_> {
             (dir, tier)
         };
         Ok((dir, size, tier))
+    }
+
+    /// Keeps Cargo's downloaded crates and index in the lane's folder `<mount>/cargo-<lane>` and links the job's `$CARGO_HOME/registry`
+    /// folders to it ([`crate::ci_cargo_downloads`]), then logs the one `cargo-downloads:` line and the summary line. A failure is a
+    /// warning: the job downloads as it did, it never fails for a cache (ER-33: the line says `not measured`).
+    fn keep_cargo_downloads(&mut self, mount: &str, lane: &str) {
+        let Some(cargo_home) = self
+            .path_var("CARGO_HOME")
+            .or_else(|| self.path_var("HOME").map(|h| format!("{h}/.cargo")))
+        else {
+            self.say("cargo-downloads: not measured (neither CARGO_HOME nor HOME is set); this job downloads into the container.");
+            return;
+        };
+        let dir = crate::ci_cargo_downloads::lane_cargo_dir(mount, lane);
+        let home = self.path_var("HOME").map(PathBuf::from);
+        // The hashes every lockfile of the checkout names: a kept crate is used only when it matches one (ER-51).
+        let workspace = self
+            .path_var("GITHUB_WORKSPACE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        let (expected, lockfiles) = crate::ci_cargo_downloads::lock_checksums(&workspace);
+        self.say(format!(
+            "cargo-downloads: {} crate hashes from {lockfiles} Cargo.lock file(s) below {}",
+            expected.len(),
+            workspace.display()
+        ));
+        if lockfiles == 0 {
+            // Nothing can be verified, so nothing is linked and the lane's folder is left as it is (never wiped for want of a lockfile).
+            self.say(format!(
+                "::warning::cargo-downloads: no Cargo.lock below {} (GITHUB_WORKSPACE, else the current folder): the kept crates cannot be checked, so none is used and the folder is not linked; this job downloads into the container.",
+                workspace.display()
+            ));
+            self.summary_line(&format!(
+                "- cargo downloads (lane {lane}): NOT kept (no Cargo.lock below {})",
+                workspace.display()
+            ));
+            return;
+        }
+        match crate::ci_cargo_downloads::keep(
+            Path::new(mount),
+            Path::new(&dir),
+            Path::new(&cargo_home),
+            crate::ci_cargo_downloads::CAP_BYTES,
+            home.as_deref(),
+            &expected,
+        ) {
+            Ok(report) => {
+                self.say(report.line(lane, &dir));
+                self.summary_line(&report.summary(lane));
+            }
+            Err(why) => {
+                self.say(format!(
+                    "::warning::cargo-downloads: not measured ({why}); this job downloads into the container."
+                ));
+                self.summary_line(&format!("- cargo downloads (lane {lane}): NOT kept ({why})"));
+            }
+        }
     }
 
     /// One line for the job summary (`$GITHUB_STEP_SUMMARY`), where a notice alone would scroll away; a missing file is not an error.

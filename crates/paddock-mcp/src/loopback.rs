@@ -1386,13 +1386,14 @@ mod tests {
         let (server_end, _client) = pair();
         let stop = Arc::new(AtomicBool::new(false));
         let mut w = Watched::new(server_end, stop.clone()).unwrap();
+        // clock: expires — a peer that never sends: the read's own deadline (3 slices) is the subject, signals must not stretch it
         w.deadline = Some(Instant::now() + STOP_SLICE * 3);
         let reader = std::thread::spawn(move || {
             let mut r = BufReader::new(w);
             read_line(&mut r, HANDSHAKE_MAX).map_err(|e| e.kind())
         });
         // The storm goes on until the read ends, or (only a hang guard) far past the deadline.
-        let guard = Instant::now() + Duration::from_secs(5);
+        let guard = Instant::now() + paddock_testkit::HANG_GUARD;
         signal_until(reader.as_pthread_t(), || {
             reader.is_finished() || Instant::now() > guard
         });

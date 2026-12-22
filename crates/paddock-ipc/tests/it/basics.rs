@@ -178,6 +178,7 @@ fn an_endpoint_goes_in_the_runtime_folder_when_the_path_fits() {
     );
     let name = l.name().to_string();
     drop(l);
+    // clock: expires — nobody listens on the dropped listener's name
     assert!(Stream::connect(&name, Duration::from_millis(10)).is_err());
     // A folder too deep for a socket path falls back to the temporary folder.
     let deep = dir.path().join("d".repeat(120));
@@ -205,6 +206,7 @@ fn reading_and_writing_on_two_threads_do_not_block_each_other() {
 fn accept_and_reads_time_out_and_the_listener_still_works() {
     let mut l = Listener::bind().unwrap();
     assert_eq!(
+        // clock: expires — no client ever connects
         l.accept(Duration::from_millis(1)).err().map(|e| e.kind()),
         Some(io::ErrorKind::TimedOut)
     );
@@ -213,7 +215,7 @@ fn accept_and_reads_time_out_and_the_listener_still_works() {
     let (mut s, _) = l.accept(HANG_GUARD).unwrap();
     let _c = client.join().unwrap();
     // conformance: expiry-under-test — nothing comes: the read must end with TimedOut or WouldBlock
-    s.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(1))).unwrap(); // clock: expires — nothing comes
     let err = s.read(&mut [0u8; 1]).unwrap_err();
     assert!(
         matches!(
@@ -226,6 +228,7 @@ fn accept_and_reads_time_out_and_the_listener_still_works() {
     assert!(
         Stream::connect(
             &format!("{}-gone", Listener::bind().unwrap().name()),
+            // clock: expires — nobody listens on the name
             Duration::from_millis(1)
         )
         .is_err()
@@ -328,6 +331,26 @@ fn the_handshake_authenticates_the_token_and_the_pid() {
         )))
         .err(),
         Some(IpcError::Spawn("gone".into()))
+    );
+}
+
+/// A host that refuses a connection before it read the hello writes its reason and closes: the client still gets the reason (on a
+/// Windows pipe its own hello write then fails, which is the order CI run 11610 showed).
+#[test]
+fn a_host_that_refuses_before_the_hello_and_closes_still_tells_the_client_why() {
+    let mut h = Host::listen(FrameLimit::default(), ProtocolVersion::UNVERSIONED).unwrap();
+    let client = connect_from_thread(&h, h.token().clone(), ProtocolVersion::UNVERSIONED);
+    let (mut stream, _) = h.accept_raw(HANG_GUARD).unwrap();
+    let fail = Frame::Fail {
+        id: 0,
+        error: RemoteError::new(codes::AUTH, "wrong process"),
+    };
+    frame::write_frame(&mut stream, &fail, FrameLimit::default()).unwrap();
+    drop(stream);
+    let got = client.join().unwrap();
+    assert!(
+        matches!(&got, Err(IpcError::Auth(m)) if m == "wrong process"),
+        "{got:?}"
     );
 }
 

@@ -196,6 +196,7 @@ fn a_row_knows_whether_its_gates_were_on_and_a_workflow_without_a_gates_input_al
             expected_minutes: None,
         },
         own_workflow: false,
+        bundled: false,
     };
     let rows = execute(
         &[t(true), t(false)],
@@ -352,16 +353,6 @@ fn a_green_run_is_green_only_when_the_gates_and_an_installer_show_in_its_passed_
     // With the gates off (an active app's run, rule 54 (a3)) only the installers are asked.
     assert_eq!(
         judge(&read_with("success", &["bundle (macos-latest)"]), &t, false, &register()),
-        Verdict::Green
-    );
-    // Since decision 509 the demos take `gates`: gates off asks only the installers.
-    assert_eq!(
-        judge(
-            &read_with("success", &["bundle (macos-latest)"]),
-            &real_target("shell-demo"),
-            false,
-            &register()
-        ),
         Verdict::Green
     );
     // An app with no `gates` input always runs them, so they are always asked (the demo's proof on a workflow without the input).
@@ -534,8 +525,8 @@ fn the_workflows_the_register_and_the_active_set_are_read_at_the_tip_not_from_th
     assert_eq!(Register::read(&at).unwrap().last, ["zed"]);
     assert_eq!(active_apps(&at).unwrap(), required(&["zed"]));
     // Positive control: the working checkout, read the old way, sees none of it.
-    assert!(Register::read(&super::tests::Checkout(p.to_path_buf())).is_err());
-    assert!(release_workflows(&super::tests::Checkout(p.to_path_buf())).unwrap().is_empty());
+    assert!(Register::read(&Checkout(p.to_path_buf())).is_err());
+    assert!(release_workflows(&Checkout(p.to_path_buf())).unwrap().is_empty());
 }
 
 // ---- 6. the record, the lock and the throwaway ----

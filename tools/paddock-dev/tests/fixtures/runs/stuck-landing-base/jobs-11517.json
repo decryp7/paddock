@@ -1,0 +1,471 @@
+{
+  "jobs": [
+    {
+      "id": 84164,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84164",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84164",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "plan (affected projects)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:03:14Z",
+          "completed_at": "2026-12-21T13:03:50Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/dev-tool-cache",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:03:50Z",
+          "completed_at": "2026-12-21T13:03:51Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:03:51Z",
+          "completed_at": "2026-12-21T13:03:51Z"
+        },
+        {
+          "name": "Start check",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:03:51Z",
+          "completed_at": "2026-12-21T13:03:51Z"
+        },
+        {
+          "name": "C100 stays wired",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:03:51Z",
+          "completed_at": "2026-12-21T13:03:51Z"
+        },
+        {
+          "name": "Reuse a full green run of this commit",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:03:51Z",
+          "completed_at": "2026-12-21T13:04:08Z"
+        },
+        {
+          "name": "Test cache plan",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-21T13:04:08Z",
+          "completed_at": "2026-12-21T13:04:08Z"
+        },
+        {
+          "name": "Test cache not held (plan)",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-21T13:04:08Z",
+          "completed_at": "2026-12-21T13:04:08Z"
+        },
+        {
+          "name": "Affected projects",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:04:08Z",
+          "completed_at": "2026-12-21T13:04:18Z"
+        },
+        {
+          "name": "Save the selection record",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:04:18Z",
+          "completed_at": "2026-12-21T13:04:18Z"
+        },
+        {
+          "name": "Say that the selection record was not uploaded",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-21T13:04:18Z",
+          "completed_at": "2026-12-21T13:04:18Z"
+        },
+        {
+          "name": "Keep this run's ./dev for the Linux installer legs",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-21T13:04:18Z",
+          "completed_at": "2026-12-21T13:04:18Z"
+        },
+        {
+          "name": "Hand over this run's ./dev",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-21T13:04:18Z",
+          "completed_at": "2026-12-21T13:04:18Z"
+        },
+        {
+          "name": "Say that the ./dev hand-over was not uploaded",
+          "number": 13,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-21T13:04:18Z",
+          "completed_at": "2026-12-21T13:04:18Z"
+        },
+        {
+          "name": "Job model check",
+          "number": 14,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:04:18Z",
+          "completed_at": "2026-12-21T13:04:18Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-record",
+          "number": 15,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-21T13:04:18Z",
+          "completed_at": "2026-12-21T13:04:19Z"
+        }
+      ],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "2026-12-21T13:03:12Z",
+      "completed_at": "2026-12-21T13:04:24Z"
+    },
+    {
+      "id": 84165,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84165",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84165",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "paddock-dev (${{ matrix.os }}${{ matrix.part_label }})",
+      "labels": [
+        "${{ matrix.os }}"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84166,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84166",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84166",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "test cache (shadow report)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84167,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84167",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84167",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84168,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84168",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84168",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "reference apps (shard 1/2)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84169,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84169",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84169",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "reference apps (shard 2/2)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84170,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84170",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84170",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "reference apps in WebKit (Linux)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84171,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84171",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84171",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "conformance (checks, release scripts)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84172,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84172",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84172",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "tools and shared scripts",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84173,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84173",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84173",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "crates (fmt, workspace hack, unused deps, coverage, deny)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84174,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84174",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84174",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "crate (${{ matrix.os }}${{ matrix.part_label }})",
+      "labels": [
+        "${{ matrix.os }}"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84175,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84175",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84175",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})",
+      "labels": [
+        "${{ matrix.os }}"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84176,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84176",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84176",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "bundle ${{ matrix.app }} (${{ matrix.os }})",
+      "labels": [
+        "${{ matrix.os }}"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84177,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84177",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84177",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "gitleaks (secret scan)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84178,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84178",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84178",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "dev-tool-prebuild (windows-latest)",
+      "labels": [
+        "windows-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 84179,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/84179",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/11517/jobs/84179",
+      "run_id": 11517,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/11517",
+      "name": "quick checks (C99, audit, heavy tool)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "e0a7087c13eacf04d803788de468310cb51218f6",
+      "head_branch": "main",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-21T13:03:08Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    }
+  ],
+  "total_count": 16
+}

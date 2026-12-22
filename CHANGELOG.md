@@ -4,6 +4,26 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The nightly tests no demo app (decision 907 of 2026-12-22)
+
+- `nightly_demos = false` in `docs/ci-active-apps.toml`: the nightly plans the foundation and the active apps only. The demos run in
+  `weekly-apps.yml` and in a landing that reaches them.
+
+### `paddock-dev`: `ci fix-items --weekly`, and a week in which nothing ran is not measured (decision 892 of 2026-12-22)
+
+- `./dev ci fix-items --weekly` finds this week's scheduled runs of `weekly-apps.yml` and `debrief.yml` itself and files one fix item per red
+  job; a run that gave way to a landing, or a schedule that did not start, is "not measured" (exit 6). `--nightly --run <id>` says the same of
+  the run it names and takes a scheduled `debrief.yml` run.
+- What such a run tested is read from the scope its plan jobs recorded and the jobs that scope expects (`ci_runs/tested.rs`), no longer from a list
+  of job names to leave out: a night that gave way (run 10165) reads as not measured and never clears the red night before it, and a weekly
+  run names each app it called and did not test.
+- Every text that says which run tests an inactive app reads it from the app's contract (`active_apps::tested_by`).
+- `docs/ci-active-apps.toml` takes the key `nightly_demos` (decision 907 of 2026-12-22): `false` takes the demos out of the nightly, missing or
+  `true` keeps them in it. The demos, the apps that declare installers, run in `weekly-apps.yml` and in a landing that reaches them; the
+  green-main guard reads the same setting at the run's commit.
+- The weekly calls of `ci.yml` no longer share one concurrency group.
+- `weekly-apps.yml` starts on Sunday at 20:30 (UTC+8).
+
 ### Publishing: no build or install beside the credentials
 - `./dev packages publish --publish` builds nothing: it uploads the npm packages that `publish.yml`'s gates job packed (the dry run's new
   `--pack`), refuses one with another name, version or npm setting (`publishConfig`), and uploads crates without cargo's verify build, which the gates job runs instead.
@@ -16,6 +36,16 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev packages publish --versions` checks that no crate changed under a published version; the tag workflow runs it before it makes a `v*` tag. It and `--pack` stop when a registry gives no answer.
 - A tag is refused when its release restores the shared cache in a job that can publish, or uses an action whose program the check cannot read.
 - A local run of the packaged phase has a cargo home of its own, which goes with it; it left unpacked crates in the user's.
+
+### `paddock-dev`: a stuck compile-cache server no longer hangs a build (decision 815 of 2026-12-20)
+- Preparation sends one tiny real compile through the local sccache server with a 20 s limit, in the server's own environment; with no
+  answer the build runs without the cache, one warning names `./dev sccache restart`, and the shim bypasses the cache for 10 minutes
+  (once-a-window line on stderr; the file is named by the port; a file dated in the future counts as none; the next tool start does not
+  wait again). `PADDOCK_SCCACHE=off` now bypasses the cache in the shim too, and a restart or a fresh start clears the bypass. A test compile that
+  waits behind a queue is not a stuck server: when it gets no answer, two statistics answers are compared and finished work (hits, misses,
+  writes) that moved gives a `probe-busy` event and an uncached build for that one build only. This tool never stops or restarts a
+  server in this change (the restart of a proven-stuck server follows in its own change); probe failures, busy answers and bypasses are
+  events in `sccache-run/events.jsonl`. A shell that loaded `sccache env` keeps its cache for gates.
 
 ### `paddock-dev`, CI image: sccache 0.22.0 (decision 826 of 2026-12-20)
 - The pinned sccache is 0.22.0 on every OS (setup-rust, `./dev ci setup-rust`, the local tool, the CI image's Dockerfile and README). The

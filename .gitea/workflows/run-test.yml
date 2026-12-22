@@ -59,7 +59,8 @@ env:
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The OS is in the group so two systems of one branch run side by side (`ci run-test --new`).
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}
   cancel-in-progress: false
 
 jobs:
@@ -121,6 +122,7 @@ jobs:
 
       # The same checks as the tool's (run_test::parse), before anything uses an input: a run started by hand from the web page too.
       - name: Check the inputs
+        id: inputs
         env:
           OS: ${{ inputs.os }}
         run: |
@@ -170,6 +172,7 @@ jobs:
           name: run-test
 
       - uses: ./.gitea/actions/setup-rust
+        if: inputs.app == ''
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
@@ -178,12 +181,30 @@ jobs:
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
+      # A browser run compiles nothing it would share, and runs an app's packages: no shared compile cache and no key of its store.
+      - uses: ./.gitea/actions/setup-rust
+        if: inputs.app != ''
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        with:
+          sccache-backend: local
+
       - uses: ./.gitea/actions/host-tools
+
+      # What the full run prepares before its tests (ci.yml's paddock-dev job): paddock-dev's tests read tools/throttle's cargo metadata offline
+      # (run 11270 was red without it). The same action in both workflows (ER-22); a test compares them.
+      - uses: ./.gitea/actions/fetch-tool-deps
+        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' && inputs.workspace == 'tools/paddock-dev' }}
+        with:
+          root: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
 
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests (stress)
+        id: tests
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
           mkdir -p "$RUNNER_TEMP/run-test-results"
@@ -192,10 +213,12 @@ jobs:
           args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$WORKSPACE" --with-config) || exit 1
           read -ra nextest_args <<< "$args"
           echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
+          # A report of an earlier run on this host must never be taken for this run's: remove it first.
+          rm -f target/nextest/ci/junit.xml
           set -o pipefail
           # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
-          # tests see neither the credential `./dev` downloads with (`ci_run::JOB_ENV_DROPPED`) nor the runner's cache token; nextest and cargo need none.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN -u ACTIONS_RUNTIME_TOKEN cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+          # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
+          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
       # A browser test: the caches and the install of ci.yml's app legs, then the app's own end-to-end commands with the one test repeated.
       - uses: ./.gitea/actions/node-caches
@@ -206,25 +229,37 @@ jobs:
 
       - name: Install
         if: inputs.app != ''
-        # The runner puts its cache token into every step; a package's install script has no use for it, nor have the app's commands below.
-        run: env -u ACTIONS_RUNTIME_TOKEN npm ci
+        # The runner puts its cache token into every step; a package's install script has no use for it (`./dev ci browser-repeat` drops it itself).
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: npm ci
 
       - name: Browser test (repeats)
         if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app != '' }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
           echo "::notice::run-test: $STRESS repeats of $SPEC of $APP in $PROJECT on $RUNNER_OS at $(git rev-parse HEAD)"
           set -o pipefail
-          env -u ACTIONS_RUNTIME_TOKEN ./dev ci browser-repeat --app "$APP" --spec "$SPEC" --project "$PROJECT" --repeats "$STRESS" --output "$RUNNER_TEMP/run-test-results/playwright" 2>&1 | tee "$RUNNER_TEMP/run-test-results/playwright.log"
+          ./dev ci browser-repeat --app "$APP" --spec "$SPEC" --project "$PROJECT" --repeats "$STRESS" --output "$RUNNER_TEMP/run-test-results/playwright" 2>&1 | tee "$RUNNER_TEMP/run-test-results/playwright.log"
 
-      # The JUnit report of the run (the profile's `junit` path under the build folder), beside the log, for the artifact.
+      # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
+      # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
+      # is forbidden here, C-test ci-actions), so the report is looked for there and in the build folder's `nextest/ci`;
+      # only one newer than the job's start counts (`ci test-results collect`, which leaves the artifact without a report, with a
+      # warning, when it finds none or two).
       - name: Collect the results
-        if: always() && inputs.app == ''
+        # Only after the input check passed (a bad `workspace` must not reach a path outside the checkout); a missing report is a warning
+        # when the tests step ran (`--expect-report`), never a quiet notice.
+        if: always() && steps.inputs.outcome == 'success' && inputs.app == ''
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          TESTS_RAN: ${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/run-test-results"
-          junit="${PADDOCK_BUILD_FOLDER:-}/nextest/ci/junit.xml"
-          if [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && [ -f "$junit" ]; then cp "$junit" "$RUNNER_TEMP/run-test-results/junit.xml"
-          else echo "::notice::no JUnit report at '$junit' (the profile writes none, or the tests did not run)"; fi
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-results collect --discover "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$WORKSPACE" \
+            ${PADDOCK_BUILD_FOLDER:+--build-folder "$PADDOCK_BUILD_FOLDER"} ${TESTS_RAN:+--expect-report} --to "$RUNNER_TEMP/run-test-results/junit.xml"
 
       - id: save-results
         if: always()
@@ -237,6 +272,8 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - if: ${{ always() && steps.save-results.outcome == 'failure' }}
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: echo "::warning::run-test-results not uploaded (the artifact service failed or timed out); the job log still holds the run."
 
       - uses: ./.gitea/actions/sccache-stats

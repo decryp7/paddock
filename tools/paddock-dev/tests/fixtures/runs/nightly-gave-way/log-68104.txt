@@ -1,0 +1,13 @@
+2026-12-11T21:35:42.5647793Z Job: installers-verdict
+2026-12-11T21:35:43.2682319Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T21:35:52.4641018Z ::group::Run ./.gitea/actions/release-verdict
+2026-12-11T21:35:52.4701353Z ::group::Run node "/workspace/***/paddock/.gitea/actions/release-verdict/../../../conformance/ci/release-verdict.mjs"
+2026-12-11T21:35:52.5559862Z ::group::Run ./.gitea/actions/release-verdict
+2026-12-11T21:35:52.5620443Z ::group::Run node "/workspace/***/paddock/.gitea/actions/release-verdict/../../../conformance/ci/release-verdict.mjs"
+2026-12-11T21:35:52.6468640Z ::group::Run ./.gitea/actions/release-verdict
+2026-12-11T21:35:52.6527086Z ::group::Run node "/workspace/***/paddock/.gitea/actions/release-verdict/../../../conformance/ci/release-verdict.mjs"
+2026-12-11T21:35:52.7413608Z ::group::Run ./.gitea/actions/release-verdict
+2026-12-11T21:35:52.7487425Z ::group::Run node "/workspace/***/paddock/.gitea/actions/release-verdict/../../../conformance/ci/release-verdict.mjs"
+2026-12-11T21:35:53.0025884Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T21:36:00.1391225Z Cleaning up container for job installers verdict (the nightly built them, or it fails)
+2026-12-11T21:36:00.6921742Z Job succeeded

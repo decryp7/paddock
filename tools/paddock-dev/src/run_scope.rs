@@ -7,8 +7,10 @@
 //! Producers: `./dev plan --ci` for ci.yml ([`ci_scope`]), `./dev ci scope` for the app workflows ([`app_scope`]).
 //! The reader: [`read`] and [`Declared::complete`].
 
+mod bundles;
 mod expected;
 
+pub use bundles::{Bundles, Entry as BundleEntry};
 pub use expected::{
     Expected, ExpectedMap, Found, LEG_KEYS, PlannedLegs, app_expected, expected_of, load_model, load_model_from, lookup, lookup_entry,
     strip_caller,
@@ -139,6 +141,10 @@ pub struct Declared {
     pub reused: BTreeMap<String, Vec<String>>,
     /// The jobs the run should have, by display name, each with its workflow job and leg (empty for a run that ran nothing).
     pub expected: ExpectedMap,
+    /// The installers the run owes (rule 54, user decision 784 (e)): one entry per app the register wants built, due or not due, for the
+    /// commit the plan ran for. Written by the ci.yml plan only; a line without the key (an older producer, an app workflow's) has none,
+    /// and a landing then rests on no record of installers.
+    pub bundles: Option<Bundles>,
 }
 
 impl Declared {
@@ -172,9 +178,16 @@ impl Declared {
         if !self.reused.is_empty() {
             v["reused"] = json!(self.reused);
         }
+        if let Some(b) = &self.bundles {
+            v["bundles"] = b.json();
+        }
         format!("{SCOPE_LINE}{v}")
     }
 
+    /// What "complete" means (decision 884 follow-up): the run ran everything **its own plan** needed, and nothing else is claimed. A tag, a
+    /// dispatch without a base and the nightly plan the whole tree, so for them it is the whole tree ([`Declared::complete_for_tag`]). A
+    /// landing and a push to main plan the diff from their base, and since decision 884 that base may be a landing run of a smoke set, so
+    /// their complete run proves its diff and the tree only through the bases under it, never a full ui suite or a full bundle set of its own.
     /// `Ok` when the run is complete: not a rerun, not one operating system's part (`os`), `need` is not empty (an empty need proves nothing), and `ran` covers `need`.
     /// `Err` names what is missing.
     pub fn complete(&self) -> Result<(), String> {
@@ -226,8 +239,8 @@ impl Declared {
 
     /// Whether a landing may rest on the run (the user's decision of 2026-11-23, review round 2 P1-A): it is complete, or it ran
     /// exactly its own diff's selection: its `need` is that diff's plan (not the whole tree) and `ran` covers it except that some
-    /// projects ran their smoke set or only their affected tests. Such a run lands; it is never complete, never a base and never
-    /// for a tag.
+    /// projects ran their smoke set or only their affected tests. Such a run lands and is the base of the next landing and of a push
+    /// to main (decision 884 of 2026-12-22); it is never complete and never for a tag.
     pub fn lands(&self) -> Result<(), String> {
         if self.complete().is_ok() {
             return Ok(());
@@ -273,6 +286,11 @@ impl Declared {
             .iter()
             .flat_map(|(job, ts)| ts.iter().map(move |t| format!("{job}: reused {t}")))
             .collect()
+    }
+
+    /// This declaration with the record of the installers the run owes.
+    pub fn with_bundles(self, bundles: Option<Bundles>) -> Declared {
+        Declared { bundles, ..self }
     }
 
     /// This declaration with the apps its tree's active set left out.
@@ -383,6 +401,10 @@ fn parse(text: &str) -> Result<Declared, String> {
             other => return Err(format!("the scope line's inactive is {other}, not a list of apps")),
         },
         expected: parse_expected(&v["expected"])?,
+        bundles: match &v["bundles"] {
+            Value::Null => None,
+            other => Some(Bundles::parse(other)?),
+        },
         reused: match &v["reused"] {
             Value::Null => BTreeMap::new(),
             Value::Object(o) => o
@@ -513,6 +535,7 @@ pub fn ci_scope(ran: Scope, rerun: bool, need: Scope, need_whole: bool) -> Decla
         inactive: BTreeSet::new(),
         reused: BTreeMap::new(),
         expected: ExpectedMap::new(),
+        bundles: None,
     }
 }
 
@@ -556,6 +579,7 @@ pub fn app_scope(workflow: &str, app: &str, full: bool, run: bool, since_run: bo
         inactive: BTreeSet::new(),
         reused: BTreeMap::new(),
         expected: ExpectedMap::new(),
+        bundles: None,
     }
 }
 
@@ -843,9 +867,43 @@ mod tests {
         // A line that expects no jobs although the run ran some is not measured, never a pass (ER-33).
         let blind = Declared {
             expected: ExpectedMap::new(),
+            bundles: None,
             ..d
         };
         assert!(matches!(check_ran(&blind, &jobs), Err(RanProblem::Missing(m)) if m.contains("not measured")));
+    }
+
+    /// Rule 54, user decision 784 (e): the plan writes the installers it owes into the line, for the exact commit; a line without the
+    /// record (an older producer, a reused run, an app workflow) reads as none, and a malformed record is refused, never read as none.
+    #[test]
+    fn the_bundles_record_is_written_to_the_line_and_read_back_and_a_malformed_one_is_refused() {
+        let head = "0123456789abcdef0123456789abcdef01234567";
+        let record = Bundles {
+            head: head.into(),
+            apps: BTreeMap::from([("shell-demo".to_string(), BundleEntry::Due("its tauri.conf.json changed".into()))]),
+            note: String::new(),
+            none: String::new(),
+        };
+        let line = declared(true, &[]).with_bundles(Some(record.clone())).line();
+        assert!(
+            line.contains(r#""shell-demo":{"due":true,"why":"its tauri.conf.json changed"}"#),
+            "{line}"
+        );
+        assert!(line.contains(&format!(r#""head":"{head}""#)), "{line}");
+        assert_eq!(read(&line).unwrap().unwrap().bundles, Some(record));
+        let plain = declared(true, &[]).line();
+        assert!(!plain.contains("bundles"), "{plain}");
+        assert_eq!(
+            read(&plain).unwrap().unwrap().bundles,
+            None,
+            "a line without the key holds no record"
+        );
+        assert!(
+            read_err(&line.replace(head, "main")).contains("head commit"),
+            "{}",
+            read_err(&line.replace(head, "main"))
+        );
+        assert!(read_err(&line.replace(r#""due":true"#, r#""due":"yes""#)).contains("bundles.apps.shell-demo"));
     }
 
     fn read_err(line: &str) -> String {
@@ -1020,6 +1078,7 @@ mod tests {
             inactive: BTreeSet::new(),
             reused: BTreeMap::new(),
             expected: ExpectedMap::new(),
+            bundles: None,
         };
         assert!(nothing.complete().unwrap_err().contains("empty"));
     }

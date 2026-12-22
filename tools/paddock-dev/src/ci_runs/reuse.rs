@@ -141,6 +141,7 @@ pub fn decide_with(
     root: &std::path::Path,
     before: Option<&str>,
 ) -> Reuse {
+    let mut runs: Option<super::green::Runs> = None;
     decide_with_touched(
         client,
         workflow,
@@ -148,7 +149,15 @@ pub fn decide_with(
         current,
         scope,
         &mut |tips| super::green::main_line(root, sha, false, before, tips),
-        &mut |c, s| super::green::touched_in(c, workflow, root, s, scope, None),
+        // The pushed commit and the candidates of its base are graded as the landings they were, the measure the planner's search takes
+        // (decision 884 of 2026-12-22): both sides must name the same base.
+        &mut |c, s| {
+            // The run list is read once for every candidate, so the decisions of one commit are made once for the whole push.
+            if runs.is_none() {
+                runs = super::green::Runs::read(c, workflow).ok();
+            }
+            super::green::landing_touched_with(c, runs.as_ref()?, root, s, scope)
+        },
         &mut |from, base| super::green::diff_covers(root, from, base, sha),
     )
 }
@@ -167,19 +176,22 @@ pub fn decide_with_touched(
     covers: &mut dyn FnMut(&str, &str) -> bool,
 ) -> Reuse {
     // A landing run that ran exactly its own diff's narrowed selection is reused only when its diff covers this push's: its need was
-    // diffed from this push's own base, the last complete green commit of main before it (review round 2 P1-A), or from an older
+    // diffed from this push's own base, main's newest base before it (a complete green run or a green landing run of its own diff,
+    // `green::find_landing_base_in`), or from an older
     // commit whose diff holds every file the push's does. Never a run that tested less than the push.
     let (v, landing_base) = verdict::landing_verdict_with(client, workflow, sha, current, scope, touched);
     if let Some(from) = landing_base {
         let push_base = super::green::Runs::read(client, workflow).map(|runs| {
             let chain = first_parent(&runs.main_tips());
-            super::green::find_base_in(client, &runs, &chain, scope, &mut |c, _, s| touched(c, s)).map(|b| b.sha)
+            super::green::find_landing_base_in(client, &runs, &chain, scope, &mut |c, _, s| touched(c, s))
+                .base
+                .map(|b| b.sha)
         });
         match push_base {
             Ok(Some(b)) if b == from || covers(&from, &b) => {}
             Ok(b) => {
                 return Reuse::Run(format!(
-                    "the landing run tested the diff from {from}, this push's diff is from {} (the last complete green commit of main) and the landing's does not cover it: it runs its own",
+                    "the landing run tested the diff from {from}, this push's diff is from {} (main's newest base: a complete run, or a landing run of its own diff) and the landing's does not cover it: it runs its own",
                     b.as_deref().unwrap_or("no complete commit")
                 ));
             }

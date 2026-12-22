@@ -20,8 +20,10 @@ pub const ORDER: u32 = 245;
 /// Needs GITEA_TOKEN (write scope) in the environment.
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    /// The branches on origin, landed in this order.
-    #[arg(required = true, value_name = "BRANCH")]
+    /// The branches on origin, landed in this order. `BRANCH@SHA` names the head the branch was cleared at (7 to 40 hex digits): just
+    /// before it starts, origin is fetched and the branch must still be at that head, else the queue stops there with nothing of it
+    /// started (decision 846 of 2026-12-21).
+    #[arg(required = true, value_name = "BRANCH[@SHA]")]
     branches: Vec<String>,
     /// The bound of each long step (a wait on a run, a dispatch waiting for a busy runner, rule 54, a push whose hook runs the due rows),
     /// for example 3h. Every wait ends.
@@ -58,7 +60,28 @@ fn check_branch(b: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+/// `BRANCH[@SHA]` as the branch and the head it was cleared at. A suffix after the last `@` counts as a head only when it is 7 to 40 hex
+/// digits; anything else stays part of the branch name (git allows `@` in one).
+pub(crate) fn split_cleared(arg: &str) -> (String, Option<String>) {
+    match arg.rsplit_once('@') {
+        Some((b, sha)) if !b.is_empty() && (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit()) => {
+            (b.to_string(), Some(sha.to_ascii_lowercase()))
+        }
+        _ => (arg.to_string(), None),
+    }
+}
+
 fn execute(a: &Args) -> Result<Report, CliError> {
+    let parsed: Vec<(String, Option<String>)> = a.branches.iter().map(|b| split_cleared(b)).collect();
+    let branches: Vec<String> = parsed.iter().map(|(b, _)| b.clone()).collect();
+    let cleared: Vec<(String, String)> = parsed.iter().filter_map(|(b, s)| s.clone().map(|s| (b.clone(), s))).collect();
+    let a = &Args {
+        branches,
+        max: a.max.clone(),
+        dry_run: a.dry_run,
+        repo: a.repo.clone(),
+        server: a.server.clone(),
+    };
     for b in &a.branches {
         check_branch(b)?;
     }
@@ -98,7 +121,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Box::new(now_us),
         (!a.dry_run).then(|| folder.join("events.clef")),
         Box::new(|l: &str| eprintln!("{l}")),
-    );
+    )
+    .with_records(crate::git::state_dir(&root).join("land-records.jsonl"));
     ev.note(&format!(
         "run {id} from {} with {} (max {} per long step); logs in {}",
         root.display(),
@@ -106,8 +130,11 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         crate::wait::fmt_duration(max),
         folder.display()
     ));
+    // Held from the first step to the return (a crash or a signal frees it too): a dispatch of a trial or a stress run asks it, so it waits
+    // for this landing before this landing's own CI run exists (`crate::land_hold`). A dry run changes nothing and holds nothing.
+    let _hold = landing_hold(crate::land_hold::take_retrying(&root, &a.branches, a.dry_run), &mut |l| ev.note(l))?;
     let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
-    let ended = land::land_queue(&mut ports, &mut ev, &a.branches, a.dry_run);
+    let ended = land::land_queue_cleared(&mut ports, &mut ev, &a.branches, &cleared, a.dry_run);
     let mut r = report(&ended, &a.branches, &id, &folder);
     // One line of the machine's health (decision 805): read-only, it prunes nothing and never changes the exit.
     let s = crate::env_health::setup(paddock_env::vars().collect(), &cwd, None);
@@ -116,6 +143,29 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         &s, false, false, None,
     )));
     Ok(r)
+}
+
+/// What the landing lock's answer means for this run: the hold to keep (none for a dry run, or when the lock cannot be taken, which is
+/// said), or a refusal when another landing holds it (one landing at a time on a machine, ER-24).
+fn landing_hold(taken: crate::land_hold::Taken, note: &mut dyn FnMut(&str)) -> Result<Option<crate::land_hold::Hold>, CliError> {
+    use crate::land_hold::Taken;
+    match taken {
+        Taken::Held(h) => {
+            note("holding the landing lock: trials and stress runs wait for this landing");
+            Ok(Some(h))
+        }
+        Taken::DryRun => Ok(None),
+        Taken::Other(who) => Err(CliError::failure(format!(
+            "another `./dev land` is running on this machine ({who}); one landing at a time."
+        ))
+        .with_hint("Wait for it to end (`./dev land` prints its run folder), then run this again; nothing was started.")),
+        Taken::Unavailable(why) => {
+            note(&format!(
+                "::warning::the landing lock could not be taken ({why}); a dispatch will not see this landing before its CI run exists"
+            ));
+            Ok(None)
+        }
+    }
 }
 
 /// The answer: one block per branch, the ones not started, and the exit.
@@ -208,6 +258,37 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
 mod tests {
     use super::*;
 
+    /// A second `./dev land` is refused with the holder named; a free lock is held, a dry run holds nothing, and an unavailable lock is said
+    /// and the landing goes on.
+    #[test]
+    fn a_second_land_is_refused_and_the_other_answers_are_kept_apart() {
+        use crate::land_hold::{Taken, take_at};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("land.lock");
+        let mut said = Vec::new();
+        let held = landing_hold(take_at(&path, &["fix/a".to_string()], false), &mut |l| said.push(l.to_string()));
+        let hold = held.expect("the first landing is let in").expect("and holds the lock");
+        assert!(said.iter().any(|l| l.contains("holding the landing lock")), "{said:?}");
+        let second = landing_hold(take_at(&path, &["fix/b".to_string()], false), &mut |_| ());
+        let Err(e) = second else { panic!("a second landing was let in") };
+        assert!(
+            e.to_string().contains("fix/a") && e.to_string().contains("one landing at a time"),
+            "{e}"
+        );
+        drop(hold);
+        assert!(
+            landing_hold(take_at(&path, &[], true), &mut |_| ()).unwrap().is_none(),
+            "a dry run holds nothing"
+        );
+        let mut said = Vec::new();
+        assert!(
+            landing_hold(Taken::Unavailable("no locks".into()), &mut |l| said.push(l.to_string()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(said[0].contains("::warning::") && said[0].contains("no locks"), "{said:?}");
+    }
+
     #[test]
     fn main_options_forcing_prefixes_ranges_and_odd_names_are_refused_as_branches() {
         // A leading `+` would make a forcing refspec of it.
@@ -264,5 +345,20 @@ mod tests {
             next: "n".into(),
         };
         assert_eq!(report(&[skipped, red], &asked, "id", dir.path()).exit.code(), 5);
+    }
+
+    #[test]
+    fn a_cleared_head_is_split_off_only_when_it_is_a_sha() {
+        assert_eq!(split_cleared("fix/x"), ("fix/x".into(), None));
+        assert_eq!(split_cleared("fix/x@AbCdEf1"), ("fix/x".into(), Some("abcdef1".into())));
+        assert_eq!(
+            split_cleared(&format!("fix/x@{}", "a".repeat(40))),
+            ("fix/x".into(), Some("a".repeat(40)))
+        );
+        // Too short, too long or not hex: part of the name (git allows an `@`), so check_branch and git judge it.
+        for odd in ["fix/x@abc12", "fix/x@zzzzzzzz", &format!("fix/x@{}", "a".repeat(41)), "@abcdef1"] {
+            assert_eq!(split_cleared(odd), (odd.to_string(), None), "{odd}");
+        }
+        assert_eq!(split_cleared("a@b@abcdef1"), ("a@b".into(), Some("abcdef1".into())));
     }
 }

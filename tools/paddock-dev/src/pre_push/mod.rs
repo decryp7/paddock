@@ -463,7 +463,8 @@ fn command_in(
     // A push to main never takes the shortcut: its rows (the ones CI does not run) are due whatever record the commit has (review).
     if !matches!(shape, push_shape::Shape::Main) && known::applicable(args, &pushed) {
         let measured: Vec<&str> = bases.iter().map(|(b, _)| b.as_str()).collect();
-        // A developer's push runs the rows the landing check runs, so the landing check's record stands for it (known::Scope).
+        // A developer's push runs the rows the landing check runs and the same commit's landing record (scope land) stands for it: that record
+        // left the host tests and `conformance-tests` to the landing CI run, and `known::report` names them (known::Scope).
         let need = if matches!(shape, push_shape::Shape::Developer) {
             known::Scope::Land
         } else {
@@ -594,7 +595,7 @@ fn command_in(
     })?;
     let mut facts = read_facts(&work, &plan, &env, given.unwrap_or(&real));
     facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
-    notes.extend(inactive_note(&facts.inactive, args.all_apps));
+    notes.extend(inactive_note(&facts.inactive, args.all_apps, &graph.configs));
     // A dry run lists and runs nothing, so it needs no install; a real run in a throw-away tree on Windows has no node_modules.
     facts.conformance_env = if args.dry_run {
         None
@@ -662,7 +663,7 @@ fn command_in(
         let (rest, left_out) = push_shape::skip_for_landing(std::mem::take(&mut planned));
         planned = rest;
         notes.push(format!(
-            "land push check: {left_out} slow row(s) (the host tests) are left to the landing CI run, which runs them once on the exact commit (ER-8); they are skipped here, never passed, and this run leaves a pass record of scope land: it stands for the same commit's developer push and the rows of a push to main it passed, for nothing wider (ER-33)"
+            "land push check: {left_out} row(s) (the host tests and conformance-tests) are left to the landing CI run, which runs each once on the exact commit (ER-8); they are skipped here, never passed, and this run leaves a pass record of scope land: it stands for the same commit's developer push and the rows of a push to main it passed, for nothing wider (ER-33)"
         ));
     }
     if let Some(sha) = &args.slow_held_by {
@@ -683,12 +684,15 @@ fn command_in(
             // The landing check passed these rows on this exact commit (its record, scope land, measured from main's old tip or older): the
             // push needs main's guard (done above) and the rows no record holds, never the same rows twice (ER-8).
             if let [only] = pushed.as_slice()
-                && let Some((id, passed)) = known::reusable_rows(&root, &state, only, &base, known::Scope::Land)
+                && let Some(reuse) = known::reusable_rows(&root, &state, only, &base, known::Scope::Land)
             {
-                let (rest, n) = push_shape::skip_for_landing_record(std::mem::take(&mut planned), &passed, &id);
+                // `goldens` stands only for the generators the record's run checked; the others, and a record that names none, run.
+                let passed = reuse.rows_for(&facts.goldens);
+                let (rest, n) = push_shape::skip_for_landing_record(std::mem::take(&mut planned), &passed, &reuse.id);
                 planned = rest;
                 notes.push(format!(
-                    "push to main: {n} row(s) reused from the landing check's pass record {id} (same commit, scope land)"
+                    "push to main: {n} row(s) reused from the landing check's pass record {} (same commit, scope land; generators due here {:?}, generators the record's goldens row checked {:?})",
+                    reuse.id, facts.goldens, reuse.generators
                 ));
             }
             notes.push(
@@ -900,10 +904,11 @@ fn command_in(
             .filter(|(_, v)| v.kind() == Kind::Passed)
             .map(|(id, _)| id.clone())
             .collect();
+        let record_extra = record_extras(&passed, &facts.goldens);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        if let Err(e) = known::write_record_scoped(
+        if let Err(e) = known::write_record_with(
             &root,
             &state,
             &sha,
@@ -912,11 +917,22 @@ fn command_in(
             now,
             &run_outcome,
             known::scope_of(args).unwrap_or(known::Scope::Full),
+            record_extra,
         ) {
             eprintln!("::warning::pre-push: the pass record of {sha} was not written: {e}. A later push of it is checked again.");
         }
     }
     Ok(report)
+}
+
+/// What a pass record holds beyond its passed rows: the generator ids its `goldens` row checked (`goldens_ids`), so that a push to main
+/// reuses the row only for the generators it finds due ([`known::Reusable::rows_for`], ER-8 and ER-33: `goldens` passed for one generator
+/// is no pass for another). Nothing is written when the row did not pass here, or the due generators could not be told.
+fn record_extras(passed: &[String], goldens: &Result<Vec<String>, String>) -> Value {
+    match goldens {
+        Ok(ids) if passed.iter().any(|g| g == "goldens") => json!({ "goldens_ids": ids }),
+        _ => json!({}),
+    }
 }
 
 /// The report of a push whose shape runs no gate: a delete, the push of a gate ref of a slow run under way, or a reservation. Each says
@@ -1932,7 +1948,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         "pre-push: {ok} passed, {fail} failed, {unmeasured} not measured, {accepted} accepted, {broken} broken, {skip} skipped{}. {}",
         if inactive > 0 {
             format!(
-                ", {inactive} inactive (not checked: {}; the nightly checks them)",
+                ", {inactive} inactive (not checked: {}; the first lines say which run tests each app)",
                 crate::active_apps::FILE
             )
         } else {
@@ -2116,9 +2132,7 @@ fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], ch
 
 /// An app's CI contract (`apps/<app>/paddock.ci.json`), `None` when it is missing or not JSON.
 fn app_contract(root: &Path, app: &str) -> Option<Value> {
-    std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json")))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    crate::ci_run::contract::load(root, app).ok()
 }
 
 /// The nextest configuration file (`nextestConfig`, repository-relative) the contract of the app that owns workspace `ws` names: the one
@@ -2192,20 +2206,26 @@ pub fn inactive_apps(
     }
     let set = crate::active_apps::ActiveApps::load(root)?;
     set.check_known(apps)?;
-    Ok(crate::active_apps::inactive(&set, apps, false, &[]))
+    Ok(crate::active_apps::inactive(&set, apps, &Default::default(), &[]))
 }
 
 /// The header line that names the apps left out (or says `--all-apps` runs them all).
-pub fn inactive_note(inactive: &Result<std::collections::BTreeSet<String>, String>, all_apps: bool) -> Option<String> {
+/// `contracts` are the graph's, for who tests each ([`crate::active_apps::tested_by_each`]).
+pub fn inactive_note(
+    inactive: &Result<std::collections::BTreeSet<String>, String>,
+    all_apps: bool,
+    contracts: &std::collections::BTreeMap<String, Value>,
+) -> Option<String> {
     match inactive {
         _ if all_apps => Some(format!(
             "--all-apps: every app's rows run, whatever {} says",
             crate::active_apps::FILE
         )),
         Ok(off) if !off.is_empty() => Some(format!(
-            "{}: {}; their own build checks are not run here and are not passes (the nightly runs them; `--all-apps` runs them here)",
+            "{}: {}; their own build checks are not run here and are not passes (tested: {}; `--all-apps` runs them here)",
             gates::inactive_label(),
-            off.iter().cloned().collect::<Vec<_>>().join(", ")
+            off.iter().cloned().collect::<Vec<_>>().join(", "),
+            crate::active_apps::tested_by_each(off, contracts)
         )),
         Ok(_) => None,
         Err(why) => Some(format!(

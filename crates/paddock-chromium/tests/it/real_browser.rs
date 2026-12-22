@@ -187,7 +187,7 @@ fn a_new_tab_loads_a_page_at_once() {
         let page = b.new_page().unwrap();
         page.navigate(
             &format!("http://127.0.0.1:{port}/"),
-            Duration::from_secs(30),
+            paddock_testkit::HANG_GUARD,
         )
         .unwrap();
         assert_eq!(
@@ -234,7 +234,7 @@ fn a_load_the_network_service_lost_names_the_restart() {
     let page = b.new_page().unwrap();
     let url = format!("http://127.0.0.1:{port}/lost");
     let loaded = std::thread::scope(|s| {
-        let load = s.spawn(|| page.navigate(&url, Duration::from_secs(30)));
+        let load = s.spawn(|| page.navigate(&url, paddock_testkit::HANG_GUARD));
         first_request
             .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the first request reaches the server");
@@ -299,7 +299,7 @@ fn an_answered_abort_never_blames_the_network_service() {
     let e = page
         .navigate(
             &format!("http://127.0.0.1:{port}/empty"),
-            Duration::from_secs(30),
+            paddock_testkit::HANG_GUARD,
         )
         .expect_err("a 204 is not a page")
         .to_string();
@@ -336,7 +336,7 @@ fn every_helper_process_starts_on_the_first_try() {
     let page = b.new_page().unwrap();
     page.navigate(
         &format!("http://127.0.0.1:{port}/"),
-        Duration::from_secs(30),
+        paddock_testkit::HANG_GUARD,
     )
     .unwrap();
     let starts = b
@@ -382,15 +382,15 @@ fn a_real_browser_reads_a_page_and_closes_cleanly() {
     page.track_dom_changes().unwrap();
     page.navigate(
         "data:text/html,<title>Hello</title><main id=m>Readable text</main>",
-        Duration::from_secs(30),
+        paddock_testkit::HANG_GUARD,
     )
     .unwrap();
     let rule = paddock_chromium::ready::Rule {
-        quiet: Duration::from_millis(100),
+        quiet: Duration::from_millis(100), // clock: data — the page's quiet window: a longer run only waits longer
         ..Default::default()
     };
     assert_eq!(
-        page.wait_ready(Some("#m"), &rule, Duration::from_secs(30))
+        page.wait_ready(Some("#m"), &rule, paddock_testkit::HANG_GUARD)
             .unwrap(),
         Outcome::Ready
     );
@@ -481,7 +481,7 @@ fn a_cancelled_load_says_whether_it_was_a_download_or_replaced() {
     let e = page
         .navigate(
             "data:application/zip;base64,UEsFBg==",
-            Duration::from_secs(30),
+            paddock_testkit::HANG_GUARD,
         )
         .unwrap_err()
         .to_string();
@@ -490,7 +490,7 @@ fn a_cancelled_load_says_whether_it_was_a_download_or_replaced() {
         let first = s.spawn(|| {
             page.navigate(
                 &format!("http://127.0.0.1:{port}/held"),
-                Duration::from_secs(30),
+                paddock_testkit::HANG_GUARD,
             )
         });
         if first_request
@@ -507,7 +507,7 @@ fn a_cancelled_load_says_whether_it_was_a_download_or_replaced() {
         }
         page.navigate(
             &format!("http://127.0.0.1:{port}/other"),
-            Duration::from_secs(30),
+            paddock_testkit::HANG_GUARD,
         )
         .unwrap();
         first.join().unwrap().unwrap_err().to_string()
@@ -573,7 +573,7 @@ fn a_browser_closed_right_after_a_download_exits_by_itself() {
     let e = page
         .navigate(
             &format!("http://127.0.0.1:{port}/held.zip"),
-            Duration::from_secs(30),
+            paddock_testkit::HANG_GUARD,
         )
         .unwrap_err()
         .to_string();
@@ -633,7 +633,7 @@ fn close_by_itself(b: &mut Chromium) -> (bool, Duration) {
     let dir = b.profile_dir().to_string_lossy().into_owned();
     let started = std::time::Instant::now();
     let exited = b.close_gracefully(HANG_GUARD);
-    let waited = started.elapsed();
+    let waited = started.elapsed(); // clock: data — reported with the result, never compared
     // Always printed (nextest shows it for a failed test): how long a runner needs is the evidence for the next change;
     // whether the browser answered Browser.close, and for one that did not exit, which of its processes were still there.
     let left = if exited {
@@ -676,7 +676,7 @@ fn a_reused_pid_is_not_the_browser_that_ended() {
 fn assert_nothing_left(browser: paddock_proc::ProcessId, dir: &std::path::Path) {
     assert!(!dir.exists(), "the profile folder is removed");
     assert!(browser_gone(browser), "nothing is left behind");
-    let end = std::time::Instant::now() + Duration::from_secs(20);
+    let end = std::time::Instant::now() + paddock_testkit::HANG_GUARD;
     while !paddock_proc::processes_mentioning(&dir.to_string_lossy()).is_empty() {
         // conformance: hang-guard — a helper that never ends fails the test instead of hanging it
         assert!(std::time::Instant::now() < end, "no helper is left behind");

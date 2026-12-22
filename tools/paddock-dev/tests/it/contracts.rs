@@ -48,6 +48,100 @@ fn configs() -> Vec<(String, Value)> {
     out
 }
 
+/// Dyno's contract as it was on main from 2026-11-09 to 2026-12-20: `rustChecks` on lines 22 and 40 (conformance/test/core.test.mjs
+/// holds the JavaScript readers to the same file).
+const KEY_TWICE: &str = "conformance/test/fixtures/contract-key-twice.json";
+
+#[test]
+fn the_readers_refuse_a_contract_that_holds_a_key_twice_with_the_file_the_key_and_the_line() {
+    use paddock_dev::ci_run::contract;
+    let old = read(KEY_TWICE);
+    let says = |why: &str| {
+        ["line 40", "`rustChecks`", "line 22"]
+            .iter()
+            .all(|w| why.replace('"', "`").contains(w))
+    };
+
+    // What runs the commands of a phase.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("apps/dyno")).unwrap();
+    std::fs::write(dir.path().join("apps/dyno/paddock.ci.json"), &old).unwrap();
+    for why in [
+        contract::load(dir.path(), "dyno").unwrap_err(),
+        contract::of_workspace(dir.path(), "apps/dyno").unwrap_err(),
+    ] {
+        assert!(why.starts_with("apps/dyno/paddock.ci.json") && says(&why), "{why}");
+    }
+    // The CI model, which the push and CI read for every contract.
+    let mut src = paddock_dev::gates::ci::Sources::default();
+    src.contracts.insert("dyno".into(), old.clone());
+    src.root_contracts.insert("crates".into(), old);
+    let problems = paddock_dev::gates::ci::build(&src).problems;
+    for file in ["apps/dyno/paddock.ci.json", "crates/paddock.ci.json"] {
+        assert!(problems.iter().any(|(f, why)| f == file && says(why)), "{file}: {problems:?}");
+    }
+}
+
+/// The table `parseContract` is held to as well (conformance/test/core.test.mjs).
+const KEY_CASES: &str = "conformance/contract-key-cases.json";
+
+#[test]
+fn the_shared_case_table_gives_the_same_answers_as_the_javascript_reader() {
+    use paddock_dev::ci_run::contract::parse_text;
+    let table = json(KEY_CASES);
+    let cases = |list: &str| {
+        let cases = table[list].as_array().unwrap_or_else(|| panic!("{KEY_CASES} has no {list}"));
+        assert!(!cases.is_empty(), "{list}");
+        cases.clone()
+    };
+    for case in cases("refused") {
+        let text = case["text"].as_str().unwrap();
+        let says = format!(
+            "line {}: the key {} is already on line {} of the same object",
+            case["line"],
+            case["key"].as_str().unwrap(),
+            case["first"]
+        );
+        let why = parse_text(text).unwrap_err();
+        assert!(why.starts_with(&says), "{text}: {why}");
+    }
+    for case in cases("accepted") {
+        let text = case.as_str().unwrap();
+        assert_eq!(parse_text(text).unwrap(), serde_json::from_str::<Value>(text).unwrap(), "{text}");
+    }
+    for case in cases("invalid") {
+        assert!(
+            parse_text(case.as_str().unwrap()).unwrap_err().starts_with("not valid JSON"),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn live_no_contract_holds_a_key_twice_and_dynos_two_lists_are_one() {
+    let contracts: Vec<String> = tracked().into_iter().filter(|f| f.ends_with("paddock.ci.json")).collect();
+    assert!(contracts.contains(&"apps/dyno/paddock.ci.json".to_string()), "{contracts:?}");
+    for f in contracts {
+        paddock_dev::ci_run::contract::parse(&f, &read(&f)).unwrap_or_else(|why| panic!("{why}"));
+    }
+    // Both lists of the old file, in its order.
+    let old = read(KEY_TWICE);
+    let lists: Vec<Value> = old
+        .split("\"rustChecks\": ")
+        .skip(1)
+        .map(|rest| {
+            serde_json::Deserializer::from_str(rest)
+                .into_iter::<Value>()
+                .next()
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let both: Vec<Value> = lists.iter().flat_map(|l| l.as_array().unwrap().clone()).collect();
+    assert_eq!((lists.len(), both.len()), (2, 4));
+    assert_eq!(json("apps/dyno/paddock.ci.json")["rustChecks"], Value::Array(both));
+}
+
 #[test]
 fn every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_exist() {
     let tracked = tracked();
@@ -843,4 +937,56 @@ fn the_four_apps_with_windows_code_opt_into_the_windows_clippy() {
     for app in ["debrief", "dyno", "pitcrew", "pitwall"] {
         assert!(opted.contains(app), "apps/{app}/paddock.ci.json has no windowsClippy: {opted:?}");
     }
+}
+
+/// Decisions 892 and 907 of 2026-12-22: the nightly tests the foundation and the active apps (and the demos while `nightly_demos` is on), and
+/// `weekly-apps.yml` tests every app that is a leg of ci.yml, once a week, by name, whatever the set says, so no switch of the set leaves an
+/// app tested by nobody (ER-33). It runs on one day a week, clear of the nightly's quiet window, is a workflow of its own (so no reader of
+/// "the newest nightly" reads it) and writes no green mark.
+#[test]
+fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
+    let weekly = read(".gitea/workflows/weekly-apps.yml");
+    let called: BTreeSet<String> = Regex::new(r"(?m)^      app: (\S+)$")
+        .unwrap()
+        .captures_iter(&weekly)
+        .map(|c| c[1].to_string())
+        .collect();
+    let want: BTreeSet<String> = configs()
+        .into_iter()
+        .filter(|(_, c)| c["workflow"].as_str().is_none_or(str::is_empty) && c.get("cargo").is_some())
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        called, want,
+        "weekly-apps.yml calls ci.yml for exactly the apps that are legs of ci.yml (a `cargo` contract: an app with none plans no leg, and a call for it would show green with nothing run)"
+    );
+    let cron = Regex::new(r#"cron: "(\d+) (\d+) \* \* (\d)""#)
+        .unwrap()
+        .captures(&weekly)
+        .expect("one weekly cron line");
+    let (minute, hour): (u32, u32) = (cron[1].parse().unwrap(), cron[2].parse().unwrap());
+    assert_eq!(weekly.matches("cron:").count(), 1, "one run a week");
+    assert!(
+        !paddock_dev::ci_runs::rule54::window::in_quiet_window(hour * 60 + minute),
+        "the weekly run starts outside 04:30 to 06:30 UTC+8"
+    );
+    let local = (hour * 60 + minute + 8 * 60) % (24 * 60);
+    assert!(
+        (5 * 60..=21 * 60).contains(&local),
+        "its Windows legs (59 min one after another in nightly 11599) end well before the Proxmox backup at 00:00 UTC+8: {local}"
+    );
+    assert!(
+        weekly.contains("workflow: weekly-apps.yml"),
+        "it gives way to a landing like the other schedules"
+    );
+    assert!(
+        !weekly.contains("nightly-mark") && !weekly.contains("mark the green"),
+        "a weekly run writes no green nightly mark"
+    );
+    // The nightly calls ci.yml once, for everything it plans, and names no app.
+    let nightly = read(".gitea/workflows/nightly.yml");
+    assert!(
+        !Regex::new(r"(?m)^      app: ").unwrap().is_match(&nightly),
+        "the nightly names no app: the active set says which"
+    );
 }

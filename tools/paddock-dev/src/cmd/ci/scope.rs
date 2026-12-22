@@ -75,7 +75,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let set = crate::active_apps::ActiveApps::load(&root).map_err(CliError::failure)?;
     let env = |k: &str| std::env::var(k).ok();
     let tag = env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"));
-    let d = if !crate::active_apps::every_app(&env) && !tag && !set.active.contains(&a.app) {
+    let d = if !crate::active_apps::own_full_run(&env) && !tag && !set.active.contains(&a.app) {
         d.with_inactive([a.app.clone()].into())
     } else {
         d

@@ -23,10 +23,6 @@ on:
         description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
         default: ""
-      gates:
-        description: "Run the gates job before the bundles. ./dev ci rule54 sends false for a train (user decision 509): ci.yml tests the demo on the same commit and landing-held needs that run green too. A tag always runs them."
-        type: boolean
-        default: true
 
 # The job token only reads. A job that needs more names it, and a block of its own replaces this one.
 permissions:
@@ -44,18 +40,13 @@ env:
 jobs:
   gates:
     name: gates (version, icons, ui, app)
-    # Skipped only on a dispatch with gates=false (rule 54 (a3), decision 509); a tag and a hand dispatch run them.
-    if: ${{ startsWith(github.ref, 'refs/tags/') || github.event.inputs.gates != 'false' }}
     runs-on: ubuntu-latest
+    # The CI image (Tauri's libraries and the pinned Rust, the one the tests use; ci-image/VERSION names the tag): no toolchain override here.
     container:
-      image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
-      # The garage image has only `stable`; rust-toolchain.toml names the pinned version, which rustup would download on every run.
-      # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
-      RUSTUP_TOOLCHAIN: stable
-      # A release job (tag, or the dispatch that builds bundles: rule 54): ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
+      # A tag builds the tool from source (ADR 0022); a dispatch is a branch run and downloads it (decision 383).
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # A test that measures a list's growth against this base (ER-46; `npm run test:scripts` is one) fails as not measured when it cannot read
       # the base (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
       PADDOCK_BASE_REF: origin/main
@@ -68,6 +59,8 @@ jobs:
 
       # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -92,6 +85,7 @@ jobs:
       - name: UI (specs, translations, the shell demo's build and browser checks)
         working-directory: ui
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           PW_PORT: 4300
           SHELL_DEMO_PORT: 4301
           WORKBENCH_DEMO_PORT: 4302
@@ -107,6 +101,8 @@ jobs:
 
       - name: App (fmt, clippy, tests on the mock runtime, advisories)
         working-directory: apps/shell-demo/src-tauri
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
@@ -116,8 +112,8 @@ jobs:
   bundle:
     name: bundle (${{ matrix.os }})
     needs: [gates]
-    # After the gates passed, or at once when a gates=false dispatch skipped them; never after a failed or cancelled gates job.
-    if: ${{ !cancelled() && (needs.gates.result == 'success' || (needs.gates.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
+    # After the gates passed; never after a failed or cancelled gates job. (A landing's installers are ci.yml's `bundle` job, user decision 784 (e).)
+    if: ${{ !cancelled() && needs.gates.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -130,11 +126,11 @@ jobs:
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
     env:
-      # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
+      # A tag builds the tool from source (ADR 0022); a dispatch is a branch run (decision 383). This job builds it on every run all the same: it has
+      # no read token, because its one action installs packages.
       PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-    # Linux runs in the garage image (Tauri's libraries pre-installed); Windows and macOS run on the host.
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5' || '' }}
+    # Linux runs in the CI image (Tauri's libraries and the pinned Rust, the one the tests use; ci-image/VERSION names the tag); Windows and macOS run on the host.
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
     defaults:
       run:
         shell: bash
@@ -143,11 +139,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # The Linux leg runs in the garage image (only `stable`): use it as it is, instead of downloading the pinned version named by
-      # rust-toolchain.toml on every run. First, because build-jobs and job-isolation build ./dev (RUSTUP_TOOLCHAIN outranks the file).
-      - if: runner.os == 'Linux'
-        run: echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
-
+      # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
       - name: Git bash on PATH (Windows)
         if: runner.os == 'Windows'
         shell: cmd
@@ -155,84 +147,12 @@ jobs:
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
-      - name: Build folder of the job (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-shell-demo" >> "$GITHUB_ENV"
-
-      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
-      - uses: ./.gitea/actions/build-jobs
-
-      # A slot of the host (job isolation; after Git bash on Windows); on Windows the build folder is the slot's kept one.
-      - uses: ./.gitea/actions/job-isolation
-
-      - name: Kept build folder (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          dir="$(bash conformance/ci/kit.sh isolation path target shell-demo)"
-          echo "CARGO_TARGET_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: runner.os == 'Linux'
+      - uses: ./.gitea/actions/bundle-app
         with:
-          node-version: 24
-
-      # The About page's commit and date (plan X10): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for option_env!.
-      - uses: ./.gitea/actions/build-env
-
-      # The host Windows leg installs the family's one Rust version, the `channel` of rust-toolchain.toml (rule 55), with the pinned
-      # action's `toolchain` input (that revision has no default).
-      - name: Rust version of the family (Windows)
-        id: rust
-        if: runner.os == 'Windows'
-        run: echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        if: runner.os == 'Windows'
-        with:
-          toolchain: ${{ steps.rust.outputs.toolchain }}
-
-      - name: Toolchain present
-        run: rustc --version && cargo --version && node --version
-
-      - name: Build the installers
-        env:
-          CI: "true"
-        run: |
-          bash scripts/demo/bundle.sh shell-demo "${{ matrix.bundles }}"
-
-      # Rule 23: sealed ad-hoc, hardened runtime off, `codesign --verify --deep --strict` on the .app and on the app inside
-      # the DMG, every Mach-O with the app's TeamIdentifier, the agent started with --self-test; the app is never started.
-      - name: Verify the .app and the DMG (macOS)
-        if: runner.os == 'macOS'
-        run: bash scripts/demo/verify-macos.sh shell-demo
-
-      # Rule 23 on Linux and Windows: the sample agent (externalBin, plan X4) starts with --self-test; on Linux from the
-      # .deb's own files (unpacked, never installed), on Windows from the copy the installer bundles.
-      - name: The bundled agent starts (Linux)
-        if: runner.os == 'Linux'
-        uses: ./.gitea/actions/sidecar-self-test
-        with:
-          deb: apps/shell-demo/dist/*.deb
-          sidecars: shell-demo-agent
-
-      - name: The bundled agent starts (Windows)
-        if: runner.os == 'Windows'
-        uses: ./.gitea/actions/sidecar-self-test
-        with:
-          dir: apps/shell-demo/src-tauri/binaries
-          sidecars: shell-demo-agent
-
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        with:
-          name: paddock-shell-demo-${{ runner.os }}
-          path: apps/shell-demo/dist/*
-          if-no-files-found: error
-
-      - uses: ./.gitea/actions/job-isolation
-        if: always()
-        with:
-          mode: release
+          app: shell-demo
+          bundles: ${{ matrix.bundles }}
+          sidecars: "shell-demo-agent"
+          upload: "true"
 
   # Conformance C99 (ADR 0057 §3.4, rule 72): the shared keychain action, scoped to this app and crates/ (ER-31); the release
   # waits for it. Tags and manual runs only (this workflow runs on nothing else).

@@ -110,6 +110,8 @@ pub struct Shape {
     pub paddock_dev_legs: Vec<Value>,
     /// `apps`.
     pub apps: Vec<Value>,
+    /// `bundle_legs`.
+    pub bundles: Vec<Value>,
 }
 
 fn packages() -> Vec<String> {
@@ -121,6 +123,11 @@ fn packages() -> Vec<String> {
 
 fn app_leg(app: &str, os: &str, e2e_leg: &str) -> Value {
     json!({ "app": app, "os": os, "e2e_leg": e2e_leg })
+}
+
+/// A leg of the installer job (`plan_ci::bundle_legs`): the keys the job's name and the rerun read are `app` and `os`.
+fn bundle_leg(app: &str, os: &str) -> Value {
+    json!({ "app": app, "os": os, "bundles": "x", "sidecars": "" })
 }
 
 /// The legs the planner can emit, made by the planner's own functions where it has them ([`plan_ci::workspace_legs`],
@@ -146,18 +153,25 @@ pub fn shapes() -> Vec<Shape> {
             crate_legs: whole(),
             paddock_dev_legs: whole(),
             apps: apps_full(),
+            bundles: vec![
+                bundle_leg("x", "ubuntu-latest"),
+                bundle_leg("x", "windows-latest"),
+                bundle_leg("z", "macos-latest"),
+            ],
         },
         Shape {
             name: "Linux split into partitions",
             crate_legs: partitioned(),
             paddock_dev_legs: partitioned(),
             apps: apps_full(),
+            bundles: vec![bundle_leg("x", "ubuntu-latest")],
         },
         Shape {
             name: "no planned leg",
             crate_legs: Vec::new(),
             paddock_dev_legs: Vec::new(),
             apps: Vec::new(),
+            bundles: Vec::new(),
         },
     ];
     for os in plan_ci::OS_LEGS {
@@ -171,6 +185,7 @@ pub fn shapes() -> Vec<Shape> {
             crate_legs: one(),
             paddock_dev_legs: one(),
             apps: vec![app_leg("x", os, "")],
+            bundles: vec![bundle_leg("x", os)],
         });
     }
     out
@@ -182,7 +197,7 @@ fn all_outputs() -> Vec<(String, String)> {
         .iter()
         .map(|(output, _, _)| (output.to_string(), "true".to_string()))
         .collect();
-    for o in ["webkit", "any_app", "apps"] {
+    for o in ["webkit", "any_app", "apps", "any_bundle"] {
         out.push((o.to_string(), "true".to_string()));
     }
     out
@@ -265,6 +280,7 @@ fn names(model: &JobModel, out: &mut Vec<Finding>) {
             crate_legs: &shape.crate_legs,
             paddock_dev_legs: &shape.paddock_dev_legs,
             apps: &shape.apps,
+            bundles: &shape.bundles,
         };
         if let Err(e) = expected_of(model, &all_outputs(), &planned) {
             out.push(finding(
@@ -433,7 +449,7 @@ const UPLOAD_ACTION: &str = "ChristopherHX/gitea-upload-artifact@";
 /// run or a release produced, which a person or a later job reads as the answer) stays fatal: it has no `continue-on-error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadKind {
-    /// The plan's selection record, the coverage file, the Windows Chrome logs.
+    /// The plan's selection record, the coverage file, the Windows Chrome logs, the plan job's ./dev handed to the Linux installer legs.
     Diagnostic,
     /// The browser tests' failure reports.
     Result,
@@ -442,7 +458,7 @@ pub enum UploadKind {
 /// The kind of the artifact named `name` (a template with `${{ }}` parts keeps its literal start or middle); `None` for one not declared here:
 /// a new upload is classified when it is added, never by default (ER-52: an unresolved case fails closed).
 pub fn upload_kind(name: &str) -> Option<UploadKind> {
-    let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-"];
+    let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-", "dev-tool-linux"];
     let result = ["e2e-webkit-results"];
     if diagnostic.iter().any(|d| name.starts_with(d)) {
         Some(UploadKind::Diagnostic)

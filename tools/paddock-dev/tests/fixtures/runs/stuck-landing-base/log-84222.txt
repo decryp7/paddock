@@ -1,0 +1,13 @@
+2026-12-21T13:16:20.2012501Z Job: dev-tool-prebuild
+2026-12-21T13:16:20.4686323Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T13:16:45.2258164Z ::group::Run if not exist "%25ProgramFiles%25\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+2026-12-21T13:16:45.2772100Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-21T13:16:45.2800318Z ::group::Run bash "C:\gitea-runner\work\240a7345292db706\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-21T13:16:45.5720853Z ::group::Run # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`kit.sh build-jobs`:
+2026-12-21T13:20:33.2291744Z ::group::Run ./dev ci role
+2026-12-21T13:20:35.7805352Z ::group::Run bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
+2026-12-21T13:20:45.8330339Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-21T13:20:45.8363714Z ::group::Run bash "C:\gitea-runner\work\240a7345292db706\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-21T13:20:51.5439840Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T13:20:51.5439840Z Cleaning up container for job dev-tool-prebuild (windows-latest)
+2026-12-21T13:21:01.8142355Z Job succeeded

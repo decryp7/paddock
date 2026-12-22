@@ -68,30 +68,46 @@ fn state_dir(root: &Path) -> Result<PathBuf, String> {
 pub fn lock(dir: &Path, wait: Duration) -> Result<HeldLock, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let path = dir.join("ready.lock");
-    // The file is only a place for the kernel lock: opening it never claims anything by its existence (rule 105).
+    lock_file(
+        &path,
+        wait,
+        || {},
+        || {
+            format!(
+                "another `./dev worktree ready` holds {} and did not finish within {} s. Next: wait for it, or look for a stuck setup in this worktree",
+                path.display(),
+                wait.as_secs()
+            )
+        },
+    )
+}
+
+/// Takes the exclusive kernel lock of the file at `path` (made when missing; its folder must exist), waiting at most `wait` and polling
+/// (never blocking forever, ER-32): the one waiting lock of the tool. `busy` words the error when it was not free in time. The file is
+/// only a place for the lock: opening it never claims anything by its existence (rule 105). `waiting` runs once, when the lock is first
+/// found held (the caller says that a wait starts).
+pub fn lock_file(path: &Path, wait: Duration, waiting: impl FnOnce(), busy: impl FnOnce() -> String) -> Result<HeldLock, String> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&path)
+        .open(path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let deadline = Instant::now() + wait;
     let mut file = file;
+    let mut waiting = Some(waiting);
     loop {
         match HeldLock::attempt(file, Mode::Exclusive) {
             Ok(Attempt::Held(held)) => return Ok(held),
             Ok(Attempt::Busy(back)) if Instant::now() < deadline => {
+                if let Some(say) = waiting.take() {
+                    say();
+                }
                 file = back;
                 std::thread::sleep(LOCK_POLL.min(wait));
             }
-            Ok(Attempt::Busy(_)) => {
-                return Err(format!(
-                    "another `./dev worktree ready` holds {} and did not finish within {} s. Next: wait for it, or look for a stuck setup in this worktree",
-                    path.display(),
-                    wait.as_secs()
-                ));
-            }
+            Ok(Attempt::Busy(_)) => return Err(busy()),
             Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
         }
     }
@@ -280,3 +296,44 @@ pub fn command(repo: &crate::worktree::git::Repo, a: &ReadyArgs) -> Result<Repor
 
 #[cfg(test)]
 mod tests;
+
+/// The paths provided by entries whose content key no longer matches the stamp of their last good setup in the worktree at `root` (or that
+/// have keys and no stamp): files an earlier commit's inputs made. Never runs a setup; a key that cannot be read counts as stale (ER-33).
+/// `land`'s slot switch removes these so `worktree ready` makes them again from the new commit instead of keeping them.
+pub fn stale_provides(root: &Path, reg: &Registry) -> Vec<String> {
+    let Ok(state) = state_dir(root) else {
+        return reg
+            .entries
+            .iter()
+            .filter(|e| !e.keys.is_empty())
+            .flat_map(|e| e.provides.clone())
+            .collect();
+    };
+    let host = Real {
+        root: root.to_path_buf(),
+        state,
+    };
+    reg.entries
+        .iter()
+        .filter(|e| !e.keys.is_empty())
+        .filter(|e| {
+            host.key_of(&e.keys)
+                .ok()
+                .is_none_or(|k| host.stamp(&e.id).as_deref() != Some(k.as_str()))
+        })
+        .flat_map(|e| e.provides.clone())
+        .collect()
+}
+
+/// Test seam: writes the stamp of every keyed entry as the last good setup would have, so a test can show a current and a stale one.
+#[cfg(test)]
+pub(crate) fn write_current_stamps(root: &Path, reg: &Registry, only: &[&str]) -> Result<(), String> {
+    let host = Real {
+        root: root.to_path_buf(),
+        state: state_dir(root)?,
+    };
+    for e in reg.entries.iter().filter(|e| !e.keys.is_empty() && only.contains(&e.id.as_str())) {
+        host.write_stamp(&e.id, &host.key_of(&e.keys)?)?;
+    }
+    Ok(())
+}

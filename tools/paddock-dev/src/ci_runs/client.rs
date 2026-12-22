@@ -77,6 +77,19 @@ pub struct RunsPage {
     pub total: u64,
 }
 
+impl RunsPage {
+    /// The page of a `GET .../runs` answer (`Null`: an empty page).
+    fn from_json(body: &Value) -> RunsPage {
+        RunsPage {
+            runs: body["workflow_runs"]
+                .as_array()
+                .map(|a| a.iter().map(RunInfo::from_json).collect())
+                .unwrap_or_default(),
+            total: body["total_count"].as_u64().unwrap_or(0),
+        }
+    }
+}
+
 /// A job of a run with its times (`GET .../runs/<id>/jobs`): what the timings need.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimedJob {
@@ -208,6 +221,124 @@ impl TimedJob {
     }
 }
 
+/// The times of one run (`GET .../runs/<id>`), microseconds since the epoch, for the run timeline ([`crate::runs`]): what the server
+/// sends and the other readers drop. A time the server did not send is `None`, never a made-up one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RunTimes {
+    /// The run's id.
+    pub id: u64,
+    /// The title the list shows.
+    pub title: String,
+    /// `push`, `workflow_dispatch`...
+    pub event: String,
+    /// `completed`, `in_progress`, `queued`...
+    pub status: String,
+    /// `success`, `failure`, `cancelled`... (empty while it runs).
+    pub conclusion: String,
+    /// The branch (empty for a tag run).
+    pub head_branch: String,
+    /// When it was created (the dispatch or the push).
+    pub created: Option<i64>,
+    /// When it started.
+    pub started: Option<i64>,
+    /// When it ended.
+    pub completed: Option<i64>,
+    /// Which attempt the run is on (a rerun is the next attempt of the same run; its `created` is the first attempt's).
+    pub run_attempt: u64,
+}
+
+impl RunTimes {
+    pub(super) fn from_json(v: &Value) -> RunTimes {
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        RunTimes {
+            id: v["id"].as_u64().unwrap_or(0),
+            title: s("display_title"),
+            event: s("event"),
+            status: s("status"),
+            conclusion: s("conclusion"),
+            head_branch: s("head_branch"),
+            created: micros(v, "created_at"),
+            started: micros(v, "started_at"),
+            completed: micros(v, "completed_at"),
+            run_attempt: v["run_attempt"].as_u64().filter(|n| *n >= 1).unwrap_or(1),
+        }
+    }
+}
+
+/// One step of a job with its times.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepTimes {
+    /// The step's name.
+    pub name: String,
+    /// Its conclusion (empty when it has none).
+    pub conclusion: String,
+    /// When it started.
+    pub started: Option<i64>,
+    /// When it ended.
+    pub completed: Option<i64>,
+}
+
+/// One job with the times the timeline draws: created (it entered the queue), started, ended, and each step's.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct JobTimes {
+    /// The job's id.
+    pub id: u64,
+    /// Its name.
+    pub name: String,
+    /// The runner that ran it, when one did.
+    pub runner: Option<String>,
+    /// `queued`, `in_progress`, `completed`...
+    pub status: String,
+    /// Its conclusion (empty while it runs).
+    pub conclusion: String,
+    /// When it was created.
+    pub created: Option<i64>,
+    /// When a runner took it.
+    pub started: Option<i64>,
+    /// When it ended.
+    pub completed: Option<i64>,
+    /// Its steps, in order.
+    pub steps: Vec<StepTimes>,
+}
+
+impl JobTimes {
+    pub(super) fn from_json(j: &Value) -> JobTimes {
+        JobTimes {
+            id: j["id"].as_u64().unwrap_or(0),
+            name: j["name"].as_str().unwrap_or("").to_string(),
+            runner: j["runner_name"]
+                .as_str()
+                .filter(|r| !r.is_empty() && *r != "undefined")
+                .map(str::to_string),
+            status: j["status"].as_str().unwrap_or("").to_string(),
+            conclusion: j["conclusion"].as_str().unwrap_or("").to_string(),
+            created: micros(j, "created_at"),
+            started: micros(j, "started_at"),
+            completed: micros(j, "completed_at"),
+            steps: j["steps"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|s| StepTimes {
+                            name: s["name"].as_str().unwrap_or("").to_string(),
+                            conclusion: s["conclusion"].as_str().unwrap_or("").to_string(),
+                            started: micros(s, "started_at"),
+                            completed: micros(s, "completed_at"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// A time field of `v` in microseconds; `None` when it is missing, empty or not a time (Gitea writes `0001-01-01` for "never").
+fn micros(v: &Value, key: &str) -> Option<i64> {
+    let ms = ts(v[key].as_str().unwrap_or(""))?;
+    // The year 1 of an unset time is no time.
+    (ms > 0.0).then(|| (ms * 1000.0).round() as i64)
+}
+
 /// How the server says a path is missing (curl's `--fail-with-body` text).
 fn is_not_found(e: &str) -> bool {
     e.contains("error: 404") || e.contains("HTTP 404")
@@ -284,6 +415,18 @@ impl<'a> Client<'a> {
         Ok(self.retry(|c| c.http.get_json(&url, &c.token))?.map(|v| RunInfo::from_json(&v)))
     }
 
+    /// The times of one run, for the timeline; `Ok(None)` when the server has no such run (404).
+    pub fn run_times(&mut self, id: u64) -> Result<Option<RunTimes>, String> {
+        let url = format!("{}/runs/{id}", self.api());
+        Ok(self.retry(|c| c.http.get_json(&url, &c.token))?.map(|v| RunTimes::from_json(&v)))
+    }
+
+    /// The jobs of a run's last attempt with their times, for the timeline (up to four pages of 50); `Ok(None)` when the server has no
+    /// job list (404).
+    pub fn job_times(&mut self, run: u64) -> Result<Option<Vec<JobTimes>>, String> {
+        Ok(self.raw_jobs(run, None)?.map(|jobs| jobs.iter().map(JobTimes::from_json).collect()))
+    }
+
     /// The head commit of a branch (`GET .../branches/<branch>`); `Ok(None)` when the branch is gone (404) or names no commit.
     pub fn branch_head(&mut self, branch: &str) -> Result<Option<String>, String> {
         let url = format!(
@@ -308,6 +451,17 @@ impl<'a> Client<'a> {
         }))
     }
 
+    /// The text of `path` at commit `sha` (`GET .../raw/<path>?ref=<sha>`); `Ok(None)` when that commit has no such file (404).
+    pub fn file_at(&mut self, sha: &str, path: &str) -> Result<Option<String>, String> {
+        let url = format!(
+            "{}/api/v1/repos/{}/raw/{}?ref={sha}",
+            self.server.trim_end_matches('/'),
+            self.repo,
+            encode_path(path)
+        );
+        self.retry(|c| c.http.get_text(&url, &c.token))
+    }
+
     /// Page `page` of the run list (50 a page), an empty page for a missing one.
     pub fn runs_page(&mut self, page: u32) -> Result<RunsPage, String> {
         self.runs_page_where(page, "")
@@ -318,13 +472,23 @@ impl<'a> Client<'a> {
         let query = if query.is_empty() { String::new() } else { format!("{query}&") };
         let url = format!("{}/runs?{query}limit=50&page={page}", self.api());
         let body = self.retry(|c| c.http.get_json(&url, &c.token))?.unwrap_or(Value::Null);
-        Ok(RunsPage {
-            runs: body["workflow_runs"]
-                .as_array()
-                .map(|a| a.iter().map(RunInfo::from_json).collect())
-                .unwrap_or_default(),
-            total: body["total_count"].as_u64().unwrap_or(0),
-        })
+        Ok(RunsPage::from_json(&body))
+    }
+
+    /// Pages `pages` of the run list, asked together ([`Http::get_json_many`]): one result per page, in order, an empty page for a
+    /// missing one. A bulk read, so its request count is `pages.len()`, whatever the server's latency.
+    pub fn runs_pages(&mut self, pages: &[u32]) -> Vec<Result<RunsPage, String>> {
+        let api = self.api();
+        let urls: Vec<String> = pages.iter().map(|p| format!("{api}/runs?limit=50&page={p}")).collect();
+        self.http
+            .get_json_many(&urls, &self.token)
+            .into_iter()
+            .map(|r| match r {
+                Ok(body) => Ok(RunsPage::from_json(&body)),
+                Err(e) if is_not_found(&e) => Ok(RunsPage::from_json(&Value::Null)),
+                Err(e) => Err(e),
+            })
+            .collect()
     }
 
     /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
@@ -373,6 +537,14 @@ impl<'a> Client<'a> {
     /// The jobs of one earlier attempt of a run (`None`: the last attempt, which `/jobs` lists). `Ok(None)` is a 404 on the
     /// first page: the server has no such list, which is not the same as a run with no jobs.
     pub fn attempt_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<TimedJob>>, String> {
+        Ok(self
+            .raw_jobs(run, attempt)?
+            .map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
+    }
+
+    /// The raw job list of a run's attempt (`None`: the last attempt, which `/jobs` lists): up to four pages of 50, the one place that
+    /// reads it (ER-22). `Ok(None)` is a 404 on the first page.
+    fn raw_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<Value>>, String> {
         let mut jobs = Vec::new();
         for page in 1..=4 {
             let url = match attempt {
@@ -385,10 +557,7 @@ impl<'a> Client<'a> {
                 }
                 break;
             };
-            let batch: Vec<TimedJob> = body["jobs"]
-                .as_array()
-                .map(|a| a.iter().map(TimedJob::from_json).collect())
-                .unwrap_or_default();
+            let batch: Vec<Value> = body["jobs"].as_array().cloned().unwrap_or_default();
             let n = batch.len();
             jobs.extend(batch);
             if n < 50 {

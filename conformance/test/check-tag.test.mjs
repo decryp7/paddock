@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkTag, tagVersion } from '../ci/check-tag.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'ci', 'check-tag.mjs');
 
@@ -22,7 +22,7 @@ test('the tag and tauri.conf.json agree or the release stops', () => {
 });
 
 test('the CLI exits 0 on a match and 1 on a mismatch', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'check-tag-'));
+  const dir = makeTempDir('check-tag-');
   try {
     const conf = join(dir, 'tauri.conf.json');
     writeFileSync(conf, JSON.stringify({ version: '1.0.3' }));

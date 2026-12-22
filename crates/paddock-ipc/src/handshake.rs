@@ -32,7 +32,7 @@ use std::time::Duration;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long one OS accept waits before the accept loop looks at its clock and its `alive` check again.
-const ACCEPT_SLICE: Duration = Duration::from_millis(50);
+pub(crate) const ACCEPT_SLICE: Duration = Duration::from_millis(50);
 
 /// An authenticated connection, ready for a [`Peer`](crate::Peer).
 pub struct Connection {
@@ -277,6 +277,15 @@ impl Authenticator {
                 sent,
             );
             return Err(e);
+        }
+        // Before the hello wait starts: a connection the OS says is not the process this host started is refused at once.
+        if let (Some(os), Some(expected)) = (os_pid, pid)
+            && os != expected
+        {
+            self.refuse(&mut stream, codes::AUTH, "wrong process", sent);
+            return Err(IpcError::Auth(format!(
+                "expected process {expected}, the OS reports {os}"
+            )));
         }
         let checked = bounded(&mut stream, &self.clock, self.timeout, |s| {
             self.check_hello(s, os_pid, pid, sent)
@@ -545,7 +554,21 @@ impl Host {
         timeout: Duration,
         alive: &mut dyn FnMut() -> Result<(), IpcError>,
     ) -> Result<Connection, IpcError> {
-        let deadline = Deadline::after(self.auth.clock.clone(), timeout);
+        let clock = self.auth.clock.clone();
+        self.accept_while_on(&clock, pid, timeout, alive)
+    }
+
+    /// [`Host::accept_while`] with the deadline on `clock` (the launcher passes the clock of its peer, so the accept and the start
+    /// judgement run on one clock). A deadline on a manual clock that is never advanced never passes: a caller that freezes the clock
+    /// bounds the wait itself (a paused child under a frozen manual clock is bounded only by the caller).
+    pub fn accept_while_on(
+        &mut self,
+        clock: &Arc<dyn Clock>,
+        pid: Option<u32>,
+        timeout: Duration,
+        alive: &mut dyn FnMut() -> Result<(), IpcError>,
+    ) -> Result<Connection, IpcError> {
+        let deadline = Deadline::after(clock.clone(), timeout);
         let (stream, os_pid) = loop {
             alive()?;
             if deadline.passed() {
@@ -603,7 +626,7 @@ impl Client {
         clock: &Arc<dyn Clock>,
         timeout: Duration,
     ) -> Result<Connection, IpcError> {
-        let mut stream = Stream::connect(endpoint, HANDSHAKE_TIMEOUT)?;
+        let mut stream = Stream::connect(endpoint, timeout)?;
         // Before the token leaves this process: the one answering must run as this account (rule 53: a discovery file only
         // hints; a listener planted by another account must not receive the token). On Windows the server process's token says whose
         // it is (`GetNamedPipeServerProcessId`), not the pipe's access list.
@@ -622,16 +645,17 @@ impl Client {
             pid: std::process::id(),
         };
         let answer = bounded(&mut stream, clock, timeout, |s| {
-            frame::write_frame(s, &hello, limit).map_err(|e| IpcError::Closed(e.to_string()))?;
+            if let Err(e) = frame::write_frame(s, &hello, limit) {
+                // A host that refused this connection before it read the hello (a wrong process) has closed its end: the reason
+                // it wrote first is still there to read, and is worth more than "broken pipe".
+                return match frame::read_frame(s, limit) {
+                    Ok(Frame::Fail { error, .. }) => Err(refusal_error(error)),
+                    _ => Err(IpcError::Closed(e.to_string())),
+                };
+            }
             match frame::read_frame(s, limit) {
                 Ok(Frame::Welcome { protocol, .. }) => Ok(protocol),
-                Ok(Frame::Fail { error, .. }) if error.is(codes::VERSION) => {
-                    Err(IpcError::Version(error.message))
-                }
-                Ok(Frame::Fail { error, .. }) if error.is(codes::AUTH) => {
-                    Err(IpcError::Auth(error.message))
-                }
-                Ok(Frame::Fail { error, .. }) => Err(IpcError::Remote(error)),
+                Ok(Frame::Fail { error, .. }) => Err(refusal_error(error)),
                 Ok(other) => Err(IpcError::Protocol(format!(
                     "expected a welcome, got {other:?}"
                 ))),
@@ -649,6 +673,77 @@ impl Client {
             peer_uid: None,
             protocol: answer,
         })
+    }
+}
+
+/// What a host's `Fail` means to the connecting side.
+fn refusal_error(error: RemoteError) -> IpcError {
+    if error.is(codes::VERSION) {
+        IpcError::Version(error.message)
+    } else if error.is(codes::AUTH) {
+        IpcError::Auth(error.message)
+    } else {
+        IpcError::Remote(error)
+    }
+}
+
+#[cfg(test)]
+mod expected_pid_tests {
+    use super::*;
+    use paddock_env::hang_guard::HANG_GUARD;
+    use paddock_jobs::time::FakeClock;
+
+    /// A host on `clock` and a client of it that has connected and been accepted.
+    fn accepted(clock: &FakeClock) -> (Host, Stream, Stream) {
+        let on: Arc<dyn Clock> = Arc::new(clock.clone());
+        let mut host = Host::listen(FrameLimit::default(), ProtocolVersion::UNVERSIONED)
+            .unwrap()
+            .clocked(on, HANG_GUARD);
+        let client = Stream::connect(host.endpoint(), HANG_GUARD).unwrap();
+        let (stream, _) = host.accept_raw(HANG_GUARD).unwrap();
+        (host, stream, client)
+    }
+
+    /// The process this host started is not the one that connected, and the OS does not say who connected (`os_pid` None): the
+    /// pid in the hello is the only evidence, and it is not the expected one.
+    #[test]
+    fn a_hello_from_another_process_than_the_expected_one_is_refused_when_the_os_says_nothing() {
+        let clock = FakeClock::new();
+        let (host, stream, mut client) = accepted(&clock);
+        let hello = Frame::Hello {
+            version: frame::VERSION,
+            protocol: ProtocolVersion::UNVERSIONED,
+            token: *host.token().as_bytes(),
+            pid: std::process::id(),
+        };
+        frame::write_frame(&mut client, &hello, FrameLimit::default()).unwrap();
+        let r = host
+            .authenticator()
+            .authenticate(stream, None, Some(std::process::id() + 1));
+        assert!(matches!(r, Err(IpcError::Auth(_))), "{:?}", r.err());
+    }
+
+    /// The OS names a process other than the expected one: refused before any wait for the hello starts (a silent client is
+    /// never waited for).
+    #[test]
+    fn a_connection_the_os_names_as_another_process_is_refused_before_the_hello_wait() {
+        let clock = FakeClock::new();
+        let (host, stream, _silent) = accepted(&clock);
+        let me = std::process::id();
+        let auth = host.authenticator();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(auth.authenticate(stream, Some(me), Some(me + 1)).map(drop));
+        });
+        // A refusal needs no clock and comes at once; code that waits for the hello first starts a wait on the clock instead.
+        let mut result = None;
+        assert!(paddock_testkit::poll_until_within(HANG_GUARD, || {
+            result = rx.try_recv().ok();
+            result.is_some() || clock.waits_started() >= 1
+        }));
+        assert_eq!(clock.waits_started(), 0, "no hello wait was started");
+        let r = result.expect("refused before any hello wait");
+        assert!(matches!(r, Err(IpcError::Auth(_))), "{r:?}");
     }
 }
 

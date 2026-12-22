@@ -96,7 +96,9 @@ const FIXED: &[(&str, &str)] = &[
 
 /// The private global git config: no background maintenance or gc, a test identity, every folder trusted (see the module), and LF
 /// checkouts whatever the machine's git converts to (ER-61; [`crate::git_fixture::LF_CONFIG`] for the repositories a fixture makes).
-const GITCONFIG: &str = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[user]\n\tname = Paddock Test\n\temail = test@example.invalid\n[safe]\n\tdirectory = *\n[core]\n\tautocrlf = false\n\teol = lf\n";
+/// A fixture that names its own file in `GIT_CONFIG_GLOBAL` hides this one, so it starts its file with this text: without it each
+/// `git commit` leaves a background maintenance behind that holds the folder it ran in.
+pub const GITCONFIG: &str = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[user]\n\tname = Paddock Test\n\temail = test@example.invalid\n[safe]\n\tdirectory = *\n[core]\n\tautocrlf = false\n\teol = lf\n";
 
 /// The folders the private home and temp variables name (see [`TestCommand::private_dir`]). This is the kept list of folder
 /// variables: each points into the command's private folder, and each folder exists before the child starts (but
@@ -1643,21 +1645,13 @@ mod tests {
             .unwrap()
             .program()
             .to_path_buf();
+        // clock: expires — a git that sleeps 30 s and never answers; the limit is the whole subject
         let limit = std::time::Duration::from_millis(300);
-        let t = std::time::Instant::now();
         let answered = answer(&git, &["--exec-path"], &[], limit);
-        let waited = t.elapsed();
         let Answered::TimedOut { pid } = answered else {
             panic!("a git that does not answer: {answered:?}");
         };
-        assert!(
-            waited >= limit,
-            "returned after {waited:?}, before the limit {limit:?}"
-        );
-        assert!(
-            waited < std::time::Duration::from_secs(10),
-            "waited {waited:?} for a git that did not answer"
-        );
+        // No bound on how long it took: the outcome `TimedOut` and the `ps` check below show that the handle ended it.
         // Asked of `ps`, which only reads the process table (it was waited for, so it is not a zombie).
         let listed = TestCommand::new("ps")
             .args(["-o", "pid=", "-p", &pid.to_string()])
@@ -1679,7 +1673,7 @@ mod tests {
             .program()
             .to_path_buf();
         assert_eq!(
-            exec_path(&answering, std::time::Duration::from_secs(10)),
+            exec_path(&answering, crate::wait::HANG_GUARD),
             Some(PathBuf::from("/opt/git/libexec/git-core"))
         );
     }

@@ -183,7 +183,8 @@ fn merge_value(base: Option<&Value>, ours: Option<&Value>, theirs: Option<&Value
 /// The merge of three JSON texts, written the way the generators write it (pretty, one trailing newline, key order kept). An error
 /// names why the merge is not exact.
 pub fn merge_json(base: &str, ours: &str, theirs: &str) -> Result<String, String> {
-    let parse = |what: &str, text: &str| serde_json::from_str::<Value>(text).map_err(|e| format!("the {what} version is not JSON: {e}"));
+    let parse =
+        |what: &str, text: &str| crate::ci_run::contract::parse_text(text).map_err(|e| format!("the {what} version is refused: {e}"));
     let (b, o, t) = (parse(BASE, base)?, parse(OURS, ours)?, parse(THEIRS, theirs)?);
     let merged = merge_value(Some(&b), Some(&o), Some(&t))
         .flatten()

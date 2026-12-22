@@ -4,6 +4,9 @@
 //! detector, never a speed limit (ER-12): a slow command that computes, reads, writes or prints is never ended for being slow;
 //! memory is not progress.
 //!
+//! A start (a child that has not connected or become ready yet) is not judged here but by [`crate::StartJudge`] (ADR 0031: ready,
+//! paused and spinning are told apart); this detector is for a command that is already running.
+//!
 //! - Output is watched all the time (a byte count the output pumps keep); CPU is read only after the output has been quiet for a
 //!   sampling interval, so a chatty build costs no process-table reads.
 //! - Any change of the tree's CPU time or I/O count counts as activity, a fall too (a child that exits takes its time out of the

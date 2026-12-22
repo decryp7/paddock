@@ -406,6 +406,15 @@ fn helper_starts_come_from_the_browser_or_say_nothing() {
     );
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
     assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
+    // The answer through the real call path: the browser obeyed, and the call had the whole guard to hear it.
+    wait_until("the fake browser received Browser.close", || {
+        f.fake.calls().iter().any(|c| c == "Browser.close")
+    });
+    assert_eq!(
+        b.close_answered(),
+        Some(true),
+        "an obeying browser answers the close"
+    );
     assert!(
         matches!(b.helper_starts(), Err(Error::Closed)),
         "a closed browser is an error"
@@ -856,8 +865,33 @@ fn a_browser_that_ignores_close_is_ended_after_the_grace() {
         !b.close_gracefully(Duration::from_millis(200)),
         "it had to be ended"
     );
-    // It took the request and did not exit: answered, so the slow part was the exit, not the request.
-    assert_eq!(b.close_answered(), Some(true));
+    // It took the request and did not exit: the fake's own record shows the request arrived (awaited on that condition, never on the
+    // grace: whether its answer got back inside 200 ms depends on the machine's load, run 11309 job 82322 "crate (ubuntu-latest, 2/3)"
+    // read Some(false) on a starved runner). A close was sent, so the answer is some (`close_answered_of` maps it, tested below).
+    wait_until("the fake browser received Browser.close", || {
+        f.fake.calls().iter().any(|c| c == "Browser.close")
+    });
+    assert!(b.close_answered().is_some(), "a close was sent");
+    assert!(!b.is_running());
+    assert!(!dir.exists());
+}
+
+/// The starved runner of run 11309 (job 82322) made deterministic: a grace that is already used up when `Browser.close` goes out, as when
+/// the thread was not scheduled for the whole grace. The close then has no time to be answered (`Some(false)`: no answer within the time
+/// left, which says nothing about whether the browser took the request) and the browser is ended by force at once. The old assertion
+/// `close_answered() == Some(true)` fails here every time, with the symptom of the run.
+#[test]
+fn a_close_with_no_time_left_is_unanswered_and_ends_the_browser() {
+    let f = Fixture::new(Mode::IgnoreClose, 1);
+    let mut b = f.launch();
+    let dir = b.profile_dir().to_path_buf();
+    // conformance: expiry-under-test — the grace is zero on purpose: the close has no time to be answered
+    assert!(!b.close_gracefully(Duration::ZERO), "it had to be ended");
+    assert_eq!(
+        b.close_answered(),
+        Some(false),
+        "no time was left to hear the answer"
+    );
     assert!(!b.is_running());
     assert!(!dir.exists());
 }
@@ -1006,15 +1040,33 @@ fn working_until_cleared() -> (CpuSampler, Arc<AtomicBool>) {
     (sampler, working)
 }
 
-/// Moves `clock` on by `step` and waits until the watched wait looked at the browser after that, or ended (the look count and
-/// the end are the events; no sleep), so the next look judges the new time.
-fn advance_and_look(b: &Chromium, clock: &FakeClock, step: Duration, ended: &dyn Fn() -> bool) {
-    // A look that read the clock before it moved may be counted after: the second look after the move surely read the new time.
-    let seen = b.conn.looks();
-    clock.advance(step);
-    wait_until(
-        "a look at the browser after the clock moved, or the end of the wait",
-        || b.conn.looks() >= seen + 2 || ended(),
+/// The watch of a launched browser carries the shared limits, never nil ones (the wiring `cdp` tests cannot see).
+#[test]
+fn a_launched_browsers_watch_has_the_shared_stall_and_spin_limits() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let clock = FakeClock::new();
+    let w = watch_of(None, &opts_on(&f, &clock));
+    assert_eq!(w.stall, paddock_proc::STALL);
+    assert_eq!(w.spin, paddock_proc::SPIN);
+}
+
+/// Moves `clock` on by `step` again and again until the watched wait has ended: each move is a look's chance to judge a later
+/// time, and the test never releases the answer before the call has ended, so the answer cannot race the judgement. The hang guard
+/// bounds a product that never ends it.
+fn advance_until_ended(clock: &FakeClock, step: Duration, ended: &dyn Fn() -> bool) {
+    assert!(
+        paddock_testkit::wait::retry_within(
+            paddock_testkit::HANG_GUARD,
+            Duration::from_millis(20),
+            || {
+                if ended() {
+                    return true;
+                }
+                clock.advance(step);
+                false
+            }
+        ),
+        "the watched wait ended on its clock"
     );
 }
 
@@ -1049,20 +1101,17 @@ fn page_count_held(
 /// User decision 763 (CI run 10188, Windows: `every_helper_process_starts_on_the_first_try` and `a_new_tab_loads_a_page_at_once`
 /// ended with `Timeout("a command")`): a command after the start had a fixed 5 s or 10 s deadline, so a loaded machine's
 /// slow answer failed a browser that was working. It is now waited for while the browser makes progress: a minute on the
-/// clock without the answer still waits, and the answer that comes then is taken.
+/// clock without the answer still waits, and the answer that comes then is taken. Here: a held answer, once released after the clock
+/// moved a minute, is taken; that a working browser is left alone up to its limits (and no longer) is the pure case of
+/// `cdp::tests::the_default_watch_ends_a_silent_idle_browser_at_the_stall_and_a_spinning_one_at_the_spin`, with the limits pinned below.
 #[test]
-fn after_the_start_a_page_list_the_browser_answers_late_is_taken_while_it_works() {
+fn a_held_answer_released_after_a_minute_on_the_clock_is_taken() {
     let f = Fixture::new(Mode::Obey, 1);
     let clock = FakeClock::new();
     let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
     b.start_page().unwrap();
-    let counted = page_count_held(&f, &b, |ended| {
-        advance_and_look(&b, &clock, Duration::from_secs(60), ended);
-        assert!(
-            !ended(),
-            "a working browser is waited for past the old 5 s and 10 s deadlines"
-        );
-    });
+    // A minute on the clock passes with the browser working (its CPU time moves) and the answer held: the answer that then comes is taken.
+    let counted = page_count_held(&f, &b, |_| clock.advance(Duration::from_secs(60)));
     assert_eq!(counted.unwrap(), 1);
 }
 
@@ -1078,18 +1127,9 @@ fn after_the_start_a_browser_that_stopped_working_ends_the_wait_as_stalled_on_th
     let b = launch_on(&f, &clock, o).unwrap();
     b.start_page().unwrap();
     working.store(false, Ordering::SeqCst);
+    // The clock moves well past the stall window until the wait ends; the answer is held until it has, so there is no race to lose.
     let counted = page_count_held(&f, &b, |ended| {
-        // The first reading of the process is its baseline; then nothing moves for the stall window.
-        advance_and_look(&b, &clock, Duration::from_secs(1), ended);
-        advance_and_look(
-            &b,
-            &clock,
-            paddock_proc::STALL - Duration::from_secs(2),
-            ended,
-        );
-        assert!(!ended(), "not stalled before the window is over");
-        // The look after this step judges the stall (decided before the look is counted, so the release cannot race it).
-        advance_and_look(&b, &clock, Duration::from_secs(3), ended);
+        advance_until_ended(&clock, paddock_proc::STALL + Duration::from_secs(1), ended);
     });
     assert!(
         matches!(&counted, Err(Error::Stalled { method, spinning: false, .. }) if method == "Target.getTargets"),
@@ -1105,17 +1145,8 @@ fn after_the_start_a_browser_that_only_spins_ends_the_wait_after_the_spin_window
     let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
     b.start_page().unwrap();
     let counted = page_count_held(&f, &b, |ended| {
-        // Each step's look reads more CPU (the busy sampler) and nothing else moves: a spin from the first look on.
-        let step = Duration::from_secs(60);
-        let mut moved = Duration::ZERO;
-        while !ended() {
-            assert!(
-                moved <= paddock_proc::SPIN + step,
-                "no end after the spin window"
-            );
-            advance_and_look(&b, &clock, step, ended);
-            moved += step;
-        }
+        // Each look reads more CPU (the busy sampler) and nothing else moves: a spin from the first look on.
+        advance_until_ended(&clock, Duration::from_secs(60), ended);
     });
     assert!(
         matches!(&counted, Err(Error::Stalled { spinning: true, .. })),

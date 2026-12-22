@@ -96,7 +96,7 @@ fn serve(
     stop: &std::sync::atomic::AtomicBool,
 ) {
     // conformance: tick — the serve loop wakes to look at its stop flag
-    s.set_read_timeout(Some(std::time::Duration::from_millis(100)))
+    s.set_read_timeout(Some(std::time::Duration::from_millis(100))) // clock: data — a wake-up tick, not a limit
         .unwrap();
     let mut w = s.try_clone().unwrap();
     let mut r = BufReader::new(s);

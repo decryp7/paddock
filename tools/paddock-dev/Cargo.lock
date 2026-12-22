@@ -2288,6 +2288,7 @@ dependencies = [
  "paddock-testkit-start",
  "paddock-throttle",
  "proc-macro2",
+ "quote",
  "ra-ap-rustc_lexer",
  "regex",
  "roxmltree",
@@ -2368,6 +2369,7 @@ name = "paddock-net"
 version = "0.1.0"
 dependencies = [
  "paddock-download",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
  "paddock-workspace-hack",

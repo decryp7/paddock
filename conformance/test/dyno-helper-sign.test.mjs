@@ -6,14 +6,14 @@
 // real Tauri CLI is installed (`npm ci` at the root, or PADDOCK_TEST_NODE_MODULES) the first test runs again with the real CLI and a key it generated.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parsePublicKey, verifySignature } from '../release/updater-key-check.mjs';
 import { job, loadAction, loadWorkflow, stepsOf } from './lib/workflow.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCRIPTS = join(REPO, 'apps', 'dyno', 'app', 'src-tauri', 'scripts');
@@ -63,7 +63,7 @@ writeFileSync(file + '.sig', Buffer.from(text).toString('base64'));
 
 /** apps/dyno as the scripts see it (copied scripts, a fake built target folder) and stand-ins for cargo, rustc and codesign. */
 function tree({ real = false } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'dyno-helper-sign-test-'));
+  const dir = makeTempDir('dyno-helper-sign-test-');
   const app = join(dir, 'apps', 'dyno');
   const tauri = join(app, 'app', 'src-tauri');
   mkdirSync(join(tauri, 'scripts'), { recursive: true });
@@ -195,7 +195,7 @@ test('wiring: dyno-release.yml hands the script to app-release.yml, which hands 
 });
 
 test('macOS only: the bundle\'s ad-hoc re-sign leaves the signed helper\'s bytes unchanged, so check-bundle.sh\'s hash holds', { skip: process.platform !== 'darwin' && 'needs macOS codesign and cc (not measured elsewhere)' }, () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dyno-helper-macho-'));
+  const dir = makeTempDir('dyno-helper-macho-');
   writeFileSync(join(dir, 'Info.plist'), '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>net.decryptology.dyno.helper</string><key>CFBundleName</key><string>dyno-helper</string><key>CFBundleVersion</key><string>1</string></dict></plist>');
   writeFileSync(join(dir, 'm.c'), 'int main(void){return 0;}');
   const helper = join(dir, `dyno-helper-${TRIPLE}`);

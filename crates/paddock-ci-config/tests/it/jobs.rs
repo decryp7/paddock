@@ -679,3 +679,31 @@ fn the_last_step_that_uses_the_job_record_action_is_the_jobs_result_record() {
     .unwrap();
     assert!(!m.job("a").unwrap().result_record.as_ref().unwrap().always);
 }
+
+/// The runner side names the workflow inputs a job's `runs-on` or matrix reads, by whole name: `run-test.yml` picks its runner from
+/// `inputs.os`, `ci.yml` only reads `inputs.os_full` in a step condition and in an env value (never in a `runs-on`).
+#[test]
+fn runner_jobs_name_the_inputs_their_runs_on_and_matrix_read_by_whole_name() {
+    let jobs = runner_jobs(
+        "jobs:\n  stress:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n        os: [\"${{ inputs.os == 'windows' && 'windows-latest' || 'ubuntu-latest' }}\"]\n  \
+         other:\n    runs-on: ${{ inputs.os_full && 'macos-latest' || 'ubuntu-latest' }}\n  \
+         plain:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ inputs.os }}\n  \
+         event:\n    runs-on: ${{ github.event.inputs.os }}\n  \
+         glued:\n    runs-on: ${{ myinputs.os }}\n",
+    )
+    .unwrap();
+    let read: Vec<(&str, &[String])> = jobs
+        .iter()
+        .map(|j| (j.id.as_str(), j.inputs_read.as_slice()))
+        .collect();
+    assert_eq!(
+        read,
+        vec![
+            ("stress", &["os".to_string()][..]),
+            ("other", &["os_full".to_string()][..]),
+            ("plain", &[][..]),
+            ("event", &["os".to_string()][..]),
+            ("glued", &[][..]),
+        ]
+    );
+}

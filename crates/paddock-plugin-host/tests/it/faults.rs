@@ -426,11 +426,18 @@ fn build_a_plugin_that_never_describes_itself_is_a_hang_on_the_clock() {
         let s = s.clone();
         std::thread::spawn(move || echo(&s))
     };
-    // The Describe call waits for the start timeout; the plugin ignores the cancel, so the grace is the next wait.
-    assert!(rig.clock.wait_for_pending(1, paddock_testkit::HANG_GUARD));
-    rig.clock.advance(Duration::from_secs(15));
-    assert!(rig.clock.wait_for_pending(1, paddock_testkit::HANG_GUARD));
-    rig.clock.advance(Duration::from_secs(2));
+    // The Describe call waits for the start timeout; the plugin ignores the cancel, so the grace is the next wait. Each is named
+    // by its limit: the launch's wait for the hello is on this clock too, and an advance spent on it would leave the Describe
+    // call waiting for ever (CI run 11672).
+    for limit in [rig.cfg.start_timeout, paddock_ipc::peer::CANCEL_GRACE] {
+        assert!(
+            rig.clock
+                .wait_for_pending_due_in(limit, paddock_testkit::HANG_GUARD),
+            "no wait of {limit:?} started: {:?}",
+            rig.clock
+        );
+        rig.clock.advance(limit);
+    }
     let (kind, message) = fault(caller.join().unwrap());
     assert_eq!(kind, FaultKind::Hang);
     assert!(
@@ -438,7 +445,7 @@ fn build_a_plugin_that_never_describes_itself_is_a_hang_on_the_clock() {
         "{message}"
     );
     assert_eq!(rig.quarantine.status(fixture::ID).total, 1);
-    assert!(s.wait_until_ended(Duration::from_secs(30)));
+    assert!(s.wait_until_ended(paddock_testkit::HANG_GUARD));
 }
 
 #[test]
@@ -469,7 +476,7 @@ fn build_a_process_that_ends_by_itself_is_noticed_as_a_crash_without_any_call() 
         s.invoke(fixture::TOOL, "quit_soon", json!({})).unwrap(),
         json!("quitting")
     );
-    assert!(s.wait_until_ended(Duration::from_secs(30)));
+    assert!(s.wait_until_ended(paddock_testkit::HANG_GUARD));
     // Asking for the status is enough to notice: nothing calls the plugin.
     let Status::Restarting { why, .. } = s.status() else {
         panic!("{:?}", s.status())
@@ -480,7 +487,7 @@ fn build_a_process_that_ends_by_itself_is_noticed_as_a_crash_without_any_call() 
     assert_eq!(echo(&s).unwrap(), json!({"text": "hi"}));
     // Waiting for a process that is not running does not wait.
     s.stop();
-    assert!(s.wait_until_ended(Duration::from_secs(30)));
+    assert!(s.wait_until_ended(paddock_testkit::HANG_GUARD));
 }
 
 #[test]

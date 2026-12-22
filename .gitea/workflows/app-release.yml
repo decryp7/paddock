@@ -170,8 +170,8 @@ jobs:
     env:
       # Only a tag (or its rehearsal) builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 or nightly run of
       # the installers is a branch run and takes the prebuilt tool (decision 383).
+      # The download credential below has the same condition turned around: a leg that may not download gets an empty one.
       PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true || matrix.os != 'ubuntu-latest') && '0' || '' }}
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux runs in the caller's image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && inputs.image || '' }}
     defaults:
@@ -234,9 +234,13 @@ jobs:
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.rehearsal != true && matrix.os == 'ubuntu-latest' && secrets.BUILD_INPUTS_TOKEN || '' }}
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
       - uses: ./.gitea/actions/job-isolation
+        env:
+          PADDOCK_DEV_TOKEN: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.rehearsal != true && matrix.os == 'ubuntu-latest' && secrets.BUILD_INPUTS_TOKEN || '' }}
 
       # The same physical checkout path every run on the host runners (sccache keys a compile on its folder), and the
       # release build folder as cargo configuration (.cargo/ci.toml), which `tauri build` reads like every cargo command:
@@ -256,6 +260,8 @@ jobs:
           name: ${{ inputs.app-id }}-bundle
 
       - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.rehearsal != true && matrix.os == 'ubuntu-latest' && secrets.BUILD_INPUTS_TOKEN || '' }}
 
       - uses: ./.gitea/actions/setup-node
         if: runner.os == 'Linux' && inputs.setup-node
@@ -364,6 +370,7 @@ jobs:
         if: inputs.bundle-check != '' && runner.os != 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           CHECK: ${{ inputs.bundle-check }}
         run: bash "$CHECK" "$PADDOCK_BUILD_FOLDER/dist/bundle"
 
@@ -373,6 +380,7 @@ jobs:
         shell: bash
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           CHECK: ${{ inputs.windows-bundle-check }}
         run: |
           set -euo pipefail
@@ -386,6 +394,7 @@ jobs:
         shell: bash
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
+          ACTIONS_RUNTIME_TOKEN: ''
           CHECK: ${{ inputs.windows-installer-check }}
           # On a release tag paddock-setup.exe's key_fingerprint must be the app's updater key (ADR 0085 D7). A dispatch build
           # is signed with a throw-away key while paddock-setup keeps the real public key, so it is not compared there.

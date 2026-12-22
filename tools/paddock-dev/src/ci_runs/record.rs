@@ -105,14 +105,38 @@ fn identity(key: &str, value: &str, runners: &mut BTreeMap<String, usize>) -> Op
     })
 }
 
+/// Every URL's host in `line` that is not already a placeholder (`*.invalid`, `example.*`, `localhost`) becomes [`PLACEHOLDER_HOST`]: a
+/// recorded log names no real host, a documentation link included (conformance C110 reads the recorded logs for it).
+fn placeholder_url_hosts(line: &str) -> String {
+    use std::sync::OnceLock;
+    static URL: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    let Some(re) = URL
+        .get_or_init(|| regex::Regex::new(r"\b([a-z][a-z0-9+.-]*://(?:[^\s/@]*@)?)([A-Za-z0-9._-]+)").ok())
+        .as_ref()
+    else {
+        return line.to_string();
+    };
+    re.replace_all(line, |c: &regex::Captures| {
+        let host = c[2].to_ascii_lowercase();
+        let placeholder = host == "localhost"
+            || host.ends_with(".invalid")
+            || host == "example"
+            || host.starts_with("example.")
+            || host.contains(".example.");
+        format!("{}{}", &c[1], if placeholder { &c[2] } else { PLACEHOLDER_HOST })
+    })
+    .into_owned()
+}
+
 /// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors, the line before a runner exit line), and the
 /// stress reader of `ci run-test` ([`super::run_test::read_stress`]: a test's pass in a stress iteration, `PASS [..] [i/N]`, and a panic with its
 /// message, the next line that is not empty), scrubbed as the
 /// API answers are: the server and owner names ([`rename`]), runner and disk names, and the user folder of a home path.
 pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
-    let keep = regex::Regex::new(
-        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+\[\d+/\d+\]|repeat error: |.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
-    );
+    let keep = regex::Regex::new(&format!(
+        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+{iteration}|repeat error: |.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
+        iteration = crate::nextest_log::ITERATION
+    ));
     let Ok(keep) = keep else { return String::new() };
     // (pattern, replacement), in order. Runner work folders name the runner and the disk: `/Volumes/<disk>/gitea-runners/<runner>`;
     // any other folder on a named disk (the CI home `/Volumes/<disk>/ci/home/...`) names the disk too. Home folders name the user:
@@ -125,8 +149,10 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
             "/Volumes/disk/gitea-runners/runner-1",
         ),
         (format!("/Volumes/{NAME}"), "/Volumes/disk"),
-        (format!("/Users/{NAME}"), "/Users/user"),
-        (format!("/home/{NAME}"), "/home/user"),
+        // A home folder starts a path: `app/home/user-card.spec.ts` is a repository path whose scrubbed name would stop the vitest reader
+        // from matching it again (the recording of a log must equal the trim of itself).
+        (format!("(^|[^A-Za-z0-9_./-])/Users/{NAME}"), "${1}/Users/user"),
+        (format!("(^|[^A-Za-z0-9_./-])/home/{NAME}"), "${1}/home/user"),
         (
             format!(r"(?i)([A-Z]:)(\\{{1,2}}|/)Users(\\{{1,2}}|/){NAME}"),
             "${1}${2}Users${3}user",
@@ -153,11 +179,18 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
             .find(|p| !plain(p).trim().is_empty())
             .is_some_and(|p| plain(p).contains("panicked at "))
             && !plain(l).trim().is_empty();
-        if before_exit || after_panic || keep.is_match(&plain(l)) || crate::ci_runs::logfind::reads(&plain(l)) {
+        if before_exit
+            || after_panic
+            || keep.is_match(&plain(l))
+            || crate::ci_runs::logfind::reads(&plain(l))
+            || crate::ci_runs::infra::reads_checkout_lost(&plain(l))
+            || plain(l).contains(crate::ci_runs::gate_job::MARKER)
+        {
             let mut l = rename(l, real_host, real_owner);
             for (re, with) in &rules {
                 l = re.replace_all(&l, *with).into_owned();
             }
+            let l = placeholder_url_hosts(&l);
             out.push_str(&l);
             out.push('\n');
         }
@@ -381,6 +414,73 @@ mod tests {
                 {"runner_name": "Gitea Action Runner (box-1)"}, {"runner_name": ""}, {"runner_name": "undefined"}]})
     }
 
+    /// ER-21 (the review of fix/checkout-lost-server found a full log pasted by hand into a fixture, with the real server in it; earlier
+    /// fixtures were edited by hand too): every job log of every replay shape is what the recorder writes, so it equals the trim and the
+    /// scrub of itself (both are idempotent). "A reader change records its real run" means the tool's own recording.
+    #[test]
+    fn every_replay_log_is_what_the_recorder_writes() {
+        // The replay shapes (`tests/fixtures/runs/<shape>/`) and the recorded timings (`tests/ci-runs/**`).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let mut folders = Vec::new();
+        for shape in std::fs::read_dir(root.join("fixtures/runs")).unwrap() {
+            folders.push(shape.unwrap().path());
+        }
+        // The invented timing logs of `tests/ci-runs` are not the recorder's output (hand-made): only their hosts are held to the rule.
+        let invented = [root.join("ci-runs"), root.join("ci-runs/timings")];
+        let mut off = Vec::new();
+        let mut read = 0usize;
+        for folder in invented {
+            for f in std::fs::read_dir(&folder).unwrap() {
+                let path = f.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if name.ends_with(".txt") || name.ends_with(".log") {
+                    read += 1;
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    if placeholder_url_hosts(&text) != text {
+                        off.push(format!(
+                            "{} (names a real host)",
+                            path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display()
+                        ));
+                    }
+                }
+            }
+        }
+        for folder in folders {
+            for f in std::fs::read_dir(&folder).unwrap() {
+                let path = f.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if !(name.starts_with("log-") && name.ends_with(".txt")) {
+                    continue;
+                }
+                read += 1;
+                let text = std::fs::read_to_string(&path).unwrap();
+                let again = trim_log(&text, "", "");
+                if again != text {
+                    let first = text.lines().zip(again.lines()).find(|(a, b)| a != b).map(|(a, b)| {
+                        format!(
+                            "{} -> {}",
+                            a.chars().take(60).collect::<String>(),
+                            b.chars().take(60).collect::<String>()
+                        )
+                    });
+                    off.push(format!(
+                        "{} (first line that differs: {first:?})",
+                        path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display()
+                    ));
+                }
+            }
+        }
+        // A reader that finds nothing proves nothing (ER-33): a moved folder or a changed name must not leave the class test empty.
+        assert!(
+            read >= 900,
+            "only {read} replay logs were read (about 940 are recorded): did a folder move or a name change?"
+        );
+        assert!(
+            off.is_empty(),
+            "logs that are not the recorder's own output (re-record them with `./dev ci record-fixture`): {off:?}"
+        );
+    }
+
     #[test]
     fn a_trimmed_log_keeps_what_the_playwright_and_vitest_readers_need() {
         // Run 10212's recording kept 843 bytes and lost the Playwright summary, so a replay saw a failure in "a step that is not a test".
@@ -489,6 +589,60 @@ mod tests {
         let kept = trim_log(log, "real.example.net", "jdoe");
         assert!(kept.contains("error[E0433]: failed to resolve"), "{kept}");
         assert!(!kept.contains("rustup"), "{kept}");
+    }
+
+    /// A recorded log names no real host: a URL host that is not a placeholder is rewritten, a placeholder is kept (C110 reads the logs).
+    #[test]
+    fn a_recorded_log_names_no_real_host_but_keeps_placeholders() {
+        let kept = trim_log(
+            "::group::Run # https://rust-lang.zulipchat.com/#narrow/x\nPASS [ 0.1s] a::b\n",
+            "",
+            "",
+        );
+        assert!(
+            kept.contains("https://gitea.invalid/#narrow/x") && !kept.contains("zulipchat"),
+            "{kept}"
+        );
+        assert_eq!(trim_log(&kept, "", ""), kept, "idempotent");
+        let l = placeholder_url_hosts(
+            "clone ssh://git@10.0.0.7:2222/o/r.git https://gitea.invalid/a http://localhost:3000/b https://example.invalid/c",
+        );
+        assert_eq!(
+            l,
+            "clone ssh://git@gitea.invalid:2222/o/r.git https://gitea.invalid/a http://localhost:3000/b https://example.invalid/c"
+        );
+    }
+
+    /// A repository path with a `home/<name>` folder is not a home folder: its name is kept (`runner-lost-disk-access`, log 72491), so the
+    /// vitest reader matches the recorded line as it matched the real one. A real one at the start of a path or after a space is scrubbed.
+    #[test]
+    fn a_repository_folder_named_home_is_not_a_home_folder() {
+        let log = "2026-01-01T00:00:00.0Z  \u{2713} app src/app/home/user-card.spec.ts (3 tests) 5ms\n";
+        let kept = trim_log(log, "", "");
+        assert!(kept.contains("src/app/home/user-card.spec.ts"), "{kept}");
+        assert_eq!(trim_log(&kept, "", ""), kept, "idempotent");
+        let home = trim_log("::error::failed in /home/jdoe/src and (/Users/jane/x)\n", "", "");
+        assert!(home.contains("/home/user/src") && home.contains("(/Users/user/x)"), "{home}");
+    }
+
+    /// Run 11224: nextest pads its counters (`[ 1/20]`, `( 1/10)`), the recorder kept only `[10/20]` and above, and the fixture held 11 of 20
+    /// iterations. The recorder keeps what the reader reads (`nextest_log::ITERATION`, one definition).
+    #[test]
+    fn a_stress_status_line_with_a_padded_counter_is_kept() {
+        let log = "2026-01-01T00:00:00.0Z         PASS [   0.070s] [ 1/20] ( 1/10) paddock-dev::it a::b\n\
+                   2026-01-01T00:00:01.0Z         PASS [   0.070s] [10/20] (10/10) paddock-dev::it a::c\n\
+                   2026-01-01T00:00:02.0Z         PASS [   0.004s] [1/1] ( 9/13) bin d\n";
+        let kept = trim_log(log, "real.example.net", "jdoe");
+        assert_eq!(kept.lines().count(), 3, "{kept}");
+        // What the recorder keeps, the stress reader counts (one pattern, ER-22).
+        assert_eq!(
+            super::super::run_test::read_stress(&kept)
+                .tests
+                .values()
+                .map(|t| t.passed)
+                .sum::<u32>(),
+            3
+        );
     }
 
     #[test]

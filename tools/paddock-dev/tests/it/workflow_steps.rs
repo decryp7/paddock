@@ -163,7 +163,7 @@ pub(super) fn unpacking_downloads(text: &str) -> usize {
 }
 
 /// Every YAML file below `dir`, by its path from `root`.
-fn yaml_below(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+pub(crate) fn yaml_below(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
     for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
         if path.is_dir() {
             yaml_below(root, &path, out);
@@ -267,11 +267,17 @@ fn the_scan_reads_both_spellings_and_nested_actions() {
     );
 }
 
+/// The image of ci.yml's `bundle` job and the legs it comes from. The planner refuses a Linux leg without an image (`plan_ci::bundle_decl`, held by
+/// `bundle_due.rs`), so the empty value is only ever a macOS or Windows leg. It passes only in ci.yml,
+/// whose `plan` job is the planner, and only from a matrix with `include` and no other key: a list beside it makes legs of its own.
+const PLANNED_IMAGE: &str = "matrix.image && format('{0}/{1}/{2}', matrix.registry, github.repository_owner, matrix.image) || ''";
+const PLANNED_LEGS: &str = "${{ fromJSON(needs.plan.outputs.bundle_legs) }}";
+
 /// The jobs of `text` that may run on our Linux runner without a container of their own. Such a job runs in the runner's own environment: what
 /// an earlier job left there can read its secrets, and what it leaves meets later jobs. `ubuntu-latest` looks like a fresh machine and is none
 /// (run 11149). Every job counts, not only one with a secret: the job that leaves something behind needs none. A job passes when it names a
 /// container or when every label it can get is written out and is macOS or Windows; what cannot be read here does not pass.
-fn jobs_without_a_container(text: &str) -> Vec<String> {
+fn jobs_without_a_container(file: &str, text: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
     let blank = |v: &Yaml| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
     let names_a_container = |job: &Yaml| {
@@ -283,6 +289,11 @@ fn jobs_without_a_container(text: &str) -> Vec<String> {
         // For a matrix: the image on Linux, nothing on the other systems. Our Linux runner has the one label `ubuntu-latest`.
         let value = expression.trim();
         let of_a_matrix = job["runs-on"].as_str() == Some("${{ matrix.os }}");
+        if value == PLANNED_IMAGE {
+            let matrix = &job["strategy"]["matrix"];
+            let only_include = matrix.as_hash().is_some_and(|m| m.len() == 1);
+            return file == "ci.yml" && of_a_matrix && only_include && matrix["include"].as_str() == Some(PLANNED_LEGS);
+        }
         let value = value
             .strip_prefix("matrix.os == 'ubuntu-latest' && ")
             .filter(|_| of_a_matrix)
@@ -334,7 +345,7 @@ fn every_linux_job_names_its_container() {
     let files = workflows();
     let found: Vec<(&str, String)> = files
         .iter()
-        .flat_map(|(f, t)| jobs_without_a_container(t).into_iter().map(move |j| (f.as_str(), j)))
+        .flat_map(|(f, t)| jobs_without_a_container(f, t).into_iter().map(move |j| (f.as_str(), j)))
         .collect();
     let listed: Vec<(&str, String)> = NO_CONTAINER.iter().map(|(f, j, _)| (*f, j.to_string())).collect();
     assert_eq!(found, listed, "name a container image; a repaired job leaves the list");
@@ -344,7 +355,7 @@ fn every_linux_job_names_its_container() {
     let start = at + text[at..].find("    container:\n").expect("publish names a container");
     let end = start + text[start..].match_indices('\n').nth(1).unwrap().0 + 1;
     let without = format!("{}{}", &text[..start], &text[end..]);
-    assert_eq!(jobs_without_a_container(&without), ["publish"]);
+    assert_eq!(jobs_without_a_container("dev-tool.yml", &without), ["publish"]);
 }
 
 #[test]
@@ -354,17 +365,24 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
     let at = ci.find("\n  app:\n").expect("ci.yml has the job app");
     let app = |image: &str| format!("{}{}", &ci[..at], ci[at..].replacen("\n    container: ", image, 1));
     assert_eq!(
-        jobs_without_a_container(&app("\n    no-container: ")),
+        jobs_without_a_container("ci.yml", &app("\n    no-container: ")),
         ["app"],
         "its matrix comes from the plan job"
     );
 
-    let job = |rest: &str| jobs_without_a_container(&format!("jobs:\n  a:\n{rest}    steps: []\n")).len();
+    let job_in = |file: &str, rest: &str| jobs_without_a_container(file, &format!("jobs:\n  a:\n{rest}    steps: []\n")).len();
+    let job = |rest: &str| job_in("ci.yml", rest);
     let matrix = |legs: &str| format!("    runs-on: ${{{{ matrix.os }}}}\n    strategy:\n      matrix:\n        {legs}\n");
     let image = |value: &str| format!("    container: ${{{{ matrix.os == 'ubuntu-latest' && {value} || '' }}}}\n");
     let planned = matrix("include: ${{ fromJSON(needs.plan.outputs.legs) }}");
+    let planned_legs = format!("include: {PLANNED_LEGS}");
+    let planned_image = format!("    container: ${{{{ {PLANNED_IMAGE} }}}}\n");
     for bad in [
         "    runs-on: ubuntu-latest\n".to_string(),
+        format!("{planned}{planned_image}"),
+        format!("{}{planned_image}", matrix(&format!("os: [ubuntu-latest]\n        {planned_legs}"))),
+        format!("    runs-on: ubuntu-latest\n{planned_image}"),
+        format!("{}    container: ${{{{ matrix.image }}}}\n", matrix(&planned_legs)),
         "    runs-on: ubuntu-latest\n    container: ''\n".into(),
         "    runs-on: [ubuntu-latest]\n".into(),
         "    runs-on: [macos-latest, self-hosted]\n".into(),
@@ -381,6 +399,9 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
     ] {
         assert_eq!(job(&bad), 1, "{bad}");
     }
+    // The same job in another workflow: a job called `plan` there could fill `bundle_legs` itself.
+    let planned_job = format!("{}{planned_image}", matrix(&planned_legs));
+    assert_eq!((job_in("ci.yml", &planned_job), job_in("dev-tool.yml", &planned_job)), (0, 1));
     for good in [
         "    runs-on: ubuntu-latest\n    container:\n      image: a/b:1\n".to_string(),
         "    runs-on: macos-latest\n".into(),
@@ -393,7 +414,7 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
         assert_eq!(job(&good), 0, "{good}");
     }
     let called = |input: &str| {
-        jobs_without_a_container(&format!(
+        jobs_without_a_container("a.yml", &format!(
             "on:\n  workflow_call:\n    inputs:\n      image: {{ type: string{input} }}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    container:\n      image: ${{{{ inputs.image }}}}\n"
         ))
         .len()

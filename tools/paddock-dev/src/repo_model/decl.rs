@@ -40,6 +40,9 @@ pub struct ProjectDecl {
     pub tests: TestDecl,
     /// Its smoke set, when declared.
     pub smoke: Option<Smoke>,
+    /// `graph.whole`: the project's whole suite runs whenever the change reaches it by anything but docs; the planner never narrows it to a
+    /// smoke or an affected set (decision 861 of 2026-12-21: the dev tool's own tests, so the counting run covers them).
+    pub whole: bool,
     /// What a file loads at run time through a computed `import()` (`graph.reads`: a repository path to the globs, from the
     /// repository root, of the files it may load): those files become its edges instead of an unresolved reference (ADR 0117 §4,
     /// "declared runtime reads").
@@ -67,6 +70,7 @@ pub fn parse(id: &str, dir: &str, file: &str, v: &Value) -> Result<ProjectDecl, 
             ..TestDecl::default()
         },
         smoke: None,
+        whole: false,
         reads: BTreeMap::new(),
     };
     let Some(g) = v.get("graph") else {
@@ -98,14 +102,22 @@ pub fn parse(id: &str, dir: &str, file: &str, v: &Value) -> Result<ProjectDecl, 
         }
         d.smoke = Some(Smoke { phases, nextest });
     }
+    if let Some(w) = g.get("whole") {
+        d.whole = w.as_bool().ok_or_else(|| format!("{file}: `graph.whole` is not true or false"))?;
+        if d.whole && d.smoke.is_some() {
+            return Err(format!(
+                "{file}: `graph.whole` and `graph.smoke` are both declared: a whole project has no smoke set to run"
+            ));
+        }
+    }
     if let Some(r) = g.get("reads") {
         let r = r.as_object().ok_or_else(|| format!("{file}: `graph.reads` is not an object"))?;
         for (f, globs) in r {
             d.reads.insert(f.clone(), strings(globs, &format!("{file}: `graph.reads.{f}`"))?);
         }
     }
-    if let Some(k) = g.keys().find(|k| !["tests", "smoke", "reads"].contains(&k.as_str())) {
-        return Err(format!("{file}: unknown field `graph.{k}` (tests, smoke, reads)"));
+    if let Some(k) = g.keys().find(|k| !["tests", "smoke", "whole", "reads"].contains(&k.as_str())) {
+        return Err(format!("{file}: unknown field `graph.{k}` (tests, smoke, whole, reads)"));
     }
     Ok(d)
 }
@@ -122,6 +134,7 @@ pub fn load(read: ReadText, graph: &RepoGraph, inputs: &Inputs) -> Result<BTreeM
     let mut one = |id: &str, dir: &str| -> Result<(), String> {
         let file = format!("{dir}/{}", paths.contract);
         if let Some(text) = read(&file)? {
+            // Of any commit, a merge base too: parsed leniently (`contract::parse_text` says why).
             let v: Value = serde_json::from_str(&text).map_err(|e| format!("{file} is not valid JSON: {e}"))?;
             out.insert(id.to_string(), parse(id, dir, &file, &v)?);
         }
@@ -148,6 +161,11 @@ pub fn working_tree(root: &Path) -> impl Fn(&str) -> Result<Option<String>, Stri
     }
 }
 
+/// The projects whose contract declares `graph.whole`.
+pub fn whole_declared(decls: &BTreeMap<String, ProjectDecl>) -> BTreeSet<String> {
+    decls.iter().filter(|(_, d)| d.whole).map(|(id, _)| id.clone()).collect()
+}
+
 /// The projects with a declared smoke set.
 pub fn smoke_declared(decls: &BTreeMap<String, ProjectDecl>) -> BTreeSet<String> {
     decls.iter().filter(|(_, d)| d.smoke.is_some()).map(|(id, _)| id.clone()).collect()
@@ -157,6 +175,23 @@ pub fn smoke_declared(decls: &BTreeMap<String, ProjectDecl>) -> BTreeSet<String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `graph.whole` (decision 861): read as a flag, refused with a smoke set beside it (a whole project has none to run), refused when it is not
+    /// a boolean; and the dev tool's own contract declares it, with no smoke set.
+    #[test]
+    fn a_contract_declares_a_whole_project() {
+        let d = parse("a", "a", "f", &json!({"graph": {"whole": true}})).unwrap();
+        assert!(d.whole && d.smoke.is_none());
+        assert!(!parse("a", "a", "f", &json!({"graph": {"whole": false}})).unwrap().whole);
+        assert!(parse("a", "a", "f", &json!({"graph": {"whole": true, "smoke": {"phases": ["checks"]}}})).is_err());
+        assert!(parse("a", "a", "f", &json!({"graph": {"whole": "yes"}})).is_err());
+        let real: Value = serde_json::from_str(include_str!("../../paddock.ci.json")).unwrap();
+        let dev = parse(PADDOCK_DEV, "tools/paddock-dev", "paddock.ci.json", &real).unwrap();
+        assert!(
+            dev.whole && dev.smoke.is_none(),
+            "the dev tool's whole row is the counting run's (decision 861)"
+        );
+    }
 
     #[test]
     fn a_contract_declares_runners_helpers_and_a_smoke_set_relative_to_its_folder() {

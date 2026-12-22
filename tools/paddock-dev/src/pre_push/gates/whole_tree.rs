@@ -44,6 +44,16 @@ fn reaches_dev(i: &Input) -> bool {
         .any(|t| matches!(t, Target::All | Target::Cargo) || *t == Target::Project("paddock-dev".into()))
 }
 
+/// True when `file` is a declared input that reaches the project `paddock-dev` itself (not merely every project), or when the declarations
+/// cannot be read (fail closed).
+pub fn reaches_dev_project(file: &str, declared: &Result<Inputs, String>) -> bool {
+    let Ok(declared) = declared else { return true };
+    declared
+        .inputs_of(file)
+        .into_iter()
+        .any(|i| i.reaches.iter().any(|t| *t == Target::Project("paddock-dev".into())))
+}
+
 /// True when the change may alter what the whole-tree tests judge, or when nothing is known about it (no base, no files, a rename or a
 /// delete, declarations that cannot be read): then the classes run (ER-33, fail closed). A file counts when it is one of
 /// [`WHOLE_TREE_INPUTS`], a manifest, or a file of a declared input of `docs/repo-graph.toml` that reaches paddock-dev, Cargo or all.

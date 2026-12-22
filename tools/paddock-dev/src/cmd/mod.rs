@@ -59,6 +59,7 @@ mod pr;
 mod probe;
 mod queue;
 mod rules;
+mod runs;
 mod sccache;
 mod self_;
 mod setup;
