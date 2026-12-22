@@ -1,8 +1,8 @@
 //! The job token writes nothing unless a job says so (ER-54, least privilege). Every job has a `permissions` block, its own or the workflow's: one
 //! without it gets the server's default, which can be write. No checkout leaves the token on disk, where every later program of the job can read it.
 //! A caller grants what the workflow it calls asks for, because Gitea gives the called jobs the smaller of the two and says nothing
-//! (services/actions/reusable_workflow.go, v28.4.0). A job that reads runs names `actions: read`; on a public repository the server allows that
-//! read anyway, so no run would show a missing one.
+//! (services/actions/reusable_workflow.go, v28.5.0). A job that reads runs names `actions: read`; on a public repository the server allows that
+//! read anyway, so no run would show a missing one. The workflows another repository copies (`.gitea/workflow-templates`) are held to the same.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::workflow_steps::workflows;
 use std::collections::BTreeMap;
@@ -49,11 +49,13 @@ fn token(doc: &Yaml, job: &Yaml) -> Option<BTreeMap<&'static str, u8>> {
     Some(SCOPES.into_iter().map(of).collect())
 }
 
-/// The local actions whose token input is the job's unless the caller says otherwise: each reads the repository's runs with it.
+/// The shared actions whose token input is the job's unless the caller says otherwise: each reads the repository's runs with it. A workflow
+/// names them by a folder of its checkouts or by repository and tag.
 fn reads_runs(uses: &str) -> bool {
-    let Some(path) = uses.strip_prefix("./.paddock/").or_else(|| uses.strip_prefix("./")) else {
+    let Some(at) = uses.find(".gitea/actions/") else {
         return false;
     };
+    let path = uses[at..].split('@').next().unwrap();
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let Ok(text) = std::fs::read_to_string(root.join(path).join("action.yml")) else {
         return false;
@@ -114,7 +116,19 @@ fn findings(all: &BTreeMap<String, String>) -> Vec<String> {
 }
 
 fn real() -> BTreeMap<String, String> {
-    workflows().into_iter().map(|(f, t)| (f, t.replace("\r\n", "\n"))).collect()
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let templates = std::fs::read_dir(root.join(".gitea/workflow-templates"))
+        .unwrap()
+        .map(|e| e.unwrap());
+    let templates = templates.map(|e| {
+        let name = format!("template {}", e.file_name().to_string_lossy());
+        (name, std::fs::read_to_string(e.path()).unwrap())
+    });
+    workflows()
+        .into_iter()
+        .chain(templates)
+        .map(|(f, t)| (f, t.replace("\r\n", "\n")))
+        .collect()
 }
 
 #[test]
@@ -151,6 +165,14 @@ fn each_fault_is_seen_in_the_real_workflows() {
         with("debrief-fuzz.yml", both, ""),
         ["debrief-fuzz.yml gate: reads runs without `actions: read`"]
     );
+    let template = with("template bench-nightly.yml", both, "");
+    assert_eq!(template, ["template bench-nightly.yml plan: reads runs without `actions: read`"]);
+    let weekly = with("weekly-apps.yml", "\n  actions: read\n", "\n");
+    assert!(weekly.contains(&"weekly-apps.yml gate: reads runs without `actions: read`".to_string()));
+    let calls = weekly
+        .iter()
+        .filter(|f| f.contains(": grants less than ") && f.ends_with("actions: read"));
+    assert!(calls.count() > 1, "{weekly:?}");
     let call = format!("{both}    uses: ./.gitea/workflows/ci.yml\n");
     let caller = with("dyno-release.yml", &call, "    uses: ./.gitea/workflows/ci.yml\n");
     assert!(

@@ -12,6 +12,10 @@ on:
     - cron: "3 14 * * *" # 22:03 UTC+8, a night slot (see docs/ci-schedules.md in the Paddock repo)
   workflow_dispatch:
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 env:
   APP_ID: myapp                       # the app's id (results file bench/<id>.results.json)
   # Bounded (rule 89): the app's .config/nextest.toml needs a `bench` profile with its measured bound (see apps/debrief).
@@ -24,12 +28,15 @@ concurrency:
 
 jobs:
   plan:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.plan.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { fetch-depth: 1 }
+        with: { fetch-depth: 1, persist-credentials: false }
       - id: plan
         uses: decryp7/paddock/.gitea/actions/plan@v0.3.0
 
@@ -40,6 +47,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
       - uses: decryp7/paddock/.gitea/actions/setup-rust@v0.3.0
 
       # Last green night's results, for the regression check. Exact key per night, newest restored by prefix.

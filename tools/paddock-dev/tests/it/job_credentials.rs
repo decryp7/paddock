@@ -21,7 +21,6 @@
 //! have a credential beside it; a script outside [`SCRIPTS`], one that another script calls, and what a `.mjs` file starts. Open:
 //! - a `uses:` step of somebody else's action after the packages (upload an artifact, save a cache) has the runner's cache token, and a process left
 //!   behind can read it there. That token writes this run's artifacts and its branch's cache, no package;
-//! - the job's git token, which a checkout without `persist-credentials: false` leaves in `.git/config`: branch `ci/job-permissions`;
 //! - the host's kept folders with `./dev` and the toolchain, which a package of one job can change for the next. Nobody checks the kept tool's
 //!   bytes: it is started and says itself which hash it is for (`is_for_hash` in `dev`), and a forged one can say the same. Branch
 //!   `fix/kept-tool-not-writable`, before the first release (docs/adr/amendments/0085-2026-12-21-before-the-first-release.md).
