@@ -547,6 +547,22 @@ mod tests {
     const TAGGED: &str = "run-name: x\non:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        required: false\n";
 
     #[test]
+    fn the_command_the_last_look_prints_is_accepted_by_the_argument_parser() {
+        use crate::ci_runs::verdict::{Verdict, landing_base_refused};
+        let Verdict::Red { reason, .. } = landing_base_refused(9000, "abcdef0123456789", "run 8900: red", "ci.yml") else {
+            panic!("a red verdict")
+        };
+        let printed = reason.split('`').nth(1).expect("the command is in backticks");
+        let argv: Vec<&str> = printed
+            .split_whitespace()
+            .skip(3)
+            .map(|a| if a == "<branch>" { "ci/x" } else { a })
+            .collect();
+        let cli = Cli::try_parse_from(std::iter::once("dispatch").chain(argv.iter().copied())).expect(printed);
+        assert!(cli.args.landing, "{printed}");
+    }
+
+    #[test]
     fn landing_is_a_flag_that_conflicts_with_trial_and_puts_landing_in_the_token() {
         let parse = |argv: &[&str]| Cli::try_parse_from(std::iter::once("dispatch").chain(argv.iter().copied()));
         assert!(
