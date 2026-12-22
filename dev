@@ -29,7 +29,8 @@ run_bounded() {
   shift
   "$@" &
   _pid=$!
-  _t=0 # tenths of a second: a command that has already ended costs a tenth, not a whole second to notice (eight bounded calls of one install)
+  _t=0 # tenths of a second: a command that has already ended costs a tenth, not a whole second to notice (eight bounded calls of one install).
+  # The limit counts sleeps of 0.1 s, not the time to start each one, so it runs about 10 percent long.
   while kill -0 "$_pid" 2>/dev/null; do
     if [ "$_t" -ge $((_lim * 10)) ]; then
       kill "$_pid" 2>/dev/null || true

@@ -161,8 +161,8 @@ else
   mode=created
 fi
 
-# KNOWN GAP (decision of 2026-12-21): no test can see the removal on macOS or Linux: git clean and rm take a symlink itself and never follow
-# it, so the target survives with or without this step; it matters only for a Windows junction (a mutation that drops it stays green).
+# On macOS and Linux git clean and rm take a symlink itself and never follow it, so the step matters for a Windows junction (not tested
+# here); the hung-fetch test of kept-clone.test.mjs checks that the link is already gone when git clean runs.
 # unlink_caches: a job's .angular/cache is a link (a junction on Windows) to a kept folder outside the clone; git clean must never
 # reach the target through it, so each link is removed by itself first (rmdir on a junction removes only the junction).
 unlink_caches() {

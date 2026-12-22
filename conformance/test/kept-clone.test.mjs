@@ -371,11 +371,18 @@ test('kept-clone: a phase that hangs does not fail the job (the doc says it neve
   const bin = join(fx.root, 'bin');
   mkdirSync(bin);
   const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) exec sleep 30;; esac\nexec '${real}' "$@"\n`);
+  // A first job leaves a clone to reuse, with a .angular/cache link in it: the fake git notes at `clean` whether the link is still there.
+  const first = await job(fx, sha);
+  const link = join(first.stable(), 'ui', '.angular', 'cache');
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(bin, link);
+  const atClean = join(fx.root, 'link-at-clean');
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in\n*" clean "*) if [ -L '${link}' ]; then echo link; else echo gone; fi >> '${atClean}';;\n*" fetch "*) exec sleep 30;;\nesac\nexec '${real}' "$@"\n`);
   chmodSync(join(bin, 'git'), 0o755);
   const limit = HUNG_FETCH_LIMIT_S;
   const r = await job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: String(limit) } }); // only the hanging phase has this limit
   assert.equal(r.status, 0, r.out);
+  assert.equal(read(atClean), 'gone\n', 'the reused clone is cleaned once, and the link is removed by itself before git clean runs');
   assert.match(r.out, new RegExp(`::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within ${limit} s`));
   assert.match(r.out, /::warning::kept-clone: [^\n]*building from the work folder/);
   assert.ok(!lstatSync(r.ws).isSymbolicLink());

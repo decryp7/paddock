@@ -295,6 +295,8 @@ describe('the slow steps and the setup-rust steps run together', { concurrency: 
 // It starts first in a group that runs together (`concurrency`), and the synchronous tests of the group (the setup-rust ones, 4 s each) run
 // while its process waits: the file takes the time of the longest, not the sum, and a run of one selected test starts nothing else. The
 // environment is its own: a folder, a PATH and a process of its own, no change to this process's.
+// CI run 7467 (spotter, Windows): the step printed nothing for over an hour and blocked the runner. Every phase is bounded now:
+// a hang ends in one ::error:: line that names the phase, and every phase logs its duration (ER-27).
 test('stable-workspace ends a hung phase with one ::error:: line naming it, and logs the duration of every phase', async () => {
   const root = stableFixture();
   const bin = join(root, 'bin');
@@ -302,13 +304,8 @@ test('stable-workspace ends a hung phase with one ::error:: line naming it, and 
   // `mv` waits for ever, as on a runner where a process left from an earlier job holds a file.
   writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "waiting for a lock" >&2\nexec sleep 120\n', { mode: 0o755 });
   const limit = testLimitClass('script-phase').ms / 1000;
-  const script = join(PADDOCK, 'conformance', 'ci', 'host', 'stable-workspace.sh');
-  const ws = join(root, 'work', 'abc', 'hostexecutor');
   const r = await new Promise((resolve) => {
-    const child = spawn('bash', ['-e', '-o', 'pipefail', script], {
-      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: join(root, 'home'), RUNNER_OS: 'macOS', PADDOCK_CI_SLOT: 's1', GITHUB_WORKSPACE: ws, GITHUB_ENV: join(root, 'github-env'), NAME: 'decryp7/paddock-crate', PADDOCK_STABLE_WORKSPACE_TIMEOUT: String(limit) },
-      cwd: ws,
-    });
+    const child = spawn(...stableWorkspaceCommand('macOS', root, { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_STABLE_WORKSPACE_TIMEOUT: String(limit) }));
     let stdout = '';
     child.stdout.on('data', (d) => { stdout += d; });
     child.on('close', (status) => resolve({ status, stdout }));
@@ -360,7 +357,9 @@ test('dev run_bounded polls in tenths of a second and keeps its limit in seconds
   // The first call also sets the flag the first command waits for, so the command ends only after a poll.
   writeFileSync(join(bin, 'sleep'), `#!/bin/sh\necho "$1" >> '${log}'\ntouch '${flag}'\nexit 0\n`, { mode: 0o755 });
   const run = (script) => spawnSync('sh', ['-c', `${fn}\n${script}`], { env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
-  const ended = run(`run_bounded 30 sh -c 'while [ ! -f "${flag}" ]; do :; done'; echo rc=$?`);
+  // The fake sleep returns at once, so a small limit is spent in under a second and a slow child start would end as 124 on a busy
+  // machine: a command that is meant to end gets a limit it cannot reach. Only the two 2 s calls below test the expiry itself.
+  const ended = run(`run_bounded 100000 sh -c 'while [ ! -f "${flag}" ]; do :; done'; echo rc=$?`);
   assert.match(ended.stdout, /rc=0/, ended.stderr);
   const polls = read(log).trim().split('\n');
   assert.equal(polls[0], '0.1', 'the first poll is a tenth of a second');
@@ -380,7 +379,7 @@ test('dev run_bounded polls in tenths of a second and keeps its limit in seconds
   // ... and a command that ends during the first whole-second poll is waited for and its status returned.
   rmSync(log, { force: true });
   rmSync(flag, { force: true });
-  const done = run(`run_bounded 30 sh -c 'while [ ! -f "${flag}" ]; do :; done; exit 3'; echo rc=$?`);
+  const done = run(`run_bounded 100000 sh -c 'while [ ! -f "${flag}" ]; do :; done; exit 3'; echo rc=$?`);
   assert.match(done.stdout, /rc=3/, done.stderr);
   // How many polls it took depends on how fast the command starts (the fake sleep returns at once), so only their kind is asserted.
   const waited = read(log).trim().split('\n');
@@ -891,14 +890,19 @@ test('every Node script decides it is the main module with isMain, which resolve
   assert.equal(isMain(url, ''), false);
 });
 
-function runStableWorkspace(os, root, over = {}) {
+/** The step's command, arguments and options: for `spawnSync`, and for the one test that runs it beside others with `spawn`. */
+function stableWorkspaceCommand(os, root, over = {}) {
   // The shell copy of the step (conformance/ci/host/stable-workspace.sh); the Rust command is held equal to it by tests/it/host_steps.rs.
   const script = join(PADDOCK, 'conformance', 'ci', 'host', 'stable-workspace.sh');
-  return spawnSync('bash', ['-e', '-o', 'pipefail', script], {
+  return ['bash', ['-e', '-o', 'pipefail', script], {
     env: { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), RUNNER_OS: os, PADDOCK_CI_SLOT: 's1', GITHUB_WORKSPACE: join(root, 'work', 'abc', 'hostexecutor'), GITHUB_ENV: join(root, 'github-env'), NAME: 'decryp7/paddock-crate', ...over },
     encoding: 'utf8',
     cwd: join(root, 'work', 'abc', 'hostexecutor'),
-  });
+  }];
+}
+
+function runStableWorkspace(os, root, over) {
+  return spawnSync(...stableWorkspaceCommand(os, root, over));
 }
 
 function stableFixture() {
