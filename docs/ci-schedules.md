@@ -120,17 +120,17 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   complete "for the rest, never for them" (the notice that exists). A release tag of an app still needs that app's own full run on the exact commit.
   **The inactive apps run once a week** in `.gitea/workflows/weekly-apps.yml` (Sunday 12:30 UTC+8, `30 4 * * 0`; one call of ci.yml per app that is a leg of
   ci.yml and not a demo, which asks for the app by name with the nightly's scope; `contracts.rs` fails when an app is missing) and Debrief in debrief.yml's own
-  weekly run (Sunday 08:03). Both give way to a landing as the other schedules do (`schedule-skip`, at most 192 h). **The weekly workflow is a file of its
+  weekly run (Sunday 08:03). Both give way to a landing as the other schedules do (`schedule-skip`; its 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks). A test failure that a shared change causes in an inactive app therefore shows up in the weekly run, at worst after two weeks. **The weekly workflow is a file of its
   own on purpose:** every reader of "the newest nightly" (the red-nightly guard and hold, the green-main guard, the base search, `ci fix-items --nightly`
   without `--run`) reads `nightly.yml` only (`nightly_hold::is_a_night`), so a weekly run, red or green, is never the newest nightly and never makes a night
   green or red. Its failures are listed as fix items of their app with `./dev ci fix-items --nightly --run <weekly run id>`; they never stop a train.
-  **Making an app active is one line in `docs/ci-active-apps.toml`; the run of that commit plans it in full (its first full run, `resume`)**, and from then on
+  **Making an app active is one line in `docs/ci-active-apps.toml` (Debrief is no leg of ci.yml, so activating it also needs its cron line in debrief.yml changed to daily); the run of that commit plans it in full (its first full run, `resume`)**, and from then on
   the nightly runs it.
 - **A run of an inactive app that measured nothing is NOT MEASURED, never green (user decision 193, 2026-11-30, ER-33).** Evidence: debrief.yml's
   daily runs 9525 and 9548 ran only their plan job and showed success, hiding 201 broken WebKit tests since 2026-11-26. Gitea cannot mark a run
   whose plan job passed as neutral, so the form is: (1) no scheduled run of debrief.yml ends for an inactive app any more: its one
-  scheduled run is nightly again (08:03 UTC+8, `3 0 * * *`, user decision 431; weekly on Sundays under decision 193), plans its app (`active_apps::own_full_run`) and is a full
-  run (weekly again, Sunday 08:03, under decision 892 of 2026-12-22), with the train yield and the 192 h bound of schedule-skip; (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
+  scheduled run is weekly (Sunday 08:03 UTC+8, `3 0 * * 0`; nightly under decision 431 until decision 892 of 2026-12-22, weekly under decision 193 before), plans its app (`active_apps::own_full_run`) and is a full
+  run, with the train yield and the 192 h bound of schedule-skip; (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
   and its job summary says `NOT MEASURED: nothing ran, the green mark of this run is its plan job only`. Every reader of this repository
   already counts such a run as not complete (its scope line declares `ran` as nothing); only Gitea's own conclusion says success, so read
   a debrief.yml run's jobs, not its mark. debrief.yml's schedule is enabled in Gitea (run 9557 ran on it), so the new cron needs no switch. **An app's other schedules follow the set** (user, 2026-11-25): those of debrief-bench, debrief-fuzz and debrief-corpus, pass `app: debrief` to the schedule-skip

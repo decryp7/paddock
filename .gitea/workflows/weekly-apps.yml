@@ -38,7 +38,7 @@ jobs:
       run: ${{ steps.decide.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # A scheduled run ends early while a landing is in CI, never twice in a row and never past 192 hours (a week and a day).
+      # A scheduled run ends early while a landing is in CI, never twice in a row. The 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks at most: a test failure that a shared change causes in an inactive app shows up here at worst after two weeks.
       - id: train
         uses: ./.gitea/actions/schedule-skip
         with:
@@ -53,7 +53,7 @@ jobs:
           if [ "$SKIP" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
   # One call per app that is a leg of ci.yml (a `cargo` contract) and not a demo (the demos are the nightly's). Pacenotes and Sighter have no
-  # contract yet and plan no leg: a call for them would run nothing and show green (ER-33), so there is none until they have one. tools/paddock-dev/tests/it/weekly_apps.rs fails
+  # contract yet and plan no leg: a call for them would run nothing and show green (ER-33), so there is none until they have one. tools/paddock-dev/tests/it/contracts.rs fails
   # when an app is missing here, so a new app cannot go unmeasured (ER-33).
   dyno:
     name: Dyno
