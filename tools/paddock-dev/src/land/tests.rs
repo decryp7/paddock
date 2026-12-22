@@ -94,6 +94,11 @@ struct Fake {
     remote: Option<String>,
     pushed: Option<String>,
     calls: Vec<String>,
+    /// What the preflight answers (`None`: the default, no lines) and the queues it was asked about.
+    preflight_answer: Option<Result<Vec<preflight::Line>, String>>,
+    preflight_asked: Vec<Vec<String>>,
+    /// What the landing record reads before a landing.
+    start: RecordStart,
 }
 
 impl Default for Fake {
@@ -153,6 +158,9 @@ impl Default for Fake {
             remote: None,
             pushed: None,
             calls: Vec::new(),
+            preflight_answer: None,
+            preflight_asked: Vec::new(),
+            start: RecordStart::default(),
         }
     }
 }
@@ -184,6 +192,13 @@ impl Fake {
 }
 
 impl Ports for Fake {
+    fn preflight(&mut self, branches: &[String]) -> Result<Vec<preflight::Line>, String> {
+        self.preflight_asked.push(branches.to_vec());
+        self.preflight_answer.clone().unwrap_or_else(|| Ok(Vec::new()))
+    }
+    fn record_start(&mut self, _branch: &str) -> Result<RecordStart, String> {
+        Ok(self.start.clone())
+    }
     fn fetch(&mut self) -> Result<String, String> {
         self.log("fetch");
         Ok(next(&mut self.mains))
@@ -2186,4 +2201,160 @@ fn the_retry_hint_of_the_fix_items_step_is_the_landing_s_own_command_with_the_no
         .unwrap_or_else(|| panic!("{notes:?}"));
     let want = format!("`./dev {}`", real::fix_items_args(HEAD, 7, None).join(" "));
     assert!(hint.contains(&want) && hint.contains("--note"), "{hint}");
+}
+
+/// Decision 796: a queue of two or more is test-merged first, pairwise; the lines go to the events and the queue goes on whatever they say.
+#[test]
+fn a_queue_of_two_gets_its_preflight_lines_in_the_events_and_a_queue_of_one_gets_none() {
+    let mut f = Fake {
+        preflight_answer: Some(Ok(vec![
+            preflight::Line::Ok("a".into()),
+            preflight::Line::ConflictWith {
+                branch: "b".into(),
+                other: "a".into(),
+                paths: vec!["x.rs".into()],
+            },
+        ])),
+        ..Fake::default()
+    };
+    f.heads = VecDeque::from([HEAD.to_string(), MERGED.to_string()]);
+    let (mut ev, console) = events();
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], true);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(f.preflight_asked, vec![vec!["a".to_string(), "b".to_string()]]);
+    let text = console.lock().unwrap().join("\n");
+    assert!(text.contains("preflight: a: ok"), "{text}");
+    assert!(text.contains("preflight: b: conflict with a: x.rs"), "{text}");
+    assert!(
+        text.contains("1 of 2 branch(es) conflict; nothing was pushed or dispatched"),
+        "{text}"
+    );
+    // A queue of one has no pair to test.
+    let mut one = Fake::default();
+    let (mut ev, _) = events();
+    land_queue(&mut one, &mut ev, &["a".to_string()], true);
+    assert!(one.preflight_asked.is_empty());
+}
+
+/// The preflight only informs: one that cannot run is one note and the landing goes on.
+#[test]
+fn a_preflight_that_cannot_run_is_one_note_and_the_queue_goes_on() {
+    let mut f = Fake {
+        preflight_answer: Some(Err("git merge-tree did not run".into())),
+        ..Fake::default()
+    };
+    f.heads = VecDeque::from([HEAD.to_string(), MERGED.to_string()]);
+    let (mut ev, console) = events();
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], true);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert!(
+        console
+            .lock()
+            .unwrap()
+            .join("\n")
+            .contains("preflight: not measured: git merge-tree did not run")
+    );
+}
+
+fn records_in(path: &std::path::Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// Decision 714: each branch that ends leaves a line with its hours, rounds and CI runs, a skipped one too.
+#[test]
+fn each_landing_and_each_skip_leaves_one_record_with_its_rounds_and_ci_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("land-records.jsonl");
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        merge: Ok(Merge::Conflict("a.rs".into())),
+        start: RecordStart {
+            head: HEAD.into(),
+            first_commit_at: Some("2026-12-01T00:00:00Z".into()),
+        },
+        ..Fake::default()
+    };
+    f.heads = VecDeque::from([HEAD.to_string(), MERGED.to_string()]);
+    let (ev, _) = events();
+    let mut ev = ev.with_records(path.clone());
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
+    assert!(
+        matches!(&out[0], Ended::Skipped { .. }) && matches!(&out[1], Ended::Landed { .. }),
+        "{out:?}"
+    );
+    let recs = records_in(&path);
+    assert_eq!(recs.len(), 2, "{recs:?}");
+    assert_eq!(
+        (recs[0]["branch"].as_str(), recs[0]["outcome"].as_str()),
+        (Some("a"), Some("skipped"))
+    );
+    assert_eq!(
+        (recs[1]["branch"].as_str(), recs[1]["outcome"].as_str()),
+        (Some("b"), Some("landed"))
+    );
+    // The first branch was merged once and the landed one took one round; the counts come from the run, never guessed.
+    assert_eq!(recs[0]["rounds"], 1, "{}", recs[0]);
+    assert_eq!(recs[1]["rounds"], 1, "{}", recs[1]);
+    assert!(recs[1]["hours"].as_f64().unwrap() > 100.0, "{}", recs[1]);
+    assert_eq!(recs[1]["run"], 7, "{}", recs[1]);
+    // Nothing was dispatched for either: the skipped one never reached CI and the landed one reused a green run already there.
+    assert_eq!(recs[0]["ci_runs"], 0, "{}", recs[0]);
+    assert_eq!(recs[1]["ci_runs"], 0, "{}", recs[1]);
+}
+
+/// A landing with a failed-only round before its full run counts both CI runs (user decision 759 and 714).
+#[test]
+fn a_failed_only_round_and_the_full_run_are_two_ci_runs_in_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("land-records.jsonl");
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("a new head after a fix".into()), CiState::Green { run: 9 }]),
+        round_due: Some(red7()),
+        ..Fake::default()
+    };
+    let (ev, _) = events();
+    let mut ev = ev.with_records(path.clone());
+    let out = land_queue(&mut f, &mut ev, &["fix/x".to_string()], false);
+    assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
+    let recs = records_in(&path);
+    assert_eq!(recs.len(), 1, "{recs:?}");
+    assert_eq!(recs[0]["ci_runs"], 2, "the failed-only round and the full run: {}", recs[0]);
+}
+
+/// The preflight is one traced step with a start and an end event (and so a duration), and its failure is `not measured`, never a stop.
+#[test]
+fn the_preflight_is_a_traced_step_that_ends_not_measured_when_it_fails() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        preflight_answer: Some(Err("git merge-tree did not run".into())),
+        ..Fake::default()
+    };
+    land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], true);
+    let events: Vec<serde_json::Value> = ev.lines().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let of = |kind: &str| events.iter().find(|e| e["Step"] == "preflight" && e["Event"] == kind);
+    let (start, end) = (of("start").expect("a start event"), of("end").expect("an end event"));
+    assert_eq!(start["EventId"], end["EventId"], "one id for both");
+    assert_eq!(end["Outcome"], "not measured", "{end}");
+    assert_eq!(end["DurationMs"], 2000, "{end}");
+    assert!(end["Detail"].as_str().unwrap().contains("git merge-tree did not run"), "{end}");
+    assert!(
+        of("stop").is_none() && events.iter().all(|e| e["Event"] != "stop"),
+        "a failed preflight is no stop"
+    );
+}
+
+/// A dry run plans and records nothing.
+#[test]
+fn a_dry_run_writes_no_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("land-records.jsonl");
+    let (ev, _) = events();
+    let mut ev = ev.with_records(path.clone());
+    let mut f = Fake::default();
+    land_queue(&mut f, &mut ev, &["a".to_string()], true);
+    assert!(!path.exists());
 }
