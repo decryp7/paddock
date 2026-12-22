@@ -657,11 +657,11 @@ pub(super) fn scope_of_plan(client: &mut Client, run_id: u64, plan: u64, sole: b
     };
     match from_log {
         Ok(read) => read,
-        Err(why) if !sole => return Err(why),
+        Err(why) if !sole => Err(why),
         Err(why) => match crate::ci_runs::artifact::scope_of_run(client, run_id) {
             Ok(Some(line)) => run_scope::read(&line).ok_or_else(|| format!("{why}; and its plan record's scope is no scope line"))?,
-            Ok(None) => return Err(format!("{why}; and its plan record keeps no scope")),
-            Err(e) => return Err(format!("{why}; and its plan record could not be read: {e}")),
+            Ok(None) => Err(format!("{why}; and its plan record keeps no scope")),
+            Err(e) => Err(format!("{why}; and its plan record could not be read: {e}")),
         },
     }
 }
