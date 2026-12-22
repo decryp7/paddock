@@ -342,10 +342,9 @@ fn foreign(script: &str, folder: Option<&str>, dev_binary: bool) -> Vec<String> 
     out
 }
 
-/// The text of the action a local `uses:` names.
-fn local_action(uses: &str) -> Option<String> {
-    let path = uses.strip_prefix("./.paddock/").or_else(|| uses.strip_prefix("./"))?;
-    std::fs::read_to_string(repo().join(path).join("action.yml")).ok()
+/// The shared action a `uses:` names.
+fn local_action(uses: &str) -> Option<&'static Yaml> {
+    crate::workflow_steps::actions().get(paddock_dev::ci_files::action_name(uses)?)
 }
 
 /// Names that decide which program a later command starts.
@@ -380,8 +379,7 @@ fn step_problems(s: &Yaml, above: &[&Yaml], depth: usize) -> Vec<String> {
             out.push("the checkout leaves the job's git token on disk".to_string());
         }
         if uses.starts_with('.') {
-            let inner: Option<Vec<String>> = local_action(uses).filter(|_| depth < 4).map(|t| {
-                let doc = &YamlLoader::load_from_str(&t).unwrap()[0];
+            let inner: Option<Vec<String>> = local_action(uses).filter(|_| depth < 4).map(|doc| {
                 let steps = doc["runs"]["steps"].as_vec().cloned().unwrap_or_default();
                 steps.iter().flat_map(|s| step_problems(s, &[], depth + 1)).collect()
             });
@@ -750,8 +748,7 @@ fn secret_names(
             continue;
         };
         let given: BTreeSet<String> = env_names(&s["with"], inputs);
-        let doc = &YamlLoader::load_from_str(&action).unwrap()[0];
-        secret_names(doc["runs"]["steps"].as_vec().unwrap(), &[], &given, &names, out);
+        secret_names(action["runs"]["steps"].as_vec().unwrap(), &[], &given, &names, out);
     }
 }
 

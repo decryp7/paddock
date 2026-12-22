@@ -5,7 +5,8 @@
 //! read anyway, so no run would show a missing one. The workflows another repository copies (`.gitea/workflow-templates`) are held to the same.
 //! A form this file does not know (a scope, a level, a merge key, a workflow or shared action it cannot open) is a finding, never passed over.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::workflow_steps::{workflows, yaml_below};
+use super::workflow_steps::{actions, is_checkout, parse, root, unread_steps, workflows};
+use paddock_dev::ci_files;
 use std::collections::BTreeMap;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -83,30 +84,11 @@ fn has_merge_key(node: &Yaml) -> bool {
     }
 }
 
-/// Whether `uses` names a repository called `checkout`, in any case and with or without a server before it.
-fn is_checkout(uses: &str) -> bool {
-    let low = uses.to_ascii_lowercase();
-    let path = low
-        .split_once("://")
-        .map_or(low.as_str(), |(_, rest)| rest.split_once('/').map_or("", |(_, path)| path));
-    let repository = path.split('@').next().unwrap().split('/').nth(1).unwrap_or_default();
-    !low.starts_with('.') && repository.trim_end_matches(".git") == "checkout"
-}
-
-/// Whether a shared action's token input is the job's unless the caller says otherwise: it reads the repository's runs with it. A workflow
-/// names one by a folder of its checkouts or by repository and tag. `None`: the action is ours or local and its file is not there.
-fn reads_runs(uses: &str) -> Option<bool> {
-    let path = match uses.find(".gitea/actions/") {
-        Some(at) => uses[at..].split('@').next().unwrap(),
-        None if uses.starts_with('.') => uses,
-        None => return Some(false),
-    };
-    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let file = ["action.yml", "action.yaml"].map(|f| root.join(path).join(f));
-    let text = file.iter().find_map(|f| std::fs::read_to_string(f).ok())?;
-    let doc = &YamlLoader::load_from_str(&text).unwrap()[0];
-    let mut inputs = doc["inputs"].as_hash().into_iter().flatten();
-    Some(inputs.any(|(_, i)| i["default"].as_str().is_some_and(is_job_token)))
+/// Whether a shared action's token input is the job's unless the caller says otherwise: it reads the repository's runs with it.
+fn reads_runs(uses: &str) -> bool {
+    let action = ci_files::action_name(uses).and_then(|name| actions().get(name));
+    let mut inputs = action.into_iter().filter_map(|a| a["inputs"].as_hash()).flatten();
+    inputs.any(|(_, i)| i["default"].as_str().is_some_and(is_job_token))
 }
 
 fn is_job_token(value: &str) -> bool {
@@ -120,33 +102,31 @@ fn is_job_token(value: &str) -> bool {
 fn needs_actions(doc: &Yaml, job: &Yaml) -> bool {
     let handed = |y: &Yaml| !y["env"]["PLAN_TOKEN"].is_badvalue();
     let steps = job["steps"].as_vec().map_or(&[][..], Vec::as_slice);
-    let action = |s: &Yaml| s["uses"].as_str().and_then(reads_runs) == Some(true);
+    let action = |s: &Yaml| s["uses"].as_str().is_some_and(reads_runs);
     handed(doc) || handed(job) || steps.iter().any(|s| handed(s) || action(s))
 }
 
 /// Everything that is wrong, each as `file job: what`.
 fn findings(all: &BTreeMap<String, String>) -> Vec<String> {
-    let docs: BTreeMap<&String, Yaml> = all
-        .iter()
-        .map(|(f, t)| (f, YamlLoader::load_from_str(t).unwrap().swap_remove(0)))
-        .collect();
+    let docs: BTreeMap<&String, Yaml> = all.iter().map(|(f, t)| (f, parse(t))).collect();
     let mut out = Vec::new();
     for (file, doc) in &docs {
         out.extend(block_faults(&doc["permissions"], true).into_iter().map(|f| format!("{file}: {f}")));
         if has_merge_key(doc) {
             out.push(format!("{file}: a YAML merge key (<<) is not read here: write out what it brings"));
         }
+        if file.starts_with(ACTION) {
+            out.extend(unread_steps(&doc["runs"]["steps"]).into_iter().map(|f| format!("{file}: {f}")));
+            continue;
+        }
         for (id, job) in doc["jobs"].as_hash().unwrap() {
             let at = format!("{file} {}", id.as_str().unwrap());
             out.extend(block_faults(&job["permissions"], false).into_iter().map(|f| format!("{at}: {f}")));
-            if job["uses"].is_badvalue() && job["steps"].as_vec().is_none() {
-                out.push(format!("{at}: its steps cannot be read"));
+            if job["uses"].is_badvalue() {
+                out.extend(unread_steps(&job["steps"]).into_iter().map(|f| format!("{at}: {f}")));
             }
             for s in job["steps"].as_vec().into_iter().flatten() {
                 let uses = s["uses"].as_str().unwrap_or_default();
-                if (uses.is_empty() && !s["uses"].is_badvalue()) || reads_runs(uses).is_none() {
-                    out.push(format!("{at}: a shared action cannot be read: {uses}"));
-                }
                 if is_checkout(uses) && s["with"]["persist-credentials"].as_bool() != Some(false) {
                     out.push(format!(
                         "{at}: the checkout leaves the job's token on disk (persist-credentials: false)"
@@ -183,18 +163,16 @@ fn findings(all: &BTreeMap<String, String>) -> Vec<String> {
     out
 }
 
+/// What the name of a shared action starts with in the list of files.
+const ACTION: &str = "action ";
+
 fn real() -> BTreeMap<String, String> {
-    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let folder = root.join(".gitea/workflow-templates");
-    let mut templates = Vec::new();
-    yaml_below(&folder, &folder, &mut templates);
+    let templates = ci_files::yaml_below(&root().join(".gitea/workflow-templates")).unwrap();
     assert!(!templates.is_empty(), "no template was read: the scan is broken");
     let templates = templates.into_iter().map(|(f, t)| (format!("template {f}"), t));
-    workflows()
-        .into_iter()
-        .chain(templates)
-        .map(|(f, t)| (f, t.replace("\r\n", "\n")))
-        .collect()
+    let actions = ci_files::actions(&root()).unwrap().into_iter();
+    let actions = actions.map(|(f, t)| (format!("{ACTION}{f}"), t));
+    workflows().into_iter().chain(templates).chain(actions).collect()
 }
 
 #[test]
@@ -342,6 +320,25 @@ fn an_unknown_form_is_a_finding() {
             "called workflow cannot be read",
         ),
         ("dyno-release.yml", call, "    uses: [x]\n", "called workflow cannot be read"),
+        ("action setup-rust", "\nruns:\n", "\nruns:\n  <<: { x: y }\n", "merge key"),
+        (
+            "action setup-rust",
+            "\n  steps:\n",
+            "\n  steps: text\n  others:\n",
+            "steps cannot be read",
+        ),
+        (
+            "action setup-rust",
+            "\n  steps:\n",
+            "\n  steps:\n    - text\n",
+            "a step cannot be read",
+        ),
+        (
+            "action setup-rust",
+            "\n  steps:\n",
+            "\n  steps:\n    - uses: ./tools/not-there\n",
+            "cannot be read: ./tools/not-there",
+        ),
     ] {
         let found = findings_of(with(file, from, to), file);
         if !found.iter().any(|f| f.contains(says)) {

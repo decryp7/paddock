@@ -20,6 +20,18 @@ test('workflow tests read workflows through lib/workflow.mjs, not through their 
   assert.deepEqual(offenders, [], 'read the workflow with loadWorkflow()/loadAction() from ./lib/workflow.mjs and assert on fields (needs, if, with, outputs)');
 });
 
+/** A list of the workflow or action folder made with one level of `readdirSync`, by the names the tests give those folders. */
+const LISTS = /readdirSync\((?:WORKFLOWS|ACTIONS|join\([^()]*'(?:workflows|actions)'\)|join\([^()]*\.gitea\/(?:workflows|actions)'\))/;
+
+test('tests list the workflows and actions through lib/workflow.mjs, which reads both spellings and every folder below', () => {
+  const folders = [dir, join(dir, '..', '..', 'scripts')];
+  const files = folders.flatMap((d) => readdirSync(d).filter((n) => n.endsWith('.test.mjs') && n !== 'lib-usage.test.mjs').map((n) => join(d, n)));
+  assert.ok(files.length > 20, `the scan read ${files.length} files`);
+  assert.deepEqual(files.filter((f) => LISTS.test(readFileSync(f, 'utf8'))), [], 'use workflowFiles(), actionNames() or yamlBelow()');
+  for (const bad of ['readdirSync(WORKFLOWS)', "readdirSync(join(root, 'actions'))", "readdirSync(join(root, '.gitea/workflows'))"]) assert.ok(LISTS.test(bad), bad);
+  assert.ok(!LISTS.test("readdirSync(join(root, 'apps'))"));
+});
+
 test('the pattern sees the pins it guards against (probe)', () => {
   assert.ok(PINS.test("assert.match(job, /needs: \\[plan, gates\\]/);"));
   assert.ok(PINS.test("x.includes(`\\n    if: a == 'b'\\n`)"));
