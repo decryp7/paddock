@@ -1,0 +1,17 @@
+2026-12-11T21:30:09.3155860Z Job: temp-sweep
+2026-12-11T21:30:09.3242180Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T21:30:39.7671020Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-11T21:30:39.7750430Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-11T21:30:39.7779860Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/13bae52b34ff942c/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-11T21:30:40.9868210Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-11T21:30:40.9871460Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/13bae52b34ff942c/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-11T21:30:42.1128200Z ::group::Run ./dev disk temp --apply --root "$(getconf DARWIN_USER_TEMP_DIR)"
+2026-12-11T21:30:43.1773020Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-11T21:30:43.1776810Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/13bae52b34ff942c/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-11T21:30:43.9011330Z Success - Post ./.gitea/actions/job-isolation
+2026-12-11T21:30:43.9014730Z Success - Post ./.gitea/actions/job-isolation
+2026-12-11T21:30:43.9020400Z Success - Post ./dev tool cache
+2026-12-11T21:30:43.9022560Z Success - Post ./.gitea/actions/build-jobs
+2026-12-11T21:30:44.7555310Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T21:30:44.7562180Z Cleaning up container for job temp sweep (the host's temp folder, our leftovers)
+2026-12-11T21:30:45.6500110Z Job succeeded

@@ -397,13 +397,15 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
 
 /// The apps that declare installers for the counting run: a `bundle` block in their contract (`apps/<app>/paddock.ci.json`). An app
 /// with the block is judged by ci.yml's `bundle` job (rule 54, user decision 784 (e)), never by a release workflow run beside the tests.
+/// These apps are the demos (the reference apps of the windows, the browser jobs and the installers): the nightly plans them beside the
+/// active apps while `nightly_demos` is on (decisions 892 and 907 of 2026-12-22). [`declares_bundle`] is the one place that says which they are.
 pub fn bundle_capable(graph: &RepoGraph) -> std::collections::BTreeSet<String> {
-    graph
-        .apps
-        .iter()
-        .filter(|a| graph.config(a).get("bundle").is_some())
-        .cloned()
-        .collect()
+    graph.apps.iter().filter(|a| declares_bundle(graph.config(a))).cloned().collect()
+}
+
+/// Whether an app's contract has a `bundle` block ([`bundle_capable`] for one contract).
+pub fn declares_bundle(contract: &Value) -> bool {
+    contract.get("bundle").is_some()
 }
 
 /// An app's `bundle` block, read: its runners with their bundle lists, and the sidecars the Linux and Windows legs start.
@@ -601,9 +603,13 @@ pub struct BaseInput<'a> {
     pub reference: &'a str,
     /// The `base` input of a manual run.
     pub input_base: &'a str,
-    /// The `landing_base` input of a train's landing run (ADR 0117 WP-8): main's last complete commit, which the run's diff starts at.
-    /// Unlike `input_base` it does not make the run a member run.
+    /// The `landing_base` input of a train's landing run (ADR 0117 WP-8): the base `./dev ci dispatch --landing` chose (a complete green run or a green landing run of its own diff), which
+    /// the run's diff starts at. Unlike `input_base` it does not make the run a member run.
     pub landing_base: &'a str,
+    /// Whether the run is a landing by its role ([`crate::ci_runs::role::of_env`]: a train ref, or a dispatch of a branch whose token
+    /// declares one). Only `./dev ci dispatch --landing` computes a `landing_base`, and only it declares a landing, so a `landing_base`
+    /// on any other run was typed by hand and is not a base (decision 884 follow-up).
+    pub landing: bool,
     /// `GITHUB_BASE_REF`.
     pub base_ref: &'a str,
     /// The base of a push to main from the one definition of green (`ci_runs::green::find_base`: the last first-parent commit whose
@@ -626,10 +632,21 @@ pub fn choose_base(i: &BaseInput) -> (Option<String>, String) {
     if i.event == "workflow_dispatch" {
         return if !i.input_base.is_empty() {
             (Some(i.input_base.to_string()), format!("the base input {}", i.input_base))
+        } else if !i.landing_base.is_empty() && !i.landing {
+            (
+                None,
+                format!(
+                    "the landing_base input {} of a run that is no landing (only `./dev ci dispatch --landing` computes one): not a base, everything",
+                    i.landing_base
+                ),
+            )
         } else if !i.landing_base.is_empty() {
             (
                 Some(i.landing_base.to_string()),
-                format!("a landing run: main's last complete green commit {}", i.landing_base),
+                format!(
+                    "a landing run: the base the dispatch chose (a complete green run or a green landing run of its own diff) {}",
+                    i.landing_base
+                ),
             )
         } else {
             (None, "a manual run without a base: everything".to_string())
@@ -642,11 +659,11 @@ pub fn choose_base(i: &BaseInput) -> (Option<String>, String) {
             Some(Ok(Some((sha, id)))) => (
                 Some(sha.clone()),
                 format!(
-                    "the last complete green ci run on main ({}, run {id})",
+                    "the newest base on main, a complete green run or a green landing run of its own diff ({}, run {id})",
                     sha.chars().take(10).collect::<String>()
                 ),
             ),
-            Some(Ok(None)) => (None, "no complete green ci run among main's newest commits: everything".to_string()),
+            Some(Ok(None)) => (None, "no base among main's newest commits: everything".to_string()),
         };
     }
     (None, format!("{} {}: everything", i.event, i.reference))
@@ -726,8 +743,8 @@ pub fn matrix_gaps(outputs: &[(String, String)]) -> Result<(), String> {
     }
 }
 
-/// A short Markdown summary of a plan for the job summary.
-pub fn summary(plan: &Value, reason: &str, legs: &[Value]) -> String {
+/// A short Markdown summary of a plan for the job summary. `contracts` are the graph's, for who tests each inactive app.
+pub fn summary(plan: &Value, reason: &str, legs: &[Value], contracts: &std::collections::BTreeMap<String, Value>) -> String {
     let yes = |b: bool| if b { "yes" } else { "no" };
     let mut lines: Vec<String> = vec![
         "### Affected".into(),
@@ -779,12 +796,12 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value]) -> String {
     }
     // The active apps (crate::active_apps): every inactive app is named, never shown as unaffected or green.
     if let Some(off) = plan["inactive"].as_array().filter(|a| !a.is_empty()) {
-        let names: Vec<&str> = off.iter().filter_map(Value::as_str).collect();
+        let names = off.iter().filter_map(Value::as_str).map(str::to_string).collect();
         lines.push(String::new());
         lines.push(format!(
-            "Inactive (not in {}; no job runs, not green; the nightly runs them): {}",
+            "Inactive (not in {}; no job runs, not green), tested: {}",
             crate::active_apps::FILE,
-            names.join(", ")
+            crate::active_apps::tested_by_each(&names, contracts)
         ));
     }
     if plan["docs"].as_bool().unwrap_or(false)
@@ -1490,6 +1507,7 @@ mod tests {
             reference,
             input_base,
             landing_base: "",
+            landing: false,
             base_ref,
             green,
             merge_base: &|b| (b == "main").then(|| "mb123".to_string()),
@@ -1504,6 +1522,7 @@ mod tests {
                 reference: "refs/heads/train/x",
                 input_base,
                 landing_base,
+                landing: true,
                 base_ref: "",
                 green: None,
                 merge_base: &|_| None,
@@ -1517,6 +1536,18 @@ mod tests {
         assert_eq!(with("", "", "workflow_dispatch").0, None);
         // Positive control: another event never reads it (a push to a branch, a schedule).
         assert_eq!(with("", "land1", "schedule").0, None);
+        // A landing_base typed on a dispatch that is no landing (a manual full run on main) is no base: everything, and it says why.
+        let typed = choose_base(&BaseInput {
+            event: "workflow_dispatch",
+            reference: "refs/heads/main",
+            input_base: "",
+            landing_base: "land1",
+            landing: false,
+            base_ref: "",
+            green: None,
+            merge_base: &|_| None,
+        });
+        assert!(typed.0.is_none() && typed.1.contains("no landing"), "{typed:?}");
     }
 
     #[test]
@@ -1563,7 +1594,7 @@ mod tests {
         );
         assert!(get("apps").starts_with(r#"[{"app":"x","os":"ubuntu-latest""#));
         assert_eq!(ci_outputs(&json!({}), &[]).iter().find(|(n, _)| n == "any_app").unwrap().1, "false");
-        let md = summary(&plan, "the reason", &legs);
+        let md = summary(&plan, "the reason", &legs, &Default::default());
         assert!(
             md.starts_with("### Affected\n\nBase: the reason\n\n| Project | Runs |\n|---|---|\n| crates | yes |\n| ui | no |"),
             "{md}"
@@ -1577,7 +1608,7 @@ mod tests {
         ] {
             assert!(md.contains(needle), "{needle}\n{md}");
         }
-        let docs = summary(&json!({"docs": true}), "r", &[]);
+        let docs = summary(&json!({"docs": true}), "r", &[], &Default::default());
         assert!(docs.ends_with("\nDocs only: nothing to build.\n"), "{docs}");
     }
 

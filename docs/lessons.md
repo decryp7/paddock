@@ -523,6 +523,9 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   another thread's short wait (a finished call's timer, its token already cancelled) bumps the count, the test advances
   before the wait it meant exists, and that wait never ends (plugin-host hang, CI run 6319; reproduced 1 in 192 under
   CPU stress, 0 in 384 with `FakeClock::wait_for_pending`).
+  A count of pending waits is fooled too when the product gains a wait on the same clock (CI run 11672, 2026-12-22: the launch's
+  hello wait moved onto the peer's clock, the test spent its advances on it before the Describe wait existed, and hung for the
+  runner's 900 s): name the wait by its limit (`FakeClock::wait_for_pending_due_in`) while a child is still starting.
 - WebKit (Safari, and WKWebView in the macOS apps) is a different engine, and its failures are macOS bugs, not test noise.
   (1) It has only `-webkit-user-select`: the unprefixed property is a separate one it ignores, so a rule that says only
   `user-select: text` cannot opt back in under the shell's `-webkit-user-select: none`; every rule sets both
@@ -6019,3 +6022,14 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
   such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
   a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.
+
+## A slot's next holder waited 5 s for the old holder's second file (2026-12-22, fix/slots-race-wait, run 11651, ER-12, ER-21, ER-28)
+
+- **What happened:** `paddock-slots::it races::many_racing_acquirers_never_hold_one_slot_twice` failed once on `crate (windows-latest)` of full run 11651 with
+  `LiveBusy { slot: "s2", waited_ms: 5000 }`. `FsGuard` declared `lock` above `_live`, so a drop unlocked and closed `sN.lock` first. The next holder
+  could take it at once, then had to take `sN.live`, which the old holder's thread had not yet unlocked and closed; a busy runner kept that thread away
+  for the whole grace. The test only unwrapped what the product returned; no fixed wait of the test was at fault.
+- **Fix:** `_live` is declared above `lock` (Rust drops fields in declared order), with the reason beside it. The race test takes a zero grace, so no
+  clock decides it and it runs on the real drop: with the old order 53 of 200 runs went red on this Mac, with the fix 0 of 200.
+- **Rule for next time:** a guard that holds two locks lets go of the one that others wait on last; a wait bounded by a wall clock inside the product
+  is a place a loaded machine can fail, so the test that races it takes the smallest grace and judges the order, not the time.

@@ -169,34 +169,42 @@ fn graph_a_model_that_cannot_be_read_makes_every_installer_due() {
     }
 }
 
-/// The condition of the whole change (decision 784 (e)): the plan of the nightly's call of ci.yml holds the bundle legs of the demos. The
-/// nightly calls ci.yml as a `schedule` run on main with `webkit` and `os_full`; this runs the plan job on the real tree as it does and reads
-/// `bundle_legs`. Without a base the nightly plans everything, so every wanted app is due and the `bundle` job runs.
+/// The condition of the whole change (decision 784 (e)): the plan of a run of everything on the real tree holds the bundle legs of the demos:
+/// every wanted app is due without a base and the `bundle` job runs. The nightly's call of ci.yml (a `schedule` run on main with `webkit` and
+/// `os_full`) holds them exactly while the live set's `nightly_demos` is on (decision 907 of 2026-12-22).
 #[test]
-fn the_nightlys_plan_of_ci_yml_holds_the_demos_bundle_legs() {
+fn a_live_plan_of_everything_holds_the_demos_bundle_legs_and_the_nightlys_follows_the_set() {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let dir = tempfile::tempdir().unwrap();
-    let mut program = crate::dev_bin::command();
-    program.arg("plan").arg("--ci").current_dir(&root);
-    for (k, _) in paddock_dev::process_env::vars() {
-        if k.starts_with("GITHUB_") || k.starts_with("PLAN_") || k == "PADDOCK_PLAN_SELECTION" {
-            program.env_remove(k);
+    let plan = |env: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut program = crate::dev_bin::command();
+        program.arg("plan").arg("--ci").current_dir(&root);
+        for (k, _) in paddock_dev::process_env::vars() {
+            if k.starts_with("GITHUB_") || k.starts_with("PLAN_") || k == "PADDOCK_PLAN_SELECTION" {
+                program.env_remove(k);
+            }
         }
-    }
-    program
-        .env("GITHUB_OUTPUT", dir.path().join("out"))
-        .env("GITHUB_EVENT_NAME", "schedule")
-        .env("GITHUB_REF", "refs/heads/main")
-        .env("GITHUB_SHA", "0123456789abcdef0123456789abcdef01234567")
-        .env("PLAN_FULL_OS", "true")
-        .env("PLAN_WEBKIT", "true");
-    let out = program.output().unwrap();
-    let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert_eq!(out.status.code(), Some(0), "the plan job of the nightly runs: {log}");
-    let written = std::fs::read_to_string(dir.path().join("out")).unwrap();
-    let get = |key: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).map(str::to_string);
-    assert_eq!(get("any_bundle").as_deref(), Some("true"), "{written}");
-    let legs: Vec<Value> = serde_json::from_str(&get("bundle_legs").expect("bundle_legs is an output")).unwrap();
+        program
+            .env("GITHUB_OUTPUT", dir.path().join("out"))
+            .env("GITHUB_REF", "refs/heads/main")
+            .env("GITHUB_SHA", "0123456789abcdef0123456789abcdef01234567")
+            .envs(env.iter().copied());
+        let out = program.output().unwrap();
+        let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "the plan job runs: {log}");
+        let written = std::fs::read_to_string(dir.path().join("out")).unwrap();
+        let get = |key: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).map(str::to_string);
+        let legs: Vec<Value> = serde_json::from_str(&get("bundle_legs").expect("bundle_legs is an output")).unwrap();
+        assert_eq!(get("any_bundle"), Some((!legs.is_empty()).to_string()), "{written}");
+        legs
+    };
+    let nightly = plan(&[("GITHUB_EVENT_NAME", "schedule"), ("PLAN_FULL_OS", "true"), ("PLAN_WEBKIT", "true")]);
+    let set = paddock_dev::active_apps::ActiveApps::load(&root).unwrap();
+    let planned = |l: &Value| set.nightly_demos || set.active.contains(l["app"].as_str().unwrap());
+    let legs = plan(&[("GITHUB_EVENT_NAME", "workflow_dispatch")]);
+    assert!(!legs.is_empty());
+    let wanted: Vec<Value> = legs.iter().filter(|l| planned(l)).cloned().collect();
+    assert_eq!(nightly, wanted, "the nightly builds the installers of the apps it plans");
     // A Linux leg with no image would run in the runner's own environment (run 11149); the other systems take none.
     for l in &legs {
         let empty = l["image"].as_str().unwrap().is_empty();
@@ -208,7 +216,7 @@ fn the_nightlys_plan_of_ci_yml_holds_the_demos_bundle_legs() {
         assert_eq!(
             oses,
             ["ubuntu-latest", "windows-latest", "macos-latest"],
-            "{app}'s legs in the nightly's plan: {legs:?}"
+            "{app}'s legs in a plan of everything: {legs:?}"
         );
         let linux = legs.iter().find(|l| l["app"] == app && l["os"] == "ubuntu-latest").unwrap();
         assert!(

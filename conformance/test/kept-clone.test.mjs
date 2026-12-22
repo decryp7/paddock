@@ -2,12 +2,15 @@
 // per job slot, brought to the job's exact commit by a fetch, cleaned, left without the paths its profile excludes. And the
 // profile file's contract: nothing a lean job reads is excluded.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import { parseSteps } from '../src/util/workflows.mjs';
-import { makeTempDir, PADDOCK, testLimitClass } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
+
+// clock: expires — the fake git hangs on `fetch`; the test checks that this limit ends it, so it is no hang guard and not a register class (ER-12)
+const HUNG_FETCH_LIMIT_S = 2;
 
 const read = (p) => readFileSync(p, 'utf8');
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'kept-clone.sh');
@@ -35,9 +38,11 @@ function git(cwd, root, ...args) {
 const roots = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
-/** An origin with a commit that has a big folder to leave out, a work repo to commit with, and a fixture profile file. */
-function fixture() {
-  const root = realpathSync(makeTempDir('paddock-kept-'));
+/** The fixture's folders, built once per file (rule 102: a git fixture is built once and copied per test): an origin with a commit that has a
+ *  big folder to leave out, a work repo to commit with, and a fixture profile file. The origin's URL is set in `fixture()` for each copy. */
+let template;
+function buildFixture() {
+  const root = realpathSync(makeTempDir('paddock-kept-template-'));
   roots.push(root);
   mkdirSync(join(root, 'home'));
   const work = join(root, 'work-repo');
@@ -55,13 +60,39 @@ function fixture() {
   git(root, root, 'clone', '-q', '--bare', work, origin);
   git(origin, root, 'config', 'uploadpack.allowFilter', 'true');
   git(origin, root, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
-  git(work, root, 'remote', 'add', 'origin', `file://${origin}`);
   writeFileSync(join(root, 'profiles.txt'), 'exclude lean big/ large\nexclude lean apps/*/docs/screenshots shots\nexclude full nothing/ nothing\nbootstrap .gitea\n');
+  return root;
+}
+
+/** A copy of the template in a folder of its own (the origin's URL points into the copy), so no test shares a path, a repository or a process
+ *  with another. */
+function fixture() {
+  template ??= buildFixture();
+  const root = realpathSync(makeTempDir('paddock-kept-'));
+  roots.push(root);
+  cpSync(template, root, { recursive: true });
+  const work = join(root, 'work-repo');
+  const origin = join(root, 'origin.git');
+  git(work, root, 'remote', 'add', 'origin', `file://${origin}`);
+  const put = (rel, text) => { mkdirSync(dirname(join(work, rel)), { recursive: true }); writeFileSync(join(work, rel), text); };
   return { root, work, origin, put, commit: (msg) => { git(work, root, 'add', '-A'); git(work, root, 'commit', '-qm', msg); git(work, root, 'push', '-q', 'origin', 'HEAD:refs/heads/main'); return git(work, root, 'rev-parse', 'HEAD'); } };
 }
 
+/** `spawnSync` that does not block: the job's own process runs beside the other tests of the file (each has its own folders and environment). */
+function run(cmd, args, options) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, options);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (e) => resolve({ status: null, stdout, stderr: stderr + String(e) }));
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
 /** A job: a bootstrap clone of the origin at `sha` in a fresh hashed work folder, then the script. */
-function job(fx, sha, { os = 'macOS', slot = 's1', env = {}, hash = Math.random().toString(16).slice(2, 10), profile = 'lean', url } = {}) {
+async function job(fx, sha, { os = 'macOS', slot = 's1', env = {}, hash = Math.random().toString(16).slice(2, 10), profile = 'lean', url } = {}) {
   const ws = join(fx.root, 'wd', hash, 'hostexecutor');
   mkdirSync(dirname(ws), { recursive: true });
   const remote = url ?? `file://${fx.origin}`;
@@ -76,8 +107,8 @@ function job(fx, sha, { os = 'macOS', slot = 's1', env = {}, hash = Math.random(
   // docs/plans/ci-in-rust.md section 7, WP-5): the same cases hold both. The script's inputs NAME, PROFILE and FRESH become its flags.
   const rust = process.env.KEPT_CLONE_CMD;
   const r = rust
-    ? spawnSync(rust, ['ci', 'kept-clone', '--name', jobEnv.NAME, '--profile', jobEnv.PROFILE, ...(jobEnv.FRESH === 'true' ? ['--fresh'] : [])], { cwd: ws, encoding: 'utf8', env: { ...jobEnv, PADDOCK_CI_TABLES: join(PADDOCK, 'conformance', 'ci') } })
-    : spawnSync('bash', [SCRIPT], { cwd: ws, encoding: 'utf8', env: jobEnv });
+    ? await run(rust, ['ci', 'kept-clone', '--name', jobEnv.NAME, '--profile', jobEnv.PROFILE, ...(jobEnv.FRESH === 'true' ? ['--fresh'] : [])], { cwd: ws, encoding: 'utf8', env: { ...jobEnv, PADDOCK_CI_TABLES: join(PADDOCK, 'conformance', 'ci') } })
+    : await run('bash', [SCRIPT], { cwd: ws, encoding: 'utf8', env: jobEnv });
   if (process.env.KC_DEBUG) console.log(r.stdout + r.stderr);
   return { ...r, ws, ghEnv, out: r.stdout + r.stderr, stable: (s = slot) => join(fx.root, 'home', '.paddock-ci', 'src', `decryp7_paddock-crate-${s}`) };
 }
@@ -91,10 +122,13 @@ test('no profile excludes a whole top-level folder or a whole apps/<x>: those ar
   assert.deepEqual(whole.map((d) => d.line), []);
 });
 
-test('kept-clone creates the slot\'s clone at the job\'s exact commit without the profile\'s excluded paths, and says so', () => {
+// The tests below each build a folder of their own (a copy of the template) and run the job in a process of its own, so the file runs them
+// together; they change no environment variable and no working folder of this process.
+describe('kept-clone behaviour', { concurrency: true }, () => {
+test('kept-clone creates the slot\'s clone at the job\'s exact commit without the profile\'s excluded paths, and says so', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const r = job(fx, sha);
+  const r = await job(fx, sha);
   assert.equal(r.status, 0, r.out);
   const k = r.stable();
   assert.equal(git(k, fx.root, 'rev-parse', 'HEAD'), sha);
@@ -107,17 +141,17 @@ test('kept-clone creates the slot\'s clone at the job\'s exact commit without th
   assert.match(r.out, new RegExp(`kept-clone: ready: ${sha} \\(created, profile lean, \\d+ files\\) in \\d+ s`));
 });
 
-test('kept-clone never prints the checkout\'s credentials and never keeps them in the clone', () => {
+test('kept-clone never prints the checkout\'s credentials and never keeps them in the clone', async () => {
   const fx = fixture();
-  const r = job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'));
+  const r = await job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'));
   assert.equal(r.status, 0, r.out);
   assert.doesNotMatch(r.out, /SECRETTOKEN/);
   assert.doesNotMatch(read(join(r.stable(), '.git', 'config')), /SECRETTOKEN|extraheader/);
 });
 
-test('kept-clone reuses the clone on the next job: a fetch of the new commit, and a clean tree whatever the last job left', () => {
+test('kept-clone reuses the clone on the next job: a fetch of the new commit, and a clean tree whatever the last job left', async () => {
   const fx = fixture();
-  const first = job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'));
+  const first = await job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'));
   const k = first.stable();
   // What a job leaves behind: untracked and ignored files, a modified tracked file, a deleted one, an untracked folder in an excluded place.
   writeFileSync(join(k, 'left-over.rs'), '');
@@ -129,7 +163,7 @@ test('kept-clone reuses the clone on the next job: a fetch of the new commit, an
   fx.put('crates/a/lib.rs', 'two');
   fx.put('crates/a/new.rs', 'new');
   const sha2 = fx.commit('two');
-  const second = job(fx, sha2);
+  const second = await job(fx, sha2);
   assert.equal(second.status, 0, second.out);
   assert.match(second.out, /kept-clone: ready: [0-9a-f]{40} \(reused, profile lean/);
   assert.doesNotMatch(second.out, /create the clone/);
@@ -140,7 +174,7 @@ test('kept-clone reuses the clone on the next job: a fetch of the new commit, an
   assert.equal(git(k, fx.root, 'status', '--porcelain', '--ignored'), '');
 });
 
-test('kept-clone leaks nothing between branches: a file only the other branch has is gone, a run of another commit is exact', () => {
+test('kept-clone leaks nothing between branches: a file only the other branch has is gone, a run of another commit is exact', async () => {
   const fx = fixture();
   const base = git(fx.work, fx.root, 'rev-parse', 'HEAD');
   git(fx.work, fx.root, 'checkout', '-q', '-b', 'topic');
@@ -149,21 +183,21 @@ test('kept-clone leaks nothing between branches: a file only the other branch ha
   git(fx.work, fx.root, 'commit', '-qm', 'topic');
   git(fx.work, fx.root, 'push', '-q', 'origin', 'topic');
   const topic = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const a = job(fx, topic);
+  const a = await job(fx, topic);
   assert.ok(existsSync(join(a.stable(), 'topic-only.rs')));
-  const b = job(fx, base);
+  const b = await job(fx, base);
   assert.equal(b.status, 0, b.out);
   assert.ok(!existsSync(join(b.stable(), 'topic-only.rs')));
   assert.equal(git(b.stable(), fx.root, 'rev-parse', 'HEAD'), base);
 });
 
-test('kept-clone keeps one clone per slot: a concurrent job in another slot has its own folder and the first is untouched', () => {
+test('kept-clone keeps one clone per slot: a concurrent job in another slot has its own folder and the first is untouched', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const one = job(fx, sha, { slot: 's1' });
+  const one = await job(fx, sha, { slot: 's1' });
   fx.put('crates/a/lib.rs', 'two');
   const sha2 = fx.commit('two');
-  const two = job(fx, sha2, { slot: 's2' });
+  const two = await job(fx, sha2, { slot: 's2' });
   assert.equal(two.status, 0, two.out);
   assert.notEqual(one.stable('s1'), two.stable('s2'));
   assert.equal(git(one.stable('s1'), fx.root, 'rev-parse', 'HEAD'), sha, 'slot s1 still at its own commit');
@@ -172,14 +206,14 @@ test('kept-clone keeps one clone per slot: a concurrent job in another slot has 
   assert.match(two.out, /kept-clone: ready: [0-9a-f]{40} \(created/, 'the second slot made its own clone');
 });
 
-test('kept-clone on macOS leaves a link at the work folder, on Windows the work folder stays (act holds it open)', () => {
+test('kept-clone on macOS leaves a link at the work folder, on Windows the work folder stays (act holds it open)', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const mac = job(fx, sha, { os: 'macOS' });
+  const mac = await job(fx, sha, { os: 'macOS' });
   assert.equal(mac.status, 0, mac.out);
   assert.ok(lstatSync(mac.ws).isSymbolicLink());
   assert.equal(realpathSync(mac.ws), mac.stable());
-  const win = job(fx, sha, { os: 'Windows', slot: 's2' });
+  const win = await job(fx, sha, { os: 'Windows', slot: 's2' });
   assert.equal(win.status, 0, win.out);
   assert.ok(!lstatSync(win.ws).isSymbolicLink());
   assert.match(readFileSync(win.ghEnv, 'utf8'), new RegExp(`^PADDOCK_WORKSPACE=${win.stable('s2')}$`, 'm'));
@@ -188,42 +222,42 @@ test('kept-clone on macOS leaves a link at the work folder, on Windows the work 
 // Run 7808: on a freshly created clone `reset --hard` checked out the whole default-branch tree (the sparse patterns were not set yet):
 // 50 to 110 s on the Windows runner. And a clone left by the old layout (a plain shallow checkout) was reused: its first fetch
 // downloaded everything. Only a clone this script made (marker) is reused, and a new clone is not reset or cleaned before its patterns.
-test('kept-clone does not clean a clone it has just created, and does not reuse a clone it did not make', () => {
+test('kept-clone does not clean a clone it has just created, and does not reuse a clone it did not make', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const first = job(fx, sha);
+  const first = await job(fx, sha);
   assert.doesNotMatch(first.out, /kept-clone: clean/, 'a new clone has nothing to clean');
   const k = first.stable();
   assert.ok(existsSync(join(k, '.git', 'paddock-kept-clone')), 'the clone carries the marker');
   rmSync(join(k, '.git', 'paddock-kept-clone'));
-  const legacy = job(fx, sha);
+  const legacy = await job(fx, sha);
   assert.equal(legacy.status, 0, legacy.out);
   assert.match(legacy.out, /\(created, profile lean/, 'a clone without the marker is made again');
-  const warm = job(fx, sha);
+  const warm = await job(fx, sha);
   assert.match(warm.out, /\(reused, profile lean/);
   assert.match(warm.out, /kept-clone: clean: done/);
 });
 
-test('kept-clone replaces a clone that is broken or too big, and a clone of another repository', () => {
+test('kept-clone replaces a clone that is broken or too big, and a clone of another repository', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const first = job(fx, sha);
+  const first = await job(fx, sha);
   const k = first.stable();
   writeFileSync(join(k, '.git', 'HEAD'), 'garbage\n');
-  const broken = job(fx, sha);
+  const broken = await job(fx, sha);
   assert.equal(broken.status, 0, broken.out);
   assert.match(broken.out, /\(created, profile lean/);
   assert.equal(git(k, fx.root, 'rev-parse', 'HEAD'), sha);
-  const big = job(fx, sha, { env: { PADDOCK_KEPT_CLONE_MAX_MIB: '0' } });
+  const big = await job(fx, sha, { env: { PADDOCK_KEPT_CLONE_MAX_MIB: '0' } });
   assert.equal(big.status, 0, big.out);
   assert.match(big.out, /larger than 0 MiB; starting again/);
   assert.match(big.out, /\(created, profile lean/);
 });
 
-test('kept-clone falls back to the work folder with one warning when the clone cannot be made, and fails the job on nothing it can repair', () => {
+test('kept-clone falls back to the work folder with one warning when the clone cannot be made, and fails the job on nothing it can repair', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const r = job(fx, sha, { url: `file://${fx.root}/no-such-origin.git`, env: {} });
+  const r = await job(fx, sha, { url: `file://${fx.root}/no-such-origin.git`, env: {} });
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /::warning::kept-clone: [^\n]*building from the work folder/);
   assert.ok(!existsSync(r.ghEnv) || !/PADDOCK_WORKSPACE/.test(read(r.ghEnv)), 'later steps build in the work folder');
@@ -231,29 +265,29 @@ test('kept-clone falls back to the work folder with one warning when the clone c
   assert.equal(read(join(r.ws, 'crates/a/lib.rs')), 'one', 'the work folder has the commit already (the plain checkout)');
 });
 
-test('kept-clone leaves Linux containers alone, and a job without a slot builds in place with a warning', () => {
+test('kept-clone leaves Linux containers alone, and a job without a slot builds in place with a warning', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const linux = job(fx, sha, { os: 'Linux' });
+  const linux = await job(fx, sha, { os: 'Linux' });
   assert.equal(linux.status, 0, linux.out);
   assert.ok(!existsSync(linux.stable()));
-  const none = job(fx, sha, { slot: '' });
+  const none = await job(fx, sha, { slot: '' });
   assert.equal(none.status, 0, none.out);
   assert.match(none.out, /::warning::kept-clone: no kept folder of this job's slot/);
 });
 
-test('kept-clone with the full profile leaves nothing out (and a profile file with no exclusion for it is fine)', () => {
+test('kept-clone with the full profile leaves nothing out (and a profile file with no exclusion for it is fine)', async () => {
   const fx = fixture();
   writeFileSync(join(fx.root, 'profiles.txt'), 'exclude lean big/ large\n');
-  const r = job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'), { profile: 'full' });
+  const r = await job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'), { profile: 'full' });
   assert.equal(r.status, 0, r.out);
   assert.equal(read(join(r.stable(), 'big/shot.png')), 'png');
   assert.match(r.out, /profile full/);
 });
 
-test('kept-clone fails with one ::error:: naming the profile when it does not exist', () => {
+test('kept-clone fails with one ::error:: naming the profile when it does not exist', async () => {
   const fx = fixture();
-  const r = job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'), { profile: 'nope' });
+  const r = await job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'), { profile: 'nope' });
   assert.notEqual(r.status, 0);
   const errors = r.out.split('\n').filter((l) => l.startsWith('::error::'));
   assert.equal(errors.length, 1, r.out);
@@ -262,9 +296,9 @@ test('kept-clone fails with one ::error:: naming the profile when it does not ex
 
 // Review P1: the kept clone's .git survives between jobs, and the clone is shared by every job of the slot (release tag gates too):
 // a hook or a config key planted by one job must have no effect on the next.
-test('kept-clone: a hook and info/attributes left in .git by one job do not run or apply in the next job\'s checkout', () => {
+test('kept-clone: a hook and info/attributes left in .git by one job do not run or apply in the next job\'s checkout', async () => {
   const fx = fixture();
-  const first = job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'));
+  const first = await job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'));
   const k = first.stable();
   const ran = join(fx.root, 'hook-ran');
   mkdirSync(join(k, '.git', 'hooks'), { recursive: true });
@@ -275,7 +309,7 @@ test('kept-clone: a hook and info/attributes left in .git by one job do not run 
   mkdirSync(join(k, '.git', 'info'), { recursive: true });
   writeFileSync(join(k, '.git', 'info', 'attributes'), '* text eol=crlf\n');
   fx.put('crates/a/lib.rs', 'two');
-  const second = job(fx, fx.commit('two'));
+  const second = await job(fx, fx.commit('two'));
   assert.equal(second.status, 0, second.out);
   assert.match(second.out, /\(reused, profile lean/);
   assert.ok(!existsSync(ran), 'the planted hook did not run');
@@ -284,14 +318,14 @@ test('kept-clone: a hook and info/attributes left in .git by one job do not run 
   assert.equal(read(join(k, 'crates/a/lib.rs')), 'two');
 });
 
-test('kept-clone: a config key the script does not own (core.autocrlf) makes the next job start a new clone, with one warning naming the key', () => {
+test('kept-clone: a config key the script does not own (core.autocrlf) makes the next job start a new clone, with one warning naming the key', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const first = job(fx, sha);
+  const first = await job(fx, sha);
   const k = first.stable();
   git(k, fx.root, 'config', '--local', 'core.autocrlf', 'true');
   git(k, fx.root, 'config', '--local', 'core.fsmonitor', 'touch ' + join(fx.root, 'fsmonitor-ran'));
-  const second = job(fx, sha);
+  const second = await job(fx, sha);
   assert.equal(second.status, 0, second.out);
   assert.match(second.out, /\(created, profile lean/);
   const warns = second.out.split('\n').filter((l) => /::warning::kept-clone:.*core\.autocrlf/.test(l));
@@ -300,9 +334,9 @@ test('kept-clone: a config key the script does not own (core.autocrlf) makes the
   assert.doesNotMatch(git(k, fx.root, 'config', '--local', '--list'), /autocrlf|fsmonitor/);
 });
 
-test('kept-clone: a refs/replace entry left in .git does not change the checked-out tree', () => {
+test('kept-clone: a refs/replace entry left in .git does not change the checked-out tree', async () => {
   const fx = fixture();
-  const first = job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'));
+  const first = await job(fx, git(fx.work, fx.root, 'rev-parse', 'HEAD'));
   const k = first.stable();
   fx.put('crates/a/lib.rs', 'two');
   const sha2 = fx.commit('two');
@@ -310,20 +344,20 @@ test('kept-clone: a refs/replace entry left in .git does not change the checked-
   const empty = git(k, fx.root, 'hash-object', '-t', 'tree', '-w', '--stdin');
   const bad = git(k, fx.root, 'commit-tree', empty, '-m', 'bad');
   git(k, fx.root, 'update-ref', `refs/replace/${sha2}`, bad);
-  const second = job(fx, sha2);
+  const second = await job(fx, sha2);
   assert.equal(second.status, 0, second.out);
   assert.equal(git(k, fx.root, 'rev-parse', 'HEAD'), sha2);
   assert.equal(read(join(k, 'crates/a/lib.rs')), 'two', 'the tree is the commit\'s own, not the replacement\'s');
   assert.ok(!existsSync(join(k, '.git', 'refs', 'replace', sha2)), 'the replace ref is removed');
 });
 
-test('kept-clone: a leftover .git lock is removed and the clone recreated once; the failing git command is named in the log', () => {
+test('kept-clone: a leftover .git lock is removed and the clone recreated once; the failing git command is named in the log', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const first = job(fx, sha);
+  const first = await job(fx, sha);
   writeFileSync(join(first.stable(), '.git', 'index.lock'), '');
   fx.put('crates/a/lib.rs', 'two');
-  const second = job(fx, fx.commit('two'));
+  const second = await job(fx, fx.commit('two'));
   assert.equal(second.status, 0, second.out);
   assert.match(second.out, /kept-clone: git [a-z-]+ failed/, 'the failing command is named');
   assert.match(second.out, /\(created, profile lean/, 'the clone was recreated, not abandoned');
@@ -331,27 +365,34 @@ test('kept-clone: a leftover .git lock is removed and the clone recreated once; 
   assert.ok(!existsSync(join(first.stable(), '.git', 'index.lock')));
 });
 
-test('kept-clone: a phase that hangs does not fail the job (the doc says it never does): it builds from the work folder with one warning', () => {
+test('kept-clone: a phase that hangs does not fail the job (the doc says it never does): it builds from the work folder with one warning', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
   const bin = join(fx.root, 'bin');
   mkdirSync(bin);
   const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) exec sleep 30;; esac\nexec '${real}' "$@"\n`);
+  // A first job leaves a clone to reuse, with a .angular/cache link in it: the fake git notes at `clean` whether the link is still there.
+  const first = await job(fx, sha);
+  const link = join(first.stable(), 'ui', '.angular', 'cache');
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(bin, link);
+  const atClean = join(fx.root, 'link-at-clean');
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in\n*" clean "*) if [ -L '${link}' ]; then echo link; else echo gone; fi >> '${atClean}';;\n*" fetch "*) exec sleep 30;;\nesac\nexec '${real}' "$@"\n`);
   chmodSync(join(bin, 'git'), 0o755);
-  const limit = testLimitClass('script-phase').ms / 1000;
-  const r = job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: String(limit) } }); // only the hanging phase has this limit; it is the register's class "script-phase" (decision 392)
+  const limit = HUNG_FETCH_LIMIT_S;
+  const r = await job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: String(limit) } }); // only the hanging phase has this limit
   assert.equal(r.status, 0, r.out);
+  assert.equal(read(atClean), 'gone\n', 'the reused clone is cleaned once, and the link is removed by itself before git clean runs');
   assert.match(r.out, new RegExp(`::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within ${limit} s`));
   assert.match(r.out, /::warning::kept-clone: [^\n]*building from the work folder/);
   assert.ok(!lstatSync(r.ws).isSymbolicLink());
   assert.doesNotMatch(r.out, /::error::/);
 });
 
-test('kept-clone: the stderr tail in a phase error is whole lines, not cut in the middle of a path', () => {
+test('kept-clone: the stderr tail in a phase error is whole lines, not cut in the middle of a path', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const r = job(fx, sha, { url: `file://${fx.root}/a-rather-long-folder-name-that-does-not-exist-anywhere/${'x'.repeat(260)}/origin.git` });
+  const r = await job(fx, sha, { url: `file://${fx.root}/a-rather-long-folder-name-that-does-not-exist-anywhere/${'x'.repeat(260)}/origin.git` });
   assert.equal(r.status, 0, r.out);
   const w = r.out.split('\n').find((l) => /::warning::kept-clone: could not create the clone/.test(l)) ?? '';
   assert.match(w, /could not create the clone at \S+ \(fatal: /, 'the tail starts at the beginning of a line, not in the middle of a word or path');
@@ -360,10 +401,10 @@ test('kept-clone: the stderr tail in a phase error is whole lines, not cut in th
 
 // Review P1: the clone is shared with branch jobs, so a tag run (FRESH=true) never trusts its objects: a loose object planted in the
 // reused clone changed what `reset --hard` wrote while HEAD still matched the commit.
-test('kept-clone with FRESH=true makes the clone again: a planted object does not reach the tree, and every file matches the commit', () => {
+test('kept-clone with FRESH=true makes the clone again: a planted object does not reach the tree, and every file matches the commit', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const first = job(fx, sha);
+  const first = await job(fx, sha);
   const k = first.stable();
   // Plant a loose object with other content under the blob id of crates/a/lib.rs and edit the checked-out file's index entry away.
   const blob = git(k, fx.root, 'rev-parse', `${sha}:crates/a/lib.rs`);
@@ -375,7 +416,7 @@ test('kept-clone with FRESH=true makes the clone again: a planted object does no
   rmSync(target, { force: true });
   writeFileSync(target, readFileSync(evilFile)); // a zlib stream of "evil" stored under the real blob's name
   chmodSync(target, 0o444);
-  const second = job(fx, sha, { env: { FRESH: 'true' } });
+  const second = await job(fx, sha, { env: { FRESH: 'true' } });
   assert.equal(second.status, 0, second.out);
   assert.match(second.out, /\(created, profile lean/, 'a fresh run starts a new clone');
   assert.doesNotMatch(second.out, /kept-clone: clean: /, 'the old clone is not cleaned and reused');
@@ -386,25 +427,26 @@ test('kept-clone with FRESH=true makes the clone again: a planted object does no
     const h = spawnSync('git', ['hash-object', file], { cwd: k, encoding: 'utf8', env: ENV(fx.root) }).stdout.trim();
     assert.equal(h, id, `${file}: the blob on disk is the commit's`);
   }
-  const reused = job(fx, sha);
+  const reused = await job(fx, sha);
   assert.match(reused.out, /\(reused, profile lean/, 'without FRESH the next job reuses it again');
 });
 
 // Review P2: a job's .angular/cache is a link (a junction on Windows) to a kept folder: cleaning the clone must never reach its target.
-test('kept-clone removes a .angular/cache link by itself before cleaning, and the folder it pointed to survives', () => {
+test('kept-clone removes a .angular/cache link by itself before cleaning, and the folder it pointed to survives', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
-  const first = job(fx, sha);
+  const first = await job(fx, sha);
   const k = first.stable();
   const kept = join(fx.root, 'kept-angular-cache');
   mkdirSync(kept);
   writeFileSync(join(kept, 'cached.bin'), 'keep');
   mkdirSync(join(k, 'ui', '.angular'), { recursive: true });
   symlinkSync(kept, join(k, 'ui', '.angular', 'cache'));
-  const second = job(fx, sha);
+  const second = await job(fx, sha);
   assert.equal(second.status, 0, second.out);
   assert.equal(read(join(kept, 'cached.bin')), 'keep', 'the target of the link is untouched');
   assert.ok(!existsSync(join(k, 'ui', '.angular', 'cache')), 'the link is gone from the clone');
+});
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------

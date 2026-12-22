@@ -938,3 +938,55 @@ fn the_four_apps_with_windows_code_opt_into_the_windows_clippy() {
         assert!(opted.contains(app), "apps/{app}/paddock.ci.json has no windowsClippy: {opted:?}");
     }
 }
+
+/// Decisions 892 and 907 of 2026-12-22: the nightly tests the foundation and the active apps (and the demos while `nightly_demos` is on), and
+/// `weekly-apps.yml` tests every app that is a leg of ci.yml, once a week, by name, whatever the set says, so no switch of the set leaves an
+/// app tested by nobody (ER-33). It runs on one day a week, clear of the nightly's quiet window, is a workflow of its own (so no reader of
+/// "the newest nightly" reads it) and writes no green mark.
+#[test]
+fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
+    let weekly = read(".gitea/workflows/weekly-apps.yml");
+    let called: BTreeSet<String> = Regex::new(r"(?m)^      app: (\S+)$")
+        .unwrap()
+        .captures_iter(&weekly)
+        .map(|c| c[1].to_string())
+        .collect();
+    let want: BTreeSet<String> = configs()
+        .into_iter()
+        .filter(|(_, c)| c["workflow"].as_str().is_none_or(str::is_empty) && c.get("cargo").is_some())
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        called, want,
+        "weekly-apps.yml calls ci.yml for exactly the apps that are legs of ci.yml (a `cargo` contract: an app with none plans no leg, and a call for it would show green with nothing run)"
+    );
+    let cron = Regex::new(r#"cron: "(\d+) (\d+) \* \* (\d)""#)
+        .unwrap()
+        .captures(&weekly)
+        .expect("one weekly cron line");
+    let (minute, hour): (u32, u32) = (cron[1].parse().unwrap(), cron[2].parse().unwrap());
+    assert_eq!(weekly.matches("cron:").count(), 1, "one run a week");
+    assert!(
+        !paddock_dev::ci_runs::rule54::window::in_quiet_window(hour * 60 + minute),
+        "the weekly run starts outside 04:30 to 06:30 UTC+8"
+    );
+    let local = (hour * 60 + minute + 8 * 60) % (24 * 60);
+    assert!(
+        (5 * 60..=21 * 60).contains(&local),
+        "its Windows legs (59 min one after another in nightly 11599) end well before the Proxmox backup at 00:00 UTC+8: {local}"
+    );
+    assert!(
+        weekly.contains("workflow: weekly-apps.yml"),
+        "it gives way to a landing like the other schedules"
+    );
+    assert!(
+        !weekly.contains("nightly-mark") && !weekly.contains("mark the green"),
+        "a weekly run writes no green nightly mark"
+    );
+    // The nightly calls ci.yml once, for everything it plans, and names no app.
+    let nightly = read(".gitea/workflows/nightly.yml");
+    assert!(
+        !Regex::new(r"(?m)^      app: ").unwrap().is_match(&nightly),
+        "the nightly names no app: the active set says which"
+    );
+}

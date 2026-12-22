@@ -1,0 +1,129 @@
+{
+ "all": false,
+ "crates": true,
+ "ui": true,
+ "eslint": false,
+ "conformance": true,
+ "c99": true,
+ "tools": false,
+ "icons": false,
+ "ciImage": false,
+ "paddockDev": false,
+ "apps": [
+  "dyno",
+  "pitcrew",
+  "pitwall",
+  "shell-demo",
+  "workbench-demo"
+ ],
+ "packages": {
+  "apps/dyno": [
+   "dyno-agent",
+   "dyno-app",
+   "dyno-cli",
+   "dyno-helper",
+   "dyno-helper-service",
+   "dyno-plugin-api",
+   "dyno-plugin-example",
+   "dyno-plugin-host"
+  ],
+  "apps/dyno/fuzz": [
+   "dyno-fuzz"
+  ],
+  "apps/dyno/templates/plugin": [
+   "dyno-plugin-mine"
+  ],
+  "apps/pitcrew": [
+   "pitcrew-service"
+  ],
+  "apps/pitwall": [
+   "pitwall-app"
+  ],
+  "apps/shell-demo/src-tauri": [
+   "paddock-shell-demo"
+  ],
+  "apps/workbench-demo/src-tauri": [
+   "paddock-workbench-demo"
+  ],
+  "crates": [
+   "cargo-paddock-plugin",
+   "paddock-ipc",
+   "paddock-mcp",
+   "paddock-plugin-api",
+   "paddock-plugin-host",
+   "paddock-plugin-package",
+   "paddock-plugin-test",
+   "paddock-shell",
+   "paddock-view"
+  ],
+  "crates/paddock-ipc/fuzz": [
+   "paddock-ipc-fuzz"
+  ],
+  "crates/paddock-plugin-package/fuzz": [
+   "paddock-plugin-package-fuzz"
+  ],
+  "crates/paddock-view/fuzz": [
+   "paddock-view-fuzz"
+  ]
+ },
+ "cargoOnly": [
+  "app:dyno",
+  "app:pitcrew",
+  "app:pitwall",
+  "app:shell-demo",
+  "app:workbench-demo",
+  "conformance",
+  "crates"
+ ],
+ "docs": false,
+ "gradePackages": {
+  "apps/dyno": [
+   "dyno-agent",
+   "dyno-app",
+   "dyno-cli",
+   "dyno-helper",
+   "dyno-helper-service",
+   "dyno-plugin-api",
+   "dyno-plugin-example",
+   "dyno-plugin-host"
+  ],
+  "apps/dyno/fuzz": [
+   "dyno-fuzz"
+  ],
+  "apps/dyno/templates/plugin": [
+   "dyno-plugin-mine"
+  ],
+  "apps/pitcrew": [
+   "pitcrew-service"
+  ],
+  "apps/pitwall": [
+   "pitwall-app"
+  ],
+  "apps/shell-demo/src-tauri": [
+   "paddock-shell-demo"
+  ],
+  "apps/workbench-demo/src-tauri": [
+   "paddock-workbench-demo"
+  ],
+  "crates": [
+   "cargo-paddock-plugin",
+   "paddock-ipc",
+   "paddock-mcp",
+   "paddock-plugin-api",
+   "paddock-plugin-host",
+   "paddock-plugin-package",
+   "paddock-plugin-test",
+   "paddock-shell",
+   "paddock-view"
+  ],
+  "crates/paddock-ipc/fuzz": [
+   "paddock-ipc-fuzz"
+  ],
+  "crates/paddock-plugin-package/fuzz": [
+   "paddock-plugin-package-fuzz"
+  ],
+  "crates/paddock-view/fuzz": [
+   "paddock-view-fuzz"
+  ]
+ }
+}

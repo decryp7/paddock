@@ -188,11 +188,13 @@ pub fn from_plan(plan: &Value) -> Vec<Reached> {
 }
 
 /// The line a plan prints for an audit of an inactive app: CI ran none of that app's jobs, so the test is not measured there.
-pub fn not_measured_line(app: &str, test: &str, files: &[String]) -> String {
+/// `contract` is the app's, for who tests it in full ([`crate::active_apps::tested_by`]).
+pub fn not_measured_line(app: &str, test: &str, files: &[String], contract: &Value) -> String {
     format!(
-        "{app}: text audit `{test}` NOT MEASURED in CI: {app} is inactive ({}), and this change touches files it reads as text: {}; the member gate and `./dev check --pre-push` run it (row `text-audits`), the nightly runs it in full",
+        "{app}: text audit `{test}` NOT MEASURED in CI: {app} is inactive ({}), and this change touches files it reads as text: {}; the member gate and `./dev check --pre-push` run it (row `text-audits`), and in full it is run by {}",
         crate::active_apps::FILE,
-        files.join(", ")
+        files.join(", "),
+        crate::active_apps::tested_by(Some(contract))
     )
 }
 

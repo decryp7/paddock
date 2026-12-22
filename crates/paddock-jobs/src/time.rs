@@ -114,6 +114,17 @@ struct FakeState {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+impl FakeState {
+    /// The ends of the waits with time still to run: not yet at their end and not cancelled.
+    fn pending_ends(&self) -> impl Iterator<Item = Duration> + '_ {
+        self.active
+            .iter()
+            .filter(|(_, end, t)| *end > self.monotonic && !t.cancel_requested())
+            .map(|(_, end, _)| *end)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 struct FakeInner {
     state: Mutex<FakeState>,
@@ -201,32 +212,38 @@ impl FakeClock {
     /// [`waits_started`](Self::waits_started) when other threads start and end short waits meanwhile).
     pub fn pending(&self) -> usize {
         let s = self.state();
-        s.active
-            .iter()
-            .filter(|(_, end, t)| *end > s.monotonic && !t.cancel_requested())
-            .count()
+        s.pending_ends().count()
     }
 
     /// Blocks until at least `n` waits are [`pending`](Self::pending), so the next [`advance`](Self::advance) reaches
     /// exactly those. False if that did not happen within `guard` of real time (a hang guard).
+    ///
+    /// It counts every wait, so it is a step boundary only when no other wait can be on the clock. Where one can (a child that
+    /// is still starting: its hello wait), use [`wait_for_pending_due_in`](Self::wait_for_pending_due_in).
     pub fn wait_for_pending(&self, n: usize, guard: Duration) -> bool {
         let s = self.state();
         let (s, _) = self
             .0
             .moved
-            .wait_timeout_while(s, guard, |s| {
-                s.active
-                    .iter()
-                    .filter(|(_, end, t)| *end > s.monotonic && !t.cancel_requested())
-                    .count()
-                    < n
-            })
+            .wait_timeout_while(s, guard, |s| s.pending_ends().count() < n)
             .unwrap_or_else(|p| p.into_inner());
-        s.active
-            .iter()
-            .filter(|(_, end, t)| *end > s.monotonic && !t.cancel_requested())
-            .count()
-            >= n
+        s.pending_ends().count() >= n
+    }
+
+    /// Blocks until a wait that ends exactly `d` from now is [`pending`](Self::pending), whatever else waits on this clock: a
+    /// test names the wait it steps by its limit, so advancing by `d` cannot be spent on another one before that wait is in
+    /// place. False if that did not happen within `guard` of real time (a hang guard).
+    pub fn wait_for_pending_due_in(&self, d: Duration, guard: Duration) -> bool {
+        let due = |s: &FakeState| {
+            let end = s.monotonic.saturating_add(d);
+            s.pending_ends().any(|e| e == end)
+        };
+        let (s, _) = self
+            .0
+            .moved
+            .wait_timeout_while(self.state(), guard, |s| !due(s))
+            .unwrap_or_else(|p| p.into_inner());
+        due(&s)
     }
 
     /// How many waits have started on this clock so far (finished ones included).

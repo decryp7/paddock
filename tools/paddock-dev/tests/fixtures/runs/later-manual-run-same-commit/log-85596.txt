@@ -1,0 +1,54 @@
+2026-12-22T03:09:25.8113050Z Job: crate
+2026-12-22T03:09:25.8965800Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:09:33.4696650Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-22T03:09:33.4699570Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-22T03:09:33.4702660Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-22T03:09:33.6150980Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:09:34.0255630Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-22T03:10:29.0340980Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T03:10:29.0346330Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T03:10:29.9891620Z ::group::Run dir="$(bash conformance/ci/kit.sh isolation path browser paddock)"
+2026-12-22T03:10:30.1309540Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-22T03:10:30.1311860Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-12-22T03:10:33.6328200Z ::group::Run ./.gitea/actions/build-folder
+2026-12-22T03:10:33.6334080Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-22T03:10:33.8462270Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host health || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-22T03:10:34.0276660Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-22T03:10:34.0284820Z ::group::Run set -euo pipefail
+2026-12-22T03:10:41.2971800Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:10:41.2984890Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-22T03:10:42.1129370Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-22T03:10:42.6135670Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-22T03:10:42.6218180Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-22T03:10:43.3843700Z ::group::Run rustc --version && cargo --version
+2026-12-22T03:10:43.5501530Z ::group::Run ./.gitea/actions/host-tools
+2026-12-22T03:10:43.5503970Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-22T03:10:43.8291790Z ::group::Run cargo clippy --workspace --all-targets --all-features -- -D warnings
+2026-12-22T03:10:45.4678930Z ::group::Run ./.gitea/actions/install-test-browser
+2026-12-22T03:10:45.4682600Z ::group::Run set -euo pipefail
+2026-12-22T03:10:46.2619750Z ::group::Run # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).
+2026-12-22T03:10:50.5347220Z [32;1m    Starting[0m [1m5118[0m tests across [1m107[0m binaries ([1m98[0m tests [33;1mskipped[0m)
+2026-12-22T03:12:34.1066950Z [32;1m     Summary[0m [ 103.573s] [1m5118[0m tests run: [1m5118[0m [32;1mpassed[0m, [1m98[0m [33;1mskipped[0m
+2026-12-22T03:12:34.1577180Z ::group::Run "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache selfcheck --shared
+2026-12-22T03:12:34.9720380Z ::group::Run [ -s "$RUNNER_TEMP/nextest-crates.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-22T03:12:38.3581330Z ::group::Run dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
+2026-12-22T03:12:40.3728680Z [32;1m    Starting[0m [1m151[0m tests across [1m4[0m binaries
+2026-12-22T03:12:45.1465420Z [32;1m     Summary[0m [   4.774s] [1m151[0m tests run: [1m151[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T03:12:48.2533450Z [32;1m    Starting[0m [1m199[0m tests across [1m7[0m binaries
+2026-12-22T03:12:50.0821590Z [32;1m     Summary[0m [   1.829s] [1m199[0m tests run: [1m199[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T03:12:52.0182910Z [32;1m    Starting[0m [1m120[0m tests across [1m2[0m binaries
+2026-12-22T03:12:53.5358750Z [32;1m     Summary[0m [   1.521s] [1m120[0m tests run: [1m120[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T03:12:55.0647580Z [32;1m    Starting[0m [1m129[0m tests across [1m2[0m binaries
+2026-12-22T03:12:55.2522160Z [32;1m     Summary[0m [   0.188s] [1m129[0m tests run: [1m129[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T03:12:55.2573200Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-22T03:12:55.2577330Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-22T03:12:55.4220620Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T03:12:55.4223830Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T03:12:55.9146960Z ::group::Run ./.gitea/actions/job-record
+2026-12-22T03:12:55.9151290Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-22T03:12:56.2978670Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:12:57.3349100Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-22T03:12:57.7592170Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:12:59.5602930Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:12:59.5604690Z Cleaning up container for job crate (macos-latest)
+2026-12-22T03:12:59.5880980Z Job succeeded

@@ -2,7 +2,7 @@
 # npm graphs plus the frontendDist and config-path edges), then only those run: the shared UI package and its entry points,
 # the reference apps, the Rust crates, the conformance, tools and ESLint packages, and one matrix leg per affected app
 # (apps/<app>/paddock.ci.json, through .gitea/actions/app-gates). The base of the diff: the last green push run of main for a
-# push to main, the `base` input of a manual run, the `landing_base` input of a landing run (main's last complete commit); tags
+# push to main, the `base` input of a manual run, the `landing_base` input of a landing run (the base the dispatch chose: a complete green run or a green landing run of its own diff); tags
 # and manual runs without a base run everything. No pull_request trigger (the contract test no_workflow_runs_on_a_pull_request);
 # branches and trains run by dispatch.
 # nightly.yml runs everything, Chromium and WebKit, every night (the safety net for a wrong filter). The reference apps' browser
@@ -33,7 +33,7 @@ on:
         required: false
         default: ""
       landing_base:
-        description: "A train's landing run: diff from this commit, main's last complete green one (./dev ci dispatch and the queue fill it in for a full train dispatch; ADR 0117 WP-8). Unlike base it is not a member run: every test of what the diff reaches runs, and a push to main reuses the run. Empty: no diff, everything"
+        description: "A train's landing run: diff from this commit, the base the dispatch chose: main's newest complete green run or green landing run of its own diff (./dev ci dispatch and the queue fill it in for a full train dispatch; ADR 0117 WP-8). Unlike base it is not a member run: every test of what the diff reaches runs, and a push to main reuses the run. Empty: no diff, everything"
         required: false
         default: ""
       webkit:
@@ -52,7 +52,7 @@ on:
         description: "Rerun only what failed in this finished ci.yml run (its API id, as ./dev ci dispatch and ./dev wait --ci-run print it; not its run number): the failed jobs, and inside a job that failed only in nextest only its failed tests (./dev plan --since-run; ER-10). Passed jobs do not run; a full run before landing catches the rest."
         required: false
         default: ""
-  # nightly.yml: everything, with WebKit.
+  # nightly.yml: everything, with WebKit, for the foundation and the apps docs/ci-active-apps.toml has in the nightly; weekly-apps.yml: one app's legs (`app`).
   workflow_call:
     inputs:
       webkit:
@@ -96,7 +96,8 @@ env:
   PADDOCK_DEV_CI_PACKAGES: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'https://dev.decryptology.net/api/packages/paddock-build-ci/generic' || '' }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  # `inputs.app`: the weekly run calls this workflow once per app, under one caller's name; without the app those calls would cancel each other.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.app }}
   cancel-in-progress: true
 
 jobs:

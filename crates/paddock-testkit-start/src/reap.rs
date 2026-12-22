@@ -55,6 +55,9 @@ pub struct Reaper {
     jobs: Mutex<Vec<own::KillOnClose>>,
     /// What ending reported; `None` until the reaper has ended its processes.
     ended: Option<Vec<Ended>>,
+    /// How many reads of the whole process table [`Reaper::candidates`] has made (a test counts them: one read is milliseconds idle and
+    /// seconds under load, so a wait that reads it each step has no bound).
+    looks: AtomicU64,
 }
 
 /// One process the reaper had to end: it was still running when the test ended.
@@ -109,6 +112,7 @@ impl Reaper {
             #[cfg(windows)]
             jobs: Mutex::new(Vec::new()),
             ended: None,
+            looks: AtomicU64::new(0),
         }
     }
 
@@ -182,8 +186,62 @@ impl Reaper {
         self.end().clone()
     }
 
+    /// Says why `id`, a process the caller knows is running and below one of this reaper's children, is not among
+    /// [`Reaper::candidates`] (ER-27): the text of one block from fresh looks taken now, not the reaper's earlier ones. It holds
+    /// the process's row and its parent's row in the table look, the `own::look` row, the reaper's own record (its start bound,
+    /// whether `id` is in its recorded descendants, its roots and group leaders) and the one candidate list it judged by. `None`
+    /// when `id` is a candidate. For a test to call just before `reap`, print and put in its failing messages, so a failure names
+    /// the step that lost the process.
+    #[cfg(all(test, unix))]
+    pub(crate) fn miss_report(&self, id: ProcessId) -> Option<String> {
+        let candidates = self.candidates();
+        if candidates.iter().any(|e| e.id == id) {
+            return None;
+        }
+        let table = paddock_proc::snapshot();
+        let row = table.get(&id.pid());
+        let parent = row.and_then(|r| r.parent);
+        let (since, recorded, roots, groups) = {
+            let unit = self.unit.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                unit.since(),
+                unit.below().contains(&id),
+                unit.roots().to_vec(),
+                unit.groups().iter().map(|g| g.pid()).collect::<Vec<_>>(),
+            )
+        };
+        let seen = own::look(Some((TOKEN_VAR, &self.token)), &[]);
+        let mine = seen.iter().find(|s| s.id == id);
+        let below_by_table = roots
+            .iter()
+            .flat_map(|r| paddock_proc::descendants(&table, *r))
+            .any(|d| d == id);
+        Some(format!(
+            "reaper ({}): MISS: pid {} (started {:?}) is running but is not a candidate\n  \
+             table row: {row:?}\n  parent row: {:?}\n  parent_of: {:?}; below a root by the table: {below_by_table}\n  \
+             own::look row: {mine:?}\n  group_of: {:?}; confirmed_running: {}; table rows: {}, own::look rows: {}\n  \
+             reaper record: since {since:?}; id in recorded descendants: {recorded}; roots: {:?}; group leaders: {groups:?}\n  \
+             candidates: {:?}",
+            self.what,
+            id.pid(),
+            id.started(),
+            parent.and_then(|p| table.get(&p)),
+            paddock_proc::parent_of(&table, id.pid()),
+            own::group_of(id.pid()),
+            id.confirmed_running(),
+            table.len(),
+            seen.len(),
+            roots.iter().map(|r| r.pid()).collect::<Vec<_>>(),
+            candidates
+                .iter()
+                .map(|e| (e.id.pid(), e.how))
+                .collect::<Vec<_>>(),
+        ))
+    }
+
     /// The processes [`Reaper::reap`] would end now, and why, without ending them.
     pub fn candidates(&self) -> Vec<Ended> {
+        self.looks.fetch_add(1, Ordering::Relaxed);
         let unit = self
             .unit
             .lock()
@@ -196,6 +254,15 @@ impl Reaper {
                 how: how(m.why),
             })
             .collect()
+    }
+
+    /// Whether a process the reaper started, or saw below one, is still running: a member that needs no read of the process table.
+    fn known_running(&self) -> bool {
+        let unit = self.unit.lock().unwrap_or_else(PoisonError::into_inner);
+        unit.roots()
+            .iter()
+            .chain(unit.below())
+            .any(|id| !own::has_ended(*id))
     }
 
     fn reap_now(&mut self) -> Vec<Ended> {
@@ -274,7 +341,10 @@ impl Owned for Reaper {
         let began = Instant::now();
         let mut pause = FIRST;
         loop {
-            if self.candidates().iter().all(|e| own::has_ended(e.id)) {
+            // A child or a descendant the reaper knows is still running is a member by itself: nothing needs the process table (one read of
+            // it, with every environment, took seconds on a loaded runner), so the bound is only these cheap checks and the sleeps. The
+            // table is read once nothing known runs, to find what only it shows (a token carrier, a process naming a folder).
+            if !self.known_running() && self.candidates().iter().all(|e| own::has_ended(e.id)) {
                 return Waited::Gone;
             }
             if began.elapsed() >= bound {
@@ -409,17 +479,55 @@ mod tests {
         let mut cmd = paddock_proc::command("sleep");
         cmd.arg("20");
         let mut child = r.spawn(&mut cmd).expect("sleep starts");
-        let began = Instant::now();
+        // The verdict is structural, never a stopwatch (ER-12): while a process the reaper started runs, nothing needs the process table,
+        // so a wait reads it zero times and its bound is only its own sleeps. One read is seconds under load (CI run 11585: a 100 ms
+        // wait took 16 s on a loaded Mac runner).
         assert_eq!(r.wait(Duration::from_millis(100)), Waited::Bound);
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "ends at the bound"
+        assert_eq!(
+            r.looks.load(Ordering::Relaxed),
+            0,
+            "no read of the process table while a child runs"
         );
         let ended = r.end().clone();
         assert_eq!(ended.len(), 1);
         assert_eq!(ended[0].how, "child");
+        // `end()` itself reads the table, so the count is taken after it: the wait must read it again to say `Gone`.
+        let after_end = r.looks.load(Ordering::Relaxed);
         assert_eq!(r.wait(Duration::from_secs(5)), Waited::Gone);
+        assert!(
+            r.looks.load(Ordering::Relaxed) > after_end,
+            "Gone is only said after reading the table once nothing known runs"
+        );
         let _ = child.wait();
+    }
+
+    /// A member only the table shows: an orphan that names the reaper's folder, started outside the reaper, whose parent has ended. No
+    /// child or descendant of the reaper runs, so only the table read can keep `wait` from saying `Gone` while it runs.
+    #[test]
+    fn wait_reports_the_bound_while_a_process_only_the_table_shows_runs() {
+        let parent = tempfile::tempdir().unwrap();
+        let mut reaper = Reaper::new("table-only wait");
+        let folder = reaper
+            .scratch_in(parent.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut outside = parent_of_a_detached_grandchild(&folder).spawn().unwrap();
+        let orphan = grandchild(&mut outside);
+        let_parent_end(&mut outside);
+        assert!(orphan.confirmed_running(), "the orphan runs");
+        assert_eq!(
+            reaper.wait(Duration::from_millis(100)),
+            Waited::Bound,
+            "a process only the table shows is a member"
+        );
+        let _ = reaper.end();
+        assert!(
+            own::has_ended(orphan),
+            "the orphan {} outlived the reaper",
+            orphan.pid()
+        );
+        assert_eq!(reaper.wait(Duration::from_secs(5)), Waited::Gone);
     }
 
     /// A shell that starts a grandchild (`sleep 20` under a second shell whose `$0` is `arg`) in its own process group, detached
@@ -500,13 +608,17 @@ mod tests {
             g.confirmed_running(),
             "the grandchild outlives the child (the leak this guards)"
         );
+        let miss = reaper.miss_report(g);
+        if let Some(m) = &miss {
+            eprintln!("{m}");
+        }
         let ended = reaper.reap();
         assert!(
             own::has_ended(g),
-            "the grandchild {} outlived the reaper",
+            "the grandchild {} outlived the reaper: {miss:?}",
             g.pid()
         );
-        assert!(ended.iter().any(|e| e.id == g), "{ended:?}");
+        assert!(ended.iter().any(|e| e.id == g), "{ended:?} {miss:?}");
     }
 
     #[test]
@@ -522,13 +634,17 @@ mod tests {
             g.confirmed_running(),
             "the grandchild outlives its parent (the leak this guards)"
         );
+        let miss = reaper.miss_report(g);
+        if let Some(m) = &miss {
+            eprintln!("{m}");
+        }
         let ended = reaper.reap();
         assert!(
             own::has_ended(g),
-            "the detached grandchild {} outlived the reaper",
+            "the detached grandchild {} outlived the reaper: {miss:?}",
             g.pid()
         );
-        assert!(ended.iter().any(|e| e.id == g), "{ended:?}");
+        assert!(ended.iter().any(|e| e.id == g), "{ended:?} {miss:?}");
     }
 
     // Linux only: macOS 27 shows no process's environment, not even this user's (sysinfo's environ() and `ps -E` both come back
@@ -721,6 +837,51 @@ mod tests {
             "the reaper's child {} outlived a runner that killed the test's group",
             sleep.pid()
         );
+    }
+
+    #[test]
+    fn a_running_process_that_is_not_a_candidate_gets_a_report_and_a_candidate_gets_none() {
+        let reaper = Reaper::new("the miss report test");
+        let mut mine = reaper
+            .spawn(
+                paddock_proc::command("sleep")
+                    .arg("20")
+                    .stdin(Stdio::null()),
+            )
+            .unwrap();
+        // A stranger to `reaper`, held by a reaper of its own so a failing test leaves nothing behind.
+        let other = Reaper::new("the stranger");
+        let mut outside = other
+            .spawn(
+                paddock_proc::command("sleep")
+                    .arg("20")
+                    .stdin(Stdio::null()),
+            )
+            .unwrap();
+        let (m, o) = (
+            ProcessId::of(mine.id()).unwrap(),
+            ProcessId::of(outside.id()).unwrap(),
+        );
+        assert_eq!(
+            reaper.miss_report(m),
+            None,
+            "the reaper's own child is a candidate"
+        );
+        let report = reaper
+            .miss_report(o)
+            .expect("a stranger is not a candidate");
+        assert!(
+            report.contains("MISS") && report.contains(&o.pid().to_string()),
+            "{report}"
+        );
+        assert!(
+            report.contains("table row: Some("),
+            "the table look sees it: {report}"
+        );
+        let _ = other.reap();
+        let _ = outside.wait();
+        let _ = reaper.reap();
+        let _ = mine.wait();
     }
 
     #[test]

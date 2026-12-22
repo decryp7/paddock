@@ -32,14 +32,18 @@
 //! - One definition of green (ADR 0117 WP-4, [`super::green`]): a full run whose only failures are FLAKY tests of targets the change
 //!   did not touch is [`Verdict::GreenWithFixItems`] (a landing and a push reuse accept it; a tag needs [`Verdict::Green`], exit 5),
 //!   a FLAKY test in a touched target, a test that failed both tries or a failed step that is no test is red, an unreadable test
-//!   report is not measured. The hint "last fully tested commit" and the planner's base for a push to main come from the same
-//!   [`green::find_base`] over main's first-parent commits, whatever their push runs concluded.
+//!   report is not measured. The hint "last commit with a complete green run of its own diff" is [`green::find_base`] over main's first-parent commits, whatever their
+//!   push runs concluded: the last commit with a complete green run. Complete means the run ran everything its own plan needed
+//!   ([`crate::run_scope::Declared::complete`]), so after decision 884 that commit may have been planned from a smoke landing and be the
+//!   whole tree only through its bases; the hint's advice stays true because a tag and a dispatch with no base plan the whole tree. The
+//!   planner's base for a push to main is the wider [`green::find_landing_base_in`], which also accepts a green landing run.
 //! - The newest full run decides (a green old run does not cover a newer red one).
 //! - Unknown or unreadable is not measured, never a pass: the run list or a newer run's log cannot be read, no run is listed,
 //!   or the deciding run has not finished.
 //!
 //! - `--landing` ([`report_for`]): green with fix items (FLAKY tests in untouched code, [`Verdict::GreenWithFixItems`]) is landable,
-//!   exit 0, and lists them; `--tag` and the default stay strict (ER-15). The grades are printed as `::notice::` lines and to the job
+//!   exit 0, and lists them; the untouched code is measured from the commit of main the landing goes on, when that commit had its own
+//!   green landing run ([`green::touched_by_landing`]; the line names the commit used and why); `--tag` and the default stay strict (ER-15). The grades are printed as `::notice::` lines and to the job
 //!   summary ([`green::notice`]).
 //!
 //! Exit codes: 0 full green (with `--landing` also green with fix items), 5 red, green with fix items (for a tag or without
@@ -324,6 +328,9 @@ pub(super) struct ModeRead {
     /// `Some(base)` when the run is not complete but a landing may rest on it: it ran exactly its own diff's narrowed selection and
     /// every job it declared ran (`Declared::lands`, review round 2 P1-A); `base` is the commit its need was diffed from.
     pub landing: Option<Option<String>>,
+    /// The commit the run's declared need was diffed from, whatever its scope (a landing's complete run has one as well); `None` for a run
+    /// of the whole tree or one whose scope line cannot be read.
+    pub base: Option<String>,
     /// The run's `expected` map (display name to job, leg and projects) from its scope line; empty when the line could not be read.
     pub expected: run_scope::ExpectedMap,
 }
@@ -350,6 +357,7 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo, scope_decisive: bool) -> 
         jobs,
         tag_refusal: None,
         landing: None,
+        base: None,
         expected: run_scope::ExpectedMap::new(),
     };
     let jobs = match client.timed_jobs(run.id) {
@@ -398,11 +406,16 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo, scope_decisive: bool) -> 
         );
     }
     let landing = landing_of(run, &jobs, &log);
+    let base = run_scope::read(&log)
+        .and_then(Result::ok)
+        .filter(|d| d.workflow == run.workflow())
+        .and_then(|d| d.base);
     let expected = run_scope::read(&log).and_then(Result::ok).map(|d| d.expected).unwrap_or_default();
     if scope_decisive {
         return ModeRead {
             tag_refusal,
             landing,
+            base,
             expected,
             ..same(scope, jobs)
         };
@@ -427,6 +440,7 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo, scope_decisive: bool) -> 
         jobs,
         tag_refusal,
         landing,
+        base,
         expected,
     }
 }
@@ -644,6 +658,27 @@ pub fn trial_touching(
     Trial::NoRun
 }
 
+/// The scope plan job `plan` of run `run_id` recorded; `Err` says what could not be read. `sole`: it is the run's only plan job, so the run's
+/// one `plan-record` artifact is its own.
+pub(super) fn scope_of_plan(client: &mut Client, run_id: u64, plan: u64, sole: bool) -> Result<run_scope::Declared, String> {
+    // The scope line is in the plan job's log and, from the same plan, in its `plan-record` artifact: a log the server lost or cut short
+    // (run 10253 kept 7.8 KB) is read from the artifact before the scope is given up (ER-33: not measured only when both fail).
+    let from_log = match client.log(plan) {
+        Ok(Some(log)) => run_scope::read(&log).ok_or_else(|| format!("its plan job logged no \"{SCOPE_LINE}\" line")),
+        Ok(None) => Err("the plan job has no log".to_string()),
+        Err(e) => Err(format!("the plan job's log could not be read: {e}")),
+    };
+    match from_log {
+        Ok(read) => read,
+        Err(why) if !sole => Err(why),
+        Err(why) => match crate::ci_runs::artifact::scope_of_run(client, run_id) {
+            Ok(Some(line)) => run_scope::read(&line).ok_or_else(|| format!("{why}; and its plan record's scope is no scope line"))?,
+            Ok(None) => Err(format!("{why}; and its plan record keeps no scope")),
+            Err(e) => Err(format!("{why}; and its plan record could not be read: {e}")),
+        },
+    }
+}
+
 /// The declared scope of run `run_id` of `workflow` and its jobs, read from its plan job's log; `Err` says what could not be read.
 fn declared_of_run(
     client: &mut Client,
@@ -658,22 +693,7 @@ fn declared_of_run(
     let Some(plan) = jobs.iter().find(|j| crate::plan_since::is_plan_name(&j.name)) else {
         return Err("no plan job".into());
     };
-    // The scope line is in the plan job's log and, from the same plan, in its `plan-record` artifact: a log the server lost or cut short
-    // (run 10253 kept 7.8 KB) is read from the artifact before the scope is given up (ER-33: not measured only when both fail).
-    let from_log = match client.log(plan.id) {
-        Ok(Some(log)) => run_scope::read(&log).ok_or_else(|| format!("its plan job logged no \"{SCOPE_LINE}\" line")),
-        Ok(None) => Err("the plan job has no log".to_string()),
-        Err(e) => Err(format!("the plan job's log could not be read: {e}")),
-    };
-    let read = match from_log {
-        Ok(read) => read,
-        Err(why) => match crate::ci_runs::artifact::scope_of_run(client, run_id) {
-            Ok(Some(line)) => run_scope::read(&line).ok_or_else(|| format!("{why}; and its plan record's scope is no scope line"))?,
-            Ok(None) => return Err(format!("{why}; and its plan record keeps no scope")),
-            Err(e) => return Err(format!("{why}; and its plan record could not be read: {e}")),
-        },
-    };
-    let d = match read {
+    let d = match scope_of_plan(client, run_id, plan.id, true) {
         Ok(d) if d.workflow == workflow => d,
         Ok(d) => return Err(format!("its plan job declared the scope of {}", d.workflow)),
         Err(e) => return Err(e),
@@ -875,7 +895,7 @@ pub fn for_app(client: &mut Client, v: Verdict, app: &str) -> Verdict {
             Err(why) => Verdict::Red {
                 run: Some(run),
                 reason: format!(
-                    "run {run} is green but not {app}'s: {why}. Next: make {app} active ({}) and land it, or tag after a nightly that ran it",
+                    "run {run} is green but not {app}'s: {why}. Next: make {app} active ({}) and land it, or give the exact commit the app's own full run (the nightly and the weekly run are not it)",
                     crate::active_apps::FILE
                 ),
             },
@@ -927,8 +947,8 @@ pub fn verdict_at(client: &mut Client, workflow: &str, sha: &str, root: &std::pa
 }
 
 /// The verdict a landing reads (the queue, review round 2 P1-A): a run that ran exactly its own diff's narrowed selection (smoke or
-/// affected tests, `green::Scope::Landing`) lands the train too. It is never complete, never a base and never for a tag; those read
-/// [`verdict_at`] and [`verdict_tag`].
+/// affected tests, `green::Scope::Landing`) lands the train too. It is never complete and never for a tag (those read [`verdict_at`] and
+/// [`verdict_tag`]); it is the base of the next landing and of a push to main (decision 884 of 2026-12-22).
 pub fn verdict_landing_at(client: &mut Client, workflow: &str, sha: &str, root: &std::path::Path) -> Verdict {
     let scope = scope_decisive_in(root, workflow);
     landing_verdict_in(client, workflow, sha, None, scope, root).0
@@ -945,7 +965,7 @@ pub fn landing_verdict_in(
     root: &std::path::Path,
 ) -> (Verdict, Option<String>) {
     landing_verdict_with(client, workflow, sha, exclude, scope, &mut |c, s| {
-        green::touched_in(c, workflow, root, s, scope, None)
+        green::landing_touched_in(c, workflow, root, s, scope)
     })
 }
 
@@ -966,7 +986,7 @@ pub fn landing_verdict_with(
 pub fn verdict_landing_of_run(client: &mut Client, workflow: &str, sha: &str, run: u64, root: &std::path::Path) -> Verdict {
     let scope = scope_decisive_in(root, workflow);
     verdict_core_for(client, workflow, sha, None, Some(run), scope, false, true, &mut |c, s| {
-        green::touched_in(c, workflow, root, s, scope, None)
+        green::landing_touched_in(c, workflow, root, s, scope)
     })
     .0
 }
@@ -1016,9 +1036,13 @@ pub fn verdict_with_touched_for(
             let line = first_parent(client);
             let next = match last_full(client, workflow, scope, tag, &line, touched) {
                 Some(last) => {
-                    format!("the last fully tested commit on main is {last}: tag that one, or dispatch a full run on this commit")
+                    format!(
+                        "the last commit of main with a complete green run of its own diff is {last} (a tag plans the whole tree itself): tag that one, or dispatch a full run on this commit"
+                    )
                 }
-                None => "no fully tested commit was found among the newest runs of main: dispatch a full run on this commit".into(),
+                None => {
+                    "no commit with a complete green run was found among the newest runs of main: dispatch a full run on this commit".into()
+                }
             };
             Verdict::Red {
                 run: None,
@@ -1029,7 +1053,7 @@ pub fn verdict_with_touched_for(
     }
 }
 
-/// The decision over the runs listed for `sha`, without the hint of the last fully tested commit: the outcome the one definition of
+/// The decision over the runs listed for `sha`, without the hint of the last commit with a complete green run: the outcome the one definition of
 /// green gives ([`green::commit_outcome`]) as a verdict.
 fn verdict_core(
     client: &mut Client,
@@ -1114,7 +1138,7 @@ fn verdict_decide(
             decided.outcome.note
         ));
     }
-    if decided.outcome.scope == green::Scope::Landing && landing {
+    if landing {
         landing_base.clone_from(&decided.outcome.landing_base);
     }
     let counts = decided.outcome.scope == green::Scope::Complete || (landing && decided.outcome.scope == green::Scope::Landing);
@@ -1125,6 +1149,21 @@ fn verdict_decide(
                 "no {workflow} run for {} is a full run (a push to main, or a plan job that declared a complete scope (\"{SCOPE_LINE}\")); only partial: {}. Run it in full on this commit",
                 short(sha),
                 decided.partial.join(", ")
+            ),
+        };
+    }
+    // Just before the landing goes: the commit its run was diffed from may have turned red while it ran (one call of the base search's
+    // own decision, `green::base_standing`).
+    if landing
+        && matches!(decided.outcome.result, GradedResult::Green | GradedResult::GreenWithFixItems(_))
+        && let Some(from) = decided.outcome.landing_base.as_deref()
+        && let Some(why) = green::base_standing(client, workflow, from, scope, &mut |c| touched(c, from))
+    {
+        return Verdict::Red {
+            run: Some(id),
+            reason: format!(
+                "run {id} was diffed from {}, which is no base now ({why}): land it again on a newer base",
+                short(from)
             ),
         };
     }
@@ -1283,8 +1322,14 @@ pub fn report_for(v: &Verdict, workflow: &str, sha: &str, live: &dyn LiveRepo, l
             "green_with_fix_items_landable",
             Some(*run),
             format!(
-                "{head}: landable: green with {} fix items (run {run}; FLAKY tests in untouched code): {}. A tag needs a run without them",
+                "{head}: landable: green with {} fix items (run {run}; FLAKY tests in untouched code{}): {}. A tag needs a run without them",
                 items.len(),
+                // Every item of one verdict was measured from the same commit.
+                items
+                    .iter()
+                    .find(|i| !i.measured.is_empty())
+                    .map(|i| format!("; {}", i.measured))
+                    .unwrap_or_default(),
                 listed(*run, items)
             ),
             Exit::Ok,
@@ -1489,6 +1534,38 @@ mod tests {
         assert_eq!(ask_app(&mut f, "dyno"), Verdict::Green { run: 5 });
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(run_scope::TEST_COMPLETE))]);
         assert_eq!(ask_app(&mut f, "pitwall"), Verdict::Green { run: 5 });
+    }
+
+    /// Decision 892 of 2026-12-22: a nightly plans the foundation, the demos and the active apps, so its declared scope names every other app
+    /// inactive. Such a run is complete for the rest and is never an inactive app's run (a release tag needs the app's own full run on the exact
+    /// commit); the demo, which it planned, is covered. Mutating `covers_app` to ignore the list turns the refusals into passes.
+    #[test]
+    fn a_nightly_without_the_inactive_apps_is_complete_for_the_rest_and_never_for_them() {
+        let ask_app = |f: &mut Fake, app: &str| {
+            let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
+            let v = verdict_for(&mut c, "ci.yml", SHA, None, true, true);
+            for_app(&mut c, v, app)
+        };
+        let inactive = ["dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"];
+        let list = inactive.map(|a| format!("\"{a}\"")).join(",");
+        let line = run_scope::TEST_COMPLETE.replacen("\"need_whole\":true,", &format!("\"need_whole\":true,\"inactive\":[{list}],"), 1);
+        let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
+        assert_eq!(
+            ask(&mut f),
+            Verdict::Green { run: 5 },
+            "complete for the foundation and what it planned"
+        );
+        for app in inactive {
+            let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
+            let refused = ask_app(&mut f, app);
+            assert!(
+                matches!(&refused, Verdict::Red { run: Some(5), reason } if reason.contains(&format!("{app} was inactive")) && reason.contains("own full run")),
+                "{app}: {refused:?}"
+            );
+        }
+        // Positive control: a demo the nightly planned is covered.
+        let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
+        assert_eq!(ask_app(&mut f, "shell-demo"), Verdict::Green { run: 5 });
     }
 
     #[test]
@@ -2332,7 +2409,7 @@ mod tests {
         f.log(60, run_scope::TEST_COMPLETE);
         let v = ask(&mut f);
         assert!(
-            matches!(&v, Verdict::Red { run: None, reason } if reason.contains("empty") && reason.contains("the last fully tested commit on main is") && reason.contains(&e)),
+            matches!(&v, Verdict::Red { run: None, reason } if reason.contains("empty") && reason.contains("the last commit of main with a complete green run of its own diff is") && reason.contains(&e)),
             "{v:?}"
         );
         assert_eq!(code(&v), 5);

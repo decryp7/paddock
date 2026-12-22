@@ -595,7 +595,7 @@ fn command_in(
     })?;
     let mut facts = read_facts(&work, &plan, &env, given.unwrap_or(&real));
     facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
-    notes.extend(inactive_note(&facts.inactive, args.all_apps));
+    notes.extend(inactive_note(&facts.inactive, args.all_apps, &graph.configs));
     // A dry run lists and runs nothing, so it needs no install; a real run in a throw-away tree on Windows has no node_modules.
     facts.conformance_env = if args.dry_run {
         None
@@ -1948,7 +1948,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         "pre-push: {ok} passed, {fail} failed, {unmeasured} not measured, {accepted} accepted, {broken} broken, {skip} skipped{}. {}",
         if inactive > 0 {
             format!(
-                ", {inactive} inactive (not checked: {}; the nightly checks them)",
+                ", {inactive} inactive (not checked: {}; the first lines say which run tests each app)",
                 crate::active_apps::FILE
             )
         } else {
@@ -2206,20 +2206,26 @@ pub fn inactive_apps(
     }
     let set = crate::active_apps::ActiveApps::load(root)?;
     set.check_known(apps)?;
-    Ok(crate::active_apps::inactive(&set, apps, false, &[]))
+    Ok(crate::active_apps::inactive(&set, apps, &Default::default(), &[]))
 }
 
 /// The header line that names the apps left out (or says `--all-apps` runs them all).
-pub fn inactive_note(inactive: &Result<std::collections::BTreeSet<String>, String>, all_apps: bool) -> Option<String> {
+/// `contracts` are the graph's, for who tests each ([`crate::active_apps::tested_by_each`]).
+pub fn inactive_note(
+    inactive: &Result<std::collections::BTreeSet<String>, String>,
+    all_apps: bool,
+    contracts: &std::collections::BTreeMap<String, Value>,
+) -> Option<String> {
     match inactive {
         _ if all_apps => Some(format!(
             "--all-apps: every app's rows run, whatever {} says",
             crate::active_apps::FILE
         )),
         Ok(off) if !off.is_empty() => Some(format!(
-            "{}: {}; their own build checks are not run here and are not passes (the nightly runs them; `--all-apps` runs them here)",
+            "{}: {}; their own build checks are not run here and are not passes (tested: {}; `--all-apps` runs them here)",
             gates::inactive_label(),
-            off.iter().cloned().collect::<Vec<_>>().join(", ")
+            off.iter().cloned().collect::<Vec<_>>().join(", "),
+            crate::active_apps::tested_by_each(off, contracts)
         )),
         Ok(_) => None,
         Err(why) => Some(format!(

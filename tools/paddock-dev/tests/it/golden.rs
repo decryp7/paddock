@@ -542,10 +542,21 @@ fn a_member_run_narrows_nextest_to_the_reached_packages_and_a_full_run_never_doe
 /// The scope declaration `./dev plan --ci` printed (ADR 0113) for the given workflow environment, and its `GITHUB_OUTPUT`, on the
 /// fixture repository.
 fn declared_scope(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, String) {
+    let (declared, out, _) = declared_scope_log(env);
+    (declared, out)
+}
+
+/// [`declared_scope`] with the whole log of the plan as a third value.
+fn declared_scope_log(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, String, String) {
     let (_keep, root) = fixture_with_origin();
+    declared_scope_log_in(&root, env)
+}
+
+/// [`declared_scope_log`] in the repository at `root`.
+fn declared_scope_log_in(root: &std::path::Path, env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, String, String) {
     let dir = tempfile::tempdir().unwrap();
     let mut program = crate::dev_bin::command();
-    program.arg("plan").current_dir(&root);
+    program.arg("plan").current_dir(root);
     for (k, _) in paddock_dev::process_env::vars() {
         if k.starts_with("GITHUB_") || k.starts_with("PLAN_") {
             program.env_remove(k);
@@ -564,7 +575,7 @@ fn declared_scope(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, St
     let declared = paddock_dev::run_scope::read(&log)
         .unwrap_or_else(|| panic!("no `plan scope:` line in the log of {env:?}:\n{log}"))
         .unwrap();
-    (declared, std::fs::read_to_string(dir.path().join("out")).unwrap_or_default())
+    (declared, std::fs::read_to_string(dir.path().join("out")).unwrap_or_default(), log)
 }
 
 /// ER-14: a push plan that was given no `GITHUB_SERVER_URL` would read the real CI server (and, with Gitea down, hold 300 s). Under a
@@ -637,6 +648,7 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
     let (landing, _) = declared_scope(&[
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
         ("GITHUB_REF", "refs/heads/topic"),
+        ("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing"),
         ("PLAN_LANDING_BASE", "fixture-base"),
     ]);
     assert_eq!(landing.complete(), Ok(()), "{}", landing.line());
@@ -646,6 +658,44 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
         dispatch(&[("PLAN_LANDING_BASE", "fixture-base"), ("PLAN_BASE", "fixture-head")])
             .complete()
             .is_err()
+    );
+    // A landing whose base is behind main's newest commit says so in its own plan log, with git's count and no second search.
+    let (_keep, root) = fixture_with_origin();
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "newer",
+        ],
+    );
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (_, _, stale_log) = declared_scope_log_in(
+        &root,
+        &[
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_REF", "refs/heads/topic"),
+            ("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing"),
+            ("PLAN_LANDING_BASE", "fixture-base"),
+        ],
+    );
+    assert!(stale_log.contains("commit(s) of main behind its newest"), "{stale_log}");
+    // A landing_base typed on a dispatch that declares no landing is no base: the plan is everything (decision 884 follow-up).
+    let (typed, _, typed_log) = declared_scope_log(&[
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("PLAN_LANDING_BASE", "fixture-base"),
+    ]);
+    assert_eq!(typed.base, None, "{}", typed.line());
+    assert!(
+        typed_log.contains("of a run that is no landing"),
+        "the plan says why the typed base is ignored:\n{typed_log}"
     );
     // A reused run ran nothing; it also switches every job off.
     let (reused, outputs) = declared_scope(&[
@@ -1213,7 +1263,10 @@ fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
         plan_ci_in(&root, &refs).0
     };
     let class = paddock_dev::plan_whole_tree::class_filter();
-    let landing = env(&[("PLAN_LANDING_BASE", base.clone())]);
+    let landing = env(&[
+        ("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing".into()),
+        ("PLAN_LANDING_BASE", base.clone()),
+    ]);
     assert_eq!(
         output_line(&landing, "paddock_dev"),
         Some("true"),
@@ -1310,7 +1363,7 @@ fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does
 
 /// User decision 508 (2026-12-17): while the foundation phase of `docs/ci-rule54.toml` is set (decision 431's one switch), a train's
 /// landing run switches on only the phase's apps (the demos) among the inactive apps it reaches; the products stay the nightly's. The
-/// active apps still plan, the nightly still plans every app, and removing the phase brings decision 382's switch back.
+/// active apps still plan, the nightly plans the active apps and the phase apps (never a product, with the phase or without: decision 892 of 2026-12-22), and removing the phase brings decision 382's switch back.
 #[test]
 fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
     let (_keep, root) = fixture_with_origin();
@@ -1320,6 +1373,11 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
     // The phase register, as the repository's own (the phase's apps stand for the demos).
     let phase = "policy = \"shrink-only\"\nlast = [\"z\"]\nphase = \"foundation\"\nphase_apps = [\"z\"]\nphase_decision = 431\nphase_decided = \"2026-12-16\"\n";
     std::fs::write(root.join("docs/ci-rule54.toml"), phase).unwrap();
+    // z is a demo by its contract: it declares installers.
+    let contract = root.join("apps/z/paddock.ci.json");
+    let mut z: Value = serde_json::from_str(&std::fs::read_to_string(&contract).unwrap()).unwrap();
+    z["bundle"] = json!({"legs": [{"os": "windows-latest", "bundles": "nsis"}], "sidecars": []});
+    std::fs::write(&contract, z.to_string()).unwrap();
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-qm", "x and y inactive, foundation phase"]);
     let head = Command::new("git")
@@ -1351,7 +1409,9 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
     );
     assert!(stderr.contains("landing run: z is switched on"), "{stderr}");
     assert!(
-        stderr.contains("landing run: x is not switched on") && stderr.contains("508"),
+        stderr.contains("landing run: x is not switched on")
+            && stderr.contains("508")
+            && stderr.contains("this app is tested by the weekly run"),
         "the left-out product is named with its reason: {stderr}"
     );
     let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
@@ -1360,9 +1420,66 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         "{}",
         scope.line()
     );
-    // The nightly ignores the phase and plans every app.
-    let (out, _, _, _) = run(&[("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")]);
-    assert!(app_legs(&out).iter().any(|l| l.starts_with("x@")), "the nightly plans the products");
+    // The nightly plans the active app y and the phase app z, and not the product x (decision 892 of 2026-12-22); the weekly run asks for x by name.
+    let nightly = [("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")];
+    let (out, _, _, stderr) = run(&nightly);
+    let legs = app_legs(&out);
+    assert!(
+        legs.iter().any(|l| l.starts_with("z@")),
+        "the nightly plans the phase app: {legs:?}"
+    );
+    assert!(!legs.iter().any(|l| l.starts_with("x@")), "the nightly plans no product: {legs:?}");
+    let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
+    assert_eq!(
+        scope.inactive,
+        ["x".to_string()].into(),
+        "x is named inactive, not measured; the active app y and the phase app z are not: {}",
+        scope.line()
+    );
+    assert!(scope.covers_app("x").is_err(), "a nightly is never x's run");
+    // Decision 907 of 2026-12-22: `nightly_demos = false` takes the demo out of the nightly, its legs and its installers, while the active app
+    // y and the foundation stay; a landing that reaches the demo plans both as before, also as a full check. Mutating the call in `ci` to
+    // ignore the setting fails here.
+    let on = std::fs::read_to_string(&active).unwrap();
+    let bundles = |out: &str| out.lines().find_map(|l| l.strip_prefix("bundle_legs=")).unwrap().to_string();
+    assert!(
+        bundles(&out).contains("\"app\":\"z\""),
+        "the nightly builds the demo's installers: {out}"
+    );
+    std::fs::write(&active, format!("{on}\nnightly_demos = false\n")).unwrap();
+    let (out, _, _, stderr) = run(&nightly);
+    let legs = app_legs(&out);
+    assert!(
+        legs.is_empty(),
+        "the active app y is no leg of ci.yml, so the nightly has no app leg: {legs:?}"
+    );
+    assert_eq!(bundles(&out), "[]", "and builds no installers of an app it does not plan");
+    for foundation in ["crates=true", "ui=true", "conformance=true"] {
+        assert!(out.lines().any(|l| l == foundation), "the foundation stays, {foundation}: {out}");
+    }
+    let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
+    assert_eq!(scope.inactive, ["x", "z"].map(String::from).into(), "{}", scope.line());
+    assert!(scope.covers_app("z").is_err(), "a nightly is never the demo's run then");
+    assert!(
+        scope.bundles.as_ref().is_some_and(|b| b.none.contains("z")),
+        "the record says why no installer is built: {}",
+        scope.line()
+    );
+    let mut full_landing = landing.to_vec();
+    full_landing.push(("PLAN_FULL_OS", "true"));
+    for landing in [landing.to_vec(), full_landing] {
+        let (out, _, _, stderr) = run(&landing);
+        assert!(app_legs(&out).iter().any(|l| l.starts_with("z@")), "a landing plans it: {stderr}");
+        assert!(bundles(&out).contains("\"app\":\"z\""), "with its installers: {out}");
+    }
+    std::fs::write(&active, &on).unwrap();
+    let mut weekly = nightly.to_vec();
+    weekly.push(("PLAN_APP", "x"));
+    let (out, _, _, _) = run(&weekly);
+    assert!(
+        app_legs(&out).iter().any(|l| l.starts_with("x@")),
+        "the weekly call asks for x by name"
+    );
     // Positive control: without the phase, decision 382's switch is back and the landing run tests x.
     std::fs::write(root.join("docs/ci-rule54.toml"), "policy = \"shrink-only\"\nlast = [\"z\"]\n").unwrap();
     git(&root, &["commit", "-qam", "phase ends"]);
@@ -1370,6 +1487,13 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
     assert!(
         app_legs(&out).iter().any(|l| l.starts_with("x@")),
         "no phase: 382 switches x on\n{stderr}"
+    );
+    // The end of the phase does not bring the products back into the nightly: a demo is an app that declares installers, whatever the phase.
+    let (out, _, _, _) = run(&nightly);
+    let legs = app_legs(&out);
+    assert!(
+        legs.iter().any(|l| l.starts_with("z@")) && !legs.iter().any(|l| l.starts_with("x@")),
+        "no phase: the nightly still plans the demo and no product: {legs:?}"
     );
 }
 
@@ -1413,7 +1537,7 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
         "{stdout}"
     );
     assert!(
-        summary.contains("Inactive (not in docs/ci-active-apps.toml; no job runs, not green; the nightly runs them): x"),
+        summary.contains("Inactive (not in docs/ci-active-apps.toml; no job runs, not green), tested: x by the weekly run"),
         "{summary}"
     );
     let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
@@ -1425,9 +1549,18 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
     );
     assert_eq!(scope.complete(), Ok(()), "complete for the rest: {}", scope.line());
     assert!(scope.covers_app("x").is_err() && scope.covers_app("z").is_ok());
-    // The nightly ignores the set.
-    let (out, _, _, _) = plan_ci_in(&root, &[("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")]);
-    assert!(app_legs(&out).contains("x@ubuntu-latest:e2e-webkit"), "the nightly runs every app");
+    // The nightly reads the set too (decision 892 of 2026-12-22): no leg of the inactive app, named inactive, with no phase in the tree either;
+    // the active app z is planned.
+    let (out, _, _, stderr) = plan_ci_in(&root, &[("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")]);
+    let legs = app_legs(&out);
+    assert!(
+        !legs.iter().any(|l| l.starts_with("x@")) && legs.iter().any(|l| l.starts_with("z@")),
+        "no phase: {legs:?}"
+    );
+    assert_eq!(
+        paddock_dev::run_scope::read(&stderr).unwrap().unwrap().inactive,
+        ["x".to_string()].into()
+    );
 
     // Made active again: one line. The whole tree plans x (ER-33: the switch is seen) ...
     std::fs::write(&file, &all).unwrap();

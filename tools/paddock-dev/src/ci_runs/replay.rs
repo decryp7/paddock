@@ -294,6 +294,45 @@ const SHAPES: &[Shape] = &[
         why: "train al (full landing run): two FLAKY paddock-proc tests; with nothing touched they are fix items and the landing is green; the grade on the real plan is the test below (user decision 173)",
     },
     Shape {
+        name: "landing-flaky-own-diff",
+        workflow: "ci.yml",
+        run: 11612,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 11612"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::FixItems(11612, "the_start_at_login_switch_also_switches_the_apps_own_login_item"),
+        reuse: None,
+        trial: None,
+        why: "a lockfile-only landing (decision 863 of 2026-12-22): a FLAKY paddock-shell test on Windows; which commit its change is measured from is the test below, on the recorded plans of both ranges",
+    },
+    Shape {
+        name: "stuck-landing-base",
+        workflow: "ci.yml",
+        run: 11526,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 11527"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Green(11526),
+        reuse: None,
+        trial: None,
+        why: "run 11526 of 2026-12-21 (decision 884 of 2026-12-22): shared CI actions changed, so the icons, tools and ui projects ran a smoke set; it lands, and it is the base of the next landing, which the old rule refused for 15 hours; the base search over the recorded runs is the test below",
+    },
+    Shape {
+        name: "later-manual-run-same-commit",
+        workflow: "ci.yml",
+        run: 11652,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 11652"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::FixItems(11652, "a_change_the_result_already_has_is_no_whole_file_take"),
+        reuse: None,
+        trial: None,
+        why: "main's f6d835f0d (2026-12-22): its landing run 11644 was green, then a manual whole-tree dispatch 11651 of the same commit went red on tests the landing never ran (dyno vitest, a Windows crate test); landings 11652 and 11655 were then graded from the wide base and stopped by paddock-dev FLAKY tests their own diffs do not reach (decision 884 follow-up); the base and the grade are the tests below",
+    },
+    Shape {
         name: "member-trial-v3",
         workflow: "ci.yml",
         run: 9179,
@@ -1021,7 +1060,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .map(|s| s.name.to_string())
         .chain(ARTIFACT_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
-        .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
+        .chain([NIGHTLY_HOLD_SHAPE, NIGHTLY_GAVE_WAY_SHAPE].map(str::to_string))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
         .chain(
             [
@@ -1109,7 +1148,7 @@ fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch:
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows");
     let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
-    let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s")).unwrap();
+    let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s"), super::dispatch::LocalLanding::none()).unwrap();
     let target = super::dispatch::Target {
         server: "https://gitea.invalid",
         repo: "example/paddock",
@@ -1455,6 +1494,38 @@ fn a_log_alone_with_one_result_fewer_than_asked_is_not_measured_and_names_the_lo
     );
 }
 
+/// A recorded scheduled nightly whose gate gave way to a train: its gates, the installers' verdict, the audit and the temp sweep passed, every
+/// test job was skipped and Gitea's conclusion is `success`.
+const NIGHTLY_GAVE_WAY_SHAPE: &str = "nightly-gave-way";
+
+/// Run 10165 (2026-12-12) tested nothing: asked by its id it is not measured, and as the newest night it is passed over, so the red night
+/// before it (run 10023 of the shape below) still speaks for main, in the hold's reader and in the green-main guard's.
+#[test]
+fn a_recorded_nightly_that_gave_way_is_not_measured_and_never_clears_the_red_night_before_it() {
+    use super::nightly_hold;
+    let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+    let run = run_json(NIGHTLY_GAVE_WAY_SHAPE, 10165);
+    assert_eq!(run["conclusion"], "success", "what Gitea says of it");
+    let mut f = Fake::from_dir(&dir_of(NIGHTLY_HOLD_SHAPE), "example/paddock");
+    let runs = [vec![run.clone()], f.take_runs()].concat();
+    let jobs = std::fs::read(dir_of(NIGHTLY_GAVE_WAY_SHAPE).join("jobs-10165.json")).unwrap();
+    f.json(
+        &format!("{api}/runs/10165/jobs?limit=50&page=1"),
+        serde_json::from_slice(&jobs).unwrap(),
+    );
+    f.json(&format!("{api}/runs/10165"), run);
+    f.json(
+        &format!("{api}/runs?branch=main&limit=50&page=1"),
+        json!({"total_count": runs.len(), "workflow_runs": runs}),
+    );
+    let why = nightly_hold::read(&mut client(&mut f), 10165).unwrap_err();
+    assert!(why.contains("ran no test job"), "{why}");
+    let n = nightly_hold::latest(&mut client(&mut f)).unwrap().unwrap();
+    assert_eq!((n.run, n.red.len()), (10023, NIGHTLY_RED.len()));
+    let (night, _) = super::dispatch_guards::read_main(&mut client(&mut f)).unwrap();
+    assert_eq!(night.map(|n| n.id), Some(10023));
+}
+
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on
 /// main, names each red job with its first error, and the hold holds until each has a fix branch.
 const NIGHTLY_HOLD_SHAPE: &str = "nightly-red-scheduled";
@@ -1502,6 +1573,21 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
         assert!(text.contains(&format!("`{job}` (nightly run 10023):")), "{text}");
     }
     assert_eq!(nightly_hold::add_to_lessons(&text, &n), None);
+}
+
+/// The recorded scheduled debrief.yml run of which only the plan job ran (Gitea's conclusion: success) through the fix-items reader: it
+/// tested nothing, so it is not measured, never "green: no fix items" (ER-33).
+#[test]
+fn a_recorded_scheduled_run_with_only_its_plan_job_is_not_measured_by_the_fix_items_reader() {
+    let shape = "inactive-app-schedule-plan-only";
+    assert_eq!(
+        run_json(shape, 9525)["conclusion"],
+        "success",
+        "the control: the recorded run's mark is green"
+    );
+    let mut f = serve(shape);
+    let why = super::nightly_hold::read(&mut client(&mut f), 9525).unwrap_err();
+    assert!(why.contains("debrief.yml ran no test job"), "{why}");
 }
 
 /// The red jobs of run 10023 and the first error the reader gives each (its failing step's own line), written down from the run's jobs and
@@ -1606,6 +1692,242 @@ fn a_recorded_plan_record_artifact_is_read_back_through_the_store() {
         }
         // Control: a commit the server has no run for is Missing, never a record.
         assert_eq!(store.get(&"0".repeat(40)), Load::Missing, "{}", a.name);
+    }
+}
+
+/// Decision 863 of 2026-12-22, on the recorded case: run 11612 landed a lockfile change on main 000be3611, whose landing run 11594 was
+/// green (11596 is the push that reused it). `plan-11612.json` is the plan of that diff, `plan-11612-wide.json` the plan from e0a7087c1,
+/// main's last complete run then, which the grade used before.
+#[test]
+fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach() {
+    use super::green::{LandingRepo, Runs, take_notices, touched_by_landing};
+    const NAME: &str = "landing-flaky-own-diff";
+    const MAIN: &str = "000be3611577f1dcdc416a109c14fd306d5fda52";
+    let recorded = |file: &str| -> Value { serde_json::from_slice(&std::fs::read(dir_of(NAME).join(file)).unwrap()).unwrap() };
+    struct Repo {
+        own: Value,
+    }
+    impl LandingRepo for Repo {
+        fn line(&self, sha: &str) -> Vec<String> {
+            if sha == MAIN { Vec::new() } else { vec![MAIN.to_string()] }
+        }
+        fn is_ancestor(&self, base: &str, _: &str) -> bool {
+            base == MAIN
+        }
+        fn plan(&self, base: &str, _: &str) -> Option<Touched> {
+            assert_eq!(base, MAIN, "the only range the landing needs");
+            Some(graded(&self.own))
+        }
+    }
+    fn graded(plan: &Value) -> Touched {
+        let mut t = Touched::from_plan(plan);
+        t.members = [("crates".to_string(), ["paddock-shell".to_string()].into())].into();
+        t
+    }
+    let sha = run_json(NAME, 11612)["head_sha"].as_str().unwrap().to_string();
+    let landing = |f: &mut Fake, touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>| {
+        verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, true, touched).0
+    };
+    let own = |f: &mut Fake, own: Value| {
+        let repo = Repo { own };
+        landing(f, &mut |c, s| {
+            let runs = Runs::read(c, "ci.yml").ok()?;
+            touched_by_landing(c, &runs, &repo, s, true)
+        })
+    };
+    // The grade as it was: from the last complete run, the older landings' changes reach paddock-shell.
+    let wide = recorded("plan-11612-wide.json");
+    let before = landing(&mut serve(NAME), &mut |_, _| Some(graded(&wide)));
+    assert!(
+        matches!(&before, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("paddock-shell changed")),
+        "{before:?}"
+    );
+    // Its own diff reaches no crate: a fix item, and the landing holds.
+    let mut f = serve(NAME);
+    let now = own(&mut f, recorded("plan-11612.json"));
+    match &now {
+        verdict::Verdict::GreenWithFixItems { run: 11612, items } => {
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(
+                items[0].measured.contains("000be3611") && items[0].measured.contains("run 11594 was green"),
+                "{items:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // Control: the same landing with paddock-shell in its own diff blocks, and says what it was measured from.
+    let mut touching = recorded("plan-11612.json");
+    touching["crates"] = json!(true);
+    touching["cargoOnly"] = json!(["crates"]);
+    touching["packages"]["crates"] = json!(["paddock-shell"]);
+    touching["gradePackages"]["crates"] = json!(["paddock-shell"]);
+    let blocked = own(&mut serve(NAME), touching);
+    assert!(
+        matches!(&blocked, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("paddock-shell changed") && reason.contains("000be3611")),
+        "{blocked:?}"
+    );
+    // Control: the same recording with main's landing run cancelled has no green base: today's base decides (none is recorded: all is reached).
+    let mut f = serve(NAME);
+    let mut runs = f.take_runs();
+    for r in runs.iter_mut().filter(|r| r["id"] == 11594) {
+        r["conclusion"] = json!("cancelled");
+    }
+    f.set_runs(runs);
+    let refused = own(&mut f, recorded("plan-11612.json"));
+    assert!(
+        matches!(&refused, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("cannot be bounded") && reason.contains("no commit of main below it is a base")),
+        "{refused:?}"
+    );
+    take_notices();
+}
+
+/// Decision 884 of 2026-12-22, on the real runs of the stuck base: landing 11526 (a smoke set for icons, tools and ui, base e0a7087c1)
+/// and the landings after it. The old rule refused 11526 and every landing after it took e0a7087c1; the new one moves the base with each.
+#[test]
+fn a_recorded_landing_of_its_own_diff_is_the_base_of_the_next_landing_and_the_old_rule_warns() {
+    use super::green::{BaseKind, Runs, find_landing_base_in};
+    const NAME: &str = "stuck-landing-base";
+    // Main's commits, newest first: the push runs of 11539, 11533, 11527 and 11517.
+    let line = ["629164afca", "11535ff347", "50d38554da", "e0a7087c13"].map(|short| {
+        let runs = serve(NAME).take_runs();
+        runs.iter()
+            .filter_map(|r| r["head_sha"].as_str())
+            .find(|s| s.starts_with(short))
+            .unwrap_or_else(|| panic!("no run of {short}"))
+            .to_string()
+    });
+    let search = |from: usize, old: bool| {
+        let mut f = serve(NAME);
+        let mut c = client(&mut f);
+        let runs = Runs::read(&mut c, "ci.yml").unwrap();
+        let t = Touched::default();
+        if old {
+            super::green::complete_search(&mut c, &runs, &line[from..], true, false, &mut |_, _, _| Some(t.clone()))
+        } else {
+            find_landing_base_in(&mut c, &runs, &line[from..], true, &mut |_, _, _| Some(t.clone()))
+        }
+    };
+    let short = |s: &Option<super::green::Base>| s.as_ref().map(|b| b.sha[..10].to_string());
+    // The dispatch of 11526 lands on e0a7087c1 (a complete landing, run 11512): both rules take it.
+    let (old, new) = (search(3, true), search(3, false));
+    assert_eq!(
+        (short(&old.base), short(&new.base)),
+        (Some("e0a7087c13".into()), Some("e0a7087c13".into()))
+    );
+    assert!(old.stale_warning().is_none() && new.stale_warning().is_none());
+    // The next landing lands on 50d38554d, whose landing run 11526 is green and ran its own diff.
+    let (old, new) = (search(2, true), search(2, false));
+    assert_eq!(short(&old.base).as_deref(), Some("e0a7087c13"), "the old rule skips it");
+    let w = old
+        .stale_warning()
+        .expect("the old rule warns from the first landing on top of 11526");
+    assert!(w.contains("1 landing old") && w.contains("11526") && w.contains("smoke set"), "{w}");
+    let base = new.base.as_ref().expect("a base");
+    assert_eq!((&base.sha[..10], base.run, base.kind()), ("50d38554da", 11526, BaseKind::Landing));
+    assert!(new.stale_warning().is_none(), "{:?}", new.refused);
+    // The landing after that is 11535ff34: its run 11530 failed and its push 11533 ran a narrowed set, no base. The new rule takes 50d38554d
+    // and says so; the old rule takes e0a7087c1 and says that two landings are refused.
+    let (old, new) = (search(1, true), search(1, false));
+    assert_eq!(short(&old.base).as_deref(), Some("e0a7087c13"), "the old base never moves");
+    assert!(old.stale_warning().expect("the old rule warns").contains("2 landings old"));
+    assert_eq!(
+        (short(&new.base).as_deref(), new.refused.len()),
+        (Some("50d38554da"), 1),
+        "{:?}",
+        new.refused
+    );
+    assert!(new.stale_warning().expect("one landing old").contains("1 landing old"));
+    // The newest landing, 629164afc (run 11536, the push 11539 reused it): the new base is its own commit, the old one is still e0a7087c1.
+    let (old, new) = (search(0, true), search(0, false));
+    assert_eq!(short(&old.base).as_deref(), Some("e0a7087c13"));
+    assert!(old.stale_warning().expect("the old rule warns").contains("3 landings old"));
+    assert_eq!(
+        (short(&new.base).as_deref(), new.refused.len()),
+        (Some("629164afca"), 0),
+        "{:?}",
+        new.refused
+    );
+    assert!(new.stale_warning().is_none());
+}
+
+/// The landing 11652 of 2026-12-22, on the real runs: main was at f6d835f0d, whose landing run 11644 was green (11647 reused it);
+/// a manual whole-tree dispatch 11651 of the same commit, newer, was unfinished when 11652 was graded and then went red on tests the landing
+/// never ran. The FLAKY grade of a landing takes its base through the planner's search (`green::find_landing_base_with`): an unfinished
+/// manual dispatch is passed over while the landing run is green, a finished red one decides (the commit is no base). `plan-<run>.json` is the plan of the landing's own diff from
+/// f6d835f0d, `plan-<run>-wide.json` the plan from e0a7087c1, which the grade used before.
+#[test]
+fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_the_grade() {
+    use super::green::{LandingRepo, Runs, touched_by_landing};
+    const NAME: &str = "later-manual-run-same-commit";
+    let main = run_json(NAME, 11644)["head_sha"].as_str().unwrap().to_string();
+    let recorded = |file: &str| -> Value { serde_json::from_slice(&std::fs::read(dir_of(NAME).join(file)).unwrap()).unwrap() };
+    struct Repo {
+        main: String,
+        own: Value,
+        wide: Value,
+    }
+    impl LandingRepo for Repo {
+        fn line(&self, _: &str) -> Vec<String> {
+            vec![self.main.clone()]
+        }
+        fn is_ancestor(&self, base: &str, _: &str) -> bool {
+            base == self.main
+        }
+        fn plan(&self, base: &str, _: &str) -> Option<Touched> {
+            Some(Touched::from_plan(if base == self.main { &self.own } else { &self.wide }))
+        }
+    }
+    for run in [11652u64] {
+        let sha = run_json(NAME, run)["head_sha"].as_str().unwrap().to_string();
+        let repo = Repo {
+            main: main.clone(),
+            own: recorded(&format!("plan-{run}.json")),
+            wide: recorded(&format!("plan-{run}-wide.json")),
+        };
+        // 11651 as it was while 11652 was graded (still going): passed over, the landing run 11644 is the evidence.
+        let mut f = serve(NAME);
+        let mut listed = f.take_runs();
+        for r in listed.iter_mut().filter(|r| r["id"] == 11651) {
+            r["status"] = json!("in_progress");
+            r["conclusion"] = json!("");
+        }
+        f.set_runs(listed);
+        let grade = |f: &mut Fake| {
+            verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, true, &mut |c, s| {
+                let runs = Runs::read(c, "ci.yml").ok()?;
+                touched_by_landing(c, &runs, &repo, s, true)
+            })
+            .0
+        };
+        match grade(&mut f) {
+            verdict::Verdict::GreenWithFixItems { run: r, items } if r == run => {
+                assert!(items.iter().all(|i| i.measured.contains("11644")), "run {run}: {items:?}");
+            }
+            other => panic!("run {run}, manual run going: {other:?}"),
+        }
+        // 11651 as it ended (red): a finished red decides whether the commit is a base, so main's commit is no base, the grade falls back to
+        // the wide base and the FLAKY test of a touched package blocks. Nothing is hidden: the red run stays the decision of the commit.
+        let got = grade(&mut serve(NAME));
+        assert!(
+            matches!(&got, verdict::Verdict::Red { run: Some(r), .. } if *r == run),
+            "run {run}: {got:?}"
+        );
+        // A red the landing run does not hide: with the landing run 11644 itself red, nothing under it is a base, and the FLAKY test blocks.
+        let mut f = serve(NAME);
+        let mut listed = f.take_runs();
+        for r in listed.iter_mut().filter(|r| r["id"] == 11644) {
+            r["conclusion"] = json!("failure");
+        }
+        f.set_runs(listed);
+        let got = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &sha, None, true, &mut |c, s| {
+            let runs = Runs::read(c, "ci.yml").ok()?;
+            touched_by_landing(c, &runs, &repo, s, true)
+        })
+        .0;
+        assert!(
+            matches!(&got, verdict::Verdict::Red { run: Some(r), .. } if *r == run),
+            "run {run}: {got:?}"
+        );
     }
 }
 
