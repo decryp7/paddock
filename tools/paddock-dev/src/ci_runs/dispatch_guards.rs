@@ -8,8 +8,8 @@
 //!   which is logged.
 //! - **green-main**: a train dispatch (a failed-only round of a train already in CI excepted) reads the newest finished nightly on main
 //!   and the newest finished push run of ci.yml on main and sorts their failed jobs with [`active_apps::classify_nightly`] under the
-//!   active set of each run's commit: a failure of the foundation or an active app refuses (the jobs and the next step are named); a
-//!   failure of an inactive app is printed as that app's fix item and does not refuse. The override is `--red-main-anyway "<reason>"`
+//!   active set of each run's commit: a failure of the foundation or an app those runs answer for refuses (the jobs and the next step are named); a
+//!   failure of another inactive app is printed as that app's fix item and does not refuse. The override is `--red-main-anyway "<reason>"`
 //!   (a train that carries the fix), logged.
 //!
 //! Both start report-only (ER-41): they print what they would refuse as a `::warning::` and the dispatch goes on, until their first
@@ -430,9 +430,15 @@ pub fn check_train(
             read_main(&mut client)
         };
         let green = match main {
-            Ok((nightly, push)) => green_main(nightly.as_ref(), push.as_ref(), &apps, now_ms, &mut |sha| {
-                active_at_remote(http, server, repo, token, sha, &apps)
-            }),
+            Ok((nightly, push)) => match demos_in(root) {
+                Ok(demos) => green_main(nightly.as_ref(), push.as_ref(), &apps, now_ms, &mut |sha| {
+                    answered_at_remote(http, server, repo, token, sha, &apps, &demos)
+                }),
+                Err(e) => GreenMain {
+                    finding: Finding::NotMeasured(format!("the demo apps cannot be read: {e}")),
+                    fix_items: BTreeMap::new(),
+                },
+            },
             Err(e) => GreenMain {
                 finding: Finding::NotMeasured(format!("main's runs cannot be read: {e}")),
                 fix_items: BTreeMap::new(),
@@ -733,14 +739,16 @@ pub struct GreenMain {
     pub fix_items: BTreeMap<String, Vec<String>>,
 }
 
-/// The green-main guard over main's newest finished nightly and push run at `now_ms`. `active_at(sha)` is the active set at a commit.
+/// The green-main guard over main's newest finished nightly and push run at `now_ms`. `answered_at(sha)` are the apps main's runs of a commit
+/// answer for ([`active_apps::answered_at`]: the active ones, and the demos while that commit's set has them in the nightly, so a red demo
+/// refuses here exactly when its nightly planned it and can hold a landing in [`super::nightly_hold`]).
 /// A nightly older than [`NIGHTLY_MAX_AGE_MS`] (or of unknown age) speaks for an older main: not measured.
 pub fn green_main(
     nightly: Option<&MainRun>,
     push: Option<&MainRun>,
     apps: &BTreeSet<String>,
     now_ms: f64,
-    active_at: &mut dyn FnMut(&str) -> Result<BTreeSet<String>, String>,
+    answered_at: &mut dyn FnMut(&str) -> Result<BTreeSet<String>, String>,
 ) -> GreenMain {
     let mut fix_items: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let (Some(nightly), Some(push)) = (nightly, push) else {
@@ -768,7 +776,7 @@ pub fn green_main(
     // The runs read with no blocking job, named apart in a refusal so a green run is never read as a red one (train ba's landing).
     let mut green = Vec::new();
     for (kind, run) in [("nightly", nightly), ("push", push)] {
-        let active = match active_at(&run.sha) {
+        let answered_for = match answered_at(&run.sha) {
             Ok(a) => a,
             Err(e) => {
                 return GreenMain {
@@ -782,7 +790,7 @@ pub fn green_main(
             }
         };
         let pairs: Vec<(String, String)> = run.failed.iter().map(|j| (run.workflow.clone(), j.clone())).collect();
-        let red = active_apps::classify_nightly(&pairs, &active, apps, &run.expected);
+        let red = active_apps::classify_nightly(&pairs, &answered_for, apps, &run.expected);
         if red.blocking.is_empty() {
             green.push(format!("{kind} run {} ({})", run.id, short(&run.sha)));
         }
@@ -803,11 +811,11 @@ pub fn green_main(
         short(&push.sha)
     );
     let finding = if blocking.is_empty() {
-        Finding::Pass(format!("{seen}: green in the foundation and the active apps"))
+        Finding::Pass(format!("{seen}: green in the foundation and the apps they answer for"))
     } else {
         Finding::Refuse {
             why: format!(
-                "main is red in the foundation or an active app: {}{}",
+                "main is red in the foundation or an app its nightly plans: {}{}",
                 blocking.join("; "),
                 if green.is_empty() {
                     String::new()
@@ -843,14 +851,6 @@ pub fn failed_jobs(jobs: &[TimedJob]) -> Vec<String> {
     out.into_iter().map(|(_, n)| n).collect()
 }
 
-/// Whether a finished nightly measured anything: a job other than its gates ran to a success or a failure (a night the gate skipped
-/// measured nothing: main unchanged since the last green nightly, or a train in CI).
-pub(super) fn measured(jobs: &[TimedJob]) -> bool {
-    jobs.iter()
-        .filter(|j| !j.name.starts_with("gate") && !j.name.starts_with("installers gate"))
-        .any(|j| matches!(j.outcome, JobOutcome::Passed | JobOutcome::Failed))
-}
-
 /// How many pages of 50 runs the readers look through at most.
 pub(super) const PAGES: u32 = 4;
 /// How many finished nightlies that measured nothing are passed over at most.
@@ -860,79 +860,103 @@ pub(super) fn on_branch(r: &RunInfo, branch: &str) -> bool {
     r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref()) == branch
 }
 
-/// The newest finished nightly on main that measured something, and the newest finished push run of ci.yml on main, with their failed
-/// jobs. A cancelled run is passed over (it measured nothing whole).
-pub fn read_main(client: &mut Client) -> Result<(Option<MainRun>, Option<MainRun>), String> {
-    let mut nightly = None;
-    let mut push = None;
+/// Whether a finished run on main says anything (a cancelled one measured nothing whole).
+fn speaks(r: &RunInfo) -> bool {
+    on_branch(r, "main") && r.finished() && !matches!(r.conclusion.as_str(), "cancelled" | "skipped")
+}
+
+/// The night that speaks for main, with its jobs: the newest finished run of nightly.yml on main (a scheduled one when `scheduled`) that
+/// tested something ([`super::tested`]). A night its gate ended is passed over, so it never clears the red night before it; when it has a red
+/// job all the same (the audit does not wait for the gate) and the night behind it is green, it is the one that speaks. `Ok(None)`: none among
+/// the newest runs. A night whose record cannot be read is an error, never green and never passed over (ER-33).
+pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Option<(RunInfo, Vec<TimedJob>)>, String> {
+    use super::tested::{Tested, of_run};
+    let mut ended_red = None;
     let mut skipped = 0;
-    'pages: for page in 1..=PAGES {
+    for page in 1..=PAGES {
         let p = client.runs_page_where(page, "branch=main")?;
         let n = p.runs.len();
         for r in p.runs {
-            if !on_branch(&r, "main") || !r.finished() || matches!(r.conclusion.as_str(), "cancelled" | "skipped") {
-                continue;
-            }
-            let want_nightly = nightly.is_none() && super::nightly_hold::is_a_night(r.workflow()) && skipped < SKIPPED_NIGHTS;
-            let want_push = push.is_none() && r.workflow() == "ci.yml" && r.event == "push";
-            if !want_nightly && !want_push {
+            if !speaks(&r) || !super::nightly_hold::is_a_night(r.workflow()) || (scheduled && r.event != "schedule") {
                 continue;
             }
             let jobs = client.timed_jobs(r.id)?.ok_or_else(|| format!("run {} has no job list", r.id))?;
-            if want_nightly && !measured(&jobs) {
-                skipped += 1;
-                continue;
+            let red = !failed_jobs(&jobs).is_empty();
+            if of_run(client, &r, &jobs).map_err(|e| format!("what run {} tested is not measured: {e}", r.id))? != Tested::Nothing {
+                return Ok(if red { Some((r, jobs)) } else { ended_red.or(Some((r, jobs))) });
             }
-            let failed = failed_jobs(&jobs);
-            let expected = if failed.is_empty() {
-                crate::run_scope::ExpectedMap::new()
-            } else {
-                super::verdict::run_expected(client, &jobs)
-            };
-            let run = MainRun {
-                id: r.id,
-                workflow: r.workflow().to_string(),
-                sha: r.head_sha.clone(),
-                failed,
-                expected,
-                created_ms: super::time::ts(&r.created_at),
-            };
-            if want_nightly {
-                nightly = Some(run);
-            } else {
-                push = Some(run);
+            if red && ended_red.is_none() {
+                ended_red = Some((r, jobs));
             }
-            if nightly.is_some() && push.is_some() {
-                break 'pages;
+            skipped += 1;
+            if skipped >= SKIPPED_NIGHTS {
+                return Ok(ended_red);
             }
         }
         if n < 50 {
             break;
         }
     }
-    Ok((nightly, push))
+    Ok(ended_red)
 }
 
-/// The active apps at `sha`, read from the server (`raw/docs/ci-active-apps.toml?ref=<sha>`, a 404 is "no file": every app).
-pub fn active_at_remote(
+/// The night that speaks for main ([`newest_night`]) and the newest finished push run of ci.yml on main, with their failed jobs.
+pub fn read_main(client: &mut Client) -> Result<(Option<MainRun>, Option<MainRun>), String> {
+    let nightly = newest_night(client, false)?;
+    let mut push = None;
+    for page in 1..=PAGES {
+        let p = client.runs_page_where(page, "branch=main")?;
+        let n = p.runs.len();
+        push = p
+            .runs
+            .into_iter()
+            .find(|r| speaks(r) && r.workflow() == "ci.yml" && r.event == "push");
+        if push.is_some() || n < 50 {
+            break;
+        }
+    }
+    let push = match push {
+        Some(r) => {
+            let jobs = client.timed_jobs(r.id)?.ok_or_else(|| format!("run {} has no job list", r.id))?;
+            Some((r, jobs))
+        }
+        None => None,
+    };
+    let mut of = |found: Option<(RunInfo, Vec<TimedJob>)>| {
+        found.map(|(r, jobs)| {
+            let failed = failed_jobs(&jobs);
+            let expected = if failed.is_empty() {
+                crate::run_scope::ExpectedMap::new()
+            } else {
+                super::verdict::run_expected(client, &jobs)
+            };
+            MainRun {
+                id: r.id,
+                workflow: r.workflow().to_string(),
+                sha: r.head_sha.clone(),
+                failed,
+                expected,
+                created_ms: super::time::ts(&r.created_at),
+            }
+        })
+    };
+    Ok((of(nightly), of(push)))
+}
+
+/// The apps main's runs of `sha` answer for, read from the server (`raw/docs/ci-active-apps.toml?ref=<sha>`, a 404 is "no file": every app).
+pub fn answered_at_remote(
     http: &mut dyn Http,
     server: &str,
     repo: &str,
     token: &str,
     sha: &str,
     apps: &BTreeSet<String>,
+    demos: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>, String> {
-    let url = format!(
-        "{}/api/v1/repos/{repo}/raw/{}?ref={sha}",
-        server.trim_end_matches('/'),
-        encode_path(active_apps::FILE)
-    );
-    let text = match http.get_text(&url, token) {
-        Ok(t) => Ok(Some(t)),
-        Err(e) if e.contains("error: 404") || e.contains("HTTP 404") => Ok(None),
-        Err(e) => Err(format!("{} at {} cannot be read: {e}", active_apps::FILE, short(sha))),
-    };
-    active_apps::active_at(apps, &|_| text.clone())
+    let text = Client::new(http, server, repo, token)
+        .file_at(sha, active_apps::FILE)
+        .map_err(|e| format!("{} at {} cannot be read: {e}", active_apps::FILE, short(sha)));
+    active_apps::answered_at(apps, demos, &|_| text.clone())
 }
 
 /// The train's runs of `workflow` on `branch`, newest first, down to and including its last finished full run; each run's kind read
@@ -987,6 +1011,11 @@ pub fn takes_since_run(workflow: &str, read: ReadWorkflow<'_>) -> bool {
     read(workflow)
         .and_then(|text| paddock_ci_config::jobs::triggers(&text).ok())
         .is_some_and(|t| t.takes_input("since_run"))
+}
+
+/// The demos of the checkout at `root` ([`super::rule54::bundle_capable`], the one reader of the contracts for it).
+pub fn demos_in(root: &std::path::Path) -> Result<BTreeSet<String>, String> {
+    super::rule54::bundle_capable(&super::rule54::Checkout(root.to_path_buf()))
 }
 
 /// The apps of the checkout at `root` (`apps/<app>/paddock.ci.json`).

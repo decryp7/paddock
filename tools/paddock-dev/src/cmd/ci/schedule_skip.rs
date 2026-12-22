@@ -30,7 +30,7 @@ pub(crate) struct Args {
     #[arg(long, default_value_t = 36.0)]
     max_gap_hours: f64,
     /// The app whose own workflow this is (`debrief` for debrief.yml): a scheduled run ends early while the app is not in
-    /// docs/ci-active-apps.toml's `active`. The nightly names none: it runs every app.
+    /// docs/ci-active-apps.toml's `active`. The nightly names none.
     #[arg(long)]
     app: Option<String>,
     /// Decide for any event, as for a schedule, with no bound by the workflow's history: a run that is not scheduled and yields to trains

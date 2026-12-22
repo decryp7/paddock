@@ -247,8 +247,9 @@ pub enum Rule54Fact {
 /// counts it apart).
 pub fn inactive_reason(app: &str) -> String {
     format!(
-        "{}: {app} is not an active app; its own build checks run in the nightly (and in `./dev check --pre-push --all-apps`)",
-        inactive_label()
+        "{}: {app} is not an active app; its own build checks are run by {} (and by `./dev check --pre-push --all-apps`)",
+        inactive_label(),
+        crate::active_apps::tested_by(None)
     )
 }
 
