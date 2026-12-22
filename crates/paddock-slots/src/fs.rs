@@ -13,17 +13,34 @@ pub struct FsLocks {
 }
 
 /// A held slot: dropping it unlocks and closes both files ([`HeldLock`]: a program being spawned at that moment holds a copy of
-/// the descriptors and would otherwise keep the slot held, user decision 747).
+/// the descriptors and would otherwise keep the slot held, user decision 747). `sN.live` goes first and `sN.lock` last: the
+/// moment an acquirer can take `sN.lock`, the old holder's `sN.live` is already free, so the new holder never waits for a holder
+/// that is still being dropped (the other order left a window the length of a descheduling, and a loaded Windows runner made it
+/// 5 s: `LiveBusy`, run 11651).
 #[derive(Debug)]
 pub struct FsGuard {
+    /// `sN.live`, locked exclusively for as long as the slot is held: what a status probe looks at.
+    live: Option<HeldLock>,
     /// `sN.lock`; read on Unix to tell that the file is still the one held ([`FsGuard::lock_intact`]).
     #[cfg_attr(not(unix), allow(dead_code))]
-    lock: HeldLock,
-    /// `sN.live`, locked exclusively for as long as the slot is held: what a status probe looks at.
-    _live: HeldLock,
+    lock: Option<HeldLock>,
+}
+
+impl Drop for FsGuard {
+    fn drop(&mut self) {
+        self.end(|| ());
+    }
 }
 
 impl FsGuard {
+    /// Lets go of the slot: `sN.live` first, then `between`, then `sN.lock` (the one order, see the type). `between` is the seam a
+    /// test looks through.
+    fn end(&mut self, between: impl FnOnce()) {
+        drop(self.live.take());
+        between();
+        drop(self.lock.take());
+    }
+
     /// The lock file at `path` is still the file this guard holds (the same device and inode on Unix; elsewhere: it exists, since
     /// Windows does not delete an open file). An old job's cache cleanup that deleted the file leaves the holder with a lock on a
     /// file no one else can see, and a new holder would then take "the same" slot on a new file.
@@ -31,7 +48,10 @@ impl FsGuard {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            match (self.lock.file().metadata(), std::fs::metadata(path)) {
+            let Some(lock) = &self.lock else {
+                return false;
+            };
+            match (lock.file().metadata(), std::fs::metadata(path)) {
                 (Ok(held), Ok(now)) => held.dev() == now.dev() && held.ino() == now.ino(),
                 _ => false,
             }
@@ -237,7 +257,10 @@ impl SlotLocks for FsLocks {
                 waited_ms: u64::try_from(self.live_grace.as_millis()).unwrap_or(u64::MAX),
             });
         };
-        Ok(Some(FsGuard { lock, _live: live }))
+        Ok(Some(FsGuard {
+            lock: Some(lock),
+            live: Some(live),
+        }))
     }
 
     fn is_held(&self, id: SlotId) -> Result<bool, SlotError> {
@@ -317,6 +340,29 @@ mod tests {
         paddock_testkit::lock::await_free("the slot is not left locked by the failed take", || {
             locks.try_lock(s1).unwrap().is_none()
         });
+    }
+
+    /// The cause of run 11651: while the old holder is being dropped, an acquirer that can already take `sN.lock` must find
+    /// `sN.live` free, so its take never waits (a wait here was 5 s and `LiveBusy` on a loaded runner). The seam stops the drop
+    /// between its two unlocks: no thread, no sleep, no timing, the same on every run.
+    #[test]
+    fn a_slot_whose_lock_can_be_taken_has_its_live_file_free_already() {
+        let dir = tempfile::tempdir().unwrap();
+        let locks = FsLocks::new(dir.path()).with_live_grace(Duration::ZERO);
+        let s1 = SlotId::new(1).unwrap();
+        let mut old = locks.try_lock(s1).unwrap().unwrap();
+        let mut seen = None;
+        old.end(|| {
+            let live_free = locks.live_probe(s1).unwrap().is_some();
+            seen = Some((live_free, locks.try_lock(s1)));
+        });
+        // Between the two unlocks `sN.live` is free already, and the next holder either finds the lock still held (nobody let in)
+        // or gets the slot whole: it never meets the old holder's live file.
+        let (live_free, next) = seen.expect("the seam ran");
+        assert!(live_free, "sN.live is let go before sN.lock");
+        if let Err(e) = next {
+            panic!("the next holder met the old holder's live file: {e}");
+        }
     }
 
     /// A status probe in flight (it has `sN.live` locked shared) leaves the lock acquirers contend on alone: no sleep, no timing.
