@@ -1,0 +1,19 @@
+2026-12-21T19:49:51.5170138Z Job: gitleaks
+2026-12-21T19:49:52.1065898Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T19:53:03.6589503Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-21T19:53:03.6795421Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-21T19:53:03.7116855Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-21T19:53:03.8457210Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-21T19:53:04.3732493Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "613bd9b74413d143aa269af7ee5f2ffc2e72f6a0"
+2026-12-21T19:53:04.8880929Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-613bd9b74413d143aa269af7ee5f2ffc2e72f6a0"
+2026-12-21T19:53:05.4536179Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-613bd9b74413d143aa269af7ee5f2ffc2e72f6a0"
+2026-12-21T19:53:05.6964617Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-21T19:53:06.0596150Z ::group::Run ./.gitea/actions/gitleaks
+2026-12-21T19:53:06.0739964Z ::group::Run set -euo pipefail
+2026-12-21T19:53:13.1298134Z ::group::Run ./.gitea/actions/job-record
+2026-12-21T19:53:13.1432613Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-21T19:53:13.6659906Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-21T19:53:14.7455269Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-21T19:53:15.7985531Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T19:53:15.7986883Z Cleaning up container for job gitleaks (secret scan)
+2026-12-21T19:53:18.4258907Z Job succeeded

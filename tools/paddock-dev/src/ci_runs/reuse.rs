@@ -148,7 +148,14 @@ pub fn decide_with(
         current,
         scope,
         &mut |tips| super::green::main_line(root, sha, false, before, tips),
-        &mut |c, s| super::green::touched_in(c, workflow, root, s, scope, None),
+        // The pushed commit is graded as the landing it was; the candidates of the push's own base are not (the planner reads them so).
+        &mut |c, s| {
+            if s == sha {
+                super::green::landing_touched_in(c, workflow, root, s, scope)
+            } else {
+                super::green::touched_in(c, workflow, root, s, scope, None)
+            }
+        },
         &mut |from, base| super::green::diff_covers(root, from, base, sha),
     )
 }

@@ -23,13 +23,21 @@ async function pointAt(page: Page, button: Locator): Promise<void> {
   await page.mouse.move(x + width / 2, y + height / 2, { steps: 4 });
 }
 
-async function checkCluster(page: Page, container: Locator, name: string): Promise<void> {
+/** A cluster is checked in PARTS tests, part k taking the actions i with i % PARTS = k: a test's time is then bounded by a quarter of the
+ *  cluster, whatever its size (a 22-action table took 31 to 60 s alone, about 1.4 s an action, mostly the 500 ms tooltip delay). */
+const PARTS = 4;
+type Part = { index: number };
+function clusterTest(title: string, body: (page: Page, part: Part) => Promise<void>): void {
+  for (let index = 0; index < PARTS; index++) test(`${title} (part ${index + 1} of ${PARTS})`, ({ page }) => body(page, { index }));
+}
+
+async function checkCluster(page: Page, container: Locator, name: string, part: Part): Promise<void> {
   const actions = container.locator(ACTIONS);
   await expect(actions.first(), `${name}: has actions`).toBeAttached();
   const count = await actions.count();
   expect(count, `${name}: has actions`).toBeGreaterThan(0);
   const tip = page.locator('.mat-mdc-tooltip');
-  for (let i = 0; i < count; i++) {
+  for (let i = part.index; i < count; i += PARTS) {
     await test.step(`${name}: action ${i}`, async () => {
       const button = actions.nth(i);
       await button.scrollIntoViewIfNeeded();
@@ -39,11 +47,20 @@ async function checkCluster(page: Page, container: Locator, name: string): Promi
       // The tooltip is shown once it is visible with this button's name; both retry until then.
       await expect(tip.first(), `${name}: "${label}" shows a tooltip`).toBeVisible();
       await expect(tip.first(), `${name}: the tooltip of "${label}" is its name`).toHaveText(label);
-      const tipBox = (await tip.first().boundingBox())!;
-      const own = (await button.boundingBox())!;
+      // One read of every box in one page turn (the tooltip's and every action's, in one coordinate frame): a box per action
+      // from the test side was one round trip per pair, so a cluster of n actions cost n squared and a large one ran out of
+      // its 60 s under load.
+      const { tipBox, boxes } = await actions.evaluateAll((els, tipSelector) => {
+        const rect = (e: Element) => {
+          const r = e.getBoundingClientRect();
+          return { x: r.x, y: r.y, width: r.width, height: r.height };
+        };
+        return { tipBox: rect(document.querySelector(tipSelector)!), boxes: els.map(rect) };
+      }, '.mat-mdc-tooltip');
+      const own = boxes[i];
       for (let j = 0; j < count; j++) {
         if (j === i) continue;
-        const other = (await actions.nth(j).boundingBox())!;
+        const other = boxes[j];
         expect(overlaps(tipBox, other), `${name}: the tooltip of action ${i} (${JSON.stringify(own)}) must not cover action ${j} (${JSON.stringify(other)}); tooltip ${JSON.stringify(tipBox)}`).toBe(false);
       }
       await page.mouse.move(0, 0);
@@ -52,60 +69,60 @@ async function checkCluster(page: Page, container: Locator, name: string): Promi
   }
 }
 
-/** One test per cluster: each has its own 60 s, so a loaded engine slows one cluster, never the whole page. */
+/** Four tests per cluster, each with its own 60 s, so a loaded engine slows one part of one cluster, never the whole page. */
 test.describe('row-action tooltips', () => {
-  test('counters: search results', async ({ page }) => {
+  clusterTest('counters: search results', async (page, part) => {
     await page.goto(url('/counters'));
     await page.getByRole('searchbox', { name: 'Search counters' }).fill('bytes');
     const results = page.getByRole('list', { name: 'Search results' });
     await expect(results).toBeVisible();
-    await checkCluster(page, results, 'counters search results');
+    await checkCluster(page, results, 'counters search results', part);
   });
 
-  test('counters: charted table and pinned list', async ({ page }) => {
+  clusterTest('counters: charted table and pinned list', async (page, part) => {
     await page.goto(url('/counters'));
     await page.getByRole('searchbox', { name: 'Search counters' }).fill('bytes');
     const results = page.getByRole('list', { name: 'Search results' });
     await expect(results).toBeVisible();
     for (const n of [/^Chart Bytes Received \(en0\)/, /^Chart Bytes Sent \(en0\)/]) await results.getByRole('button', { name: n }).click();
-    await checkCluster(page, page.getByRole('grid', { name: 'Charted counters' }), 'counters charted table');
-    await checkCluster(page, page.getByRole('list', { name: 'Pinned counters' }), 'counters pinned list');
+    await checkCluster(page, page.getByRole('grid', { name: 'Charted counters' }), 'counters charted table', part);
+    await checkCluster(page, page.getByRole('list', { name: 'Pinned counters' }), 'counters pinned list', part);
   });
 
-  test('alarms: active rows', async ({ page }) => {
+  clusterTest('alarms: active rows', async (page, part) => {
     await page.goto(url('/alarms'));
     await expect(page.getByRole('button', { name: /Acknowledge all/ })).toBeVisible();
-    await checkCluster(page, page.getByRole('grid', { name: 'Open alarms' }), 'alarms active');
+    await checkCluster(page, page.getByRole('grid', { name: 'Open alarms' }), 'alarms active', part);
   });
 
-  test('alarms: custom rules', async ({ page }) => {
+  clusterTest('alarms: custom rules', async (page, part) => {
     await page.goto(url('/alarms'));
     await page.getByRole('tab', { name: 'Rules' }).click();
-    await checkCluster(page, page.getByRole('grid', { name: 'Custom alert rules' }), 'custom rules');
+    await checkCluster(page, page.getByRole('grid', { name: 'Custom alert rules' }), 'custom rules', part);
   });
 
-  test('network: connections', async ({ page }) => {
+  clusterTest('network: connections', async (page, part) => {
     await page.goto(url('/network'));
     const grid = page.getByRole('treegrid', { name: 'Connections' });
     await expect(grid.getByRole('row', { name: /Google Chrome/ }).first()).toBeVisible();
-    await checkCluster(page, grid, 'network connections');
+    await checkCluster(page, grid, 'network connections', part);
   });
 
-  test('network: listeners', async ({ page }) => {
+  clusterTest('network: listeners', async (page, part) => {
     await page.goto(url('/network'));
     await page.getByRole('radio', { name: 'Listening' }).click();
-    await checkCluster(page, page.getByRole('treegrid', { name: 'Listening ports' }), 'network listeners');
+    await checkCluster(page, page.getByRole('treegrid', { name: 'Listening ports' }), 'network listeners', part);
   });
 
-  test('issues', async ({ page }) => {
+  clusterTest('issues', async (page, part) => {
     await page.goto(url('/issues'));
     const issues = page.getByRole('treegrid', { name: 'Issues', exact: true });
     await issues.getByRole('row', { name: /Safari/ }).first().click();
-    await checkCluster(page, issues, 'issues');
+    await checkCluster(page, issues, 'issues', part);
   });
 
-  test('maintenance windows', async ({ page }) => {
+  clusterTest('maintenance windows', async (page, part) => {
     await page.goto(url('/extras?tab=maintenance'));
-    await checkCluster(page, page.getByRole('list', { name: 'Windows' }), 'maintenance windows');
+    await checkCluster(page, page.getByRole('list', { name: 'Windows' }), 'maintenance windows', part);
   });
 });

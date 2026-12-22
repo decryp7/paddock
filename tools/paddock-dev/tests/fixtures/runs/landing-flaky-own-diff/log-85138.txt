@@ -1,0 +1,41 @@
+2026-12-21T23:18:22.1415854Z Job: bundle
+2026-12-21T23:18:22.3177806Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T23:22:32.8767435Z ::group::Run if not exist "%25ProgramFiles%25\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+2026-12-21T23:22:32.9443584Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-21T23:22:32.9537007Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-21T23:22:32.9589898Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-21T23:22:32.9626537Z ::group::Run bash "C:\gitea-runner\work\bdd88bae8bb7a6e7\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-21T23:22:33.6986758Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-21T23:22:33.9811731Z ::group::Run bash "C:\gitea-runner\work\bdd88bae8bb7a6e7\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-21T23:22:45.3650385Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T23:22:45.3705429Z ::group::Run bash "C:\gitea-runner\work\bdd88bae8bb7a6e7\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T23:22:56.0592954Z ::group::Run dir="$(bash conformance/ci/kit.sh isolation path target "$APP")"
+2026-12-21T23:23:04.3308517Z ::group::Run ./.gitea/actions/build-env
+2026-12-21T23:23:04.3596435Z ::group::Run bash "C:\gitea-runner\work\bdd88bae8bb7a6e7\hostexecutor/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-21T23:23:06.9630122Z ::group::Run echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+2026-12-21T23:23:07.6668591Z ::group::Run dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+2026-12-21T23:23:07.7775431Z ::group::Run if [[ -z $toolchain ]]; then
+2026-12-21T23:23:07.9789719Z ::group::Run echo CARGO_HOME=${CARGO_HOME:-"$USERPROFILE\.cargo"} >> $GITHUB_ENV
+2026-12-21T23:23:08.1281928Z ::group::Run if ! command -v rustup &>/dev/null; then
+2026-12-21T23:23:08.3963492Z ::group::Run set -f  # split targets and components on commas and whitespace, without glob expansion
+2026-12-21T23:23:09.6769771Z ::group::Run rustup default "$toolchain" --force-non-host
+2026-12-21T23:23:10.0348940Z ::group::Run DATE=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')
+2026-12-21T23:23:10.7195464Z ::group::Run if [ -z "${CARGO_INCREMENTAL+set}" ]; then
+2026-12-21T23:23:10.9233923Z ::group::Run if [ -z "${CARGO_TERM_COLOR+set}" ]; then
+2026-12-21T23:23:11.0974159Z ::group::Run # implemented in 1.66, stabilized in 1.68, made default in 1.70
+2026-12-21T23:23:11.5718807Z ::group::Run # https://gitea.invalid/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
+2026-12-21T23:23:11.8706485Z ::group::Run rustc +"$toolchain" --version --verbose
+2026-12-21T23:23:12.5048908Z ::group::Run want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml) || want=
+2026-12-21T23:23:13.6107966Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+2026-12-21T23:30:39.5299892Z ::group::Run ./.gitea/actions/sidecar-self-test
+2026-12-21T23:30:39.5335729Z ::group::Run set -euo pipefail
+2026-12-21T23:30:39.5335729Z   TIMEOUT: 30000
+2026-12-21T23:30:39.8444007Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T23:30:39.8466907Z ::group::Run bash "C:\gitea-runner\work\bdd88bae8bb7a6e7\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T23:30:41.3143195Z ::group::Run ./.gitea/actions/job-record
+2026-12-21T23:30:41.3160635Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-21T23:30:42.7428493Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-21T23:30:43.2205171Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-21T23:30:47.5648790Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T23:30:47.5648790Z Cleaning up container for job bundle shell-demo (windows-latest)
+2026-12-21T23:31:04.8261465Z Job succeeded
