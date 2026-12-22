@@ -10,7 +10,7 @@
     },
     "script-phase": {
       "ms": 20000,
-      "applies": "the limit a conformance node:test gives a step it makes hang on purpose (PADDOCK_STABLE_WORKSPACE_TIMEOUT of stable-workspace.sh, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH of kept-clone, SIDECAR_TIMEOUT of macos-verify-bundle.sh): a limit bounds every phase, so it must stay above the slowest healthy one; read through conformance/test/helpers.mjs, and ui/projects/paddock-e2e/src/limits.test.ts fails on a literal number",
+      "applies": "the limit a conformance node:test gives a step it makes hang on purpose (PADDOCK_STABLE_WORKSPACE_TIMEOUT of stable-workspace.sh: one limit that bounds every phase): a limit bounds every phase, so it must stay above the slowest healthy one; read through conformance/test/helpers.mjs, and ui/projects/paddock-e2e/src/limits.test.ts fails on a literal number",
       "measured": "healthy phases of the fixture logged 0 to 1 s (whole seconds) on a loaded Mac, and a 2 s limit ended a healthy phase on a busy runner (train bl)",
       "basis": "docs/benchmarks.md, 2026-12-12, hang-detector limits",
       "reads": "conformance/test/ci-actions.test.mjs"
