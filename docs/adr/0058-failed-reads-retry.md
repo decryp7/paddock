@@ -192,6 +192,7 @@ the reason, and a temporary opt-out its removal date (ADR 0058).**" The check is
    together).
 3. The workbench assistant and the live feed adopt it in a follow-up; until then they declare `retry: false` with
    `kind: 'temporary'` and `until: '2026-12-31'`; C98 fails after that date.
+   Built 2026-12-22, see the amendment below.
 4. **Decision D1: Debrief's own `withRequestStatus`. Decided 2026-11-08 by the user: (a).** The copy is registered in
    `docs/known-copies.toml` (mechanism `request-status`, delete by `debrief-v1.2.0`). The options were: (a) Move Debrief's 11 stores onto the shared
    feature in Debrief 1.2, `service-health` first (it has the bug), and delete the copy; until then register it in
@@ -200,6 +201,18 @@ the reason, and a temporary opt-out its removal date (ADR 0058).**" The check is
    note says to move the feature to `paddock-ui` when a second app needs it, which is now; one store has the bug as
    reported, and the copy will drift (rule 55). Cost: one row per store in Debrief's own every-store spec, and a backoff
    on reads that today stay failed until Retry.
+
+### Amendment 2026-12-22: step 3 is built
+
+- `AssistantStore` and `withLiveFeed` declare `retry: true`, so `ui/projects/paddock-ui` has no temporary opt-out left.
+- The assistant's read is its first load (`assistant_info`, `assistant_conversations` and the attachment rules, all queries); an engine
+  event starts it again while in error. A question, a stop, an approval and a delete are never repeated by the store.
+- The live feed's read is "listen when connected and not listening yet, then `live_snapshot`". A failed listen therefore retries too, and
+  Retry after one listens again (before, it showed a loaded state that no event reached). A pushed snapshot is `received()`; any other
+  frame while in error is `event()`, so a busy feed cannot ask a failing server once per frame.
+- The handle gets a fourth call, `reads.stop()`, because a feed can be disconnected while its store lives on: the self-retry stops, a read
+  still running is dropped, and a pending load or an error becomes `'idle'`.
+- Enforced by C98, by the rows of both stores in `request-status-stores.spec.ts`, and by their own specs.
 
 Rollback: revert the branch. The mechanism has no persisted state and no wire change.
 

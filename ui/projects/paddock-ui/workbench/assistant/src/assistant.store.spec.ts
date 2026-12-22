@@ -1,7 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { msg } from '@decryp7/paddock-ui/shell';
-import { provideShellTesting, settle } from '@decryp7/paddock-ui/shell/testing';
+import { READ_RETRY_CLOCK } from '@decryp7/paddock-ui/shell/store';
+import { FakeClock, provideShellTesting, settle } from '@decryp7/paddock-ui/shell/testing';
 import { defineAssistantContext, provideWorkbenchContributions } from '@decryp7/paddock-ui/workbench';
 import { FIXTURE_CONVERSATION } from '../generated/assistant-fixtures';
 import { ASSISTANT_LIMITS } from '../generated/assistant';
@@ -13,8 +14,8 @@ interface Ctx {
   readonly selection: string;
 }
 
-function setup(options: MemoryAssistantOptions = {}, selection = 'main.rs:12') {
-  const backend = new MemoryAssistantBackend(options);
+function setup(options: MemoryAssistantOptions = {}, selection = 'main.rs:12', backend = new MemoryAssistantBackend(options)) {
+  const clock = new FakeClock();
   TestBed.resetTestingModule();
   TestBed.configureTestingModule({
     providers: [
@@ -22,6 +23,7 @@ function setup(options: MemoryAssistantOptions = {}, selection = 'main.rs:12') {
         context: () => Promise.resolve(() => ({ selection })),
         providers: [
           { provide: AssistantBackend, useValue: backend },
+          { provide: READ_RETRY_CLOCK, useValue: clock },
           provideWorkbenchContributions<Ctx>({
             assistantContext: [
               defineAssistantContext<Ctx>({ id: 'wd.selection', label: msg('wd.ctx.selection', 'Selection'), icon: 'pd:info', order: 100, value: (c) => ({ text: c.selection, detail: 'lines' }) }),
@@ -43,7 +45,7 @@ function setup(options: MemoryAssistantOptions = {}, selection = 'main.rs:12') {
       AssistantStore,
     ],
   });
-  return { backend, store: TestBed.inject(AssistantStore) };
+  return { backend, clock, store: TestBed.inject(AssistantStore) };
 }
 
 /** Lets the store's hooks, the backend's microtasks and the stream finish. */
@@ -85,6 +87,69 @@ describe('AssistantStore', () => {
     backend.info = MemoryAssistantBackend.prototype.info.bind(backend);
     await store.load();
     expect(store.isLoaded()).toBe(true);
+  });
+
+  /** A store whose first load failed, over a backend that is down until `up()`. */
+  async function down() {
+    const backend = new MemoryAssistantBackend({ conversations: [FIXTURE_CONVERSATION] });
+    const info = vi.spyOn(backend, 'info').mockRejectedValue(new Error('The engine is not there.'));
+    const made = setup({}, 'main.rs:12', backend);
+    await vi.waitFor(() => expect(made.store.requestError()).toBe('The engine is not there.'));
+    return { ...made, info, up: () => info.mockImplementation(() => MemoryAssistantBackend.prototype.info.call(backend)) };
+  }
+
+  it('reads again on its own after a failed load, and loads once the engine answers', async () => {
+    const { store, clock, info, up } = await down();
+    up();
+    clock.advance(1_999);
+    expect(info).toHaveBeenCalledTimes(1);
+    clock.advance(1);
+    await vi.waitFor(() => expect(store.isLoaded()).toBe(true));
+    expect(info).toHaveBeenCalledTimes(2);
+    expect(store.conversations().map((c) => c.id)).toEqual([FIXTURE_CONVERSATION.id]);
+    expect(clock.ticking).toBe(0);
+  });
+
+  it('keeps the error with its Retry while the load goes on failing, and Retry reads at once', async () => {
+    const { store, clock, info, up } = await down();
+    for (const [n, delay] of [2_000, 4_000, 8_000, 15_000].entries()) {
+      clock.advance(delay);
+      expect(info).toHaveBeenCalledTimes(n + 2);
+      expect(store.requestError()).toBe('The engine is not there.');
+      await vi.waitFor(() => expect(clock.ticking).toBe(1));
+    }
+    up();
+    await store.load();
+    expect(store.isLoaded()).toBe(true);
+    expect(clock.ticking).toBe(0);
+  });
+
+  it('loads again when an event shows that the engine answers', async () => {
+    const { backend, store, info, up } = await down();
+    up();
+    backend.emit('elsewhere', { type: 'started', title: 'Another chat' });
+    await vi.waitFor(() => expect(store.isLoaded()).toBe(true));
+    expect(info).toHaveBeenCalledTimes(2);
+  });
+
+  it('never repeats a question: a refused send goes back to the draft and nothing sends it again', async () => {
+    const { backend, store, clock } = setup({ sendError: 'The engine is busy.' });
+    await vi.waitFor(() => expect(store.isLoaded()).toBe(true));
+    store.setDraft('erase the cache');
+    await store.send();
+    expect(store.failure()).toBe('The engine is busy.');
+    expect(store.draft()).toBe('erase the cache');
+    expect(clock.ticking).toBe(0);
+    clock.advance(120_000);
+    expect(backend.sent).toHaveLength(1);
+  });
+
+  it('reads nothing after the store is destroyed', async () => {
+    const { clock, info } = await down();
+    TestBed.resetTestingModule();
+    expect(clock.ticking).toBe(0);
+    clock.advance(120_000);
+    expect(info).toHaveBeenCalledTimes(1);
   });
 
   it('sends the draft with the chips that are on and streams the answer into the last turn', async () => {

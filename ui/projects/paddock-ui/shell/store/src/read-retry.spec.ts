@@ -42,6 +42,8 @@ const Probe = signalStore(
         patchState(store, { items });
         reads.received();
       },
+      /** The user stopped the source. */
+      stop: () => reads.stop(),
       /** A failure that is not the read (an action). */
       actionFailed: (m: string) => patchState(store, setError(m)),
     };
@@ -388,6 +390,38 @@ describe('withRequestStatus({ retry: true }): a failed read ends on its own (ADR
     backend.reads[1]?.reject(new Error('late'));
     await drained();
     expect(clock.ticking).toBe(0);
+  });
+
+  it('stop ends the retrying: no timer, no read, and the error gives way to idle', async () => {
+    const { backend, clock, store } = await failedFirst();
+    store.stop();
+    expect(clock.ticking).toBe(0);
+    expect(store.requestStatus()).toBe('idle');
+    clock.advance(120_000);
+    store.change();
+    expect(backend.reads).toHaveLength(1);
+  });
+
+  it('stop drops a read still running, whether it answers or fails, and the next load reads again', async () => {
+    const { backend, clock } = bed();
+    const store = TestBed.inject(Probe);
+    store.stop();
+    expect(store.requestStatus()).toBe('idle');
+    backend.reads[0]?.resolve(['late']);
+    const failing = store.load();
+    store.stop();
+    backend.reads[1]?.reject(new Error('late'));
+    expect(await failing).toBe(false);
+    expect(store.items()).toEqual([]);
+    expect(store.requestStatus()).toBe('idle');
+    expect(clock.ticking).toBe(0);
+    const again = store.load();
+    backend.reads[2]?.resolve(['a']);
+    expect(await again).toBe(true);
+    // What was loaded stays loaded.
+    store.stop();
+    expect(store.requestStatus()).toBe('loaded');
+    expect(store.items()).toEqual(['a']);
   });
 
   it('leaves an action failure alone: no retry is armed for it', async () => {

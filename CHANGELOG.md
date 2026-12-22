@@ -4,6 +4,16 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `@decryp7/paddock-ui`: the live feed and the assistant retry a failed read (ADR 0058, rollout step 3)
+
+- `withLiveFeed`: a failed listen or snapshot is tried again on its own (after 2 s, 4 s and 8 s, then every 15 s) while the error and its Retry
+  stay up. A pushed snapshot ends the error. Frames that arrive while in error start at most one read per 10 s instead of one per frame.
+  `disconnectLive()` also stops a load or a retry; a pending load or an error then becomes `idle`. `resyncLive()` after a failed listen listens
+  again.
+- `AssistantStore`: a failed first load is tried again the same way, and at the next engine event. Questions, stops, approvals and deletes are
+  never repeated.
+- `Reads` (from `/shell/store`) has `stop()`, for a store whose source the user disconnects.
+
 ### The nightly tests no demo app (decision 907 of 2026-12-22)
 
 - `nightly_demos = false` in `docs/ci-active-apps.toml`: the nightly plans the foundation and the active apps only. The demos run in
