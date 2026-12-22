@@ -28,7 +28,7 @@ pub const HELD_CHECKS: u32 = 5;
 pub const HELD_TICK: Duration = Duration::from_millis(100);
 
 /// Waits a tick on the thread (the product's pace; tests give their own).
-struct ThreadPace;
+pub struct ThreadPace;
 
 impl Pace for ThreadPace {
     fn wait(&mut self, tick: Duration) -> bool {
