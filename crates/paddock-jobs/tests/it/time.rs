@@ -392,3 +392,31 @@ fn a_stray_short_wait_does_not_count_as_pending_and_an_ended_wait_stops_counting
     assert_eq!(c.pending(), 0);
     assert!(held.join().unwrap().is_err());
 }
+
+/// The hang of `paddock-plugin-host` (CI run 11672): the wait for a starting child's hello (300 s) was the one pending wait, so
+/// the test spent its advance before the wait it meant (15 s) was in place, and nothing moved the clock again. A wait named by
+/// its limit is not mistaken for another one.
+#[test]
+fn a_wait_named_by_its_limit_is_not_mistaken_for_another_pending_wait() {
+    let guard = paddock_env::hang_guard::HANG_GUARD;
+    let c = FakeClock::new();
+    let waiting = |d: Duration| {
+        let (c, token) = (c.clone(), CancelToken::new());
+        let on = token.clone();
+        (std::thread::spawn(move || c.wait(d, &on)), token)
+    };
+    let (other, other_token) = waiting(MINUTE);
+    assert!(c.wait_for_pending(1, guard), "a count takes the other wait");
+    assert!(!c.wait_for_pending_due_in(SECOND, Duration::ZERO));
+    let (meant, _) = waiting(SECOND);
+    assert!(c.wait_for_pending_due_in(SECOND, guard));
+    c.advance(SECOND);
+    assert_eq!(meant.join().unwrap(), Ok(()));
+    // The limit counts from now, not from the start of the wait.
+    assert!(!c.wait_for_pending_due_in(MINUTE, Duration::ZERO));
+    assert!(c.wait_for_pending_due_in(MINUTE - SECOND, Duration::ZERO));
+    // A cancelled wait is not pending, whether or not its thread has left yet.
+    other_token.cancel();
+    assert!(!c.wait_for_pending_due_in(MINUTE - SECOND, Duration::ZERO));
+    assert!(other.join().unwrap().is_err());
+}
