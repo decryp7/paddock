@@ -595,7 +595,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
     "slow" (nextest's SLOW note at 60 s still fails nothing). The one exception to the shared guard is a limit whose expiry is the subject of the test: it is driven on
     `ManualClock`, or it stays short, carries `// clock: expires — <the peer that never answers, or why>` and the test asserts nothing that our side must do
     before it expires. A clock read only as data carries `// clock: data — <why>`. Check: C71 for the wait value (it reads its own
-    `conformance: expiry-under-test` comment, not these markers); no check yet for the rest: one generic check, C201 (planned), takes the areas one by one as each is cleared. Status of this part:
+    `conformance: expiry-under-test` comment, not these markers); no check yet for the rest: one generic check is planned, which takes the areas one by one as each is cleared. Status of this part:
     Proposed (decisions 693 and 711 of 2026-12-18, 852 and 857 of 2026-12-21). The guard hook refuses plain
     `cargo test` (`cargo test --doc` and `--no-run` stay allowed), and a test in tools/paddock-dev reads every CI line through the CI
     model and fails on one. Progress comes from the job record (ADR 0118) and ADR 0119's required bounds; no watchdog wrapper
