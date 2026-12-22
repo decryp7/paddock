@@ -1,0 +1,712 @@
+//! The folder: one lock around read, change, check, replace and commit; then the push.
+//!
+//! The folder lies in a git repository (its own, or a folder of the project). The lock is a file in that repository's git folder, so
+//! two writers in two processes take turns whatever they are. The last committed version is the good one: a broken hand edit or a file
+//! that was cut is judged against it, and a view then shows it.
+
+use crate::entry::Entry;
+use crate::format::{Problem, parse, render};
+use crate::roadmap::{Refusal, Roadmap};
+use crate::settings::Settings;
+use crate::time::Now;
+use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use paddock_proc::{Limits, Outcome};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The open entries.
+pub const OPEN_FILE: &str = "roadmap.toml";
+/// The finished entries.
+pub const DONE_FILE: &str = "roadmap-done.toml";
+/// The settings; it may be missing.
+pub const SETTINGS_FILE: &str = "settings.toml";
+/// The folder of the long texts, one `<number>.md` for an entry.
+pub const NOTES_FOLDER: &str = "notes";
+
+/// The longest one local git command may run.
+const GIT_LIMIT: Duration = Duration::from_secs(60);
+/// The longest a push may run: a server that does not answer must not hold up the work.
+const PUSH_LIMIT: Duration = Duration::from_secs(30);
+/// The longest a writer waits for another one.
+const LOCK_WAIT: Duration = Duration::from_secs(15);
+const LOCK_POLL: Duration = Duration::from_millis(20);
+
+/// Why a command did not do its work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The change breaks a rule; nothing was written.
+    Refused(Refusal),
+    /// A file is broken; nothing was written.
+    Broken(Problem),
+    /// Another writer held the folder for too long.
+    Busy(String),
+    /// The folder, a file or git failed.
+    Failed(Refusal),
+}
+
+impl From<Refusal> for Error {
+    fn from(r: Refusal) -> Error {
+        Error::Refused(r)
+    }
+}
+
+impl From<Problem> for Error {
+    fn from(p: Problem) -> Error {
+        Error::Broken(p)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Refused(r) | Error::Failed(r) => write!(f, "{r}"),
+            Error::Broken(p) => write!(f, "{p} Nothing was written."),
+            Error::Busy(who) => write!(f, "{who}. Nothing was written; run the command again."),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn failed(why: impl Into<String>, next: impl Into<String>) -> Error {
+    Error::Failed(Refusal::new(why, next))
+}
+
+/// Where the changes stand against the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Push {
+    /// Everything is on the server.
+    Done,
+    /// This folder's branch has no server branch.
+    NoServer,
+    /// This many commits are only here, and why the push did not take them.
+    Behind(usize, String),
+}
+
+impl Push {
+    /// In words, with the next step when there is one. `folder` is where to do it.
+    pub fn text(&self, folder: &Path) -> String {
+        match self {
+            Push::Done => "all changes pushed".into(),
+            Push::NoServer => "no server branch: the changes are only here".into(),
+            Push::Behind(n, why) => {
+                let (change, are) = if *n == 1 {
+                    ("change", "is")
+                } else {
+                    ("changes", "are")
+                };
+                let why = if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({why})")
+                };
+                format!(
+                    "{n} {change} {are} not on the server{why}: `git pull --rebase` in {}, and the next command pushes",
+                    folder.display()
+                )
+            }
+        }
+    }
+}
+
+/// The roadmap as one command sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    /// The entries: the files as they are, or the last committed ones when those are broken.
+    pub roadmap: Roadmap,
+    /// The settings.
+    pub settings: Settings,
+    /// What is wrong with the files; the entries are the last committed ones then.
+    pub broken: Option<Problem>,
+    /// How many other files of the folder are not committed.
+    pub others: usize,
+}
+
+/// What a write did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written {
+    /// What happened, one line each: the change, and what followed from it.
+    pub said: Vec<String>,
+    /// The roadmap after it.
+    pub snapshot: Snapshot,
+    /// Whether anything was committed.
+    pub changed: bool,
+}
+
+/// The folder of a roadmap.
+pub struct Store {
+    folder: PathBuf,
+    /// The folder's path inside its repository, with a slash at its end; empty at the top.
+    prefix: String,
+    lock: PathBuf,
+    git: Arc<dyn Fn() -> Command + Send + Sync>,
+    wait: Duration,
+}
+
+impl fmt::Debug for Store {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Store")
+            .field("folder", &self.folder)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The three texts that are read together; `None`: the file does not exist.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Texts {
+    open: Option<String>,
+    done: Option<String>,
+    settings: Option<String>,
+}
+
+struct Loaded {
+    roadmap: Roadmap,
+    settings: Settings,
+}
+
+/// The state of the folder's files in git.
+#[derive(Debug, Default)]
+struct Status {
+    /// Changed files that belong to the roadmap, by their name in the folder.
+    own: Vec<String>,
+    others: usize,
+}
+
+impl Store {
+    /// The folder `folder`, read with the git that `git` builds (the caller decides on its environment).
+    ///
+    /// # Errors
+    ///
+    /// The folder does not exist or is in no git repository.
+    pub fn open(
+        folder: &Path,
+        git: impl Fn() -> Command + Send + Sync + 'static,
+    ) -> Result<Store, Error> {
+        let mut store = Store {
+            folder: folder.to_path_buf(),
+            prefix: String::new(),
+            lock: PathBuf::new(),
+            git: Arc::new(git),
+            wait: LOCK_WAIT,
+        };
+        if !folder.is_dir() {
+            return Err(failed(
+                format!("The folder {} does not exist", folder.display()),
+                "Make it inside a git repository, or correct the setting that names it.",
+            ));
+        }
+        let place = store
+            .git(&[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "--show-prefix",
+            ])
+            .map_err(|why| {
+                failed(
+                    format!("{} is in no git repository ({why})", folder.display()),
+                    "Run `git init` there: every change is a commit.",
+                )
+            })?;
+        let mut lines = place.lines();
+        store.lock = PathBuf::from(lines.next().unwrap_or_default()).join("devkit-roadmap.lock");
+        store.prefix = lines.next().unwrap_or_default().to_string();
+        Ok(store)
+    }
+
+    /// The same store that waits `wait` for another writer.
+    #[must_use]
+    pub fn with_wait(mut self, wait: Duration) -> Store {
+        self.wait = wait;
+        self
+    }
+
+    /// The folder.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Whether a roadmap is there.
+    pub fn exists(&self) -> bool {
+        self.folder.join(OPEN_FILE).is_file()
+    }
+
+    /// Makes an empty roadmap; the defaults do the rest.
+    ///
+    /// # Errors
+    ///
+    /// One is there already, or it cannot be written or committed.
+    pub fn init(&self) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        if self.exists() || self.folder.join(DONE_FILE).exists() {
+            return Err(Error::Refused(Refusal::new(
+                format!("{} holds a roadmap already", self.folder.display()),
+                "Use it, or name another folder.",
+            )));
+        }
+        self.replace(&Roadmap::default(), &Texts::default(), "start the roadmap")
+    }
+
+    /// The roadmap as it is. Changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// There is no roadmap, git fails, or the files are broken and no committed version is good either.
+    pub fn read(&self) -> Result<Snapshot, Error> {
+        self.need_roadmap()?;
+        let status = self.status()?;
+        let texts = self.working()?;
+        let (loaded, broken) = match self.judged(&texts, &status) {
+            Ok(loaded) => (loaded, None),
+            Err(Error::Broken(problem)) => (load(&self.committed()?)?, Some(problem)),
+            Err(other) => return Err(other),
+        };
+        Ok(Snapshot {
+            roadmap: loaded.roadmap,
+            settings: loaded.settings,
+            broken,
+            others: status.others,
+        })
+    }
+
+    /// Makes one change: `change` gets the roadmap as it is under the lock and says what it did. `what` is the text of the commit.
+    /// A hand edit is committed first, by itself, and told to `tell` at once: it stays when the change is refused.
+    /// The push is a step of its own ([`Store::push`]), so nobody waits for a server with the folder locked.
+    ///
+    /// # Errors
+    ///
+    /// The change was refused, a hand edit is broken, or something could not be written: the files are then as they were.
+    pub fn write(
+        &self,
+        what: &str,
+        now: &Now,
+        tell: &mut dyn FnMut(&str),
+        change: impl FnOnce(&mut Roadmap, &Settings) -> Result<Vec<String>, Refusal>,
+    ) -> Result<Written, Error> {
+        self.need_roadmap()?;
+        let _lock = self.lock()?;
+        let mut status = self.status()?;
+        let texts = self.working()?;
+        let Loaded {
+            mut roadmap,
+            settings,
+        } = self.judged(&texts, &status)?;
+        let mut said = Vec::new();
+        let mut committed = false;
+        if !status.own.is_empty() {
+            let edit = self.hand_edit(&roadmap)?;
+            self.commit(&status.own, &format!("hand edit: {edit}"))?;
+            tell(&format!("a hand edit was committed first: {edit}"));
+            status.own.clear();
+            committed = true;
+        }
+        let before = roadmap.clone();
+        said.extend(change(&mut roadmap, &settings)?);
+        said.extend(roadmap.settle(&settings.limits, now));
+        if let Some(fault) = roadmap.check(&settings).into_iter().next() {
+            return Err(Error::Refused(Refusal::new(
+                format!("{} would be wrong: {}", fault.id, fault.why),
+                fault.next,
+            )));
+        }
+        if roadmap != before {
+            self.replace(&roadmap, &texts, what)?;
+            committed = true;
+        }
+        Ok(Written {
+            said,
+            snapshot: Snapshot {
+                roadmap,
+                settings,
+                broken: None,
+                others: status.others,
+            },
+            changed: committed,
+        })
+    }
+
+    /// The text of the file with the long notes of `id`, when there is one.
+    ///
+    /// # Errors
+    ///
+    /// The file is there and cannot be read.
+    pub fn long_note(&self, id: u32) -> Result<Option<String>, Error> {
+        read_file(&self.folder.join(NOTES_FOLDER).join(format!("{id}.md")))
+    }
+
+    /// Pushes what is not on the server yet. A push that fails is no error of the change: it says how many changes wait.
+    pub fn push(&self) -> Push {
+        let waiting = self.waiting();
+        if !matches!(waiting, Push::Behind(..)) {
+            return waiting;
+        }
+        let why = match self.run(&["push", "--quiet"], PUSH_LIMIT) {
+            Ok(_) => return Push::Done,
+            Err(why) => why,
+        };
+        // Another writer may have pushed this commit together with its own meanwhile.
+        match self.waiting() {
+            Push::Behind(n, _) => Push::Behind(n, why),
+            settled => settled,
+        }
+    }
+
+    /// Where the changes stand against what this machine last saw of the server. Asks no server.
+    pub fn waiting(&self) -> Push {
+        match self.git(&["rev-list", "--count", "@{upstream}..HEAD"]) {
+            Ok(n) => match n.trim().parse() {
+                Ok(0) => Push::Done,
+                Ok(n) => Push::Behind(n, String::new()),
+                Err(_) => Push::NoServer,
+            },
+            Err(_) => Push::NoServer,
+        }
+    }
+
+    fn need_roadmap(&self) -> Result<(), Error> {
+        if self.exists() || self.folder.join(DONE_FILE).exists() {
+            return Ok(());
+        }
+        Err(failed(
+            format!("There is no roadmap in {}", self.folder.display()),
+            "Make one with `init`.",
+        ))
+    }
+
+    fn lock(&self) -> Result<HeldLock, Error> {
+        let cannot = |e: std::io::Error| {
+            failed(
+                format!("The lock {} cannot be taken: {e}", self.lock.display()),
+                "Make the folder writable, then run the command again.",
+            )
+        };
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.lock)
+            .map_err(cannot)?;
+        let began = Instant::now(); // conformance: clock — the bound of a wait for another writer; no result depends on the time of day
+        loop {
+            match HeldLock::attempt(file, Mode::Exclusive).map_err(cannot)? {
+                Attempt::Held(held) => return Ok(held),
+                Attempt::Busy(back) if began.elapsed() < self.wait => {
+                    file = back;
+                    std::thread::sleep(LOCK_POLL);
+                }
+                Attempt::Busy(_) => {
+                    return Err(Error::Busy(format!(
+                        "Another command has held the roadmap for over {} s",
+                        self.wait.as_secs()
+                    )));
+                }
+            }
+        }
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String, String> {
+        self.run(args, GIT_LIMIT)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = (self.git)();
+        command.arg("-C").arg(&self.folder);
+        // A question on a terminal nobody looks at would hold the command.
+        command.env("GIT_TERMINAL_PROMPT", "0");
+        command
+    }
+
+    /// Runs git in the folder; the error is git's own words.
+    fn run(&self, args: &[&str], limit: Duration) -> Result<String, String> {
+        let mut command = self.command();
+        command.args(args);
+        let out =
+            paddock_proc::run_bounded(command, Limits::new(limit)).map_err(|e| e.to_string())?;
+        if out.success() {
+            return Ok(out.stdout_text());
+        }
+        Err(match out.outcome {
+            Outcome::TimedOut => format!("no answer within {} s", limit.as_secs()),
+            _ => first_words(&out.stderr_text(), &out.stdout_text()),
+        })
+    }
+
+    /// Which files of the folder git sees as changed.
+    fn status(&self) -> Result<Status, Error> {
+        let text = self
+            .git(&[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+                "--",
+                ".",
+            ])
+            .map_err(|why| {
+                failed(
+                    format!("git cannot say what changed ({why})"),
+                    "Repair that first.",
+                )
+            })?;
+        let mut status = Status::default();
+        for line in text.split('\0').filter(|l| l.len() > 3) {
+            // `XY <path from the top of the repository>`; a path outside this folder is not listed.
+            let name = line.get(3..).unwrap_or_default();
+            let name = name.strip_prefix(&self.prefix).unwrap_or(name);
+            if is_own(name) {
+                status.own.push(name.to_string());
+            } else {
+                status.others += 1;
+            }
+        }
+        Ok(status)
+    }
+
+    fn working(&self) -> Result<Texts, Error> {
+        let read = |name: &str| read_file(&self.folder.join(name));
+        Ok(Texts {
+            open: read(OPEN_FILE)?,
+            done: read(DONE_FILE)?,
+            settings: read(SETTINGS_FILE)?,
+        })
+    }
+
+    /// The files of the last commit; nothing in a repository without one.
+    fn committed(&self) -> Result<Texts, Error> {
+        let (git, folder) = (Arc::clone(&self.git), self.folder.clone());
+        let make = move || {
+            let mut command = git();
+            command.arg("-C").arg(&folder);
+            command
+        };
+        let paths =
+            [OPEN_FILE, DONE_FILE, SETTINGS_FILE].map(|name| format!("{}{name}", self.prefix));
+        let wanted: Vec<(&str, &str)> = paths.iter().map(|p| ("HEAD", p.as_str())).collect();
+        let mut texts = paddock_git::Reader::new(make)
+            .files_at(&wanted)
+            .into_iter()
+            .map(|file| {
+                file.map(|bytes| bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
+                    .map_err(|e| {
+                        failed(
+                            format!("The last commit cannot be read ({e})"),
+                            "Repair the repository first.",
+                        )
+                    })
+            });
+        let mut one = || texts.next().unwrap_or(Ok(None));
+        Ok(Texts {
+            open: one()?,
+            done: one()?,
+            settings: one()?,
+        })
+    }
+
+    /// The files as a good roadmap, or what is wrong with them. A hand edit is also judged against the last commit: a number that was
+    /// there must still be there, so a file that was cut between two entries is seen too.
+    fn judged(&self, texts: &Texts, status: &Status) -> Result<Loaded, Error> {
+        let loaded = load(texts)?;
+        if status.own.iter().any(|f| f == OPEN_FILE || f == DONE_FILE) {
+            // A committed version that is broken itself has no numbers to compare with.
+            let before = load(&self.committed()?)
+                .map(|l| l.roadmap)
+                .unwrap_or_default();
+            let now: BTreeSet<u32> = loaded.roadmap.all().map(|e| e.id).collect();
+            let lost: Vec<String> = before
+                .all()
+                .filter(|e| !now.contains(&e.id))
+                .map(|e| e.id.to_string())
+                .collect();
+            if !lost.is_empty() {
+                return Err(Error::Broken(Problem {
+                    file: OPEN_FILE.into(),
+                    line: None,
+                    what: format!("entries that were there are gone: {}", lost.join(", ")),
+                    next: format!(
+                        "Take the file back with `git -C {} restore {OPEN_FILE} {DONE_FILE}`; an entry nobody wants gets the state `dropped`.",
+                        self.folder.display()
+                    ),
+                }));
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// Which entries a hand edit changed, in words.
+    fn hand_edit(&self, now: &Roadmap) -> Result<String, Error> {
+        let before = load(&self.committed()?)
+            .map(|l| l.roadmap)
+            .unwrap_or_default();
+        let mut parts = Vec::new();
+        for e in now.all() {
+            match before.get(e.id) {
+                None => parts.push(format!("{} added", e.id)),
+                Some(old) if old != e => {
+                    parts.push(format!("{} ({})", e.id, old.differs(e).join(", ")))
+                }
+                Some(_) => {}
+            }
+        }
+        if parts.is_empty() {
+            parts.push("no entry changed (order, settings or notes)".into());
+        }
+        Ok(parts.join(", "))
+    }
+
+    /// Replaces the two files and commits them. When the commit fails, the files are put back as they were in `before`.
+    fn replace(&self, map: &Roadmap, before: &Texts, what: &str) -> Result<(), Error> {
+        let write = |name: &str, text: &str| {
+            paddock_env::write_atomic(&self.folder.join(name), text.as_bytes(), false).map_err(
+                |e| {
+                    failed(
+                        format!("{name} cannot be written: {e}"),
+                        "Make room or give the right to write, then run it again.",
+                    )
+                },
+            )
+        };
+        // The finished ones first: if the machine stops between the two, an entry is there twice, which the next command names, and
+        // never gone.
+        let made = write(DONE_FILE, &render(map.finished()))
+            .and_then(|()| write(OPEN_FILE, &render(map.open())))
+            .and_then(|()| self.commit(&[OPEN_FILE.into(), DONE_FILE.into()], what));
+        if made.is_err() {
+            for (name, text) in [(DONE_FILE, &before.done), (OPEN_FILE, &before.open)] {
+                let back = match text {
+                    Some(text) => write(name, text),
+                    None => std::fs::remove_file(self.folder.join(name)).map_err(|e| {
+                        failed(format!("{name} cannot be removed: {e}"), "Remove it.")
+                    }),
+                };
+                if let Err(e) = back {
+                    return Err(failed(
+                        format!(
+                            "The change was not committed, and {name} could not be put back ({e})"
+                        ),
+                        "Take both files back with git.",
+                    ));
+                }
+            }
+        }
+        made
+    }
+
+    /// Commits exactly `files`, whatever else is staged in the repository.
+    fn commit(&self, files: &[String], what: &str) -> Result<(), Error> {
+        let what: String = what.chars().take(MOST_IN_A_SUBJECT).collect();
+        let message = format!("chore(roadmap): {what}");
+        let run = |first: &[&str]| {
+            let mut args = first.to_vec();
+            args.push("--");
+            args.extend(files.iter().map(String::as_str));
+            self.git(&args).map_err(|why| {
+                failed(
+                    format!("git did not commit the change ({why})"),
+                    "Repair that, then run it again.",
+                )
+            })
+        };
+        run(&["add"])?;
+        run(&["commit", "--quiet", "--only", "-m", &message]).map(|_| ())
+    }
+}
+
+/// The most characters of a commit's text after its prefix.
+const MOST_IN_A_SUBJECT: usize = 80;
+
+/// Whether the tool commits this file of the folder: the two files, the settings and the long notes of an entry.
+fn is_own(name: &str) -> bool {
+    let note = |name: &str| {
+        name.strip_prefix(NOTES_FOLDER)
+            .and_then(|n| n.strip_prefix('/'))
+            .and_then(|n| n.strip_suffix(".md"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    };
+    [OPEN_FILE, DONE_FILE, SETTINGS_FILE].contains(&name) || note(name)
+}
+
+/// Reads and judges the three texts together.
+fn load(texts: &Texts) -> Result<Loaded, Error> {
+    let settings = match &texts.settings {
+        Some(text) => Settings::parse(SETTINGS_FILE, text)?,
+        None => Settings::default(),
+    };
+    let mut lines: Vec<(u32, &str, usize)> = Vec::new();
+    let mut read = |file: &'static str, text: &Option<String>| -> Result<Vec<Entry>, Error> {
+        let Some(text) = text else {
+            return Err(Error::Broken(Problem {
+                file: file.into(),
+                line: None,
+                what: "the file is gone".into(),
+                next: "Take it back with git.".into(),
+            }));
+        };
+        let entries = parse(file, text)?;
+        lines.extend(entries.iter().map(|(line, e)| (e.id, file, *line)));
+        Ok(entries.into_iter().map(|(_, e)| e).collect())
+    };
+    let roadmap = Roadmap::new(read(OPEN_FILE, &texts.open)?, read(DONE_FILE, &texts.done)?);
+    if let Some(fault) = roadmap.check(&settings).into_iter().next() {
+        // Of a number that is there twice the later place is named.
+        let place = lines.iter().rev().find(|(id, ..)| *id == fault.id);
+        return Err(Error::Broken(Problem {
+            file: place.map_or(OPEN_FILE, |(_, file, _)| file).into(),
+            line: place.map(|(.., line)| *line),
+            what: format!("entry {}: {}", fault.id, fault.why),
+            next: fault.next,
+        }));
+    }
+    Ok(Loaded { roadmap, settings })
+}
+
+fn read_file(path: &Path) -> Result<Option<String>, Error> {
+    match std::fs::read(path) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) => Err(Error::Broken(Problem {
+                file: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                line: Some(
+                    1 + e
+                        .as_bytes()
+                        .iter()
+                        .take(e.utf8_error().valid_up_to())
+                        .filter(|b| **b == b'\n')
+                        .count(),
+                ),
+                what: "it is not UTF-8 text".into(),
+                next: "Correct that line, or take the file back with git.".into(),
+            })),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(failed(
+            format!("{} cannot be read: {e}", path.display()),
+            "Give the right to read it.",
+        )),
+    }
+}
+
+/// The first line of what git printed, without its prefix.
+fn first_words(stderr: &str, stdout: &str) -> String {
+    let line = |text: &str| {
+        text.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with("hint:") && !l.starts_with("To "))
+            .map(|l| {
+                l.trim_start_matches("fatal: ")
+                    .trim_start_matches("error: ")
+                    .to_string()
+            })
+    };
+    line(stderr)
+        .or_else(|| line(stdout))
+        .unwrap_or_else(|| "git said nothing".into())
+}
