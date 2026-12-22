@@ -8,6 +8,10 @@
 - Editing an IP list right after you cancelled the rebuild of the match index now rebuilds it, instead of being counted as covered by the rebuild you cancelled.
 - Health: a click on "Hide system entries" or "Hide signed apps" while the page was still loading could be lost, because the health score appeared above them and pushed them down. They can now be used once the score is there.
 
+### Security
+
+- A damaged or crafted location database could make Dyno use very large amounts of memory and processor time while it opened the file or looked up an address (RUSTSEC-2026-0712, in the `maxminddb` library). The library is updated to 0.33.0, which puts limits on what one read may expand; a file over them is refused or answers nothing.
+
 ## [1.2.0] - 2026-11-21
 
 **The Dyno app and its agent must be the same version.** Dyno 1.2.0 talks a new protocol (version 8) between the app and the agent. At the next start an older app or agent is replaced, never read wrongly. The administrator helper of 1.1.0 keeps working; Settings offers the newer one.
