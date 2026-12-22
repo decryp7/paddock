@@ -44,6 +44,8 @@
 //! - `ci triage <run>`: NEW, ALREADY FAILING ON MAIN or FLAKY for each failed test of a run ([`ci_runs::triage`]).
 //! - `worktree add|claim|reassign|release|drop|list|clean`: agent worktrees locked with an owner note and
 //!   bound to their agent ([`worktree`], ADR 0083).
+//! - `roadmap [init|add|edit|move|start|hand-back|back|cleared|done|show|check]`: the one place for decisions, work and todos ([`roadmap`],
+//!   over the crate `devkit-roadmap`); `worktree add` and `drop` and `land` write into it by themselves.
 //! - `pr open|label|list|sync|plan-status`: the branch ledger on Gitea draft pull requests with labels, and plan rows checked
 //!   against it ([`pr`], docs/plans/merge-queue.md).
 
@@ -145,6 +147,7 @@ pub mod release_isolation;
 pub mod repo_inputs;
 pub mod repo_root;
 pub mod rfc3339;
+pub mod roadmap;
 pub mod rules_number;
 pub mod runs;
 pub mod scaffold;

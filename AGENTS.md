@@ -39,6 +39,12 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `add` also prints a WARNING (never a refusal) naming another locked worktree, its owner and the shared files when it changes files the new base
   carries or its branch has the same topic (`tools/paddock-dev/src/worktree/overlap.rs`).
   Never work in the main checkout; never `git stash`.
+- **One roadmap (decisions 909, 910 and 913 of 2026-12-22): `./dev roadmap`.** Decisions, work and todos are entries of one type in one folder
+  (`git config devkit.roadmap <folder>`, else `roadmap/` in the main checkout; without either, nothing here applies). `./dev worktree add <name>
+  [--entry <number>] [--urgent "<reason>"]` starts the entry and is refused, before anything is made, while the one place in building is taken;
+  `./dev worktree drop` of a pushed branch hands it back for review; `./dev roadmap cleared <number> --head <commit> --review <file>` records the
+  one commit a review cleared, and `./dev land <branch>` lands at that commit and closes the entry. The files and their fields:
+  [crates/devkit-roadmap/FORMAT.md](crates/devkit-roadmap/FORMAT.md); a hand edit is checked and committed by the next command.
 - **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR NEW-worktree-ready).** [docs/prerequisites.toml](docs/prerequisites.toml)
   declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
   provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),

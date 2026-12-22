@@ -1,3 +1,4 @@
+use crate::cmd::roadmap::Here;
 use crate::cmd::{Flow, Io};
 use crate::land::events::Events;
 use crate::land::{self, Ended, StopKind};
@@ -22,7 +23,8 @@ pub const ORDER: u32 = 245;
 pub(crate) struct Args {
     /// The branches on origin, landed in this order. `BRANCH@SHA` names the head the branch was cleared at (7 to 40 hex digits): just
     /// before it starts, origin is fetched and the branch must still be at that head, else the queue stops there with nothing of it
-    /// started (decision 846 of 2026-12-21).
+    /// started (decision 846 of 2026-12-21). Where the repository has a roadmap (`./dev roadmap`), the head comes from the branch's
+    /// entry: another one named here is refused, and so is a branch whose entry is not cleared.
     #[arg(required = true, value_name = "BRANCH[@SHA]")]
     branches: Vec<String>,
     /// The bound of each long step (a wait on a run, a dispatch waiting for a busy runner, rule 54, a push whose hook runs the due rows),
@@ -74,7 +76,6 @@ pub(crate) fn split_cleared(arg: &str) -> (String, Option<String>) {
 fn execute(a: &Args) -> Result<Report, CliError> {
     let parsed: Vec<(String, Option<String>)> = a.branches.iter().map(|b| split_cleared(b)).collect();
     let branches: Vec<String> = parsed.iter().map(|(b, _)| b.clone()).collect();
-    let cleared: Vec<(String, String)> = parsed.iter().filter_map(|(b, s)| s.clone().map(|s| (b.clone(), s))).collect();
     let a = &Args {
         branches,
         max: a.max.clone(),
@@ -96,6 +97,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("the current folder cannot be read: {e}")))?;
     let root = crate::ci_runs::find_root(&cwd)
         .ok_or_else(|| CliError::usage("not inside a checkout of the repository.").with_hint("Run it in a worktree of paddock."))?;
+    let roadmap = Here::for_landing(&root);
+    let (cleared, unlisted) = cleared_heads(&parsed, roadmap.as_ref())?;
     if !a.dry_run {
         crate::ci_runs::token()
             .map_err(|e| e.with_hint("`./dev land` dispatches, reruns and pushes: export GITEA_TOKEN with write scope."))?;
@@ -132,10 +135,25 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     ));
     // Held from the first step to the return (a crash or a signal frees it too): a dispatch of a trial or a stress run asks it, so it waits
     // for this landing before this landing's own CI run exists (`crate::land_hold`). A dry run changes nothing and holds nothing.
-    let _hold = landing_hold(crate::land_hold::take_retrying(&root, &a.branches, a.dry_run), &mut |l| ev.note(l))?;
+    let hold = landing_hold(crate::land_hold::take_retrying(&root, &a.branches, a.dry_run), &mut |l| ev.note(l))?;
+    unlisted.iter().for_each(|l| ev.note(l));
     let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
     let ended = land::land_queue_cleared(&mut ports, &mut ev, &a.branches, &cleared, a.dry_run);
     let mut r = report(&ended, &a.branches, &id, &folder);
+    // This landing is over: the roadmap's question "does a landing run?" must not see it.
+    drop(hold);
+    if let Some(here) = roadmap.filter(|_| !a.dry_run) {
+        let lines = here.after_land(&not_landed(&ended)).unwrap_or_else(|e| {
+            vec![format!(
+                "::warning::roadmap: the landing is over, but the roadmap was not written: {}",
+                e.text()
+            )]
+        });
+        for l in lines {
+            r.text.push('\n');
+            r.text.push_str(&l);
+        }
+    }
     // One line of the machine's health (decision 805): read-only, it prunes nothing and never changes the exit.
     let s = crate::env_health::setup(paddock_env::vars().collect(), &cwd, None);
     r.text.push('\n');
@@ -143,6 +161,47 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         &s, false, false, None,
     )));
     Ok(r)
+}
+
+/// The heads the branches land at (a branch and its cleared commit) and a line for each branch without an entry: the roadmap's cleared
+/// commit where the repository has a roadmap, else the one named by hand.
+type Heads = (Vec<(String, String)>, Vec<String>);
+
+fn cleared_heads(parsed: &[(String, Option<String>)], roadmap: Option<&Here>) -> Result<Heads, CliError> {
+    let map = match roadmap.map(|here| here.store.read()) {
+        Some(Ok(seen)) => Some(seen.roadmap),
+        Some(Err(e)) => {
+            eprintln!("::warning::roadmap: the landing goes on without it: {e}");
+            None
+        }
+        None => None,
+    };
+    let mut heads = Vec::new();
+    let mut lines = Vec::new();
+    for (branch, given) in parsed {
+        let head = match &map {
+            Some(map) => {
+                let (head, line) = crate::roadmap::cleared_head(map, branch, given.as_deref()).map_err(crate::roadmap::refused)?;
+                lines.extend(line);
+                head
+            }
+            None => given.clone(),
+        };
+        heads.extend(head.map(|h| (branch.clone(), h)));
+    }
+    Ok((heads, lines))
+}
+
+/// The branches of a run that did not land, with the reason. One that was on main already is not among them.
+fn not_landed(ended: &[Ended]) -> Vec<(String, String)> {
+    ended
+        .iter()
+        .filter_map(|e| match e {
+            Ended::Stopped { branch, step, why, .. } => Some((branch.clone(), format!("stopped at {step}: {why}"))),
+            Ended::Skipped { branch, step, why, .. } => Some((branch.clone(), format!("skipped at {step}: {why}"))),
+            Ended::Landed { .. } | Ended::AlreadyLanded { .. } | Ended::Planned { .. } => None,
+        })
+        .collect()
 }
 
 /// What the landing lock's answer means for this run: the hold to keep (none for a dry run, or when the lock cannot be taken, which is
@@ -298,6 +357,69 @@ mod tests {
         for good in ["fix/x", "ci/one-command-land", "feat/a_b-2"] {
             assert!(check_branch(good).is_ok(), "{good}");
         }
+    }
+
+    fn roadmap(state: devkit_roadmap::State, head: Option<&str>) -> devkit_roadmap::Roadmap {
+        let day: devkit_roadmap::Datetime = "2026-03-02".parse().unwrap();
+        let mut e = devkit_roadmap::Entry::new(7, "x", state, day);
+        e.branch = vec!["fix/x".into()];
+        e.cleared = head.map(|h| devkit_roadmap::Cleared {
+            head: h.into(),
+            review: "r.md".into(),
+            at: day,
+        });
+        devkit_roadmap::Roadmap::new(vec![e], vec![])
+    }
+
+    /// The commit comes from the entry; the same commit named by hand is fine at any length, another one is refused, and so is a branch
+    /// that is not cleared, whatever is named by hand.
+    #[test]
+    fn a_landing_takes_the_cleared_commit_from_the_entry() {
+        use crate::roadmap::cleared_head;
+        use devkit_roadmap::State;
+        let map = roadmap(State::Landing, Some("98ecb7f4f8"));
+        for given in [None, Some("98ecb7f"), Some("98ecb7f4f8aaaaaaaaaa")] {
+            assert_eq!(
+                cleared_head(&map, "fix/x", given),
+                Ok((Some("98ecb7f4f8".into()), None)),
+                "{given:?}"
+            );
+        }
+        let no = cleared_head(&map, "fix/x", Some("1234567")).unwrap_err();
+        assert!(no.why.contains("entry 7 says 98ecb7f4f8"), "{no}");
+        let map = roadmap(State::Review, None);
+        for given in [None, Some("1234567")] {
+            let no = cleared_head(&map, "fix/x", given).unwrap_err();
+            assert!(
+                no.why.contains("in review and not cleared") && no.next.contains("roadmap cleared 7"),
+                "{no}"
+            );
+        }
+        // The control: a branch without an entry lands as it did, with a line that says so.
+        let (head, line) = cleared_head(&map, "fix/y", Some("1234567")).unwrap();
+        assert!(head.as_deref() == Some("1234567") && line.unwrap().contains("fix/y has no entry"));
+    }
+
+    #[test]
+    fn a_stop_and_a_skip_are_told_to_the_roadmap_and_a_landing_is_not() {
+        let ended = [
+            Ended::Stopped {
+                branch: "a".into(),
+                step: land::Step::Verdict,
+                kind: StopKind::Red,
+                why: "the run was red".into(),
+                next: "n".into(),
+            },
+            Ended::AlreadyLanded {
+                branch: "b".into(),
+                sha: "x".into(),
+            },
+        ];
+        let told = not_landed(&ended);
+        assert!(
+            told.len() == 1 && told[0].0 == "a" && told[0].1.ends_with("the run was red"),
+            "{told:?}"
+        );
     }
 
     #[test]

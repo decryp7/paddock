@@ -62,6 +62,8 @@ pub struct Real {
     notes: Vec<String>,
     /// The merged tree's own tool: the landing worktree's head it was resolved for, its binary and its embedded hash.
     tree: Option<(String, PathBuf, String)>,
+    /// No line on the console for a step ([`Real::quietly`]).
+    quiet: bool,
 }
 
 /// A child's end: its exit code (`None` when it timed out) and its log.
@@ -296,7 +298,15 @@ impl Real {
             tools_used: Vec::new(),
             lock_wait: REMOTE_LOCK_WAIT,
             tree: None,
+            quiet: false,
         }
+    }
+
+    /// The same ports without a line on the console for every step: for a question asked outside a landing.
+    #[must_use]
+    pub fn quietly(mut self) -> Real {
+        self.quiet = true;
+        self
     }
 
     /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
@@ -367,14 +377,16 @@ impl Real {
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never");
-        eprintln!(
-            "land: {} {} (in {}, at most {}; log {})",
-            program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            args.join(" "),
-            cwd.display(),
-            crate::wait::fmt_duration(timeout),
-            log.display()
-        );
+        if !self.quiet {
+            eprintln!(
+                "land: {} {} (in {}, at most {}; log {})",
+                program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                args.join(" "),
+                cwd.display(),
+                crate::wait::fmt_duration(timeout),
+                log.display()
+            );
+        }
         let outcome = run_waited(cmd, timeout, Sink::File(log.clone())).map_err(|e| format!("{name} could not start: {e}"))?;
         self.last_log = Some(log.clone());
         let code = match outcome {
