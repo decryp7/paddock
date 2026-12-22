@@ -606,15 +606,17 @@ Amendments of the same date, no new number: the member gate runs each member's a
     `cargo test --test it`: one test had moved the shared process into a temporary folder that was then removed, so every later git
     start read the whole temp folder; and test-spawned `ci slot hold` processes were orphaned four times.
 90. **A landing may rest on a narrowed run** (ER-15, user, 2026-11-23): a smoke set or the affected tests that ran exactly the
-    selection the landing's own diff planned. Such a run is never complete for a tag, a release or the verdict's "last fully tested
-    commit"; the nightly still runs everything. Since decision 884 of 2026-12-22 it is the base of the next landing and of a push to
+    selection the landing's own diff planned. Such a run is never complete for a tag, a release or the verdict's hint "the last commit
+    of main with a complete green run of its own diff" (which does not say the whole tree ran: a tag and a dispatch without a base plan the
+    whole tree themselves); the nightly still runs everything. Since decision 884 of 2026-12-22 it is the base of the next landing and of a push to
     main (`green::find_landing_base_in`, the one search a landing and a push take): a green landing run, or a push to main, of a
     landing or main role that ran everything its own change needed, with every declared job run. A rerun, an `os` part, a run planned
     for the whole tree, a run of another role and a run that proves nothing are passed over to the next older commit, never to a
     wider pass. A base that is not main's newest commit prints one `::warning::` with its age in landings and why each newer commit
     was refused, in the dispatch's output, on the console of `./dev land` and in the landing run's own plan log. A push to main counts
-    as main's role, a manual dispatch on main does not: it is passed over, a red one with a `::warning::`, and the landing run under it
-    stays the evidence. The FLAKY grade of a landing takes its base from the same search (decision 884 of 2026-12-22, follow-up). A
+    as main's role, a manual dispatch on main does not. An unfinished dispatch is passed over while an older run of the commit is green; a
+    finished red run of any role decides, so that commit is no base; an unfinished push keeps deciding. A landing base is refused when
+    its own base (up to three below) has a red run. The FLAKY grade of a landing takes its base from the same search (decision 884 of 2026-12-22, follow-up). A
     `landing_base` on a run that declares no landing is no base (the plan is everything). "Complete" means the run ran everything its
     own plan needed; for a landing or a push after a smoke landing that is its diff, and only a tag, a dispatch without a base or the
     nightly prove the whole tree. *Why:* in ADR 0117's review round 2,

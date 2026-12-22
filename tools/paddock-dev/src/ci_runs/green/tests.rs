@@ -1470,7 +1470,7 @@ fn the_verdicts_hint_names_the_last_complete_commit_and_the_pushs_base_is_the_ne
     assert_eq!(planned.unwrap().map(|b| b.0), Some(l.t.clone()), "the push's base");
     let v = verdict::verdict_in(&mut client(&mut f), "ci.yml", &l.y, None, true, l.dir.path());
     assert!(
-        matches!(&v, verdict::Verdict::Red { reason, .. } if reason.contains(&format!("the last fully tested commit on main is {}", l.x))),
+        matches!(&v, verdict::Verdict::Red { reason, .. } if reason.contains(&format!("the last commit of main with a complete green run of its own diff is {}", l.x))),
         "{v:?}"
     );
 }
@@ -2525,6 +2525,88 @@ fn a_landing_run_that_did_not_run_its_own_diff_is_never_a_base() {
         assert_eq!(found.base.map(|x| x.sha), Some(b.clone()), "{name}: the landing is no base");
         assert_eq!(found.refused.len(), 1, "{name}: the refusal is named: {:?}", found.refused);
     }
+}
+
+#[test]
+fn a_newer_run_whose_scope_line_cannot_be_read_blocks_an_older_green_landing_run_of_the_same_commit() {
+    // The newer run might be a complete one (or a red one): it is never passed over for the older green run (ER-15, ER-33).
+    let (b, l1) = (sha(1), sha(2));
+    let own = landing_line(&b, &["tools"], &[]);
+    let mut runs = vec![
+        Run::push(8800, &b, "success"),
+        Run::train(8900, &l1, "success").partial(&own),
+        Run::train(8950, &l1, "success").partial("plan scope: {broken\n"),
+    ];
+    runs.sort_by_key(|r| std::cmp::Reverse(r.id));
+    let found = landing_search(&mut server(&runs), &[l1.clone(), b.clone()], touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(b), "the unreadable run blocks the landing run");
+    assert_eq!(found.refused.len(), 1, "{:?}", found.refused);
+}
+
+#[test]
+fn an_unfinished_dispatch_is_passed_over_for_an_older_green_run_and_an_unfinished_push_is_not() {
+    let (b, l1) = (sha(1), sha(2));
+    let own = landing_line(&b, &["tools"], &[]);
+    let going = |r: Run| Run {
+        status: "in_progress",
+        conclusion: "",
+        ..r
+    };
+    // A manual dispatch still running above the landing run of the commit: the finished green run is the evidence.
+    let mut f = server(&[
+        Run::push(8800, &b, "success"),
+        going(Run::train(8950, &l1, "success").partial(&own)),
+        Run::train(8900, &l1, "success").partial(&own),
+    ]);
+    let found = landing_search(&mut f, &[l1.clone(), b.clone()], touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(l1.clone()));
+    // Positive control: with no finished green run under it, the dispatch decides (no base here), and an unfinished push over the landing
+    // run keeps blocking: it may run because the landing did not cover the commit.
+    let mut f = server(&[
+        Run::push(8800, &b, "success"),
+        going(Run::train(8950, &l1, "success").partial(&own)),
+    ]);
+    let found = landing_search(&mut f, &[l1.clone(), b.clone()], touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(b.clone()));
+    let mut f = server(&[
+        Run::push(8800, &b, "success"),
+        going(Run::push(8960, &l1, "success").partial(&own)),
+        Run::train(8900, &l1, "success").partial(&own),
+    ]);
+    let found = landing_search(&mut f, &[l1.clone(), b.clone()], touched(&[]));
+    assert_eq!(
+        found.base.map(|x| x.sha),
+        Some(b),
+        "an unfinished push over the landing run blocks it"
+    );
+}
+
+#[test]
+fn a_landing_base_whose_own_base_turned_red_is_refused_with_the_base_it_rests_on() {
+    // L2 was diffed from L1 and stayed green, its push cancelled; L1's run has been red since. L2 proves only its own diff, so it is no
+    // base, and neither is L1: the search falls to the complete commit below both.
+    let (b, l1, l2) = (sha(1), sha(2), sha(3));
+    let mut runs = vec![Run::push(8800, &b, "success")];
+    runs.push(Run::train(8900, &l1, "failure").partial(&landing_line(&b, &["tools"], &[])));
+    runs.push(Run::push(8901, &l1, "cancelled"));
+    runs.push(Run::train(9000, &l2, "success").partial(&landing_line(&l1, &["tools"], &[])));
+    runs.push(Run::push(9001, &l2, "cancelled"));
+    runs.sort_by_key(|r| std::cmp::Reverse(r.id));
+    let found = landing_search(&mut server(&runs), &[l2.clone(), l1.clone(), b.clone()], touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(b.clone()));
+    let first = &found.refused[0];
+    assert!(
+        first.sha == l2 && first.why.contains("whose run 8900 is red"),
+        "{:?}",
+        found.refused
+    );
+    // Positive control: with L1's run green, L2 is the base.
+    let mut ok = vec![Run::push(8800, &b, "success")];
+    ok.extend(landed(8900, &l1, &b));
+    ok.extend(landed(9000, &l2, &l1));
+    ok.sort_by_key(|r| std::cmp::Reverse(r.id));
+    let found = landing_search(&mut server(&ok), &[l2.clone(), l1, b], touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(l2));
 }
 
 #[test]

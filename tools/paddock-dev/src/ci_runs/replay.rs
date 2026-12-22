@@ -1804,9 +1804,9 @@ fn a_recorded_landing_of_its_own_diff_is_the_base_of_the_next_landing_and_the_ol
 }
 
 /// The landings 11652 and 11655 of 2026-12-22, on the real runs: main was at f6d835f0d, whose landing run 11644 was green (11647 reused it);
-/// a manual whole-tree dispatch 11651 of the same commit, newer, then went red on tests the landing never ran. The FLAKY grade of a landing
-/// takes its base through the planner's search ([`green::find_landing_base_with`]): a manual run that is not green is passed over with a
-/// warning, so the landing run stays the evidence for what the landing ran. `plan-<run>.json` is the plan of the landing's own diff from
+/// a manual whole-tree dispatch 11651 of the same commit, newer, was unfinished when 11652 was graded and then went red on tests the landing
+/// never ran. The FLAKY grade of a landing takes its base through the planner's search (`green::find_landing_base_with`): an unfinished
+/// manual dispatch is passed over while the landing run is green, a finished red one decides (the commit is no base). `plan-<run>.json` is the plan of the landing's own diff from
 /// f6d835f0d, `plan-<run>-wide.json` the plan from e0a7087c1, which the grade used before.
 #[test]
 fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_the_grade() {
@@ -1837,26 +1837,33 @@ fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_
             own: recorded(&format!("plan-{run}.json")),
             wide: recorded(&format!("plan-{run}-wide.json")),
         };
-        // 11651 as recorded (red) and as it was while 11652 was graded (still going): the landing run 11644 is the evidence either way.
-        for going in [false, true] {
-            let mut f = serve_edited(NAME, &|runs| {
-                for r in runs.iter_mut().filter(|r| r["id"] == 11651 && going) {
-                    r["status"] = json!("in_progress");
-                    r["conclusion"] = json!("");
-                }
-            });
-            let got = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &sha, None, true, &mut |c, s| {
+        // 11651 as it was while 11652 was graded (still going): passed over, the landing run 11644 is the evidence.
+        let mut f = serve_edited(NAME, &|runs| {
+            for r in runs.iter_mut().filter(|r| r["id"] == 11651) {
+                r["status"] = json!("in_progress");
+                r["conclusion"] = json!("");
+            }
+        });
+        let grade = |f: &mut Fake| {
+            verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, true, &mut |c, s| {
                 let runs = Runs::read(c, "ci.yml").ok()?;
                 touched_by_landing(c, &runs, &repo, s, true)
             })
-            .0;
-            match &got {
-                verdict::Verdict::GreenWithFixItems { run: r, items } if *r == run => {
-                    assert!(items.iter().all(|i| i.measured.contains("11644")), "run {run}, going {going}: {items:?}");
-                }
-                other => panic!("run {run}, manual run going {going}: {other:?}"),
+            .0
+        };
+        match grade(&mut f) {
+            verdict::Verdict::GreenWithFixItems { run: r, items } if r == run => {
+                assert!(items.iter().all(|i| i.measured.contains("11644")), "run {run}: {items:?}");
             }
+            other => panic!("run {run}, manual run going: {other:?}"),
         }
+        // 11651 as it ended (red): a finished red decides whether the commit is a base, so main's commit is no base, the grade falls back to
+        // the wide base and the FLAKY test of a touched package blocks. Nothing is hidden: that red is main's own, and it stops the line (ER-63).
+        let got = grade(&mut serve(NAME));
+        assert!(
+            matches!(&got, verdict::Verdict::Red { run: Some(r), .. } if *r == run),
+            "run {run}: {got:?}"
+        );
         // A red the landing run does not hide: with the landing run 11644 itself red, nothing under it is a base, and the FLAKY test blocks.
         let mut f = serve_edited(NAME, &|runs| {
             for r in runs.iter_mut().filter(|r| r["id"] == 11644) {
@@ -1868,7 +1875,10 @@ fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_
             touched_by_landing(c, &runs, &repo, s, true)
         })
         .0;
-        assert!(matches!(&got, verdict::Verdict::Red { run: Some(r), .. } if *r == run), "run {run}: {got:?}");
+        assert!(
+            matches!(&got, verdict::Verdict::Red { run: Some(r), .. } if *r == run),
+            "run {run}: {got:?}"
+        );
     }
 }
 

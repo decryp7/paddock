@@ -428,10 +428,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **The base of a landing and of a push to main (decision 884 of 2026-12-22).** `./dev ci dispatch` (the landing base) and the push's plan and reuse search
   main's commits, newest first, for the first one a complete green run **or a green landing run that ran everything its own change needed** (a smoke set for
   a project its diff reached only through shared files) accepts (`green::find_landing_base_in`; the run's role is landing or main, never a rerun, an `os`
-  part, a whole-tree plan or a trial); a tag, a release, the nightly and the verdict's "last fully tested commit" keep the complete run (`find_base_in`). A base
+  part, a whole-tree plan or a trial); a tag, a release, the nightly and the verdict's hint "last commit of main with a complete green run of its own diff" keep the complete run (`find_base_in`). A base
   that is not main's newest commit prints one `::warning::` with how many landings old it is and why each newer commit was refused: read the first one,
   in the dispatch output, on the console of `./dev land` and in the landing run's plan log. The FLAKY grade of a landing measures from that same base
-  (`green::touched_by_landing`, one search, ER-22); a manual dispatch on main is passed over (a red one named in a `::warning::`), a `landing_base` typed on a run that
+  (`green::touched_by_landing`, one search, ER-22); an unfinished manual dispatch is passed over while an older run of the commit is green, a finished red run decides, a landing base built on a red base is refused, a `landing_base` typed on a run that
   declares no landing is no base (`choose_base`: everything). "Complete" is what the run's own plan needed, not always the whole tree (`run_scope::Declared::complete`).
 - **Mutation-testing of the diff (user decisions 127 and 143, 2026-11-27 and 11-28).** `.gitea/workflows/mutants.yml` (Linux; a push to main
   after a landing and `workflow_dispatch` with a `base`; report-only; **not in ci.yml**: its shards held the Linux runner and made trains queue

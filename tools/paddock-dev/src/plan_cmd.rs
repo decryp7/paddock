@@ -73,13 +73,7 @@ pub fn green_base(
 /// The stale-base warning in a landing run's own plan log (decision 884 follow-up): when main has moved past the base the dispatch chose, the
 /// plan searches again with the one function the dispatch used ([`green_base_over`]) and prints what it says. Only a log: the base stays
 /// the dispatch's, and the run list is read only when git says the base is not main's newest commit.
-fn landing_stale_note(
-    http: &mut dyn Http,
-    env: &dyn Fn(&str) -> Option<String>,
-    root: &Path,
-    base: &str,
-    warn: &mut dyn FnMut(&str),
-) {
+fn landing_stale_note(http: &mut dyn Http, env: &dyn Fn(&str) -> Option<String>, root: &Path, base: &str, warn: &mut dyn FnMut(&str)) {
     use crate::ci_runs::client::Client;
     let newer = git_text(root, &["rev-list", "--first-parent", "--count", &format!("{base}..origin/main")])
         .and_then(|n| n.trim().parse::<u64>().ok())
@@ -128,19 +122,7 @@ pub(crate) fn green_base_over(
     });
     match found {
         Ok(search) => {
-            match &search.base {
-                Some(b) => warn(&format!(
-                    "landing base: main's commit {} ({}, run {}); {} newer commit(s) of main refused",
-                    crate::git::short(&b.sha),
-                    b.kind().words(),
-                    b.run,
-                    search.refused.len()
-                )),
-                None => warn("landing base: no commit of main has a run that can be a base"),
-            }
-            if let Some(w) = search.stale_warning() {
-                warn(&w);
-            }
+            say_base(&search, warn);
             Ok(search.base.map(|b| (b.sha, b.run)))
         }
         Err(e) => {
@@ -149,6 +131,24 @@ pub(crate) fn green_base_over(
             ));
             Err(e)
         }
+    }
+}
+
+/// What the plan and the dispatch print about a base search: the base found (or none), and the stale-base warning when it is not main's
+/// newest commit (decision 884 of 2026-12-22). One place, so the dispatch's output, `./dev land`'s console and the plan log say the same.
+fn say_base(search: &crate::ci_runs::green::BaseSearch, warn: &mut dyn FnMut(&str)) {
+    match &search.base {
+        Some(b) => warn(&format!(
+            "landing base: main's commit {} ({}, run {}); {} newer commit(s) of main refused",
+            crate::git::short(&b.sha),
+            b.kind().words(),
+            b.run,
+            search.refused.len()
+        )),
+        None => warn("landing base: no commit of main has a run that can be a base"),
+    }
+    if let Some(w) = search.stale_warning() {
+        warn(&w);
     }
 }
 
@@ -1379,6 +1379,36 @@ mod tests {
                 .text()
                 .contains("must be a run number")
         );
+    }
+
+    #[test]
+    fn a_base_that_is_not_mains_newest_prints_the_stale_warning_after_its_own_line() {
+        use crate::ci_runs::green::{BaseSearch, Refusal, STALE_BASE_MARK};
+        let mut said = Vec::new();
+        let stale = BaseSearch {
+            base: None,
+            refused: vec![Refusal {
+                sha: "a".repeat(40),
+                why: "run 7: red".into(),
+            }],
+        };
+        say_base(&stale, &mut |l| said.push(l.to_string()));
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].starts_with("landing base: no commit of main"), "{said:?}");
+        assert!(
+            said[1].starts_with(STALE_BASE_MARK) && said[1].contains("aaaaaaaaa: run 7: red"),
+            "{said:?}"
+        );
+        // Positive control: main's newest commit as the base prints no warning.
+        let mut said = Vec::new();
+        say_base(
+            &BaseSearch {
+                base: None,
+                refused: vec![],
+            },
+            &mut |l| said.push(l.to_string()),
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
     }
 
     #[test]

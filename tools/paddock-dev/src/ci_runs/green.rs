@@ -54,7 +54,8 @@ pub enum Scope {
     /// Less than that.
     Partial,
     /// Not complete, but it ran exactly its own diff's selection (some projects their smoke set or affected tests only) and every job
-    /// it declared: a landing may rest on it, never a base and never a tag (the user's decision of 2026-11-23, review round 2 P1-A).
+    /// it declared: a landing may rest on it, it is the base of the next landing and of a push to main (decision 884 of 2026-12-22), and never a tag
+    /// or a base of the strict readers (`find_base_in`).
     Landing,
 }
 
@@ -888,18 +889,19 @@ fn commit_outcome_in(
     let mut partial = Vec::new();
     let mut fallback: Option<(u64, Outcome)> = None;
     for r in newest {
-        // A run of another role (a manual dispatch, a trial) that has not finished green says nothing about what a landing ran, so the
-        // landing evidence under it still counts: it is passed over, and a red one is named, never hidden (decision 884 follow-up).
-        if take == Take::LandingBase && !landing_role(r) && !(r.status == "completed" && r.conclusion == "success") {
-            let state = if r.status == "completed" { format!("ended {}", r.conclusion) } else { format!("is {}", r.status) };
-            if r.status == "completed" {
-                eprintln!(
-                    "::warning::ci run {} of main's commit {} (another role than a landing) {state}: passed over as the base of a landing, and still red for the commit itself",
-                    r.id,
-                    crate::git::short(&r.head_sha)
-                );
-            }
-            partial.push(format!("{} (a run of another role than a landing, {state}: passed over)", r.id));
+        // An unfinished manual dispatch is passed over while an older, finished run of the commit is green: it says nothing yet, and the
+        // finished one is the evidence (run 11651, a manual full run of f6d835f0d, hid its green landing run 11644 while it ran). A
+        // finished red run of any role decides, so a red commit is never a base, and an unfinished push keeps deciding: it may run
+        // precisely because the landing did not cover the commit.
+        if take == Take::LandingBase
+            && r.event == "workflow_dispatch"
+            && !r.finished()
+            && runs.iter().any(|o| o.id < r.id && o.finished() && o.conclusion == "success")
+        {
+            partial.push(format!(
+                "{} (a dispatch still {}: passed over while an older run of the commit is green)",
+                r.id, r.status
+            ));
             continue;
         }
         let o = grade_run_with(client, r, scope_decisive, tag, take == Take::CompleteBase, touched);
@@ -1203,18 +1205,37 @@ fn search_base(
     let landings: BTreeSet<String> = runs.main_tips().into_iter().collect();
     let mut refused = Vec::new();
     for sha in first_parent.iter().take(MAX_COMMITS) {
-        let Some(of_sha) = runs.0.get(sha) else {
-            if landings.contains(sha) {
-                refused.push(Refusal {
-                    sha: sha.clone(),
-                    why: "no ci.yml run names it".into(),
-                });
-            }
-            continue;
-        };
+        // A commit of main the list names has runs: a tip is one because a push run of it is in the list, so `None` is only a commit of
+        // the first-parent line below the tips that no run tested.
+        let Some(of_sha) = runs.0.get(sha) else { continue };
         let refs: Vec<&RunInfo> = of_sha.iter().collect();
         let mut t = |c: &mut Client| touched(c, runs, sha);
         let decided = commit_outcome_in(client, &refs, scope_decisive, tag, take, &mut t);
+        // A landing base was diffed from a base of its own; when that one has turned red since, the landing's defect-free diff rests on a red
+        // commit, and a cancelled push of the landing gave no second look (P2-3 of the review): refused, and why.
+        let built_on_red = match &decided {
+            Some(CommitOutcome { outcome, .. })
+                if take == Take::LandingBase && outcome.scope == Scope::Landing && accepted(take, outcome) =>
+            {
+                outcome
+                    .landing_base
+                    .as_deref()
+                    .and_then(|b| red_below(client, runs, scope_decisive, b, BASE_CHAIN))
+            }
+            _ => None,
+        };
+        if let Some((from, run)) = &built_on_red {
+            if landings.contains(sha) {
+                refused.push(Refusal {
+                    sha: sha.clone(),
+                    why: format!(
+                        "its landing run was diffed from {}, whose run {run} is red",
+                        crate::git::short(from)
+                    ),
+                });
+            }
+            continue;
+        }
         if let Some(CommitOutcome { run, outcome, .. }) = &decided
             && accepted(take, outcome)
             && (!tag || outcome.result == GradedResult::Green)
@@ -1231,11 +1252,28 @@ fn search_base(
         if landings.contains(sha) {
             refused.push(Refusal {
                 sha: sha.clone(),
-                why: refusal_why(decided.as_ref()),
+                why: decided.as_ref().map_or_else(|| "not decided".into(), refusal_why),
             });
         }
     }
     BaseSearch { base: None, refused }
+}
+
+/// How many bases below a landing base [`red_below`] follows.
+const BASE_CHAIN: usize = 3;
+
+/// The commit and run of a red run on `base` or on the base its landing run was diffed from, down `depth` more levels: what a landing run
+/// that stayed green rests on. A run that cannot be graded counts as not red (the search's own grade of that commit says so).
+fn red_below(client: &mut Client, runs: &Runs, scope_decisive: bool, base: &str, depth: usize) -> Option<(String, u64)> {
+    let refs: Vec<&RunInfo> = runs.0.get(base)?.iter().collect();
+    let d = commit_outcome_in(client, &refs, scope_decisive, false, Take::LandingBase, &mut |_| None)?;
+    if matches!(d.outcome.result, GradedResult::Red(_)) {
+        return Some((base.to_string(), d.run));
+    }
+    match (&d.outcome.landing_base, d.outcome.scope) {
+        (Some(next), Scope::Landing) if depth > 0 => red_below(client, runs, scope_decisive, next, depth - 1),
+        _ => None,
+    }
 }
 
 /// The old rule's search (a complete run only), for the replay of the stuck base: what a tag and the verdict's hint still read.
@@ -1258,8 +1296,7 @@ fn accepted(take: Take, o: &Outcome) -> bool {
 }
 
 /// Why a commit's runs gave no base, in a few words (the deciding run, and what it was).
-fn refusal_why(d: Option<&CommitOutcome>) -> String {
-    let Some(d) = d else { return "no ci.yml run names it".into() };
+fn refusal_why(d: &CommitOutcome) -> String {
     // Every run passed over says why (a landing run's own scope note names the smoke set); the deciding one is among them when none was
     // accepted.
     if d.partial.iter().any(|p| p.starts_with(&format!("{} ", d.run))) {
@@ -1319,7 +1356,8 @@ pub const LANDING_LEVELS: usize = 4;
 ///
 /// Fail closed: with no such commit, one that is no ancestor of `sha`, one whose newest deciding run is red, unfinished or cannot be
 /// read, or a diff that cannot be planned, it is [`touched_since_base`], main's last complete green commit: a wider range, which holds
-/// this one. The run's own `landing_base` is not asked: it is an input of the dispatch, and it names that last complete commit.
+/// this one. The run's own `landing_base` is not asked: it is an input of the dispatch, and it names the base the search of that
+/// moment found, which this search finds again from the runs.
 ///
 /// [`Touched::measured`] says which commit was used and why.
 pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRepo, sha: &str, scope_decisive: bool) -> Option<Touched> {
@@ -1353,9 +1391,14 @@ impl LandingMeasure<'_> {
         // that is the diff its FLAKY tests are graded on (ER-22).
         let line = self.repo.line(sha);
         let scope = self.scope_decisive;
-        let found = search_base(client, runs, &line, scope, false, Take::LandingBase, &mut |c, _, s| self.below(c, s, levels));
+        let found = search_base(client, runs, &line, scope, false, Take::LandingBase, &mut |c, _, s| {
+            self.below(c, s, levels)
+        });
         let Some(Base { sha: base, run, .. }) = found.base.clone() else {
-            return Err(format!("no commit of main below it has a green landing run ({} refused)", found.refused.len()));
+            return Err(format!(
+                "no commit of main below it has a green landing run ({} refused)",
+                found.refused.len()
+            ));
         };
         let named = format!("main's commit {}, the base a landing takes,", crate::git::short(&base));
         if !self.repo.is_ancestor(&base, sha) {
@@ -1367,8 +1410,14 @@ impl LandingMeasure<'_> {
             .ok_or_else(|| format!("the diff from {named} cannot be planned"))?;
         t.measured = format!("the change is measured from {named} because its landing run {run} was green");
         if !found.refused.is_empty() {
-            let shown: Vec<String> = found.refused.iter().take(3).map(|r| format!("{}: {}", crate::git::short(&r.sha), r.why)).collect();
-            t.measured.push_str(&format!("; newer commits of main refused as the base: {}", shown.join("; ")));
+            let shown: Vec<String> = found
+                .refused
+                .iter()
+                .take(3)
+                .map(|r| format!("{}: {}", crate::git::short(&r.sha), r.why))
+                .collect();
+            t.measured
+                .push_str(&format!("; newer commits of main refused as the base: {}", shown.join("; ")));
         }
         Ok(t)
     }

@@ -32,7 +32,7 @@
 //! - One definition of green (ADR 0117 WP-4, [`super::green`]): a full run whose only failures are FLAKY tests of targets the change
 //!   did not touch is [`Verdict::GreenWithFixItems`] (a landing and a push reuse accept it; a tag needs [`Verdict::Green`], exit 5),
 //!   a FLAKY test in a touched target, a test that failed both tries or a failed step that is no test is red, an unreadable test
-//!   report is not measured. The hint "last fully tested commit" is [`green::find_base`] over main's first-parent commits, whatever their
+//!   report is not measured. The hint "last commit with a complete green run of its own diff" is [`green::find_base`] over main's first-parent commits, whatever their
 //!   push runs concluded: the last commit with a complete green run. Complete means the run ran everything its own plan needed
 //!   ([`crate::run_scope::Declared::complete`]), so after decision 884 that commit may have been planned from a smoke landing and be the
 //!   whole tree only through its bases; the hint's advice stays true because a tag and a dispatch with no base plan the whole tree. The
@@ -931,8 +931,8 @@ pub fn verdict_at(client: &mut Client, workflow: &str, sha: &str, root: &std::pa
 }
 
 /// The verdict a landing reads (the queue, review round 2 P1-A): a run that ran exactly its own diff's narrowed selection (smoke or
-/// affected tests, `green::Scope::Landing`) lands the train too. It is never complete, never a base and never for a tag; those read
-/// [`verdict_at`] and [`verdict_tag`].
+/// affected tests, `green::Scope::Landing`) lands the train too. It is never complete and never for a tag (those read [`verdict_at`] and
+/// [`verdict_tag`]); it is the base of the next landing and of a push to main (decision 884 of 2026-12-22).
 pub fn verdict_landing_at(client: &mut Client, workflow: &str, sha: &str, root: &std::path::Path) -> Verdict {
     let scope = scope_decisive_in(root, workflow);
     landing_verdict_in(client, workflow, sha, None, scope, root).0
@@ -1020,9 +1020,9 @@ pub fn verdict_with_touched_for(
             let line = first_parent(client);
             let next = match last_full(client, workflow, scope, tag, &line, touched) {
                 Some(last) => {
-                    format!("the last fully tested commit on main is {last}: tag that one, or dispatch a full run on this commit")
+                    format!("the last commit of main with a complete green run of its own diff is {last} (a tag plans the whole tree itself): tag that one, or dispatch a full run on this commit")
                 }
-                None => "no fully tested commit was found among the newest runs of main: dispatch a full run on this commit".into(),
+                None => "no commit with a complete green run was found among the newest runs of main: dispatch a full run on this commit".into(),
             };
             Verdict::Red {
                 run: None,
@@ -1033,7 +1033,7 @@ pub fn verdict_with_touched_for(
     }
 }
 
-/// The decision over the runs listed for `sha`, without the hint of the last fully tested commit: the outcome the one definition of
+/// The decision over the runs listed for `sha`, without the hint of the last commit with a complete green run: the outcome the one definition of
 /// green gives ([`green::commit_outcome`]) as a verdict.
 fn verdict_core(
     client: &mut Client,
@@ -2342,7 +2342,7 @@ mod tests {
         f.log(60, run_scope::TEST_COMPLETE);
         let v = ask(&mut f);
         assert!(
-            matches!(&v, Verdict::Red { run: None, reason } if reason.contains("empty") && reason.contains("the last fully tested commit on main is") && reason.contains(&e)),
+            matches!(&v, Verdict::Red { run: None, reason } if reason.contains("empty") && reason.contains("the last commit of main with a complete green run of its own diff is") && reason.contains(&e)),
             "{v:?}"
         );
         assert_eq!(code(&v), 5);

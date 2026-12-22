@@ -239,8 +239,8 @@ impl Declared {
 
     /// Whether a landing may rest on the run (the user's decision of 2026-11-23, review round 2 P1-A): it is complete, or it ran
     /// exactly its own diff's selection: its `need` is that diff's plan (not the whole tree) and `ran` covers it except that some
-    /// projects ran their smoke set or only their affected tests. Such a run lands; it is never complete, never a base and never
-    /// for a tag.
+    /// projects ran their smoke set or only their affected tests. Such a run lands and is the base of the next landing and of a push
+    /// to main (decision 884 of 2026-12-22); it is never complete and never for a tag.
     pub fn lands(&self) -> Result<(), String> {
         if self.complete().is_ok() {
             return Ok(());

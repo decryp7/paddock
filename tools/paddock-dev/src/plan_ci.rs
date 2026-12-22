@@ -601,8 +601,8 @@ pub struct BaseInput<'a> {
     pub reference: &'a str,
     /// The `base` input of a manual run.
     pub input_base: &'a str,
-    /// The `landing_base` input of a train's landing run (ADR 0117 WP-8): main's last complete commit, which the run's diff starts at.
-    /// Unlike `input_base` it does not make the run a member run.
+    /// The `landing_base` input of a train's landing run (ADR 0117 WP-8): the base `./dev ci dispatch --landing` chose (a complete green run or a green landing run of its own diff), which
+    /// the run's diff starts at. Unlike `input_base` it does not make the run a member run.
     pub landing_base: &'a str,
     /// Whether the run is a landing by its role ([`crate::ci_runs::role::of_env`]: a train ref, or a dispatch of a branch whose token
     /// declares one). Only `./dev ci dispatch --landing` computes a `landing_base`, and only it declares a landing, so a `landing_base`
