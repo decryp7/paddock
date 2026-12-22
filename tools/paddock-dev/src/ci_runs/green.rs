@@ -1313,33 +1313,46 @@ fn standing(
     })
 }
 
-/// Whether `from`, the commit a landing run was diffed from, is still a base (`Some(why)`: it is not): the decision the base search makes of
-/// it, asked once for the verdict that lets the landing go. A base whose runs cannot be listed is not re-checked (a warning says so): the
-/// landing was planned from it when it was graded.
+/// What the last look at a landing's base found ([`base_standing`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The base is still a base, or no run of it is listed (the landing was planned from it when it was graded).
+    Stands,
+    /// The base is no base now, and why.
+    Refused(String),
+    /// The base could not be looked at: its runs cannot be listed, or its decision cannot be read (ER-33: never a pass, never a red).
+    NotMeasured(String),
+}
+
+/// Whether `from`, the commit a landing run was diffed from, is still a base: the decision the base search makes of it, asked once for the
+/// verdict that lets the landing go.
 pub fn base_standing(
     client: &mut Client,
     workflow: &str,
     from: &str,
     scope_decisive: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
-) -> Option<String> {
+) -> Standing {
     let page = match client.runs_page_where(1, &format!("head_sha={from}")) {
         Ok(p) => p,
-        Err(e) => {
-            eprintln!(
-                "::warning::the runs of {} could not be listed to check the base ({e}); it is not re-checked",
-                crate::git::short(from)
-            );
-            return None;
-        }
+        Err(e) => return Standing::NotMeasured(format!("the runs of {} could not be listed ({e})", crate::git::short(from))),
     };
     let refs: Vec<&RunInfo> = page
         .runs
         .iter()
         .filter(|r| r.head_sha == from && workflow_file(&r.path) == workflow)
         .collect();
-    let below = commit_outcome_in(client, &refs, scope_decisive, false, Take::LandingBase, touched)?;
-    (!accepted(Take::LandingBase, &below.outcome)).then(|| refusal_why(&below))
+    let Some(below) = commit_outcome_in(client, &refs, scope_decisive, false, Take::LandingBase, touched) else {
+        return Standing::Stands;
+    };
+    if below.outcome.unreadable || matches!(below.outcome.result, GradedResult::NotMeasured(_)) {
+        return Standing::NotMeasured(refusal_why(&below));
+    }
+    if accepted(Take::LandingBase, &below.outcome) {
+        Standing::Stands
+    } else {
+        Standing::Refused(refusal_why(&below))
+    }
 }
 
 /// Whether the search of `take` accepts this outcome as a base.
@@ -1632,7 +1645,12 @@ impl LandingRepo for Checkout<'_> {
 /// push's reuse): [`touched_by_landing`] over the checkout at `root`. Every other reader keeps [`touched_in`].
 pub fn landing_touched_in(client: &mut Client, workflow: &str, root: &std::path::Path, sha: &str, scope_decisive: bool) -> Option<Touched> {
     let runs = Runs::read(client, workflow).ok()?;
-    touched_by_landing(client, &runs, &Checkout { root, runs: &runs }, sha, scope_decisive)
+    landing_touched_with(client, &runs, root, sha, scope_decisive)
+}
+
+/// [`landing_touched_in`] over a run list already read, so a reader that measures many commits keeps one memo of decisions for all of them.
+pub fn landing_touched_with(client: &mut Client, runs: &Runs, root: &std::path::Path, sha: &str, scope_decisive: bool) -> Option<Touched> {
+    touched_by_landing(client, runs, &Checkout { root, runs }, sha, scope_decisive)
 }
 
 #[cfg(test)]
