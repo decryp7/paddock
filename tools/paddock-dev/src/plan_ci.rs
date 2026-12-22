@@ -629,7 +629,10 @@ pub fn choose_base(i: &BaseInput) -> (Option<String>, String) {
         } else if !i.landing_base.is_empty() {
             (
                 Some(i.landing_base.to_string()),
-                format!("a landing run: main's last complete green commit {}", i.landing_base),
+                format!(
+                    "a landing run: the base the dispatch chose (a complete green run or a green landing run of its own diff) {}",
+                    i.landing_base
+                ),
             )
         } else {
             (None, "a manual run without a base: everything".to_string())
@@ -642,11 +645,11 @@ pub fn choose_base(i: &BaseInput) -> (Option<String>, String) {
             Some(Ok(Some((sha, id)))) => (
                 Some(sha.clone()),
                 format!(
-                    "the last complete green ci run on main ({}, run {id})",
+                    "the newest base on main, a complete green run or a green landing run of its own diff ({}, run {id})",
                     sha.chars().take(10).collect::<String>()
                 ),
             ),
-            Some(Ok(None)) => (None, "no complete green ci run among main's newest commits: everything".to_string()),
+            Some(Ok(None)) => (None, "no base among main's newest commits: everything".to_string()),
         };
     }
     (None, format!("{} {}: everything", i.event, i.reference))

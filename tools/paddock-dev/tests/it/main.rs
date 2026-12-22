@@ -89,6 +89,7 @@ mod ipc_endpoints;
 mod isolation;
 mod job_credentials;
 mod job_model;
+mod landing_base_single_reader;
 mod lean_checkout;
 mod lessons_merge;
 mod lists_merge;

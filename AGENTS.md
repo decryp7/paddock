@@ -426,6 +426,11 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   run on a failure. A job the server marks success with neither a log nor a result record is not measured (P2-1). `ci reuse`, `landing-held`
   and the fix items ask "is this job green" through the one function `job_record::finished` (replay shape `job-record-cut-log`, runs 10523 and 10524). A push or member gate prints a
   per-row table (queued s, run s, concurrent) and writes `row-timings.tsv` in its log folder.
+- **The base of a landing and of a push to main (decision 884 of 2026-12-22).** `./dev ci dispatch` (the landing base) and the push's plan and reuse search
+  main's commits, newest first, for the first one a complete green run **or a green landing run that ran everything its own change needed** (a smoke set for
+  a project its diff reached only through shared files) accepts (`green::find_landing_base_in`; the run's role is landing or main, never a rerun, an `os`
+  part, a whole-tree plan or a trial); a tag, a release, the nightly and the verdict's "last fully tested commit" keep the complete run (`find_base_in`). A base
+  that is not main's newest commit prints one `::warning::` with how many landings old it is and why each newer commit was refused: read the first one.
 - **Mutation-testing of the diff (user decisions 127 and 143, 2026-11-27 and 11-28).** `.gitea/workflows/mutants.yml` (Linux; a push to main
   after a landing and `workflow_dispatch` with a `base`; report-only; **not in ci.yml**: its shards held the Linux runner and made trains queue
   43 to 62 minutes) runs the pinned cargo-mutants (`mutants_gate::PIN`, `./dev mutants pin`, `cargo install --locked`) `--in-diff` over the Rust
