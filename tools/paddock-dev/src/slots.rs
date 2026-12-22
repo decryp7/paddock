@@ -30,11 +30,13 @@ use clap::Args;
 use paddock_ci_config::settings::PADDOCK_CI_IDLE_SLOT;
 use paddock_cli::{CliError, Report};
 use paddock_env::winpath;
+use paddock_proc::{ExitInfo, Liveness, Pace, Patience, ProcessId, StartProbe, StartState, StartWatch, Watched};
 use paddock_slots::{Announcement, FsLocks, SlotError, SlotId, SlotLocks, release as release_slot, slot_states, with_idle};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 /// The most slots a caller may ask for.
@@ -48,8 +50,6 @@ pub const HOLD_MARGIN_SECS: u64 = 30 * 60;
 /// A holder lets go after this long even when its job folder still exists: a stalled runner that kept the folder (a job that
 /// never ended and never released) frees its slot by itself.
 pub const DEFAULT_MAX_HOLD_SECS: u64 = RUNNER_JOB_TIMEOUT_SECS + HOLD_MARGIN_SECS;
-/// How long `acquire` waits for the holder's first line (its slot, or `none`) before it gives up and stops the holder.
-const DEFAULT_FIRST_LINE_SECS: u64 = 30;
 /// How long the holder keeps trying while every slot looks busy (paddock_slots::ACQUIRE_GRACE, in milliseconds).
 const DEFAULT_GRACE_MS: u64 = paddock_slots::ACQUIRE_GRACE.as_millis() as u64;
 
@@ -71,9 +71,6 @@ pub struct AcquireArgs {
     /// The longest the holder keeps the slot, in seconds, whether or not the job folder still exists (0: no limit).
     #[arg(long, default_value_t = DEFAULT_MAX_HOLD_SECS)]
     max_hold_secs: u64,
-    /// How long to wait for the holder to take a slot, in seconds.
-    #[arg(long, default_value_t = DEFAULT_FIRST_LINE_SECS, hide = true)]
-    holder_timeout_secs: u64,
     /// How long the holder keeps trying while every slot looks busy before it says so (milliseconds; tests shorten it).
     #[arg(long, default_value_t = DEFAULT_GRACE_MS, hide = true)]
     acquire_grace_ms: u64,
@@ -92,7 +89,6 @@ impl AcquireArgs {
             root,
             poll_ms: DEFAULT_POLL_MS,
             max_hold_secs: DEFAULT_MAX_HOLD_SECS,
-            holder_timeout_secs: DEFAULT_FIRST_LINE_SECS,
             acquire_grace_ms: DEFAULT_GRACE_MS,
             key: None,
         }
@@ -308,8 +304,113 @@ pub(crate) fn first_line(child: &mut std::process::Child, limit: Duration) -> Op
     rx.recv_timeout(limit).ok()
 }
 
+/// What `acquire` reads from the holder it started: its first line, once it has one, and whether it is there. The holder is our own
+/// child, so there is no wall-clock limit on its start: it is waited for while it lives and moves ([`await_first_line`]).
+trait HolderProbe: StartProbe {
+    /// The line the holder wrote (empty when it ended without one), once it is known.
+    fn take_line(&mut self) -> Option<String>;
+}
+
+/// The real holder: the child, and the thread that reads its one line.
+struct ChildProbe<'a> {
+    child: &'a mut std::process::Child,
+    lines: Receiver<String>,
+    line: Option<String>,
+    id: Option<ProcessId>,
+}
+
+impl<'a> ChildProbe<'a> {
+    fn start(child: &'a mut std::process::Child) -> Option<ChildProbe<'a>> {
+        let out = child.stdout.take()?;
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(out).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        let id = ProcessId::of(child.id());
+        Some(ChildProbe {
+            child,
+            lines,
+            line: None,
+            id,
+        })
+    }
+}
+
+impl StartProbe for ChildProbe<'_> {
+    fn liveness(&mut self) -> Liveness {
+        match self.child.try_wait() {
+            Ok(None) => Liveness::Running,
+            Ok(Some(status)) => {
+                // It ended: its pipe is closed, so the reader ends at once; what it wrote before ending is still read, never
+                // taken for "ended without a line" because the reader had not passed it on yet.
+                if self.line.is_none() {
+                    self.line = Some(self.lines.recv().unwrap_or_default());
+                }
+                Liveness::Exited(ExitInfo {
+                    status: status.code(),
+                    stderr_tail: None,
+                })
+            }
+            // The wait status cannot be read: the process is not seen to end; the judge's own bounds decide.
+            Err(_) => Liveness::Running,
+        }
+    }
+    fn pid(&self) -> Option<ProcessId> {
+        self.id
+    }
+    fn ready(&mut self) -> bool {
+        if self.line.is_none() {
+            self.line = self.lines.try_recv().ok();
+        }
+        self.line.is_some()
+    }
+    fn cpu_time(&mut self) -> Option<Duration> {
+        self.id.and_then(paddock_proc::tree_cpu_time)
+    }
+}
+
+impl HolderProbe for ChildProbe<'_> {
+    fn take_line(&mut self) -> Option<String> {
+        self.line.take()
+    }
+}
+
+/// The pace of the product: a sleep on the thread.
+struct ThreadPace;
+
+impl Pace for ThreadPace {
+    fn wait(&mut self, tick: Duration) -> bool {
+        std::thread::sleep(tick);
+        true
+    }
+}
+
+/// The holder's first line (empty when it ended without one), or `Err` with why it is stuck. Judged by what is seen (ADR 0031,
+/// decision 852): a holder that lives and uses CPU (or says it moved) is waited for however long a loaded machine takes, and only one
+/// that spins, does nothing at all, or cannot be observed is called stuck. A holder that ended is not "slow": it answers at once.
+fn await_first_line<P: HolderProbe, C: Pace>(probe: P, patience: Patience, pace: C) -> Result<String, String> {
+    let mut watch = StartWatch::new(patience, "The slot holder", probe, pace);
+    let outcome = loop {
+        match watch.wait() {
+            Watched::State(StartState::Stalled(report)) if !report.cause.is_stuck() => {}
+            Watched::State(StartState::Stalled(report)) => break Err(report.message),
+            Watched::State(_) => break Ok(()),
+            Watched::Cancelled => break Err("The wait was cancelled.".to_string()),
+        }
+    };
+    let mut probe = watch.into_probe();
+    outcome.map(|()| probe.take_line().unwrap_or_default())
+}
+
 /// `acquire` with the program that will hold the slot named (the running binary in production).
 pub fn acquire_with(a: &AcquireArgs, exe: &Path) -> Result<Report, CliError> {
+    acquire_judged(a, exe, Patience::default(), ThreadPace)
+}
+
+/// [`acquire_with`] with the start judge's patience and pace given (a test's own).
+fn acquire_judged(a: &AcquireArgs, exe: &Path, patience: Patience, pace: impl Pace) -> Result<Report, CliError> {
     check_max(a.max)?;
     let owner = winpath::real(&a.owner).map_err(|e| {
         CliError::usage(format!("--owner {} does not exist: {e}.", a.owner.display()))
@@ -336,15 +437,20 @@ pub fn acquire_with(a: &AcquireArgs, exe: &Path) -> Result<Report, CliError> {
             CliError::failure(format!("The slot holder could not be started: {e}.")).with_hint("Check that the dev binary can run.")
         }
     })?;
-    let Some(line) = first_line(&mut child, Duration::from_secs(a.holder_timeout_secs.max(1))) else {
-        // It neither took a slot nor said "none" in time: stop it, so it cannot take one later and keep it.
+    let Some(probe) = ChildProbe::start(&mut child) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(CliError::failure(format!(
-            "The slot holder did not answer within {} seconds.",
-            a.holder_timeout_secs.max(1)
-        ))
-        .with_hint("The machine may be overloaded; try again, or run `./dev ci slot hold` by hand to see why."));
+        return Err(CliError::failure("The slot holder has no output to read.").with_hint("Report it with the job's log."));
+    };
+    let line = match await_first_line(probe, patience, pace) {
+        Ok(line) => line,
+        Err(why) => {
+            // It lives but is stuck: stop it, so it cannot take a slot later and keep it.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CliError::failure(format!("The slot holder is stuck: {why}"))
+                .with_hint("Run `./dev ci slot hold` by hand to see why; a busy machine alone does not end the wait."));
+        }
     };
     if line.is_empty() {
         let _ = child.wait();
@@ -626,7 +732,6 @@ mod tests {
             root: "r".into(),
             poll_ms: 7,
             max_hold_secs: 9,
-            holder_timeout_secs: 30,
             acquire_grace_ms: 1234,
             key: Some("CI/crate/macOS".into()),
         };
@@ -694,21 +799,146 @@ mod tests {
         crate::child_env::planted::assert_seen(&holder, &[], d.path());
     }
 
+    /// A holder as the start judge sees it: tick by tick, with no clock. `line_at`: the tick its line is there; `ends_at`: the tick it
+    /// ends (its line, when it has one, is read then); `cpu_grows`: it uses CPU every tick.
+    struct Fake {
+        tick: u32,
+        line_at: Option<u32>,
+        ends_at: Option<u32>,
+        cpu_grows: bool,
+        line: String,
+        taken: Option<String>,
+    }
+
+    impl Fake {
+        fn new(line_at: Option<u32>, ends_at: Option<u32>, cpu_grows: bool, line: &str) -> Fake {
+            Fake {
+                tick: 0,
+                line_at,
+                ends_at,
+                cpu_grows,
+                line: line.to_string(),
+                taken: None,
+            }
+        }
+    }
+
+    impl StartProbe for Fake {
+        fn liveness(&mut self) -> Liveness {
+            if self.ends_at.is_some_and(|t| self.tick >= t) {
+                self.taken = Some(if self.line_at.is_some() { self.line.clone() } else { String::new() });
+                return Liveness::Exited(ExitInfo {
+                    status: Some(0),
+                    stderr_tail: None,
+                });
+            }
+            Liveness::Running
+        }
+        fn ready(&mut self) -> bool {
+            self.tick += 1;
+            if self.line_at.is_some_and(|t| self.tick >= t) {
+                self.taken = Some(self.line.clone());
+            }
+            self.taken.is_some()
+        }
+        fn cpu_time(&mut self) -> Option<Duration> {
+            Some(Duration::from_millis(if self.cpu_grows { u64::from(self.tick) } else { 1 }))
+        }
+    }
+
+    impl HolderProbe for Fake {
+        fn take_line(&mut self) -> Option<String> {
+            self.taken.take()
+        }
+    }
+
+    struct Ticks;
+
+    impl Pace for Ticks {
+        fn wait(&mut self, _: Duration) -> bool {
+            true
+        }
+    }
+
+    /// Patience counted in ticks of one second: a stall is `idle` ticks without CPU, whatever the wall clock says.
+    fn patience() -> Patience {
+        Patience {
+            spin: Duration::from_secs(100_000),
+            idle: Duration::from_secs(5),
+            hang_guard: Duration::from_secs(8),
+            note_after: 0,
+            tick: Duration::from_secs(1),
+            cpu_every: 1,
+        }
+    }
+
+    /// Decision 852: a holder that starts slowly is waited for. Run 11655 (a loaded Windows runner) gave the holder 30 s and called it
+    /// dead; here it takes 5000 ticks, far more than any wall limit would have given, and it is still answered.
     #[test]
-    fn a_holder_that_never_answers_is_stopped_and_reported() {
+    fn a_holder_that_starts_slowly_is_waited_for_as_long_as_it_works() {
+        let slow = Fake::new(Some(5000), None, true, "s1 tok\n");
+        assert_eq!(await_first_line(slow, patience(), Ticks).unwrap(), "s1 tok\n");
+    }
+
+    #[test]
+    fn a_holder_that_ends_is_answered_at_once_with_what_it_wrote_or_nothing() {
+        assert_eq!(
+            await_first_line(Fake::new(None, Some(3), false, ""), patience(), Ticks).unwrap(),
+            ""
+        );
+        assert_eq!(
+            await_first_line(Fake::new(Some(2), Some(3), false, "none\n"), patience(), Ticks).unwrap(),
+            "none\n"
+        );
+    }
+
+    #[test]
+    fn a_holder_that_hangs_ends_the_wait_and_says_what_it_saw() {
+        let why = await_first_line(Fake::new(None, None, false, ""), patience(), Ticks).unwrap_err();
+        assert!(why.contains("nothing for"), "{why}");
+    }
+
+    /// The real child: one that only sleeps is stuck by the judge (the idle patience, in ticks), is stopped and reported, with no
+    /// 30 s of the old limit; a holder that dies without a line is the old "ended before it took a slot".
+    #[test]
+    fn a_holder_that_hangs_is_stopped_and_one_that_dies_is_reported() {
         let d = tempfile::tempdir().unwrap();
         let job = d.path().join("job");
         std::fs::create_dir(&job).unwrap();
         let silent = paddock_testkit::StandIn::new(d.path(), "silent-dev")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(Duration::from_secs(60))
             .install()
             .unwrap();
-        let silent = silent.program();
-        let mut a = args(&d.path().join("ci"), &job);
-        a.holder_timeout_secs = 1;
-        let err = acquire_with(&a, silent).unwrap_err();
+        let quick = Patience {
+            spin: paddock_testkit::HANG_GUARD,
+            idle: Duration::from_millis(300),
+            hang_guard: Duration::from_millis(300),
+            note_after: 0,
+            tick: Duration::from_millis(50),
+            cpu_every: 1,
+        };
+        let err = acquire_judged(&args(&d.path().join("ci"), &job), silent.program(), quick, ThreadPace).unwrap_err();
         assert_eq!(err.exit, paddock_cli::Exit::Failure);
-        assert!(err.text().contains("did not answer within 1 seconds"), "{}", err.text());
+        assert!(err.text().contains("The slot holder is stuck"), "{}", err.text());
+        let dead = paddock_testkit::StandIn::new(d.path(), "dead-dev").install().unwrap();
+        let err = acquire_judged(&args(&d.path().join("ci"), &job), dead.program(), quick, ThreadPace).unwrap_err();
+        assert!(err.text().contains("ended before it took a slot"), "{}", err.text());
+    }
+
+    /// The real child that starts slowly (sleeps, then answers `none`): the old 30 s limit, shortened to one second in the test that
+    /// showed it, called it dead (run 11655); now it is waited for and its answer is the refusal it gave.
+    #[test]
+    fn a_real_holder_that_starts_slowly_is_waited_for() {
+        let d = tempfile::tempdir().unwrap();
+        let job = d.path().join("job");
+        std::fs::create_dir(&job).unwrap();
+        let slow = paddock_testkit::StandIn::new(d.path(), "slow-dev")
+            .sleeps(Duration::from_secs(3))
+            .stdout("none")
+            .install()
+            .unwrap();
+        let err = acquire_with(&args(&d.path().join("ci"), &job), slow.program()).unwrap_err();
+        assert!(err.text().contains("slots are busy"), "{}", err.text());
     }
 
     #[test]
@@ -726,7 +956,6 @@ mod tests {
             root: root.to_path_buf(),
             poll_ms: 20,
             max_hold_secs: 0,
-            holder_timeout_secs: 30,
             acquire_grace_ms: 50,
             key: None,
         }
