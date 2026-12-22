@@ -318,6 +318,23 @@ fn in_branch(git: &Git<'_>, held: &Held, of: &str) -> bool {
     git.succeeds(&["merge-base", "--is-ancestor", &held.head, of]).unwrap_or(false)
 }
 
+/// The command that clears `entry`, with the ones that must come before it.
+fn clearing(entry: &Entry, head: Option<&str>) -> String {
+    let id = entry.id;
+    let mut steps = Vec::new();
+    if !entry.state.active() {
+        steps.push(format!("./dev roadmap start {id}"));
+    }
+    if !matches!(entry.state, State::Review | State::Landing) && !entry.ready {
+        steps.push(format!("./dev roadmap hand-back {id}"));
+    }
+    steps.push(format!(
+        "./dev roadmap cleared {id} --head {} --review <file>",
+        head.unwrap_or("<commit>")
+    ));
+    steps.join(" && ")
+}
+
 /// The commit `branch` lands at, by its entry: the one a review cleared. `given` is a commit named by hand (`BRANCH@SHA`). The text is
 /// a line for a branch that lands as it did before there was a roadmap.
 ///
@@ -332,16 +349,14 @@ pub fn cleared_head(map: &Roadmap, branch: &str, given: Option<&str>) -> Result<
         ));
     };
     let Some(cleared) = &entry.cleared else {
+        let waits = if entry.ready { " and waits for the review place" } else { "" };
         return Err(Refusal {
             why: format!(
-                "{branch} belongs to entry {}, which is in {} and not cleared",
+                "{branch} belongs to entry {}, which is in {}{waits} and not cleared; nothing was started",
                 entry.id,
                 entry.state.word()
             ),
-            next: format!(
-                "After its review: `./dev roadmap cleared {} --head <commit> --review <file>`; nothing was started.",
-                entry.id
-            ),
+            next: format!("After its review: `{}`.", clearing(entry, given)),
         });
     };
     match given {
@@ -350,7 +365,10 @@ pub fn cleared_head(map: &Roadmap, branch: &str, given: Option<&str>) -> Result<
                 "{branch}@{given} is not the commit that was cleared: entry {} says {}",
                 entry.id, cleared.head
             ),
-            next: "Leave the commit out, or have the new one reviewed and cleared; nothing was started.".into(),
+            next: format!(
+                "Nothing was started. Leave the commit out, or after a review of the new one: `{}`.",
+                clearing(entry, Some(given))
+            ),
         }),
         _ => Ok((Some(cleared.head.clone()), None)),
     }

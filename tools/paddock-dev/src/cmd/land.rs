@@ -125,7 +125,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         (!a.dry_run).then(|| folder.join("events.clef")),
         Box::new(|l: &str| eprintln!("{l}")),
     )
-    .with_records(crate::git::state_dir(&root).join("land-records.jsonl"));
+    .with_records(land::records::file_of(&root));
     ev.note(&format!(
         "run {id} from {} with {} (max {} per long step); logs in {}",
         root.display(),
@@ -168,23 +168,34 @@ fn execute(a: &Args) -> Result<Report, CliError> {
 type Heads = (Vec<(String, String)>, Vec<String>);
 
 fn cleared_heads(parsed: &[(String, Option<String>)], roadmap: Option<&Here>) -> Result<Heads, CliError> {
-    let map = match roadmap.map(|here| here.store.read()) {
-        Some(Ok(seen)) => Some(seen.roadmap),
-        Some(Err(e)) => {
+    let seen = roadmap.and_then(|here| match here.store.read() {
+        Ok(seen) => Some(seen),
+        Err(e) => {
             eprintln!("::warning::roadmap: the landing goes on without it: {e}");
             None
         }
-        None => None,
-    };
+    });
+    if let Some(broken) = seen.as_ref().and_then(|s| s.broken.as_ref()) {
+        eprintln!(
+            "::warning::roadmap: {broken} The landing goes on: a cleared commit of the last good version counts, and nothing is refused."
+        );
+    }
     let mut heads = Vec::new();
     let mut lines = Vec::new();
     for (branch, given) in parsed {
-        let head = match &map {
-            Some(map) => {
-                let (head, line) = crate::roadmap::cleared_head(map, branch, given.as_deref()).map_err(crate::roadmap::refused)?;
-                lines.extend(line);
-                head
-            }
+        let head = match &seen {
+            Some(seen) => match (crate::roadmap::cleared_head(&seen.roadmap, branch, given.as_deref()), &seen.broken) {
+                (Ok((head, line)), _) => {
+                    lines.extend(line);
+                    head
+                }
+                // What an older version says must not stop a landing.
+                (Err(r), Some(_)) => {
+                    lines.push(format!("{branch} lands as named; the last good roadmap said: {}", r.why));
+                    given.clone()
+                }
+                (Err(r), None) => return Err(crate::roadmap::refused(r)),
+            },
             None => given.clone(),
         };
         heads.extend(head.map(|h| (branch.clone(), h)));
@@ -390,9 +401,11 @@ mod tests {
         let map = roadmap(State::Review, None);
         for given in [None, Some("1234567")] {
             let no = cleared_head(&map, "fix/x", given).unwrap_err();
-            assert!(
-                no.why.contains("in review and not cleared") && no.next.contains("roadmap cleared 7"),
-                "{no}"
+            assert!(no.why.contains("in review and not cleared"), "{no}");
+            let head = given.unwrap_or("<commit>");
+            assert_eq!(
+                no.next,
+                format!("After its review: `./dev roadmap cleared 7 --head {head} --review <file>`.")
             );
         }
         // The control: a branch without an entry lands as it did, with a line that says so.

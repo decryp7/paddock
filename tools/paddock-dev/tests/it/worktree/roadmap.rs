@@ -276,3 +276,69 @@ fn the_commands_change_entries_and_refuse_with_the_next_step() {
     plan.ok(&["roadmap", "edit", "2", "--needs", ""]);
     assert!(plan.entry("2")["needs"].is_null());
 }
+
+/// The refusal of `land` for work that is not cleared prints a command that can be copied: here it is, run by the tool itself, from each
+/// state such an entry can be in.
+#[test]
+fn the_command_that_a_refused_landing_prints_is_accepted() {
+    let plan = Plan::new();
+    std::fs::write(plan.folder.join("review.md"), "LAND").unwrap();
+    for (n, state) in ["next", "building", "review"].into_iter().enumerate() {
+        let (id, branch) = ((n + 1).to_string(), format!("work/{state}"));
+        plan.ok(&["roadmap", "add", state, "--next", "--branch", &branch]);
+        if state != "next" {
+            plan.ok(&["roadmap", "start", &id]);
+        }
+        if state == "review" {
+            plan.ok(&["roadmap", "hand-back", &id]);
+        }
+        let r = plan.dev(&["land", &branch, "--dry-run"]);
+        assert_eq!(r.code, 4, "{state}: {} {}", r.json, r.err);
+        let hint = r.json["hint"].as_str().unwrap();
+        let commands = hint.split('`').nth(1).unwrap();
+        for command in commands.split(" && ") {
+            let args: Vec<&str> = command
+                .strip_prefix("./dev ")
+                .unwrap()
+                .split(' ')
+                .map(|a| match a {
+                    "<commit>" => "1234567",
+                    "<file>" => "review.md",
+                    other => other,
+                })
+                .collect();
+            plan.ok(&args);
+        }
+        assert_eq!(plan.state_of(&id), "landing", "{commands}");
+    }
+}
+
+/// A roadmap that cannot be read stops no landing: not a broken file, whose last good version calls the work uncleared, and not a folder
+/// that is gone. The dry run gets as far as the branch itself.
+#[test]
+fn a_roadmap_that_cannot_be_read_stops_no_landing() {
+    let plan = Plan::new();
+    plan.ok(&["roadmap", "add", "wanted", "--next", "--branch", "w1"]);
+    let refused = plan.dev(&["land", "w1", "--dry-run"]);
+    assert_eq!(refused.code, 4, "the control: {} {}", refused.json, refused.err);
+    let file = plan.folder.join("roadmap.toml");
+    let good = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{good}x = ")).unwrap();
+    let r = plan.dev(&["land", "w1", "--dry-run"]);
+    assert!(
+        r.code != 4 && r.err.contains("The landing goes on"),
+        "{} {} {}",
+        r.code,
+        r.json,
+        r.err
+    );
+    std::fs::rename(&plan.folder, plan.fx.root.join("gone")).unwrap();
+    let r = plan.dev(&["land", "w1", "--dry-run"]);
+    assert!(
+        r.code != 4 && r.err.contains("goes on without it"),
+        "{} {} {}",
+        r.code,
+        r.json,
+        r.err
+    );
+}
