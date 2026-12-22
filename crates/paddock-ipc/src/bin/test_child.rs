@@ -7,6 +7,10 @@
 //! - `plain-lifeline`: connects, starts the plain `child::lifeline()` (no peer to close) and waits: it exits when stdin closes
 //! - `silent`: never connects
 //! - `slow-start <ms>`: computes (uses CPU) for that long before it connects, then `echo`: a slow start that is working
+//! - `slow-hello <ms>`: connects, stays silent and idle (no CPU) for that long, then says hello: a host starved by a loaded machine
+//!   or a child that is not scheduled for a while is slow, not stalled
+//! - `relay`: starts a child of its own (`slow-start 0`) with its bootstrap: the connection comes from a process the host did not
+//!   start, so the host must refuse it
 //! - `wrong-token`: connects with a token of its own; exits 0 when refused
 //! - `stubborn`: `echo` without a lifeline, and keeps running after the connection closes
 //! - `companion <discovery file> <build>`: a link server for that build until a client calls `stop`; prints `ready` once
@@ -191,6 +195,49 @@ fn main() {
                 |_, _| {},
             );
             std::process::exit(if r.is_ok() { 0 } else { 2 });
+        }
+        "slow-hello" => {
+            use paddock_ipc::endpoint::Stream;
+            use paddock_ipc::frame::{self, Frame};
+            let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
+            let token = Token::from_hex(&b.token).unwrap();
+            let limit = FrameLimit::new(b.max_frame);
+            let mut stream =
+                Stream::connect(&b.endpoint, std::time::Duration::from_secs(60)).unwrap();
+            // clock: data — how long this child stays idle after it connected, not a verdict
+            std::thread::sleep(std::time::Duration::from_millis(
+                arg(2).parse().unwrap_or(0),
+            ));
+            let hello = Frame::Hello {
+                version: frame::VERSION,
+                protocol: ProtocolVersion::UNVERSIONED,
+                token: *token.as_bytes(),
+                pid: std::process::id(),
+            };
+            frame::write_frame(&mut stream, &hello, limit).unwrap();
+            match frame::read_frame(&mut stream, limit) {
+                Ok(Frame::Welcome { .. }) => park_forever(),
+                _ => std::process::exit(2),
+            }
+        }
+        "relay" => {
+            use std::io::Write;
+            let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
+            let mut line = serde_json::to_string(&b).unwrap();
+            line.push('\n');
+            let mut inner = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["slow-start", "0"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            inner
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(line.as_bytes())
+                .unwrap();
+            let status = inner.wait().unwrap();
+            std::process::exit(status.code().unwrap_or(2));
         }
         "plain-lifeline" => {
             let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
