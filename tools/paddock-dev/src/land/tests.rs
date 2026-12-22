@@ -1257,6 +1257,23 @@ fn inside_the_quiet_window_the_queue_stops_between_branches_never_mid_landing() 
     );
 }
 
+/// Decision 926 of 2026-12-23: a landing never waits for the nightly. Started at 20:30 UTC (the old window's opening) and at 21:10 UTC (the
+/// nightly's cron), it goes on to its CI dispatch and lands.
+#[test]
+fn a_landing_started_during_the_nightly_goes_on_to_its_ci_dispatch() {
+    for (hour, minute) in [(20u32, 30u32), (21, 10)] {
+        let said = window_refusal(parse_window(DEFAULT_QUIET_WINDOW_UTC).unwrap(), hour * 60 + minute);
+        let mut f = Fake {
+            window: VecDeque::from([Ok(said.clone()), Ok(said.clone()), Ok(said)]),
+            ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
+            ..Fake::default()
+        };
+        let (mut ev, _) = events();
+        let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
+        assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{hour}:{minute} UTC: {out:?}");
+    }
+}
+
 #[test]
 fn the_quiet_window_setting_parses_wraps_midnight_and_holds_the_nightly() {
     assert_eq!(parse_window(DEFAULT_QUIET_WINDOW_UTC), Ok((20 * 60 + 15, 22 * 60 + 30)));
