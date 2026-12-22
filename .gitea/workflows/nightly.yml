@@ -1,5 +1,7 @@
 # The safety net of affected CI (ADR 0014 §6): every night, and on a manual run, ci.yml runs everything on main (every
-# project, every app leg, Chromium and WebKit), whatever the change. A wrong filter in ./dev plan can therefore
+# project, Chromium and WebKit) whatever the change, for the foundation, the demo (reference) apps and the apps docs/ci-active-apps.toml
+# names (user decision 892 of 2026-12-22). The inactive apps are not here: weekly-apps.yml tests them once a week, and a failure there
+# is a fix item of the app, never a red nightly. The nightly's plan lists them as inactive, NOT MEASURED, never green. A wrong filter in ./dev plan can therefore
 # hide a failure for at most one night, or two when a train in CI skipped one (a skip never leaves main unmeasured for more
 # than 36 h and never happens twice in a row: ./dev ci schedule-skip), and release workflows always run their app's full gates.
 #

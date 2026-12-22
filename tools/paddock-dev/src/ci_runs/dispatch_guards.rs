@@ -873,7 +873,7 @@ pub fn read_main(client: &mut Client) -> Result<(Option<MainRun>, Option<MainRun
             if !on_branch(&r, "main") || !r.finished() || matches!(r.conclusion.as_str(), "cancelled" | "skipped") {
                 continue;
             }
-            let want_nightly = nightly.is_none() && r.workflow() == "nightly.yml" && skipped < SKIPPED_NIGHTS;
+            let want_nightly = nightly.is_none() && super::nightly_hold::is_a_night(r.workflow()) && skipped < SKIPPED_NIGHTS;
             let want_push = push.is_none() && r.workflow() == "ci.yml" && r.event == "push";
             if !want_nightly && !want_push {
                 continue;

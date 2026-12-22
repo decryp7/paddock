@@ -355,3 +355,20 @@ fn a_fix_that_landed_is_recorded_by_its_commit_after_its_branch_is_deleted() {
         "a commit the checkout lacks is an error, never 'not landed'"
     );
 }
+
+/// Decision 892 of 2026-12-22: the weekly run of the inactive apps is read for its red jobs (their fix items) and is never a night.
+#[test]
+fn the_weekly_run_of_the_inactive_apps_files_fix_items_and_is_never_a_night() {
+    assert!(is_a_night("nightly.yml") && files_fix_items("nightly.yml"));
+    assert!(
+        !is_a_night(WEEKLY_APPS),
+        "no guard, hold or base search reads it as the newest night"
+    );
+    assert!(
+        files_fix_items(WEEKLY_APPS),
+        "its red jobs are fix items, `ci fix-items --nightly --run <id>`"
+    );
+    for other in ["ci.yml", "debrief.yml", "dyno-release.yml", "mutants.yml"] {
+        assert!(!is_a_night(other) && !files_fix_items(other), "{other}");
+    }
+}

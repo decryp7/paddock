@@ -138,7 +138,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `npm run build -w ui`). Name styles and assets in `angular.json` by package path, never `node_modules/...`.
 - **Affected tests (rule 3).** `./dev plan origin/main --explain` lists the projects a change reaches (the
   Cargo and npm graphs, Tauri `frontendDist`, `tsconfig`/`angular.json`/ESLint config paths, declared doc inputs). Run
-  those, plus the touched specs. CI runs the same plan; nightly.yml runs everything.
+  those, plus the touched specs. CI runs the same plan; nightly.yml runs everything of the foundation, the demo apps and the active apps, and
+  weekly-apps.yml the other apps once a week (user decision 892, 2026-12-22: `docs/ci-active-apps.toml`, docs/ci-schedules.md "Active apps").
   Only `rust-toolchain` still marks everything (`all`); the root `package.json`, `package-lock.json`, `.npmrc`, `.nvmrc`, `.gitattributes` and `tsconfig/` reach the projects (and, for the two npm files and `ci-image/**`, the installers of every app that declares them: decision 784 (e)) through their
   `[[input]]` entries, as the plan's `installers` list shows; the `[[input]]` entries of `docs/repo-graph.toml` (read through `tools/paddock-dev/src/repo_inputs.rs`) say what every other former global reaches:
   `tools/paddock-dev/src/plan*.rs` mark paddock-dev (the planner's tests are its own; the recorded answers in
@@ -249,7 +250,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   rule 54 record only for those apps, so a demo-only record holds (`Register::in_phase`, `release_in_phase`); `merge sync-member` and the member gate dispatch and
   require no per-member CI trial (`rule54::phase_trial_skip`; the train's own full run covers the members); `mutants.yml` runs once a night (cron `33 22 * * *`,
   after the nightly's quiet window) instead of after each landing, still yielding to trains. A train's full `ci.yml` run is already complete without WebKit
-  (below); the nightly keeps WebKit, runs the product apps' installers (`installers-*`, Debrief's own `debrief.yml`) and every OS, and a red still stops the line
+  (below); the nightly keeps WebKit, runs the product apps' installers (`installers-*`, Debrief's own `debrief.yml`) and every OS, and a red still stops the line (for the foundation, the demos and the active apps; an inactive app's red is a weekly fix item, decision 892 of 2026-12-22)
   (decision 410). **A product tag needs a full rule 54 on its exact commit:** `ci rule54 --apps <app>` (an explicit list is built whatever the phase says) and
   `conformance/ci/request-tag.mjs` refuses an app tag without a full green run of the app's release workflow on that commit.
   The push and member gates also run an inactive app's declared security tests when a shared input they read changes (user decision 447, which widens
@@ -316,7 +317,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   **Quiet window (UTC, ER-62):** it starts no dispatch or rerun from 20:30 to 22:30 UTC (04:30 to 06:30 at UTC+8; the nightly's cron is `3 21 * * *`), and none that would still be running when the window opens (an app's `expectedMinutes`, default 60); it asks right before the POST, after any wait for a runner (`tools/paddock-dev/src/ci_runs/rule54/window.rs`).
   **The train's counting run tests the reached apps (user decision 382, 2026-12-11):** a landing run (its role, `PLAN_LANDING_BASE` set; a train's too until the train code is deleted) switches on every inactive app the diff reaches (`::notice::landing run: <app> is switched on`), as a member's trial does, so the run that counts for landing tests them. `landing-held` reads that run's declared scope (`verdict::apps_tested_by`) and holds a rule 54 record of such an app made with `gates=false` (installers only); an app the run did not test is not held with its gates off. `./dev ci rule54` defaults to gates off only for apps the counting run tested and for the phase's demos (decision 509; `--gates` forces them on, `--no-gates` still needs an active, phase or tested app). WebKit legs stay nightly, tag and `webkit` runs only. **While the foundation phase is set** (`phase` in docs/ci-rule54.toml, decision 431's one switch), a landing run switches on only the phase's apps (the demos); products stay the nightly's, with stop-the-line (user decision 508, 2026-12-17; `plan_cmd::phase_landing_apps`).
   **A member branch (decision 306, revising 281):** a member whose plan (`dev plan <plan base> <own tip>`) reaches an app with a release workflow through a shared crate, or that changes what an inactive app builds, runs ONE `ci.yml` trial with the reached apps switched on, so their app legs run on every OS, before it joins a train: `./dev merge sync-member` dispatches it (`ci dispatch ci.yml --trial ... --activate <apps>`, which makes the trial's tree differ from the plain merge only in `docs/ci-active-apps.toml`; the merge keeps its two parents and a `Paddock-Trial-Activate` trailer), and `./dev merge check --gates` refuses the member until that trial is green for its head, read through the one trial reader with `ci trial-verdict --needs-apps` (a green trial whose declared scope has no leg of a required app proves nothing). `--no-rule54 "<reason>"` is the logged escape. The full installer run above stays once per train. `PADDOCK_MERGE_CHECK_RULE54` is a test stand-in: it is honoured only under a test run and prints a `::warning::` whenever it is set.
-- **A red nightly holds trains (user decision 359).** `./dev ci landing-held` reads the newest finished scheduled `nightly.yml` run on main that measured something
+- **A red nightly holds trains (user decision 359).** `./dev ci landing-held` reads the newest finished scheduled `nightly.yml` run on main that measured something (never `weekly-apps.yml`, the weekly run of the inactive apps: `nightly_hold::is_a_night`)
   (`ci_runs/nightly_hold.rs`): while it is red, a red job with no fix branch holds the landing until a later nightly is green. Record a fix branch, once it
   is pushed, with `./dev ci nightly-ack "<job>" --fix-branch <branch>` (`<state>/nightly-ack/<run>.json`), and file the red jobs with their first errors
   with `./dev ci fix-items --nightly`. A nightly that cannot be read, or none whose commit carries the rule, is not held (ER-33). Report-only (one
@@ -425,6 +426,11 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   run on a failure. A job the server marks success with neither a log nor a result record is not measured (P2-1). `ci reuse`, `landing-held`
   and the fix items ask "is this job green" through the one function `job_record::finished` (replay shape `job-record-cut-log`, runs 10523 and 10524). A push or member gate prints a
   per-row table (queued s, run s, concurrent) and writes `row-timings.tsv` in its log folder.
+- **The base of a landing and of a push to main (decision 884 of 2026-12-22).** `./dev ci dispatch` (the landing base) and the push's plan and reuse search
+  main's commits, newest first, for the first one a complete green run **or a green landing run that ran everything its own change needed** (a smoke set for
+  a project its diff reached only through shared files) accepts (`green::find_landing_base_in`; the run's role is landing or main, never a rerun, an `os`
+  part, a whole-tree plan or a trial); a tag, a release, the nightly and the verdict's "last fully tested commit" keep the complete run (`find_base_in`). A base
+  that is not main's newest commit prints one `::warning::` with how many landings old it is and why each newer commit was refused: read the first one.
 - **Mutation-testing of the diff (user decisions 127 and 143, 2026-11-27 and 11-28).** `.gitea/workflows/mutants.yml` (Linux; a push to main
   after a landing and `workflow_dispatch` with a `base`; report-only; **not in ci.yml**: its shards held the Linux runner and made trains queue
   43 to 62 minutes) runs the pinned cargo-mutants (`mutants_gate::PIN`, `./dev mutants pin`, `cargo install --locked`) `--in-diff` over the Rust
@@ -454,6 +460,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 
 - `(cd conformance && npm test)`: the full conformance tests.
 - `./dev ci conformance-args` prints the conformance line of `.gitea/workflows/ci.yml`; run that line over the whole tree, not only the touched files.
+- `./dev conformance $(./dev ci conformance-args --host rust)` (zsh: `${=...}`) runs the whole-tree Rust checks (C186 among them) that the JavaScript line does not; run it too.
 - `./dev gates check`: the gate register (an ignored test needs its gates.toml entry).
 - After a change to any `Cargo.toml`: `cargo metadata --locked --format-version 1 >/dev/null` in its workspace and in each workspace whose Cargo.lock lists the changed crate (`grep -l 'name = "<crate>"' $(git ls-files '*Cargo.lock')`, run in each lockfile's folder).
 - When your branch touches a shared crate or changes what an inactive app builds (the planner's reach names a release app through a shared crate or an
