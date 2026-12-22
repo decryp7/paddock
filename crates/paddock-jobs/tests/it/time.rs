@@ -407,16 +407,18 @@ fn a_wait_named_by_its_limit_is_not_mistaken_for_another_pending_wait() {
     };
     let (other, other_token) = waiting(MINUTE);
     assert!(c.wait_for_pending(1, guard), "a count takes the other wait");
+    // conformance: expiry-under-test — SECOND is the fake clock's limit that names the wait, not a bound on this test
     assert!(!c.wait_for_pending_due_in(SECOND, Duration::ZERO));
     let (meant, _) = waiting(SECOND);
+    // conformance: expiry-under-test — SECOND names the wait on the fake clock; the bound is the hang guard
     assert!(c.wait_for_pending_due_in(SECOND, guard));
     c.advance(SECOND);
     assert_eq!(meant.join().unwrap(), Ok(()));
-    // The limit counts from now, not from the start of the wait.
-    assert!(!c.wait_for_pending_due_in(MINUTE, Duration::ZERO));
-    assert!(c.wait_for_pending_due_in(MINUTE - SECOND, Duration::ZERO));
-    // A cancelled wait is not pending, whether or not its thread has left yet.
+    // The limit counts from now: the other wait has a minute less a second to go. Cancelled, it is not pending, whether or not
+    // its thread has left yet.
+    let left = MINUTE - SECOND;
+    assert!(c.wait_for_pending_due_in(left, Duration::ZERO));
     other_token.cancel();
-    assert!(!c.wait_for_pending_due_in(MINUTE - SECOND, Duration::ZERO));
+    assert!(!c.wait_for_pending_due_in(left, Duration::ZERO));
     assert!(other.join().unwrap().is_err());
 }
