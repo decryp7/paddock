@@ -168,9 +168,7 @@ fn a_refused_push_is_a_warning_and_the_next_command_pushes_what_is_left() {
     let (place, store) = Place::with_roadmap();
     let there = place.there();
     git(&there, &["pull", "-q", "--ff-only"]);
-    std::fs::write(there.join("note.md"), "someone else").unwrap();
-    git(&there, &["add", "note.md"]);
-    git(&there, &["commit", "-q", "-m", "other"]);
+    git(&there, &["commit", "-q", "--allow-empty", "-m", "other"]);
     git(&there, &["push", "-q"]);
     add(&store, "first").unwrap();
     let push = store.push();
@@ -589,7 +587,7 @@ fn a_long_text_that_was_removed_stops_no_command() {
     add(&store, "second").unwrap();
     assert!(place.is_clean());
     assert_eq!(
-        git(&place.here(), &["ls-files", "notes"]).trim(),
+        git(&place.here(), &["ls-tree", "--name-only", "HEAD", "notes/"]).trim(),
         "notes/3.md"
     );
 }
