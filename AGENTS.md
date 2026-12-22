@@ -43,8 +43,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   (`git config devkit.roadmap <folder>`, else `roadmap/` in the main checkout; without either, nothing here applies). `./dev worktree add <name>
   [--entry <number>] [--urgent "<reason>"]` starts the entry and is refused, before anything is made, while the one place in building is taken;
   `./dev worktree drop` of a pushed branch hands it back for review; `./dev roadmap cleared <number> --head <commit> --review <file>` records the
-  one commit a review cleared, and `./dev land <branch>` lands at that commit and closes the entry. The files and their fields:
-  [crates/devkit-roadmap/FORMAT.md](crates/devkit-roadmap/FORMAT.md); a hand edit is checked and committed by the next command.
+  one commit a review cleared, and `./dev land <branch>` lands at that commit and closes the entry; a decision stays open under "judge" until a person closes it. What
+  brings an entry on from every state is one table (`crates/devkit-roadmap/src/ways.rs`), and `./dev roadmap show <number>` prints its row. The
+  files and their fields: [crates/devkit-roadmap/FORMAT.md](crates/devkit-roadmap/FORMAT.md); a hand edit is checked and committed by the
+  next command.
 - **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR NEW-worktree-ready).** [docs/prerequisites.toml](docs/prerequisites.toml)
   declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
   provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),
