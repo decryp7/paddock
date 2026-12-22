@@ -221,6 +221,7 @@ mod tests {
             job_id: 44761,
             test: "paddock-chromium::it real_browser::a_test".into(),
             url: "https://gitea.invalid/example/paddock/actions/runs/10272/jobs/44761".into(),
+            measured: String::new(),
         };
         record_landing(
             dir.path(),
@@ -270,6 +271,7 @@ mod tests {
                 job_id: 44761,
                 test: "paddock-chromium::it real_browser::a_test".into(),
                 url: "https://gitea.invalid/example/paddock/actions/runs/10272/jobs/44761".into(),
+                measured: String::new(),
             }]
         };
         let v = || verdict::Verdict::GreenWithFixItems {
