@@ -17,9 +17,16 @@ async function make(options: MockOptions = {}) {
   const f = TestBed.createComponent(Tray);
   f.detectChanges();
   const el = f.nativeElement as HTMLElement;
+  // Drawn means settled: the frames exist, none is loading, and every virtual list has put its rows on the page (the frame and its
+  // "2 active" count come first, the cdk viewport draws its rows after its own measuring turn; CI run 11651 read the rows between).
   await vi.waitFor(() => {
     f.detectChanges();
     expect(el.querySelectorAll('pd-widget-frame').length).toBeGreaterThan(0);
+    expect(el.querySelectorAll('[aria-busy="true"]')).toHaveLength(0);
+    for (const d of f.debugElement.queryAll(By.directive(CdkVirtualScrollViewport))) {
+      const viewport = d.componentInstance as CdkVirtualScrollViewport;
+      expect((d.nativeElement as HTMLElement).querySelectorAll('[role="listitem"]').length > 0 || viewport.getDataLength() === 0).toBe(true);
+    }
   });
   return { f, mock, el };
 }
