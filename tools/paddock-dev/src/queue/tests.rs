@@ -518,6 +518,7 @@ fn fix_item() -> crate::ci_runs::green::FixItem {
         job_id: 44761,
         test: "paddock-chromium::it real_browser::a_browser_ended_by_force_leaves_nothing_behind".into(),
         url: "https://gitea.invalid/example/paddock/actions/runs/8001/jobs/44761".into(),
+        measured: String::new(),
     }
 }
 

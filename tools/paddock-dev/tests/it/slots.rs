@@ -20,6 +20,12 @@ fn dev(args: &[&str]) -> (i32, Value, String) {
 }
 
 fn acquire(root: &Path, owner: &Path, max: &str) -> (i32, Value, String) {
+    // A full house is refused after 50 ms, not the production 5 s.
+    acquire_waiting(root, owner, max, "50")
+}
+
+/// [`acquire`] that keeps trying while every slot looks busy for `grace_ms` milliseconds.
+fn acquire_waiting(root: &Path, owner: &Path, max: &str, grace_ms: &str) -> (i32, Value, String) {
     dev(&[
         "ci",
         "slot",
@@ -35,9 +41,8 @@ fn acquire(root: &Path, owner: &Path, max: &str) -> (i32, Value, String) {
         // Whatever a failing test leaves behind ends by itself (tests leave no process on the machine).
         "--max-hold-secs",
         "120",
-        // A full house is refused after 50 ms, not the production 5 s.
         "--acquire-grace-ms",
-        "50",
+        grace_ms,
     ])
 }
 
@@ -93,7 +98,7 @@ fn wait_until_free(root: &Path, n: u32) {
     let locks = FsLocks::new(root);
     let id = SlotId::new(n).unwrap();
     assert!(
-        paddock_slots::wait_free(&locks, id, Duration::from_secs(60), Duration::from_millis(20)).unwrap(),
+        paddock_slots::wait_free(&locks, id, paddock_testkit::HANG_GUARD, Duration::from_millis(20)).unwrap(),
         "slot s{n} never became free"
     );
 }
@@ -554,8 +559,13 @@ fn acquire_is_never_refused_because_a_status_probe_looked_at_the_slot() {
             }
         });
         let _stop = StopOnDrop(&stop);
+        // The slot is free all the time: a probe in flight only makes it "not ready" for an instant, so the acquirer keeps trying until
+        // it takes it (the wait is the hang guard, no clock decides).
+        let guard_ms = paddock_testkit::HANG_GUARD.as_millis().to_string();
         for _ in 0..8 {
-            let (slot, token) = take(&root, &job, "1");
+            let (code, v, err) = acquire_waiting(&root, &job, "1", &guard_ms);
+            assert_eq!(code, 0, "{v} {err}");
+            let (slot, token) = (v["slot"].as_str().unwrap().to_string(), v["token"].as_str().unwrap().to_string());
             assert_eq!(release(&root, &slot, &token).0, 0);
         }
     });

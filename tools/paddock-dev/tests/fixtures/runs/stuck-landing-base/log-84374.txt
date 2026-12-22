@@ -1,0 +1,42 @@
+2026-12-21T14:30:45.6416262Z Job: bundle
+2026-12-21T14:30:47.5237491Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T14:31:38.1797360Z ::group::Run recv="$RUNNER_TEMP/dev-tool-recv"
+2026-12-21T14:31:40.1354025Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-21T14:31:40.1451041Z ::group::Run want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml) || want=
+2026-12-21T14:31:40.2128907Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-21T14:31:40.2219056Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-21T14:31:40.2311959Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-21T14:31:40.3138419Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-21T14:31:40.4370678Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "677da6792a5d99667091b223e796b6e4a150b1df"
+2026-12-21T14:31:40.7918598Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-677da6792a5d99667091b223e796b6e4a150b1df"
+2026-12-21T14:31:41.0494900Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-677da6792a5d99667091b223e796b6e4a150b1df"
+2026-12-21T14:31:41.1450582Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-21T14:31:41.4090570Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T14:31:41.4184830Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T14:31:41.9683507Z ::group::Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+2026-12-21T14:31:48.6454563Z ::group::Run ./.gitea/actions/node-caches
+2026-12-21T14:31:48.6901192Z ::group::Run case "$REF" in
+2026-12-21T14:31:48.8440294Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-21T14:31:48.9535120Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-21T14:31:49.4762651Z ::group::Run # probe-quiet: no node answers `none`, which the cache key records
+2026-12-21T14:31:49.9182490Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-21T14:31:51.9487138Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-21T14:31:52.2124431Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-21T14:31:52.2995377Z ::group::Run ./.gitea/actions/build-env
+2026-12-21T14:31:52.3100706Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-21T14:31:52.8572980Z ::group::Run want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml) || want=
+2026-12-21T14:31:52.9968787Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+2026-12-21T14:36:46.4476113Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T14:36:46.4555345Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T14:36:46.5966026Z ::group::Run ./.gitea/actions/job-record
+2026-12-21T14:36:46.6027159Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-21T14:36:46.7387257Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-21T14:36:47.2963038Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-21T14:36:48.0275094Z Success - Post Angular build cache
+2026-12-21T14:36:48.8845638Z Success - Post npm download cache
+2026-12-21T14:36:48.9021265Z Success - Post ./.gitea/actions/node-caches
+2026-12-21T14:36:49.0305888Z Success - Post actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+2026-12-21T14:36:49.0501411Z Success - Post ./.gitea/actions/bundle-app
+2026-12-21T14:36:49.2185853Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T14:36:49.2186856Z Cleaning up container for job bundle workbench-demo (ubuntu-latest)
+2026-12-21T14:36:50.6109652Z Job succeeded

@@ -149,14 +149,14 @@ sites = []
 
 [[entry]]
 id = "pre-push-state"
-path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, slow-rows, slow-runs, rule54, build-locks, target-locks, test-cache, land)"
+path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, slow-rows, slow-runs, rule54, build-locks, target-locks, test-cache, land, land-records.jsonl)"
 shared_by = "every worktree of the repository, by design (one verdict per commit, one queue of build locks)"
 key = "commit and tree ids, step ids and a lock file per build folder: content or id, never a time"
 lock = "per-file locks and atomic writes; the build-lock files are the locks of pre-push-targets"
 owner = "./dev check --pre-push, ./dev ci test-cache"
-cap = "20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); the test-cache store evicts after its age limit (FsStore::evict); slow-runs: one registry entry per remote ref and the newest 20 logs of detached slow runs (detached_slow::KEEP_LOGS); land: the newest 20 run folders of `./dev land` always, older ones for 14 days while all together take at most 4 GiB (land::real::RETENTION, decisions 618 and 834)"
-eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run; detached_slow::prune at each developer push (a gone run's entry, logs beyond the newest 20 except a live run's); a run removes its own registry entry however it ends (EntryGuard); `./dev land` claims its run folder and prunes the older ones with prune_run_logs_aged at each start (a live run's folder is kept)"
-sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/ci_runs/rule54.rs", "tools/paddock-dev/src/merge_check/member_slow.rs", "tools/paddock-dev/src/land/real.rs"]
+cap = "land-records.jsonl: one line of about 400 bytes per branch that ended in `./dev land`, at most 1 MiB (land::records::CAP_BYTES); 20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); the test-cache store evicts after its age limit (FsStore::evict); slow-runs: one registry entry per remote ref and the newest 20 logs of detached slow runs (detached_slow::KEEP_LOGS); land: the newest 20 run folders of `./dev land` always, older ones for 14 days while all together take at most 4 GiB (land::real::RETENTION, decisions 618 and 834)"
+eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run; detached_slow::prune at each developer push (a gone run's entry, logs beyond the newest 20 except a live run's); a run removes its own registry entry however it ends (EntryGuard); `land-records.jsonl` is cut to its newest whole lines (about half the cap) by the next `./dev land` record written past 1 MiB (land::records::append); `./dev land` claims its run folder and prunes the older ones with prune_run_logs_aged at each start (a live run's folder is kept)"
+sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/ci_runs/rule54.rs", "tools/paddock-dev/src/merge_check/member_slow.rs", "tools/paddock-dev/src/land/real.rs", "tools/paddock-dev/src/cmd/land.rs"]
 
 [[entry]]
 id = "land-fix-notes"
@@ -394,10 +394,10 @@ sites = ["tools/paddock-dev/src/land_hold.rs"]
 
 [[entry]]
 id = "run-latest"
-path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock <folder>.lock, the fetch stamp and run-latest.log beside them"
+path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock file <folder>.flock, the fetch stamp and run-latest.log beside them"
 shared_by = "every caller of the launcher from every worktree of the repository, by design (agent hooks, git hooks, CI steps run the same latest script)"
 key = "the tree id of the folder at the ref (`git rev-parse origin/main:<folder>`): an export is immutable, a new tree is a new folder"
-lock = "one mkdir lock per folder, held for the whole fetch and fill (the owner file names pid and process start time; a holder that is gone is taken over); the export is made in a temporary folder and renamed into place, and a call that cannot get the lock runs from the cache without filling"
+lock = "one kernel lock (flock through perl) per folder on <folder>.flock, held for the whole fetch and fill and freed by the kernel when its holder ends; the export is made in a temporary folder and renamed into place; a call that needs neither takes no lock, and one that cannot get it within 2 s runs from the cache without filling"
 owner = "the launcher, scripts/run-latest.sh"
 cap = "3 exports per folder (a hook folder is under 1 MiB) and a log of at most 256 KiB, cut to its last 500 lines"
 eviction = "after each fill the launcher removes all but the 3 most recently used exports, never the one it runs, and temporary folders a day old; the whole folder dies with the clone"

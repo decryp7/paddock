@@ -222,6 +222,7 @@ match b.failed(clock.monotonic()) { Retry::After(d) => clock.wait(d, &token)?, R
 - `FakeClock`: both readings move only with `advance`/`advance_ms` (`set_wall` moves the wall alone); waits block until
   the clock reaches their end. A test starts the work, `wait_for_waiters(n, guard)` until it is blocked on the clock,
   advances and asserts the outcome; the guard is a hang guard, never a timing assertion.
+  Where another wait can be on the clock, name the one you step by its limit: `wait_for_pending_due_in(limit, guard)`.
 - `Deadline::after(clock, limit)`: `passed()`, `remaining()`; a limit too large to represent never passes.
 - `Backoff` is a pure state machine over monotonic readings (`healthy(now)`, `failed(now) -> Retry`, `reset()`);
   `BackoffPolicy::retry_forever` for a reconnecting client.

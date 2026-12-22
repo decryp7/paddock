@@ -341,6 +341,17 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<R: Runtime> Windows<R> {
+    /// Adds a teardown step after the app's own (a part of the shell that must reach its disk at exit, such as the
+    /// messages); bounded like every step by [`WindowConfig::step_limit`].
+    pub fn with_teardown(
+        mut self,
+        name: &str,
+        f: impl Fn(&AppHandle<R>) + Send + Sync + 'static,
+    ) -> Self {
+        self.steps.push((name.to_string(), Arc::new(f)));
+        self
+    }
+
     /// A builder for an app with `config`.
     pub fn builder(config: WindowConfig) -> WindowsBuilder<R> {
         WindowsBuilder {

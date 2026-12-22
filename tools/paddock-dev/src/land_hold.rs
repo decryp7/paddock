@@ -43,6 +43,35 @@ pub fn take(root: &Path, branches: &[String], dry_run: bool) -> Taken {
     take_at(&lock_path(root), branches, dry_run)
 }
 
+/// How long a landing that finds the lock held waits for it before it is refused: a landing that is just ending frees it within a
+/// moment, and a refusal then would be a false alarm.
+pub const RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// [`take`], asking again for [`RETRY`] while another landing holds the lock.
+pub fn take_retrying(root: &Path, branches: &[String], dry_run: bool) -> Taken {
+    take_retrying_at(&lock_path(root), branches, dry_run, RETRY)
+}
+
+/// [`take_at`], asking again every 50 ms for at most `wait` while another landing holds the lock; any other answer is final.
+pub fn take_retrying_at(path: &Path, branches: &[String], dry_run: bool, wait: std::time::Duration) -> Taken {
+    take_retrying_seen(path, branches, dry_run, wait, &mut |_| ())
+}
+
+/// [`take_retrying_at`], calling `refused(n)` after the n-th refusal, before it waits to ask again (a test holds the lock until then).
+fn take_retrying_seen(path: &Path, branches: &[String], dry_run: bool, wait: std::time::Duration, refused: &mut dyn FnMut(u32)) -> Taken {
+    let mut asked = 0;
+    let began = std::time::Instant::now();
+    loop {
+        let taken = take_at(path, branches, dry_run);
+        if !matches!(taken, Taken::Other(_)) || began.elapsed() >= wait {
+            return taken;
+        }
+        asked += 1;
+        refused(asked);
+        std::thread::sleep(std::time::Duration::from_millis(50).min(wait));
+    }
+}
+
 /// The one choice of whether a run holds the lock: a dry run does not (it writes nothing, and a dispatch need not wait for it); any
 /// other run takes the lock at `path` and writes who holds it beside it.
 pub fn take_at(path: &Path, branches: &[String], dry_run: bool) -> Taken {
@@ -175,5 +204,41 @@ mod tests {
         assert_eq!(probe_at(&lock), Landing::None);
         let held = take_at(&lock, &["fix/a".to_string()], false);
         assert!(matches!(held, Taken::Held(_)) && lock.exists());
+    }
+
+    /// A landing that finds the lock held for a moment gets it when the other lets go within the wait; one that waits out the wait is told
+    /// who holds it.
+    #[test]
+    fn a_held_lock_is_asked_again_before_it_is_refused() {
+        let d = repo();
+        let path = lock_path(d.path());
+        let Taken::Held(first) = take_at(&path, &["fix/a".to_string()], false) else {
+            panic!("free")
+        };
+        let waited = std::time::Duration::from_millis(200);
+        assert!(matches!(
+            take_retrying_at(&path, &["fix/b".to_string()], false, waited),
+            Taken::Other(who) if who == "fix/a"
+        ));
+        let (refusals, refused) = std::sync::mpsc::channel();
+        let letter = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let began = std::time::Instant::now();
+                let wait = std::time::Duration::from_secs(60);
+                let taken = take_retrying_seen(&path, &["fix/b".to_string()], false, wait, &mut |n| {
+                    let _ = refusals.send(n);
+                });
+                (taken, began.elapsed())
+            }
+        });
+        // The holder lets go only after the second landing has been refused once, so it must ask again to get the lock: a landing that
+        // asks only once is refused for good and this test fails.
+        assert_eq!(refused.recv().unwrap(), 1);
+        drop(first);
+        let (taken, took) = letter.join().unwrap();
+        assert!(matches!(taken, Taken::Held(_)), "the second landing took the lock once it was free");
+        // It stopped asking as soon as it had the lock; it did not go on to the end of its wait.
+        assert!(took < std::time::Duration::from_secs(30), "took {took:?} of a 60 s wait");
     }
 }

@@ -39,7 +39,8 @@
 //!   or the deciding run has not finished.
 //!
 //! - `--landing` ([`report_for`]): green with fix items (FLAKY tests in untouched code, [`Verdict::GreenWithFixItems`]) is landable,
-//!   exit 0, and lists them; `--tag` and the default stay strict (ER-15). The grades are printed as `::notice::` lines and to the job
+//!   exit 0, and lists them; the untouched code is measured from the commit of main the landing goes on, when that commit had its own
+//!   green landing run ([`green::touched_by_landing`]; the line names the commit used and why); `--tag` and the default stay strict (ER-15). The grades are printed as `::notice::` lines and to the job
 //!   summary ([`green::notice`]).
 //!
 //! Exit codes: 0 full green (with `--landing` also green with fix items), 5 red, green with fix items (for a tag or without
@@ -875,7 +876,7 @@ pub fn for_app(client: &mut Client, v: Verdict, app: &str) -> Verdict {
             Err(why) => Verdict::Red {
                 run: Some(run),
                 reason: format!(
-                    "run {run} is green but not {app}'s: {why}. Next: make {app} active ({}) and land it, or tag after a nightly that ran it",
+                    "run {run} is green but not {app}'s: {why}. Next: make {app} active ({}) and land it, or give the exact commit the app's own full run (the nightly and the weekly run are not it)",
                     crate::active_apps::FILE
                 ),
             },
@@ -945,7 +946,7 @@ pub fn landing_verdict_in(
     root: &std::path::Path,
 ) -> (Verdict, Option<String>) {
     landing_verdict_with(client, workflow, sha, exclude, scope, &mut |c, s| {
-        green::touched_in(c, workflow, root, s, scope, None)
+        green::landing_touched_in(c, workflow, root, s, scope)
     })
 }
 
@@ -966,7 +967,7 @@ pub fn landing_verdict_with(
 pub fn verdict_landing_of_run(client: &mut Client, workflow: &str, sha: &str, run: u64, root: &std::path::Path) -> Verdict {
     let scope = scope_decisive_in(root, workflow);
     verdict_core_for(client, workflow, sha, None, Some(run), scope, false, true, &mut |c, s| {
-        green::touched_in(c, workflow, root, s, scope, None)
+        green::landing_touched_in(c, workflow, root, s, scope)
     })
     .0
 }
@@ -1283,8 +1284,14 @@ pub fn report_for(v: &Verdict, workflow: &str, sha: &str, live: &dyn LiveRepo, l
             "green_with_fix_items_landable",
             Some(*run),
             format!(
-                "{head}: landable: green with {} fix items (run {run}; FLAKY tests in untouched code): {}. A tag needs a run without them",
+                "{head}: landable: green with {} fix items (run {run}; FLAKY tests in untouched code{}): {}. A tag needs a run without them",
                 items.len(),
+                // Every item of one verdict was measured from the same commit.
+                items
+                    .iter()
+                    .find(|i| !i.measured.is_empty())
+                    .map(|i| format!("; {}", i.measured))
+                    .unwrap_or_default(),
                 listed(*run, items)
             ),
             Exit::Ok,
@@ -1489,6 +1496,38 @@ mod tests {
         assert_eq!(ask_app(&mut f, "dyno"), Verdict::Green { run: 5 });
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(run_scope::TEST_COMPLETE))]);
         assert_eq!(ask_app(&mut f, "pitwall"), Verdict::Green { run: 5 });
+    }
+
+    /// Decision 892 of 2026-12-22: a nightly plans the foundation, the demos and the active apps, so its declared scope names every other app
+    /// inactive. Such a run is complete for the rest and is never an inactive app's run (a release tag needs the app's own full run on the exact
+    /// commit); the demo, which it planned, is covered. Mutating `covers_app` to ignore the list turns the refusals into passes.
+    #[test]
+    fn a_nightly_without_the_inactive_apps_is_complete_for_the_rest_and_never_for_them() {
+        let ask_app = |f: &mut Fake, app: &str| {
+            let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
+            let v = verdict_for(&mut c, "ci.yml", SHA, None, true, true);
+            for_app(&mut c, v, app)
+        };
+        let inactive = ["dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"];
+        let list = inactive.map(|a| format!("\"{a}\"")).join(",");
+        let line = run_scope::TEST_COMPLETE.replacen("\"need_whole\":true,", &format!("\"need_whole\":true,\"inactive\":[{list}],"), 1);
+        let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
+        assert_eq!(
+            ask(&mut f),
+            Verdict::Green { run: 5 },
+            "complete for the foundation and what it planned"
+        );
+        for app in inactive {
+            let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
+            let refused = ask_app(&mut f, app);
+            assert!(
+                matches!(&refused, Verdict::Red { run: Some(5), reason } if reason.contains(&format!("{app} was inactive")) && reason.contains("own full run")),
+                "{app}: {refused:?}"
+            );
+        }
+        // Positive control: a demo the nightly planned is covered.
+        let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
+        assert_eq!(ask_app(&mut f, "shell-demo"), Verdict::Green { run: 5 });
     }
 
     #[test]

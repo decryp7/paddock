@@ -18,6 +18,22 @@ use std::path::{Path, PathBuf};
 /// The workflow file of the nightly.
 pub const NIGHTLY: &str = "nightly.yml";
 
+/// The weekly run of the inactive apps (decision 892 of 2026-12-22): its own workflow, so no reader of a night sees it.
+pub const WEEKLY_APPS: &str = "weekly-apps.yml";
+
+/// Whether a run of `workflow` is a night: the one question every reader of "the newest nightly" asks (the red-nightly hold, the green-main
+/// guard, `ci fix-items --nightly`, `nightly-ack`). The weekly run of the inactive apps is not one, red or green, so it never holds a
+/// landing and never makes a night green.
+pub fn is_a_night(workflow: &str) -> bool {
+    workflow == NIGHTLY
+}
+
+/// Whether the red jobs of a run of `workflow` can be filed as fix items by name (`ci fix-items --nightly --run <id>`): a night, and the
+/// weekly run of the inactive apps, whose failures are listed there and nowhere else.
+pub fn files_fix_items(workflow: &str) -> bool {
+    is_a_night(workflow) || workflow == WEEKLY_APPS
+}
+
 /// The file whose presence in a nightly's commit says the nightly ran with this rule in the tree.
 pub const RULE_FILE: &str = "tools/paddock-dev/src/ci_runs/nightly_hold.rs";
 
@@ -198,7 +214,7 @@ pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
         let n = p.runs.len();
         for r in p.runs {
             if !on_branch(&r, "main")
-                || r.workflow() != NIGHTLY
+                || !is_a_night(r.workflow())
                 || r.event != "schedule"
                 || !r.finished()
                 || matches!(r.conclusion.as_str(), "cancelled" | "skipped")
@@ -260,8 +276,11 @@ fn of_run(client: &mut Client, run: u64, sha: &str, failed: &[String]) -> Result
 pub fn read(client: &mut Client, run: u64) -> Result<Nightly, String> {
     use super::dispatch_guards::failed_jobs;
     let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
-    if info.workflow() != NIGHTLY {
-        return Err(format!("run {run} is a run of {}, not of {NIGHTLY}", info.workflow()));
+    if !files_fix_items(info.workflow()) {
+        return Err(format!(
+            "run {run} is a run of {}, not of {NIGHTLY} or {WEEKLY_APPS}",
+            info.workflow()
+        ));
     }
     if !info.finished() {
         return Err(format!("run {run} has not finished"));

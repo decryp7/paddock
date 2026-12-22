@@ -311,12 +311,22 @@ fn cores() -> u32 {
 /// The CPU time is read every this many looks (a look is one accept slice).
 const START_CPU_EVERY: u32 = 5;
 
-/// Starts the child of `spec`, writes its bootstrap, and waits for it to connect: until it exits, or makes no progress for
-/// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. On any failure the child's tree is ended.
-pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcError> {
-    let mut host = Host::listen(spec.limit, spec.protocol)?
+/// The host a launch listens on. The handshake of the connected child is bounded by the hang guard on the peer's clock, never by
+/// the 10 s of a general host: a child that is busy or starved by a loaded machine is slow, not stalled, and its start is judged by
+/// its progress ([`StartJudge`], in the accept loop), so a wall clock must not call it a timeout (ER-12).
+fn start_host(spec: &ChildSpec) -> Result<Host, IpcError> {
+    Ok(Host::listen(spec.limit, spec.protocol)?
         .named(spec.host_name.clone())
-        .same_account_only();
+        .same_account_only()
+        .clocked(spec.peer.clock.clone(), HANG_GUARD))
+}
+
+/// Starts the child of `spec`, writes its bootstrap, and waits for it to connect: until it exits, or makes no progress for
+/// `spec.start_timeout` (its tree's CPU time and I/O, [`paddock_proc::hang`]), or the hang guard passes. Once it has connected, only
+/// the hang guard (300 s) bounds its hello; a child that exits ends the wait. A connection from another process is refused at once.
+/// On any failure the child's tree is ended.
+pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcError> {
+    let mut host = start_host(spec)?;
     let mut cmd = paddock_proc::command(&spec.program);
     if spec.clean_env {
         paddock_proc::clean_env(&mut cmd, KEPT_ENV);
@@ -382,8 +392,9 @@ pub fn launch(spec: &ChildSpec, handler: Arc<dyn Handler>) -> Result<Child, IpcE
         spec.start_spin
             .unwrap_or_else(|| default_spin(spec.start_timeout, cores())),
     );
-    // The accept's own deadline is only the hang guard, on the peer's clock like the rest of the launch: a start ends by the
-    // child's exit or by the judge's word that it is stuck (a paused child waits).
+    // The deadlines are only the hang guard, on the peer's clock like the rest of the launch: a start ends by the child's exit or
+    // by the judge's word that it is stuck (a paused child waits). Once it connected only the hang guard bounds its hello: a child
+    // that exits closes the socket and ends the wait, and a starved one is slow, not stalled (ER-12).
     let conn = host.accept_while_on(&spec.peer.clock, Some(pid), HANG_GUARD, &mut || {
         if !process.is_running() {
             return Err(IpcError::Spawn(format!(

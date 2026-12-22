@@ -3,10 +3,11 @@
 //! writes what is pending now (the app is closing; tests); dropping the writer writes it too.
 
 use super::centre::Notice;
+use paddock_env::hang_guard::HANG_GUARD;
 use paddock_jobs::CancelToken;
-use paddock_jobs::time::Clock;
+use paddock_jobs::time::{Clock, Deadline};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 type Value = Vec<Notice>;
 type Write = Arc<dyn Fn(Value) + Send + Sync>;
@@ -19,6 +20,8 @@ struct State {
     due: Option<Duration>,
     writing: bool,
     closed: bool,
+    /// Cancelled (and replaced) each time a write ends, so a flush waiting on the clock wakes at once and looks again.
+    settled: CancelToken,
     /// Cancelled (and replaced) on every change, so the writer's wait on the clock ends at once.
     poke: CancelToken,
 }
@@ -74,6 +77,7 @@ impl Debounced {
                 due: None,
                 writing: false,
                 closed: false,
+                settled: CancelToken::new(),
                 poke: CancelToken::new(),
             }),
             changed: Condvar::new(),
@@ -110,28 +114,41 @@ impl Debounced {
         self.shared.changed.notify_all();
     }
 
-    /// Writes what is pending now and waits for it, at most `timeout`. True when nothing is pending any more.
-    pub fn flush(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        let mut g = self.shared.lock();
-        if g.value.is_some() {
-            g.due = Some(Duration::ZERO);
-            g.poke();
-            self.shared.changed.notify_all();
-        }
-        while g.value.is_some() || g.writing {
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
+    /// True while a list is scheduled or being written: the non-blocking query (no caller of the app needs it; a test reads
+    /// the pure state with it instead of racing a short flush).
+    #[cfg(test)]
+    fn is_writing(&self) -> bool {
+        let g = self.shared.lock();
+        g.value.is_some() || g.writing
+    }
+
+    /// Writes what is pending now and waits until the writer has finished it, however long a slow disk takes: the writer's own
+    /// completion ends the wait. [`HANG_GUARD`], measured on the writer's clock, only ends a writer that never answers, and
+    /// then this is false (ER-12).
+    pub fn flush(&self) -> bool {
+        let deadline = Deadline::after(self.shared.clock.clone(), HANG_GUARD);
+        {
+            let mut g = self.shared.lock();
+            if g.value.is_some() {
+                g.due = Some(Duration::ZERO);
+                g.poke();
+                self.shared.changed.notify_all();
             }
-            g = self
-                .shared
-                .changed
-                .wait_timeout(g, deadline - now)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
         }
-        true
+        loop {
+            let settled = {
+                let g = self.shared.lock();
+                if g.value.is_none() && !g.writing {
+                    return true;
+                }
+                g.settled.clone()
+            };
+            let Some(left) = deadline.remaining().filter(|left| !left.is_zero()) else {
+                return false;
+            };
+            // Ends when a write ends (the token) or the hang guard runs out on the clock.
+            let _ = self.shared.clock.wait(left, &settled);
+        }
     }
 }
 
@@ -157,6 +174,8 @@ fn run(shared: &Shared, write: &Write) {
                 write(value);
                 g = shared.lock();
                 g.writing = false;
+                g.settled.cancel();
+                g.settled = CancelToken::new();
                 shared.changed.notify_all();
             }
             Some(value) => {
@@ -185,7 +204,7 @@ fn run(shared: &Shared, write: &Write) {
 mod tests {
     use super::*;
     use crate::notify::centre::{Centre, NewNotice, NoticeId, NoticeScope, NoticeSeverity};
-    use paddock_jobs::time::SystemClock;
+    use paddock_jobs::time::{FakeClock, SystemClock};
     use std::sync::mpsc;
 
     /// A list of `n` messages.
@@ -224,10 +243,10 @@ mod tests {
             w.schedule(list(n));
         }
         assert!(rx.try_recv().is_err(), "not before the delay");
-        assert!(w.flush(Duration::from_secs(10)));
+        assert!(w.flush());
         assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(5));
         assert!(rx.try_recv().is_err(), "once");
-        assert!(w.flush(Duration::from_secs(1)), "nothing pending");
+        assert!(w.flush(), "nothing pending");
     }
 
     #[test]
@@ -271,25 +290,80 @@ mod tests {
         assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(3));
     }
 
-    #[test]
-    fn a_flush_gives_up_after_its_timeout() {
+    /// A writer on a fake clock whose write step blocks until the test sends on the returned gate; it reports each write's length.
+    fn gated() -> (
+        Debounced,
+        FakeClock,
+        mpsc::Sender<()>,
+        mpsc::Receiver<usize>,
+    ) {
         let (gate_tx, gate_rx) = mpsc::channel::<()>();
         let gate = Mutex::new(gate_rx);
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let w = Debounced::on_clock(Arc::new(SystemClock), Duration::ZERO, move |v: Value| {
+        let clock = FakeClock::new();
+        let w = Debounced::on_clock(Arc::new(clock.clone()), Duration::ZERO, move |v: Value| {
             let _ = tx.lock().map(|tx| tx.send(v.len()));
             let _ = gate.lock().map(|g| g.recv());
         });
+        (w, clock, gate_tx, rx)
+    }
+
+    /// Starts a flush on its own thread; its result arrives on the returned channel.
+    fn flushing(w: &Arc<Debounced>) -> mpsc::Receiver<bool> {
+        let (done_tx, done) = mpsc::channel();
+        let w = w.clone();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(w.flush());
+        });
+        done
+    }
+
+    #[test]
+    fn a_flush_waits_for_a_slow_writer_that_is_alive() {
+        let (w, clock, gate, rx) = gated();
         w.schedule(list(1));
         assert_eq!(
             rx.recv_timeout(paddock_testkit::HANG_GUARD),
             Ok(1),
             "the write started"
         );
-        assert!(!w.flush(Duration::from_millis(1)), "still writing");
-        gate_tx.send(()).unwrap();
-        assert!(w.flush(Duration::from_secs(10)));
+        assert!(w.is_writing(), "still writing, asked without waiting");
+        let w = Arc::new(w);
+        let done = flushing(&w);
+        assert!(
+            clock.wait_for_started(1, paddock_testkit::HANG_GUARD),
+            "the flush waits"
+        );
+        // One nanosecond short of the hang guard: the writer is alive, so the flush is still waiting. A bound shorter than the
+        // guard has run out on the clock by now, which `pending` (waits not yet due) shows at once.
+        clock.advance(HANG_GUARD - Duration::from_nanos(1));
+        assert_eq!(
+            clock.pending(),
+            1,
+            "the flush's wait is not due before the hang guard"
+        );
+        gate.send(()).unwrap();
+        assert_eq!(done.recv_timeout(paddock_testkit::HANG_GUARD), Ok(true));
+        assert!(!w.is_writing());
+    }
+
+    #[test]
+    fn a_flush_says_false_only_when_the_writer_never_answers_within_the_hang_guard() {
+        let (w, clock, gate, rx) = gated();
+        w.schedule(list(1));
+        assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(1));
+        let w = Arc::new(w);
+        let done = flushing(&w);
+        assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
+        clock.advance(HANG_GUARD);
+        assert_eq!(
+            done.recv_timeout(paddock_testkit::HANG_GUARD),
+            Ok(false),
+            "the writer never answered"
+        );
+        gate.send(()).unwrap();
+        assert!(w.flush());
     }
 
     #[test]
@@ -306,7 +380,7 @@ mod tests {
         );
         w.schedule(list(4));
         assert_eq!(rx.try_recv(), Ok(4));
-        assert!(w.flush(Duration::from_secs(1)));
+        assert!(w.flush());
     }
 
     #[test]
@@ -320,7 +394,7 @@ mod tests {
         .join();
         assert!(w.shared.state.is_poisoned());
         w.schedule(list(1));
-        assert!(w.flush(Duration::from_secs(10)));
+        assert!(w.flush());
         assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(1));
     }
 }
