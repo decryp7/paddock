@@ -1,0 +1,21 @@
+# crates/paddock-widgets, its sources read from this branch: without the TypeScript feature and the dev-dependencies.
+[package]
+name = "paddock-widgets"
+version = "0.1.0"
+description = "Widget layouts for the Paddock apps (ADR 0035): placements on a surface's grid, a closed catalogue per app, limits, lenient versioned reading, edits with one level of undo, and the widget state envelope."
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "../../../../../crates/paddock-widgets/src/lib.rs"
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+paddock-workspace-hack = { path = "../paddock-workspace-hack" }
+
+[lints.rust]
+unexpected_cfgs = "allow"

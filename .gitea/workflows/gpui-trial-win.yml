@@ -1,0 +1,96 @@
+# Throwaway trial (never lands): the GPUI trial of spikes/gpui-trial on the Windows runner: the 16 shaders, the tests, the release program and
+# its zip. A push to the one branch below starts it, and nothing else does.
+#
+# Everything the job makes or downloads is below the runner's folder for this job, which the runner deletes at its end. It installs
+# nothing and uses no secret: when the runner lacks Rust or the Windows SDK, the job says NOT MEASURED and ends red.
+name: gpui-trial-win
+on:
+  push:
+    branches: [throwaway/gpui-trial-win]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: gpui-trial-win (windows-latest)
+    runs-on: windows-latest
+    # Hang limits, not speed limits, here and at each step: the expected time is well below.
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea/actions/job-tmpdir
+            conformance/ci
+            crates
+            apps/dyno/crates/dyno-core/src
+            spikes/gpui-trial
+          filter: blob:none
+
+      - name: Git bash on PATH
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - uses: ./.gitea/actions/job-tmpdir
+
+      - name: What this machine has, and the job's own folders
+        timeout-minutes: 5
+        run: bash spikes/gpui-trial/windows/ci.sh prepare
+
+      - name: Download the crates
+        timeout-minutes: 15
+        run: bash spikes/gpui-trial/windows/ci.sh crates
+
+      - name: Compile the 16 shaders
+        id: shaders
+        timeout-minutes: 5
+        run: bash spikes/gpui-trial/windows/ci.sh shaders
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: shaders
+          path: spikes/gpui-trial/windows/*.cso
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Build the program and its zip
+        id: program
+        timeout-minutes: 60
+        run: bash spikes/gpui-trial/windows/ci.sh program
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: paddock-trial-windows
+          path: spikes/gpui-trial/windows/out/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      # After the uploads, and also when the build failed: a red test does not hold back the program, and the reverse.
+      - name: Tests
+        if: ${{ !cancelled() && steps.shaders.outcome == 'success' }}
+        timeout-minutes: 45
+        run: bash spikes/gpui-trial/windows/ci.sh tests
+
+      - name: First start of the program
+        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
+        timeout-minutes: 5
+        run: bash spikes/gpui-trial/windows/ci.sh start
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove

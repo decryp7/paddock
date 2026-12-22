@@ -1,0 +1,9 @@
+//! See Cargo.toml.
+#[path = "../../../../../../crates/paddock-window/src/bounds.rs"]
+pub mod bounds;
+#[path = "../../../../../../crates/paddock-window/src/close.rs"]
+pub mod close;
+#[path = "../../../../../../crates/paddock-window/src/popover.rs"]
+pub mod popover;
+#[path = "../../../../../../crates/paddock-window/src/tray.rs"]
+pub mod tray;

@@ -1,0 +1,68 @@
+[package]
+name = "paddock-gpui-trial"
+version = "0.1.0"
+edition = "2024"
+publish = false
+autotests = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+# runtime_shaders: this Mac has no Metal Toolchain (xcrun metal), so the shaders are compiled at start.
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+tray-icon = { version = "=0.28.0", default-features = false }
+muda = { version = "=0.22.2", default-features = false }
+# Already in the tree of the crates above.
+anyhow = "1"
+futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+log = { version = "0.4", features = ["std"] }
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Paddock's own code, read from this branch: each shim is a manifest without the Tauri adapter whose sources are the crate's own files.
+paddock-commands = { path = "shims/paddock-commands" }
+paddock-dialogs = { path = "shims/paddock-dialogs" }
+paddock-env = { path = "shims/paddock-env" }
+paddock-menu = { path = "shims/paddock-menu" }
+paddock-panels = { path = "shims/paddock-panels" }
+paddock-window = { path = "shims/paddock-window" }
+paddock-widgets = { path = "shims/paddock-widgets" }
+dyno-engine = { path = "shims/dyno-engine" }
+paddock-workbench = { path = "shims/paddock-workbench" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusItem", "NSStatusBarButton", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[lib]
+name = "gpui_trial"
+
+[[bin]]
+name = "paddock-trial"
+path = "src/main.rs"
+
+[[test]]
+name = "ui"
+path = "tests/ui/main.rs"
+required-features = ["test-support"]
+
+[features]
+test-support = ["gpui/test-support", "gpui_platform/test-support", "gpui-kit/test-support"]
+leak-detection = ["test-support", "gpui/leak-detection"]
+
+# Dependencies optimised, our code quick to rebuild; the released app is measured with `release`.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

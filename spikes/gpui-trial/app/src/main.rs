@@ -1,0 +1,164 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+//! Starts the trial app, or one of its self-tests (`--selftest <name>`), which open real windows without taking the focus.
+
+#[cfg(target_os = "macos")]
+mod selftest;
+
+use gpui::QuitMode;
+use gpui_trial::shell::{Config, start};
+use gpui_trial::system::message;
+use gpui_trial::tray::NativeTray;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+/// The log starts anew above this size.
+const MAX_LOG: u64 = 4 * 1024 * 1024;
+
+struct Args {
+    data: PathBuf,
+    hidden: bool,
+    selftest: Option<String>,
+}
+
+fn args() -> Result<Args, String> {
+    let mut a = Args {
+        data: default_data()?,
+        hidden: false,
+        selftest: None,
+    };
+    let mut given = std::env::args().skip(1);
+    while let Some(arg) = given.next() {
+        match arg.as_str() {
+            "--data" => a.data = given.next().ok_or("--data needs a folder")?.into(),
+            "--selftest" => a.selftest = Some(given.next().ok_or("--selftest needs a name")?),
+            "--write-events" => {
+                let rows = given
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .ok_or("--write-events needs a number of rows and a file")?;
+                write_events(rows, &given.next().ok_or("--write-events needs a file")?)?;
+                std::process::exit(0);
+            }
+            "--hidden" => a.hidden = true,
+            other => {
+                return Err(format!(
+                    "unknown argument {other}; known: --data <folder>, --hidden, --selftest <name>, --write-events <rows> <file>"
+                ));
+            }
+        }
+    }
+    Ok(a)
+}
+
+/// The table's rows as a log file that Debrief reads, to show the same data there.
+fn write_events(rows: u64, path: &str) -> Result<(), String> {
+    let write = || -> std::io::Result<()> {
+        let mut file = std::io::BufWriter::new(File::create_new(path)?);
+        for n in 0..rows {
+            writeln!(file, "{}", gpui_trial::events::rows::row(n).clef())?;
+        }
+        file.flush()
+    };
+    write().map_err(|e| format!("{path}: {e}"))
+}
+
+/// `Paddock trial data` beside the `.app` (or beside the program): deleting the folder they are in removes everything.
+fn default_data() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("the program's own place is unknown: {e}"))?;
+    let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
+    let beside = bundle.unwrap_or(&exe).parent().ok_or("the program has no folder")?;
+    Ok(beside.join("Paddock trial data"))
+}
+
+struct FileLog(Mutex<File>);
+
+impl log::Log for FileLog {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level()
+            <= if m.target().starts_with("gpui_trial") {
+                log::Level::Debug
+            } else {
+                log::Level::Warn
+            }
+    }
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) {
+            let at = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            let line = format!("{at} {} {} {}\n", r.level(), r.target(), r.args());
+            eprint!("{line}");
+            // A full disk must not stop the app; the line is on stderr too.
+            let _ = self.0.lock().unwrap_or_else(|e| e.into_inner()).write_all(line.as_bytes());
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn start_log(data: &Path) -> Result<(), String> {
+    let path = data.join("trial.log");
+    let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG);
+    let file = OpenOptions::new().create(true).write(true).append(!big).truncate(big).open(&path);
+    let file = file.map_err(|e| format!("{}: {e}", path.display()))?;
+    log::set_boxed_logger(Box::new(FileLog(Mutex::new(file)))).map_err(|e| e.to_string())?;
+    log::set_max_level(log::LevelFilter::Debug);
+    Ok(())
+}
+
+fn main() {
+    let args = args().unwrap_or_else(|e| fail(&e));
+    if let Err(e) = std::fs::create_dir_all(&args.data) {
+        fail(&format!("{}: {e}", args.data.display()));
+    }
+    start_log(&args.data).unwrap_or_else(|e| fail(&e));
+    log::info!("start, pid {}, data {}", std::process::id(), args.data.display());
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        log::error!("{p}");
+        usual(p);
+        // GPUI's Windows part panics when it cannot start; without a console nobody would see why.
+        if cfg!(windows) {
+            message("Paddock trial stopped", &format!("{p}\n\nThe details are in trial.log."));
+        }
+    }));
+    let app = gpui_platform::application()
+        .with_assets(gpui_trial::assets::Assets)
+        .with_quit_mode(QuitMode::Explicit);
+    app.on_reopen(gpui_trial::shell::show_main);
+    app.run(move |cx| {
+        let (send, events) = futures::channel::mpsc::unbounded();
+        let tray = Rc::new(NativeTray::new(send.clone()));
+        let config = Config {
+            data: args.data,
+            tray: tray.clone(),
+            tell: Rc::new(|text| message("Paddock trial", text)),
+            events,
+            foreground: args.selftest.is_none(),
+            hidden: args.hidden,
+        };
+        if let Err(e) = start(config, cx) {
+            log::error!("the app did not start: {e:#}");
+            return cx.quit();
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(name) = args.selftest {
+            selftest::run(name, tray, send, cx);
+        }
+        // The self-tests look at AppKit's own windows and menus.
+        #[cfg(not(target_os = "macos"))]
+        if args.selftest.is_some() {
+            log::error!("the self-tests are written for macOS only");
+            cx.quit();
+        }
+    });
+}
+
+fn fail(why: &str) -> ! {
+    message("Paddock trial", why);
+    std::process::exit(2)
+}

@@ -1,0 +1,21 @@
+# crates/paddock-menu, its sources read from this branch: without the Tauri adapter and the dev-dependencies.
+[package]
+name = "paddock-menu"
+version = "0.2.0"
+description = "Menus for the Paddock apps: the menu model, its validation and limits, the macOS native menu with the standard items, diffing and routing to the focused window."
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "../../../../../crates/paddock-menu/src/lib.rs"
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[dependencies]
+paddock-commands = { path = "../paddock-commands" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+paddock-workspace-hack = { path = "../paddock-workspace-hack" }
+
+[lints.rust]
+unexpected_cfgs = "allow"

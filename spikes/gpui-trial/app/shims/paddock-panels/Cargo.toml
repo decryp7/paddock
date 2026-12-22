@@ -1,0 +1,15 @@
+# The placement of crates/paddock-panels, unchanged and included by path (the crate needs the whole of paddock-window).
+[package]
+name = "paddock-panels"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+[lib]
+test = false
+doctest = false
+[dependencies]
+paddock-dialogs = { path = "../paddock-dialogs" }
+paddock-window = { path = "../paddock-window" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

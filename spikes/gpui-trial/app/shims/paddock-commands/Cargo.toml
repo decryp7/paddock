@@ -1,0 +1,24 @@
+# crates/paddock-commands, its sources read from this branch: without the Tauri adapter and the dev-dependencies.
+[package]
+name = "paddock-commands"
+version = "0.2.0"
+description = "The command table for the Paddock apps: one macro for the kind, window classes, request size limit and async-only rule of every command, the guard hook and generated TypeScript command names."
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "../../../../../crates/paddock-commands/src/lib.rs"
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[features]
+# Test support (rule 99): the test-only hooks and fakes (the `testing` assertions over a command table). Enabled from
+# `[dev-dependencies]` only, never in a shipped build (`./dev check test-features`, C170).
+test-support = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+paddock-workspace-hack = { path = "../paddock-workspace-hack" }
+
+[lints.rust]
+unexpected_cfgs = "allow"

@@ -1,0 +1,33 @@
+# crates/paddock-env, its sources read from this branch: without the Tauri adapter and the dev-dependencies.
+[package]
+name = "paddock-env"
+version = "0.1.0"
+description = "Folders and state files for the Paddock apps: the per-OS data, config, cache, log and runtime folders (one override variable, portable mode) and the versioned state file (atomic write with backup, migrations, damaged or missing gives defaults, newer is refused)."
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "../../../../../crates/paddock-env/src/lib.rs"
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[features]
+# The `create_all_as` and `open_as` seams of `paddock_env::private`, which name the account that is trusted, and
+# `VersionedFile::with_clock`. Never enabled in a shipped build (ADR 0073, rule 99; `./dev check test-features`, C170).
+test-support = []
+
+[dependencies]
+serde = "1"
+serde_json = "1"
+log = { version = "0.4", features = ["kv", "std"] }
+paddock-workspace-hack = { path = "../paddock-workspace-hack" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# NtCreateFile relative to a folder handle with the owner-only descriptor, and the owner and DACL read back from the handle.
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
+
+[lints.rust]
+unexpected_cfgs = "allow"

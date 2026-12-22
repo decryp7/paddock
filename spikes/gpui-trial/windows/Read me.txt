@@ -1,0 +1,18 @@
+Paddock trial for Windows (x64)
+
+Unpack the folder and start paddock-trial.exe. Nothing is installed, no administrator rights and no network are used.
+The settings and the log are in "Paddock trial data" beside the program: delete the folder and everything is gone.
+The program is not signed. If the zip came through a browser, Windows is expected to show "Windows protected your PC":
+choose "More info", then "Run anyway".
+
+Please try, and say what looks or feels wrong:
+ 1. Start the program. Pages > About this trial shows the graphics adapter, frames a second and memory.
+ 2. Move the window to another monitor.
+ 3. Use monitors with different scaling, or change the scaling while it runs.
+ 4. Resize the window at each edge, and snap it left and right.
+ 5. Drag a view to another place, float it, pop it out into its own window and bring it back.
+ 6. Close the window: the icon stays near the clock. Click it, then use its menu. Quit from there.
+ 7. About Paddock trial, and Rename live view (both in the menus): does the dialog block only its own window? Enter and Escape answer it.
+ 8. Pages > Dyno: "Edit layout", drag, resize, add and remove tiles, save, start again.
+ 9. Use it over Remote Desktop.
+10. Let the computer sleep and wake it with the program open.

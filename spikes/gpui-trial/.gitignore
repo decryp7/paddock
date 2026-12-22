@@ -1,0 +1,3 @@
+# What the run makes, and what it is run from by hand.
+/windows/*.cso
+/windows/out/

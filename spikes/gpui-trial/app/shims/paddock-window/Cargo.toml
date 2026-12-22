@@ -1,0 +1,16 @@
+# The Tauri-free files of crates/paddock-window, unchanged and included by path. The crate itself needs paddock-jobs (croner and a
+# bundled time zone table), which the trial may not fetch; only `exit.rs` uses it, so that file is left out.
+[package]
+name = "paddock-window"
+version = "0.2.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+[lib]
+test = false
+doctest = false
+[dependencies]
+paddock-commands = { path = "../paddock-commands" }
+paddock-dialogs = { path = "../paddock-dialogs" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
