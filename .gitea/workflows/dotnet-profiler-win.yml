@@ -31,7 +31,17 @@ jobs:
           sparse-checkout: |
             profiler-trial
             .nvmrc
+            .gitea/actions/job-tmpdir
+            conformance/ci
           filter: blob:none
+
+      - name: Git bash on PATH (Windows)
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - uses: ./.gitea/actions/job-tmpdir
 
       - name: Is Node on the runner
         id: node
@@ -77,3 +87,8 @@ jobs:
         run: |
           echo ::error::a check or the harness failed, see the results page and the log
           exit /b 1
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove
