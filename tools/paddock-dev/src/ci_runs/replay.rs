@@ -1047,7 +1047,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .map(|s| s.name.to_string())
         .chain(ARTIFACT_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
-        .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
+        .chain([NIGHTLY_HOLD_SHAPE, NIGHTLY_GAVE_WAY_SHAPE].map(str::to_string))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
         .chain(
             [
@@ -1479,6 +1479,38 @@ fn a_log_alone_with_one_result_fewer_than_asked_is_not_measured_and_names_the_lo
         r.verdict,
         r.text()
     );
+}
+
+/// A recorded scheduled nightly whose gate gave way to a train: its gates, the installers' verdict, the audit and the temp sweep passed, every
+/// test job was skipped and Gitea's conclusion is `success`.
+const NIGHTLY_GAVE_WAY_SHAPE: &str = "nightly-gave-way";
+
+/// Run 10165 (2026-12-12) tested nothing: asked by its id it is not measured, and as the newest night it is passed over, so the red night
+/// before it (run 10023 of the shape below) still speaks for main, in the hold's reader and in the green-main guard's.
+#[test]
+fn a_recorded_nightly_that_gave_way_is_not_measured_and_never_clears_the_red_night_before_it() {
+    use super::nightly_hold;
+    let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+    let run = run_json(NIGHTLY_GAVE_WAY_SHAPE, 10165);
+    assert_eq!(run["conclusion"], "success", "what Gitea says of it");
+    let mut f = Fake::from_dir(&dir_of(NIGHTLY_HOLD_SHAPE), "example/paddock");
+    let runs = [vec![run.clone()], f.take_runs()].concat();
+    let jobs = std::fs::read(dir_of(NIGHTLY_GAVE_WAY_SHAPE).join("jobs-10165.json")).unwrap();
+    f.json(
+        &format!("{api}/runs/10165/jobs?limit=50&page=1"),
+        serde_json::from_slice(&jobs).unwrap(),
+    );
+    f.json(&format!("{api}/runs/10165"), run);
+    f.json(
+        &format!("{api}/runs?branch=main&limit=50&page=1"),
+        json!({"total_count": runs.len(), "workflow_runs": runs}),
+    );
+    let why = nightly_hold::read(&mut client(&mut f), 10165).unwrap_err();
+    assert!(why.contains("ran no test job"), "{why}");
+    let n = nightly_hold::latest(&mut client(&mut f)).unwrap().unwrap();
+    assert_eq!((n.run, n.red.len()), (10023, NIGHTLY_RED.len()));
+    let (night, _) = super::dispatch_guards::read_main(&mut client(&mut f)).unwrap();
+    assert_eq!(night.map(|n| n.id), Some(10023));
 }
 
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on

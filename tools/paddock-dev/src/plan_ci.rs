@@ -398,7 +398,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
 /// The apps that declare installers for the counting run: a `bundle` block in their contract (`apps/<app>/paddock.ci.json`). An app
 /// with the block is judged by ci.yml's `bundle` job (rule 54, user decision 784 (e)), never by a release workflow run beside the tests.
 /// These apps are the demos (the reference apps of the windows, the browser jobs and the installers): the nightly plans them beside the
-/// active apps, weekly-apps.yml leaves them out, and this is the one place that says which they are (decision 892 of 2026-12-22).
+/// active apps while `nightly_demos` is on (decisions 892 and 907 of 2026-12-22). [`declares_bundle`] is the one place that says which they are.
 pub fn bundle_capable(graph: &RepoGraph) -> std::collections::BTreeSet<String> {
     graph.apps.iter().filter(|a| declares_bundle(graph.config(a))).cloned().collect()
 }

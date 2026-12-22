@@ -138,8 +138,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `npm run build -w ui`). Name styles and assets in `angular.json` by package path, never `node_modules/...`.
 - **Affected tests (rule 3).** `./dev plan origin/main --explain` lists the projects a change reaches (the
   Cargo and npm graphs, Tauri `frontendDist`, `tsconfig`/`angular.json`/ESLint config paths, declared doc inputs). Run
-  those, plus the touched specs. CI runs the same plan; nightly.yml runs everything of the foundation, the demo apps and the active apps, and
-  weekly-apps.yml the other apps once a week (user decision 892, 2026-12-22: `docs/ci-active-apps.toml`, docs/ci-schedules.md "Active apps").
+  those, plus the touched specs. CI runs the same plan; nightly.yml runs everything of the foundation and the active apps (the demo apps while
+  `nightly_demos` is on; off since decision 907 of 2026-12-22), and weekly-apps.yml every app once a week (user decision 892, 2026-12-22: `docs/ci-active-apps.toml`, docs/ci-schedules.md "Active apps").
   Only `rust-toolchain` still marks everything (`all`); the root `package.json`, `package-lock.json`, `.npmrc`, `.nvmrc`, `.gitattributes` and `tsconfig/` reach the projects (and, for the two npm files and `ci-image/**`, the installers of every app that declares them: decision 784 (e)) through their
   `[[input]]` entries, as the plan's `installers` list shows; the `[[input]]` entries of `docs/repo-graph.toml` (read through `tools/paddock-dev/src/repo_inputs.rs`) say what every other former global reaches:
   `tools/paddock-dev/src/plan*.rs` mark paddock-dev (the planner's tests are its own; the recorded answers in
@@ -250,7 +250,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   rule 54 record only for those apps, so a demo-only record holds (`Register::in_phase`, `release_in_phase`); `merge sync-member` and the member gate dispatch and
   require no per-member CI trial (`rule54::phase_trial_skip`; the train's own full run covers the members); `mutants.yml` runs once a night (cron `33 22 * * *`,
   after the nightly's quiet window) instead of after each landing, still yielding to trains. A train's full `ci.yml` run is already complete without WebKit
-  (below); the nightly keeps WebKit, runs the product apps' installers (`installers-*`, Debrief's own `debrief.yml`) and every OS, and a red still stops the line (for the foundation, the demos and the active apps; an inactive app's red is a weekly fix item, decision 892 of 2026-12-22)
+  (below); the nightly keeps WebKit, runs the product apps' installers (`installers-*`, Debrief's own `debrief.yml`) and every OS, and a red still stops the line (for the foundation and the active apps; an inactive app's red, a demo's too while `nightly_demos` is off, is a weekly fix item, decisions 892 and 907 of 2026-12-22)
   (decision 410). **A product tag needs a full rule 54 on its exact commit:** `ci rule54 --apps <app>` (an explicit list is built whatever the phase says) and
   `conformance/ci/request-tag.mjs` refuses an app tag without a full green run of the app's release workflow on that commit.
   The push and member gates also run an inactive app's declared security tests when a shared input they read changes (user decision 447, which widens

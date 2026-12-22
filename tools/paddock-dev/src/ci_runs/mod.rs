@@ -50,6 +50,7 @@ pub mod run_test;
 pub mod schedule_skip;
 pub mod slow_record;
 pub mod step_log;
+mod tested;
 #[cfg(test)]
 pub(crate) mod testutil;
 pub mod time;

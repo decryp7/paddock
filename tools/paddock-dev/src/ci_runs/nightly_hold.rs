@@ -63,8 +63,10 @@ pub struct Nightly {
     pub run: u64,
     /// The commit it tested.
     pub sha: String,
-    /// Its red jobs; empty when it is green.
+    /// Its red jobs.
     pub red: Vec<RedJob>,
+    /// What it was meant to test and did not, each with why (`dyno: ...`): not measured, so the run is not green even with no red job (ER-33).
+    pub not_tested: Vec<String>,
 }
 
 impl Nightly {
@@ -221,48 +223,24 @@ impl Hold {
     }
 }
 
-/// The newest finished scheduled nightly on main that measured something (a night its gate skipped measured nothing and is passed over,
-/// as the green-main guard does), with each red job's first error. `Ok(None)`: none among the newest runs.
+/// The scheduled nightly that speaks for main ([`super::dispatch_guards::newest_night`], the one search the green-main guard uses too), with
+/// each red job's first error. `Ok(None)`: none among the newest runs.
 pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
-    use super::dispatch_guards::{PAGES, SKIPPED_NIGHTS, failed_jobs, measured, on_branch};
-    let mut skipped = 0;
-    for page in 1..=PAGES {
-        let p = client.runs_page_where(page, "branch=main")?;
-        let n = p.runs.len();
-        for r in p.runs {
-            if !on_branch(&r, "main")
-                || !is_a_night(r.workflow())
-                || r.event != "schedule"
-                || !r.finished()
-                || matches!(r.conclusion.as_str(), "cancelled" | "skipped")
-            {
-                continue;
-            }
-            let jobs = client.timed_jobs(r.id)?.ok_or_else(|| format!("run {} has no job list", r.id))?;
-            if !measured(&jobs) {
-                skipped += 1;
-                if skipped >= SKIPPED_NIGHTS {
-                    return Ok(None);
-                }
-                continue;
-            }
-            return Ok(Some(of_run(client, &r, &failed_jobs(&jobs))?));
-        }
-        if n < 50 {
-            break;
-        }
+    match super::dispatch_guards::newest_night(client, true)? {
+        Some((r, jobs)) => Ok(Some(of_run(client, &r, &super::dispatch_guards::failed_jobs(&jobs), Vec::new())?)),
+        None => Ok(None),
     }
-    Ok(None)
 }
 
 /// The finished run `info` with its failed jobs (`failed`, as [`super::dispatch_guards::failed_jobs`] names them) and their first
-/// errors. A green run reads no log; a red one reads at most [`super::rule54::MAX_LOGS`] logs, and a job past them says so.
-fn of_run(client: &mut Client, info: &RunInfo, failed: &[String]) -> Result<Nightly, String> {
+/// errors, and what it did not test. A run with none reads no log; a red one reads at most [`super::rule54::MAX_LOGS`] logs, and a job past them says so.
+fn of_run(client: &mut Client, info: &RunInfo, failed: &[String], not_tested: Vec<String>) -> Result<Nightly, String> {
     let of = |red| Nightly {
         workflow: info.workflow().to_string(),
         run: info.id,
         sha: info.head_sha.clone(),
         red,
+        not_tested,
     };
     if failed.is_empty() {
         return Ok(of(Vec::new()));
@@ -300,22 +278,27 @@ pub fn read(client: &mut Client, run: u64) -> Result<Nightly, String> {
     read_measured(client, &info)
 }
 
-/// The run `info` with its red jobs. One that has not finished, or that measured nothing (its gate gave way to a landing), is an error: it
-/// says nothing about the tests, so it is never green (ER-33).
+/// The run `info` with its red jobs and what it did not test ([`super::tested`]). One that has not finished, that tested nothing, or whose
+/// record cannot be read is an error: it says nothing about the tests, so it is never green (ER-33).
 fn read_measured(client: &mut Client, info: &RunInfo) -> Result<Nightly, String> {
-    use super::dispatch_guards::{failed_jobs, measured};
+    use super::tested::{Tested, of_run as tested};
     let run = info.id;
     if !info.finished() {
         return Err(format!("run {run} has not finished"));
     }
     let jobs = client.timed_jobs(run)?.ok_or_else(|| format!("run {run} has no job list"))?;
-    if !measured(&jobs) {
-        return Err(format!(
-            "run {run} of {} ran no test job (its gate gave way to a landing, or it was cancelled), so nothing was tested",
-            info.workflow()
-        ));
-    }
-    of_run(client, info, &failed_jobs(&jobs))
+    let not_tested = match tested(client, info, &jobs)
+        .map_err(|e| format!("what run {run} of {} tested is not measured: {e}", info.workflow()))?
+    {
+        Tested::Read(gaps) => gaps,
+        Tested::Nothing => {
+            return Err(format!(
+                "run {run} of {} ran no test job (a landing was in CI, main had not changed since the last green run, or it was cancelled), so nothing was tested",
+                info.workflow()
+            ));
+        }
+    };
+    of_run(client, info, &super::dispatch_guards::failed_jobs(&jobs), not_tested)
 }
 
 /// This week's run of each of [`WEEKLIES`], for `./dev ci fix-items --weekly`: the newest scheduled run of the workflow on main at `now_ms`,

@@ -400,8 +400,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         return Err(fail(format!("unknown app {p} (no apps/{p}/paddock.ci.json)")));
     }
     // The active apps (crate::active_apps, docs/ci-active-apps.toml): train and branch CI plan the foundation and the apps the set
-    // names; the nightly plans them and the demo apps (decision 892 of 2026-12-22), the inactive apps run once a week through a call of ci.yml
-    // that names the app. An app's own gates (PLAN_APP) and an app's own workflow on a tag of it or in its full run
+    // names; the nightly plans the same, and the demo apps while the set's `nightly_demos` is on (decisions 892 and 907 of 2026-12-22); the
+    // inactive apps run once a week through a call of ci.yml that names the app. An app's own gates (PLAN_APP) and an app's own workflow on a tag of it or in its full run
     // (`own_full_run`: debrief.yml's weekly run) run that app.
     let set = crate::active_apps::ActiveApps::load(root).map_err(fail)?;
     set.check_known(&graph.apps).map_err(fail)?;
@@ -412,7 +412,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     }
     // A train's landing run tests the inactive apps the train reaches (user decision 382, rule 54 (a3)): the counting run is on the exact
     // commit that lands, so rule 54 builds only their installers. Any other run leaves the set alone.
-    let landing_apps = if plan_app.is_none() && !full_check {
+    let landing_apps = if plan_app.is_none() {
         landing_reached_apps(
             crate::ci_runs::role::of_env(&env),
             &env("PLAN_LANDING_BASE").unwrap_or_default(),
@@ -435,7 +435,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         ));
     }
     asked.extend(landing_apps.iter().map(String::as_str));
-    let beside = crate::active_apps::planned_beside_active(env, crate::plan_ci::bundle_capable(&graph));
+    let beside = crate::active_apps::planned_beside_active(&set, env, crate::plan_ci::bundle_capable(&graph));
     let inactive = crate::active_apps::inactive(&set, &graph.apps, &beside, &asked);
     let mut plan = match &plan_app {
         Some(p) => only_app(&planned, p),
@@ -619,7 +619,14 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     } else {
         None
     };
-    let wanted = bundles_wanted(root, &graph).map_err(fail)?;
+    let mut wanted = bundles_wanted(root, &graph).map_err(fail)?;
+    // A full check (the nightly) that is no landing builds installers only for the apps it plans: with the demos out of the nightly, theirs too.
+    let unplanned = if full_check && !landing {
+        crate::active_apps::take_unplanned(&mut wanted, &inactive)
+    } else {
+        None
+    };
+    let none_because = none_because.or(unplanned.as_deref());
     let (bundle_record, due) = crate::plan_ci::bundle_record(&crate::plan_ci::BundleAsk {
         wanted: &wanted,
         everything: planned["all"] == Value::Bool(true),
@@ -1089,7 +1096,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         .filter_map(|r| r.leg.app.clone())
         .collect();
     let asked: Vec<&str> = asked_apps.iter().map(String::as_str).collect();
-    let beside = crate::active_apps::planned_beside_active(env, crate::plan_ci::bundle_capable(&graph));
+    let beside = crate::active_apps::planned_beside_active(&set, env, crate::plan_ci::bundle_capable(&graph));
     let inactive = crate::active_apps::inactive(&set, &graph.apps, &beside, &asked);
     crate::active_apps::apply(&mut everything, &inactive);
     let legs = matrix(
@@ -1115,10 +1122,17 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
     .map_err(fail)?;
     let model = scope_model(root);
     let need = scope_of(&model, &everything, &need_legs, true, &crate::plan_ci::os_legs(), &[]);
-    eprintln!("{}", ci_scope(Scope::default(), true, need, true).with_inactive(inactive).line());
+    eprintln!(
+        "{}",
+        ci_scope(Scope::default(), true, need, true).with_inactive(inactive.clone()).line()
+    );
     // Every installer leg the register wants: a failed `bundle` leg of the earlier run reruns from this matrix, and an everything rerun runs
     // them all (a rerun is never a landing's counting run, so it writes no bundles record).
-    let wanted = bundles_wanted(root, &graph).map_err(fail)?;
+    // A rerun of everything in a full check builds none for an app it does not plan (a failed leg of a rerun is asked for by name).
+    let mut wanted = bundles_wanted(root, &graph).map_err(fail)?;
+    if crate::active_apps::full_check(env) && plan.everything.is_some() {
+        crate::active_apps::take_unplanned(&mut wanted, &inactive);
+    }
     let bundle_all = crate::plan_ci::bundle_legs(&graph, &wanted).map_err(fail)?;
     if let Some(why) = &plan.everything {
         println!("::warning::dev plan --since-run {id}: {why}; this run tests everything");
@@ -1225,13 +1239,15 @@ mod tests {
     }
 
     /// A rerun that plans everything of the live tree plans no inactive app: a plain rerun only the active apps, a rerun of a full check
-    /// (`PLAN_FULL_OS`) the demos beside them, and neither a product the set does not name (decision 892 of 2026-12-22).
+    /// (`PLAN_FULL_OS`) the demos beside them while the live set's `nightly_demos` is on (decision 907 of 2026-12-22), and neither a product
+    /// the set does not name (decision 892 of 2026-12-22). The installers follow the apps.
     #[test]
     fn a_live_rerun_of_everything_plans_no_inactive_product() {
-        use crate::ci_runs::dispatch_guards::{apps_in, demos_in};
+        use crate::ci_runs::dispatch_guards::demos_in;
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
-        let active = crate::active_apps::ActiveApps::load(root).unwrap().active;
-        let demos = demos_in(root, &apps_in(root)).unwrap();
+        let set = crate::active_apps::ActiveApps::load(root).unwrap();
+        let active = set.active;
+        let demos = demos_in(root).unwrap();
         assert!(!demos.is_empty(), "positive control: the tree has demos");
         for full in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -1257,12 +1273,18 @@ mod tests {
             let apps = written.lines().find_map(|l| l.strip_prefix("apps=")).unwrap();
             let legs: Vec<Value> = serde_json::from_str(apps).unwrap();
             let planned: BTreeSet<String> = legs.iter().filter_map(|l| l["app"].as_str()).map(str::to_string).collect();
-            let allowed = if full { &active | &demos } else { active.clone() };
+            let with_demos = full && set.nightly_demos;
+            let allowed = if with_demos { &active | &demos } else { active.clone() };
             assert!(
                 planned.is_subset(&allowed),
                 "full check {full}: {planned:?} is more than {allowed:?}"
             );
-            assert!(!full || demos.is_subset(&planned), "a full check plans the demos: {planned:?}");
+            assert!(
+                !with_demos || demos.is_subset(&planned),
+                "a full check plans the demos: {planned:?}"
+            );
+            let bundles: Vec<Value> = serde_json::from_str(written.lines().find_map(|l| l.strip_prefix("bundle_legs=")).unwrap()).unwrap();
+            assert_eq!(bundles.is_empty(), full && !with_demos, "full check {full}: {bundles:?}");
         }
     }
 

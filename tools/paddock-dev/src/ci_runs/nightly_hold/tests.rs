@@ -17,6 +17,7 @@ fn red(run: u64) -> Nightly {
                 error: "1 failed".into(),
             },
         ],
+        not_tested: Vec::new(),
     }
 }
 
@@ -374,6 +375,47 @@ fn job(id: u64, name: &str, conclusion: &str) -> Value {
                       "started_at": "2026-12-27T12:31:00Z", "completed_at": "2026-12-27T12:41:00Z"}]})
 }
 
+/// The scope line a plan job logs for the jobs `ran` (names, each with its app when it is an app's leg) of a `workflow` run.
+fn scope(workflow: &str, ran: &[(&str, Option<&str>)]) -> String {
+    let apps: Vec<String> = ran
+        .iter()
+        .filter_map(|(_, app)| app.map(|a| format!("{a}@ubuntu-latest")))
+        .collect();
+    let expected: serde_json::Map<String, Value> = ran
+        .iter()
+        .map(|(name, app)| {
+            let leg = app.map_or(json!({}), |a| json!({"app": a}));
+            (name.to_string(), json!({"job": "x", "leg": leg, "projects": []}))
+        })
+        .collect();
+    let jobs = if ran.iter().any(|(_, app)| app.is_none()) {
+        vec!["crates"]
+    } else {
+        vec![]
+    };
+    let of = json!({"jobs": jobs, "engines": [], "apps": apps, "whole": true, "os_full": true, "smoke": [], "affected": []});
+    let line = json!({"v": 3, "workflow": workflow, "rerun": false, "ran": of, "need": of, "need_whole": true, "expected": expected});
+    format!("2026-12-27T12:32:00Z plan scope: {line}\n")
+}
+
+/// `weekly-apps.yml` as a commit holds it, calling ci.yml for `apps`.
+fn weekly_yml(f: &mut Fake, apps: &[&str]) {
+    let calls: String = apps
+        .iter()
+        .map(|a| format!("  {a}:\n    uses: ./.gitea/workflows/ci.yml\n    with:\n      app: {a}\n"))
+        .collect();
+    f.file(
+        &format!("https://gitea.invalid/api/v1/repos/example/paddock/raw/.gitea/workflows/{WEEKLY_APPS}?ref={SHA}"),
+        &format!("jobs:\n{calls}"),
+    );
+}
+
+/// A caller row: no runner and no steps, green because the jobs it called are.
+fn caller(id: u64, name: &str) -> Value {
+    json!({"id": id, "name": name, "conclusion": "success", "status": "completed", "runner_id": 0, "steps": [],
+           "started_at": "2026-12-27T12:31:00Z", "completed_at": "2026-12-27T12:41:00Z"})
+}
+
 /// Serves `runs` as the scheduled runs on main (the list and each run) and `jobs` by run.
 fn serve(runs: &[Value], jobs: &[(u64, Vec<Value>)]) -> Fake {
     let mut f = Fake::default();
@@ -421,6 +463,7 @@ fn a_week_in_which_nothing_ran_is_not_measured_never_green() {
     ];
     let plan_only = vec![job(11, "plan", "success"), job(12, "rust tests", "skipped")];
     let mut f = serve(&runs, &[(20, yielded(21)), (10, plan_only)]);
+    f.log(11, &scope("debrief.yml", &[]));
     for run in [20, 10] {
         let why = read(&mut client(&mut f), run).expect_err("nothing was tested");
         assert!(why.contains("ran no test job"), "{why}");
@@ -440,6 +483,12 @@ fn a_week_in_which_nothing_ran_is_not_measured_never_green() {
     ];
     let debrief = vec![job(11, "plan", "success"), job(12, "rust tests", "success")];
     let mut f = serve(&runs, &[(20, dyno), (10, debrief)]);
+    weekly_yml(&mut f, &["dyno"]);
+    f.log(22, &scope("ci.yml", &[("app dyno (macos-latest)", Some("dyno"))]));
+    f.log(
+        11,
+        &scope("debrief.yml", &[("plan", None), ("rust tests", None), ("release", None)]),
+    );
     let week = latest_weekly(&mut client(&mut f), monday());
     let (apps, debrief) = (week[0].1.as_ref().unwrap(), week[1].1.as_ref().unwrap());
     assert_eq!((week[0].0, apps.run, apps.red.len()), (WEEKLY_APPS, 20, 1));
@@ -456,7 +505,12 @@ fn a_week_in_which_nothing_ran_is_not_measured_never_green() {
 /// newest run older than a week is a schedule that did not start, and no run at all is named so.
 #[test]
 fn an_older_weekly_run_never_stands_in_for_this_week() {
-    let green = |id: u64| vec![job(id + 1, "Dyno / app dyno (macos-latest)", "success")];
+    let green = |id: u64| {
+        vec![
+            job(id + 1, "Dyno / plan (affected projects)", "success"),
+            job(id + 2, "Dyno / app dyno (macos-latest)", "success"),
+        ]
+    };
     let last_week = "2026-12-20T12:30:08Z";
     let runs = [
         listed(30, WEEKLY_APPS, "schedule", SUNDAY),
@@ -472,6 +526,15 @@ fn an_older_weekly_run_never_stands_in_for_this_week() {
     let mut f = serve(&runs[1..], &[(20, green(20))]);
     let week = latest_weekly(&mut client(&mut f), monday());
     assert!(week[0].1.as_ref().is_err_and(|w| w.contains("not this week's")), "{week:?}");
+    // The control: in its own week the same run reads green.
+    weekly_yml(&mut f, &["dyno"]);
+    f.log(21, &scope("ci.yml", &[("app dyno (macos-latest)", Some("dyno"))]));
+    let that_monday = crate::ci_runs::time::ts("2026-12-21T01:00:00Z").unwrap();
+    let week = latest_weekly(&mut client(&mut f), that_monday);
+    assert!(
+        week[0].1.as_ref().is_ok_and(|n| n.red.is_empty() && n.not_tested.is_empty()),
+        "{week:?}"
+    );
     // A server that does not answer is not measured for both.
     let week = latest_weekly(&mut client(&mut Fake::default()), monday());
     assert!(week.iter().all(|(_, r)| r.is_err()), "{week:?}");
@@ -516,9 +579,16 @@ fn a_newer_weekly_run_is_never_the_newest_nightly_of_the_hold() {
     let jobs = [
         (20, vec![job(21, "Dyno / app dyno (macos-latest)", "failure")]),
         (15, vec![job(16, "rust tests", "failure")]),
-        (10, vec![job(11, "everything / crate (ubuntu-latest)", "success")]),
+        (
+            10,
+            vec![
+                job(12, "plan (affected projects)", "success"),
+                job(11, "crate (ubuntu-latest)", "success"),
+            ],
+        ),
     ];
     let mut f = serve(&runs, &jobs);
+    f.log(12, &scope("ci.yml", &[("crate (ubuntu-latest)", None)]));
     let n = latest(&mut client(&mut f)).unwrap().unwrap();
     assert_eq!((n.run, n.red.len()), (10, 0));
 }
@@ -537,4 +607,148 @@ fn a_weekly_runs_fix_items_say_that_they_hold_no_landing() {
     );
     assert!(!once.contains("nightly"), "{once}");
     assert_eq!(add_to_lessons(&once, &n), None);
+}
+
+/// A week with caller rows and the jobs that run whatever the plan says (the `ui`, `gitleaks` and `quick` jobs of ci.yml), and no app leg:
+/// Gitea shows it green and no app was tested. An app whose legs finished is read while the one without is named; with every app tested it is
+/// green. The jobs are listed flat, as the server lists the ones a reusable workflow ran.
+#[test]
+fn a_week_is_read_app_by_app_and_caller_rows_and_always_run_jobs_test_none() {
+    let runs = [listed(20, WEEKLY_APPS, "schedule", SUNDAY)];
+    let always = |id: u64| {
+        vec![
+            job(id, "plan (affected projects)", "success"),
+            job(id + 1, "ui (tokens, contrast)", "success"),
+            job(id + 2, "gitleaks (secret scan)", "success"),
+        ]
+    };
+    let week = |dyno: &[Value], scopes: [&str; 2]| {
+        let jobs = [
+            &[
+                job(21, "gate (a landing in CI?)", "success"),
+                caller(22, "Dyno"),
+                caller(23, "Pitcrew"),
+            ][..],
+            &always(30),
+            &always(40),
+            dyno,
+        ]
+        .concat();
+        let mut f = serve(&runs, &[(20, jobs)]);
+        weekly_yml(&mut f, &["dyno", "pitcrew"]);
+        f.log(30, scopes[0]);
+        f.log(40, scopes[1]);
+        read(&mut client(&mut f), 20)
+    };
+    let leg = |app: &str| {
+        scope(
+            "ci.yml",
+            &[
+                (&format!("app {app} (macos-latest)"), Some(app)),
+                (&format!("app {app} (windows-latest)"), Some(app)),
+            ],
+        )
+    };
+    let none = scope("ci.yml", &[]);
+    let green = |app: &str| {
+        [
+            job(50, &format!("app {app} (macos-latest)"), "success"),
+            job(51, &format!("app {app} (windows-latest)"), "success"),
+        ]
+    };
+    // No plan selected anything, and plans that selected legs none of which is in the run.
+    let why = week(&[], [&none, &none]).unwrap_err();
+    assert!(why.contains("ran no test job"), "{why}");
+    let why = week(&[], [&leg("dyno"), &leg("pitcrew")]).unwrap_err();
+    assert!(
+        why.contains("dyno: did not finish") && why.contains("pitcrew: did not finish"),
+        "{why}"
+    );
+    // Dyno's legs finished, Pitcrew's plan selected none, or its record is unreadable: Dyno is read and Pitcrew is named.
+    for other in [none.as_str(), "no scope here\n"] {
+        let n = week(&green("dyno"), [&leg("dyno"), other]).unwrap();
+        assert!(n.red.is_empty() && n.not_tested[0].starts_with("pitcrew: "), "{n:?}");
+    }
+    // One leg of an app that was skipped leaves the app not tested, a red leg is still filed.
+    let half = [
+        job(50, "app dyno (macos-latest)", "failure"),
+        job(51, "app dyno (windows-latest)", "skipped"),
+    ];
+    let n = week(&[&half[..], &green("pitcrew")].concat(), [&leg("dyno"), &leg("pitcrew")]).unwrap();
+    assert_eq!((n.red.len(), n.not_tested.len()), (1, 1), "{n:?}");
+    assert!(n.not_tested[0].contains("app dyno (windows-latest)"), "{n:?}");
+    // Positive control: every called app has its legs.
+    let n = week(&[green("dyno"), green("pitcrew")].concat(), [&leg("dyno"), &leg("pitcrew")]).unwrap();
+    assert!(n.red.is_empty() && n.not_tested.is_empty(), "{n:?}");
+}
+
+/// A run that is still going says nothing yet, whatever its jobs so far say. Positive control: the same run finished is read.
+#[test]
+fn a_run_that_has_not_finished_is_not_read() {
+    for (status, conclusion) in [("in_progress", Value::Null), ("completed", json!("success"))] {
+        let mut run = listed(20, NIGHTLY, "schedule", SUNDAY);
+        run["status"] = json!(status);
+        run["conclusion"] = conclusion;
+        let jobs = vec![
+            job(21, "plan (affected projects)", "success"),
+            job(22, "crate (ubuntu-latest)", "success"),
+        ];
+        let mut f = serve(&[run], &[(20, jobs)]);
+        f.log(21, &scope("ci.yml", &[("crate (ubuntu-latest)", None)]));
+        let got = read(&mut client(&mut f), 20);
+        if status == "completed" {
+            assert!(got.is_ok_and(|n| n.red.is_empty()));
+        } else {
+            assert!(got.is_err_and(|e| e.contains("has not finished")));
+        }
+    }
+}
+
+/// The night after a red one gave way to a landing (run 10165's shape: its gate, its audit and the installers' verdict ran, nothing else): it
+/// is passed over, so the red night still holds; its own red audit speaks only when the night behind it is green. A night with no app planned
+/// is read from its foundation legs, and one whose plan record cannot be read, or whose planned job never ran, is not measured, never passed over.
+#[test]
+fn a_night_that_gave_way_never_clears_the_red_night_before_it() {
+    let runs = [
+        listed(30, NIGHTLY, "schedule", "2026-12-26T21:30:00Z"),
+        listed(20, NIGHTLY, "schedule", "2026-12-25T21:30:00Z"),
+    ];
+    let gave_way = |audit: &str| {
+        vec![
+            job(31, "gate (main changed since the last green nightly?)", "success"),
+            job(32, "everything", "skipped"),
+            job(33, "installers verdict (the nightly built them, or it fails)", "success"),
+            job(34, "audit (advisories on main)", audit),
+        ]
+    };
+    let night = |crates: &str| {
+        vec![
+            job(21, "plan (affected projects)", "success"),
+            job(22, "crate (ubuntu-latest)", crates),
+        ]
+    };
+    let foundation = scope("ci.yml", &[("crate (ubuntu-latest)", None)]);
+    let ask = |audit: &str, crates: &str, log: &str| {
+        let mut f = serve(&runs, &[(30, gave_way(audit)), (20, night(crates))]);
+        f.log(21, log);
+        latest(&mut client(&mut f)).map(|n| n.map(|n| (n.run, n.red.len())))
+    };
+    assert_eq!(
+        ask("success", "failure", &foundation),
+        Ok(Some((20, 1))),
+        "the red night still speaks"
+    );
+    assert_eq!(ask("failure", "failure", &foundation), Ok(Some((20, 1))), "also behind a red audit");
+    assert_eq!(
+        ask("failure", "success", &foundation),
+        Ok(Some((30, 1))),
+        "a red audit over a green night speaks"
+    );
+    assert_eq!(
+        ask("success", "success", &foundation),
+        Ok(Some((20, 0))),
+        "foundation legs alone make a green night"
+    );
+    assert!(ask("success", "success", "no scope here\n").is_err_and(|e| e.contains("run 20")));
+    assert!(ask("success", "skipped", &foundation).is_err_and(|e| e.contains("crate (ubuntu-latest)")));
 }

@@ -1,7 +1,8 @@
-# The weekly run of the inactive apps (user decision 892 of 2026-12-22, recorded in the decision register; docs/ci-schedules.md, "Active apps").
-# The nightly tests the foundation, the demo (reference) apps and the apps docs/ci-active-apps.toml names; every other app is tested here,
-# once a week, with the nightly's scope (every package on every OS, WebKit): one call of ci.yml per app, which asks for the app by name
-# (`app`: only that app's legs, whatever the set says), so no foundation job runs twice. Debrief is not a leg of ci.yml: debrief.yml's own
+# The weekly run of the apps (user decision 892 of 2026-12-22, recorded in the decision register; docs/ci-schedules.md, "Active apps").
+# The nightly tests the foundation and the apps docs/ci-active-apps.toml names; every app is tested here, the demos too (decision 907 of
+# 2026-12-22), once a week, with the nightly's scope (every package on every OS, WebKit): one call of ci.yml per app, which asks for the app by
+# name (`app`: only that app's legs, whatever the set says). The jobs of ci.yml that run whatever the plan says (`ui` with its steps skipped,
+# the test cache's shadow report, gitleaks, the quick checks) run once per call; they test no app and count for none. Debrief is not a leg of ci.yml: debrief.yml's own
 # schedule is its weekly full run.
 #
 # This file is not nightly.yml on purpose. Every reader of "the newest nightly" (the green-main and red-nightly guards, the nightly hold,
@@ -55,7 +56,8 @@ jobs:
         run: |
           if [ "$SKIP" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
-  # One call per app that is a leg of ci.yml (a `cargo` contract) and not a demo (the demos are the nightly's). Pacenotes and Sighter have no
+  # One call per app that is a leg of ci.yml (a `cargo` contract), the demos too: they stay here while `nightly_demos` is on as well, so
+  # turning it on or off is one line and leaves none untested. Pacenotes and Sighter have no
   # contract yet and plan no leg: a call for them would run nothing and show green (ER-33), so there is none until they have one. tools/paddock-dev/tests/it/contracts.rs fails
   # when an app is missing here, so a new app cannot go unmeasured (ER-33).
   dyno:
@@ -101,6 +103,30 @@ jobs:
     uses: ./.gitea/workflows/ci.yml
     with:
       app: spotter
+      webkit: true
+      os_full: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  shell-demo:
+    name: Shell demo
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/ci.yml
+    with:
+      app: shell-demo
+      webkit: true
+      os_full: true
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  workbench-demo:
+    name: Workbench demo
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/ci.yml
+    with:
+      app: workbench-demo
       webkit: true
       os_full: true
     secrets:

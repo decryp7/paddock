@@ -1384,6 +1384,42 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         scope.line()
     );
     assert!(scope.covers_app("x").is_err(), "a nightly is never x's run");
+    // Decision 907 of 2026-12-22: `nightly_demos = false` takes the demo out of the nightly, its legs and its installers, while the active app
+    // y and the foundation stay; a landing that reaches the demo plans both as before, also as a full check. Mutating the call in `ci` to
+    // ignore the setting fails here.
+    let on = std::fs::read_to_string(&active).unwrap();
+    let bundles = |out: &str| out.lines().find_map(|l| l.strip_prefix("bundle_legs=")).unwrap().to_string();
+    assert!(
+        bundles(&out).contains("\"app\":\"z\""),
+        "the nightly builds the demo's installers: {out}"
+    );
+    std::fs::write(&active, format!("{on}\nnightly_demos = false\n")).unwrap();
+    let (out, _, _, stderr) = run(&nightly);
+    let legs = app_legs(&out);
+    assert!(
+        legs.is_empty(),
+        "the active app y is no leg of ci.yml, so the nightly has no app leg: {legs:?}"
+    );
+    assert_eq!(bundles(&out), "[]", "and builds no installers of an app it does not plan");
+    for foundation in ["crates=true", "ui=true", "conformance=true"] {
+        assert!(out.lines().any(|l| l == foundation), "the foundation stays, {foundation}: {out}");
+    }
+    let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
+    assert_eq!(scope.inactive, ["x", "z"].map(String::from).into(), "{}", scope.line());
+    assert!(scope.covers_app("z").is_err(), "a nightly is never the demo's run then");
+    assert!(
+        scope.bundles.as_ref().is_some_and(|b| b.none.contains("z")),
+        "the record says why no installer is built: {}",
+        scope.line()
+    );
+    let mut full_landing = landing.to_vec();
+    full_landing.push(("PLAN_FULL_OS", "true"));
+    for landing in [landing.to_vec(), full_landing] {
+        let (out, _, _, stderr) = run(&landing);
+        assert!(app_legs(&out).iter().any(|l| l.starts_with("z@")), "a landing plans it: {stderr}");
+        assert!(bundles(&out).contains("\"app\":\"z\""), "with its installers: {out}");
+    }
+    std::fs::write(&active, &on).unwrap();
     let mut weekly = nightly.to_vec();
     weekly.push(("PLAN_APP", "x"));
     let (out, _, _, _) = run(&weekly);

@@ -113,17 +113,20 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - `./dev plan --ci --app <app>` (debrief.yml, the release workflows' plan action) answers `false` for an inactive app, writes
   `inactive=true` and says "Inactive" in the job summary; a manual run's release verdict says NOT MEASURED and fails (exit 6, ER-33: no app job ran); a push only says so.
 - **The nightly reads the set too (user decision 892 of 2026-12-22, replacing "the nightly runs every app" of 2026-11-24).** A full check (a `schedule`
-  event, or the `os_full` input of the nightly's manual run; `active_apps::planned_beside_active`) plans the foundation, the demo (reference) apps (the
-  apps whose `paddock.ci.json` declares installers in a `bundle` block, `plan_ci::bundle_capable`: the apps the shared windows, the browser jobs (Chromium and WebKit) and the installers are tested on, which is why they stay; the end of the phase in [ci-rule54.toml](ci-rule54.toml) changes nothing here) and the apps `docs/ci-active-apps.toml`
-  names. Every other app is inactive there: no job, a `::notice::inactive:` line, `"inactive"` in the declared scope, never green. **A nightly is therefore
-  complete for the rest, never for an inactive app:** `./dev ci verdict --tag --app` says the run did not cover the app, and a landing base from a nightly is
+  event, or the `os_full` input of the nightly's manual run; `active_apps::planned_beside_active`) plans the foundation, the apps `docs/ci-active-apps.toml`
+  names and, while its `nightly_demos` is true or missing, the demo (reference) apps (the apps whose `paddock.ci.json` declares installers in a `bundle` block, `plan_ci::bundle_capable`; the end of the phase in [ci-rule54.toml](ci-rule54.toml) changes nothing here).
+  **`nightly_demos` is false since decision 907 of 2026-12-22:** the nightly plans no demo leg and builds no demo installer, so a red demo leg can neither make a night red nor hold a landing, and the green-main guard reads the same setting at the run's commit. `true` (one line) brings them back. The demos' legs run in the weekly run and in a landing that reaches them, their installers in that landing and in their release workflows (the weekly run builds none).
+  The jobs that use a demo as test material of the shared packages stay in the nightly: the `ui` job, the reference apps' browser jobs (Chromium and WebKit, the only browser tests of the shared windows), the dialog commands and the window probe; a red spec there does hold a landing. Every other app is inactive there: no job, a `::notice::inactive:` line, `"inactive"` in the declared scope, never green. **A nightly is therefore
+  complete for what it planned, never for an inactive app:** `./dev ci verdict --tag --app` says the run did not cover the app, and a landing base from a nightly is
   complete "for the rest, never for them" (the notice that exists). A release tag of an app still needs that app's own full run on the exact commit.
-  **The inactive apps run once a week** in `.gitea/workflows/weekly-apps.yml` (Sunday 20:30 UTC+8, `30 12 * * 0`; one call of ci.yml per app that is a leg of
-  ci.yml and not a demo, which asks for the app by name with the nightly's scope; `contracts.rs` fails when an app is missing) and Debrief in debrief.yml's own
+  **The apps run once a week** in `.gitea/workflows/weekly-apps.yml` (Sunday 20:30 UTC+8, `30 12 * * 0`; one call of ci.yml per app that is a leg of
+  ci.yml, the demos too, which asks for the app by name with the nightly's scope; `contracts.rs` fails when an app is missing) and Debrief in debrief.yml's own
   weekly run (Sunday 08:03). Both give way to a landing as the other schedules do (`schedule-skip`; its 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks). A test failure that a shared change causes in an inactive app therefore shows up in the weekly run, at worst after two weeks. **The weekly workflow is a file of its
   own on purpose:** every reader of "the newest nightly" (the red-nightly guard and hold, the green-main guard, the base search, `ci fix-items --nightly`
   without `--run`) reads `nightly.yml` only (`nightly_hold::is_a_night`), so a weekly run, red or green, is never the newest nightly and never makes a night
   green or red. The failures of both are listed as fix items of their app with `./dev ci fix-items --weekly`, which finds this week's two runs itself; they never stop a train.
+  **What a night or a weekly run tested is read from the run's own record** (`ci_runs/tested.rs`): the scope each plan job logged and the jobs it expects, never a list of job names to leave out. A night no plan job of which ran tested nothing:
+  it is passed over, so it never clears the red night before it (run 10165). In the weekly run each app the workflow calls needs its declared legs finished; one without is named "not measured" while the others are read. An unreadable record is not measured.
   A run that gave way to a landing, or a schedule that did not start, is "not measured" there (exit 6), never green (ER-33). Every text that says which run tests an
   inactive app reads it from the app's contract (`active_apps::tested_by`); Pacenotes and Sighter declare no CI, so nothing tests them.
   **Making an app active is one line in `docs/ci-active-apps.toml` (Debrief is no leg of ci.yml, so activating it also needs its cron line in debrief.yml changed to daily); the run of that commit plans it in full (its first full run, `resume`)**, and from then on
@@ -159,8 +162,8 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - **Tags:** a tag of an app needs a full green run that planned the app (ER-15). tag.yml asks `./dev ci verdict --tag --app <app>`,
   which refuses a green run whose scope lists the app as inactive ("make it active, or tag after a nightly that ran it").
 
-**A red nightly** (the green-main rule): a failure in the foundation, in a demo or in an active app stops the next train; a failure in any other
-inactive app is that app's fix item (it blocks that app's tag through the rule above, never a train).
+**A red nightly** (the green-main rule): a failure in the foundation or in an app the nightly plans (an active one; a demo while `nightly_demos` is on) stops the next train; a failure in any other
+app is that app's fix item (it blocks that app's tag through the rule above, never a train).
 `active_apps::classify_nightly` sorts a nightly's failed jobs that way (an app's own workflow, a ci.yml `app <name> (...)` leg, a
 nightly `installers (<App>, ...)` job); the train dispatch guard that acts on it is part of the queued green-main work.
 

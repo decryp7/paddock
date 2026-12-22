@@ -173,6 +173,9 @@ fn file_weeklies(root: &std::path::Path, weeklies: Vec<(&str, Result<nightly_hol
         match read {
             Ok(n) => {
                 let r = file_red_jobs(root, &n)?;
+                if !n.not_tested.is_empty() {
+                    exit = Exit::NotMeasured;
+                }
                 data.push(serde_json::json!({"workflow": workflow, "result": r.data}));
                 lines.push(format!("{workflow}: {}", r.text));
             }
@@ -193,8 +196,29 @@ fn root_of(a: &Args) -> std::path::PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")))
 }
 
-/// One fix item per red job of `n` in the lessons file of `root`, once per run and job.
+/// One fix item per red job of `n` in the lessons file of `root` ([`red_jobs`]); a run that did not test all it was meant to names each part
+/// and is not measured, with red jobs or without (ER-33).
 fn file_red_jobs(root: &std::path::Path, n: &nightly_hold::Nightly) -> Result<Report, CliError> {
+    if n.not_tested.is_empty() {
+        return red_jobs(root, n);
+    }
+    let gaps = format!(
+        "{} is not measured, never green (ER-33), for: {}",
+        n.name(),
+        n.not_tested.join("; ")
+    );
+    let mut data = serde_json::json!({"run": n.run, "items": 0});
+    let mut text = gaps;
+    if !n.red.is_empty() {
+        let r = red_jobs(root, n)?;
+        (data, text) = (r.data, format!("{}\n{text}", r.text));
+    }
+    data["not_tested"] = serde_json::json!(n.not_tested);
+    Ok(Report::new(data, text).with_exit(Exit::NotMeasured))
+}
+
+/// One fix item per red job of `n` in the lessons file of `root`, once per run and job.
+fn red_jobs(root: &std::path::Path, n: &nightly_hold::Nightly) -> Result<Report, CliError> {
     if n.red.is_empty() {
         return Ok(Report::new(
             serde_json::json!({"run": n.run, "items": 0}),
@@ -291,6 +315,7 @@ mod tests {
             run: 20,
             sha: "b3c254a2d0000000000000000000000000000000".into(),
             red,
+            not_tested: Vec::new(),
         };
         let red = nightly_hold::RedJob {
             job: "Dyno / app dyno (macos-latest)".into(),
@@ -316,6 +341,16 @@ mod tests {
                 .contains("Dyno / app dyno (macos-latest)")
         );
         let green = |w: &'static str| (w, Ok(week(w, Vec::new())));
+        // An app of a green run that no leg tested is named, and the answer is not measured.
+        let mut part = week(nightly_hold::WEEKLY_APPS, Vec::new());
+        part.not_tested = vec!["dyno: no plan of the run selected a leg of it".into()];
+        let r = file_weeklies(dir.path(), vec![(nightly_hold::WEEKLY_APPS, Ok(part)), green("debrief.yml")]).unwrap();
+        assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
+        assert!(
+            r.text.contains("dyno: no plan") && r.text.matches("is green").count() == 1,
+            "{}",
+            r.text
+        );
         let r = file_weeklies(dir.path(), nightly_hold::WEEKLIES.map(green).into()).unwrap();
         assert_eq!((r.exit, r.text.matches("is green").count()), (Exit::Ok, 2), "{}", r.text);
     }

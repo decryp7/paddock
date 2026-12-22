@@ -7,11 +7,16 @@ Conventional Commits; one semver tag for the whole repo.
 ### `paddock-dev`: `ci fix-items --weekly`, and a week in which nothing ran is not measured (decision 892 of 2026-12-22)
 
 - `./dev ci fix-items --weekly` finds this week's scheduled runs of `weekly-apps.yml` and `debrief.yml` itself and files one fix item per red
-  job; a run that gave way to a landing, or a schedule that did not start, is "not measured" (exit 6). `--nightly --run <id>` says so too and
-  takes a scheduled `debrief.yml` run.
+  job; a run that gave way to a landing, or a schedule that did not start, is "not measured" (exit 6). `--nightly --run <id>` says the same of
+  the run it names and takes a scheduled `debrief.yml` run.
+- What such a run tested is read from the scope its plan jobs recorded and the jobs that scope expects (`ci_runs/tested.rs`), no longer from a list
+  of job names to leave out: a night that gave way (run 10165) reads as not measured and never clears the red night before it, and a weekly
+  run names each app it called and did not test.
 - Every text that says which run tests an inactive app reads it from the app's contract (`active_apps::tested_by`).
-- The demos are the apps that declare installers, with a foundation phase or without; a red demo leg of the nightly refuses in the
-  green-main guard as it holds a landing.
+- The nightly tests no app but the active ones: `nightly_demos = false` in `docs/ci-active-apps.toml` (decision 907 of 2026-12-22; missing or
+  `true` brings the demos back). The demos, the apps that declare installers, run in `weekly-apps.yml` and in a landing that reaches them; the
+  green-main guard reads the same setting at the run's commit.
+- The weekly calls of `ci.yml` no longer share one concurrency group.
 - `weekly-apps.yml` starts on Sunday at 20:30 (UTC+8).
 
 ### Publishing: no build or install beside the credentials

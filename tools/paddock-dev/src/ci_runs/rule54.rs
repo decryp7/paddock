@@ -470,6 +470,30 @@ impl Source for AtRev<'_> {
     }
 }
 
+/// The checkout at a folder.
+pub struct Checkout(pub std::path::PathBuf);
+
+impl Source for Checkout {
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        match std::fs::read_to_string(self.0.join(path)) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
+    }
+
+    fn apps(&self) -> Result<Vec<String>, String> {
+        let folder = std::fs::read_dir(self.0.join("apps")).map_err(|e| format!("apps/: {e}"))?;
+        folder
+            .map(|e| Ok(e.map_err(|e| format!("apps/: {e}"))?.file_name().to_string_lossy().into_owned()))
+            .collect()
+    }
+
+    fn describe(&self) -> String {
+        format!("the checkout {}", self.0.display())
+    }
+}
+
 /// The release workflow of each app, from the app's declared contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief's
 /// `debrief.yml`) or else the app's own `<app>-release.yml` (AGENTS.md, "Workflows are named after their app": an app whose gates
 /// fit one Linux job, or that is a leg of ci.yml, releases through it). An app with neither has no release workflow. The inputs it
@@ -504,7 +528,7 @@ pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, S
                 takes_bundles: t.takes_input("bundles"),
                 proof: Proof::parse(&contract, &app)?,
                 own_workflow: declared_own,
-                bundled: contract.get("bundle").is_some(),
+                bundled: crate::plan_ci::declares_bundle(&contract),
                 app,
                 workflow,
             },

@@ -12,30 +12,6 @@ pub(super) fn repo_root() -> PathBuf {
 }
 
 /// The repository's working tree as a [`Source`]: what the tests read (the command itself reads a commit, [`AtRev`]).
-pub(super) struct Checkout(pub PathBuf);
-
-impl Source for Checkout {
-    fn read(&self, path: &str) -> Result<Option<String>, String> {
-        match std::fs::read_to_string(self.0.join(path)) {
-            Ok(t) => Ok(Some(t)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{path}: {e}")),
-        }
-    }
-
-    fn apps(&self) -> Result<Vec<String>, String> {
-        let mut out = Vec::new();
-        for e in std::fs::read_dir(self.0.join("apps")).map_err(|e| e.to_string())? {
-            out.push(e.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned());
-        }
-        Ok(out)
-    }
-
-    fn describe(&self) -> String {
-        format!("the checkout {}", self.0.display())
-    }
-}
-
 pub(super) fn checkout() -> Checkout {
     Checkout(repo_root())
 }
