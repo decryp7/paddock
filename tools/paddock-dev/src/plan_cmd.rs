@@ -70,15 +70,19 @@ pub fn green_base(
     green_base_in(&mut client, root, "HEAD", before.as_deref(), warn)
 }
 
+/// How many commits of main's first-parent line are newer than `base` (0 when git cannot say: the run list is then not read for a log line).
+fn commits_behind(root: &Path, base: &str) -> u64 {
+    git_text(root, &["rev-list", "--first-parent", "--count", &format!("{base}..origin/main")])
+        .and_then(|n| n.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
 /// The stale-base warning in a landing run's own plan log (decision 884 follow-up): when main has moved past the base the dispatch chose, the
 /// plan searches again with the one function the dispatch used ([`green_base_over`]) and prints what it says. Only a log: the base stays
 /// the dispatch's, and the run list is read only when git says the base is not main's newest commit.
 fn landing_stale_note(http: &mut dyn Http, env: &dyn Fn(&str) -> Option<String>, root: &Path, base: &str, warn: &mut dyn FnMut(&str)) {
     use crate::ci_runs::client::Client;
-    let newer = git_text(root, &["rev-list", "--first-parent", "--count", &format!("{base}..origin/main")])
-        .and_then(|n| n.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    if newer == 0 {
+    if commits_behind(root, base) == 0 {
         return;
     }
     let Ok(server) = crate::ci_server::resolve(None, env) else { return };
@@ -1409,6 +1413,106 @@ mod tests {
             &mut |l| said.push(l.to_string()),
         );
         assert_eq!(said.len(), 1, "{said:?}");
+    }
+
+    #[test]
+    fn a_landing_plan_reads_the_run_list_only_when_main_is_ahead_of_its_base() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let ok = crate::git_env::git()
+                .arg("-C")
+                .arg(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a",
+        ]);
+        let a = git_text(root.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "b",
+        ]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(commits_behind(root.path(), &a), 1);
+        assert_eq!(commits_behind(root.path(), "HEAD"), 0, "main's newest is no stale base");
+        assert_eq!(commits_behind(root.path(), "no-such-commit"), 0, "git cannot say: nothing is read");
+    }
+
+    #[test]
+    fn a_landing_plan_with_main_ahead_reads_the_run_list_and_one_at_its_base_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let ok = crate::git_env::git()
+                .arg("-C")
+                .arg(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a",
+        ]);
+        let a = git_text(root.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "b",
+        ]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let env = |k: &str| (k == "GITHUB_SERVER_URL").then(|| "https://gitea.invalid".to_string());
+        let run = |base: &str| {
+            let mut http = Fake {
+                pages: vec![Err("HTTP 500".to_string())],
+                urls: vec![],
+            };
+            let mut said = Vec::new();
+            landing_stale_note(&mut http, &env, root.path(), base, &mut |l| said.push(l.to_string()));
+            (http.urls.len(), said)
+        };
+        let (reads, said) = run(&a);
+        assert!(
+            reads >= 1 && said.iter().any(|l| l.contains("could not be read")),
+            "{reads} {said:?}"
+        );
+        let (reads, said) = run("HEAD");
+        assert!(reads == 0 && said.is_empty(), "{reads} {said:?}");
     }
 
     #[test]

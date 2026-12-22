@@ -2502,6 +2502,13 @@ fn a_landing_run_that_did_not_run_its_own_diff_is_never_a_base() {
                 ..Run::train(8900, &l1, "success").partial(&own)
             },
         ),
+        (
+            "a manual dispatch on main itself",
+            Run {
+                branch: "main",
+                ..Run::train(8900, &l1, "success").partial(&own)
+            },
+        ),
         ("a red run", Run::train(8900, &l1, "failure").partial(&own)),
         ("a cancelled run", Run::train(8900, &l1, "cancelled").partial(&own)),
         (

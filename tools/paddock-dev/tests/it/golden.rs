@@ -542,6 +542,12 @@ fn a_member_run_narrows_nextest_to_the_reached_packages_and_a_full_run_never_doe
 /// The scope declaration `./dev plan --ci` printed (ADR 0113) for the given workflow environment, and its `GITHUB_OUTPUT`, on the
 /// fixture repository.
 fn declared_scope(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, String) {
+    let (declared, out, _) = declared_scope_log(env);
+    (declared, out)
+}
+
+/// [`declared_scope`] with the whole log of the plan as a third value.
+fn declared_scope_log(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, String, String) {
     let (_keep, root) = fixture_with_origin();
     let dir = tempfile::tempdir().unwrap();
     let mut program = crate::dev_bin::command();
@@ -564,7 +570,7 @@ fn declared_scope(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, St
     let declared = paddock_dev::run_scope::read(&log)
         .unwrap_or_else(|| panic!("no `plan scope:` line in the log of {env:?}:\n{log}"))
         .unwrap();
-    (declared, std::fs::read_to_string(dir.path().join("out")).unwrap_or_default())
+    (declared, std::fs::read_to_string(dir.path().join("out")).unwrap_or_default(), log)
 }
 
 /// ER-14: a push plan that was given no `GITHUB_SERVER_URL` would read the real CI server (and, with Gitea down, hold 300 s). Under a
@@ -649,12 +655,16 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
             .is_err()
     );
     // A landing_base typed on a dispatch that declares no landing is no base: the plan is everything (decision 884 follow-up).
-    let (typed, _) = declared_scope(&[
+    let (typed, _, typed_log) = declared_scope_log(&[
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
         ("GITHUB_REF", "refs/heads/main"),
         ("PLAN_LANDING_BASE", "fixture-base"),
     ]);
     assert_eq!(typed.base, None, "{}", typed.line());
+    assert!(
+        typed_log.contains("of a run that is no landing"),
+        "the plan says why the typed base is ignored:\n{typed_log}"
+    );
     // A reused run ran nothing; it also switches every job off.
     let (reused, outputs) = declared_scope(&[
         ("GITHUB_EVENT_NAME", "push"),
