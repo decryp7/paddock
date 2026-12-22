@@ -1,0 +1,353 @@
+{
+ "all": false,
+ "crates": true,
+ "ui": true,
+ "eslint": true,
+ "conformance": true,
+ "c99": true,
+ "tools": true,
+ "icons": true,
+ "ciImage": false,
+ "paddockDev": true,
+ "apps": [
+  "debrief",
+  "dyno",
+  "pacenotes",
+  "pitcrew",
+  "pitwall",
+  "shell-demo",
+  "sighter",
+  "spotter",
+  "workbench-demo"
+ ],
+ "packages": {
+  "apps/debrief": [
+   "cargo-debrief-plugin",
+   "chromium-driver",
+   "debrief-agent",
+   "debrief-ai",
+   "debrief-app",
+   "debrief-cli",
+   "debrief-collect",
+   "debrief-core",
+   "debrief-etw",
+   "debrief-example-annotator",
+   "debrief-example-collector",
+   "debrief-example-importer",
+   "debrief-example-tool",
+   "debrief-example-transform",
+   "debrief-ipc",
+   "debrief-monitor",
+   "debrief-notes",
+   "debrief-pdf",
+   "debrief-plugin-api",
+   "debrief-plugin-dotnet",
+   "debrief-plugin-dumps",
+   "debrief-plugin-e2e",
+   "debrief-plugin-formats",
+   "debrief-plugin-host",
+   "debrief-plugin-native",
+   "debrief-plugin-otel",
+   "debrief-plugin-package",
+   "debrief-plugin-profiling",
+   "debrief-plugin-registry",
+   "debrief-plugin-syslog",
+   "debrief-plugin-test",
+   "debrief-plugin-tools",
+   "debrief-plugin-web",
+   "debrief-plugin-windows",
+   "debrief-plugins",
+   "debrief-store-client",
+   "debrief-store-duck",
+   "debrief-store-worker",
+   "debrief-video"
+  ],
+  "apps/debrief/fuzz": [
+   "debrief-fuzz"
+  ],
+  "apps/dyno": [
+   "dyno-agent",
+   "dyno-app",
+   "dyno-bench",
+   "dyno-bench-gpu",
+   "dyno-cli",
+   "dyno-core",
+   "dyno-helper",
+   "dyno-helper-service",
+   "dyno-platform",
+   "dyno-plugin-api",
+   "dyno-plugin-example",
+   "dyno-plugin-host"
+  ],
+  "apps/dyno/crates/dyno-core/fuzz": [
+   "dyno-core-fuzz"
+  ],
+  "apps/dyno/fuzz": [
+   "dyno-fuzz"
+  ],
+  "apps/dyno/templates/plugin": [
+   "dyno-plugin-mine"
+  ],
+  "apps/pitcrew": [
+   "pitcrew-app",
+   "pitcrew-service"
+  ],
+  "apps/pitwall": [
+   "pitwall-app",
+   "pitwall-cli",
+   "pitwall-core",
+   "pitwall-loopback",
+   "pitwall-server",
+   "pitwall-service"
+  ],
+  "apps/shell-demo/src-tauri": [
+   "paddock-shell-demo",
+   "shell-demo-agent"
+  ],
+  "apps/spotter": [
+   "spotter-app",
+   "spotter-render"
+  ],
+  "apps/workbench-demo/src-tauri": [
+   "paddock-workbench-demo"
+  ],
+  "crates": [
+   "cargo-paddock-plugin",
+   "paddock-approvals",
+   "paddock-archive",
+   "paddock-assistant",
+   "paddock-bench",
+   "paddock-channels",
+   "paddock-chromium",
+   "paddock-ci-config",
+   "paddock-cli",
+   "paddock-diag",
+   "paddock-dialogs",
+   "paddock-download",
+   "paddock-files",
+   "paddock-git",
+   "paddock-guard",
+   "paddock-health",
+   "paddock-ipc",
+   "paddock-live",
+   "paddock-log",
+   "paddock-mcp",
+   "paddock-metrics",
+   "paddock-net",
+   "paddock-packs",
+   "paddock-panels",
+   "paddock-pitwall",
+   "paddock-plugin-api",
+   "paddock-plugin-host",
+   "paddock-plugin-package",
+   "paddock-plugin-test",
+   "paddock-power",
+   "paddock-proc",
+   "paddock-repo-graph",
+   "paddock-runtime",
+   "paddock-secrets",
+   "paddock-service",
+   "paddock-settings",
+   "paddock-setup",
+   "paddock-shell",
+   "paddock-shim",
+   "paddock-siblings",
+   "paddock-slots",
+   "paddock-startup",
+   "paddock-storage",
+   "paddock-testkit",
+   "paddock-testkit-start",
+   "paddock-throttle",
+   "paddock-updater",
+   "paddock-view",
+   "paddock-watch",
+   "paddock-window",
+   "paddock-workbench"
+  ],
+  "crates/paddock-archive/fuzz": [
+   "paddock-archive-fuzz"
+  ],
+  "crates/paddock-ipc/fuzz": [
+   "paddock-ipc-fuzz"
+  ],
+  "crates/paddock-plugin-package/fuzz": [
+   "paddock-plugin-package-fuzz"
+  ],
+  "crates/paddock-view/fuzz": [
+   "paddock-view-fuzz"
+  ],
+  "tools/paddock-dev": [
+   "paddock-dev"
+  ],
+  "tools/throttle": [
+   "throttle"
+  ]
+ },
+ "cargoOnly": [
+  "eslint"
+ ],
+ "docs": true,
+ "gradePackages": {
+  "apps/debrief": [
+   "cargo-debrief-plugin",
+   "chromium-driver",
+   "debrief-agent",
+   "debrief-ai",
+   "debrief-app",
+   "debrief-cli",
+   "debrief-collect",
+   "debrief-core",
+   "debrief-etw",
+   "debrief-example-annotator",
+   "debrief-example-collector",
+   "debrief-example-importer",
+   "debrief-example-tool",
+   "debrief-example-transform",
+   "debrief-ipc",
+   "debrief-monitor",
+   "debrief-notes",
+   "debrief-pdf",
+   "debrief-plugin-api",
+   "debrief-plugin-dotnet",
+   "debrief-plugin-dumps",
+   "debrief-plugin-e2e",
+   "debrief-plugin-formats",
+   "debrief-plugin-host",
+   "debrief-plugin-native",
+   "debrief-plugin-otel",
+   "debrief-plugin-package",
+   "debrief-plugin-profiling",
+   "debrief-plugin-registry",
+   "debrief-plugin-syslog",
+   "debrief-plugin-test",
+   "debrief-plugin-tools",
+   "debrief-plugin-web",
+   "debrief-plugin-windows",
+   "debrief-plugins",
+   "debrief-store-client",
+   "debrief-store-duck",
+   "debrief-store-worker",
+   "debrief-video"
+  ],
+  "apps/debrief/fuzz": [
+   "debrief-fuzz"
+  ],
+  "apps/dyno": [
+   "dyno-agent",
+   "dyno-app",
+   "dyno-bench",
+   "dyno-bench-gpu",
+   "dyno-cli",
+   "dyno-core",
+   "dyno-helper",
+   "dyno-helper-service",
+   "dyno-platform",
+   "dyno-plugin-api",
+   "dyno-plugin-example",
+   "dyno-plugin-host"
+  ],
+  "apps/dyno/crates/dyno-core/fuzz": [
+   "dyno-core-fuzz"
+  ],
+  "apps/dyno/fuzz": [
+   "dyno-fuzz"
+  ],
+  "apps/dyno/templates/plugin": [
+   "dyno-plugin-mine"
+  ],
+  "apps/pitcrew": [
+   "pitcrew-app",
+   "pitcrew-service"
+  ],
+  "apps/pitwall": [
+   "pitwall-app",
+   "pitwall-cli",
+   "pitwall-core",
+   "pitwall-loopback",
+   "pitwall-server",
+   "pitwall-service"
+  ],
+  "apps/shell-demo/src-tauri": [
+   "paddock-shell-demo",
+   "shell-demo-agent"
+  ],
+  "apps/spotter": [
+   "spotter-app",
+   "spotter-render"
+  ],
+  "apps/workbench-demo/src-tauri": [
+   "paddock-workbench-demo"
+  ],
+  "crates": [
+   "cargo-paddock-plugin",
+   "paddock-approvals",
+   "paddock-archive",
+   "paddock-assistant",
+   "paddock-bench",
+   "paddock-channels",
+   "paddock-chromium",
+   "paddock-ci-config",
+   "paddock-cli",
+   "paddock-diag",
+   "paddock-dialogs",
+   "paddock-download",
+   "paddock-files",
+   "paddock-git",
+   "paddock-guard",
+   "paddock-health",
+   "paddock-ipc",
+   "paddock-live",
+   "paddock-log",
+   "paddock-mcp",
+   "paddock-metrics",
+   "paddock-net",
+   "paddock-packs",
+   "paddock-panels",
+   "paddock-pitwall",
+   "paddock-plugin-api",
+   "paddock-plugin-host",
+   "paddock-plugin-package",
+   "paddock-plugin-test",
+   "paddock-power",
+   "paddock-proc",
+   "paddock-repo-graph",
+   "paddock-runtime",
+   "paddock-secrets",
+   "paddock-service",
+   "paddock-settings",
+   "paddock-setup",
+   "paddock-shell",
+   "paddock-shim",
+   "paddock-siblings",
+   "paddock-slots",
+   "paddock-startup",
+   "paddock-storage",
+   "paddock-testkit",
+   "paddock-testkit-start",
+   "paddock-throttle",
+   "paddock-updater",
+   "paddock-view",
+   "paddock-watch",
+   "paddock-window",
+   "paddock-workbench"
+  ],
+  "crates/paddock-archive/fuzz": [
+   "paddock-archive-fuzz"
+  ],
+  "crates/paddock-ipc/fuzz": [
+   "paddock-ipc-fuzz"
+  ],
+  "crates/paddock-plugin-package/fuzz": [
+   "paddock-plugin-package-fuzz"
+  ],
+  "crates/paddock-view/fuzz": [
+   "paddock-view-fuzz"
+  ],
+  "tools/paddock-dev": [
+   "paddock-dev"
+  ],
+  "tools/throttle": [
+   "throttle"
+  ]
+ }
+}

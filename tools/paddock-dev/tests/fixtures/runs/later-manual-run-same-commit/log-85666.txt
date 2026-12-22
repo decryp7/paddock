@@ -1,0 +1,38 @@
+2026-12-22T03:31:21.4521443Z Job: crates
+2026-12-22T03:31:22.3634274Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:31:43.5786726Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-22T03:31:43.5926083Z ::group::Run set -euo pipefail
+2026-12-22T03:31:43.7393824Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:31:43.7537377Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-22T03:31:43.8300255Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-22T03:31:44.3340157Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "4ce2d3879991e793fe3eb49a02315ea675c14795"
+2026-12-22T03:31:44.4590921Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-4ce2d3879991e793fe3eb49a02315ea675c14795"
+2026-12-22T03:31:44.7414401Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-4ce2d3879991e793fe3eb49a02315ea675c14795"
+2026-12-22T03:31:44.8389687Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-22T03:31:45.0651716Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-22T03:31:45.2247768Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-22T03:31:45.3974763Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-22T03:31:45.5612187Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-22T03:31:46.6923179Z ::group::Run ./dev ci run crates fmt
+2026-12-22T03:31:49.3957299Z ::group::Run ./dev ci run crates hakari
+2026-12-22T03:31:53.3837893Z ::group::Run ./dev locks guard
+2026-12-22T03:32:00.1904997Z ::group::Run ./dev ci run crates machete
+2026-12-22T03:32:00.8545920Z ::group::Run ./dev ci run crates packaged
+2026-12-22T03:44:31.5325404Z ::group::Run ./dev ci run crates coverage
+2026-12-22T03:48:29.0219291Z [32;1m    Starting[0m [1m5811[0m tests across [1m125[0m binaries ([1m2[0m tests [33;1mskipped[0m)
+2026-12-22T03:50:22.4578697Z [32;1m     Summary[0m [ 113.436s] [1m5811[0m tests run: [1m5811[0m [32;1mpassed[0m ([1m1[0m [33;1mslow[0m), [1m2[0m [33;1mskipped[0m
+2026-12-22T03:50:46.4372676Z ::group::Run bash ../conformance/ci/kit.sh host guardian-as-user
+2026-12-22T03:51:04.7907329Z [32;1m    Starting[0m [1m46[0m tests across [1m4[0m binaries ([1m490[0m tests [33;1mskipped[0m)
+2026-12-22T03:51:04.9498950Z [32;1m     Summary[0m [   0.159s] [1m46[0m tests run: [1m46[0m [32;1mpassed[0m, [1m490[0m [33;1mskipped[0m
+2026-12-22T03:51:05.0555980Z ::group::Run ./dev ci run crates deny
+2026-12-22T03:51:07.6796128Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-22T03:51:07.6980643Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-22T03:51:08.0346068Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-22T03:51:08.2777904Z ::group::Run ./.gitea/actions/job-record
+2026-12-22T03:51:08.2925037Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-22T03:51:08.4930678Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:51:09.0591711Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-22T03:51:09.3534496Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:51:10.4074562Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:51:10.4076213Z Cleaning up container for job crates (fmt, workspace hack, unused deps, coverage, deny)
+2026-12-22T03:51:14.0775559Z Job succeeded

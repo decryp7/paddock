@@ -1,0 +1,126 @@
+{
+ "all": false,
+ "crates": true,
+ "ui": true,
+ "eslint": false,
+ "conformance": true,
+ "c99": true,
+ "tools": false,
+ "icons": false,
+ "ciImage": false,
+ "paddockDev": false,
+ "apps": [
+  "debrief",
+  "dyno",
+  "pitwall",
+  "shell-demo",
+  "workbench-demo"
+ ],
+ "packages": {
+  "apps/debrief": [
+   "debrief-app"
+  ],
+  "apps/dyno": [
+   "dyno-agent",
+   "dyno-app",
+   "dyno-cli",
+   "dyno-helper",
+   "dyno-helper-service"
+  ],
+  "apps/dyno/fuzz": [
+   "dyno-fuzz"
+  ],
+  "apps/pitwall": [
+   "pitwall-app",
+   "pitwall-server",
+   "pitwall-service"
+  ],
+  "apps/shell-demo/src-tauri": [
+   "paddock-shell-demo",
+   "shell-demo-agent"
+  ],
+  "apps/workbench-demo/src-tauri": [
+   "paddock-workbench-demo"
+  ],
+  "crates": [
+   "cargo-paddock-plugin",
+   "paddock-assistant",
+   "paddock-diag",
+   "paddock-health",
+   "paddock-packs",
+   "paddock-panels",
+   "paddock-pitwall",
+   "paddock-plugin-api",
+   "paddock-plugin-host",
+   "paddock-plugin-test",
+   "paddock-service",
+   "paddock-settings",
+   "paddock-setup",
+   "paddock-shell",
+   "paddock-siblings",
+   "paddock-window",
+   "paddock-workbench"
+  ],
+  "crates/paddock-ipc/fuzz": [
+   "paddock-ipc-fuzz"
+  ]
+ },
+ "cargoOnly": [
+  "app:debrief",
+  "app:dyno",
+  "app:pitwall",
+  "app:shell-demo",
+  "app:workbench-demo",
+  "crates"
+ ],
+ "docs": false,
+ "gradePackages": {
+  "apps/debrief": [
+   "debrief-app"
+  ],
+  "apps/dyno": [
+   "dyno-agent",
+   "dyno-app",
+   "dyno-cli",
+   "dyno-helper",
+   "dyno-helper-service"
+  ],
+  "apps/dyno/fuzz": [
+   "dyno-fuzz"
+  ],
+  "apps/pitwall": [
+   "pitwall-app",
+   "pitwall-server",
+   "pitwall-service"
+  ],
+  "apps/shell-demo/src-tauri": [
+   "paddock-shell-demo",
+   "shell-demo-agent"
+  ],
+  "apps/workbench-demo/src-tauri": [
+   "paddock-workbench-demo"
+  ],
+  "crates": [
+   "cargo-paddock-plugin",
+   "paddock-assistant",
+   "paddock-diag",
+   "paddock-health",
+   "paddock-packs",
+   "paddock-panels",
+   "paddock-pitwall",
+   "paddock-plugin-api",
+   "paddock-plugin-host",
+   "paddock-plugin-test",
+   "paddock-service",
+   "paddock-settings",
+   "paddock-setup",
+   "paddock-shell",
+   "paddock-siblings",
+   "paddock-window",
+   "paddock-workbench"
+  ],
+  "crates/paddock-ipc/fuzz": [
+   "paddock-ipc-fuzz"
+  ]
+ }
+}

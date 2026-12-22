@@ -612,7 +612,12 @@ Amendments of the same date, no new number: the member gate runs each member's a
     landing or main role that ran everything its own change needed, with every declared job run. A rerun, an `os` part, a run planned
     for the whole tree, a run of another role and a run that proves nothing are passed over to the next older commit, never to a
     wider pass. A base that is not main's newest commit prints one `::warning::` with its age in landings and why each newer commit
-    was refused. *Why:* in ADR 0117's review round 2,
+    was refused, in the dispatch's output, on the console of `./dev land` and in the landing run's own plan log. A push to main counts
+    as main's role, a manual dispatch on main does not: it is passed over, a red one with a `::warning::`, and the landing run under it
+    stays the evidence. The FLAKY grade of a landing takes its base from the same search (decision 884 of 2026-12-22, follow-up). A
+    `landing_base` on a run that declares no landing is no base (the plan is everything). "Complete" means the run ran everything its
+    own plan needed; for a landing or a push after a smoke landing that is its diff, and only a tag, a dispatch without a base or the
+    nightly prove the whole tree. *Why:* in ADR 0117's review round 2,
     narrowed runs were never complete, so a train whose change needed only a smoke set or its affected tests could never land.
 
 ## Test-only hooks (user, 2026-11-25)

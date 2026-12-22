@@ -2223,7 +2223,8 @@ fn a_green_run_of_a_commit_main_was_never_at_is_no_base() {
         Run::push(9100, &old, "success"),
     ];
     let repo = Landings {
-        line: vec![own.clone(), old.clone()],
+        // Main's own line: `own` is not on it (a landing's author chose that parent), so it is no candidate base.
+        line: vec![old.clone()],
         plans: BTreeMap::from([((own, head.clone()), touched(&[])), ((old.clone(), head.clone()), reached())]),
         ..Landings::default()
     };

@@ -59,6 +59,12 @@ pub fn dispatch_args(branch: &str, max: &str, since: Option<u64>) -> Vec<String>
     args.extend(["--max".to_string(), max.to_string()]);
     args
 }
+/// The stale-base warnings in the output of a dispatch ([`crate::ci_runs::green::STALE_BASE_MARK`]: one function words them for the dispatch
+/// and the plan), for the console of `./dev land`, whose dispatch output goes to a file.
+pub fn stale_base_lines(output: &str) -> Vec<&str> {
+    output.lines().filter(|l| l.contains(crate::ci_runs::green::STALE_BASE_MARK)).collect()
+}
+
 use std::fmt;
 use std::time::Duration;
 

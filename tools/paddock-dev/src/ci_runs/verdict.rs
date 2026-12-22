@@ -32,8 +32,11 @@
 //! - One definition of green (ADR 0117 WP-4, [`super::green`]): a full run whose only failures are FLAKY tests of targets the change
 //!   did not touch is [`Verdict::GreenWithFixItems`] (a landing and a push reuse accept it; a tag needs [`Verdict::Green`], exit 5),
 //!   a FLAKY test in a touched target, a test that failed both tries or a failed step that is no test is red, an unreadable test
-//!   report is not measured. The hint "last fully tested commit" and the planner's base for a push to main come from the same
-//!   [`green::find_base`] over main's first-parent commits, whatever their push runs concluded.
+//!   report is not measured. The hint "last fully tested commit" is [`green::find_base`] over main's first-parent commits, whatever their
+//!   push runs concluded: the last commit with a complete green run. Complete means the run ran everything its own plan needed
+//!   ([`crate::run_scope::Declared::complete`]), so after decision 884 that commit may have been planned from a smoke landing and be the
+//!   whole tree only through its bases; the hint's advice stays true because a tag and a dispatch with no base plan the whole tree. The
+//!   planner's base for a push to main is the wider [`green::find_landing_base_in`], which also accepts a green landing run.
 //! - The newest full run decides (a green old run does not cover a newer red one).
 //! - Unknown or unreadable is not measured, never a pass: the run list or a newer run's log cannot be read, no run is listed,
 //!   or the deciding run has not finished.

@@ -134,7 +134,8 @@ impl Outcome {
 }
 
 impl Outcome {
-    /// Whether the commit may be a base for planning and may land: complete, and green with or without fix items.
+    /// Whether the commit may be a base for planning and may land: complete (it ran everything its own plan needed, which for a landing or a
+    /// push after a smoke landing is its diff, [`crate::run_scope::Declared::complete`]), and green with or without fix items.
     pub fn is_base(&self) -> bool {
         self.scope == Scope::Complete && matches!(self.result, GradedResult::Green | GradedResult::GreenWithFixItems(_))
     }
@@ -865,7 +866,12 @@ enum Take {
 /// Whether a run may start the next landing: a landing's own counting run, or a push to main that tested its own diff. A run of any other
 /// role (a trial, a rule 54 throwaway, a manual dispatch, a scheduled run) never does, whatever its scope line says.
 fn landing_role(r: &RunInfo) -> bool {
-    matches!(super::role::of_run(r), super::role::Role::Landing | super::role::Role::Main)
+    match super::role::of_run(r) {
+        super::role::Role::Landing => true,
+        // A push to main only: a manual dispatch on main has the main role too, and ran what its typed inputs said.
+        super::role::Role::Main => r.event == "push",
+        _ => false,
+    }
 }
 
 /// [`commit_outcome_for`] with the [`Take`] given.
@@ -882,6 +888,20 @@ fn commit_outcome_in(
     let mut partial = Vec::new();
     let mut fallback: Option<(u64, Outcome)> = None;
     for r in newest {
+        // A run of another role (a manual dispatch, a trial) that has not finished green says nothing about what a landing ran, so the
+        // landing evidence under it still counts: it is passed over, and a red one is named, never hidden (decision 884 follow-up).
+        if take == Take::LandingBase && !landing_role(r) && !(r.status == "completed" && r.conclusion == "success") {
+            let state = if r.status == "completed" { format!("ended {}", r.conclusion) } else { format!("is {}", r.status) };
+            if r.status == "completed" {
+                eprintln!(
+                    "::warning::ci run {} of main's commit {} (another role than a landing) {state}: passed over as the base of a landing, and still red for the commit itself",
+                    r.id,
+                    crate::git::short(&r.head_sha)
+                );
+            }
+            partial.push(format!("{} (a run of another role than a landing, {state}: passed over)", r.id));
+            continue;
+        }
         let o = grade_run_with(client, r, scope_decisive, tag, take == Take::CompleteBase, touched);
         let landing_decides = o.scope == Scope::Landing
             && match take {
@@ -969,6 +989,9 @@ pub struct BaseSearch {
     pub refused: Vec<Refusal>,
 }
 
+/// What every stale-base warning starts with ([`BaseSearch::stale_warning`]): `./dev land` finds the line in a dispatch's output by it.
+pub const STALE_BASE_MARK: &str = "::warning::the landing base is ";
+
 impl BaseSearch {
     /// One `::warning::` when the base is not main's newest commit: how many landings old it is, why each newer one was refused and the
     /// next step. `None` when the base is main's newest commit (or none was asked). Printed by the plan and the dispatch, never decided on.
@@ -990,7 +1013,7 @@ impl BaseSearch {
             None => "no base at all (the run tests everything)".to_string(),
         };
         Some(format!(
-            "::warning::the landing base is {n} landing{} old: {from}; refused newer commits of main: {shown}{more}. The diff and the jobs \
+            "{STALE_BASE_MARK}{n} landing{} old: {from}; refused newer commits of main: {shown}{more}. The diff and the jobs \
              of every landing grow until the base moves. Next step: read the first refused run named above, and if its refusal is a \
              fault (a missing scope line, an unreadable log, a wrong role), fix that; if it is a red or partial run, land a green one",
             if n == 1 { "" } else { "s" },
@@ -1326,30 +1349,27 @@ impl LandingMeasure<'_> {
     /// The diff from main's commit before `sha`, or why it cannot be the measure.
     fn own(&mut self, client: &mut Client, sha: &str, levels: usize) -> Result<Touched, String> {
         let runs = self.runs;
-        let base = runs.main_before(sha).ok_or("the run list names no commit main was at before it")?;
-        let named = format!("main's commit {}, which it lands on,", crate::git::short(&base));
+        // The one search of the planner and the dispatch ([`find_landing_base_with`]): the landing ran the diff from the base it took, and
+        // that is the diff its FLAKY tests are graded on (ER-22).
+        let line = self.repo.line(sha);
+        let scope = self.scope_decisive;
+        let found = search_base(client, runs, &line, scope, false, Take::LandingBase, &mut |c, _, s| self.below(c, s, levels));
+        let Some(Base { sha: base, run, .. }) = found.base.clone() else {
+            return Err(format!("no commit of main below it has a green landing run ({} refused)", found.refused.len()));
+        };
+        let named = format!("main's commit {}, the base a landing takes,", crate::git::short(&base));
         if !self.repo.is_ancestor(&base, sha) {
             return Err(format!("{named} is not an ancestor of it"));
-        }
-        let of_base: Vec<&RunInfo> = runs.0.get(&base).into_iter().flatten().collect();
-        let scope = self.scope_decisive;
-        let graded = commit_outcome_in(client, &of_base, scope, false, Take::Landing, &mut |c| self.below(c, &base, levels));
-        let Some(CommitOutcome { run, outcome, .. }) = graded else {
-            return Err(format!("{named} has no run"));
-        };
-        if !outcome.lands() {
-            let found = match &outcome.result {
-                GradedResult::Red(why) => format!("red: {why}"),
-                GradedResult::NotMeasured(why) => format!("not measured: {why}"),
-                GradedResult::Green | GradedResult::GreenWithFixItems(_) => format!("only partial: {}", outcome.note),
-            };
-            return Err(format!("{named} has no green landing run (run {run} is {found})"));
         }
         let mut t = self
             .repo
             .plan(&base, sha)
             .ok_or_else(|| format!("the diff from {named} cannot be planned"))?;
         t.measured = format!("the change is measured from {named} because its landing run {run} was green");
+        if !found.refused.is_empty() {
+            let shown: Vec<String> = found.refused.iter().take(3).map(|r| format!("{}: {}", crate::git::short(&r.sha), r.why)).collect();
+            t.measured.push_str(&format!("; newer commits of main refused as the base: {}", shown.join("; ")));
+        }
         Ok(t)
     }
 

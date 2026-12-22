@@ -1054,6 +1054,10 @@ impl Ports for Real {
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, None);
         let ran = self.own("dispatch", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
+        // The dispatch's output goes to its log file; the one warning that says the landing's base is old is also for this console.
+        for line in super::stale_base_lines(&ran.text()) {
+            eprintln!("land: {line}");
+        }
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
     }
 

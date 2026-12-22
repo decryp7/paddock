@@ -184,6 +184,10 @@ impl Declared {
         format!("{SCOPE_LINE}{v}")
     }
 
+    /// What "complete" means (decision 884 follow-up): the run ran everything **its own plan** needed, and nothing else is claimed. A tag, a
+    /// dispatch without a base and the nightly plan the whole tree, so for them it is the whole tree ([`Declared::complete_for_tag`]). A
+    /// landing and a push to main plan the diff from their base, and since decision 884 that base may be a landing run of a smoke set, so
+    /// their complete run proves its diff and the tree only through the bases under it, never a full ui suite or a full bundle set of its own.
     /// `Ok` when the run is complete: not a rerun, not one operating system's part (`os`), `need` is not empty (an empty need proves nothing), and `ran` covers `need`.
     /// `Err` names what is missing.
     pub fn complete(&self) -> Result<(), String> {

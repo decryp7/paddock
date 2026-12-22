@@ -637,6 +637,7 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
     let (landing, _) = declared_scope(&[
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
         ("GITHUB_REF", "refs/heads/topic"),
+        ("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing"),
         ("PLAN_LANDING_BASE", "fixture-base"),
     ]);
     assert_eq!(landing.complete(), Ok(()), "{}", landing.line());
@@ -647,6 +648,13 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
             .complete()
             .is_err()
     );
+    // A landing_base typed on a dispatch that declares no landing is no base: the plan is everything (decision 884 follow-up).
+    let (typed, _) = declared_scope(&[
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("PLAN_LANDING_BASE", "fixture-base"),
+    ]);
+    assert_eq!(typed.base, None, "{}", typed.line());
     // A reused run ran nothing; it also switches every job off.
     let (reused, outputs) = declared_scope(&[
         ("GITHUB_EVENT_NAME", "push"),
@@ -1213,7 +1221,7 @@ fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
         plan_ci_in(&root, &refs).0
     };
     let class = paddock_dev::plan_whole_tree::class_filter();
-    let landing = env(&[("PLAN_LANDING_BASE", base.clone())]);
+    let landing = env(&[("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing".into()), ("PLAN_LANDING_BASE", base.clone())]);
     assert_eq!(
         output_line(&landing, "paddock_dev"),
         Some("true"),

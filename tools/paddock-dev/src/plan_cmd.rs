@@ -70,6 +70,31 @@ pub fn green_base(
     green_base_in(&mut client, root, "HEAD", before.as_deref(), warn)
 }
 
+/// The stale-base warning in a landing run's own plan log (decision 884 follow-up): when main has moved past the base the dispatch chose, the
+/// plan searches again with the one function the dispatch used ([`green_base_over`]) and prints what it says. Only a log: the base stays
+/// the dispatch's, and the run list is read only when git says the base is not main's newest commit.
+fn landing_stale_note(
+    http: &mut dyn Http,
+    env: &dyn Fn(&str) -> Option<String>,
+    root: &Path,
+    base: &str,
+    warn: &mut dyn FnMut(&str),
+) {
+    use crate::ci_runs::client::Client;
+    let newer = git_text(root, &["rev-list", "--first-parent", "--count", &format!("{base}..origin/main")])
+        .and_then(|n| n.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    if newer == 0 {
+        return;
+    }
+    let Ok(server) = crate::ci_server::resolve(None, env) else { return };
+    let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
+    let token = env("PLAN_TOKEN").unwrap_or_default();
+    let mut client = Client::new(http, &server, &repo, &token);
+    // The result is the dispatch's to use; here only its lines are wanted (a failure to read says so and changes nothing).
+    let _ = green_base_over(&mut client, root, "origin/main", true, None, warn);
+}
+
 /// [`green_base`] over a client already made; `before` is main's tip before the push (the push event's); the candidates are main's own
 /// line to `head` ([`crate::ci_runs::green::main_line`]), as `ci reuse` reads them.
 pub(crate) fn green_base_in(
@@ -317,10 +342,12 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
     let reference = env("GITHUB_REF").unwrap_or_default();
     let plan_app = env("PLAN_APP").filter(|a| !a.is_empty());
-    // A train's landing run (ADR 0117 WP-8): a dispatch with a landing base and no member base. The plan reads its own inputs
-    // (`PLAN_BASE`, `PLAN_LANDING_BASE`) here because a dispatch can carry a landing base without the run-title token (`role::of_env`
-    // reads PADDOCK_DISPATCH_ID, set at ci.yml:92); for this plan the diff it covers is what counts, so the inputs `choose_base` turns into it decide.
-    let landing = event == "workflow_dispatch"
+    // A landing run (ADR 0117 WP-8): a dispatch whose role is landing ([`crate::ci_runs::role::of_env`]: `./dev ci dispatch --landing`
+    // declares it in the run's token) with a landing base and no member base. A `landing_base` typed on any other dispatch is not a base
+    // (decision 884 follow-up: [`choose_base`] says everything), so it makes no landing run either.
+    let declared = crate::ci_runs::role::of_env(env) == crate::ci_runs::role::Role::Landing;
+    let landing = declared
+        && event == "workflow_dispatch"
         && env("PLAN_BASE").unwrap_or_default().trim().is_empty()
         && !env("PLAN_LANDING_BASE").unwrap_or_default().trim().is_empty();
     let mut http = CurlHttp;
@@ -332,11 +359,15 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     } else {
         None
     };
+    if landing && let Some(b) = env("PLAN_LANDING_BASE").map(|b| b.trim().to_string()).filter(|b| !b.is_empty()) {
+        landing_stale_note(&mut http, env, root, &b, &mut |w| log(w));
+    }
     let (base, reason) = choose_base(&BaseInput {
         event: &event,
         reference: &reference,
         input_base: &env("PLAN_BASE").unwrap_or_default(),
         landing_base: &env("PLAN_LANDING_BASE").unwrap_or_default(),
+        landing: declared,
         base_ref: &env("GITHUB_BASE_REF").unwrap_or_default(),
         green: green.as_ref(),
         merge_base: &merge_base,

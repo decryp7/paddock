@@ -1,0 +1,41 @@
+2026-12-22T03:38:16.4694680Z Job: app
+2026-12-22T03:38:16.6305510Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:38:24.0590040Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-22T03:38:24.0592780Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-22T03:38:24.0595370Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-22T03:38:24.3777840Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:38:24.4481630Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-22T03:38:25.3504910Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T03:38:25.3507370Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T03:38:28.1014680Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-22T03:38:28.1018150Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-12-22T03:38:53.4447730Z ::group::Run ./.gitea/actions/build-folder
+2026-12-22T03:38:53.4450660Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-22T03:38:53.6709880Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host health || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-22T03:38:55.1258770Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-22T03:38:55.1261670Z ::group::Run set -euo pipefail
+2026-12-22T03:39:04.0534350Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:39:04.0549700Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-22T03:39:06.2446290Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-22T03:39:07.0114590Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-22T03:39:07.0212200Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-22T03:39:07.9634680Z ::group::Run ./.gitea/actions/host-tools
+2026-12-22T03:39:07.9642730Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-22T03:39:08.3725670Z ::group::Run ./.gitea/actions/app-gates
+2026-12-22T03:39:08.5991270Z ::group::Run set -uo pipefail
+2026-12-22T03:39:54.3507680Z [32;1m    Starting[0m [1m668[0m tests across [1m10[0m binaries
+2026-12-22T03:40:04.3384210Z [32;1m     Summary[0m [   9.982s] [1m668[0m tests run: [1m668[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T03:40:04.3526250Z ::group::Run ./.gitea/actions/host-cleanup
+2026-12-22T03:40:04.3533090Z ::group::Run args=(--id "$APP_ID")
+2026-12-22T03:40:04.6220760Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-22T03:40:04.6223860Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-22T03:40:04.8761270Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T03:40:04.8763970Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T03:40:05.5920940Z ::group::Run ./.gitea/actions/job-record
+2026-12-22T03:40:05.5924980Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-22T03:40:06.1455200Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:40:06.5118250Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-22T03:40:07.0071910Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:40:08.2415410Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:40:08.2417250Z Cleaning up container for job app pitwall (macos-latest)
+2026-12-22T03:40:08.2619820Z Job succeeded

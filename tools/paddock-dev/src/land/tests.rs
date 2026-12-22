@@ -2358,3 +2358,16 @@ fn a_dry_run_writes_no_record() {
     land_queue(&mut f, &mut ev, &["a".to_string()], true);
     assert!(!path.exists());
 }
+
+#[test]
+fn the_stale_base_warning_of_a_dispatch_is_found_in_its_output_for_the_console() {
+    let search = crate::ci_runs::green::BaseSearch {
+        base: None,
+        refused: vec![crate::ci_runs::green::Refusal { sha: "a".repeat(40), why: "run 7: red".into() }],
+    };
+    let warning = search.stale_warning().unwrap();
+    let output = format!("landing run: testing the diff\n{warning}\nrun 12\n");
+    assert_eq!(stale_base_lines(&output), vec![warning.as_str()]);
+    // Positive control: a dispatch whose base is main's newest prints none.
+    assert!(stale_base_lines("landing run: testing the diff from abc\nrun 12\n").is_empty());
+}

@@ -1,0 +1,38 @@
+2026-12-22T03:40:08.6353400Z Job: bundle
+2026-12-22T03:40:08.7479040Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:40:57.7636650Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-22T03:40:57.7639650Z ::group::Run echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-$APP" >> "$GITHUB_ENV"
+2026-12-22T03:40:57.7683590Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-22T03:40:57.7686180Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-22T03:40:57.7688540Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-22T03:40:58.0296680Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:40:58.0881350Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-22T03:40:58.7341040Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T03:40:58.7343820Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T03:41:00.0232060Z ::group::Run ./.gitea/actions/build-env
+2026-12-22T03:41:00.0234710Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-22T03:41:00.1729810Z ::group::Run echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+2026-12-22T03:41:00.3339230Z ::group::Run dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+2026-12-22T03:41:00.3358250Z ::group::Run if [[ -z $toolchain ]]; then
+2026-12-22T03:41:00.3402280Z ::group::Run echo CARGO_HOME=${CARGO_HOME:-"$HOME/.cargo"} >> $GITHUB_ENV
+2026-12-22T03:41:00.3439500Z ::group::Run if ! command -v rustup &>/dev/null; then
+2026-12-22T03:41:00.3483060Z ::group::Run set -f  # split targets and components on commas and whitespace, without glob expansion
+2026-12-22T03:41:00.4945760Z ::group::Run rustup default "$toolchain" --force-non-host
+2026-12-22T03:41:00.5316410Z ::group::Run DATE=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')
+2026-12-22T03:41:00.5961990Z ::group::Run if [ -z "${CARGO_INCREMENTAL+set}" ]; then
+2026-12-22T03:41:00.5999460Z ::group::Run if [ -z "${CARGO_TERM_COLOR+set}" ]; then
+2026-12-22T03:41:00.6034990Z ::group::Run # implemented in 1.66, stabilized in 1.68, made default in 1.70
+2026-12-22T03:41:00.6636990Z ::group::Run # https://gitea.invalid/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
+2026-12-22T03:41:00.6953950Z ::group::Run rustc +"$toolchain" --version --verbose
+2026-12-22T03:41:00.7275590Z ::group::Run want=$(sed -n '/^channel/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml) || want=
+2026-12-22T03:41:00.8466710Z ::group::Run bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+2026-12-22T03:43:41.1605170Z ::group::Run bash scripts/demo/verify-macos.sh "$APP"
+2026-12-22T03:43:44.6919480Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T03:43:44.6928310Z ::group::Run bash "/runner/work/job/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T03:43:45.5663800Z ::group::Run ./.gitea/actions/job-record
+2026-12-22T03:43:45.5670950Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-22T03:43:46.1395620Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:43:46.3901780Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-22T03:43:47.0462590Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:43:47.0463250Z Cleaning up container for job bundle workbench-demo (macos-latest)
+2026-12-22T03:43:49.9845580Z Job succeeded

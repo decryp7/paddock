@@ -1,0 +1,25 @@
+2026-12-22T03:06:15.3217598Z Job: plan
+2026-12-22T03:06:16.1367936Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:06:45.5987408Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:06:45.6047745Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-22T03:06:45.6654419Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-22T03:06:46.0783277Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "95def2ea41745b020a7b510a67dfd9dbc653b257"
+2026-12-22T03:06:46.2283391Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-95def2ea41745b020a7b510a67dfd9dbc653b257"
+2026-12-22T03:06:46.5037092Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-95def2ea41745b020a7b510a67dfd9dbc653b257"
+2026-12-22T03:06:46.5831618Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-22T03:06:46.5919116Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:06:46.6185244Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-22T03:06:46.8669041Z ::group::Run ./dev start-check --needs own-network,results-upload
+2026-12-22T03:06:47.0169828Z ::group::Run for f in .gitea/workflows/ci.yml .gitea/workflows/nightly.yml; do
+2026-12-22T03:06:47.0660502Z ::group::Run ./dev ci reuse --workflow ci.yml
+2026-12-22T03:07:14.3854117Z ::group::Run ./dev plan --ci
+2026-12-22T03:07:29.4927554Z plan scope: {"v":3,"workflow":"ci.yml","rerun":false,"ran":{"jobs":[],"engines":[],"apps":[],"whole":false,"os_full":false,"smoke":[],"affected":[]},"need":{"jobs":["c99","conformance","crate@macos-latest","crate@ubuntu-latest","crate@windows-latest","crates","eslint","icons","paddock-dev@macos-latest","paddock-dev@ubuntu-latest","paddock-dev@windows-latest","paddockDev","tools","ui"],"engines":["chromium"],"apps":[],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":false,"expected":{},"base":"e0a7087c13eacf04d803788de468310cb51218f6","inactive":["debrief","dyno","pacenotes","pitcrew","pitwall","shell-demo","sighter","spotter","workbench-demo"]}
+2026-12-22T03:07:29.5729950Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:07:30.3100315Z ::group::Run ./dev ci job-model check
+2026-12-22T03:07:30.4824428Z ::group::Run ./.gitea/actions/job-record
+2026-12-22T03:07:30.4898916Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-22T03:07:30.6539436Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:07:31.9032474Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-22T03:07:32.2466933Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:07:32.2473094Z Cleaning up container for job plan (affected projects)
+2026-12-22T03:07:32.6031277Z Job succeeded

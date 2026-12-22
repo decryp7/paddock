@@ -604,6 +604,10 @@ pub struct BaseInput<'a> {
     /// The `landing_base` input of a train's landing run (ADR 0117 WP-8): main's last complete commit, which the run's diff starts at.
     /// Unlike `input_base` it does not make the run a member run.
     pub landing_base: &'a str,
+    /// Whether the run is a landing by its role ([`crate::ci_runs::role::of_env`]: a train ref, or a dispatch of a branch whose token
+    /// declares one). Only `./dev ci dispatch --landing` computes a `landing_base`, and only it declares a landing, so a `landing_base`
+    /// on any other run was typed by hand and is not a base (decision 884 follow-up).
+    pub landing: bool,
     /// `GITHUB_BASE_REF`.
     pub base_ref: &'a str,
     /// The base of a push to main from the one definition of green (`ci_runs::green::find_base`: the last first-parent commit whose
@@ -626,6 +630,14 @@ pub fn choose_base(i: &BaseInput) -> (Option<String>, String) {
     if i.event == "workflow_dispatch" {
         return if !i.input_base.is_empty() {
             (Some(i.input_base.to_string()), format!("the base input {}", i.input_base))
+        } else if !i.landing_base.is_empty() && !i.landing {
+            (
+                None,
+                format!(
+                    "the landing_base input {} of a run that is no landing (only `./dev ci dispatch --landing` computes one): not a base, everything",
+                    i.landing_base
+                ),
+            )
         } else if !i.landing_base.is_empty() {
             (
                 Some(i.landing_base.to_string()),
@@ -1493,6 +1505,7 @@ mod tests {
             reference,
             input_base,
             landing_base: "",
+            landing: false,
             base_ref,
             green,
             merge_base: &|b| (b == "main").then(|| "mb123".to_string()),
@@ -1507,6 +1520,7 @@ mod tests {
                 reference: "refs/heads/train/x",
                 input_base,
                 landing_base,
+                landing: true,
                 base_ref: "",
                 green: None,
                 merge_base: &|_| None,
@@ -1520,6 +1534,18 @@ mod tests {
         assert_eq!(with("", "", "workflow_dispatch").0, None);
         // Positive control: another event never reads it (a push to a branch, a schedule).
         assert_eq!(with("", "land1", "schedule").0, None);
+        // A landing_base typed on a dispatch that is no landing (a manual full run on main) is no base: everything, and it says why.
+        let typed = choose_base(&BaseInput {
+            event: "workflow_dispatch",
+            reference: "refs/heads/main",
+            input_base: "",
+            landing_base: "land1",
+            landing: false,
+            base_ref: "",
+            green: None,
+            merge_base: &|_| None,
+        });
+        assert!(typed.0.is_none() && typed.1.contains("no landing"), "{typed:?}");
     }
 
     #[test]

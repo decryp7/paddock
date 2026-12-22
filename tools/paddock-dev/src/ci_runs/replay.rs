@@ -320,6 +320,19 @@ const SHAPES: &[Shape] = &[
         why: "run 11526 of 2026-12-21 (decision 884 of 2026-12-22): shared CI actions changed, so the icons, tools and ui projects ran a smoke set; it lands, and it is the base of the next landing, which the old rule refused for 15 hours; the base search over the recorded runs is the test below",
     },
     Shape {
+        name: "later-manual-run-same-commit",
+        workflow: "ci.yml",
+        run: 11652,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 11652"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::FixItems(11652, "a_change_the_result_already_has_is_no_whole_file_take"),
+        reuse: None,
+        trial: None,
+        why: "main's f6d835f0d (2026-12-22): its landing run 11644 was green, then a manual whole-tree dispatch 11651 of the same commit went red on tests the landing never ran (dyno vitest, a Windows crate test); landings 11652 and 11655 were then graded from the wide base and stopped by paddock-dev FLAKY tests their own diffs do not reach (decision 884 follow-up); the base and the grade are the tests below",
+    },
+    Shape {
         name: "member-trial-v3",
         workflow: "ci.yml",
         run: 9179,
@@ -1648,8 +1661,8 @@ fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach()
         own: Value,
     }
     impl LandingRepo for Repo {
-        fn line(&self, _: &str) -> Vec<String> {
-            vec![MAIN.to_string()]
+        fn line(&self, sha: &str) -> Vec<String> {
+            if sha == MAIN { Vec::new() } else { vec![MAIN.to_string()] }
         }
         fn is_ancestor(&self, base: &str, _: &str) -> bool {
             base == MAIN
@@ -1715,7 +1728,7 @@ fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach()
     f.set_runs(runs);
     let refused = own(&mut f, recorded("plan-11612.json"));
     assert!(
-        matches!(&refused, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("cannot be bounded") && reason.contains("no green landing run")),
+        matches!(&refused, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("cannot be bounded") && reason.contains("has a green landing run")),
         "{refused:?}"
     );
     take_notices();
@@ -1788,6 +1801,75 @@ fn a_recorded_landing_of_its_own_diff_is_the_base_of_the_next_landing_and_the_ol
         new.refused
     );
     assert!(new.stale_warning().is_none());
+}
+
+/// The landings 11652 and 11655 of 2026-12-22, on the real runs: main was at f6d835f0d, whose landing run 11644 was green (11647 reused it);
+/// a manual whole-tree dispatch 11651 of the same commit, newer, then went red on tests the landing never ran. The FLAKY grade of a landing
+/// takes its base through the planner's search ([`green::find_landing_base_with`]): a manual run that is not green is passed over with a
+/// warning, so the landing run stays the evidence for what the landing ran. `plan-<run>.json` is the plan of the landing's own diff from
+/// f6d835f0d, `plan-<run>-wide.json` the plan from e0a7087c1, which the grade used before.
+#[test]
+fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_the_grade() {
+    use super::green::{LandingRepo, Runs, touched_by_landing};
+    const NAME: &str = "later-manual-run-same-commit";
+    let main = run_json(NAME, 11644)["head_sha"].as_str().unwrap().to_string();
+    let recorded = |file: &str| -> Value { serde_json::from_slice(&std::fs::read(dir_of(NAME).join(file)).unwrap()).unwrap() };
+    struct Repo {
+        main: String,
+        own: Value,
+        wide: Value,
+    }
+    impl LandingRepo for Repo {
+        fn line(&self, _: &str) -> Vec<String> {
+            vec![self.main.clone()]
+        }
+        fn is_ancestor(&self, base: &str, _: &str) -> bool {
+            base == self.main
+        }
+        fn plan(&self, base: &str, _: &str) -> Option<Touched> {
+            Some(Touched::from_plan(if base == self.main { &self.own } else { &self.wide }))
+        }
+    }
+    for run in [11652u64, 11655] {
+        let sha = run_json(NAME, run)["head_sha"].as_str().unwrap().to_string();
+        let repo = Repo {
+            main: main.clone(),
+            own: recorded(&format!("plan-{run}.json")),
+            wide: recorded(&format!("plan-{run}-wide.json")),
+        };
+        // 11651 as recorded (red) and as it was while 11652 was graded (still going): the landing run 11644 is the evidence either way.
+        for going in [false, true] {
+            let mut f = serve_edited(NAME, &|runs| {
+                for r in runs.iter_mut().filter(|r| r["id"] == 11651 && going) {
+                    r["status"] = json!("in_progress");
+                    r["conclusion"] = json!("");
+                }
+            });
+            let got = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &sha, None, true, &mut |c, s| {
+                let runs = Runs::read(c, "ci.yml").ok()?;
+                touched_by_landing(c, &runs, &repo, s, true)
+            })
+            .0;
+            match &got {
+                verdict::Verdict::GreenWithFixItems { run: r, items } if *r == run => {
+                    assert!(items.iter().all(|i| i.measured.contains("11644")), "run {run}, going {going}: {items:?}");
+                }
+                other => panic!("run {run}, manual run going {going}: {other:?}"),
+            }
+        }
+        // A red the landing run does not hide: with the landing run 11644 itself red, nothing under it is a base, and the FLAKY test blocks.
+        let mut f = serve_edited(NAME, &|runs| {
+            for r in runs.iter_mut().filter(|r| r["id"] == 11644) {
+                r["conclusion"] = json!("failure");
+            }
+        });
+        let got = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &sha, None, true, &mut |c, s| {
+            let runs = Runs::read(c, "ci.yml").ok()?;
+            touched_by_landing(c, &runs, &repo, s, true)
+        })
+        .0;
+        assert!(matches!(&got, verdict::Verdict::Red { run: Some(r), .. } if *r == run), "run {run}: {got:?}");
+    }
 }
 
 /// Positive control for the inactive-app shapes (decision 193, ER-33): the recordings really are the hidden case, a run Gitea marks success
