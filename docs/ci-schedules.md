@@ -114,7 +114,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   `inactive=true` and says "Inactive" in the job summary; a manual run's release verdict says NOT MEASURED and fails (exit 6, ER-33: no app job ran); a push only says so.
 - **The nightly reads the set too (user decision 892 of 2026-12-22, replacing "the nightly runs every app" of 2026-11-24).** A full check (a `schedule`
   event, or the `os_full` input of the nightly's manual run; `active_apps::planned_beside_active`) plans the foundation, the demo (reference) apps (the
-  phase apps of [ci-rule54.toml](ci-rule54.toml); with no phase set it plans every app, so it never measures fewer) and the apps `docs/ci-active-apps.toml`
+  phase apps of [ci-rule54.toml](ci-rule54.toml): the apps the shared windows, the browser jobs (Chromium and WebKit) and the installers are tested on, which is why they stay; with no phase set it plans every app, so it never measures fewer) and the apps `docs/ci-active-apps.toml`
   names. Every other app is inactive there: no job, a `::notice::inactive:` line, `"inactive"` in the declared scope, never green. **A nightly is therefore
   complete for the rest, never for an inactive app:** `./dev ci verdict --tag --app` says the run did not cover the app, and a landing base from a nightly is
   complete "for the rest, never for them" (the notice that exists). A release tag of an app still needs that app's own full run on the exact commit.

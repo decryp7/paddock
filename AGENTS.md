@@ -455,6 +455,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 
 - `(cd conformance && npm test)`: the full conformance tests.
 - `./dev ci conformance-args` prints the conformance line of `.gitea/workflows/ci.yml`; run that line over the whole tree, not only the touched files.
+- `./dev conformance` runs the whole-tree Rust checks (C186 among them) that the conformance-args line does not; run it too.
 - `./dev gates check`: the gate register (an ignored test needs its gates.toml entry).
 - After a change to any `Cargo.toml`: `cargo metadata --locked --format-version 1 >/dev/null` in its workspace and in each workspace whose Cargo.lock lists the changed crate (`grep -l 'name = "<crate>"' $(git ls-files '*Cargo.lock')`, run in each lockfile's folder).
 - When your branch touches a shared crate or changes what an inactive app builds (the planner's reach names a release app through a shared crate or an
