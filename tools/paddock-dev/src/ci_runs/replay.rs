@@ -294,6 +294,19 @@ const SHAPES: &[Shape] = &[
         why: "train al (full landing run): two FLAKY paddock-proc tests; with nothing touched they are fix items and the landing is green; the grade on the real plan is the test below (user decision 173)",
     },
     Shape {
+        name: "landing-flaky-own-diff",
+        workflow: "ci.yml",
+        run: 11612,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 11612"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::FixItems(11612, "the_start_at_login_switch_also_switches_the_apps_own_login_item"),
+        reuse: None,
+        trial: None,
+        why: "a lockfile-only landing (decision 863 of 2026-12-22): a FLAKY paddock-shell test on Windows; which commit its change is measured from is the test below, on the recorded plans of both ranges",
+    },
+    Shape {
         name: "member-trial-v3",
         workflow: "ci.yml",
         run: 9179,
@@ -1109,7 +1122,7 @@ fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch:
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows");
     let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
-    let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s")).unwrap();
+    let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s"), super::dispatch::LocalLanding::none()).unwrap();
     let target = super::dispatch::Target {
         server: "https://gitea.invalid",
         repo: "example/paddock",
@@ -1607,6 +1620,92 @@ fn a_recorded_plan_record_artifact_is_read_back_through_the_store() {
         // Control: a commit the server has no run for is Missing, never a record.
         assert_eq!(store.get(&"0".repeat(40)), Load::Missing, "{}", a.name);
     }
+}
+
+/// Decision 863 of 2026-12-22, on the recorded case: run 11612 landed a lockfile change on main 000be3611, whose landing run 11594 was
+/// green (11596 is the push that reused it). `plan-11612.json` is the plan of that diff, `plan-11612-wide.json` the plan from e0a7087c1,
+/// main's last complete run then, which the grade used before.
+#[test]
+fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach() {
+    use super::green::{LandingRepo, Runs, take_notices, touched_by_landing};
+    const NAME: &str = "landing-flaky-own-diff";
+    const MAIN: &str = "000be3611577f1dcdc416a109c14fd306d5fda52";
+    let recorded = |file: &str| -> Value { serde_json::from_slice(&std::fs::read(dir_of(NAME).join(file)).unwrap()).unwrap() };
+    struct Repo {
+        own: Value,
+    }
+    impl LandingRepo for Repo {
+        fn line(&self, _: &str) -> Vec<String> {
+            vec![MAIN.to_string()]
+        }
+        fn is_ancestor(&self, base: &str, _: &str) -> bool {
+            base == MAIN
+        }
+        fn plan(&self, base: &str, _: &str) -> Option<Touched> {
+            assert_eq!(base, MAIN, "the only range the landing needs");
+            Some(graded(&self.own))
+        }
+    }
+    fn graded(plan: &Value) -> Touched {
+        let mut t = Touched::from_plan(plan);
+        t.members = [("crates".to_string(), ["paddock-shell".to_string()].into())].into();
+        t
+    }
+    let sha = run_json(NAME, 11612)["head_sha"].as_str().unwrap().to_string();
+    let landing = |f: &mut Fake, touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>| {
+        verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, true, touched).0
+    };
+    let own = |f: &mut Fake, own: Value| {
+        let repo = Repo { own };
+        landing(f, &mut |c, s| {
+            let runs = Runs::read(c, "ci.yml").ok()?;
+            touched_by_landing(c, &runs, &repo, s, true)
+        })
+    };
+    // The grade as it was: from the last complete run, the older landings' changes reach paddock-shell.
+    let wide = recorded("plan-11612-wide.json");
+    let before = landing(&mut serve(NAME), &mut |_, _| Some(graded(&wide)));
+    assert!(
+        matches!(&before, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("paddock-shell changed")),
+        "{before:?}"
+    );
+    // Its own diff reaches no crate: a fix item, and the landing holds.
+    let mut f = serve(NAME);
+    let now = own(&mut f, recorded("plan-11612.json"));
+    match &now {
+        verdict::Verdict::GreenWithFixItems { run: 11612, items } => {
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(
+                items[0].measured.contains("000be3611") && items[0].measured.contains("run 11594 was green"),
+                "{items:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // Control: the same landing with paddock-shell in its own diff blocks, and says what it was measured from.
+    let mut touching = recorded("plan-11612.json");
+    touching["crates"] = json!(true);
+    touching["cargoOnly"] = json!(["crates"]);
+    touching["packages"]["crates"] = json!(["paddock-shell"]);
+    touching["gradePackages"]["crates"] = json!(["paddock-shell"]);
+    let blocked = own(&mut serve(NAME), touching);
+    assert!(
+        matches!(&blocked, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("paddock-shell changed") && reason.contains("000be3611")),
+        "{blocked:?}"
+    );
+    // Control: the same recording with main's landing run cancelled has no green base: today's base decides (none is recorded: all is reached).
+    let mut f = serve(NAME);
+    let mut runs = f.take_runs();
+    for r in runs.iter_mut().filter(|r| r["id"] == 11594) {
+        r["conclusion"] = json!("cancelled");
+    }
+    f.set_runs(runs);
+    let refused = own(&mut f, recorded("plan-11612.json"));
+    assert!(
+        matches!(&refused, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("cannot be bounded") && reason.contains("no green landing run")),
+        "{refused:?}"
+    );
+    take_notices();
 }
 
 /// Positive control for the inactive-app shapes (decision 193, ER-33): the recordings really are the hidden case, a run Gitea marks success

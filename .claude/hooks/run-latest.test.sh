@@ -85,7 +85,7 @@ out=$(cd "$T" && RUN_LATEST_REPO="$T/c/co" "$L" tools/h.sh </dev/null 2>/dev/nul
 
 # 6. concurrent calls: one lock, one export, every call runs
 setup d
-for i in 1 2 3 4 5 6; do (run d tools/h.sh "$i" </dev/null >"$T/d/out.$i" 2>/dev/null) & done
+for i in 1 2 3 4 5 6; do (RUN_LATEST_LOCK_SECS=60 run d tools/h.sh "$i" </dev/null >"$T/d/out.$i" 2>/dev/null) & done
 wait
 check "all concurrent calls ran" 6 "$(cat "$T"/d/out.* | grep -c "^main-v1")"
 check "one export was made" 1 "$(events d | grep -c '"source":"fresh"')"
@@ -100,4 +100,58 @@ out=$(cd "$T" && CLAUDE_PROJECT_DIR="$T/a/co" "$T/inst/bin/run-latest.sh" tools/
 out=$(cd "$T/a/co" && "$T/inst/bin/run-latest.sh" tools/h.sh </dev/null 2>/dev/null); check "installed copy, repository of the current folder" "main-v1 [] []" "$out"
 err=$(cd "$T" && "$T/inst/bin/run-latest.sh" tools/h.sh </dev/null 2>&1); rc=$?; check "no repository anywhere is refused" 2 "$rc"
 has "the refusal names the next step" "RUN_LATEST_REPO" "$err"
+# 9. a lock without an owner (left by a process killed between mkdir and writing it) never blocks. RUN_LATEST_LOCK_SECS=1
+# keeps the red run short; the verdict is what the launcher said and ran, never the time it took.
+lockdir() { printf %s "$T/$1/co/.git/paddock/run-latest/tools.lock"; }
+ownerless() { mkdir -p "$(lockdir "$1")"; touch -t 202001010000 "$(lockdir "$1")"; } # old: nobody is just starting
+setup e
+run e tools/h.sh </dev/null >/dev/null 2>&1
+ownerless e
+out=$(RUN_LATEST_FETCH_MINUTES=0 RUN_LATEST_LOCK_SECS=1 run e tools/h.sh </dev/null 2>"$T/e/err")
+check "ownerless lock, cached export: the script runs" "main-v1 [] []" "$out"
+check "ownerless lock, cached export: not waited for" 0 "$(grep -c "lock busy" "$T/e/err")"
+check "the leftover ownerless folder is removed" no "$([ -e "$(lockdir e)" ] && echo yes || echo no)"
+has "its removal is logged" 'ownerless lock' "$(events e | tail -n 1)"
+setup f
+ownerless f
+out=$(RUN_LATEST_LOCK_SECS=1 run f tools/h.sh </dev/null 2>"$T/f/err")
+check "ownerless lock, nothing cached: main's script runs" "main-v1 [] []" "$out"
+check "ownerless lock, nothing cached: not waited for" 0 "$(grep -c "lock busy" "$T/f/err")"
+
+# 10. a live holder is not robbed. A young ownerless folder may be an older launcher just starting: kept.
+setup g
+run g tools/h.sh </dev/null >/dev/null 2>&1
+mkdir -p "$(lockdir g)"; touch -t 203701010000 "$(lockdir g)" # never older than a minute, however slow the host
+run g tools/h.sh </dev/null >/dev/null 2>&1
+check "a young ownerless folder is kept" yes "$([ -d "$(lockdir g)" ] && echo yes || echo no)"
+rmdir "$(lockdir g)"
+# the holder of the kernel lock: it says when it holds it and lives until told (the alarm is a hang guard only)
+flockfile=$T/g/co/.git/paddock/run-latest/tools.flock
+mkfifo "$T/g/held" "$T/g/go"
+perl -MFcntl=:flock -e 'alarm 300; open(my $l, ">>", $ARGV[0]) or die; flock($l, LOCK_EX) or die;
+  open(my $h, ">", $ARGV[1]) or die; print $h "held\n"; close $h; open(my $g, "<", $ARGV[2]) or die; <$g>' \
+  "$flockfile" "$T/g/held" "$T/g/go" &
+holder=$!
+exec 8<>"$T/g/held" # read-write: opening never blocks, so the limit below covers a holder that dies early
+read -r -t 300 _ <&8 || { echo "FAIL: the test's lock holder never said it holds the lock"; exit 1; }
+exec 8<&-
+commit_hook "$T/g/other" main-v2 0; git -C "$T/g/other" push -q origin main 2>/dev/null
+out=$(run g tools/h.sh </dev/null 2>"$T/g/err")
+check "held lock, cached and no fetch due: the script runs" "main-v1 [] []" "$out"
+check "held lock, cached and no fetch due: the lock is not needed" 0 "$(grep -c . "$T/g/err")"
+out=$(RUN_LATEST_FETCH_MINUTES=0 RUN_LATEST_LOCK_SECS=1 run g tools/h.sh </dev/null 2>"$T/g/err")
+check "held lock, fetch due: the cached export runs, the holder's work is not done for it" "main-v1 [] []" "$out"
+has "the fallback warns why" "lock busy" "$(cat "$T/g/err")"
+has "the fallback logs why" '"reason":"lock busy' "$(events g | tail -n 1)"
+rm -rf "$T/g/co/.git/paddock/run-latest/tools"
+out=$(RUN_LATEST_LOCK_SECS=1 run g tools/h.sh </dev/null 2>/dev/null)
+check "held lock, nothing cached: the checkout's script runs" "WORKING [] []" "$out"
+has "that fallback logs why" '"reason":"lock busy' "$(events g | tail -n 1)"
+check "the holder still lives and holds the lock" busy "$(perl -MFcntl=:flock -e 'open(my $l, ">>", $ARGV[0]) or die; print flock($l, LOCK_EX | LOCK_NB) ? "free" : "busy"' "$flockfile")"
+echo >"$T/g/go"
+wait "$holder"
+
+# 11. a holder that was killed leaves nothing that blocks: the kernel freed its lock
+out=$(RUN_LATEST_FETCH_MINUTES=0 RUN_LATEST_LOCK_SECS=1 run g tools/h.sh </dev/null 2>"$T/g/err")
+check "after the holder ended: main's newest script" "main-v2 [] []" "$out"
 exit $fail

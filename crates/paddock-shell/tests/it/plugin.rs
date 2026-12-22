@@ -604,26 +604,21 @@ fn the_background_service_brings_its_commands_health_entry_and_start_at_login_sw
     )
     .unwrap();
     assert_eq!(set["applied"], true, "{set}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !sys.commands().iter().any(|c| c.starts_with("reg add")) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the switch registered nothing"
-        );
-        let _ = rx.recv_timeout(paddock_testkit::HANG_GUARD);
-    }
+    // The service publishes an update after each registration, so one always follows the `reg add`.
+    paddock_testkit::recv_where("the switch to register the service", &rx, |()| {
+        sys.commands().iter().any(|c| c.starts_with("reg add"))
+    });
     // A tray popover may look but not change it.
     let tray = window(&app, "tray");
     assert!(text(&invoke(&tray, "service_repair", json!({})).unwrap_err()).contains("not allowed"));
 }
 
-/// The app's own login item, recording what the switch asks of it.
-struct RecordingAutostart(Arc<Mutex<Vec<bool>>>);
+/// The app's own login item, sending on what the switch asks of it.
+struct RecordingAutostart(std::sync::mpsc::Sender<bool>);
 
 impl paddock_service::login::Autostart for RecordingAutostart {
     fn set(&mut self, on: bool) -> Result<(), String> {
-        self.0.lock().unwrap().push(on);
-        Ok(())
+        self.0.send(on).map_err(|e| e.to_string())
     }
 }
 
@@ -638,8 +633,7 @@ fn the_start_at_login_switch_also_switches_the_apps_own_login_item() {
     sys.put_program("C:\\Demo\\demo-agent.exe");
     sys.answer("reg query", Output::code(1));
     let os = sys.clone();
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let item = asked.clone();
+    let (item, asked) = std::sync::mpsc::channel();
     let app = app(Builder::new(identity())
         .in_memory()
         .native_menu(false)
@@ -679,15 +673,11 @@ fn the_start_at_login_switch_also_switches_the_apps_own_login_item() {
     )
     .unwrap();
     assert_eq!(set["applied"], true, "{set}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while asked.lock().unwrap().is_empty() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the login item was never asked"
-        );
-        std::thread::yield_now();
-    }
-    assert_eq!(*asked.lock().unwrap(), [true]);
+    // Asked only after the service's registration, which writes its record to disk at every step: as slow as the disk is.
+    assert!(paddock_testkit::recv(
+        "the app's own login item to be asked",
+        &asked
+    ));
 }
 
 #[test]

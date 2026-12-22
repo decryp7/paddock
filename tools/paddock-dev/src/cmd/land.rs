@@ -121,7 +121,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Box::new(now_us),
         (!a.dry_run).then(|| folder.join("events.clef")),
         Box::new(|l: &str| eprintln!("{l}")),
-    );
+    )
+    .with_records(crate::git::state_dir(&root).join("land-records.jsonl"));
     ev.note(&format!(
         "run {id} from {} with {} (max {} per long step); logs in {}",
         root.display(),
@@ -129,6 +130,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         crate::wait::fmt_duration(max),
         folder.display()
     ));
+    // Held from the first step to the return (a crash or a signal frees it too): a dispatch of a trial or a stress run asks it, so it waits
+    // for this landing before this landing's own CI run exists (`crate::land_hold`). A dry run changes nothing and holds nothing.
+    let _hold = landing_hold(crate::land_hold::take_retrying(&root, &a.branches, a.dry_run), &mut |l| ev.note(l))?;
     let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
     let ended = land::land_queue_cleared(&mut ports, &mut ev, &a.branches, &cleared, a.dry_run);
     let mut r = report(&ended, &a.branches, &id, &folder);
@@ -139,6 +143,29 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         &s, false, false, None,
     )));
     Ok(r)
+}
+
+/// What the landing lock's answer means for this run: the hold to keep (none for a dry run, or when the lock cannot be taken, which is
+/// said), or a refusal when another landing holds it (one landing at a time on a machine, ER-24).
+fn landing_hold(taken: crate::land_hold::Taken, note: &mut dyn FnMut(&str)) -> Result<Option<crate::land_hold::Hold>, CliError> {
+    use crate::land_hold::Taken;
+    match taken {
+        Taken::Held(h) => {
+            note("holding the landing lock: trials and stress runs wait for this landing");
+            Ok(Some(h))
+        }
+        Taken::DryRun => Ok(None),
+        Taken::Other(who) => Err(CliError::failure(format!(
+            "another `./dev land` is running on this machine ({who}); one landing at a time."
+        ))
+        .with_hint("Wait for it to end (`./dev land` prints its run folder), then run this again; nothing was started.")),
+        Taken::Unavailable(why) => {
+            note(&format!(
+                "::warning::the landing lock could not be taken ({why}); a dispatch will not see this landing before its CI run exists"
+            ));
+            Ok(None)
+        }
+    }
 }
 
 /// The answer: one block per branch, the ones not started, and the exit.
@@ -230,6 +257,37 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A second `./dev land` is refused with the holder named; a free lock is held, a dry run holds nothing, and an unavailable lock is said
+    /// and the landing goes on.
+    #[test]
+    fn a_second_land_is_refused_and_the_other_answers_are_kept_apart() {
+        use crate::land_hold::{Taken, take_at};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("land.lock");
+        let mut said = Vec::new();
+        let held = landing_hold(take_at(&path, &["fix/a".to_string()], false), &mut |l| said.push(l.to_string()));
+        let hold = held.expect("the first landing is let in").expect("and holds the lock");
+        assert!(said.iter().any(|l| l.contains("holding the landing lock")), "{said:?}");
+        let second = landing_hold(take_at(&path, &["fix/b".to_string()], false), &mut |_| ());
+        let Err(e) = second else { panic!("a second landing was let in") };
+        assert!(
+            e.to_string().contains("fix/a") && e.to_string().contains("one landing at a time"),
+            "{e}"
+        );
+        drop(hold);
+        assert!(
+            landing_hold(take_at(&path, &[], true), &mut |_| ()).unwrap().is_none(),
+            "a dry run holds nothing"
+        );
+        let mut said = Vec::new();
+        assert!(
+            landing_hold(Taken::Unavailable("no locks".into()), &mut |l| said.push(l.to_string()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(said[0].contains("::warning::") && said[0].contains("no locks"), "{said:?}");
+    }
 
     #[test]
     fn main_options_forcing_prefixes_ranges_and_odd_names_are_refused_as_branches() {

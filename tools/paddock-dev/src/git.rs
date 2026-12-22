@@ -99,6 +99,15 @@ pub fn driver_exe() -> Option<String> {
     crate::tool_cache::self_exe().ok().and_then(|p| p.to_str().map(String::from))
 }
 
+/// What `git merge-tree --write-tree` printed for two commits: the tree and the conflicted paths (empty: a clean merge).
+#[derive(Debug, Default)]
+pub struct MergeProbe {
+    /// The tree it wrote (with conflict markers in a conflicted file).
+    pub tree: String,
+    /// The paths it lists as conflicted, as git printed them (a path repeats for each stage).
+    pub conflicted: std::collections::HashSet<String>,
+}
+
 /// What git's own merge of two parents gives.
 #[derive(Debug, Default)]
 pub struct AutoMerge {
@@ -324,10 +333,9 @@ impl<'a> Git<'a> {
         self.run(args, true)
     }
 
-    /// Git's own merge of two commits (`git merge-tree --write-tree`): the files of the tree it writes, and the paths it lists
-    /// as conflicted (exit status 1 is an answer here). A conflicted path's blob in the tree is not a merge result: for a text
-    /// file it holds conflict markers, for a binary file it is parent 1's version.
-    pub fn auto_merge(&self, a: &str, b: &str) -> Result<AutoMerge, String> {
+    /// Git's own merge of two commits (`git merge-tree --write-tree`): the tree it wrote and the paths it lists as conflicted (exit
+    /// status 1 is an answer here). The one test merge that needs no checkout: `./dev land`'s preflight and [`Git::auto_merge`] read it.
+    pub fn merge_probe(&self, a: &str, b: &str) -> Result<MergeProbe, String> {
         let args = merge_tree_args(driver_exe().as_deref(), a, b, &["--write-tree", "-z", "--no-messages"]);
         let out = self.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), true)?;
         let text = String::from_utf8_lossy(&out).into_owned();
@@ -343,6 +351,13 @@ impl<'a> Git<'a> {
             .take_while(|t| !t.is_empty())
             .filter_map(|t| t.split_once('\t').map(|(_, path)| path.to_string()))
             .collect();
+        Ok(MergeProbe { tree, conflicted })
+    }
+
+    /// Git's own merge of two commits: the files of the tree it writes, and the paths it lists as conflicted. A conflicted path's blob
+    /// in the tree is not a merge result: for a text file it holds conflict markers, for a binary file it is parent 1's version.
+    pub fn auto_merge(&self, a: &str, b: &str) -> Result<AutoMerge, String> {
+        let MergeProbe { tree, conflicted } = self.merge_probe(a, b)?;
         Ok(AutoMerge {
             blobs: self.blob_ids(&tree)?,
             conflicted,
