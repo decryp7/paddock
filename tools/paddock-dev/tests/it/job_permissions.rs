@@ -3,8 +3,9 @@
 //! A caller grants what the workflow it calls asks for, because Gitea gives the called jobs the smaller of the two and says nothing
 //! (services/actions/reusable_workflow.go, v28.5.0). A job that reads runs names `actions: read`; on a public repository the server allows that
 //! read anyway, so no run would show a missing one. The workflows another repository copies (`.gitea/workflow-templates`) are held to the same.
+//! A form this file does not know (a scope, a level, a merge key, a workflow or shared action it cannot open) is a finding, never passed over.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::workflow_steps::workflows;
+use super::workflow_steps::{workflows, yaml_below};
 use std::collections::BTreeMap;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -49,27 +50,78 @@ fn token(doc: &Yaml, job: &Yaml) -> Option<BTreeMap<&'static str, u8>> {
     Some(SCOPES.into_iter().map(of).collect())
 }
 
-/// The shared actions whose token input is the job's unless the caller says otherwise: each reads the repository's runs with it. A workflow
-/// names them by a folder of its checkouts or by repository and tag.
-fn reads_runs(uses: &str) -> bool {
-    let Some(at) = uses.find(".gitea/actions/") else {
-        return false;
+/// What of a `permissions` block Gitea would read differently from the eye, and a write right that is not named on its job.
+fn block_faults(block: &Yaml, of_the_workflow: bool) -> Vec<String> {
+    let on_the_job = |right: &str| format!("{right}: name the write right on the job that needs it");
+    match block {
+        Yaml::BadValue => Vec::new(),
+        Yaml::String(all) if all == "read-all" => Vec::new(),
+        Yaml::String(all) if all == "write-all" => vec![on_the_job("write-all")],
+        Yaml::Hash(rights) => {
+            let mut out = Vec::new();
+            for (scope, value) in rights {
+                let (name, value) = (scope.as_str().unwrap_or("?"), value.as_str().unwrap_or("?"));
+                let right = format!("{name}: {value}");
+                if !(SCOPES.contains(&name) || name == "contents") || !["read", "write", "none"].contains(&value) {
+                    out.push(format!("a right Gitea does not know, so it gives none: {right}"));
+                } else if value == "write" && of_the_workflow {
+                    out.push(on_the_job(&right));
+                }
+            }
+            out
+        }
+        _ => vec!["a permissions block Gitea does not read, so another one counts".to_string()],
+    }
+}
+
+/// Whether a `<<` stands anywhere below: this reader leaves it as a key of that name, and what it brings is not seen.
+fn has_merge_key(node: &Yaml) -> bool {
+    match node {
+        Yaml::Array(a) => a.iter().any(has_merge_key),
+        Yaml::Hash(h) => h.iter().any(|(k, v)| k.as_str() == Some("<<") || has_merge_key(v)),
+        _ => false,
+    }
+}
+
+/// Whether `uses` names a repository called `checkout`, in any case and with or without a server before it.
+fn is_checkout(uses: &str) -> bool {
+    let low = uses.to_ascii_lowercase();
+    let path = low
+        .split_once("://")
+        .map_or(low.as_str(), |(_, rest)| rest.split_once('/').map_or("", |(_, path)| path));
+    let repository = path.split('@').next().unwrap().split('/').nth(1).unwrap_or_default();
+    !low.starts_with('.') && repository.trim_end_matches(".git") == "checkout"
+}
+
+/// Whether a shared action's token input is the job's unless the caller says otherwise: it reads the repository's runs with it. A workflow
+/// names one by a folder of its checkouts or by repository and tag. `None`: the action is ours or local and its file is not there.
+fn reads_runs(uses: &str) -> Option<bool> {
+    let path = match uses.find(".gitea/actions/") {
+        Some(at) => uses[at..].split('@').next().unwrap(),
+        None if uses.starts_with('.') => uses,
+        None => return Some(false),
     };
-    let path = uses[at..].split('@').next().unwrap();
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let Ok(text) = std::fs::read_to_string(root.join(path).join("action.yml")) else {
-        return false;
-    };
+    let file = ["action.yml", "action.yaml"].map(|f| root.join(path).join(f));
+    let text = file.iter().find_map(|f| std::fs::read_to_string(f).ok())?;
     let doc = &YamlLoader::load_from_str(&text).unwrap()[0];
     let mut inputs = doc["inputs"].as_hash().into_iter().flatten();
-    inputs.any(|(_, i)| i["default"].as_str() == Some("${{ github.token }}"))
+    Some(inputs.any(|(_, i)| i["default"].as_str().is_some_and(is_job_token)))
+}
+
+fn is_job_token(value: &str) -> bool {
+    let low = value.to_ascii_lowercase();
+    ["github.token", "gitea.token", "secrets.github_token", "secrets.gitea_token"]
+        .iter()
+        .any(|name| low.contains(name))
 }
 
 /// Whether the job hands its token to `./dev` as PLAN_TOKEN, the name `./dev ci` reads runs with, or to such an action.
-fn needs_actions(job: &Yaml) -> bool {
+fn needs_actions(doc: &Yaml, job: &Yaml) -> bool {
     let handed = |y: &Yaml| !y["env"]["PLAN_TOKEN"].is_badvalue();
     let steps = job["steps"].as_vec().map_or(&[][..], Vec::as_slice);
-    handed(job) || steps.iter().any(|s| handed(s) || s["uses"].as_str().is_some_and(reads_runs))
+    let action = |s: &Yaml| s["uses"].as_str().and_then(reads_runs) == Some(true);
+    handed(doc) || handed(job) || steps.iter().any(|s| handed(s) || action(s))
 }
 
 /// Everything that is wrong, each as `file job: what`.
@@ -80,11 +132,22 @@ fn findings(all: &BTreeMap<String, String>) -> Vec<String> {
         .collect();
     let mut out = Vec::new();
     for (file, doc) in &docs {
+        out.extend(block_faults(&doc["permissions"], true).into_iter().map(|f| format!("{file}: {f}")));
+        if has_merge_key(doc) {
+            out.push(format!("{file}: a YAML merge key (<<) is not read here: write out what it brings"));
+        }
         for (id, job) in doc["jobs"].as_hash().unwrap() {
             let at = format!("{file} {}", id.as_str().unwrap());
+            out.extend(block_faults(&job["permissions"], false).into_iter().map(|f| format!("{at}: {f}")));
+            if job["uses"].is_badvalue() && job["steps"].as_vec().is_none() {
+                out.push(format!("{at}: its steps cannot be read"));
+            }
             for s in job["steps"].as_vec().into_iter().flatten() {
-                let checkout = s["uses"].as_str().is_some_and(|u| u.starts_with("actions/checkout@"));
-                if checkout && s["with"]["persist-credentials"].as_bool() != Some(false) {
+                let uses = s["uses"].as_str().unwrap_or_default();
+                if (uses.is_empty() && !s["uses"].is_badvalue()) || reads_runs(uses).is_none() {
+                    out.push(format!("{at}: a shared action cannot be read: {uses}"));
+                }
+                if is_checkout(uses) && s["with"]["persist-credentials"].as_bool() != Some(false) {
                     out.push(format!(
                         "{at}: the checkout leaves the job's token on disk (persist-credentials: false)"
                     ));
@@ -94,11 +157,16 @@ fn findings(all: &BTreeMap<String, String>) -> Vec<String> {
                 out.push(format!("{at}: no permissions block"));
                 continue;
             };
-            if needs_actions(job) && has["actions"] == 0 {
+            if needs_actions(doc, job) && has["actions"] == 0 {
                 out.push(format!("{at}: reads runs without `actions: read`"));
             }
-            let called = job["uses"].as_str().and_then(|u| u.strip_prefix("./.gitea/workflows/"));
-            let Some(called) = called.map(|c| docs.get(&c.to_string()).expect("a called workflow is a file here")) else {
+            if job["uses"].is_badvalue() {
+                continue;
+            }
+            let uses = job["uses"].as_str().unwrap_or("?");
+            let called = uses.strip_prefix("./.gitea/workflows/").map(str::to_string);
+            let Some(called) = called.and_then(|c| docs.get(&c)) else {
+                out.push(format!("{at}: the rights of the called workflow cannot be read: {uses}"));
                 continue;
             };
             for (inner, asks) in called["jobs"].as_hash().unwrap() {
@@ -117,13 +185,11 @@ fn findings(all: &BTreeMap<String, String>) -> Vec<String> {
 
 fn real() -> BTreeMap<String, String> {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let templates = std::fs::read_dir(root.join(".gitea/workflow-templates"))
-        .unwrap()
-        .map(|e| e.unwrap());
-    let templates = templates.map(|e| {
-        let name = format!("template {}", e.file_name().to_string_lossy());
-        (name, std::fs::read_to_string(e.path()).unwrap())
-    });
+    let folder = root.join(".gitea/workflow-templates");
+    let mut templates = Vec::new();
+    yaml_below(&folder, &folder, &mut templates);
+    assert!(!templates.is_empty(), "no template was read: the scan is broken");
+    let templates = templates.into_iter().map(|(f, t)| (format!("template {f}"), t));
     workflows()
         .into_iter()
         .chain(templates)
@@ -184,6 +250,109 @@ fn each_fault_is_seen_in_the_real_workflows() {
     );
     let called = with("setup-windows-tests.yml", "\n  contents: read\n", "\n  contents: write\n");
     assert!(called.iter().any(|f| f.ends_with("releases: write")), "{called:?}");
+}
+
+/// What this file cannot read, or reads differently from Gitea, is a finding and never passed over. Each form stands once in a real workflow.
+#[test]
+fn an_unknown_form_is_a_finding() {
+    let with = |file: &str, from: &str, to: &str| {
+        let mut all = real();
+        let text = all.get_mut(file).unwrap();
+        assert!(text.contains(from), "{file}: the control's text is gone: {from}");
+        *text = text.replacen(from, to, 1);
+        findings(&all)
+    };
+    let top = "\npermissions:\n  contents: read\n";
+    let job = "\n  push_to_registry:\n";
+    let call = "    uses: ./.gitea/workflows/ci.yml\n";
+    let step = "      - name: Versions\n";
+    let checkout =
+        "actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n";
+    let commit = &checkout[..checkout.find(" #").unwrap()];
+    let mut missed = Vec::new();
+    for (file, from, to, says) in [
+        ("ci-image.yml", top, "\npermissions: write-all\n", "name the write right on the job"),
+        (
+            "ci-image.yml",
+            top,
+            "\npermissions:\n  contents: write\n",
+            "name the write right on the job",
+        ),
+        (
+            "ci-image.yml",
+            top,
+            "\npermissions:\n  contents: read\n  code: write\n",
+            "name the write right on the job",
+        ),
+        ("ci-image.yml", job, &format!("{job}    permissions: write-all\n"), "write-all"),
+        (
+            "ci-image.yml",
+            job,
+            &format!("{job}    permissions:\n"),
+            "a permissions block Gitea does not read",
+        ),
+        (
+            "ci-image.yml",
+            job,
+            &format!("{job}    permissions: [contents]\n"),
+            "a permissions block Gitea does not read",
+        ),
+        (
+            "ci-image.yml",
+            job,
+            &format!("{job}    permissions: {{ content: read }}\n"),
+            "content: read",
+        ),
+        (
+            "ci-image.yml",
+            job,
+            &format!("{job}    permissions: {{ contents: admin }}\n"),
+            "contents: admin",
+        ),
+        ("ci-image.yml", job, &format!("{job}    <<: {{ x: y }}\n"), "merge key"),
+        ("ci-image.yml", checkout, &format!("https://github.com/{commit}\n"), "on disk"),
+        (
+            "ci-image.yml",
+            checkout,
+            &format!("{}\n", commit.replace("actions/checkout", "Actions/Checkout")),
+            "on disk",
+        ),
+        (
+            "ci-image.yml",
+            checkout,
+            &format!("https://gitea.com/{}\n", commit.replace("checkout@", "checkout.git@")),
+            "on disk",
+        ),
+        (
+            "ci-image.yml",
+            step,
+            &format!("      - uses: ./tools/not-there\n{step}"),
+            "cannot be read: ./tools/not-there",
+        ),
+        (
+            "dyno-release.yml",
+            call,
+            "    uses: someone/flows/.gitea/workflows/x.yml@v1\n",
+            "called workflow cannot be read",
+        ),
+        (
+            "dyno-release.yml",
+            call,
+            "    uses: ./.gitea/workflows/not-there.yml\n",
+            "called workflow cannot be read",
+        ),
+        ("dyno-release.yml", call, "    uses: [x]\n", "called workflow cannot be read"),
+    ] {
+        let found = findings_of(with(file, from, to), file);
+        if !found.iter().any(|f| f.contains(says)) {
+            missed.push(format!("{to:?} should say {says:?}: {found:?}"));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+fn findings_of(found: Vec<String>, file: &str) -> Vec<String> {
+    found.into_iter().filter(|f| f.starts_with(file)).collect()
 }
 
 #[test]

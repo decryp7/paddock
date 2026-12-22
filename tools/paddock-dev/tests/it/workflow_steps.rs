@@ -11,22 +11,18 @@
 use std::path::{Path, PathBuf};
 use yaml_rust2::{Yaml, YamlLoader};
 
+/// Every workflow with its path below the folder: `ci.yml`, `sub/x.yml`.
 pub(crate) fn workflows() -> Vec<(String, String)> {
     let root: PathBuf = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let dir = root.join(".gitea/workflows");
-    let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| is_yaml(p))
-        .map(|p| {
-            (
-                p.file_name().unwrap().to_string_lossy().into_owned(),
-                std::fs::read_to_string(&p).unwrap(),
-            )
-        })
-        .collect();
-    out.sort();
+    let out = workflows_in(&root.join(".gitea/workflows"));
     assert!(out.len() > 5, "the scan found only {} workflows: it is broken", out.len());
+    out
+}
+
+fn workflows_in(dir: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    yaml_below(dir, dir, &mut out);
+    out.sort();
     out
 }
 
@@ -242,6 +238,19 @@ fn the_control_sees_every_spelling_of_an_unpacking_download() {
     assert_eq!(unpacking_downloads(&action), 2);
     let reused = format!("jobs:\n  a:\n    uses: someone/flows/.gitea/workflows/artifacts.yml@{pinned}\n");
     assert_eq!(unpacking_downloads(&reused), 1);
+}
+
+/// Gitea lists the folder with everything below it (ListWorkflows, modules/actions/workflows.go, v28.5.0).
+#[test]
+fn a_workflow_in_a_folder_below_is_read_too() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sub/deeper")).unwrap();
+    for file in ["a.yml", "sub/b.yaml", "sub/deeper/c.yml", "sub/notes.md"] {
+        std::fs::write(dir.path().join(file), "jobs: {}\n").unwrap();
+    }
+    let found = workflows_in(dir.path());
+    let names: Vec<&str> = found.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(names, ["a.yml", "sub/b.yaml", "sub/deeper/c.yml"]);
 }
 
 #[test]
