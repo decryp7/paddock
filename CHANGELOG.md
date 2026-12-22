@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The nightly tests no demo app (decision 907 of 2026-12-22)
+
+- `nightly_demos = false` in `docs/ci-active-apps.toml`: the nightly plans the foundation and the active apps only. The demos run in
+  `weekly-apps.yml` and in a landing that reaches them.
+
 ### `paddock-dev`: `ci fix-items --weekly`, and a week in which nothing ran is not measured (decision 892 of 2026-12-22)
 
 - `./dev ci fix-items --weekly` finds this week's scheduled runs of `weekly-apps.yml` and `debrief.yml` itself and files one fix item per red
