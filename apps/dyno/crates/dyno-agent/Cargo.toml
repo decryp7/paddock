@@ -57,7 +57,7 @@ sha2 = "0.10"
 # The saved disk maps' chunks (D3, ADR 0029): deflate level 1, on the same Rust zlib-rs back end as the diagnostics zip.
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 # The downloaded geo databases (DB-IP Country and ASN Lite, CC-BY-4.0): ISC; read into memory, never mapped (ADR 0031 D10).
-maxminddb = "0.27"
+maxminddb = "0.33"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
