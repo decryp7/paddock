@@ -3,6 +3,45 @@
 /// An answer, or why there is none.
 pub type Seen<T> = Result<T, String>;
 
+/// A branch with commits that are not on the main branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    /// Its name, without the server's.
+    pub name: String,
+    /// The time of its last commit, in seconds since the Unix epoch.
+    pub last: i64,
+}
+
+/// One line of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    /// The file's path.
+    pub file: String,
+    /// Its number, from 1.
+    pub line: usize,
+    /// Its text.
+    pub text: String,
+}
+
+/// A whole text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text {
+    /// Its name, as a person can open it.
+    pub file: String,
+    /// Its content.
+    pub text: String,
+}
+
+/// What there is about one decision record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Record {
+    /// Its text and the texts that amend it, on the main branch.
+    pub files: Vec<String>,
+    /// The branches whose commits touch them and are not on the main branch, each with its last such commit. A commit that several
+    /// branches hold names only one of them.
+    pub branches: Vec<(String, String)>,
+}
+
 /// The one port to the outside. Every question is answered "not connected" until an adapter answers it.
 pub trait Sight {
     /// The branches that a worktree on this machine has checked out.
@@ -17,6 +56,33 @@ pub trait Sight {
 
     /// Whether the clearance of `head` still holds for `branch`: it is at that commit, or at a pure merge of the main branch into it.
     fn holds(&self, _branch: &str, _head: &str) -> Seen<bool> {
+        not_connected()
+    }
+
+    /// The branches, on this machine and on the server, with commits that are not on the main branch.
+    fn branches(&self) -> Seen<Vec<Branch>> {
+        not_connected()
+    }
+
+    /// Those of `branches` that hold a change the main branch does not have, judged by content: a commit that is there under another
+    /// number does not count.
+    fn unmerged(&self, _branches: &[String]) -> Seen<Vec<String>> {
+        not_connected()
+    }
+
+    /// The lines of the project's files, on the main branch, that hold one of `words` (in upper or lower case). `not_in` are paths, or
+    /// patterns of paths, that are left out.
+    fn lines_with(&self, _words: &[String], _not_in: &[String]) -> Seen<Vec<Line>> {
+        not_connected()
+    }
+
+    /// The texts of the decision records below `folders`, on the main branch.
+    fn records(&self, _folders: &[String]) -> Seen<Vec<Text>> {
+        not_connected()
+    }
+
+    /// The texts below `folder` whose name is `key` or begins with it and a dash, and the branches that change them.
+    fn record(&self, _folder: &str, _key: &str) -> Seen<Record> {
         not_connected()
     }
 

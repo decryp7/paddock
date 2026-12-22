@@ -381,6 +381,46 @@ fn a_commit_that_fails_puts_the_files_back() {
     add(&store, "second").unwrap();
 }
 
+/// An editor saves while git works on the commit, and the commit fails: what the person saved stays, and he is told of it.
+#[test]
+fn a_save_by_hand_during_a_commit_that_fails_stays() {
+    let (place, store) = Place::with_roadmap();
+    add(&store, "first").unwrap();
+    let done = place.text(DONE_FILE);
+    std::fs::write(
+        place.file(".git/edited"),
+        place.text(OPEN_FILE).replace("\"first\"", "\"by hand\""),
+    )
+    .unwrap();
+    let hook = place.file(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!("#!/bin/sh\ncp .git/edited {OPEN_FILE}\nexit 1\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let close = |store: &Store| {
+        store.write("done 1", &now(), &mut |_| (), |m, _| {
+            m.done(1, "seen", &now()).map(|said| vec![said])
+        })
+    };
+    let no = close(&store).unwrap_err().to_string();
+    assert!(
+        no.contains(OPEN_FILE) && no.contains("stays as it was saved"),
+        "{no}"
+    );
+    assert!(place.text(OPEN_FILE).contains("\"by hand\""));
+    assert_eq!(place.text(DONE_FILE), done, "the other file is taken back");
+    std::fs::remove_file(&hook).unwrap();
+    close(&store).unwrap();
+    assert!(place.text(DONE_FILE).contains("\"by hand\""));
+}
+
 /// The way of one card through the files, with the review place given on by itself.
 #[test]
 fn a_card_goes_from_next_to_done_and_the_ready_one_follows_into_review() {

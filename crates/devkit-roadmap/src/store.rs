@@ -8,6 +8,7 @@ use crate::entry::Entry;
 use crate::format::{Problem, parse, render};
 use crate::roadmap::{Refusal, Roadmap};
 use crate::settings::Settings;
+use crate::sight::Text;
 use crate::time::Now;
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use paddock_proc::{Limits, Outcome};
@@ -26,6 +27,9 @@ pub const DONE_FILE: &str = "roadmap-done.toml";
 pub const SETTINGS_FILE: &str = "settings.toml";
 /// The folder of the long texts, one `<number>.md` for an entry.
 pub const NOTES_FOLDER: &str = "notes";
+
+/// The biggest text that is searched, in bytes.
+const LONGEST_NOTE: u64 = 8 << 20;
 
 /// The longest one local git command may run.
 const GIT_LIMIT: Duration = Duration::from_secs(60);
@@ -372,6 +376,55 @@ impl Store {
         read_file(&self.folder.join(NOTES_FOLDER).join(format!("{id}.md")))
     }
 
+    /// The texts to search beside the entries: the files `*.md` and `*.txt` in the folder of the long notes and in each of `more` (from
+    /// this folder, or a whole path), without the folders below them. Second, what was not read.
+    pub fn notes(&self, more: &[PathBuf]) -> (Vec<Text>, Vec<String>) {
+        let (mut texts, mut unread) = (Vec::new(), Vec::new());
+        let mut folders = vec![PathBuf::from(NOTES_FOLDER)];
+        for folder in more {
+            if !folders.contains(folder) {
+                folders.push(folder.clone());
+            }
+        }
+        for name in folders {
+            let folder = self.folder.join(&name);
+            let items = match std::fs::read_dir(&folder) {
+                Ok(items) => items,
+                // No entry has a long note yet.
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        && name == Path::new(NOTES_FOLDER) =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    unread.push(format!("notes in {} ({e})", folder.display()));
+                    continue;
+                }
+            };
+            let mut files: Vec<PathBuf> = items
+                .flatten()
+                .map(|i| i.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "md" || x == "txt") && p.is_file())
+                .collect();
+            files.sort();
+            for path in files {
+                let file = path.strip_prefix(&self.folder).unwrap_or(&path);
+                let file = file.to_string_lossy().replace('\\', "/");
+                match std::fs::metadata(&path).map(|m| m.len()) {
+                    Ok(size) if size > LONGEST_NOTE => {
+                        unread.push(format!("{file} (over {} MB)", LONGEST_NOTE >> 20))
+                    }
+                    _ => match read_file(&path) {
+                        Ok(text) => texts.extend(text.map(|text| Text { file, text })),
+                        Err(e) => unread.push(format!("{file} ({e})")),
+                    },
+                }
+            }
+        }
+        (texts, unread)
+    }
+
     /// Pushes what is not on the server yet, when the folder is the top of its own repository ([`Push::Shared`] else). A push that fails is no error of the change: it says how many changes wait.
     pub fn push(&self) -> Push {
         let waiting = self.waiting();
@@ -593,32 +646,31 @@ impl Store {
         Ok(parts.join(", "))
     }
 
-    /// Replaces the two files and commits them. When the commit fails, the files are put back as they were in `before`.
+    /// Replaces the two files and commits them. When that fails, what this command wrote is taken back; a file that someone saved by hand
+    /// meanwhile stays as he saved it.
     fn replace(&self, map: &Roadmap, before: &Texts, what: &str) -> Result<(), Error> {
-        let write = |name: &str, text: &str| {
-            paddock_env::write_atomic(&self.folder.join(name), text.as_bytes(), false).map_err(
-                |e| {
-                    failed(
-                        format!("{name} cannot be written: {e}"),
-                        "Make room or give the right to write, then run it again.",
-                    )
-                },
-            )
-        };
+        let (open, done) = (render(map.open()), render(map.finished()));
         // The finished ones first: if the machine stops between the two, an entry is there twice, which the next command names, and
         // never gone.
-        let made = write(DONE_FILE, &render(map.finished()))
-            .and_then(|()| write(OPEN_FILE, &render(map.open())))
+        let made = self
+            .swap(DONE_FILE, before.done.as_deref(), Some(&done))
+            .and_then(|()| self.swap(OPEN_FILE, before.open.as_deref(), Some(&open)))
             .and_then(|()| self.commit(&[OPEN_FILE.into(), DONE_FILE.into()], what, false));
-        if made.is_err() {
-            for (name, text) in [(DONE_FILE, &before.done), (OPEN_FILE, &before.open)] {
-                let back = match text {
-                    Some(text) => write(name, text),
-                    None => std::fs::remove_file(self.folder.join(name)).map_err(|e| {
-                        failed(format!("{name} cannot be removed: {e}"), "Remove it.")
-                    }),
-                };
-                if let Err(e) = back {
+        let Err(why) = made else { return Ok(()) };
+        let mut kept = Vec::new();
+        for (name, old, new) in [
+            (DONE_FILE, before.done.as_deref(), done.as_str()),
+            (OPEN_FILE, before.open.as_deref(), open.as_str()),
+        ] {
+            match self.swap(name, Some(new), old) {
+                Ok(()) => {}
+                // It was not reached, or someone saved it: then his text is the newer one.
+                Err(Error::Busy(_)) => {
+                    if read_file(&self.folder.join(name))?.as_deref() != old {
+                        kept.push(name);
+                    }
+                }
+                Err(e) => {
                     return Err(failed(
                         format!(
                             "The change was not committed, and {name} could not be put back ({e})"
@@ -628,7 +680,38 @@ impl Store {
                 }
             }
         }
-        made
+        if kept.is_empty() {
+            return Err(why);
+        }
+        Err(failed(
+            format!(
+                "The change was not made ({why}), and {} was saved by hand meanwhile and stays as it was saved",
+                kept.join(" and ")
+            ),
+            "Look at `git diff` in the folder, then run it again.",
+        ))
+    }
+
+    /// Writes `new` over the file `name` (`None` removes it) when it still holds `old`; else someone saved it by hand, and it stays.
+    fn swap(&self, name: &str, old: Option<&str>, new: Option<&str>) -> Result<(), Error> {
+        let path = self.folder.join(name);
+        if read_file(&path)?.as_deref() != old {
+            return Err(Error::Busy(
+                "Someone saved the files by hand at this moment".into(),
+            ));
+        }
+        let done = match new {
+            Some(text) => {
+                paddock_env::write_atomic(&path, text.as_bytes(), false).map_err(|e| e.to_string())
+            }
+            None => std::fs::remove_file(&path).map_err(|e| e.to_string()),
+        };
+        done.map_err(|e| {
+            failed(
+                format!("{name} cannot be written: {e}"),
+                "Make room or give the right to write, then run it again.",
+            )
+        })
     }
 
     /// Commits exactly `files`, whatever else is staged in the repository. `even_empty`: also when they are as in the last commit, which

@@ -78,7 +78,7 @@ pub enum Kind {
     Work,
     /// Something a person decided; it names its source.
     Decision,
-    /// Something a person is asked. It is read and kept; no command makes one yet.
+    /// Something a person is asked; it is open until an entry answers it.
     Question,
 }
 

@@ -119,6 +119,7 @@ mod queued_wait_lint;
 mod recorded;
 mod release_isolation;
 mod repo_graph_net;
+mod roadmap_sample;
 mod role_single_reader;
 mod rules_number;
 mod run_test_workflow;

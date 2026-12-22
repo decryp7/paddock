@@ -8,17 +8,21 @@
 //! - A roadmap that cannot be written never stops a worktree or a landing: it is said on standard error and the work goes on.
 
 use crate::git::Git;
-use crate::land_hold::{self, Landing as Hold};
 use crate::worktree::REMOTE_MAIN;
-use crate::worktree::git::{Repo, git_at, worktrees};
+use crate::worktree::git::{Repo, git_at};
 use devkit_roadmap::{
-    Entry, Error, Fields, Now, OPEN_FILE, Push, Refusal, Roadmap, Seen, Settings, Sight, StartAs, State, Store, warnings,
+    Entry, Error, Fields, Now, OPEN_FILE, Push, Refusal, Roadmap, Settings, Sight, StartAs, State, Store, about_record, idle,
 };
 use paddock_cli::CliError;
 use std::path::{Path, PathBuf};
 
+mod machine;
+pub use machine::Machine;
+
 /// The git setting that names the folder.
 pub const SETTING: &str = "devkit.roadmap";
+/// The git setting that names folders with notes on this machine, one value for each.
+pub const NOTES: &str = "devkit.notes";
 /// The folder in the main checkout when the setting is not there.
 pub const FOLDER: &str = "roadmap";
 
@@ -70,56 +74,9 @@ pub fn typed(text: &str) -> String {
     text.replace("`roadmap ", "`./dev roadmap ")
 }
 
-/// What this machine sees of a repository without the landing's own code.
-pub struct Machine {
-    /// The repository.
-    pub repo: Repo,
-}
-
-impl Sight for Machine {
-    fn worktrees(&self) -> Seen<Vec<String>> {
-        let all = worktrees(&self.repo).map_err(|e| e.to_string())?;
-        Ok(all.into_iter().filter(|w| !w.prunable).filter_map(|w| w.branch).collect())
-    }
-
-    fn landing(&self) -> Seen<Option<String>> {
-        match land_hold::probe(&self.repo.primary) {
-            Hold::None => Ok(None),
-            Hold::Running(who) => Ok(Some(who)),
-            Hold::Unreadable(why) => Err(why),
-        }
-    }
-
-    fn land_command(&self, branch: &str) -> String {
-        format!("./dev land {branch}")
-    }
-
-    fn facts(&self) -> Vec<String> {
-        let git = self.repo.git();
-        let mut facts = Vec::new();
-        if let Ok(main) = git.text(&["rev-parse", "--short=10", "--verify", "--quiet", REMOTE_MAIN]) {
-            facts.push(format!("main {}", main.trim()));
-        }
-        let read = std::fs::metadata(self.repo.common_dir.join("FETCH_HEAD")).and_then(|m| m.modified());
-        let clock = paddock_env::clock::SystemClock;
-        facts.push(
-            match read.map(|at| clock.system_time().duration_since(at).unwrap_or_default().as_secs() / 60) {
-                Ok(minutes @ 0..=119) => format!("server last read {minutes} min ago"),
-                Ok(minutes) => format!("server last read {} h ago", minutes / 60),
-                Err(_) => "server never read".into(),
-            },
-        );
-        facts
-    }
-
-    fn unread(&self) -> Vec<String> {
-        vec!["CI".into(), "the texts of the ADRs".into()]
-    }
-}
-
 /// Pushes what the last changes left, and says in lines what a person must know after a write: a push that did not go through and
 /// cleared work that lies still.
-pub fn after_write(store: &Store, map: &Roadmap, settings: &Settings, sight: &dyn Sight) -> Vec<String> {
+pub fn after_write(store: &Store, map: &Roadmap, sight: &dyn Sight) -> Vec<String> {
     let mut lines = Vec::new();
     let push = store.push();
     match push {
@@ -127,13 +84,22 @@ pub fn after_write(store: &Store, map: &Roadmap, settings: &Settings, sight: &dy
         Push::Shared => lines.push(format!("roadmap: {}", push.text(store.folder()))),
         Push::Done | Push::NoServer => {}
     }
-    let (found, _) = warnings(map, settings, sight);
-    lines.extend(
-        found
-            .iter()
-            .filter(|w| w.rule == "cleared")
-            .map(|w| format!("::warning::roadmap: {}", typed(&w.text))),
-    );
+    let (found, _) = idle(map, sight);
+    lines.extend(found.iter().map(|w| format!("::warning::roadmap: {}", typed(&w.text))));
+    lines
+}
+
+/// What is there about the decision records of entry `id`: other entries, the texts, and the branches nobody should overlook before work
+/// on it starts.
+pub fn records_of(map: &Roadmap, settings: &Settings, sight: &dyn Sight, id: u32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for record in map.get(id).map(|e| e.adr.as_slice()).unwrap_or_default() {
+        // per-item: one log for each record the entry names, a handful at most
+        match about_record(map, settings, sight, record) {
+            Ok(about) => lines.extend(about.into_iter().filter(|l| !lines.contains(l)).collect::<Vec<_>>()),
+            Err(why) => lines.push(format!("{}. {}", why.why, why.next)),
+        }
+    }
     lines
 }
 
@@ -190,7 +156,10 @@ pub fn before_add(repo: &Repo, branch: &str, owner: &str, named: Named<'_>, now:
     let start = |map: &mut Roadmap, settings: &Settings, before: &mut Option<Entry>| -> Result<Vec<String>, Refusal> {
         let id = match named.entry {
             Some(id) => id,
-            None => match map.by_branch(branch)? {
+            None => match map.by_branch(branch).map_err(|several| Refusal {
+                next: format!("Name the one you mean with `--entry <number>`. {}", several.next),
+                ..several
+            })? {
                 Some(id) => id,
                 None => {
                     let fields = Fields {
@@ -249,7 +218,8 @@ impl Started {
     /// The worktree is there: what to print beside it.
     pub fn made(self, sight: &dyn Sight) -> Vec<String> {
         let mut lines: Vec<String> = self.lines.iter().map(|l| format!("roadmap: {}", typed(l))).collect();
-        lines.extend(after_write(&self.store, &self.after.0, &self.after.1, sight));
+        lines.extend(records_of(&self.after.0, &self.after.1, sight, self.before.id));
+        lines.extend(after_write(&self.store, &self.after.0, sight));
         lines
     }
 
@@ -333,7 +303,7 @@ pub fn after_drop(repo: &Repo, held: &Held, now: &Now, sight: &dyn Sight) -> Vec
     match written {
         Ok(w) => {
             let mut lines: Vec<String> = w.said.iter().map(|l| format!("roadmap: {}", typed(l))).collect();
-            lines.extend(after_write(&store, &w.snapshot.roadmap, &w.snapshot.settings, sight));
+            lines.extend(after_write(&store, &w.snapshot.roadmap, sight));
             lines
         }
         Err(e) => vec![goes_on("the drop", &told(e))],

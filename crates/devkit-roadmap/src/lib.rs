@@ -6,7 +6,8 @@
 //! - [`Stand`]: one table of where an entry can stand and what brings it on, so that no state is a dead end.
 //! - [`Store`]: the folder with the two files. A write takes one lock, reads, makes one change, checks everything, replaces the files,
 //!   commits, lets go and then pushes. A hand edit is committed first, by itself; a broken one is named and nothing is written.
-//! - [`Sight`]: what the machine and the repository know (live worktrees, a landing that runs, a commit that still holds). Every
+//! - [`find`] and [`Roadmap::ask`]: the search before a question goes to a person, and the question.
+//! - [`Sight`]: what the machine and the repository know (live worktrees, branches, files, a landing that runs, a commit that still holds). Every
 //!   question is optional: one that nobody answers is printed as "not measured", never taken as "all is well".
 //! - [`overview`] and [`warnings`]: the one page and what is wrong on it.
 //!
@@ -14,7 +15,9 @@
 //! The format of the files is described in `FORMAT.md` beside this crate's manifest.
 
 mod changes;
+mod ends;
 mod entry;
+mod find;
 mod format;
 mod roadmap;
 mod settings;
@@ -22,19 +25,21 @@ mod sight;
 mod store;
 mod time;
 mod view;
+mod watch;
 mod ways;
 
 pub use changes::{Clearance, Fields, Landing, StartAs};
 pub use entry::{Cleared, Entry, Kind, State};
+pub use find::{Found, Hit, about_record, find};
 pub use format::{FORMAT, Problem, parse, parse_new, render};
 pub use roadmap::{Fault, NOTE_MAX, Refusal, Roadmap};
-pub use settings::{Limits, Settings};
-pub use sight::{Blind, Seen, Sight};
+pub use settings::{Dates, Days, Limits, Settings};
+pub use sight::{Blind, Branch, Line, Record, Seen, Sight, Text};
 pub use store::{
     DONE_FILE, Error, NOTES_FOLDER, OPEN_FILE, Push, SETTINGS_FILE, Snapshot, Store, Written,
 };
 pub use time::Now;
 /// A date or a moment as the files hold it.
 pub use toml::value::Datetime;
-pub use view::{Filter, Overview, Warning, overview, show, warnings};
+pub use view::{Filter, Overview, Warning, idle, overview, show, warnings};
 pub use ways::{Stand, Way};

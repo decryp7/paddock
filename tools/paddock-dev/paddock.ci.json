@@ -46,6 +46,10 @@
         "reason": "called by host-runner production code (ci_run, ci_setup_rust) inside a folder that is otherwise dev-Mac only, so it is tested on every host (docs/research/2026-11-22-os-scoped-tests.md section 1)"
       },
       {
+        "name": "roadmap_sample::",
+        "reason": "the roadmap runs on every system a project is developed on (its files, its git calls and its lock), and no OS signal in the test says so (design of 2026-12-22, section 9)"
+      },
+      {
         "name": "safe_remove_lint::",
         "reason": "host-runner production code of the CI kit: it runs on every runner, and no OS signal in the module says so (docs/research/2026-11-22-os-scoped-tests.md section 1)"
       },

@@ -3,7 +3,10 @@ use crate::land::{self, Ended, Ports};
 use crate::roadmap::{self as own, Machine};
 use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::Repo;
-use devkit_roadmap::{Fields, Filter, Landing, Now, Refusal, Roadmap, Seen, Settings, Sight, Snapshot, Store, Written, overview};
+use devkit_roadmap::{
+    Branch, Fields, Filter, Found, Landing, Line, Now, Record, Refusal, Roadmap, Seen, Settings, Sight, Snapshot, Store, Text, Written,
+    find, overview,
+};
 use paddock_cli::{CliError, Report};
 use std::path::PathBuf;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
@@ -31,11 +34,14 @@ pub(crate) struct Args {
 // `Sub` (one variant per module of this folder) and `Sub::run` are written by build.rs from the file names: a new command is a new file.
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod add;
+mod answered;
+mod ask;
 mod back;
 mod check;
 mod cleared;
 mod done;
 mod edit;
+mod find;
 mod hand_back;
 mod init;
 mod move_;
@@ -218,6 +224,26 @@ impl Sight for Eyes {
         .merges_cleared(&at, head, &main, branch)
     }
 
+    fn branches(&self) -> Seen<Vec<Branch>> {
+        self.machine.branches()
+    }
+
+    fn unmerged(&self, branches: &[String]) -> Seen<Vec<String>> {
+        self.machine.unmerged(branches)
+    }
+
+    fn lines_with(&self, words: &[String], not_in: &[String]) -> Seen<Vec<Line>> {
+        self.machine.lines_with(words, not_in)
+    }
+
+    fn records(&self, folders: &[String]) -> Seen<Vec<Text>> {
+        self.machine.records(folders)
+    }
+
+    fn record(&self, folder: &str, key: &str) -> Seen<Record> {
+        self.machine.record(folder, key)
+    }
+
     fn land_command(&self, branch: &str) -> String {
         self.machine.land_command(branch)
     }
@@ -254,7 +280,9 @@ impl Here {
     pub(crate) fn of(repo: Repo, store: Store) -> Result<Here, CliError> {
         Ok(Here {
             store,
-            sight: Eyes { machine: Machine { repo } },
+            sight: Eyes {
+                machine: Machine::new(repo),
+            },
             now: own::now()?,
         })
     }
@@ -286,6 +314,38 @@ impl Here {
                 Ok(seen)
             }
         }
+    }
+
+    /// What is written down about `question` in the entries, the decision records and the notes, and what could not be read.
+    pub(super) fn search(&self, seen: &Snapshot, question: &str) -> Result<(Found, Vec<String>), CliError> {
+        let mut unread = Vec::new();
+        let mut texts = Vec::new();
+        let folders: Vec<String> = seen.settings.adr.values().cloned().collect();
+        if !folders.is_empty() {
+            match self.sight.records(&folders) {
+                Ok(records) => texts.extend(records),
+                Err(why) => unread.push(format!("decision records ({why})")),
+            }
+        }
+        let set = self
+            .sight
+            .machine
+            .repo
+            .git()
+            .text(&["config", "--type=path", "--get-all", own::NOTES]);
+        let more: Vec<PathBuf> = seen
+            .settings
+            .notes
+            .iter()
+            .map(String::as_str)
+            .chain(set.as_deref().unwrap_or_default().lines())
+            .map(PathBuf::from)
+            .collect();
+        let (notes, missing) = self.store.notes(&more);
+        texts.extend(notes);
+        unread.extend(missing);
+        let found = find(&seen.roadmap, &texts, question).map_err(own::refused)?;
+        Ok((found, unread))
     }
 
     fn landings(&self) -> Result<Vec<Landing>, CliError> {
@@ -332,7 +392,7 @@ impl Here {
     }
 
     pub(super) fn report(&self, w: &Written) -> Report {
-        let after = own::after_write(&self.store, &w.snapshot.roadmap, &w.snapshot.settings, &self.sight);
+        let after = own::after_write(&self.store, &w.snapshot.roadmap, &self.sight);
         let said: Vec<String> = w.said.iter().map(|l| own::typed(l)).collect();
         let text: Vec<&str> = said.iter().chain(&after).map(String::as_str).collect();
         Report::new(
@@ -356,7 +416,7 @@ impl Here {
                 Ok(said)
             })
             .map_err(own::told)?;
-        let after = own::after_write(&self.store, &w.snapshot.roadmap, &w.snapshot.settings, &self.sight);
+        let after = own::after_write(&self.store, &w.snapshot.roadmap, &self.sight);
         Ok(w.said.iter().map(|l| format!("roadmap: {}", own::typed(l))).chain(after).collect())
     }
 }
@@ -385,6 +445,25 @@ fn not_landed(ended: &[Ended]) -> Vec<(String, String)> {
             Ended::Landed { .. } | Ended::AlreadyLanded { .. } | Ended::Planned { .. } => None,
         })
         .collect()
+}
+
+/// The hits of a search as data.
+pub(super) fn hits(found: &Found, unread: &[String]) -> serde_json::Value {
+    let hits: Vec<serde_json::Value> = found
+        .hits
+        .iter()
+        .map(|h| serde_json::json!({"place": h.place, "day": h.day, "words": h.has, "wording": h.wording}))
+        .collect();
+    serde_json::json!({"words": found.words, "hits": hits, "more": found.more, "not_measured": unread})
+}
+
+/// `text`, and what could not be read, which is never "not there".
+pub(super) fn with_unread(text: String, unread: &[String]) -> String {
+    if unread.is_empty() {
+        text
+    } else {
+        format!("{text}\nnot measured: {}", unread.join(", "))
+    }
 }
 
 /// The repository the command runs in.
