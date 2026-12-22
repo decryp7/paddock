@@ -260,7 +260,7 @@ fn the_summary_counts_inactive_rows_apart_and_never_as_passed() {
         .filter(|(_, r)| r.reason().starts_with(&inactive_label()))
         .collect();
     let (_, run) = super::super::outcome::fold(&only, &test_subject());
-    assert!(!super::super::outcome::leaves_record(&run), "{run:?}");
+    assert!(!super::super::outcome::leaves_record(&run, &only), "{run:?}");
     // Positive control: with every app active nothing is counted inactive.
     let all = run_all(&plan_gates(&plan(), &change(FILES), &facts()), &Fake::default());
     assert_eq!(render("h", &all).data["inactive"], json!(0));

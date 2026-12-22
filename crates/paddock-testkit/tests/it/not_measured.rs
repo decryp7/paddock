@@ -50,6 +50,7 @@ fn the_macro_returns_from_the_test_at_once_and_records_the_caller_package() {
     let f = d.path().join(FILE_NAME);
     let mut env = paddock_testkit::env_lock();
     env.set(paddock_env::not_measured::VAR, &f);
+    env.set(paddock_env::not_measured::GROUP_VAR, "real-browser");
     let reached = std::cell::Cell::new(true);
     inner(&reached);
     drop(env);
@@ -57,6 +58,10 @@ fn the_macro_returns_from_the_test_at_once_and_records_the_caller_package() {
     let got = read(&f).unwrap();
     assert_eq!(got.records.len(), 1, "{got:?}");
     assert_eq!(got.records[0].package, "paddock-testkit");
+    assert_eq!(
+        got.records[0].group, "real-browser",
+        "the group nextest ran the test in"
+    );
     assert_eq!(
         got.records[0].next,
         paddock_testkit::not_measured::DEFAULT_NEXT

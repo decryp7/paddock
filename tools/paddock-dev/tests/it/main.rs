@@ -4,6 +4,7 @@
 mod append_merge;
 mod audit_npm;
 mod benchmarks_merge;
+mod browser_tests_in_ci;
 mod build_cost;
 mod build_env;
 mod build_jobs;

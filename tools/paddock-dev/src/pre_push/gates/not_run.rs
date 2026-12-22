@@ -28,6 +28,10 @@ pub const NOT_RUN: &[(&str, &str)] = &[
         "CI-owned: the Linux jobs on the Linux runner; no VM or container starts on this Mac (user, 2026-11-26)",
     ),
     (
+        "the real-browser tests of crates/ when no test browser is given (CHROMIUM_TEST_PATH)",
+        "CI-owned: ci.yml's crate jobs run them on Linux, macOS and Windows and fail without the browser; a local run installs none (ER-14). The `tests crates` row names the ones it left",
+    ),
+    (
         "Clippy and the Windows lint of workspaces reached only through dependencies",
         "CI covers them (ER-9 overlap); only workspaces with a changed file of their own are linted here",
     ),

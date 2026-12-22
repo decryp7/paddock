@@ -3,10 +3,10 @@
 //! nextest has no "not measured" state: a test that returns early with a `NOT MEASURED` line passes. A gate that wants to know sets
 //! [`VAR`] to a file for the run (the push gate's host-test rows, `ci test-cache run`); a test that cannot measure appends one JSON
 //! line to it through `paddock_testkit::not_measured` (the writer, [`append`]); the gate reads the file after nextest ends
-//! ([`read`]) and reports the row `not measured`, never passed. One declared format, written and read here (ER-42, ER-22), after the
+//! ([`read`]) and reports the row `not measured`, never passed (a push without a test browser leaves the `real-browser` group's tests to CI: rule 109). One declared format, written and read here (ER-42, ER-22), after the
 //! queue status channel of `paddock_throttle::status` (`THROTTLE_STATUS_FILE`).
 //!
-//! A line is `{"test":..,"package":..,"reason":..,"next":..}`. A line that cannot be understood is counted ([`Read::unreadable`]),
+//! A line is `{"test":..,"package":..,"reason":..,"next":..,"group":..}`. A line that cannot be understood is counted ([`Read::unreadable`]),
 //! never guessed at; a file that exists but cannot be read is an error to its reader, which treats the run as not measured.
 
 use serde_json::{Value, json};
@@ -19,6 +19,9 @@ pub const VAR: &str = "PADDOCK_NOT_MEASURED_FILE";
 /// The file name a gate gives a run inside its run folder.
 pub const FILE_NAME: &str = "not-measured.jsonl";
 
+/// The variable nextest names a running test's group in.
+pub const GROUP_VAR: &str = "NEXTEST_TEST_GROUP";
+
 /// One test that could not measure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
@@ -30,13 +33,15 @@ pub struct Record {
     pub reason: String,
     /// What to do so the next run measures.
     pub next: String,
+    /// The nextest test group the test ran in ([`GROUP_VAR`]: the workspace's `.config/nextest.toml` puts it there); empty when unknown.
+    pub group: String,
 }
 
 impl Record {
     /// The one line of the file for this record (no newline).
     #[must_use]
     pub fn line(&self) -> String {
-        json!({"test": self.test, "package": self.package, "reason": self.reason, "next": self.next}).to_string()
+        json!({"test": self.test, "package": self.package, "reason": self.reason, "next": self.next, "group": self.group}).to_string()
     }
 
     /// The record a line holds, or `None` for a line of no known shape.
@@ -48,6 +53,7 @@ impl Record {
             package: v["package"].as_str().unwrap_or_default().to_string(),
             reason: v["reason"].as_str()?.to_string(),
             next: v["next"].as_str().unwrap_or_default().to_string(),
+            group: v["group"].as_str().unwrap_or_default().to_string(),
         })
     }
 }
@@ -160,6 +166,7 @@ mod tests {
             package: package.into(),
             reason: "no browser".into(),
             next: "install it".into(),
+            group: "real-browser".into(),
         }
     }
 
@@ -170,6 +177,7 @@ mod tests {
             package: "p".into(),
             reason: "has \"quotes\"\nand a newline".into(),
             next: String::new(),
+            group: String::new(),
         };
         assert!(!r.line().contains('\n'));
         assert_eq!(Record::parse(&r.line()), Some(r));

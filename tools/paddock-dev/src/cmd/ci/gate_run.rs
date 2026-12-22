@@ -276,6 +276,8 @@ mod tests {
             package: "p".into(),
             reason: "no browser".into(),
             next: "install it".into(),
+            // A CI runner's row stays strict: a browser test that did not run there ran nowhere (`exec::unmeasured_by_file`).
+            group: "real-browser".into(),
         };
         std::fs::write(&file, format!("{}\n", rec.line())).unwrap();
         let e = ended_from(Some(0), &file, "");
