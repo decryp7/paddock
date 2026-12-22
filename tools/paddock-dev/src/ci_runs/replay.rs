@@ -307,6 +307,19 @@ const SHAPES: &[Shape] = &[
         why: "a lockfile-only landing (decision 863 of 2026-12-22): a FLAKY paddock-shell test on Windows; which commit its change is measured from is the test below, on the recorded plans of both ranges",
     },
     Shape {
+        name: "stuck-landing-base",
+        workflow: "ci.yml",
+        run: 11526,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 11527"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Green(11526),
+        reuse: None,
+        trial: None,
+        why: "run 11526 of 2026-12-21 (decision 884 of 2026-12-22): shared CI actions changed, so the icons, tools and ui projects ran a smoke set; it lands, and it is the base of the next landing, which the old rule refused for 15 hours; the base search over the recorded runs is the test below",
+    },
+    Shape {
         name: "member-trial-v3",
         workflow: "ci.yml",
         run: 9179,
@@ -1706,6 +1719,75 @@ fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach()
         "{refused:?}"
     );
     take_notices();
+}
+
+/// Decision 884 of 2026-12-22, on the real runs of the stuck base: landing 11526 (a smoke set for icons, tools and ui, base e0a7087c1)
+/// and the landings after it. The old rule refused 11526 and every landing after it took e0a7087c1; the new one moves the base with each.
+#[test]
+fn a_recorded_landing_of_its_own_diff_is_the_base_of_the_next_landing_and_the_old_rule_warns() {
+    use super::green::{BaseKind, Runs, find_landing_base_in};
+    const NAME: &str = "stuck-landing-base";
+    // Main's commits, newest first: the push runs of 11539, 11533, 11527 and 11517.
+    let line = ["629164afca", "11535ff347", "50d38554da", "e0a7087c13"].map(|short| {
+        let runs = serve(NAME).take_runs();
+        runs.iter()
+            .filter_map(|r| r["head_sha"].as_str())
+            .find(|s| s.starts_with(short))
+            .unwrap_or_else(|| panic!("no run of {short}"))
+            .to_string()
+    });
+    let search = |from: usize, old: bool| {
+        let mut f = serve(NAME);
+        let mut c = client(&mut f);
+        let runs = Runs::read(&mut c, "ci.yml").unwrap();
+        let t = Touched::default();
+        if old {
+            super::green::search_base_for_test(&mut c, &runs, &line[from..], &mut |_, _, _| Some(t.clone()))
+        } else {
+            find_landing_base_in(&mut c, &runs, &line[from..], true, &mut |_, _, _| Some(t.clone()))
+        }
+    };
+    let short = |s: &Option<super::green::Base>| s.as_ref().map(|b| b.sha[..10].to_string());
+    // The dispatch of 11526 lands on e0a7087c1 (a complete landing, run 11512): both rules take it.
+    let (old, new) = (search(3, true), search(3, false));
+    assert_eq!(
+        (short(&old.base), short(&new.base)),
+        (Some("e0a7087c13".into()), Some("e0a7087c13".into()))
+    );
+    assert!(old.stale_warning().is_none() && new.stale_warning().is_none());
+    // The next landing lands on 50d38554d, whose landing run 11526 is green and ran its own diff.
+    let (old, new) = (search(2, true), search(2, false));
+    assert_eq!(short(&old.base).as_deref(), Some("e0a7087c13"), "the old rule skips it");
+    let w = old
+        .stale_warning()
+        .expect("the old rule warns from the first landing on top of 11526");
+    assert!(w.contains("1 landing old") && w.contains("11526") && w.contains("smoke set"), "{w}");
+    let base = new.base.as_ref().expect("a base");
+    assert_eq!((&base.sha[..10], base.run, base.kind()), ("50d38554da", 11526, BaseKind::Landing));
+    assert!(new.stale_warning().is_none(), "{:?}", new.refused);
+    // The landing after that is 11535ff34: its run 11530 failed and its push 11533 ran a narrowed set, no base. The new rule takes 50d38554d
+    // and says so; the old rule takes e0a7087c1 and says that two landings are refused.
+    let (old, new) = (search(1, true), search(1, false));
+    assert_eq!(short(&old.base).as_deref(), Some("e0a7087c13"), "the old base never moves");
+    assert!(old.stale_warning().expect("the old rule warns").contains("2 landings old"));
+    assert_eq!(
+        (short(&new.base).as_deref(), new.refused.len()),
+        (Some("50d38554da"), 1),
+        "{:?}",
+        new.refused
+    );
+    assert!(new.stale_warning().expect("one landing old").contains("1 landing old"));
+    // The newest landing, 629164afc (run 11536, the push 11539 reused it): the new base is its own commit, the old one is still e0a7087c1.
+    let (old, new) = (search(0, true), search(0, false));
+    assert_eq!(short(&old.base).as_deref(), Some("e0a7087c13"));
+    assert!(old.stale_warning().expect("the old rule warns").contains("3 landings old"));
+    assert_eq!(
+        (short(&new.base).as_deref(), new.refused.len()),
+        (Some("629164afca"), 0),
+        "{:?}",
+        new.refused
+    );
+    assert!(new.stale_warning().is_none());
 }
 
 /// Positive control for the inactive-app shapes (decision 193, ER-33): the recordings really are the hidden case, a run Gitea marks success

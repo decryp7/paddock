@@ -95,15 +95,29 @@ pub(crate) fn green_base_over(
 ) -> Result<Option<(String, u64)>, String> {
     use crate::ci_runs::{green, verdict};
     let scope = verdict::scope_decisive("ci.yml");
-    // The run list is read once for the whole search, and handed to the measure of what each candidate touched.
+    // The run list is read once for the whole search; the base is the newest commit of main that a complete run or a green landing run of
+    // its own diff accepts (decision 884 of 2026-12-22, `green::find_landing_base_in`: the one search a landing and a push to main take).
     let found = green::Runs::read(client, "ci.yml").map(|runs| {
         let first_parent = green::main_line(root, head, include_head, before, &runs.main_tips());
-        green::find_base_in(client, &runs, &first_parent, scope, &mut |c, runs, s| {
-            green::touched_in(c, "ci.yml", root, s, scope, Some(runs))
-        })
+        green::find_landing_base_over(client, &runs, root, &first_parent, scope)
     });
     match found {
-        Ok(base) => Ok(base.map(|b| (b.sha, b.run))),
+        Ok(search) => {
+            match &search.base {
+                Some(b) => warn(&format!(
+                    "landing base: main's commit {} ({}, run {}); {} newer commit(s) of main refused",
+                    crate::git::short(&b.sha),
+                    b.kind().words(),
+                    b.run,
+                    search.refused.len()
+                )),
+                None => warn("landing base: no commit of main has a run that can be a base"),
+            }
+            if let Some(w) = search.stale_warning() {
+                warn(&w);
+            }
+            Ok(search.base.map(|b| (b.sha, b.run)))
+        }
         Err(e) => {
             warn(&format!(
                 "::warning::the CI runs of main could not be read ({e}); this run tests everything"

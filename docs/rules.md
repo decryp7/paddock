@@ -606,8 +606,13 @@ Amendments of the same date, no new number: the member gate runs each member's a
     `cargo test --test it`: one test had moved the shared process into a temporary folder that was then removed, so every later git
     start read the whole temp folder; and test-spawned `ci slot hold` processes were orphaned four times.
 90. **A landing may rest on a narrowed run** (ER-15, user, 2026-11-23): a smoke set or the affected tests that ran exactly the
-    selection the landing's own diff planned. Such a run counts for that landing only: it is never complete for a tag or a
-    release, never the base for later planning, and the nightly still runs everything. *Why:* in ADR 0117's review round 2,
+    selection the landing's own diff planned. Such a run is never complete for a tag, a release or the verdict's "last fully tested
+    commit"; the nightly still runs everything. Since decision 884 of 2026-12-22 it is the base of the next landing and of a push to
+    main (`green::find_landing_base_in`, the one search a landing and a push take): a green landing run, or a push to main, of a
+    landing or main role that ran everything its own change needed, with every declared job run. A rerun, an `os` part, a run planned
+    for the whole tree, a run of another role and a run that proves nothing are passed over to the next older commit, never to a
+    wider pass. A base that is not main's newest commit prints one `::warning::` with its age in landings and why each newer commit
+    was refused. *Why:* in ADR 0117's review round 2,
     narrowed runs were never complete, so a train whose change needed only a smoke set or its affected tests could never land.
 
 ## Test-only hooks (user, 2026-11-25)
