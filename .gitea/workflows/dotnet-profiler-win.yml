@@ -1,0 +1,79 @@
+# Throwaway trial (never lands): the in-process .NET profiler on Windows x64, on .NET Framework and .NET 10.
+# Manual dispatch only, one job, no matrix, 15 minutes at most. It reads only the folder profiler-trial/, uses no secret, writes nothing
+# outside the job's own folders, and uploads results.html and results.json as one run artifact (also when a check is red).
+name: dotnet-profiler-win
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: dotnet-profiler-win (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            profiler-trial
+            .nvmrc
+          filter: blob:none
+
+      - name: Is Node on the runner
+        id: node
+        shell: cmd
+        run: |
+          where node >nul 2>nul && (echo have=yes>>"%GITHUB_OUTPUT%") || (echo have=no>>"%GITHUB_OUTPUT%")
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.node.outputs.have == 'no'
+        with:
+          node-version-file: .nvmrc
+
+      - name: Run the checks
+        id: checks
+        shell: cmd
+        continue-on-error: true
+        run: |
+          mkdir "%RUNNER_TEMP%\profiler-out"
+          node profiler-trial\winharness.mjs --out="%RUNNER_TEMP%\profiler-out" --work="%RUNNER_TEMP%" --run-id="${{ github.run_id }}" --commit="${{ github.sha }}" --job="${{ github.job }}"
+
+      - name: Build the page
+        id: page
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          node profiler-trial\build-page.mjs "%RUNNER_TEMP%\profiler-out"
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: dotnet-profiler-results
+          path: |
+            ${{ runner.temp }}/profiler-out/results.html
+            ${{ runner.temp }}/profiler-out/results.json
+            ${{ runner.temp }}/profiler-out/NOT-UPLOADED.txt
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: The job is red when a check is
+        if: ${{ steps.checks.outcome == 'failure' }}
+        shell: cmd
+        run: |
+          echo ::error::a check or the harness failed, see the results page and the log
+          exit /b 1

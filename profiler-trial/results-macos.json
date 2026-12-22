@@ -1,0 +1,1595 @@
+{
+ "title": "Can our .NET profiler find memory leaks? Trial results",
+ "date": "2026-12-22",
+ "platform": "macOS arm64, .NET 10.0.16 runtime (SDK 10.0.405), our own sample program only",
+ "status": "Proposed. A trial, nothing landed, nothing in the Paddock repository.",
+ "checks": {
+  "checks": [
+   {
+    "group": "alloc",
+    "name": "Small by MakeSmall",
+    "expected": "100000 objects, 2400056 B (+-2%)",
+    "measured": "100000 objects, 2400000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "Slot[] by MakeSmallArrays",
+    "expected": "10000 objects, 880000 B (+-2%)",
+    "measured": "10000 objects, 880000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "System.String by MakeStrings",
+    "expected": "5000 objects (+1 allowed: one extra 32 B string seen in this method, cause not found), 240000 B (+-2%)",
+    "measured": "5001 objects, 240032 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "Gen`1<System.Int32> by MakeGenInt",
+    "expected": "20000 objects, 480000 B (+-2%)",
+    "measured": "20000 objects, 480000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "Gen`1<System.String> by MakeGenStr",
+    "expected": "10000 objects, 240000 B (+-2%)",
+    "measured": "10000 objects, 240000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "System.Int64[] by MakeLoh",
+    "expected": "20 objects, 2000480 B (+-2%)",
+    "measured": "20 objects, 2000480 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "ByA by AllocA",
+    "expected": "1000 objects, 24000 B (+-2%)",
+    "measured": "1000 objects, 24000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "ByB by AllocB",
+    "expected": "2000 objects, 64000 B (+-2%)",
+    "measured": "2000 objects, 64000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "ThreadObj by ThreadWork",
+    "expected": "100000 objects, 2400000 B (+-2%)",
+    "measured": "100000 objects, 2400000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "by type over all threads: ThreadObj",
+    "expected": "100000 objects",
+    "measured": "100000 objects",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "no records lost",
+    "expected": "dropped 0",
+    "measured": "dropped 0",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "alloc",
+    "name": "control: every 10th allocation only / callback does nothing goes red",
+    "expected": "both controls fail checks",
+    "measured": "9 and 9 rows fail",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "gc",
+    "name": "GC count equals GC.CollectionCount(0)",
+    "expected": "5",
+    "measured": "5",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "gc",
+    "name": "sizes by generation at the last GC equal GC.GetGCMemoryInfo",
+    "expected": "24,184,62656,24000472,1608400",
+    "measured": "24,184,62656,24000472,1608400",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "gc",
+    "name": "last GC pause against GCMemoryInfo pause (+-10%)",
+    "expected": "2783000 ns",
+    "measured": "2837676 ns",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "gc",
+    "name": "pause sum against GC.GetTotalPauseDuration (+-10%)",
+    "expected": "17631000 ns",
+    "measured": "17927484 ns",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "gc",
+    "name": "LOH holds the kept large arrays (6 x 3,000,024 B)",
+    "expected": "18000144 B at least",
+    "measured": "24000472 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "gc",
+    "name": "control: with GC events off the GC-count check goes red",
+    "expected": "records != 6",
+    "measured": "0 records",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "live",
+    "name": "live Small after full GC",
+    "expected": "50001 objects, about 1200024 B",
+    "measured": "50001 objects, 1200024 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "live",
+    "name": "live Slot[] after full GC",
+    "expected": "1000 objects, about 88000 B",
+    "measured": "1000 objects, 88000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "live",
+    "name": "live Gen`1<System.Int32> after full GC",
+    "expected": "10000 objects, about 240000 B",
+    "measured": "10000 objects, 240000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "live",
+    "name": "live Gen`1<System.String> after full GC",
+    "expected": "5000 objects, about 120000 B",
+    "measured": "5000 objects, 120000 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "live",
+    "name": "live System.Int64[] after full GC",
+    "expected": "20 objects, about 2000480 B",
+    "measured": "20 objects, 2000480 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "live",
+    "name": "live strings: at least the 2000 kept",
+    "expected": ">= 2000",
+    "measured": "2288",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "live",
+    "name": "heap total bytes in the snapshot against GC.GetGCMemoryInfo heap size (+-15%)",
+    "expected": "4960904 B",
+    "measured": "4575704 B",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "live",
+    "name": "control: when the sample drops them, Small falls to <= 1",
+    "expected": "<= 1",
+    "measured": "1",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "identity",
+    "name": "tracked ids after 100,000 allocations, 10,000 kept, over several compacting GCs",
+    "expected": "10000 ids",
+    "measured": "10000 ids (19500 moves followed, 90000 deaths)",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "identity",
+    "name": "control: without following moves the count is wrong",
+    "expected": "!= 10000",
+    "measured": "50370 ids",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "leak",
+    "name": "leaking type StaticLeak reported with its exact growth",
+    "expected": "+1000 each round",
+    "measured": "+1000",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "leak",
+    "name": "leaking type EventSub reported with its exact growth",
+    "expected": "+500 each round",
+    "measured": "+500",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "leak",
+    "name": "leaking type CacheEntry reported with its exact growth",
+    "expected": "+300 each round",
+    "measured": "+300",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "leak",
+    "name": "leaking type TimerHolder reported with its exact growth",
+    "expected": "+50 each round",
+    "measured": "+50",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "leak",
+    "name": "non-leaking type Churn not reported",
+    "expected": "not reported",
+    "measured": "not reported",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "leak",
+    "name": "non-leaking type BoundedEntry not reported",
+    "expected": "not reported",
+    "measured": "not reported",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "leak",
+    "name": "other types reported are only objects the leaks hold (delegates, timers)",
+    "expected": "only System.Action, timer types",
+    "measured": "System.Action, System.Threading.Timer, System.Threading.TimerHolder, System.Threading.TimerQueueTimer",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "leak",
+    "name": "control: leaking code off reports no sample type",
+    "expected": "none of the four",
+    "measured": "none",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "leak",
+    "name": "control: doubled N is seen as a mismatch with the plan (+1000)",
+    "expected": "!= +1000",
+    "measured": "+2000",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "path",
+    "name": "root path of StaticLeak",
+    "expected": "root is a GC handle; chain contains List`1<StaticLeak>._items, StaticLeak[]",
+    "measured": "handle: System.Object[] -> System.Collections.Generic.List`1<StaticLeak>._items -> StaticLeak[] -> StaticLeak",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "path",
+    "name": "root path of EventSub",
+    "expected": "root is a GC handle; chain contains System.Action._invocationList, System.Action._target",
+    "measured": "handle: System.Object[] -> System.Action._invocationList -> System.Object[] -> System.Action._target -> EventSub",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "path",
+    "name": "root path of CacheEntry",
+    "expected": "root is a GC handle; chain contains Dictionary`2<System.Int32,CacheEntry>._entries",
+    "measured": "handle: System.Object[] -> System.Collections.Generic.Dictionary`2<System.Int32,CacheEntry>._entries -> System.Collections.Generic.Dictionary`2+Entry<System.Int32,CacheEntry>[] -> CacheEntry",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "path",
+    "name": "root path of TimerHolder",
+    "expected": "shortest path is through the runtime timer queue (a second one goes through the static Timers list); chain contains TimerQueueTimer._state",
+    "measured": "stack: System.Collections.Generic.List`1<System.Threading.TimerQueue>._items -> System.Threading.TimerQueue[].[0] -> System.Threading.TimerQueue._longTimers -> System.Threading.TimerQueueTimer._state -> TimerHolder",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "path",
+    "name": "field name from metadata for TA",
+    "expected": "Derived.BaseRef",
+    "measured": "Derived.BaseRef -> TA",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "path",
+    "name": "field name from metadata for TB",
+    "expected": "Derived.DerivedRef",
+    "measured": "Derived.DerivedRef -> TB",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "path",
+    "name": "field name from metadata for TC",
+    "expected": "Holder.RefC",
+    "measured": "Holder.RefC -> TC",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "path",
+    "name": "field name from metadata for TD",
+    "expected": "Holder.Items -> TD[].[0]",
+    "measured": "Holder.Items -> TD[].[0] -> TD",
+    "ok": true,
+    "control": null
+   },
+   {
+    "group": "path",
+    "name": "control: a type with no live object has no path",
+    "expected": "found false",
+    "measured": "found false",
+    "ok": true,
+    "control": null
+   }
+  ],
+  "alloc_rows": [
+   {
+    "phase": "MakeSmall",
+    "method": "MemScenarios::MakeSmall",
+    "cls": "Small",
+    "count_expected": 100000,
+    "count": 100000,
+    "bytes_truth": 2400056,
+    "bytes": 2400000,
+    "ok": true
+   },
+   {
+    "phase": "MakeSmallArrays",
+    "method": "MemScenarios::MakeSmallArrays",
+    "cls": "Slot[]",
+    "count_expected": 10000,
+    "count": 10000,
+    "bytes_truth": 880000,
+    "bytes": 880000,
+    "ok": true
+   },
+   {
+    "phase": "MakeStrings",
+    "method": "MemScenarios::MakeStrings",
+    "cls": "System.String",
+    "count_expected": 5000,
+    "count": 5001,
+    "bytes_truth": 240000,
+    "bytes": 240032,
+    "ok": true
+   },
+   {
+    "phase": "MakeGenInt",
+    "method": "MemScenarios::MakeGenInt",
+    "cls": "Gen`1<System.Int32>",
+    "count_expected": 20000,
+    "count": 20000,
+    "bytes_truth": 480000,
+    "bytes": 480000,
+    "ok": true
+   },
+   {
+    "phase": "MakeGenStr",
+    "method": "MemScenarios::MakeGenStr",
+    "cls": "Gen`1<System.String>",
+    "count_expected": 10000,
+    "count": 10000,
+    "bytes_truth": 240000,
+    "bytes": 240000,
+    "ok": true
+   },
+   {
+    "phase": "MakeLoh",
+    "method": "MemScenarios::MakeLoh",
+    "cls": "System.Int64[]",
+    "count_expected": 20,
+    "count": 20,
+    "bytes_truth": 2000480,
+    "bytes": 2000480,
+    "ok": true
+   },
+   {
+    "phase": "AllocA",
+    "method": "MemScenarios::AllocA",
+    "cls": "ByA",
+    "count_expected": 1000,
+    "count": 1000,
+    "bytes_truth": 24000,
+    "bytes": 24000,
+    "ok": true
+   },
+   {
+    "phase": "AllocB",
+    "method": "MemScenarios::AllocB",
+    "cls": "ByB",
+    "count_expected": 2000,
+    "count": 2000,
+    "bytes_truth": 64000,
+    "bytes": 64000,
+    "ok": true
+   },
+   {
+    "phase": "ThreadWork",
+    "method": "MemScenarios::ThreadWork",
+    "cls": "ThreadObj",
+    "count_expected": 100000,
+    "count": 100000,
+    "bytes_truth": 2400000,
+    "bytes": 2400000,
+    "ok": true
+   }
+  ],
+  "live_rows": [
+   {
+    "type": "Small",
+    "count_expected": 50001,
+    "count": 50001,
+    "bytes_expected": 1200024,
+    "bytes": 1200024
+   },
+   {
+    "type": "Slot[]",
+    "count_expected": 1000,
+    "count": 1000,
+    "bytes_expected": 88000,
+    "bytes": 88000
+   },
+   {
+    "type": "Gen`1<System.Int32>",
+    "count_expected": 10000,
+    "count": 10000,
+    "bytes_expected": 240000,
+    "bytes": 240000
+   },
+   {
+    "type": "Gen`1<System.String>",
+    "count_expected": 5000,
+    "count": 5000,
+    "bytes_expected": 120000,
+    "bytes": 120000
+   },
+   {
+    "type": "System.Int64[]",
+    "count_expected": 20,
+    "count": 20,
+    "bytes_expected": 2000480,
+    "bytes": 2000480
+   }
+  ],
+  "memtime": {
+   "points": [
+    {
+     "label": "round1",
+     "rss": "45694976",
+     "peak_rss": "0",
+     "gc_index": "0",
+     "heap": "0",
+     "g0": "0",
+     "g1": "0",
+     "g2": "0",
+     "loh": "0",
+     "poh": "0",
+     "gc_pause_ns": "0",
+     "pause_total_ns": "0",
+     "count0": "0",
+     "count1": "0",
+     "count2": "0",
+     "bg_index": "0",
+     "concurrent": "Interactive",
+     "total_alloc": "8076936"
+    },
+    {
+     "label": "round2",
+     "rss": "50642944",
+     "peak_rss": "0",
+     "gc_index": "1",
+     "heap": "3270872",
+     "g0": "24",
+     "g1": "62512",
+     "g2": "24",
+     "loh": "3000080",
+     "poh": "208232",
+     "gc_pause_ns": "6947000",
+     "pause_total_ns": "6947000",
+     "count0": "1",
+     "count1": "0",
+     "count2": "0",
+     "bg_index": "0",
+     "concurrent": "Interactive",
+     "total_alloc": "16092608"
+    },
+    {
+     "label": "round3",
+     "rss": "50708480",
+     "peak_rss": "0",
+     "gc_index": "2",
+     "heap": "6471048",
+     "g0": "24",
+     "g1": "288",
+     "g2": "62344",
+     "loh": "6000136",
+     "poh": "408256",
+     "gc_pause_ns": "2416000",
+     "pause_total_ns": "9363000",
+     "count0": "2",
+     "count1": "1",
+     "count2": "1",
+     "bg_index": "0",
+     "concurrent": "Interactive",
+     "total_alloc": "24097736"
+    },
+    {
+     "label": "round4",
+     "rss": "50741248",
+     "peak_rss": "0",
+     "gc_index": "2",
+     "heap": "6471048",
+     "g0": "24",
+     "g1": "288",
+     "g2": "62344",
+     "loh": "6000136",
+     "poh": "408256",
+     "gc_pause_ns": "2416000",
+     "pause_total_ns": "9363000",
+     "count0": "2",
+     "count1": "1",
+     "count2": "1",
+     "bg_index": "0",
+     "concurrent": "Interactive",
+     "total_alloc": "32102976"
+    },
+    {
+     "label": "round5",
+     "rss": "50839552",
+     "peak_rss": "0",
+     "gc_index": "3",
+     "heap": "12871304",
+     "g0": "24",
+     "g1": "384",
+     "g2": "62344",
+     "loh": "12000248",
+     "poh": "808304",
+     "gc_pause_ns": "2517000",
+     "pause_total_ns": "11880000",
+     "count0": "3",
+     "count1": "1",
+     "count2": "1",
+     "bg_index": "0",
+     "concurrent": "Interactive",
+     "total_alloc": "40100488"
+    },
+    {
+     "label": "round6",
+     "rss": "50872320",
+     "peak_rss": "0",
+     "gc_index": "3",
+     "heap": "12871304",
+     "g0": "24",
+     "g1": "384",
+     "g2": "62344",
+     "loh": "12000248",
+     "poh": "808304",
+     "gc_pause_ns": "2517000",
+     "pause_total_ns": "11880000",
+     "count0": "3",
+     "count1": "1",
+     "count2": "1",
+     "bg_index": "0",
+     "concurrent": "Interactive",
+     "total_alloc": "48105736"
+    },
+    {
+     "label": "round7",
+     "rss": "50905088",
+     "peak_rss": "0",
+     "gc_index": "4",
+     "heap": "19271648",
+     "g0": "24",
+     "g1": "568",
+     "g2": "62344",
+     "loh": "18000360",
+     "poh": "1208352",
+     "gc_pause_ns": "2968000",
+     "pause_total_ns": "14848000",
+     "count0": "4",
+     "count1": "1",
+     "count2": "1",
+     "bg_index": "0",
+     "concurrent": "Interactive",
+     "total_alloc": "56111096"
+    },
+    {
+     "label": "round8",
+     "rss": "50937856",
+     "peak_rss": "0",
+     "gc_index": "4",
+     "heap": "19271648",
+     "g0": "24",
+     "g1": "568",
+     "g2": "62344",
+     "loh": "18000360",
+     "poh": "1208352",
+     "gc_pause_ns": "2968000",
+     "pause_total_ns": "14848000",
+     "count0": "4",
+     "count1": "1",
+     "count2": "1",
+     "bg_index": "0",
+     "concurrent": "Interactive",
+     "total_alloc": "64108144"
+    },
+    {
+     "label": "final",
+     "rss": "50954240",
+     "peak_rss": "0",
+     "gc_index": "5",
+     "heap": "25671736",
+     "g0": "24",
+     "g1": "184",
+     "g2": "62656",
+     "loh": "24000472",
+     "poh": "1608400",
+     "gc_pause_ns": "2783000",
+     "pause_total_ns": "17631000",
+     "count0": "5",
+     "count1": "2",
+     "count2": "2",
+     "bg_index": "0",
+     "concurrent": "Interactive",
+     "total_alloc": "64124968"
+    }
+   ],
+   "gcs": [
+    {
+     "index": 1,
+     "reason": 0,
+     "gens": 1,
+     "span_ns": 6913490,
+     "pause_ns": 7012442,
+     "sizes": [
+      24,
+      62512,
+      24,
+      3000080,
+      208232
+     ]
+    },
+    {
+     "index": 2,
+     "reason": 0,
+     "gens": 31,
+     "span_ns": 2396663,
+     "pause_ns": 2468382,
+     "sizes": [
+      24,
+      288,
+      62344,
+      6000136,
+      408256
+     ]
+    },
+    {
+     "index": 3,
+     "reason": 0,
+     "gens": 1,
+     "span_ns": 2500524,
+     "pause_ns": 2570227,
+     "sizes": [
+      24,
+      384,
+      62344,
+      12000248,
+      808304
+     ]
+    },
+    {
+     "index": 4,
+     "reason": 0,
+     "gens": 1,
+     "span_ns": 2957247,
+     "pause_ns": 3038757,
+     "sizes": [
+      24,
+      568,
+      62344,
+      18000360,
+      1208352
+     ]
+    },
+    {
+     "index": 5,
+     "reason": 1,
+     "gens": 31,
+     "span_ns": 2716773,
+     "pause_ns": 2837676,
+     "sizes": [
+      24,
+      184,
+      62656,
+      24000472,
+      1608400
+     ]
+    }
+   ]
+  },
+  "leak_series": {
+   "StaticLeak": [
+    1000,
+    2000,
+    3000,
+    4000,
+    5000,
+    6000,
+    7000,
+    8000,
+    9000,
+    10000,
+    11000,
+    12000
+   ],
+   "EventSub": [
+    500,
+    1000,
+    1500,
+    2000,
+    2500,
+    3000,
+    3500,
+    4000,
+    4500,
+    5000,
+    5500,
+    6000
+   ],
+   "CacheEntry": [
+    300,
+    600,
+    900,
+    1200,
+    1500,
+    1800,
+    2100,
+    2400,
+    2700,
+    3000,
+    3300,
+    3600
+   ],
+   "TimerHolder": [
+    50,
+    100,
+    150,
+    200,
+    250,
+    300,
+    350,
+    400,
+    450,
+    500,
+    550,
+    600
+   ],
+   "Churn": null,
+   "BoundedEntry": [
+    500,
+    1000,
+    1500,
+    2000,
+    2000,
+    2000,
+    2000,
+    2000,
+    2000,
+    2000,
+    2000,
+    2000
+   ],
+   "System.Action": [
+    501,
+    1001,
+    1501,
+    2001,
+    2501,
+    3001,
+    3501,
+    4001,
+    4501,
+    5001,
+    5501,
+    6001
+   ]
+  },
+  "leak_found": {
+   "System.Action": [
+    500,
+    500,
+    500,
+    500,
+    500
+   ],
+   "StaticLeak": [
+    1000,
+    1000,
+    1000,
+    1000,
+    1000
+   ],
+   "EventSub": [
+    500,
+    500,
+    500,
+    500,
+    500
+   ],
+   "CacheEntry": [
+    300,
+    300,
+    300,
+    300,
+    300
+   ],
+   "System.Threading.TimerQueueTimer": [
+    50,
+    50,
+    50,
+    50,
+    50
+   ],
+   "TimerHolder": [
+    50,
+    50,
+    50,
+    50,
+    50
+   ],
+   "System.Threading.Timer": [
+    50,
+    50,
+    50,
+    50,
+    50
+   ],
+   "System.Threading.TimerHolder": [
+    50,
+    50,
+    50,
+    50,
+    50
+   ]
+  },
+  "leak_paths": {
+   "StaticLeak": "System.Object[] -> System.Collections.Generic.List`1<StaticLeak>._items -> StaticLeak[] -> StaticLeak",
+   "EventSub": "System.Object[] -> System.Action._invocationList -> System.Object[] -> System.Action._target -> EventSub",
+   "CacheEntry": "System.Object[] -> System.Collections.Generic.Dictionary`2<System.Int32,CacheEntry>._entries -> System.Collections.Generic.Dictionary`2+Entry<System.Int32,CacheEntry>[] -> CacheEntry",
+   "TimerHolder": "System.Collections.Generic.List`1<System.Threading.TimerQueue>._items -> System.Threading.TimerQueue[].[0] -> System.Threading.TimerQueue._longTimers -> System.Threading.TimerQueueTimer._state -> TimerHolder"
+  },
+  "field_paths": {
+   "TA": "Derived.BaseRef -> TA",
+   "TB": "Derived.DerivedRef -> TB",
+   "TC": "Holder.RefC -> TC",
+   "TD": "Holder.Items -> TD[].[0] -> TD",
+   "Derived": "Derived"
+  },
+  "layout": {
+   "hr": 0,
+   "class_size": 72,
+   "fields": [
+    {
+     "name": "N",
+     "offset": 56
+    },
+    {
+     "name": "RefA",
+     "offset": 8
+    },
+    {
+     "name": "L",
+     "offset": 48
+    },
+    {
+     "name": "RefB",
+     "offset": 16
+    },
+    {
+     "name": "RefC",
+     "offset": 24
+    },
+    {
+     "name": "Anon",
+     "offset": 32
+    },
+    {
+     "name": "Items",
+     "offset": 40
+    }
+   ]
+  },
+  "load_start": 62.7,
+  "load_end": 62.7,
+  "tracked": {
+   "ids": 10000,
+   "seen": 100000,
+   "remapped": 19500,
+   "removed": 90000
+  },
+  "tracked_control": {
+   "ids": 50370,
+   "seen": 100000,
+   "remapped": 0,
+   "removed": 0
+  },
+  "leak_objects_per_round": [
+   3466,
+   6467,
+   9468,
+   12469,
+   14970,
+   17471,
+   19972,
+   22473,
+   24974,
+   27475,
+   29976,
+   32477
+  ]
+ },
+ "bench": {
+  "runs": 5,
+  "alloc_cost": {
+   "none": {
+    "allocations": 5000000,
+    "wall_ns": [
+     16787084,
+     15691375,
+     15682416,
+     15828916,
+     15886708
+    ],
+    "median_ns": 15828916,
+    "min_ns": 15682416,
+    "max_ns": 16787084,
+    "ns_per_alloc": 3.1657832,
+    "extra_ns_per_alloc": 0.0,
+    "ratio": 1.0
+   },
+   "gc events (MONITOR_GC)": {
+    "allocations": 5000000,
+    "wall_ns": [
+     47930208,
+     46378083,
+     47755334,
+     44982459,
+     45553000
+    ],
+    "median_ns": 46378083,
+    "min_ns": 44982459,
+    "max_ns": 47930208,
+    "ns_per_alloc": 9.2756166,
+    "extra_ns_per_alloc": 6.1098334,
+    "ratio": 2.9299595120727155
+   },
+   "suspend events": {
+    "allocations": 5000000,
+    "wall_ns": [
+     15745834,
+     15748041,
+     16605750,
+     15988084,
+     16269792
+    ],
+    "median_ns": 15988084,
+    "min_ns": 15745834,
+    "max_ns": 16605750,
+    "ns_per_alloc": 3.1976168,
+    "extra_ns_per_alloc": 0.0318336,
+    "ratio": 1.0100555211740336
+   },
+   "alloc permission flag only": {
+    "allocations": 5000000,
+    "wall_ns": [
+     75030542,
+     75630167,
+     73325334,
+     75509625,
+     79748500
+    ],
+    "median_ns": 75509625,
+    "min_ns": 73325334,
+    "max_ns": 79748500,
+    "ns_per_alloc": 15.101925,
+    "extra_ns_per_alloc": 11.9361418,
+    "ratio": 4.770359827545993
+   },
+   "alloc callback that does nothing": {
+    "allocations": 5000000,
+    "wall_ns": [
+     108673209,
+     108960833,
+     108471709,
+     110935417,
+     112733542
+    ],
+    "median_ns": 108960833,
+    "min_ns": 108471709,
+    "max_ns": 112733542,
+    "ns_per_alloc": 21.7921666,
+    "extra_ns_per_alloc": 18.6263834,
+    "ratio": 6.883657288976706
+   },
+   "alloc counting every 100th": {
+    "allocations": 5000000,
+    "wall_ns": [
+     111888791,
+     115038209,
+     111746375,
+     115611667,
+     117297459
+    ],
+    "median_ns": 115038209,
+    "min_ns": 111746375,
+    "max_ns": 117297459,
+    "ns_per_alloc": 23.0076418,
+    "extra_ns_per_alloc": 19.8418586,
+    "ratio": 7.26759867826704
+   },
+   "alloc counting every one": {
+    "allocations": 5000000,
+    "wall_ns": [
+     143275125,
+     143632125,
+     144090584,
+     143382000,
+     148852208
+    ],
+    "median_ns": 143632125,
+    "min_ns": 143275125,
+    "max_ns": 148852208,
+    "ns_per_alloc": 28.726425,
+    "extra_ns_per_alloc": 25.5606418,
+    "ratio": 9.074034191602255
+   },
+   "alloc counting every one, by method (enter/leave)": {
+    "allocations": 5000000,
+    "wall_ns": [
+     146215166,
+     146137625,
+     143434042,
+     143766958,
+     141128333
+    ],
+    "median_ns": 143766958,
+    "min_ns": 141128333,
+    "max_ns": 146215166,
+    "ns_per_alloc": 28.7533916,
+    "extra_ns_per_alloc": 25.5876084,
+    "ratio": 9.082552336496068
+   },
+   "heap armed, no snapshot": {
+    "allocations": 5000000,
+    "wall_ns": [
+     46370792,
+     45434875,
+     46147667,
+     45244459,
+     45549666
+    ],
+    "median_ns": 45549666,
+    "min_ns": 45244459,
+    "max_ns": 46370792,
+    "ns_per_alloc": 9.1099332,
+    "extra_ns_per_alloc": 5.94415,
+    "ratio": 2.8776238372861416
+   }
+  },
+  "heap_cost": {
+   "10000": {
+    "rows": [
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 4585667,
+      "plain_gc_wall_ns": 285542,
+      "plain_gc_pause_ns": 101000,
+      "max_rss_with_snapshot": 47382528,
+      "max_rss_armed_no_snapshot": 46366720,
+      "max_rss_no_profiler": 45678592
+     },
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 5775708,
+      "plain_gc_wall_ns": 278500,
+      "plain_gc_pause_ns": 87000,
+      "max_rss_with_snapshot": 47120384,
+      "max_rss_armed_no_snapshot": 46383104,
+      "max_rss_no_profiler": 45629440
+     },
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 7204959,
+      "plain_gc_wall_ns": 269667,
+      "plain_gc_pause_ns": 69000,
+      "max_rss_with_snapshot": 47104000,
+      "max_rss_armed_no_snapshot": 46268416,
+      "max_rss_no_profiler": 45645824
+     },
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 5794375,
+      "plain_gc_wall_ns": 269375,
+      "plain_gc_pause_ns": 90000,
+      "max_rss_with_snapshot": 47005696,
+      "max_rss_armed_no_snapshot": 46301184,
+      "max_rss_no_profiler": 45629440
+     },
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 6423375,
+      "plain_gc_wall_ns": 258584,
+      "plain_gc_pause_ns": 79000,
+      "max_rss_with_snapshot": 47136768,
+      "max_rss_armed_no_snapshot": 46465024,
+      "max_rss_no_profiler": 45727744
+     }
+    ],
+    "snapshot_median_ns": 5794375,
+    "plain_gc_median_ns": 269667,
+    "plain_gc_pause_median_ns": 87000,
+    "snapshot_min_ns": 4585667,
+    "snapshot_max_ns": 7204959,
+    "extra_rss_bytes": 753664,
+    "armed_rss_bytes": 720896
+   },
+   "100000": {
+    "rows": [
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 5844875,
+      "plain_gc_wall_ns": 1756750,
+      "plain_gc_pause_ns": 303000,
+      "max_rss_with_snapshot": 54444032,
+      "max_rss_armed_no_snapshot": 50593792,
+      "max_rss_no_profiler": 48562176
+     },
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 4952959,
+      "plain_gc_wall_ns": 1824917,
+      "plain_gc_pause_ns": 297000,
+      "max_rss_with_snapshot": 54411264,
+      "max_rss_armed_no_snapshot": 50724864,
+      "max_rss_no_profiler": 48513024
+     },
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 4911458,
+      "plain_gc_wall_ns": 1825083,
+      "plain_gc_pause_ns": 307000,
+      "max_rss_with_snapshot": 54509568,
+      "max_rss_armed_no_snapshot": 50708480,
+      "max_rss_no_profiler": 48496640
+     },
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 5061417,
+      "plain_gc_wall_ns": 1815250,
+      "plain_gc_pause_ns": 311000,
+      "max_rss_with_snapshot": 54378496,
+      "max_rss_armed_no_snapshot": 50790400,
+      "max_rss_no_profiler": 48594944
+     },
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 10692125,
+      "plain_gc_wall_ns": 1751125,
+      "plain_gc_pause_ns": 305000,
+      "max_rss_with_snapshot": 54362112,
+      "max_rss_armed_no_snapshot": 50675712,
+      "max_rss_no_profiler": 48627712
+     }
+    ],
+    "snapshot_median_ns": 5061417,
+    "plain_gc_median_ns": 1815250,
+    "plain_gc_pause_median_ns": 305000,
+    "snapshot_min_ns": 4911458,
+    "snapshot_max_ns": 10692125,
+    "extra_rss_bytes": 3702784,
+    "armed_rss_bytes": 2146304
+   },
+   "1000000": {
+    "rows": [
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 42020042,
+      "plain_gc_wall_ns": 16349500,
+      "plain_gc_pause_ns": 2493000,
+      "max_rss_with_snapshot": 124092416,
+      "max_rss_armed_no_snapshot": 94470144,
+      "max_rss_no_profiler": 77627392
+     },
+     {
+      "load5": 19.23,
+      "snapshot_wall_ns": 40166709,
+      "plain_gc_wall_ns": 17141625,
+      "plain_gc_pause_ns": 2551000,
+      "max_rss_with_snapshot": 124207104,
+      "max_rss_armed_no_snapshot": 94666752,
+      "max_rss_no_profiler": 77627392
+     },
+     {
+      "load5": 19.01,
+      "snapshot_wall_ns": 38630417,
+      "plain_gc_wall_ns": 16787583,
+      "plain_gc_pause_ns": 2890000,
+      "max_rss_with_snapshot": 124108800,
+      "max_rss_armed_no_snapshot": 94666752,
+      "max_rss_no_profiler": 78692352
+     },
+     {
+      "load5": 19.01,
+      "snapshot_wall_ns": 41364250,
+      "plain_gc_wall_ns": 17556250,
+      "plain_gc_pause_ns": 2766000,
+      "max_rss_with_snapshot": 125616128,
+      "max_rss_armed_no_snapshot": 94650368,
+      "max_rss_no_profiler": 77742080
+     },
+     {
+      "load5": 19.01,
+      "snapshot_wall_ns": 45941625,
+      "plain_gc_wall_ns": 17393208,
+      "plain_gc_pause_ns": 2587000,
+      "max_rss_with_snapshot": 124485632,
+      "max_rss_armed_no_snapshot": 94748672,
+      "max_rss_no_profiler": 77774848
+     }
+    ],
+    "snapshot_median_ns": 41364250,
+    "plain_gc_median_ns": 17141625,
+    "plain_gc_pause_median_ns": 2587000,
+    "snapshot_min_ns": 38630417,
+    "snapshot_max_ns": 45941625,
+    "extra_rss_bytes": 29540352,
+    "armed_rss_bytes": 16924672
+   }
+  },
+  "notes": [],
+  "alloc_load5": [
+   19.47,
+   19.47,
+   19.23,
+   19.23,
+   19.23
+  ],
+  "measured_ok": true,
+  "load_end": 19.01
+ },
+ "extra": {
+  "bgcheck": [
+   {
+    "switch": "no profiler",
+    "background_gc_happened": true,
+    "bg_index": 6,
+    "raw": "RESULT bgcheck background_gcs_seen=1 bg_index=6 bg_concurrent=True last_concurrent=True count2=6"
+   },
+   {
+    "switch": "GC events",
+    "background_gc_happened": false,
+    "bg_index": 0,
+    "raw": "RESULT bgcheck background_gcs_seen=0 bg_index=0 bg_concurrent=False last_concurrent=False count2=6"
+   },
+   {
+    "switch": "snapshots ready",
+    "background_gc_happened": false,
+    "bg_index": 0,
+    "raw": "RESULT bgcheck background_gcs_seen=0 bg_index=0 bg_concurrent=False last_concurrent=False count2=6"
+   },
+   {
+    "switch": "pause events",
+    "background_gc_happened": true,
+    "bg_index": 6,
+    "raw": "RESULT bgcheck background_gcs_seen=1 bg_index=6 bg_concurrent=True last_concurrent=True count2=6"
+   },
+   {
+    "switch": "allocation tracking allowed, not used",
+    "background_gc_happened": true,
+    "bg_index": 6,
+    "raw": "RESULT bgcheck background_gcs_seen=1 bg_index=6 bg_concurrent=True last_concurrent=True count2=6"
+   },
+   {
+    "switch": "allocation callbacks",
+    "background_gc_happened": true,
+    "bg_index": 6,
+    "raw": "RESULT bgcheck background_gcs_seen=1 bg_index=6 bg_concurrent=True last_concurrent=True count2=6"
+   },
+   {
+    "switch": "no profiler, DOTNET_gcConcurrent=0",
+    "background_gc_happened": false,
+    "bg_index": 0,
+    "raw": "RESULT bgcheck background_gcs_seen=0 bg_index=0 bg_concurrent=False last_concurrent=False count2=6"
+   }
+  ],
+  "plain_gc": []
+ },
+ "build": {
+  "sha256": "5808015a437b05bc168c7771183022c615d9cbe9679d89ad8ce507fabf0cd9cd",
+  "note": "macOS arm64 build with memory support; the call-count suite (suite.py) and the memory suite (memsuite.py) were run on exactly this file"
+ },
+ "suite_final": "suite.py: suite rc=0, no failed check and no control that stayed green; memsuite.py: 46 of 46 checks pass, memsuite rc=0",
+ "calls_time": {
+  "build_note": "Taken from the earlier build (the one before memory support), copied from RESULTS-PART2.md. The call-count checks were run again on the final build and passed; the timings were not repeated.",
+  "hook_ns": [
+   [
+    "Counts",
+    8.2
+   ],
+   [
+    "Counts and time",
+    8.4
+   ],
+   [
+    "Counts, time and who called whom",
+    10.2
+   ]
+  ],
+  "skew": [
+   [
+    "Tiny (4 steps of work)",
+    2.0,
+    13.9,
+    579
+   ],
+   [
+    "Small (16 steps)",
+    5.9,
+    16.3,
+    178
+   ],
+   [
+    "Medium (64 steps)",
+    28.6,
+    63.9,
+    123
+   ],
+   [
+    "Large (256 steps)",
+    203.7,
+    258.2,
+    27
+   ],
+   [
+    "Larger (1024 steps)",
+    970.5,
+    1031.8,
+    6
+   ]
+  ],
+  "truth": [
+   [
+    "1000 exceptions thrown and caught",
+    "each method in the chain entered 1000 times; the two that were unwound left 0 times",
+    "exact"
+   ],
+   [
+    "Recursive function, 21,891 calls planted",
+    "21,891 entries",
+    "exact"
+   ],
+   [
+    "Tail calls, 100,100 planted",
+    "100,100 entries, 100,000 tail calls",
+    "exact"
+   ],
+   [
+    "1000 await steps",
+    "1,001 resumptions of the state machine",
+    "exact"
+   ],
+   [
+    "8 threads x 2,000,000 calls",
+    "16,000,000 calls of one method and 8,000 of another",
+    "exact"
+   ],
+   [
+    "Who called whom",
+    "three planted caller-callee pairs, each with its planted count",
+    "exact"
+   ]
+  ],
+  "clock_ns": 41.7
+ },
+ "comparison": [
+  [
+   "How many objects and bytes of each type were created",
+   "Exact count and bytes (measured)",
+   "Debrief's allocation sample: about one sample per 100 KB, so counts are estimates (Debrief documentation)",
+   "Profiler for exact counts; the sample for a first look",
+   "measured / documentation"
+  ],
+  [
+   "Which method created them",
+   "Exact for methods the profiler watches; the nearest watched caller gets the blame (measured)",
+   "Sampled call stack on each allocation sample (documentation)",
+   "Profiler if exact is needed",
+   "measured / documentation"
+  ],
+  [
+   "Memory in use by age group, collection count, pause time",
+   "Equal to the runtime's own numbers; reason only 'requested by the program' or 'anything else' (measured)",
+   "The runtime's own events give the full reason, and work on a running program (documentation)",
+   "Debrief's snapshot (expected): more detail, no switching off of background collection",
+   "measured / documentation"
+  ],
+  [
+   "Live objects by type",
+   "Exact (measured)",
+   "Debrief's heap snapshot (Profile .NET process, Heap snapshot) shows top types (documentation; not run on this sample)",
+   "Expected equal; not measured",
+   "measured / documentation"
+  ],
+  [
+   "Which type keeps growing between rounds",
+   "Exact growth per round (measured)",
+   "Debrief compares snapshots and reports growth across several (documentation; not run on this sample)",
+   "Expected equal; not measured",
+   "measured / documentation"
+  ],
+  [
+   "Why an object is alive (chain from a root)",
+   "Chain with field names for instance fields; static variable names not built (measured)",
+   "Debrief's snapshot groups roots as stack, finalizer, handles and static variables and finds paths (code read; not run here)",
+   "Debrief's snapshot is expected to be better (names static variables); not measured",
+   "measured / documentation"
+  ],
+  [
+   "Follow one object through a moving collection",
+   "Exact (measured)",
+   "No equivalent in a snapshot",
+   "Profiler, but a niche need",
+   "measured"
+  ],
+  [
+   "Native (unmanaged) memory",
+   "Not covered",
+   "Not covered by managed heap events either; needs operating-system tools",
+   "Neither",
+   "documentation"
+  ],
+  [
+   "Work on a program that is already running",
+   "Only some events after attach (section 5)",
+   "Yes (documentation)",
+   "Debrief's snapshot",
+   "documentation"
+  ]
+ ],
+ "limits": [
+  [
+   "Windows, Linux, .NET Framework and real programs were not tested on the Mac; only our own sample.",
+   "not tested"
+  ],
+  [
+   "Native or unmanaged memory is not seen at all.",
+   "documentation"
+  ],
+  [
+   "Allocation tracking and per-method cost must be switched on when the process starts. After attaching, only some events work (section 5).",
+   "documentation"
+  ],
+  [
+   "The profiler API reports a collection reason only as 'requested by the program' or 'anything else'.",
+   "documentation"
+  ],
+  [
+   "Static variable names were not built in this trial (the API for them exists); a chain from a static variable starts at a GC handle.",
+   "not tested"
+  ],
+  [
+   "Switching on garbage collection events turns off background collection for the process (table in section 4).",
+   "measured"
+  ],
+  [
+   "Counting every k-th allocation does not remove the callback cost: the runtime still calls the profiler for every allocation.",
+   "measured"
+  ],
+  [
+   "Heap snapshots of very large heaps need memory inside the program being watched (table in section 4).",
+   "measured"
+  ]
+ ],
+ "attach": [
+  [
+   "Which runtimes",
+   ".NET Framework and modern .NET, by environment variables on the child process",
+   ".NET Framework 4 and later through ICLRProfiling::AttachProfiler; modern .NET 3.0 and later through the diagnostics channel. Same user or an administrator; one profiler per process",
+   "documentation"
+  ],
+  [
+   "Exact call counts (enter and leave of each method)",
+   "Yes, measured",
+   "Refused: the enter/leave hooks cannot be set after attach",
+   "documentation"
+  ],
+  [
+   "Allocation tracking per object",
+   "Yes, measured",
+   "Refused: the permission flag must be set at start",
+   "documentation"
+  ],
+  [
+   "Garbage collection events and heap snapshots",
+   "Yes, measured (turns off background collection)",
+   "Allowed, but fails with CORPROF_E_CONCURRENT_GC_NOT_PROFILABLE while background collection is on (from the runtime's attach notes; not verified here)",
+   "documentation"
+  ],
+  [
+   "Sampled stacks, class and module loads, JIT, thread events",
+   "Not needed (exact counts instead)",
+   "Allowed after attach",
+   "documentation"
+  ],
+  [
+   "Code rewriting (ReJIT) to count one chosen method after attach",
+   "Not tried",
+   "Possible on modern .NET (documentation); not tried here",
+   "not tested"
+  ],
+  [
+   "Leaving a program again (detach), and does it run on normally",
+   "Not applicable (the program ends)",
+   "Not tested here; no detach promise to rely on",
+   "not tested"
+  ],
+  [
+   "Debrief's own heap snapshot (no code inside the program)",
+   "Not needed",
+   "Works on a running .NET program today (Profile .NET process, Heap snapshot)",
+   "documentation"
+  ]
+ ]
+}
