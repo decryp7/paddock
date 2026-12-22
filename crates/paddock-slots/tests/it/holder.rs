@@ -659,3 +659,48 @@ fn a_keyed_holder_whose_slot_is_busy_takes_a_free_one_and_records_it() {
     std::fs::remove_dir(&owner).unwrap();
     t.join().unwrap();
 }
+
+/// A status probe in flight: a shared lock on `sN.live`, as `slot_states` takes it for an instant.
+fn probe_in_flight(root: &std::path::Path, n: u32) -> paddock_env::held_lock::HeldLock {
+    use paddock_env::held_lock::{HeldLock, Mode};
+    let dir = root.join("slots");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("s{n}.live")))
+        .unwrap();
+    HeldLock::try_lock(file, Mode::Shared)
+        .unwrap()
+        .expect("nobody holds the live file")
+}
+
+/// A probe in flight makes a free slot look busy for its instant: every caller of `try_lock` sees "busy" (retries or skips), never an
+/// error that ends a release or an acquire (review of run 11655's fix: a busy `sN.live` came out of `wait_free` and `with_idle` as an error).
+#[test]
+fn a_probe_in_flight_makes_a_free_slot_look_busy_and_never_an_error() {
+    let _gate = crate::share_gate();
+    let dir = tempfile::tempdir().unwrap();
+    let locks = FsLocks::new(dir.path());
+    let _probe = probe_in_flight(dir.path(), 1);
+    assert!(
+        !wait_free(&locks, id(1), Duration::ZERO, POLL).unwrap(),
+        "not free while a probe looks, and not an error"
+    );
+    assert!(
+        paddock_slots::with_idle(&locks, id(1), || ())
+            .unwrap()
+            .is_none(),
+        "an idle sweep skips it"
+    );
+    assert!(
+        acquire_first(&locks, 1).unwrap().is_none(),
+        "an acquirer sees it busy"
+    );
+    assert_eq!(
+        acquire_first(&locks, 2).unwrap().unwrap().0,
+        id(2),
+        "and takes the next one"
+    );
+}

@@ -52,6 +52,7 @@
 //! job object, which ends the whole tree by handle, so its helpers end with it even when they left its tree or the app
 //! crashed. Both are backed by a walk of the process table, by identity, for helpers that left the group or the job.
 
+mod answer;
 pub mod cleanup;
 mod command;
 pub mod console;
@@ -112,6 +113,7 @@ mod uid_tests {
     }
 }
 
+pub use answer::{AnswerProbe, ChildAnswer, Unanswered, wait_answer, wait_answer_with};
 pub use command::{
     CREATE_NO_WINDOW, KEPT_ENV, RESTRICTING, attached_command, clean_env, command, lower_priority,
     lower_spawned,
@@ -122,7 +124,8 @@ pub use detach::{
 };
 pub use identity::{Ending, Holder, ProcessId, StartTime, holder};
 pub use instance::{
-    Claim, HeldState, InstanceError, InstanceLock, held_state, is_held_now, is_held_settled,
+    Claim, HeldState, InstanceError, InstanceLock, ThreadPace, held_state, is_held_now,
+    is_held_settled,
 };
 pub use login::{
     MAX_PATH_LEN, SHELL_TIMEOUT, ask_shell, login_path, merge_path, parse_probe_output,

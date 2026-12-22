@@ -148,14 +148,9 @@ pub fn decide_with(
         current,
         scope,
         &mut |tips| super::green::main_line(root, sha, false, before, tips),
-        // The pushed commit is graded as the landing it was; the candidates of the push's own base are not (the planner reads them so).
-        &mut |c, s| {
-            if s == sha {
-                super::green::landing_touched_in(c, workflow, root, s, scope)
-            } else {
-                super::green::touched_in(c, workflow, root, s, scope, None)
-            }
-        },
+        // The pushed commit and the candidates of its base are graded as the landings they were, the measure the planner's search takes
+        // (decision 884 of 2026-12-22): both sides must name the same base.
+        &mut |c, s| super::green::landing_touched_in(c, workflow, root, s, scope),
         &mut |from, base| super::green::diff_covers(root, from, base, sha),
     )
 }
@@ -180,13 +175,15 @@ pub fn decide_with_touched(
     if let Some(from) = landing_base {
         let push_base = super::green::Runs::read(client, workflow).map(|runs| {
             let chain = first_parent(&runs.main_tips());
-            super::green::find_base_in(client, &runs, &chain, scope, &mut |c, _, s| touched(c, s)).map(|b| b.sha)
+            super::green::find_landing_base_in(client, &runs, &chain, scope, &mut |c, _, s| touched(c, s))
+                .base
+                .map(|b| b.sha)
         });
         match push_base {
             Ok(Some(b)) if b == from || covers(&from, &b) => {}
             Ok(b) => {
                 return Reuse::Run(format!(
-                    "the landing run tested the diff from {from}, this push's diff is from {} (the last complete green commit of main) and the landing's does not cover it: it runs its own",
+                    "the landing run tested the diff from {from}, this push's diff is from {} (main's newest base: a complete run, or a landing run of its own diff) and the landing's does not cover it: it runs its own",
                     b.as_deref().unwrap_or("no complete commit")
                 ));
             }

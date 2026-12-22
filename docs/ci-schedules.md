@@ -84,7 +84,8 @@ The Linux runner runs as many jobs at once as its own configuration says (`capac
 | debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once (measured before the cap of 2 was removed) | the runner's capacity, alone in its window |
 | nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; added to `mark` after the first green run (record run id: not yet) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
 | mutants | `33 22 * * *` | 06:33 | Linux | not measured (user decision 432, 2026-12-16: nightly instead of after each landing; shards as the runners' capacity allows, yields to trains) | the runner's capacity |
-| debrief | `3 0 * * *` | 08:03 (nightly again since user decision 431, 2026-12-16; Sunday only before) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
+| debrief | `3 0 * * 0` | Sunday 08:03 (weekly again under user decision 892, 2026-12-22; nightly 2026-12-16 to 12-22, user decision 431) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
+| weekly-apps | `30 4 * * 0` | Sunday 12:30 | Linux, Windows, macOS | not measured (one call of ci.yml per inactive app, the nightly's scope; the apps were 244 of the 704 runner minutes of nightly 11599) | the runner's capacity; yields to a landing (192 h bound) |
 | dev-tool | `3 22 * * *` | 06:03 | Linux, Windows, macOS | not measured | 1 (Linux leg) |
 
 The Linux-only block (22:03-23:13) is serial so that fuzz, which takes two slots, runs after the small jobs have ended.
@@ -111,11 +112,24 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   (ER-49): the set is data in the tree, so both read the same one.
 - `./dev plan --ci --app <app>` (debrief.yml, the release workflows' plan action) answers `false` for an inactive app, writes
   `inactive=true` and says "Inactive" in the job summary; a manual run's release verdict says NOT MEASURED and fails (exit 6, ER-33: no app job ran); a push only says so.
-- **The nightly ignores the set** (a `schedule` event, or the `os_full` input of the nightly's manual run): every app, the full check.
+- **The nightly reads the set too (user decision 892 of 2026-12-22, replacing "the nightly runs every app" of 2026-11-24).** A full check (a `schedule`
+  event, or the `os_full` input of the nightly's manual run; `active_apps::planned_beside_active`) plans the foundation, the demo (reference) apps (the
+  phase apps of [ci-rule54.toml](ci-rule54.toml): the apps the shared windows, the browser jobs (Chromium and WebKit) and the installers are tested on, which is why they stay; with no phase set it plans every app, so it never measures fewer) and the apps `docs/ci-active-apps.toml`
+  names. Every other app is inactive there: no job, a `::notice::inactive:` line, `"inactive"` in the declared scope, never green. **A nightly is therefore
+  complete for the rest, never for an inactive app:** `./dev ci verdict --tag --app` says the run did not cover the app, and a landing base from a nightly is
+  complete "for the rest, never for them" (the notice that exists). A release tag of an app still needs that app's own full run on the exact commit.
+  **The inactive apps run once a week** in `.gitea/workflows/weekly-apps.yml` (Sunday 12:30 UTC+8, `30 4 * * 0`; one call of ci.yml per app that is a leg of
+  ci.yml and not a demo, which asks for the app by name with the nightly's scope; `contracts.rs` fails when an app is missing) and Debrief in debrief.yml's own
+  weekly run (Sunday 08:03). Both give way to a landing as the other schedules do (`schedule-skip`; its 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks). A test failure that a shared change causes in an inactive app therefore shows up in the weekly run, at worst after two weeks. **The weekly workflow is a file of its
+  own on purpose:** every reader of "the newest nightly" (the red-nightly guard and hold, the green-main guard, the base search, `ci fix-items --nightly`
+  without `--run`) reads `nightly.yml` only (`nightly_hold::is_a_night`), so a weekly run, red or green, is never the newest nightly and never makes a night
+  green or red. Its failures are listed as fix items of their app with `./dev ci fix-items --nightly --run <weekly run id>`; they never stop a train.
+  **Making an app active is one line in `docs/ci-active-apps.toml` (Debrief is no leg of ci.yml, so activating it also needs its cron line in debrief.yml changed to daily); the run of that commit plans it in full (its first full run, `resume`)**, and from then on
+  the nightly runs it.
 - **A run of an inactive app that measured nothing is NOT MEASURED, never green (user decision 193, 2026-11-30, ER-33).** Evidence: debrief.yml's
   daily runs 9525 and 9548 ran only their plan job and showed success, hiding 201 broken WebKit tests since 2026-11-26. Gitea cannot mark a run
   whose plan job passed as neutral, so the form is: (1) no scheduled run of debrief.yml ends for an inactive app any more: its one
-  scheduled run is nightly again (08:03 UTC+8, `3 0 * * *`, user decision 431; weekly on Sundays under decision 193), plans every app like the nightly (`active_apps::every_app`) and is a full
+  scheduled run is weekly (Sunday 08:03 UTC+8, `3 0 * * 0`; nightly under decision 431 until decision 892 of 2026-12-22, weekly under decision 193 before), plans its app (`active_apps::own_full_run`) and is a full
   run, with the train yield and the 192 h bound of schedule-skip; (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
   and its job summary says `NOT MEASURED: nothing ran, the green mark of this run is its plan job only`. Every reader of this repository
   already counts such a run as not complete (its scope line declares `ran` as nothing); only Gitea's own conclusion says success, so read
@@ -126,7 +140,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   reads the source text of files outside the app is declared in `textAudits` of its `paddock.ci.json`; when a change touches such a file,
   `./dev plan --ci` prints `::notice::<app>: text audit <test> NOT MEASURED in CI ...`, `./dev plan <base> --explain` lists it under `textAudits`, and
   `./dev check --pre-push` and the member gate run exactly those tests (row `text-audits <workspace>`). A run that printed the notice is not complete
-  for that test; only the nightly and the local row measure it (ER-33). Why: a change to `crates/paddock-proc/src/identity.rs` passed its trial 9746 and failed
+  for that test; only the weekly run and the local row measure it (ER-33; the nightly plans no inactive app, decision 892 of 2026-12-22). Why: a change to `crates/paddock-proc/src/identity.rs` passed its trial 9746 and failed
   only on the rule-54 run 9765, on Pitwall's `service::tests`.
 - An app's own gates (`PLAN_APP`, a release workflow's tag gates) and an app's own workflow on a tag of the app run that app whatever
   the set says.
