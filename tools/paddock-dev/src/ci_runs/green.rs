@@ -1204,7 +1204,6 @@ fn search_base(
 ) -> BaseSearch {
     let landings: BTreeSet<String> = runs.main_tips().into_iter().collect();
     let mut refused = Vec::new();
-    let mut proof = BTreeMap::new();
     for sha in first_parent.iter().take(MAX_COMMITS) {
         // A commit of main the list names has runs: a tip is one because a push run of it is in the list, so `None` is only a commit of
         // the first-parent line below the tips that no run tested.
@@ -1213,14 +1212,14 @@ fn search_base(
         let mut t = |c: &mut Client| touched(c, runs, sha);
         let decided = commit_outcome_in(client, &refs, scope_decisive, tag, take, &mut t);
         // A landing base proves only its own diff, from the base it was diffed from; when that one has turned red since (a manual full run of
-        // it, a rerun), or cannot be shown green, the landing rests on nothing proven, and a cancelled push of the landing gave no second
-        // look (P2-3 of the review). The chain is followed down to a complete run, each commit graded once per search.
+        // it, a rerun), the landing rests on a red commit, and a cancelled push of the landing gave no second
+        // look (P2-3 of the review). One level: each landing checked its own base when it was planned.
         let unproven = match &decided {
             Some(CommitOutcome { outcome, .. })
                 if take == Take::LandingBase && outcome.scope == Scope::Landing && accepted(take, outcome) =>
             {
                 match outcome.landing_base.as_deref() {
-                    Some(b) => unproven_below(client, runs, scope_decisive, b, touched, &mut proof),
+                    Some(b) => red_since(runs, b),
                     None => Some("its landing run names no base it was diffed from".to_string()),
                 }
             }
@@ -1230,7 +1229,7 @@ fn search_base(
             if landings.contains(sha) {
                 refused.push(Refusal {
                     sha: sha.clone(),
-                    why: format!("its landing run rests on a base that is not proven: {why}"),
+                    why: format!("its landing run rests on a base that has turned red: {why}"),
                 });
             }
             continue;
@@ -1258,52 +1257,19 @@ fn search_base(
     BaseSearch { base: None, refused }
 }
 
-/// Why `base`, the commit a landing run was diffed from, is not proven (`None`: it is). It is proven when its deciding run is green and
-/// either complete, or a landing run whose own base is proven in turn: a chain of landings stands on a complete run. A red run, a run
-/// that cannot be graded or read, a commit with no run in the list and a landing that names no base are all unproven (ER-33: what cannot be
-/// shown is not a pass). `proof` keeps each commit's answer, so a search grades a commit once however many landings rest on it.
-fn unproven_below(
-    client: &mut Client,
-    runs: &Runs,
-    scope_decisive: bool,
-    base: &str,
-    touched: &mut dyn FnMut(&mut Client, &Runs, &str) -> Option<Touched>,
-    proof: &mut BTreeMap<String, Option<String>>,
-) -> Option<String> {
-    let mut path: Vec<String> = Vec::new();
-    let mut cur = base.to_string();
-    let answer = loop {
-        if let Some(known) = proof.get(&cur) {
-            break known.clone();
-        }
-        if path.contains(&cur) {
-            break Some(format!("the landing runs lead back to {}", crate::git::short(&cur)));
-        }
-        path.push(cur.clone());
-        let short = crate::git::short(&cur).to_string();
-        let Some(of) = runs.0.get(&cur) else {
-            break Some(format!("no run of {short} is in the list"));
-        };
-        let refs: Vec<&RunInfo> = of.iter().collect();
-        let mut t = |c: &mut Client| touched(c, runs, &cur);
-        let Some(d) = commit_outcome_in(client, &refs, scope_decisive, false, Take::LandingBase, &mut t) else {
-            break Some(format!("{short} has no run to grade"));
-        };
-        match (&d.outcome.result, d.outcome.scope) {
-            (GradedResult::Red(w), _) => break Some(format!("run {} of {short} is red ({w})", d.run)),
-            (GradedResult::NotMeasured(w), _) => break Some(format!("run {} of {short} is not measured ({w})", d.run)),
-            (_, Scope::Complete) => break None,
-            (_, Scope::Landing) => match d.outcome.landing_base.clone() {
-                Some(next) => cur = next,
-                None => break Some(format!("the landing run {} of {short} names no base", d.run)),
-            },
-            (_, Scope::Partial) => break Some(format!("run {} of {short} is partial", d.run)),
-        }
-    };
-    for p in path {
-        proof.entry(p).or_insert_with(|| answer.clone());
-    }
-    answer
+/// Why `base`, the commit a landing run was diffed from, has turned red since (`None`: it has not). One level, and the run list only, no
+/// job log: each landing checked and graded its own base when it was planned, so what can have changed is a later verdict, a manual full
+/// run or a rerun that failed, and that shows in the newest finished run of the commit (a cancelled or skipped one says nothing). This
+/// proves nothing about the base being green; it only refuses a landing whose base is known red now. A base that has dropped out of the
+/// list is not known red.
+fn red_since(runs: &Runs, base: &str) -> Option<String> {
+    let newest = runs
+        .0
+        .get(base)?
+        .iter()
+        .filter(|r| r.finished() && !matches!(r.conclusion.as_str(), "cancelled" | "skipped"))
+        .max_by_key(|r| r.id)?;
+    (newest.conclusion == "failure").then(|| format!("run {} of {} is red", newest.id, crate::git::short(base)))
 }
 
 /// The old rule's search (a complete run only), for the replay of the stuck base: what a tag and the verdict's hint still read.

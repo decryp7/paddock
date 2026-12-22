@@ -2534,6 +2534,7 @@ fn a_newer_run_whose_scope_line_cannot_be_read_blocks_an_older_green_landing_run
     let own = landing_line(&b, &["tools"], &[]);
     let mut runs = vec![
         Run::push(8800, &b, "success"),
+        Run::push(8901, &l1, "success").partial(run_scope::TEST_PARTIAL),
         Run::train(8900, &l1, "success").partial(&own),
         Run::train(8950, &l1, "success").partial("plan scope: {broken\n"),
     ];
@@ -2600,30 +2601,21 @@ fn a_landing_base_whose_own_base_turned_red_is_refused_with_the_base_it_rests_on
         "{:?}",
         found.refused
     );
-    // A base that cannot be shown is not proven either: L2 diffed from a commit no run in the list names, and a chain of two landings on a
-    // red run three levels down.
-    let (gone, l3) = (sha(9), sha(4));
-    let mut unknown = vec![Run::push(8800, &b, "success")];
-    unknown.extend(landed(9000, &l2, &gone));
-    unknown.sort_by_key(|r| std::cmp::Reverse(r.id));
-    let found = landing_search(&mut server(&unknown), &[l2.clone(), b.clone()], touched(&[]));
-    assert_eq!(found.base.map(|x| x.sha), Some(b.clone()), "an unlisted base proves nothing");
+    // One level: L3 rests on L2, which rests on the red L1; L2 is refused, L3's own base L2 is not red, so L3 stands. Each landing checked its
+    // own base when it was planned; a red two levels down is main's stop-the-line (ER-63), not something this search re-proves.
+    let l3 = sha(4);
     let mut deep: Vec<Run> = runs.iter().map(clone_run).collect();
     deep.extend(landed(9100, &l3, &l2));
     deep.sort_by_key(|r| std::cmp::Reverse(r.id));
     let found = landing_search(&mut server(&deep), &[l3.clone(), l2.clone(), l1.clone(), b.clone()], touched(&[]));
-    assert_eq!(
-        found.base.map(|x| x.sha),
-        Some(b.clone()),
-        "L3 rests on L2, which rests on the red L1"
-    );
+    assert_eq!(found.base.map(|x| x.sha), Some(l3.clone()), "the documented limit of one level");
     // Positive control: with L1's run green, L2 is the base.
     let mut ok = vec![Run::push(8800, &b, "success")];
     ok.extend(landed(8900, &l1, &b));
     ok.extend(landed(9000, &l2, &l1));
     ok.sort_by_key(|r| std::cmp::Reverse(r.id));
-    let found = landing_search(&mut server(&ok), &[l2.clone(), l1, b], touched(&[]));
-    assert_eq!(found.base.map(|x| x.sha), Some(l2));
+    let found = landing_search(&mut server(&ok), &[l2.clone(), l1.clone(), b.clone()], touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(l2.clone()));
 }
 
 #[test]

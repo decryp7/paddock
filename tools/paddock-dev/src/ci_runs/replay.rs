@@ -1838,12 +1838,13 @@ fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_
             wide: recorded(&format!("plan-{run}-wide.json")),
         };
         // 11651 as it was while 11652 was graded (still going): passed over, the landing run 11644 is the evidence.
-        let mut f = serve_edited(NAME, &|runs| {
-            for r in runs.iter_mut().filter(|r| r["id"] == 11651) {
-                r["status"] = json!("in_progress");
-                r["conclusion"] = json!("");
-            }
-        });
+        let mut f = serve(NAME);
+        let mut listed = f.take_runs();
+        for r in listed.iter_mut().filter(|r| r["id"] == 11651) {
+            r["status"] = json!("in_progress");
+            r["conclusion"] = json!("");
+        }
+        f.set_runs(listed);
         let grade = |f: &mut Fake| {
             verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, true, &mut |c, s| {
                 let runs = Runs::read(c, "ci.yml").ok()?;
@@ -1865,11 +1866,12 @@ fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_
             "run {run}: {got:?}"
         );
         // A red the landing run does not hide: with the landing run 11644 itself red, nothing under it is a base, and the FLAKY test blocks.
-        let mut f = serve_edited(NAME, &|runs| {
-            for r in runs.iter_mut().filter(|r| r["id"] == 11644) {
-                r["conclusion"] = json!("failure");
-            }
-        });
+        let mut f = serve(NAME);
+        let mut listed = f.take_runs();
+        for r in listed.iter_mut().filter(|r| r["id"] == 11644) {
+            r["conclusion"] = json!("failure");
+        }
+        f.set_runs(listed);
         let got = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &sha, None, true, &mut |c, s| {
             let runs = Runs::read(c, "ci.yml").ok()?;
             touched_by_landing(c, &runs, &repo, s, true)
