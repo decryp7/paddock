@@ -2596,9 +2596,26 @@ fn a_landing_base_whose_own_base_turned_red_is_refused_with_the_base_it_rests_on
     assert_eq!(found.base.map(|x| x.sha), Some(b.clone()));
     let first = &found.refused[0];
     assert!(
-        first.sha == l2 && first.why.contains("whose run 8900 is red"),
+        first.sha == l2 && first.why.contains("run 8900 of") && first.why.contains("is red"),
         "{:?}",
         found.refused
+    );
+    // A base that cannot be shown is not proven either: L2 diffed from a commit no run in the list names, and a chain of two landings on a
+    // red run three levels down.
+    let (gone, l3) = (sha(9), sha(4));
+    let mut unknown = vec![Run::push(8800, &b, "success")];
+    unknown.extend(landed(9000, &l2, &gone));
+    unknown.sort_by_key(|r| std::cmp::Reverse(r.id));
+    let found = landing_search(&mut server(&unknown), &[l2.clone(), b.clone()], touched(&[]));
+    assert_eq!(found.base.map(|x| x.sha), Some(b.clone()), "an unlisted base proves nothing");
+    let mut deep: Vec<Run> = runs.iter().map(clone_run).collect();
+    deep.extend(landed(9100, &l3, &l2));
+    deep.sort_by_key(|r| std::cmp::Reverse(r.id));
+    let found = landing_search(&mut server(&deep), &[l3.clone(), l2.clone(), l1.clone(), b.clone()], touched(&[]));
+    assert_eq!(
+        found.base.map(|x| x.sha),
+        Some(b.clone()),
+        "L3 rests on L2, which rests on the red L1"
     );
     // Positive control: with L1's run green, L2 is the base.
     let mut ok = vec![Run::push(8800, &b, "success")];
