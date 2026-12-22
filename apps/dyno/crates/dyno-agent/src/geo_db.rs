@@ -805,27 +805,34 @@ mod tests {
         out.extend(std::iter::repeat_n(b'x', len));
     }
 
-    #[test]
-    fn a_record_whose_keys_repeat_one_string_past_the_limit_answers_nothing() {
-        // The record: {"country": ..., <REFS pointers to one long key>: 0}.
+    /// The record `{"country": XA, <one long key>: 0, ... }` with `refs` entries, each key a pointer to the same string.
+    fn repeated_key_record(refs: usize) -> Vec<u8> {
         let mut data = Vec::new();
         text_of_len(&mut data, LONG);
         let record = data.len();
-        head(&mut data, 7, REFS + 1);
+        head(&mut data, 7, refs + 1);
         text(&mut data, "country");
         V::M(vec![("iso_code".into(), V::S("XA".into()))]).encode(&mut data);
-        for _ in 0..REFS {
+        for _ in 0..refs {
             pointer(&mut data, 0);
             V::U16(0).encode(&mut data);
         }
-        let bytes = crafted(&data, record, english);
+        crafted(&data, record, english)
+    }
+
+    #[test]
+    fn a_record_whose_keys_repeat_one_string_past_the_limit_answers_nothing() {
+        let answer = |opened| GeoReader::new(Some(opened), None).lookup(&ip("192.0.2.1")).map(|t| t.country);
+        // The control: under the limit the same record answers, so no answer below means the limit and nothing else.
+        let under = open_checked(repeated_key_record(2), DbKind::Country, NOW, false).unwrap();
+        assert_eq!(answer(under), Some("XA".into()));
+        let bytes = repeated_key_record(REFS);
         assert!(bytes.len() < 12 * 1024, "{}", bytes.len());
-        for full in [true, false] {
-            let Ok(opened) = open_checked(bytes.clone(), DbKind::Country, NOW, full) else {
-                continue; // refusing the file is a clean answer too
-            };
-            let g = GeoReader::new(Some(opened), None);
-            assert_eq!(g.lookup(&ip("192.0.2.1")), None, "full={full}");
+        let cheap = open_checked(bytes.clone(), DbKind::Country, NOW, false).unwrap();
+        assert_eq!(answer(cheap), None);
+        // The full check may refuse the file, which is a clean answer too.
+        if let Ok(full) = open_checked(bytes, DbKind::Country, NOW, true) {
+            assert_eq!(answer(full), None);
         }
     }
 
