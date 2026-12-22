@@ -719,7 +719,10 @@ impl<R: Runtime> Builder<R> {
         app.manage(startup);
 
         if let Some(f) = self.windows {
-            app.manage(f(app));
+            // After the app's own steps (its jobs end first and post messages): the messages reach the disk, bounded.
+            app.manage(f(app).with_teardown("notifications", |app| {
+                paddock_health::tauri::flush(app);
+            }));
             app.manage(Windows::dialog_hooks(app));
         }
         if self.native_menu {
@@ -1007,8 +1010,18 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent) {
     if let RunEvent::Exit = event {
         // First: the last checkpoint and the removal of the running marker are what makes this a clean exit.
         paddock_startup::tauri::end_run(app);
+        if app.try_state::<Windows<R>>().is_none() {
+            // No window layer, so no teardown steps: the flush is bounded all the same (never on the exit's own thread).
+            let a = app.clone();
+            paddock_window::exit::teardown_step(
+                "notifications",
+                paddock_window::exit::TEARDOWN_STEP_LIMIT,
+                move || {
+                    paddock_health::tauri::flush(&a);
+                },
+            );
+        }
         paddock_updater::tauri::on_exit(app);
-        paddock_health::tauri::flush(app);
     }
 }
 

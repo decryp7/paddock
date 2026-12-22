@@ -186,6 +186,59 @@ impl Reaper {
         self.end().clone()
     }
 
+    /// Says why `id`, a process the caller knows is running and below one of this reaper's children, is not among
+    /// [`Reaper::candidates`] (ER-27): the text of one block from fresh looks taken now, not the reaper's earlier ones. It holds
+    /// the process's row and its parent's row in the table look, the `own::look` row, the reaper's own record (its start bound,
+    /// whether `id` is in its recorded descendants, its roots and group leaders) and the one candidate list it judged by. `None`
+    /// when `id` is a candidate. For a test to call just before `reap`, print and put in its failing messages, so a failure names
+    /// the step that lost the process.
+    #[cfg(all(test, unix))]
+    pub(crate) fn miss_report(&self, id: ProcessId) -> Option<String> {
+        let candidates = self.candidates();
+        if candidates.iter().any(|e| e.id == id) {
+            return None;
+        }
+        let table = paddock_proc::snapshot();
+        let row = table.get(&id.pid());
+        let parent = row.and_then(|r| r.parent);
+        let (since, recorded, roots, groups) = {
+            let unit = self.unit.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                unit.since(),
+                unit.below().contains(&id),
+                unit.roots().to_vec(),
+                unit.groups().iter().map(|g| g.pid()).collect::<Vec<_>>(),
+            )
+        };
+        let seen = own::look(Some((TOKEN_VAR, &self.token)), &[]);
+        let mine = seen.iter().find(|s| s.id == id);
+        let below_by_table = roots
+            .iter()
+            .flat_map(|r| paddock_proc::descendants(&table, *r))
+            .any(|d| d == id);
+        Some(format!(
+            "reaper ({}): MISS: pid {} (started {:?}) is running but is not a candidate\n  \
+             table row: {row:?}\n  parent row: {:?}\n  parent_of: {:?}; below a root by the table: {below_by_table}\n  \
+             own::look row: {mine:?}\n  group_of: {:?}; confirmed_running: {}; table rows: {}, own::look rows: {}\n  \
+             reaper record: since {since:?}; id in recorded descendants: {recorded}; roots: {:?}; group leaders: {groups:?}\n  \
+             candidates: {:?}",
+            self.what,
+            id.pid(),
+            id.started(),
+            parent.and_then(|p| table.get(&p)),
+            paddock_proc::parent_of(&table, id.pid()),
+            own::group_of(id.pid()),
+            id.confirmed_running(),
+            table.len(),
+            seen.len(),
+            roots.iter().map(|r| r.pid()).collect::<Vec<_>>(),
+            candidates
+                .iter()
+                .map(|e| (e.id.pid(), e.how))
+                .collect::<Vec<_>>(),
+        ))
+    }
+
     /// The processes [`Reaper::reap`] would end now, and why, without ending them.
     pub fn candidates(&self) -> Vec<Ended> {
         self.looks.fetch_add(1, Ordering::Relaxed);
@@ -555,13 +608,17 @@ mod tests {
             g.confirmed_running(),
             "the grandchild outlives the child (the leak this guards)"
         );
+        let miss = reaper.miss_report(g);
+        if let Some(m) = &miss {
+            eprintln!("{m}");
+        }
         let ended = reaper.reap();
         assert!(
             own::has_ended(g),
-            "the grandchild {} outlived the reaper",
+            "the grandchild {} outlived the reaper: {miss:?}",
             g.pid()
         );
-        assert!(ended.iter().any(|e| e.id == g), "{ended:?}");
+        assert!(ended.iter().any(|e| e.id == g), "{ended:?} {miss:?}");
     }
 
     #[test]
@@ -577,13 +634,17 @@ mod tests {
             g.confirmed_running(),
             "the grandchild outlives its parent (the leak this guards)"
         );
+        let miss = reaper.miss_report(g);
+        if let Some(m) = &miss {
+            eprintln!("{m}");
+        }
         let ended = reaper.reap();
         assert!(
             own::has_ended(g),
-            "the detached grandchild {} outlived the reaper",
+            "the detached grandchild {} outlived the reaper: {miss:?}",
             g.pid()
         );
-        assert!(ended.iter().any(|e| e.id == g), "{ended:?}");
+        assert!(ended.iter().any(|e| e.id == g), "{ended:?} {miss:?}");
     }
 
     // Linux only: macOS 27 shows no process's environment, not even this user's (sysinfo's environ() and `ps -E` both come back
@@ -776,6 +837,51 @@ mod tests {
             "the reaper's child {} outlived a runner that killed the test's group",
             sleep.pid()
         );
+    }
+
+    #[test]
+    fn a_running_process_that_is_not_a_candidate_gets_a_report_and_a_candidate_gets_none() {
+        let reaper = Reaper::new("the miss report test");
+        let mut mine = reaper
+            .spawn(
+                paddock_proc::command("sleep")
+                    .arg("20")
+                    .stdin(Stdio::null()),
+            )
+            .unwrap();
+        // A stranger to `reaper`, held by a reaper of its own so a failing test leaves nothing behind.
+        let other = Reaper::new("the stranger");
+        let mut outside = other
+            .spawn(
+                paddock_proc::command("sleep")
+                    .arg("20")
+                    .stdin(Stdio::null()),
+            )
+            .unwrap();
+        let (m, o) = (
+            ProcessId::of(mine.id()).unwrap(),
+            ProcessId::of(outside.id()).unwrap(),
+        );
+        assert_eq!(
+            reaper.miss_report(m),
+            None,
+            "the reaper's own child is a candidate"
+        );
+        let report = reaper
+            .miss_report(o)
+            .expect("a stranger is not a candidate");
+        assert!(
+            report.contains("MISS") && report.contains(&o.pid().to_string()),
+            "{report}"
+        );
+        assert!(
+            report.contains("table row: Some("),
+            "the table look sees it: {report}"
+        );
+        let _ = other.reap();
+        let _ = outside.wait();
+        let _ = reaper.reap();
+        let _ = mine.wait();
     }
 
     #[test]

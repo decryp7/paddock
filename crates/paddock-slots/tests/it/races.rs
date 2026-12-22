@@ -1,6 +1,7 @@
 use paddock_slots::{FsLocks, SlotId, acquire_first};
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 const SLOTS: u32 = 3;
 const THREADS: usize = 12;
@@ -10,7 +11,8 @@ const ROUNDS: usize = 40;
 fn many_racing_acquirers_never_hold_one_slot_twice() {
     let _gate = crate::share_gate();
     let dir = tempfile::tempdir().unwrap();
-    let locks = FsLocks::new(dir.path());
+    // No grace: no clock decides this test. A take that meets the old holder's `sN.live` is the bug, whatever the load.
+    let locks = FsLocks::new(dir.path()).with_live_grace(Duration::ZERO);
     let inside: Vec<AtomicU32> = (0..SLOTS).map(|_| AtomicU32::new(0)).collect();
     let wins = AtomicU32::new(0);
     let start = Barrier::new(THREADS);
