@@ -13,6 +13,7 @@ mod list_clean;
 mod ops;
 mod oracle;
 mod ready;
+mod roadmap;
 
 use paddock_testkit::{Actions, Case, Exec, StandIn, TestCommand};
 use serde_json::Value;

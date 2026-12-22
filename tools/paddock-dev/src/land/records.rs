@@ -99,6 +99,47 @@ pub fn write_end(ev: &mut Events, branch: &str, head: &str, first_commit_at: Opt
     }
 }
 
+/// The records file of the repository at `root`.
+pub fn file_of(root: &Path) -> std::path::PathBuf {
+    crate::git::state_dir(root).join("land-records.jsonl")
+}
+
+/// A branch that landed, as its record says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Landed {
+    /// The branch.
+    pub branch: String,
+    /// The commit on main.
+    pub head: String,
+    /// The run that proved it.
+    pub run: Option<u64>,
+    /// When the landing ended, in seconds since the Unix epoch.
+    pub ended: i64,
+}
+
+/// The landings recorded in the file at `path`, the oldest first; none when there is no file yet. A line that cannot be read is left
+/// out: the file is written by several versions of this tool and cut at a size.
+pub fn landed(path: &Path) -> Result<Vec<Landed>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{} cannot be read: {e}", path.display())),
+    };
+    Ok(String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|line| {
+            let r: Value = serde_json::from_str(line).ok()?;
+            let ended: jiff::Timestamp = r["ended_at"].as_str()?.parse().ok()?;
+            (r["outcome"] == "landed").then_some(Landed {
+                branch: r["branch"].as_str()?.to_string(),
+                head: r["head"].as_str()?.to_string(),
+                run: r["run"].as_u64(),
+                ended: ended.as_second(),
+            })
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +219,37 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_landings_are_read_back_and_a_bad_line_or_another_end_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("land-records.jsonl");
+        assert_eq!(landed(&path), Ok(vec![]), "no file yet");
+        let ev = events(1_797_897_600_000_000);
+        let ended = Ended::Landed {
+            branch: "fix/x".into(),
+            sha: "abc".into(),
+            run: 42,
+            merged: false,
+            notes: vec![],
+            leftovers: vec![],
+        };
+        append(
+            &path,
+            &json!({"branch": "fix/y", "outcome": "stopped", "head": "h", "ended_at": "2026-12-22T00:00:00Z"}),
+        )
+        .unwrap();
+        append(&path, &json!({"branch": "fix/z", "outcome": "landed"})).unwrap();
+        append(&path, &record_of(&ev, "fix/x", "old", None, &ended).unwrap()).unwrap();
+        let want = Landed {
+            branch: "fix/x".into(),
+            head: "abc".into(),
+            run: Some(42),
+            ended: 1_797_897_600,
+        };
+        assert_eq!(landed(&path), Ok(vec![want]));
+        assert!(landed(dir.path()).is_err(), "a folder is no file: said, never \"no landings\"");
     }
 
     #[test]

@@ -93,6 +93,7 @@ modules = [
     "places",
     "prerequisites",
     "release_isolation",
+    "roadmap",
     "safe_remove",
     "sccache_endpoint",
     "slots",

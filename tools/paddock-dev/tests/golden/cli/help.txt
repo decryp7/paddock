@@ -25,6 +25,7 @@ Commands:
   locks             Lockfiles: are they all current, and regenerate them with cargo, cargo-hakari and npm (never by hand)
   conformance       The conformance checks on the Rust host, with the command line, output and exit codes of `paddock-conformance` (`--app`, `--root`, `--only`, `--strict`, `--json`, `--out`, `--summary`, `list`, `commands`). It runs the checks ported so far; `node conformance/bin/paddock-conformance.mjs` keeps the rest
   check             Repository checks of the family
+  roadmap           The one place for decisions, work and todos. Without a command it prints the page: what runs, what waits for you, what comes next, what is left and what is wrong. Its folder is `git config devkit.roadmap`, else `roadmap/` in the main checkout. Every change is checked as a whole and committed, and pushed when the folder is a repository of its own; `worktree add`, `worktree drop` and `land` write theirs by themselves
   worktree          Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
   sccache           The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` installs the pinned release when needed, starts the one local server and prints the `export` lines (RUSTC_WRAPPER and the cache settings). Warns and prints nothing when sccache cannot be used (the build then runs without it)
   deps              The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
@@ -2043,6 +2044,193 @@ Options:
       --root <ROOT>    The repository root (default: the folder containing .git)
   -h, --help           Print help
 
+=== roadmap
+The one place for decisions, work and todos. Without a command it prints the page: what runs, what waits for you, what comes next, what is left and what is wrong. Its folder is `git config devkit.roadmap`, else `roadmap/` in the main checkout. Every change is checked as a whole and committed, and pushed when the folder is a repository of its own; `worktree add`, `worktree drop` and `land` write theirs by themselves
+
+Usage: dev roadmap [OPTIONS] [COMMAND]
+
+Commands:
+  init       Make an empty roadmap in the folder of the setting, else in `roadmap/` of the main checkout. The defaults do the rest; a file `settings.toml` beside it changes them
+  add        Write down something new: into the inbox, or with `--next` as wanted work. Many at once with `--from <file>`: `format = 1` and one `[[entry]]` for each, without number, state and dates
+  edit       Change an entry. `--state` puts it into inbox, next, parked or dropped; the other states have their own commands. An empty text or list takes a field out
+  move       Change the order of work: the order of the open entries in the file. `move 912 --before 907`
+  start      Start an entry by hand (`worktree add` does it by itself). With a branch it takes the place in building, and is refused while another one has it
+  hand-back  Hand an entry back by hand (`worktree drop` of a pushed branch does it by itself): into review, or "ready" while review is taken
+  back       Take an entry back from review or landing into building: never refused, also when building is full
+  cleared    Record the one commit a review cleared: the entry goes from review to landing, and `./dev land <branch>` takes the commit from it. It holds while the branch is at that commit or at a pure merge of main into it
+  done       Close an entry with what proves it. `land` does it by itself for work whose branches are all on main; a decision is judged by a person
+  show       Everything about one entry: its fields, the work that serves it and its long text
+  check      Check the files and print every warning. Exit 5 when there is one, 6 when there is none but something could not be measured
+
+Options:
+      --json       Write exactly one JSON object to standard output (errors included)
+      --tag <TAG>  Only entries with this tag (a limit counts all of them)
+      --adrs       The entries about decision records, instead of the page
+      --fetch      Read the server first; without it the page says how old its view of the server is
+  -h, --help       Print help
+
+=== roadmap init
+Make an empty roadmap in the folder of the setting, else in `roadmap/` of the main checkout. The defaults do the rest; a file `settings.toml` beside it changes them
+
+Usage: dev roadmap init [OPTIONS]
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== roadmap add
+Write down something new: into the inbox, or with `--next` as wanted work. Many at once with `--from <file>`: `format = 1` and one `[[entry]]` for each, without number, state and dates
+
+Usage: dev roadmap add [OPTIONS] [TITLE]
+
+Arguments:
+  [TITLE]  What it is, on one line
+
+Options:
+      --json                   Write exactly one JSON object to standard output (errors included)
+      --next                   Wanted already: it stands at the end of the work order, not in the inbox
+      --from <FROM>            A file with the entries to add, instead of one title
+      --kind <KIND>            `work` (the default) or `decision`
+      --serves <SERVES>        The entries it is for (comma separated)
+      --needs <NEEDS>          The entries that must be finished first (comma separated)
+      --owner <OWNER>          Who acts next
+      --branch <BRANCH>        Its branches (comma separated); `name:branch` is one of another repository
+      --adr <ADR>              The decision records it is about (comma separated), for example `family/0118`
+      --hours <HOURS>          The estimate in hours
+      --due <DUE>              A date from outside (YYYY-MM-DD), not a wish
+      --source <SOURCE>        Whose words, report or review it comes from, with the time; a decision needs it
+      --done-when <DONE_WHEN>  How one sees that it is finished
+      --note <NOTE>            The next step, at most 500 characters
+      --tags <TAGS>            Words of the settings to filter by (comma separated)
+  -h, --help                   Print help
+
+=== roadmap edit
+Change an entry. `--state` puts it into inbox, next, parked or dropped; the other states have their own commands. An empty text or list takes a field out
+
+Usage: dev roadmap edit [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The entry
+
+Options:
+      --json                   Write exactly one JSON object to standard output (errors included)
+      --title <TITLE>          What it is, on one line
+      --state <STATE>          inbox, next, parked or dropped
+      --kind <KIND>            `work` (the default) or `decision`
+      --serves <SERVES>        The entries it is for (comma separated)
+      --needs <NEEDS>          The entries that must be finished first (comma separated)
+      --owner <OWNER>          Who acts next
+      --branch <BRANCH>        Its branches (comma separated); `name:branch` is one of another repository
+      --adr <ADR>              The decision records it is about (comma separated), for example `family/0118`
+      --hours <HOURS>          The estimate in hours
+      --due <DUE>              A date from outside (YYYY-MM-DD), not a wish
+      --source <SOURCE>        Whose words, report or review it comes from, with the time; a decision needs it
+      --done-when <DONE_WHEN>  How one sees that it is finished
+      --note <NOTE>            The next step, at most 500 characters
+      --tags <TAGS>            Words of the settings to filter by (comma separated)
+  -h, --help                   Print help
+
+=== roadmap move
+Change the order of work: the order of the open entries in the file. `move 912 --before 907`
+
+Usage: dev roadmap move [OPTIONS] <--before <NUMBER>|--after <NUMBER>> <ID>
+
+Arguments:
+  <ID>  The entry
+
+Options:
+      --before <NUMBER>  The entry it goes in front of
+      --json             Write exactly one JSON object to standard output (errors included)
+      --after <NUMBER>   The entry it goes behind
+  -h, --help             Print help
+
+=== roadmap start
+Start an entry by hand (`worktree add` does it by itself). With a branch it takes the place in building, and is refused while another one has it
+
+Usage: dev roadmap start [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The entry
+
+Options:
+      --branch <BRANCH>  The branch of the work; without one the entry takes no place
+      --json             Write exactly one JSON object to standard output (errors included)
+      --owner <OWNER>    Who does it
+      --urgent <REASON>  Pass the limit, with the reason. There is one urgent entry in all
+  -h, --help             Print help
+
+=== roadmap hand-back
+Hand an entry back by hand (`worktree drop` of a pushed branch does it by itself): into review, or "ready" while review is taken
+
+Usage: dev roadmap hand-back [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The entry
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== roadmap back
+Take an entry back from review or landing into building: never refused, also when building is full
+
+Usage: dev roadmap back [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The entry
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== roadmap cleared
+Record the one commit a review cleared: the entry goes from review to landing, and `./dev land <branch>` takes the commit from it. It holds while the branch is at that commit or at a pure merge of main into it
+
+Usage: dev roadmap cleared [OPTIONS] --head <SHA> --review <FILE> <ID>
+
+Arguments:
+  <ID>  The entry
+
+Options:
+      --head <SHA>     The commit the review read
+      --json           Write exactly one JSON object to standard output (errors included)
+      --review <FILE>  The review, a file
+  -h, --help           Print help
+
+=== roadmap done
+Close an entry with what proves it. `land` does it by itself for work whose branches are all on main; a decision is judged by a person
+
+Usage: dev roadmap done [OPTIONS] --evidence <EVIDENCE> <ID>
+
+Arguments:
+  <ID>  The entry
+
+Options:
+      --evidence <EVIDENCE>  The commit, run or file that proves it
+      --json                 Write exactly one JSON object to standard output (errors included)
+  -h, --help                 Print help
+
+=== roadmap show
+Everything about one entry: its fields, the work that serves it and its long text
+
+Usage: dev roadmap show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The entry
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== roadmap check
+Check the files and print every warning. Exit 5 when there is one, 6 when there is none but something could not be measured
+
+Usage: dev roadmap check [OPTIONS]
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
 === worktree
 Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
 
@@ -2104,6 +2292,12 @@ Options:
 
       --session-pid <SESSION_PID>
           The pid of the long-lived agent process that owns the worktree; its identity (pid and start time) goes into the lock note, and once that process is gone `clean` may release the lock of pushed, clean work. Default: PADDOCK_SESSION_PID (`none` records no session), else the nearest `claude` ancestor of this command, else no session (such a lock is released only after 7 days)
+
+      --entry <NUMBER>
+          The roadmap entry this work is (default: the one that names the branch, or a new one). Only where the repository has a roadmap (`./dev roadmap`): the start is refused, before anything is made, while the place in building is taken
+
+      --urgent <REASON>
+          Pass the roadmap's limit, with the reason. There is one urgent entry in all
 
       --repo <REPO>
           The repository (default: the current folder's)
@@ -2863,7 +3057,7 @@ Land green branches on main, one by one in the order given, each merging the new
 Usage: dev land [OPTIONS] <BRANCH[@SHA]>...
 
 Arguments:
-  <BRANCH[@SHA]>...  The branches on origin, landed in this order. `BRANCH@SHA` names the head the branch was cleared at (7 to 40 hex digits): just before it starts, origin is fetched and the branch must still be at that head, else the queue stops there with nothing of it started (decision 846 of 2026-12-21)
+  <BRANCH[@SHA]>...  The branches on origin, landed in this order. `BRANCH@SHA` names the head the branch was cleared at (7 to 40 hex digits): just before it starts, origin is fetched and the branch must still be at that head, else the queue stops there with nothing of it started (decision 846 of 2026-12-21). Where the repository has a roadmap (`./dev roadmap`), the head comes from the branch's entry: another one named here is refused, and so is a branch whose entry is not cleared
 
 Options:
       --json             Write exactly one JSON object to standard output (errors included)

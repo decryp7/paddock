@@ -1,0 +1,401 @@
+//! The roadmap of this repository: where its folder is, what the machine knows about it, and the changes that other commands make by
+//! themselves. The rules, the files and the page are the crate `devkit-roadmap`'s; this module only connects it.
+//!
+//! - **Place:** `git config devkit.roadmap <folder>` (each machine's own), else the folder `roadmap/` of the main checkout. Without
+//!   either there is no roadmap, and every command works as if this module did not exist.
+//! - **`worktree add`** starts the entry of the branch, and is refused before anything is made when the place in building is taken;
+//!   **`worktree drop`** of a pushed branch hands it back; **`land`** takes the cleared commit from the entry and closes it.
+//! - A roadmap that cannot be written never stops a worktree or a landing: it is said on standard error and the work goes on.
+
+use crate::git::Git;
+use crate::land_hold::{self, Landing as Hold};
+use crate::worktree::REMOTE_MAIN;
+use crate::worktree::git::{Repo, git_at, worktrees};
+use devkit_roadmap::{
+    Entry, Error, Fields, Now, OPEN_FILE, Push, Refusal, Roadmap, Seen, Settings, Sight, StartAs, State, Store, warnings,
+};
+use paddock_cli::CliError;
+use std::path::{Path, PathBuf};
+
+/// The git setting that names the folder.
+pub const SETTING: &str = "devkit.roadmap";
+/// The folder in the main checkout when the setting is not there.
+pub const FOLDER: &str = "roadmap";
+
+/// Where the folder is, and whether the machine's setting names it.
+pub fn place(repo: &Repo) -> (PathBuf, bool) {
+    let set = repo.git().text(&["config", "--type=path", "--get", SETTING]).unwrap_or_default();
+    match set.trim() {
+        "" => (repo.primary.join(FOLDER), false),
+        folder => (repo.primary.join(folder), true),
+    }
+}
+
+/// The store of the folder, made or not.
+pub fn store(folder: &Path) -> Result<Store, CliError> {
+    Store::open(folder, crate::git_env::git).map_err(told)
+}
+
+/// The roadmap of `repo`; `None` when it has none. A folder that the setting names must be there.
+pub fn find(repo: &Repo) -> Result<Option<Store>, CliError> {
+    let (folder, set) = place(repo);
+    if !set && !folder.join(OPEN_FILE).is_file() {
+        return Ok(None);
+    }
+    store(&folder).map(Some)
+}
+
+/// The moment of this command.
+pub fn now() -> Result<Now, CliError> {
+    Now::read(&paddock_env::clock::SystemClock).map_err(CliError::failure)
+}
+
+/// An error of the store with its exit code: a refusal is 4, everything else a failure.
+pub fn told(e: Error) -> CliError {
+    match e {
+        Error::Refused(r) => refused(r),
+        Error::Failed(r) => CliError::failure(format!("{}.", r.why)).with_hint(r.next),
+        other => CliError::failure(other.to_string()),
+    }
+}
+
+/// A refusal of a change.
+pub fn refused(r: Refusal) -> CliError {
+    CliError::refused(format!("{}.", r.why)).with_hint(typed(&r.next))
+}
+
+/// A text of the crate with its commands as they are typed here, so that they can be copied. The crate does not know how its commands
+/// are started.
+pub fn typed(text: &str) -> String {
+    text.replace("`roadmap ", "`./dev roadmap ")
+}
+
+/// What this machine sees of a repository without the landing's own code.
+pub struct Machine {
+    /// The repository.
+    pub repo: Repo,
+}
+
+impl Sight for Machine {
+    fn worktrees(&self) -> Seen<Vec<String>> {
+        let all = worktrees(&self.repo).map_err(|e| e.to_string())?;
+        Ok(all.into_iter().filter(|w| !w.prunable).filter_map(|w| w.branch).collect())
+    }
+
+    fn landing(&self) -> Seen<Option<String>> {
+        match land_hold::probe(&self.repo.primary) {
+            Hold::None => Ok(None),
+            Hold::Running(who) => Ok(Some(who)),
+            Hold::Unreadable(why) => Err(why),
+        }
+    }
+
+    fn land_command(&self, branch: &str) -> String {
+        format!("./dev land {branch}")
+    }
+
+    fn facts(&self) -> Vec<String> {
+        let git = self.repo.git();
+        let mut facts = Vec::new();
+        if let Ok(main) = git.text(&["rev-parse", "--short=10", "--verify", "--quiet", REMOTE_MAIN]) {
+            facts.push(format!("main {}", main.trim()));
+        }
+        let read = std::fs::metadata(self.repo.common_dir.join("FETCH_HEAD")).and_then(|m| m.modified());
+        let clock = paddock_env::clock::SystemClock;
+        facts.push(
+            match read.map(|at| clock.system_time().duration_since(at).unwrap_or_default().as_secs() / 60) {
+                Ok(minutes @ 0..=119) => format!("server last read {minutes} min ago"),
+                Ok(minutes) => format!("server last read {} h ago", minutes / 60),
+                Err(_) => "server never read".into(),
+            },
+        );
+        facts
+    }
+
+    fn unread(&self) -> Vec<String> {
+        vec!["CI".into(), "the texts of the ADRs".into()]
+    }
+}
+
+/// Pushes what the last changes left, and says in lines what a person must know after a write: a push that did not go through and
+/// cleared work that lies still.
+pub fn after_write(store: &Store, map: &Roadmap, settings: &Settings, sight: &dyn Sight) -> Vec<String> {
+    let mut lines = Vec::new();
+    let push = store.push();
+    match push {
+        Push::Behind(..) => lines.push(format!("::warning::roadmap: {}", push.text(store.folder()))),
+        Push::Shared => lines.push(format!("roadmap: {}", push.text(store.folder()))),
+        Push::Done | Push::NoServer => {}
+    }
+    let (found, _) = warnings(map, settings, sight);
+    lines.extend(
+        found
+            .iter()
+            .filter(|w| w.rule == "cleared")
+            .map(|w| format!("::warning::roadmap: {}", typed(&w.text))),
+    );
+    lines
+}
+
+/// Tells a hand edit that is committed on the way.
+pub fn tell(line: &str) {
+    eprintln!("roadmap: {}", typed(line));
+}
+
+/// The line for work that goes on although the roadmap could not be written.
+fn goes_on(what: &str, e: &CliError) -> String {
+    format!("::warning::roadmap: {what} goes on, but the roadmap was not written: {}", e.text())
+}
+
+/// The entry a new worktree started, until the worktree is there.
+pub struct Started {
+    store: Store,
+    before: Entry,
+    lines: Vec<String>,
+    after: (Roadmap, Settings),
+}
+
+/// How `worktree add` names its entry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Named<'a> {
+    /// The entry, when it was given.
+    pub entry: Option<u32>,
+    /// Why it may pass the limit.
+    pub urgent: Option<&'a str>,
+}
+
+/// Starts the entry of `branch` before its worktree is made: the entry given, the one that names the branch, or a new one. `None` when
+/// there is no roadmap or it cannot be written (that is said, and the worktree is made all the same).
+///
+/// # Errors
+///
+/// The start is refused: nothing was made and nothing was written.
+pub fn before_add(repo: &Repo, branch: &str, owner: &str, named: Named<'_>, now: &Now) -> Result<Option<Started>, CliError> {
+    let store = match find(repo) {
+        Ok(Some(store)) => store,
+        Ok(None) if named.entry.is_some() || named.urgent.is_some() => {
+            return Err(
+                CliError::usage("This repository has no roadmap, so there is no entry to start.").with_hint(format!(
+                    "Make one with `./dev roadmap init`, or set `git config {SETTING} <folder>`."
+                )),
+            );
+        }
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            eprintln!("{}", goes_on("the worktree", &e));
+            return Ok(None);
+        }
+    };
+    let mut before = None;
+    let start = |map: &mut Roadmap, settings: &Settings, before: &mut Option<Entry>| -> Result<Vec<String>, Refusal> {
+        let id = match named.entry {
+            Some(id) => id,
+            None => match map.by_branch(branch)? {
+                Some(id) => id,
+                None => {
+                    let fields = Fields {
+                        title: Some(branch.to_string()),
+                        branch: Some(vec![branch.to_string()]),
+                        source: Some("worktree add".into()),
+                        ..Fields::default()
+                    };
+                    let id = map.add(fields, State::Next, now)?;
+                    // Made by this start alone: without its worktree nobody wants it.
+                    *before = map.get(id).cloned().map(|e| Entry {
+                        state: State::Dropped,
+                        ..e
+                    });
+                    id
+                }
+            },
+        };
+        if before.is_none() {
+            *before = map.get(id).cloned();
+        }
+        let how = StartAs {
+            branch: Some(branch.to_string()),
+            owner: Some(owner.to_string()),
+            urgent: named.urgent.map(String::from),
+        };
+        Ok(vec![map.start(id, how, &settings.limits, now)?])
+    };
+    let written = store.write(&format!("start {branch}"), now, &mut tell, |map, settings| {
+        start(map, settings, &mut before)
+    });
+    match written {
+        Ok(w) => Ok(before.map(|before| Started {
+            store,
+            before,
+            lines: w.said,
+            after: (w.snapshot.roadmap, w.snapshot.settings),
+        })),
+        Err(Error::Refused(r)) => Err(refused(r)),
+        Err(other) => {
+            // The limit holds by the last good version even when nothing can be written. Nothing else it says may refuse: the entry
+            // that is meant can be part of the edit that is broken.
+            if let Ok(last) = store.read()
+                && named.urgent.is_none()
+                && !named.entry.is_some_and(|id| last.roadmap.get(id).is_some_and(|e| e.state.active()))
+            {
+                last.roadmap.may_build(branch, &last.settings.limits).map_err(refused)?;
+            }
+            eprintln!("{}", goes_on("the worktree", &told(other)));
+            Ok(None)
+        }
+    }
+}
+
+impl Started {
+    /// The worktree is there: what to print beside it.
+    pub fn made(self, sight: &dyn Sight) -> Vec<String> {
+        let mut lines: Vec<String> = self.lines.iter().map(|l| format!("roadmap: {}", typed(l))).collect();
+        lines.extend(after_write(&self.store, &self.after.0, &self.after.1, sight));
+        lines
+    }
+
+    /// The worktree was not made: the entry goes back to where it was.
+    pub fn failed(self, now: &Now) {
+        let before = self.before;
+        let back = self.store.write(&format!("put back {}", before.id), now, &mut tell, |map, _| {
+            Ok(vec![map.put_back(before)])
+        });
+        match back {
+            Ok(w) => {
+                w.said.iter().for_each(|l| tell(l));
+                // A push that fails is said by the next command; this one ends with its own error.
+                self.store.push();
+            }
+            Err(e) => eprintln!("::warning::roadmap: the entry could not be put back: {e}"),
+        }
+    }
+}
+
+/// The work a worktree holds, read before it is dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    branch: String,
+    head: String,
+}
+
+/// The branch and commit of the worktree at `path`; `None` for a review copy without a branch.
+pub fn held_by(path: &Path) -> Option<Held> {
+    let text = git_at(path).text(&["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).ok()?;
+    let mut lines = text.lines();
+    let (head, branch) = (lines.next()?.to_string(), lines.next()?.to_string());
+    (branch != "HEAD").then_some(Held { branch, head })
+}
+
+/// Hands the entry of a dropped worktree back when its branch is on the server and not on main. The lines say what happened.
+pub fn after_drop(repo: &Repo, held: &Held, now: &Now, sight: &dyn Sight) -> Vec<String> {
+    let store = match find(repo) {
+        Ok(Some(store)) => store,
+        Ok(None) => return Vec::new(),
+        Err(e) => return vec![goes_on("the drop", &e)],
+    };
+    let entry = match store
+        .read()
+        .map_err(told)
+        .and_then(|s| s.roadmap.by_branch(&held.branch).map_err(refused))
+    {
+        Ok(Some(id)) => id,
+        Ok(None) => return Vec::new(),
+        Err(e) => return vec![goes_on("the drop", &e)],
+    };
+    let git = repo.git();
+    let free = format!("`./dev roadmap edit {entry} --state next`");
+    match (
+        in_branch(&git, held, &format!("origin/{}", held.branch)),
+        in_branch(&git, held, REMOTE_MAIN),
+    ) {
+        (true, false) => {}
+        (_, true) => {
+            return vec![format!(
+                "roadmap: {entry} stays where it is: {} has nothing that is not on main. If it is finished: `./dev roadmap done {entry} \
+                 --evidence <proof>`; if nobody goes on with it: {free}",
+                held.branch
+            )];
+        }
+        (false, _) => {
+            return vec![format!(
+                "roadmap: {entry} stays where it is: {} is not on the server. After its push: `./dev roadmap hand-back {entry}`; if nobody goes \
+                 on with it: {free}",
+                held.branch
+            )];
+        }
+    }
+    let written = store.write(&format!("hand back {entry}"), now, &mut tell, |map, settings| {
+        // Work that was put aside meanwhile stays aside.
+        if map.get(entry).is_some_and(|e| !e.state.active()) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![map.hand_back(entry, &settings.limits, now)?])
+    });
+    match written {
+        Ok(w) => {
+            let mut lines: Vec<String> = w.said.iter().map(|l| format!("roadmap: {}", typed(l))).collect();
+            lines.extend(after_write(&store, &w.snapshot.roadmap, &w.snapshot.settings, sight));
+            lines
+        }
+        Err(e) => vec![goes_on("the drop", &told(e))],
+    }
+}
+
+fn in_branch(git: &Git<'_>, held: &Held, of: &str) -> bool {
+    git.succeeds(&["merge-base", "--is-ancestor", &held.head, of]).unwrap_or(false)
+}
+
+/// The command that clears `entry`, with the ones that must come before it.
+fn clearing(entry: &Entry, head: Option<&str>) -> String {
+    let id = entry.id;
+    let mut steps = Vec::new();
+    if !entry.state.active() {
+        steps.push(format!("./dev roadmap start {id}"));
+    }
+    if !matches!(entry.state, State::Review | State::Landing) && !entry.ready {
+        steps.push(format!("./dev roadmap hand-back {id}"));
+    }
+    steps.push(format!(
+        "./dev roadmap cleared {id} --head {} --review <file>",
+        head.unwrap_or("<commit>")
+    ));
+    steps.join(" && ")
+}
+
+/// The commit `branch` lands at, by its entry: the one a review cleared. `given` is a commit named by hand (`BRANCH@SHA`). The text is
+/// a line for a branch that lands as it did before there was a roadmap.
+///
+/// # Errors
+///
+/// The entry is not cleared, or cleared at another commit than the one named.
+pub fn cleared_head(map: &Roadmap, branch: &str, given: Option<&str>) -> Result<(Option<String>, Option<String>), Refusal> {
+    let Some(entry) = map.by_branch(branch)?.and_then(|id| map.get(id)) else {
+        return Ok((
+            given.map(String::from),
+            Some(format!("{branch} has no entry in the roadmap: it lands as named")),
+        ));
+    };
+    let Some(cleared) = &entry.cleared else {
+        let waits = if entry.ready { " and waits for the review place" } else { "" };
+        return Err(Refusal {
+            why: format!(
+                "{branch} belongs to entry {}, which is in {}{waits} and not cleared; nothing was started",
+                entry.id,
+                entry.state.word()
+            ),
+            next: format!("After its review: `{}`.", clearing(entry, given)),
+        });
+    };
+    match given {
+        Some(given) if !cleared.head.starts_with(given) && !given.starts_with(&cleared.head) => Err(Refusal {
+            why: format!(
+                "{branch}@{given} is not the commit that was cleared: entry {} says {}",
+                entry.id, cleared.head
+            ),
+            next: format!(
+                "Nothing was started. Leave the commit out, or after a review of the new one: `{}`.",
+                clearing(entry, Some(given))
+            ),
+        }),
+        _ => Ok((Some(cleared.head.clone()), None)),
+    }
+}
