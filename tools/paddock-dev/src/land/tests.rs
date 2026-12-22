@@ -1197,10 +1197,10 @@ fn no_failed_only_round_when_only_a_merge_of_main_changed_the_head() {
     assert!(has(&f, "round fix/x since 7"), "{:?}", f.calls);
 }
 
-/// Decision 926 of 2026-12-23: a landing never waits for the nightly. It reads no clock and no setting before its CI dispatch: with no run
-/// of the head it dispatches one and lands (before the decision a landing started at 20:30 or 21:10 UTC stopped at the quiet window).
+/// Decision 926 of 2026-12-23: a landing never waits for the nightly. No port reads a clock or a setting before its CI dispatch (the
+/// fake has none), so with no run of the head it dispatches one and lands whatever the hour.
 #[test]
-fn a_landing_goes_on_to_its_ci_dispatch_at_any_hour() {
+fn a_landing_with_no_run_of_its_head_dispatches_one_and_lands_with_no_clock_or_setting_asked() {
     let mut f = Fake {
         ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
         ..Fake::default()

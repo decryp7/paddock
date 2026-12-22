@@ -977,7 +977,7 @@ pub fn execute(
     log: &mut dyn Write,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
-    // Phase 1. per-item: one release run per reached app is the command's job;
+    // Phase 1. per-item: one release run per reached app is the command's job.
     for t in targets {
         let mut row = Row::new(&t.app, Some(&t.workflow), Verdict::NotMeasured("not started".into()));
         row.gates = t.gates_on(gates);
