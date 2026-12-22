@@ -234,9 +234,9 @@ every open origin branch), which replaces every citation and sets the rule field
     (f) New and changed Rust tests run 20 times each on Linux and on Windows before they land (`./dev ci run-test --new`, default 20), under load
     once `run-test` can add it; a test that cannot run on one of them says why in code. These runs come besides the one run of rule 50 (a). The
     nightly runs every test of `tools/paddock-dev` and `crates/` 10 times under load, and each race it finds is a fix item. Check: no check yet (no
-    landing reads these runs, `run-test` adds no load and the nightly repeats nothing). Status: Proposed (decisions 848 and 851 of 2026-12-21).
+    landing reads these runs, `run-test` adds no load and the nightly repeats nothing). Status: in force (user decision 873, 2026-12-22; decisions 848 and 851 of 2026-12-21).
     (g) A claim about how a CI runner behaves (busy, lost, slow, broken, without a tool) names the CI run and job it was read from; without them
-    it is reworded or removed. Check: no check yet; review opens the run. Status: Proposed (decision 841 of 2026-12-21).
+    it is reworded or removed. Check: no check yet; review opens the run. Status: in force (user decision 873, 2026-12-22; decision 841 of 2026-12-21).
 
 ## CI economy (user, 2026-10-29)
 50. **CI runs only what a change needs, once.**
@@ -597,7 +597,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
     turn it red: `// clock: absence — <what must not happen>`. A clock read only as data carries `// clock: data — <why>`. Until the planned check replaces C71,
     a short wait that C71 reads also carries C71's `// conformance: expiry-under-test — <why>`. A test whose work grows with the size of its data is split, or its
     work per item made constant, so that no single test grows into the 15-minute stop or another fixed limit. Check: C71 for the wait value; no check yet for the
-    rest: one generic check for the markers is planned, which takes the areas one by one as each is cleared. Status of this part: Proposed (decisions 693 and 711 of
+    rest: one generic check for the markers is planned, which takes the areas one by one as each is cleared. Status of this part: in force (user decision 873, 2026-12-22; decisions 693 and 711 of
     2026-12-18, 852 and 857 of 2026-12-21, 870 of 2026-12-22). The guard hook refuses plain
     `cargo test` (`cargo test --doc` and `--no-run` stay allowed), and a test in tools/paddock-dev reads every CI line through the CI
     model and fails on one. Progress comes from the job record (ADR 0118) and ADR 0119's required bounds; no watchdog wrapper
@@ -817,7 +817,7 @@ copy of its effect, and goes red when the real call is broken. The fakes of our 
 (rule 82) stay allowed for what is not under test. A stand-in for one of our own commands comes from one shared helper, and a contract test compares its output
 shape with the real command. Code that reads another tool's output has at least one test fed output recorded from the
 pinned version of that tool; a stand-in may add cases, never replace that one. Check: no check yet; review breaks the real call and sees red (rule 106).
-Status of this part: Proposed (decision 870 of 2026-12-22; ADR 0090's register and capture command stay deferred).
+Status of this part: in force (user decision 873, 2026-12-22; decision 870 of 2026-12-22; ADR 0090's register and capture command stay deferred).
 
 ## A unit test reads its own fixture (user decision 316, 2026-12-07)
 115. **A unit test reads only its own fixture, never a live config or register file of the repository** (user decision
@@ -875,27 +875,27 @@ NEW-portable-tests. **A test builds the state it needs, on every OS and for the 
 `// conformance: abs-path — <why>`), no OS-specific path literal (`/dev/null/...`, `/tmp`, `/proc`, a drive letter) stands for a state: the test builds it in a temporary
 folder (a file where a folder must go is unwritable on every OS). A test that relies on the OS refusing access proves the refusal for its own user, root included, through a
 seam or a probe, or calls `paddock_testkit::not_measured!` (rule 109). Check: C171 for a Unix-style literal given to a path constructor in a Rust test (an error on an added
-line, a warning on an older one); no check yet for the rest. Status: Proposed (decision 870 of 2026-12-22).
+line, a warning on an older one); no check yet for the rest. Status: in force (user decision 873, 2026-12-22; decision 870 of 2026-12-22).
 
 NEW-one-process-judge. **Whether one of our own processes has started, stalled or ended is judged in one place, `paddock_proc`.** A start is judged by
 `StartJudge` (idle, spinning, paused), alone or through `StartWatch`, until its handshake is done, and each side of that handshake is bounded only by the hang guard. A fixed
 handshake limit is only for a connection that belongs to no launch: a listener that faces strangers, or a client of a program it did not start. A run stopped at its
 limit whose program had already exited reports that exit, not a timeout: the verdict comes from the status, never from which clock fired first. Check: the tests of
 `run_bounded` hold the last sentence; no check yet for starts and handshakes. Main does not meet it yet: `HANDSHAKE_TIMEOUT` (10 s) still bounds a launch in
-`crates/paddock-ipc` and in Debrief's `debrief-ipc`. Status: Proposed (decisions 852 and 857 of 2026-12-21, 870 of 2026-12-22).
+`crates/paddock-ipc` and in Debrief's `debrief-ipc`. Status: in force (user decision 873, 2026-12-22; decisions 852 and 857 of 2026-12-21, 870 of 2026-12-22).
 
 NEW-ci-command-first-use. **A command that drives CI or replaces CI shell runs once for real on a pushed branch before it lands, and it is generic (ER-62).** The
 hand-off names the real run on each system it applies to; where no trial can reach the path (the bundle job), it names the log lines of the landing run that will
 show it. Generic means here: repository values come from the repository's configuration, CI-host specifics go through one adapter in `ci_host`, and the tests include a
 sample repository that is not this one. **Reader first, data second:** a change that needs a new tool on main to read new data lands in two steps, so that no check runs
 nowhere in between. Check: no check yet; review reads the named run. Main does not meet it yet: the adapter is planned (WP-7), and many commands read the CI host's
-variables themselves. Status: Proposed (decisions 845 and 849 of 2026-12-21, 870 of 2026-12-22).
+variables themselves. Status: in force (user decision 873, 2026-12-22; decisions 845 and 849 of 2026-12-21, 870 of 2026-12-22).
 
 NEW-result-cache-proven. **A result cache keys what the checked process really gets, and it is switched on only after it has been seen to work.** Besides what ER-8
 names (system, toolchain, inputs and settings), its key holds the effective environment of the process (less a declared per-run list) and the identity of its tools,
 hashed at launch by one function for the writer and the reader, never a hand-written list. A cache or skip switch goes on only after one real CI run under the current
 schema shows hits above 0 (would-be hits in shadow mode count) and a positive control shows that it can refuse. Check: no check yet. Main does not meet it yet: the
-test cache keys a written list of parts, and its switch counts clean shadow runs, not hits. Status: Proposed (decision 870 of 2026-12-22; ER-8, ER-33).
+test cache keys a written list of parts, and its switch counts clean shadow runs, not hits. Status: in force (user decision 873, 2026-12-22; decision 870 of 2026-12-22; ER-8, ER-33).
 
 NEW-exit-through-teardown. **Work that an app does at its exit and that can block (disk, network, a lock, another process) runs as a registered, bounded teardown
 step** (`WindowsBuilder::teardown`, bounded by `WindowConfig::step_limit`; `paddock_window::exit::teardown_step` where there is no window layer), never called directly
@@ -903,4 +903,4 @@ from a `RunEvent::Exit` handler. Removing the running marker is the last step, s
 installing a pending update stays outside: it runs after all steps, because a step limit could cut it off half done and on Windows the installer may end the process.
 Check: no check yet; one that flags a direct call is still to be built. Main does not meet it yet: `paddock-shell` removes the marker and flushes the notifications
 directly (the flush after the update), Debrief removes its marker after its steps with no limit, and Pitwall and Dyno write to disk in their own handlers. Status:
-Proposed (decision 870 of 2026-12-22).
+in force (user decision 873, 2026-12-22; decision 870 of 2026-12-22).
