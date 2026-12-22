@@ -14,11 +14,6 @@ pub enum SlotError {
     },
     /// A release did not take effect in time (the holder is still alive).
     ReleaseTimeout(String),
-    /// The holder took the slot's lock but could not mark the slot live: a status probe or a holder that is still ending has `sN.live`. The slot is not ready; the caller takes another or tries again.
-    LiveBusy {
-        /// The slot (`s1`).
-        slot: String,
-    },
 }
 
 impl std::fmt::Display for SlotError {
@@ -35,10 +30,6 @@ impl std::fmt::Display for SlotError {
                     path.display()
                 )
             }
-            SlotError::LiveBusy { slot } => write!(
-                f,
-                "Slot {slot} could not be marked live: something kept probing it, or a holder was still ending. Check for a loop of status calls, then try again."
-            ),
             SlotError::ReleaseTimeout(s) => {
                 write!(
                     f,
@@ -77,7 +68,5 @@ mod tests {
                 .to_string()
                 .contains("holder")
         );
-        let busy = SlotError::LiveBusy { slot: "s3".into() };
-        assert!(busy.to_string().contains("s3") && busy.to_string().contains("try again"));
     }
 }

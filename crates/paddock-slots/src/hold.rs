@@ -123,16 +123,8 @@ pub fn acquire_within_preferring<L: SlotLocks>(
 ) -> Result<Option<(SlotId, L::Guard)>, SlotError> {
     let deadline = Instant::now() + grace;
     loop {
-        // A slot that is not ready (`LiveBusy`) is waited out like a busy one; it is the answer only when the wait ends with nothing taken.
-        let tried = crate::acquire_preferring(locks, max, prefer);
-        match tried {
-            Ok(Some(got)) => return Ok(Some(got)),
-            Ok(None) => {}
-            Err(SlotError::LiveBusy { slot }) if Instant::now() >= deadline => {
-                return Err(SlotError::LiveBusy { slot });
-            }
-            Err(SlotError::LiveBusy { .. }) => {}
-            Err(e) => return Err(e),
+        if let Some(got) = crate::acquire_preferring(locks, max, prefer)? {
+            return Ok(Some(got));
         }
         if Instant::now() >= deadline {
             return Ok(None);
@@ -390,48 +382,6 @@ mod tests {
         let got = acquire_within(&locks, 1, paddock_testkit::HANG_GUARD, Duration::ZERO).unwrap();
         assert!(got.is_some());
         assert_eq!(locks.tries.get(), 51);
-    }
-
-    /// A slot that is not ready (`LiveBusy`) for the first `busy` tries: waited out like a busy one, and the answer only when the wait ends.
-    struct NotReadyThenFree {
-        busy: u32,
-        tries: std::cell::Cell<u32>,
-    }
-
-    impl SlotLocks for NotReadyThenFree {
-        type Guard = ();
-        fn try_lock(&self, id: SlotId) -> Result<Option<()>, SlotError> {
-            self.tries.set(self.tries.get() + 1);
-            if self.tries.get() > self.busy {
-                return Ok(Some(()));
-            }
-            Err(SlotError::LiveBusy {
-                slot: id.to_string(),
-            })
-        }
-    }
-
-    #[test]
-    fn a_slot_that_is_not_ready_is_waited_out_and_only_a_wait_that_ends_with_nothing_says_so() {
-        let locks = NotReadyThenFree {
-            busy: 50,
-            tries: 0.into(),
-        };
-        assert!(
-            acquire_within(&locks, 1, paddock_testkit::HANG_GUARD, Duration::ZERO)
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(locks.tries.get(), 51);
-        let never = NotReadyThenFree {
-            busy: u32::MAX,
-            tries: 0.into(),
-        };
-        assert!(matches!(
-            acquire_within(&never, 1, Duration::ZERO, Duration::ZERO),
-            Err(SlotError::LiveBusy { .. })
-        ));
-        assert_eq!(never.tries.get(), 1);
     }
 
     /// A full house that stays full is refused once the wait is over; a zero wait is exactly one try.

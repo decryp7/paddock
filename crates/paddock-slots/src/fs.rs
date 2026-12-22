@@ -15,7 +15,7 @@ pub struct FsLocks {
 /// fields in the order they are declared, so `live` stays above `lock`: `sN.live` is let go first and `sN.lock` last, and the moment
 /// an acquirer can take `sN.lock` the old holder's `sN.live` is already free. With `lock` first the next holder met the old one's
 /// `sN.live` for as long as that thread needed to unlock and close it, and on a loaded Windows runner a descheduling made it the
-/// whole 5 s: `LiveBusy` in run 11651. This is true for a guard that is dropped; a killed holder's files are freed by the OS in
+/// whole 5 s: a refused take in run 11651. This is true for a guard that is dropped; a killed holder's files are freed by the OS in
 /// its own order, which the grace covers.
 #[derive(Debug)]
 pub struct FsGuard {
@@ -213,8 +213,8 @@ impl SlotLocks for FsLocks {
             return Ok(None);
         };
         // The holder has the slot; it now says so on `sN.live`, once, and never waits for it: a busy `sN.live` (a status probe in
-        // flight, or a holder still ending its files) means this slot is not ready, so the lock is let go and the caller takes
-        // the next slot or tries again ([`crate::acquire_preferring`], [`crate::acquire_within`]). No wall-clock bound sits here.
+        // flight, or a holder still ending its files) means the slot is busy right now: the lock is let go and the
+        // answer is `None`, as for a held slot, so every caller retries or takes another slot. No wall-clock bound sits here.
         let live_path = self.file(id, "live");
         let file = OpenOptions::new()
             .create(true)
@@ -223,9 +223,7 @@ impl SlotLocks for FsLocks {
             .open(&live_path)
             .map_err(io(&live_path))?;
         let Some(live) = HeldLock::try_lock(file, Mode::Exclusive).map_err(io(&live_path))? else {
-            return Err(SlotError::LiveBusy {
-                slot: id.to_string(),
-            });
+            return Ok(None);
         };
         Ok(Some(FsGuard { lock, _live: live }))
     }
@@ -239,23 +237,23 @@ impl SlotLocks for FsLocks {
 mod tests {
     use super::*;
 
-    /// The real files: probes that keep `sN.live` locked make the holder's take end in an error that says so, instead of waiting
-    /// for ever (a blocking `lock()` never returns here), and the slot is free again for the next try.
+    /// The real files: a probe that keeps `sN.live` locked makes the slot look busy (`None`, the lock let go), never an error and never
+    /// a wait, and the slot is taken on the next try once the probe is gone.
     #[test]
-    fn probes_that_keep_the_live_file_locked_end_a_holders_take_with_an_error() {
+    fn a_probe_on_the_live_file_makes_the_take_read_busy_and_leaves_the_slot_free() {
         let dir = tempfile::tempdir().unwrap();
         let locks = FsLocks::new(dir.path());
         let s1 = SlotId::new(1).unwrap();
-        let _probe = locks
+        let probe = locks
             .live_probe(s1)
             .unwrap()
             .expect("a free slot looks free");
-        let err = locks.try_lock(s1).unwrap_err();
-        assert!(matches!(err, SlotError::LiveBusy { .. }), "{err}");
-        drop(_probe);
-        paddock_testkit::lock::await_free("the slot is not left locked by the failed take", || {
-            locks.try_lock(s1).unwrap().is_none()
-        });
+        assert!(locks.try_lock(s1).unwrap().is_none());
+        drop(probe);
+        assert!(
+            locks.try_lock(s1).unwrap().is_some(),
+            "the failed take left nothing locked"
+        );
     }
 
     /// A status probe in flight (it has `sN.live` locked shared) leaves the lock acquirers contend on alone: no sleep, no timing.

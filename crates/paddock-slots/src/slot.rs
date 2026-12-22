@@ -52,8 +52,7 @@ pub trait SlotLocks {
     }
 }
 
-/// Takes the first free slot among `s1..=sMAX`, or `None` when all are busy (or `max` is 0). `Err(LiveBusy)`: no slot was taken and
-/// at least one was not ready ([`SlotLocks::try_lock`]).
+/// Takes the first free slot among `s1..=sMAX`, or `None` when all are busy (or `max` is 0).
 pub fn acquire_first<L: SlotLocks>(
     locks: &L,
     max: u32,
@@ -68,21 +67,18 @@ pub fn acquire_preferring<L: SlotLocks>(
     max: u32,
     prefer: Option<SlotId>,
 ) -> Result<Option<(SlotId, L::Guard)>, SlotError> {
-    // A slot whose `sN.live` is busy is not ready (a status probe in flight, or a holder still ending its files): the next free
-    // slot is taken, and `LiveBusy` is the answer only when nothing was taken at all.
-    let mut not_ready = None;
-    let preferred = prefer.filter(|id| id.number() <= max);
-    for id in preferred.into_iter().chain((1..=max).map(SlotId)) {
-        match locks.try_lock(id) {
-            Ok(Some(guard)) => return Ok(Some((id, guard))),
-            Ok(None) => {}
-            Err(e @ SlotError::LiveBusy { .. }) => {
-                not_ready.get_or_insert(e);
-            }
-            Err(e) => return Err(e),
+    if let Some(id) = prefer.filter(|id| id.number() <= max)
+        && let Some(guard) = locks.try_lock(id)?
+    {
+        return Ok(Some((id, guard)));
+    }
+    for n in 1..=max {
+        let id = SlotId(n);
+        if let Some(guard) = locks.try_lock(id)? {
+            return Ok(Some((id, guard)));
         }
     }
-    not_ready.map_or(Ok(None), Err)
+    Ok(None)
 }
 
 /// Runs `work` only while slot `id` is idle: it tries the slot's lock once, without waiting, and holds it until `work`
@@ -132,21 +128,6 @@ mod tests {
     use std::collections::BTreeSet;
 
     struct Fake(RefCell<BTreeSet<u32>>, Option<u32>);
-
-    /// `LiveBusy` for the slots it names, as a probe in flight or a holder still ending would give.
-    struct NotReady(Fake, Vec<u32>);
-
-    impl SlotLocks for NotReady {
-        type Guard = u32;
-        fn try_lock(&self, id: SlotId) -> Result<Option<u32>, SlotError> {
-            if self.1.contains(&id.number()) {
-                return Err(SlotError::LiveBusy {
-                    slot: id.to_string(),
-                });
-            }
-            self.0.try_lock(id)
-        }
-    }
 
     impl SlotLocks for Fake {
         type Guard = u32;
@@ -214,35 +195,6 @@ mod tests {
         assert!(with_idle(&f, SlotId(2), || ran = true).unwrap().is_none());
         assert!(!ran);
         assert!(with_idle(&Fake(RefCell::new(BTreeSet::new()), Some(1)), s1, || ()).is_err());
-    }
-
-    /// A slot that is not ready is passed over for the next free one; `LiveBusy` comes back only when nothing was taken.
-    #[test]
-    fn a_slot_that_is_not_ready_is_skipped_and_reported_only_when_nothing_is_taken() {
-        let f = NotReady(Fake(RefCell::new(BTreeSet::new()), None), vec![1]);
-        assert_eq!(acquire_first(&f, 3).unwrap().unwrap().0.number(), 2);
-        assert_eq!(
-            acquire_preferring(&f, 3, SlotId::new(1))
-                .unwrap()
-                .unwrap()
-                .0
-                .number(),
-            3,
-            "a preferred slot that is not ready is skipped too"
-        );
-        let all = NotReady(Fake(RefCell::new(BTreeSet::new()), None), vec![1, 2]);
-        assert!(matches!(
-            acquire_first(&all, 2),
-            Err(SlotError::LiveBusy { .. })
-        ));
-        let busy_and_full = NotReady(Fake(RefCell::new(BTreeSet::from([2])), None), vec![1]);
-        assert!(
-            matches!(
-                acquire_first(&busy_and_full, 2),
-                Err(SlotError::LiveBusy { .. })
-            ),
-            "nothing taken, one not ready"
-        );
     }
 
     #[test]
