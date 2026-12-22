@@ -734,7 +734,9 @@ Status: in force.
 next step) to the file the gate names in `PADDOCK_NOT_MEASURED_FILE` (the one format and reader are `paddock_env::not_measured`, after the `THROTTLE_STATUS_FILE` channel); with the
 variable unset it only prints. The push gate's and member gate's host-test rows (`tests <ws>`, `overlap-tests <ws>`) set the variable, read the file when nextest ends and report
 the row `not measured: <n> tests (<names>)`, never passed, and no pass is stored for the row (the row reuse) or for the package of a recorded test (`ci test-cache run`). A file that exists and
-cannot be read is `not measured` too; a failed test stays failed. C188 (a gate, first green run ci.yml trial run 10163 on trial/chore/c188-blocking (2026-12-12)) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
+cannot be read is `not measured` too; a failed test stays failed. **One case is CI's, not the push's (proposed 2026-12-22, ER-14):** with no `CHROMIUM_TEST_PATH`, a recorded test
+of `crates/` that nextest ran in the `real-browser` group (`crates/.config/nextest.toml`, the one list; the record carries the group) does not block: the row names it as `CI-owned`, never as passed,
+and no pass is stored for the row, the run or the package. CI's crate jobs run these tests on every OS and fail without the browser (`tests/it/browser_tests_in_ci.rs` holds ci.yml to that). C188 (a gate, first green run ci.yml trial run 10163 on trial/chore/c188-blocking (2026-12-12)) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
 *Why:* the store-worker test fell to its early return under nextest after the Debrief test setup (feat/dev-debrief-test-setup) and nobody noticed; only its run time, 0.03 s instead of 1.4 s, gave it away.
 Status: in force for the rows named; CI's own nextest steps do not read the file yet (docs/lessons.md, "A test that could not measure").
 

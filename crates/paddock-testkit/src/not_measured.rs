@@ -14,7 +14,7 @@
 //! the row `not measured: <n> tests (<names>)`; the test cache stores no pass for the package. With the variable unset (a plain
 //! `cargo nextest run`) the call only prints.
 
-use paddock_env::not_measured::{Record, append, path_from_env};
+use paddock_env::not_measured::{GROUP_VAR, Record, append, path_from_env};
 use std::path::Path;
 
 /// The next step a record names when the caller gives none.
@@ -48,6 +48,7 @@ pub fn record_to(file: Option<&Path>, package: &str, reason: &str, next: &str) {
         package: package.to_string(),
         reason: reason.to_string(),
         next: next.to_string(),
+        group: std::env::var(GROUP_VAR).unwrap_or_default(),
     };
     println!("{}", line(&r));
     if let Some(path) = file

@@ -1910,6 +1910,7 @@ mod run_wiring {
             package: "nxflaky".into(),
             reason: "no browser".into(),
             next: "install it".into(),
+            group: "real-browser".into(),
         };
         paddock_env::not_measured::append(&file, &record).unwrap();
         let var = paddock_env::not_measured::VAR;

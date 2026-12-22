@@ -94,9 +94,10 @@ pub fn fold(rows: &[(String, Row)], subject: &Subject) -> (Verdict, Outcome) {
     (verdict, run)
 }
 
-/// Whether a run may leave a pass record for a later push: only a clean run, never one that skipped or excused everything.
-pub fn leaves_record(run: &Outcome) -> bool {
-    matches!(run, Outcome::Clean(_))
+/// Whether a run may leave a pass record for a later push: only a clean run, never one that skipped or excused everything, and never
+/// one with tests left to CI ([`Row::ci_owned`]): a later push of the commit says so again.
+pub fn leaves_record(run: &Outcome, rows: &[(String, Row)]) -> bool {
+    matches!(run, Outcome::Clean(_)) && rows.iter().all(|(_, r)| r.ci_owned.is_empty())
 }
 
 /// The outcome of a run that found nothing to check (a person's run with nothing changed since the base): not applicable, never a
@@ -217,7 +218,7 @@ mod tests {
         );
         assert_eq!(run.json()["status"], "not-applicable");
         assert_eq!(v.exit(), Exit::Ok);
-        assert!(!leaves_record(&run));
+        assert!(!leaves_record(&run, &[]));
     }
 
     /// A run in which every row was excused by a person's override ran nothing: not measured, and no record.
@@ -231,7 +232,7 @@ mod tests {
         let (v, run) = fold(&rows(vec![("a", excused("no docker")), ("b", excused("no vm"))]), &subject());
         assert_eq!(run.json()["status"], "not-measured");
         assert_eq!(v.exit(), Exit::Ok);
-        assert!(!leaves_record(&run));
+        assert!(!leaves_record(&run, &[]));
         let (_, run) = fold(
             &rows(vec![
                 ("a", excused("no vm")),
@@ -240,7 +241,7 @@ mod tests {
             &subject(),
         );
         assert_eq!(run.json()["status"], "not-measured");
-        assert!(!leaves_record(&run));
+        assert!(!leaves_record(&run, &[]));
     }
 
     #[test]
@@ -252,7 +253,13 @@ mod tests {
             ]),
             &subject(),
         );
-        assert!(leaves_record(&run));
+        assert!(leaves_record(&run, &[]));
+        // The same run with a test left to CI leaves none.
+        let mut row = passed();
+        row.ci_owned = vec!["p real_browser::opens".into()];
+        let rows = rows(vec![("tests crates", row)]);
+        let (_, run) = fold(&rows, &subject());
+        assert!(matches!(run, Outcome::Clean(_)) && !leaves_record(&run, &rows));
     }
 
     #[test]

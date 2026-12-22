@@ -897,7 +897,9 @@ fn command_in(
     report.data["outcome"] = run_outcome.json();
     report.data["outcomes"] = shared.json();
     if let Some(sha) = checked.filter(|_| {
-        known::recordable(args, accept.len(), extra.len(), report.exit) && rule.leaves_record() && outcome::leaves_record(&run_outcome)
+        known::recordable(args, accept.len(), extra.len(), report.exit)
+            && rule.leaves_record()
+            && outcome::leaves_record(&run_outcome, &rows)
     }) {
         let passed: Vec<String> = rows
             .iter()
@@ -1894,6 +1896,14 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         for o in &v.flaky_outside {
             text.push_str(&format!("  {}\n", flaky::line(o)));
         }
+        // Tests this machine could not run and CI does ([`Row::ci_owned`]): said with the row, never counted as passed (ER-33).
+        if !v.ci_owned.is_empty() {
+            text.push_str(&format!(
+                "  CI-owned: {} test(s) not run here and not passed ({}): they need a test browser, and none was given; CI's crate jobs run them on every OS and fail without one\n",
+                v.ci_owned.len(),
+                v.ci_owned.join(", ")
+            ));
+        }
         let mut row = json!({"id": id, "verdict": kind});
         if let Some(s) = &v.skip {
             row["skip_reason"] = json!(s.code());
@@ -1916,6 +1926,9 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         }
         if let Some(p) = &v.first_panic {
             row["first_panic"] = json!(p);
+        }
+        if !v.ci_owned.is_empty() {
+            row["ci_owned"] = json!(v.ci_owned);
         }
         if !v.flaky_outside.is_empty() {
             row["flaky_outside"] = json!(
