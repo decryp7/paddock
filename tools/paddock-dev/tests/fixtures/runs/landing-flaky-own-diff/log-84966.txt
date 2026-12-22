@@ -1,0 +1,50 @@
+2026-12-21T19:51:16.2413478Z Job: paddock-dev
+2026-12-21T19:51:19.0741924Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T19:51:58.9496971Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-21T19:51:58.9684672Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-21T19:51:58.9922099Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-21T19:51:59.1312483Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-21T19:51:59.9089399Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "613bd9b74413d143aa269af7ee5f2ffc2e72f6a0"
+2026-12-21T19:52:00.1716029Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-613bd9b74413d143aa269af7ee5f2ffc2e72f6a0"
+2026-12-21T19:52:00.8130118Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-613bd9b74413d143aa269af7ee5f2ffc2e72f6a0"
+2026-12-21T19:52:01.0088116Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-21T19:52:01.6719833Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T19:52:01.7111140Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T19:52:01.9979142Z ::group::Run ./.gitea/actions/old-versions
+2026-12-21T19:52:02.0108199Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-21T19:52:02.8496627Z ::group::Run ./.gitea/actions/build-folder
+2026-12-21T19:52:02.8659271Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-21T19:52:03.2474762Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host health || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-21T19:52:03.9524671Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-21T19:52:03.9724145Z ::group::Run set -euo pipefail
+2026-12-21T19:52:10.3494262Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-21T19:52:10.3983859Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-21T19:52:10.7172928Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-21T19:52:10.9580283Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-21T19:52:11.2644571Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-21T19:52:11.6041803Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-21T19:52:13.3217223Z ::group::Run ./.gitea/actions/host-tools
+2026-12-21T19:52:13.3360202Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-21T19:52:13.6851873Z ::group::Run cargo metadata --locked --format-version 1 > /dev/null || {
+2026-12-21T19:52:16.4883158Z ::group::Run cargo fmt --check
+2026-12-21T19:52:20.2329711Z ::group::Run cargo clippy --all-targets --locked -- -D warnings
+2026-12-21T19:53:12.4372750Z ::group::Run ./.gitea/actions/fetch-tool-deps
+2026-12-21T19:53:12.4585095Z ::group::Run for t in throttle; do
+2026-12-21T19:53:13.4082623Z ::group::Run # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
+2026-12-21T19:54:36.0852751Z [32;1m    Starting[0m [1m1655[0m tests across [1m3[0m binaries ([1m3440[0m tests [33;1mskipped[0m, including [1m116[0m tests via [1mprofile.ci.default-filter[0m)
+2026-12-21T19:56:53.4770666Z [32;1m     Summary[0m [ 137.392s] [1m1655[0m tests run: [1m1655[0m [32;1mpassed[0m, [1m3440[0m [33;1mskipped[0m
+2026-12-21T19:56:53.5594810Z ::group::Run ./dev ci test-cost --wall-asserts --report "$RUNNER_TEMP/test-cost-11594-1.jsonl"
+2026-12-21T19:56:56.5385947Z ::group::Run cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
+2026-12-21T19:57:00.4155722Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-21T19:57:00.4415753Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-21T19:57:00.7761750Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-21T19:57:00.9884359Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-21T19:57:00.9994509Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-21T19:57:01.2139536Z ::group::Run ./.gitea/actions/job-record
+2026-12-21T19:57:01.2534402Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-21T19:57:01.6285170Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-21T19:57:02.4289161Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-21T19:57:02.7894960Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-21T19:57:04.6705860Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-21T19:57:04.6707365Z Cleaning up container for job paddock-dev (ubuntu-latest, 1/3)
+2026-12-21T19:57:06.3186707Z Job succeeded
