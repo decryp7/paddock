@@ -2180,7 +2180,11 @@ fn mutation_testing_runs_once_a_night_after_the_nightly_window_and_not_after_eac
     // 22:33 UTC is 06:33 UTC+8: after the nightly's start (21:03 UTC); 22:30 UTC is a plain bound so the mutation run starts later than the nightly's usual run.
     let mut parts = crons[0].split(' ');
     let (minute, hour): (u32, u32) = (parts.next().unwrap().parse().unwrap(), parts.next().unwrap().parse().unwrap());
-    assert!(hour * 60 + minute > 22 * 60 + 30, "{} starts after 22:30 UTC, the nightly's start plus its usual run", crons[0]);
+    assert!(
+        hour * 60 + minute > 22 * 60 + 30,
+        "{} starts after 22:30 UTC, the nightly's start plus its usual run",
+        crons[0]
+    );
     assert!(
         text.contains("schedule-skip --any-event --workflow mutants.yml"),
         "the shards keep their own guard"
