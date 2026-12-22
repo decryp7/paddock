@@ -225,7 +225,7 @@ fn main() {
             let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
             let mut line = serde_json::to_string(&b).unwrap();
             line.push('\n');
-            let mut inner = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut inner = paddock_proc::command(std::env::current_exe().unwrap())
                 .args(["slow-start", "0"])
                 .stdin(std::process::Stdio::piped())
                 .spawn()
