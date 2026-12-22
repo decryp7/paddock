@@ -4,6 +4,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-dev`: no quiet window for landings
+
+- A landing, rule 54 and the dispatch they send no longer wait for the nightly's window (decision 926 of 2026-12-23, replacing decisions 305 and 390): `paddock.landQuietWindow` is no longer read, `releaseProof.expectedMinutes` is removed, and the stop kind `held` and the step `quiet-window` are gone.
+
 ### `@decryp7/paddock-ui`: the live feed and the assistant retry a failed read (ADR 0058, rollout step 3)
 
 - `withLiveFeed`: a failed listen or snapshot is tried again on its own (after 2 s, 4 s and 8 s, then every 15 s) while the error and its Retry

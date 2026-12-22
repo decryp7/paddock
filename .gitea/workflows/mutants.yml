@@ -33,7 +33,7 @@ name: mutants
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
-  # Foundation phase (user decision 432, 2026-12-16): once a night after the nightly's window (06:33 UTC+8; the quiet window ends 06:30)
+  # Foundation phase (user decision 432, 2026-12-16): once a night after the nightly's start (06:33 UTC+8)
   # over the day's landings, no longer after each landing. A scheduled run diffs from the last commit older than 26 h.
   schedule:
     - cron: "33 22 * * *"
